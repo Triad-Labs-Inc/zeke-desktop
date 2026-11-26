@@ -1,0 +1,23 @@
+node_modules/
+.turbo/
+
+# Build output
+out/
+dist/
+*.tsbuildinfo
+
+# Alchemy and Cloudflare local state
+.alchemy/
+.wrangler/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Logs and editor or OS files
+*.log
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

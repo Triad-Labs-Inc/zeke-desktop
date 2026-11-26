@@ -1,0 +1,4 @@
+/* ui-sdk puts its few behaviour styles in this layer; declaring it first lets ours win. */
+@layer ui-sdk;
+
+@import "tailwindcss";
