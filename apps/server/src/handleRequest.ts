@@ -1,11 +1,16 @@
-import { CurrentUser, HealthReport, NotSignedIn, SignInUnavailable } from "@zeke/shared";
+import {
+  CurrentUser,
+  currentUserPath,
+  HealthReport,
+  NotSignedIn,
+  SignInUnavailable,
+} from "@zeke/shared";
 import { DateTime, Effect } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth, isAuthPath } from "./Auth.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { signInPageResponse } from "./signInPage/signInPage.ts";
-import { currentUserPath } from "./signInPage/signInScript.ts";
 
 const encodeHealthReport = HttpServerResponse.schemaJson(HealthReport);
 const encodeCurrentUser = HttpServerResponse.schemaJson(CurrentUser);

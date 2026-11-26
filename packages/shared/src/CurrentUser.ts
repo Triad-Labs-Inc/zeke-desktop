@@ -1,6 +1,12 @@
 import { Schema } from "effect";
 
 /**
+ * The server path of the route that returns `CurrentUser`. The sign-in page
+ * calls it, and the desktop app will call it too.
+ */
+export const currentUserPath = "/api/me";
+
+/**
  * The signed-in person, as `GET /api/me` returns them. The request is signed
  * in with the browser's session cookie or with `Authorization: Bearer
  * <session token>`, as the desktop app sends it.

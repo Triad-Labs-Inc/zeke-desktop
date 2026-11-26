@@ -1,4 +1,4 @@
-export { CurrentUser, NotSignedIn, SignInUnavailable } from "./CurrentUser.ts";
+export { CurrentUser, currentUserPath, NotSignedIn, SignInUnavailable } from "./CurrentUser.ts";
 export {
   type DesktopBuild,
   desktopBuildQueryParameter,

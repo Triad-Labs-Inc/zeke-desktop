@@ -1,4 +1,4 @@
-import { desktopBuildQueryParameter, desktopLinkScheme } from "@zeke/shared";
+import { currentUserPath, desktopBuildQueryParameter, desktopLinkScheme } from "@zeke/shared";
 import { authBasePath } from "../Auth.ts";
 
 /**
@@ -16,9 +16,6 @@ export const desktopCodeCookieName = "better-auth.electron";
  * with its default `callbackPath`.
  */
 export const desktopCallbackPath = "/auth/callback";
-
-/** Where the page reads the signed-in person from. */
-export const currentUserPath = "/api/me";
 
 /**
  * Everything the script needs from the server, written into it as one JSON
