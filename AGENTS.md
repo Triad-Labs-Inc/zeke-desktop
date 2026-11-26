@@ -81,7 +81,8 @@ A pnpm workspace run by Turborepo.
 - `apps/desktop`: the Electron app, built with electron-vite. `src/main` is
   the main process, `src/preload` the bridge to the window, `src/renderer` the
   window, `src/runner` the runner. `src/ipc.ts` names the IPC channels and the
-  `window.zeke` API.
+  `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
+  accounts. See "Sign-in in the desktop app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -215,8 +216,8 @@ UI SDK traps:
   declared first in `styles.css` so our classes win.
 - Fonts are bundled, and `assetsInlineLimit` is 0, because the policy blocks
   remote fonts and `data:` fonts.
-- In jsdom tests, dialogs need the two small shims at the top of
-  `test/appShell.test.tsx`.
+- In jsdom tests, dialogs need the two small shims in `installDialogShims()`
+  in `test/fakeZeke.tsx`.
 
 ### Sign-in on the server
 
@@ -254,6 +255,37 @@ which hands a browser sign-in to the desktop app.
 - Tests create users and sessions through Better Auth's internal adapter, in
   test code only (`apps/server/test/testBetterAuth.ts`). Shipped code has no
   sign-in path besides Google, not even behind a development flag.
+
+### Sign-in in the desktop app
+
+The main process starts a sign-in, opens the server's sign-in page in the
+system browser, receives the one-time code back through a
+`zeke-desktop://auth/callback#token=<code>` link (or pasted into the window),
+and exchanges it at `/api/auth/electron/token` for a session of its own.
+
+- Tokens never leave the main process. The window gets only the
+  `AccountsView` Schema over IPC: names, emails, statuses and a notice. Every
+  value the window sends back is decoded before use.
+- Several accounts are several tokens in `userData/accounts.json`, each
+  encrypted with `safeStorage`'s async API. Without real encryption (no
+  keychain, or Linux's `basic_text` fallback) tokens stay in memory for that
+  run and nothing is written.
+- Only a 401 from `/api/me` drops a token. A 503, a network error or a
+  timeout keeps it and shows the account as not reachable.
+- The app does not use the client half of `@better-auth/electron`: it runs
+  only in Electron's main process type, calls the deprecated sync
+  `safeStorage`, and keeps verifiers forever. `pkce.ts` and `ServerApi.ts`
+  send the same request, and `test/ServerApi.test.ts` pins it.
+- A development run (`dev` and `start`) uses the scheme `zeke-desktop-dev` and
+  the server `http://localhost:1337`. An installed build has no server until
+  issue #10; `serverAddress.ts` is the one place that decides. The address
+  never comes from the window or a link.
+- Link listeners are registered before `app.whenReady()`, because macOS can
+  deliver `open-url` during start-up, and `safeStorage` works only after it,
+  so early codes wait. Windows and Linux deliver the link as a second copy's
+  command line, which is why the app holds the single-instance lock.
+- `electronServices.ts` is the only accounts module that imports `electron`.
+  The rest runs in tests with fakes, so keep Electron calls there.
 
 ### Guests
 
@@ -300,9 +332,12 @@ fonts in the real Electron window on macOS the same day; the dialog and
 tooltip there are still for a maintainer to confirm.
 
 Sign-in from the desktop app through the browser and two accounts signed in
-at once were proven on macOS on 2026-11-26 with throwaway code. The server
-side is now in the repository and has run up to Google's consent screen; a
-real Google sign-in against it, and the desktop side, are still to come.
+at once were proven on macOS on 2026-11-26 with throwaway code. A real Google
+sign-in in a browser against the server in the repository was proven the same
+day. The desktop code in the repository has run against the local server with
+hand-made sessions, but not yet in a real Electron window: the link back to
+the app, `safeStorage` and the window itself are for a maintainer to confirm
+on a Mac.
 
 ## Working agreements
 
