@@ -32,7 +32,8 @@ export function App() {
           <p className="text-red-700">The main process did not answer.</p>
         ) : (
           <p>
-            Status <span className="font-mono">{report.status}</span>, checked at{" "}
+            Status <span className="font-mono">{report.status}</span>, database{" "}
+            <span className="font-mono">{report.database}</span>, checked at{" "}
             <span className="font-mono">{report.checkedAt}</span>
           </p>
         )}

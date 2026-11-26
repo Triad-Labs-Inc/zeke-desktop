@@ -12,6 +12,7 @@ describe("HealthReport", () => {
         _tag: "HealthReport",
         service: "server",
         status: "ok",
+        database: "ok",
         checkedAt: "2026-01-02T03:04:05.000Z",
       };
 
@@ -31,6 +32,22 @@ describe("HealthReport", () => {
           _tag: "HealthReport",
           service: "mainframe",
           status: "ok",
+          database: "none",
+          checkedAt: "2026-01-02T03:04:05.000Z",
+        }),
+      );
+      assert.isTrue(Exit.isFailure(exit));
+    }),
+  );
+
+  it.effect("rejects an unknown database status", () =>
+    Effect.gen(function* () {
+      const exit = yield* Effect.exit(
+        decode({
+          _tag: "HealthReport",
+          service: "server",
+          status: "ok",
+          database: "maybe",
           checkedAt: "2026-01-02T03:04:05.000Z",
         }),
       );
@@ -45,6 +62,7 @@ describe("HealthReport", () => {
           _tag: "HealthReport",
           service: "desktop",
           status: "ok",
+          database: "none",
           checkedAt: "yesterday-ish",
         }),
       );

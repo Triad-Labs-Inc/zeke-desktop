@@ -16,6 +16,22 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The same local-only Postgres as docker-compose.yml, for the server's
+    # database tests. These credentials are not secrets.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        ports:
+          - 54320:5432
+        env:
+          POSTGRES_USER: zeke_desktop
+          POSTGRES_PASSWORD: local-dev-only
+          POSTGRES_DB: zeke_desktop
+        options: >-
+          --health-cmd "pg_isready -U zeke_desktop -d zeke_desktop"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,6 +49,8 @@ jobs:
       - run: pnpm format:check
       - run: pnpm lint
       - run: pnpm typecheck
+      # Creates the tables the server's database tests use.
+      - run: pnpm db:migrate
       - run: pnpm test
       # Builds the desktop app's JavaScript; the Electron binary is not downloaded.
       - run: pnpm build

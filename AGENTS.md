@@ -62,8 +62,13 @@ separate utility process.
 The service runs on Cloudflare. A Worker serves the sign-in page, Better Auth,
 invites, uploads, history and Slack events. One Durable Object per workspace
 receives each message over a WebSocket, checks the sender, saves it to
-PlanetScale Postgres through Hyperdrive, and broadcasts it. Queues and
-Workflows carry Slack sync, notifications and Jev decisions. Files live in R2.
+Postgres through Hyperdrive, and broadcasts it. Queues and Workflows carry
+Slack sync, notifications and Jev decisions. Files live in R2.
+
+Before launch the only database is Postgres 18 in Docker, which the Worker
+reaches under `alchemy dev` through the Hyperdrive resource's `dev` origin. A
+deployed stage has no database and reports `database: "none"` from `/health`.
+PlanetScale Postgres behind Hyperdrive arrives at launch (issue #10).
 
 Better Auth answers who a person is. Our own tables answer which workspaces
 they belong to and what they may do there.
@@ -77,8 +82,11 @@ A pnpm workspace run by Turborepo.
   the main process, `src/preload` the bridge to the window, `src/renderer` the
   window, `src/runner` the runner. `src/ipc.ts` names the IPC channels and the
   `window.zeke` API.
+- `docker-compose.yml`: the local Postgres, on `127.0.0.1:54320`.
 - `apps/server`: the Cloudflare Worker. `src/Server.ts` declares it for the
-  Stack; tests call its handlers without Cloudflare.
+  Stack; tests call its handlers without Cloudflare. `src/db` holds the
+  Drizzle schema and the local database's address; `migrations` holds the
+  committed migrations that drizzle-kit generates from the schema.
 - `packages/shared`: the event Schemas both apps import.
 
 Workspace packages export TypeScript source, not builds. Whatever bundles
@@ -90,8 +98,17 @@ them must include them: see `bundledWorkspacePackages` in
 Run from the repository root with Node 24.11 or newer and the pnpm version in
 `package.json`.
 
+- `pnpm db:up`: start the local Postgres in Docker and wait until it is
+  ready. `pnpm db:down` stops it and keeps its data.
+- `pnpm db:migrate`: apply the committed migrations to the local Postgres.
+- `pnpm db:generate`: write a new migration after `apps/server/src/db/schema.ts`
+  changes. Commit the result; do not edit a migration by hand.
+- `pnpm alchemy dev`: run the Worker locally at `http://localhost:1337`. The
+  port is fixed; if it is taken, the command fails. It needs the local
+  Postgres, and an Alchemy profile signed in to Cloudflare and Infisical.
 - `pnpm check`: format check, lint, type-check, tests and build, as CI runs
-  them.
+  them. The server's database tests need `pnpm db:up` and `pnpm db:migrate`
+  first.
 - `pnpm format`: rewrite files with Prettier.
 - `pnpm typecheck`: TypeScript 7 through `effect-tsgo tsc`, which adds
   Effect's diagnostics (a floating Effect is an error). Settings live in the
@@ -129,13 +146,22 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    patterns from memory are wrong here.
 6. **One Schema per event.** The desktop app and the server import the same
    Effect `Schema` for everything they exchange.
-7. **Official SDKs where one exists.** `@slack/web-api`, `@openrouter/sdk`,
-   `@anthropic-ai/claude-agent-sdk`, `@openai/codex-sdk`.
+7. **Official SDKs where one works on Workers.** `@openrouter/sdk`,
+   `@anthropic-ai/claude-agent-sdk`, `@openai/codex-sdk`. Slack is the
+   exception: we call its Web API with plain `fetch` in one Effect module,
+   take types from `@slack/types` once the first typed call is written, and
+   verify request signatures with Web Crypto.
 8. **Infrastructure is the Alchemy Stack.** Every cloud resource is declared
    there, so a self-hoster's `alchemy deploy` creates what we run.
-9. **Secrets live in Infisical.** The Stack reads them at deploy time.
-10. **Beta dependencies are pinned to an exact version** and updated on
-    purpose: Alchemy 2, UI SDK, Better Auth's Electron plugin.
+9. **Secrets live in Infisical.** The Stack reads them at deploy time and
+   under `alchemy dev`: environment `prod` for the `prod` stage, `dev` for
+   everything else. Alchemy signs in with the machine identity stored in the
+   Alchemy profile (`alchemy profile edit --add Infisical`). No `.env` file
+   holds a real value.
+10. **Beta and release-candidate dependencies are pinned to an exact
+    version** and updated on purpose: Alchemy 2 (`alchemy` and the
+    `@alchemy.run/*` packages), Drizzle 1.0 (`drizzle-orm`, `drizzle-kit`),
+    UI SDK.
 
 ### Guests
 
@@ -150,8 +176,9 @@ Ask before breaking one of these.
 
 - `zod` or `hono` in our own code: Effect's `Schema` and HTTP API module cover
   them.
-- `@slack/bolt`: it has no Workers receiver. We verify Slack's request
-  signature ourselves.
+- `@slack/web-api` or `@slack/bolt`: the first hard-codes `redirect: "error"`,
+  which the Workers `fetch` rejects, and the second has no Workers receiver.
+  See decision 7.
 - The Vercel AI SDK, including its `useChat` hook: chat runs on our own
   WebSocket events.
 - Clerk, Better Auth's organization or multi-session plugins: workspaces and
@@ -165,9 +192,14 @@ Ask before breaking one of these.
 
 ## Not yet tested
 
-Several parts of the stack were chosen from documentation and have not run
-together. Issue #2 lists them with a fallback for each. If one fails, stop and
-bring the user the fallback.
+Two parts of the stack have not run yet: the database on a deployed stage
+(PlanetScale Postgres through Hyperdrive, issue #10) and UI SDK components in
+the Electron window (issue #3). Issue #2 points to the fallback for each. If one
+fails, stop and bring the user the fallback.
+
+Sign-in from the desktop app through the browser and two accounts signed in
+at once were proven on macOS on 2026-11-26 (issue #2). Their code is not in
+the repository yet.
 
 ## Working agreements
 

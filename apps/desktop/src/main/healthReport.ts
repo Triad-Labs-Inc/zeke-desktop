@@ -10,6 +10,8 @@ export const makeHealthReport: Effect.Effect<HealthReportEncoded> = Effect.gen(f
     _tag: "HealthReport",
     service: "desktop",
     status: "ok",
+    // The desktop app has no database of its own.
+    database: "none",
     checkedAt,
   });
   // Encoding a report we just built cannot fail, so a failure here is a bug.
