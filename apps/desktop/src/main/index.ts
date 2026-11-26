@@ -2,9 +2,10 @@ import { type DesktopBuild, desktopLinkScheme } from "@zeke/shared";
 import { app, BrowserWindow, ipcMain, utilityProcess } from "electron";
 import { Effect, Layer } from "effect";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { IpcChannel } from "../ipc.ts";
 import { Accounts, defaultPendingSignInLifetime } from "./accounts/Accounts.ts";
-import { makeAccountsIpcHandlers } from "./accounts/accountsIpc.ts";
+import { isAppSender, makeAccountsIpcHandlers } from "./accounts/accountsIpc.ts";
 import { AccountStore } from "./accounts/AccountStore.ts";
 import {
   electronAccountFile,
@@ -18,6 +19,16 @@ import { claimSignInLinks, type SignInLinks } from "./accounts/signInLinks.ts";
 import { makeHealthReport } from "./healthReport.ts";
 
 const APP_ID = "so.zeke.desktop";
+
+const rendererFile = path.join(import.meta.dirname, "../renderer/index.html");
+
+/** The page the window loads: the dev server in development, else the packaged file. */
+const appPageUrl = () => {
+  const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
+  return !app.isPackaged && devServerUrl !== undefined
+    ? devServerUrl
+    : pathToFileURL(rendererFile).href;
+};
 
 const createWindow = Effect.sync(() => {
   const mainWindow = new BrowserWindow({
@@ -40,12 +51,7 @@ const createWindow = Effect.sync(() => {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
 
-  const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
-  if (!app.isPackaged && devServerUrl !== undefined) {
-    void mainWindow.loadURL(devServerUrl);
-  } else {
-    void mainWindow.loadFile(path.join(import.meta.dirname, "../renderer/index.html"));
-  }
+  void mainWindow.loadURL(appPageUrl());
 });
 
 /** Starts the runner, the utility process that will run agent tasks. */
@@ -89,7 +95,23 @@ const runApp = (signInLinks: SignInLinks) =>
     ipcMain.handle(IpcChannel.getHealthReport, () => runPromise(makeHealthReport));
     const accountsHandlers = yield* makeAccountsIpcHandlers;
     for (const [channel, handler] of Object.entries(accountsHandlers)) {
-      ipcMain.handle(channel, (_event, input: unknown) => runPromise(handler(input)));
+      ipcMain.handle(channel, (event, input: unknown) => {
+        // Account actions only for our own page in our own window's main
+        // frame; see `isAppSender`.
+        const frame = event.senderFrame;
+        const sender = {
+          isAppWindowMainFrame:
+            frame !== null &&
+            BrowserWindow.fromWebContents(event.sender) !== null &&
+            frame.processId === event.sender.mainFrame.processId &&
+            frame.routingId === event.sender.mainFrame.routingId,
+          frameUrl: frame?.url,
+        };
+        if (!isAppSender(sender, appPageUrl())) {
+          return Promise.reject(new Error("Account calls are answered only for the app's window."));
+        }
+        return runPromise(handler(input));
+      });
     }
 
     const accounts = yield* Accounts;

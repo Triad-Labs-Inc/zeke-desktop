@@ -63,8 +63,11 @@ export const claimSignInLinks = (scheme: string): SignInLinks => {
 
   // In development the executable is Electron itself, so the operating
   // system must start it with this app's folder as its first argument
-  // (electron-vite runs `electron .`). Windows and Linux use `path` and
-  // `args`; macOS ignores them and registers the running app bundle.
+  // (electron-vite runs `electron .`). Windows uses `path` and `args`.
+  // macOS ignores them and registers the running app bundle. Linux ignores
+  // them too and looks for a desktop entry that claims the scheme, which a
+  // development run does not install: there the link may not reach the app,
+  // and the code pasted from the sign-in page is the way in.
   const appFolder = process.argv[1];
   const registered =
     process.defaultApp && appFolder !== undefined

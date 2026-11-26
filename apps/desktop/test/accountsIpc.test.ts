@@ -3,7 +3,7 @@ import { AccountsView } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import { IpcChannel } from "../src/ipc.ts";
 import { notices } from "../src/main/accounts/Accounts.ts";
-import { makeAccountsIpcHandlers } from "../src/main/accounts/accountsIpc.ts";
+import { isAppSender, makeAccountsIpcHandlers } from "../src/main/accounts/accountsIpc.ts";
 import { accountsLayer, ada, makeWorld, type TestWorld, waitForView } from "./accountsFakes.ts";
 
 const withHandlers = <A, E>(
@@ -83,4 +83,33 @@ describe("Account IPC handlers", () => {
       assert.isFalse(world.server.requests.some((r) => r.path === "/api/auth/sign-out"));
     }),
   );
+});
+
+describe("isAppSender", () => {
+  const packaged = "file:///Applications/Zeke.app/Contents/Resources/app/out/renderer/index.html";
+  const devServer = "http://localhost:5173/";
+
+  it("accepts the main frame of the app's window showing the app's page", () => {
+    assert.isTrue(isAppSender({ isAppWindowMainFrame: true, frameUrl: packaged }, packaged));
+    assert.isTrue(
+      isAppSender({ isAppWindowMainFrame: true, frameUrl: `${packaged}#accounts` }, packaged),
+    );
+    assert.isTrue(
+      isAppSender({ isAppWindowMainFrame: true, frameUrl: "http://localhost:5173/x" }, devServer),
+    );
+  });
+
+  it("refuses a subframe, a gone frame, or any other page", () => {
+    assert.isFalse(isAppSender({ isAppWindowMainFrame: false, frameUrl: packaged }, packaged));
+    assert.isFalse(isAppSender({ isAppWindowMainFrame: true, frameUrl: undefined }, packaged));
+    for (const frameUrl of [
+      "file:///tmp/other.html",
+      "https://example.com/",
+      "http://localhost:5174/",
+      "not a url",
+    ]) {
+      assert.isFalse(isAppSender({ isAppWindowMainFrame: true, frameUrl }, packaged), frameUrl);
+      assert.isFalse(isAppSender({ isAppWindowMainFrame: true, frameUrl }, devServer), frameUrl);
+    }
+  });
 });

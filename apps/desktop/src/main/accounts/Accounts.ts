@@ -117,8 +117,6 @@ interface PendingSignIn {
   readonly expiresAt: number;
 }
 
-type CheckedStatus = Exclude<AccountStatus, "signed-out">;
-
 interface SessionState {
   readonly pending: PendingSignIn | undefined;
   /** The code exchange is running. */
@@ -126,24 +124,34 @@ interface SessionState {
   /** The state of the sign-in that finished last, to ignore its code twice. */
   readonly finishedState: string | undefined;
   readonly notice: string | null;
-  /** What the server last said about each account that has a token. */
-  readonly statuses: ReadonlyMap<string, CheckedStatus>;
+  /**
+   * What the server last said about each token, keyed by the token, not
+   * the account: an answer about a token the account no longer holds then
+   * changes nothing anyone sees.
+   */
+  readonly statuses: ReadonlyMap<string, AccountStatus>;
+  /** The number of the latest check started for each token being checked. */
+  readonly latestChecks: ReadonlyMap<string, number>;
+  /** How many checks have started, to number the next one. */
+  readonly checkCount: number;
 }
 
 /**
  * An account's status: signed out without a token; otherwise what the
- * server last said, or `checking` until it answers.
+ * server last said about its token, or `checking` until it answers.
  */
 const statusOf = (
   account: StoredAccount,
-  statuses: ReadonlyMap<string, CheckedStatus>,
+  statuses: ReadonlyMap<string, AccountStatus>,
   serverAddress: string | undefined,
 ): AccountStatus => {
   if (account.token === undefined) {
     return "signed-out";
   }
-  return statuses.get(account.id) ?? (serverAddress === undefined ? "unreachable" : "checking");
+  return statuses.get(account.token) ?? (serverAddress === undefined ? "unreachable" : "checking");
 };
+
+type AccountWithToken = StoredAccount & { readonly token: string };
 
 export class Accounts extends Context.Service<
   Accounts,
@@ -180,6 +188,8 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
       finishedState: undefined,
       notice: null,
       statuses: new Map(),
+      latestChecks: new Map(),
+      checkCount: 0,
     });
     // Starting, cancelling and finishing a sign-in run one at a time.
     const signInLock = yield* Semaphore.make(1);
@@ -209,13 +219,14 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
 
     const setNotice = (notice: string | null) => update((state) => ({ ...state, notice }));
 
-    const setStatus = (id: string, status: CheckedStatus | undefined) =>
+    /** Sets what the server said about `token`; `undefined` forgets it. */
+    const setStatus = (token: string, status: AccountStatus | undefined) =>
       Ref.update(session, (state) => {
         const statuses = new Map(state.statuses);
         if (status === undefined) {
-          statuses.delete(id);
+          statuses.delete(token);
         } else {
-          statuses.set(id, status);
+          statuses.set(token, status);
         }
         return { ...state, statuses };
       });
@@ -237,14 +248,19 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
         Effect.asVoid,
       );
 
-    /** Clears the pending sign-in if it is still `state` and still waiting. */
+    /**
+     * Clears the pending sign-in if it is still `state` and still waiting.
+     * It takes the sign-in lock, so it waits for a running exchange, and it
+     * decides on the latest state in the same step that changes it.
+     */
     const expire = (state: string) =>
-      Ref.get(session).pipe(
-        Effect.flatMap((current) =>
-          current.pending?.secrets.state === state && !current.finishing
-            ? update((latest) => ({ ...latest, pending: undefined, notice: notices.expired }))
-            : Effect.void,
-        ),
+      Ref.modify(session, (current): readonly [boolean, SessionState] =>
+        current.pending?.secrets.state === state && !current.finishing
+          ? [true, { ...current, pending: undefined, notice: notices.expired }]
+          : [false, current],
+      ).pipe(
+        Effect.flatMap((expired) => (expired ? publish : Effect.void)),
+        Semaphore.withPermit(signInLock),
       );
 
     const startSignIn = Effect.gen(function* () {
@@ -310,12 +326,17 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
           const error = exchanged.failure;
           yield* Effect.logWarning(`Exchanging a sign-in code failed: ${error.reason}`);
           // A server that could not be reached probably did not spend the
-          // code, so the sign-in keeps waiting for a retry. Otherwise the
-          // code is gone and the person starts again.
-          const keepWaiting = error instanceof ServerUnreachable;
+          // code, so the sign-in keeps waiting for a retry, unless its time
+          // ran out during the exchange: its expiry timer has fired by then.
+          // Otherwise the code is gone and the person starts again.
+          const failedAt = yield* Clock.currentTimeMillis;
+          const expiredMeanwhile = failedAt >= pending.expiresAt;
+          const keepWaiting = error instanceof ServerUnreachable && !expiredMeanwhile;
           const notice =
             error instanceof ServerUnreachable
-              ? notices.unreachable
+              ? expiredMeanwhile
+                ? notices.expired
+                : notices.unreachable
               : error.reason === "spent-or-expired"
                 ? notices.spentCode
                 : notices.refusedCode;
@@ -333,9 +354,10 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
         // session it belonged to.
         const replacedToken = Result.isSuccess(saved) ? saved.success.replacedToken : undefined;
         if (replacedToken !== undefined && replacedToken !== token) {
+          yield* setStatus(replacedToken, undefined);
           yield* signOutInBackground(replacedToken);
         }
-        yield* setStatus(user.id, "signed-in");
+        yield* setStatus(token, "signed-in");
         return yield* update((latest) => ({
           ...latest,
           finishing: false,
@@ -345,26 +367,54 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
         }));
       }).pipe(Semaphore.withPermit(signInLock));
 
-    const checkAccount = (account: StoredAccount & { readonly token: string }) =>
+    /**
+     * Records the answer of check number `check` about `token`, unless a
+     * later check of the same token started meanwhile: the later answer
+     * wins, whichever arrives last. Returns whether it was recorded.
+     */
+    const finishCheck = (token: string, check: number, status: AccountStatus | undefined) =>
+      Ref.modify(session, (state): readonly [boolean, SessionState] => {
+        if (state.latestChecks.get(token) !== check) {
+          return [false, state];
+        }
+        const latestChecks = new Map(state.latestChecks);
+        latestChecks.delete(token);
+        const statuses = new Map(state.statuses);
+        if (status === undefined) {
+          statuses.delete(token);
+        } else {
+          statuses.set(token, status);
+        }
+        return [true, { ...state, latestChecks, statuses }];
+      });
+
+    const checkAccount = ({ account, check }: { account: AccountWithToken; check: number }) =>
       server.currentUser(account.token).pipe(
         Effect.matchEffect({
           onSuccess: (user) =>
             user.id === account.id
-              ? noticeIfNotSaved(store.updateProfile(user)).pipe(
-                  Effect.andThen(setStatus(account.id, "signed-in")),
+              ? finishCheck(account.token, check, "signed-in").pipe(
+                  Effect.flatMap((recorded) =>
+                    recorded
+                      ? noticeIfNotSaved(store.updateProfile(user, account.token))
+                      : Effect.void,
+                  ),
                 )
-              : // A token that answers for someone else is not this account's.
-                noticeIfNotSaved(store.dropToken(account.id, account.token)).pipe(
-                  Effect.andThen(setStatus(account.id, undefined)),
+              : // A token that answers for someone else is not used as this
+                // account for the rest of this run. It is kept, because only
+                // a 401 says a token is dead.
+                Effect.logWarning("A saved sign-in answered for another account.").pipe(
+                  Effect.andThen(finishCheck(account.token, check, "signed-out")),
                 ),
           onFailure: (error) =>
             error instanceof NotSignedIn
-              ? // The only answer that says the token is dead.
+              ? // The only answer that says the token is dead. The store
+                // drops it only if the account still holds it.
                 noticeIfNotSaved(store.dropToken(account.id, account.token)).pipe(
-                  Effect.andThen(setStatus(account.id, undefined)),
+                  Effect.andThen(finishCheck(account.token, check, undefined)),
                 )
               : Effect.logWarning(`Checking an account failed: ${error.reason}`).pipe(
-                  Effect.andThen(setStatus(account.id, "unreachable")),
+                  Effect.andThen(finishCheck(account.token, check, "unreachable")),
                 ),
         }),
       );
@@ -374,14 +424,23 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
         return;
       }
       const withTokens = (yield* store.accounts).filter(
-        (account): account is StoredAccount & { readonly token: string } =>
-          account.token !== undefined,
+        (account): account is AccountWithToken => account.token !== undefined,
       );
-      for (const account of withTokens) {
-        yield* setStatus(account.id, "checking");
-      }
+      // Number each check, and show its token as checking, in one step.
+      const checks = yield* Ref.modify(session, (state) => {
+        const latestChecks = new Map(state.latestChecks);
+        const statuses = new Map(state.statuses);
+        let checkCount = state.checkCount;
+        const started = withTokens.map((account) => {
+          checkCount += 1;
+          latestChecks.set(account.token, checkCount);
+          statuses.set(account.token, "checking");
+          return { account, check: checkCount };
+        });
+        return [started, { ...state, latestChecks, statuses, checkCount }] as const;
+      });
       yield* publish;
-      yield* Effect.forEach(withTokens, checkAccount, { concurrency: 4, discard: true });
+      yield* Effect.forEach(checks, checkAccount, { concurrency: 4, discard: true });
       yield* publish;
     });
 
@@ -391,17 +450,20 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
         if (account === undefined) {
           return;
         }
-        if (account.token !== undefined) {
+        const token = account.token;
+        if (token !== undefined) {
           // The account is forgotten here even when the server cannot be
           // reached; its session then ends when it expires.
           yield* server
-            .signOut(account.token)
+            .signOut(token)
             .pipe(
               Effect.catch((error) => Effect.logWarning(`Signing out failed: ${error.reason}`)),
             );
+          yield* setStatus(token, undefined);
         }
-        yield* noticeIfNotSaved(store.remove(accountId));
-        yield* setStatus(accountId, undefined);
+        // Only if the account still holds the token signed out above: a
+        // sign-in that finished while the server answered keeps its new one.
+        yield* noticeIfNotSaved(store.remove(accountId, token));
         yield* publish;
       });
 

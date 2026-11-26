@@ -1,6 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
-import { AccountsNotSaved, AccountStore } from "../src/main/accounts/AccountStore.ts";
+import {
+  AccountsNotSaved,
+  AccountStore,
+  isKeychainEncryption,
+} from "../src/main/accounts/AccountStore.ts";
 import {
   ada,
   grace,
@@ -80,12 +84,85 @@ describe("AccountStore", () => {
         Effect.gen(function* () {
           yield* store.save(ada, "ada-token");
           yield* store.save(grace, "grace-token");
-          yield* store.remove(ada.id);
+          yield* store.remove(ada.id, "ada-token");
         }),
       );
       const accounts = yield* withStore(file, (store) => store.accounts);
       assert.deepStrictEqual(accounts, [{ ...grace, token: "grace-token" }]);
     }),
+  );
+
+  it.effect("keeps an account whose token changed since the removal was asked for", () =>
+    Effect.gen(function* () {
+      const file = makeMemoryFile();
+      const accounts = yield* withStore(file, (store) =>
+        Effect.gen(function* () {
+          yield* store.save(ada, "new-token");
+          yield* store.remove(ada.id, "old-token");
+          return yield* store.accounts;
+        }),
+      );
+      assert.deepStrictEqual(accounts, [{ ...ada, token: "new-token" }]);
+    }),
+  );
+
+  it.effect("removing an account also removes a duplicate record of it from the file", () =>
+    Effect.gen(function* () {
+      const file = fileWith([
+        { ...ada, encryptedToken: sealForTest("ada-token") },
+        { ...ada, name: "Ada again", encryptedToken: sealForTest("ada-copy") },
+        { ...grace, encryptedToken: sealForTest("grace-token") },
+      ]);
+      yield* withStore(file, (store) => store.remove(ada.id, "ada-token"));
+      assert.notInclude(file.contents ?? "", ada.id);
+      // The next run does not bring the copy back.
+      const accounts = yield* withStore(file, (store) => store.accounts);
+      assert.deepStrictEqual(accounts, [{ ...grace, token: "grace-token" }]);
+    }),
+  );
+
+  it.effect("updates a profile only while the token it was checked with is the account's", () =>
+    Effect.gen(function* () {
+      const file = makeMemoryFile();
+      const accounts = yield* withStore(file, (store) =>
+        Effect.gen(function* () {
+          yield* store.save(ada, "new-token");
+          yield* store.updateProfile({ ...ada, name: "Old answer" }, "old-token");
+          return yield* store.accounts;
+        }),
+      );
+      assert.deepStrictEqual(accounts, [{ ...ada, token: "new-token" }]);
+    }),
+  );
+
+  it.effect(
+    "of two saves for one account at the same time, each reports the token it replaced",
+    () =>
+      Effect.gen(function* () {
+        const file = makeMemoryFile();
+        const cipher = makeTestCipher();
+        const replaced = yield* withStore(
+          file,
+          (store) =>
+            Effect.gen(function* () {
+              yield* store.save(ada, "first-token");
+              // Saves now pause while encrypting, so the next ones wait their turn.
+              cipher.yieldOnEncrypt = true;
+              const results = yield* Effect.all(
+                [
+                  store.save(grace, "grace-token"),
+                  store.save(ada, "second-token"),
+                  store.save(ada, "third-token"),
+                ],
+                { concurrency: "unbounded" },
+              );
+              return results.slice(1).map((result) => result.replacedToken);
+            }),
+          cipher,
+        );
+        // Each token is replaced once, so each old session is ended once.
+        assert.sameMembers(replaced, ["first-token", "second-token"]);
+      }),
   );
 
   it.effect("drops a token only while it is still the account's token", () =>
@@ -143,7 +220,7 @@ describe("AccountStore", () => {
           Effect.gen(function* () {
             const before = yield* store.accounts;
             // Any write keeps the two entries it could not use.
-            yield* store.updateProfile({ ...ada, name: "Ada L." });
+            yield* store.updateProfile({ ...ada, name: "Ada L." }, "ada-token");
             return before;
           }),
         );
@@ -191,9 +268,29 @@ describe("AccountStore", () => {
       const file = fileWith([{ ...grace, encryptedToken: sealForTest("grace-token") }]);
       const before = file.contents;
       file.failRead = true;
-      const saved = yield* withStore(file, (store) => store.save(ada, "ada-token"));
-      assert.isUndefined(saved.replacedToken);
+      const result = yield* withStore(file, (store) =>
+        Effect.gen(function* () {
+          const saved = yield* store.save(ada, "ada-token");
+          return { saved, remembers: store.remembersAccounts };
+        }),
+      );
+      assert.isUndefined(result.saved.replacedToken);
+      // The window is told this run's sign-ins will not be remembered.
+      assert.isFalse(result.remembers);
       assert.strictEqual(file.contents, before);
+      assert.strictEqual(file.writes, 0);
+    }),
+  );
+
+  it.effect("says it will not remember accounts when an unreadable file cannot be set aside", () =>
+    Effect.gen(function* () {
+      const file = makeMemoryFile("{ this is not json");
+      file.failSetAside = true;
+      const remembers = yield* withStore(file, (store) =>
+        store.save(ada, "ada-token").pipe(Effect.as(store.remembersAccounts)),
+      );
+      assert.isFalse(remembers);
+      assert.strictEqual(file.contents, "{ this is not json");
       assert.strictEqual(file.writes, 0);
     }),
   );
@@ -223,4 +320,19 @@ describe("AccountStore", () => {
       assert.strictEqual(file.writes, 1);
     }),
   );
+});
+
+describe("isKeychainEncryption", () => {
+  it("trusts the macOS Keychain and Windows DPAPI when they are available", () => {
+    assert.isTrue(isKeychainEncryption("darwin", true));
+    assert.isTrue(isKeychainEncryption("win32", true));
+    assert.isFalse(isKeychainEncryption("darwin", false));
+  });
+
+  it("never trusts Linux, even with a secret store configured and encryption reported available", () => {
+    // Electron reports the configured store and `available` even when its
+    // encryptor fell back to a fixed key, so nothing on Linux proves real
+    // encryption.
+    assert.isFalse(isKeychainEncryption("linux", true));
+  });
 });

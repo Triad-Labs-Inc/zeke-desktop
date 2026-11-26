@@ -12,22 +12,43 @@ import { Context, Effect, Layer, Option, Ref, Schema, Semaphore } from "effect";
  * `AccountFile` do, so tests run it with an in-memory file and a test
  * cipher. `electronServices.ts` has the real ones.
  *
- * Without real encryption (Linux with no secret store falls back to a
- * fixed key), tokens stay in memory for this run only: the store neither
- * reads nor writes the file, so a file from a run that had a keychain is
- * left as it was. The window tells the person their accounts will not be
- * remembered.
+ * Without real encryption (see `isKeychainEncryption`), tokens stay in
+ * memory for this run only: the store neither reads nor writes the file, so
+ * a file from a run that had a keychain is left as it was. The same holds
+ * when the file exists but cannot be read or set aside. Either way
+ * `remembersAccounts` is `false`, and the window tells the person their
+ * accounts will not be remembered.
  *
  * Reading never fails the app. A file that is not ours is moved aside and
  * the store starts empty; an entry it cannot read, or a token it cannot
  * decrypt, is kept in the file as it was rather than dropped.
  */
 
+/**
+ * Whether `safeStorage`'s asynchronous API encrypts with a key the operating
+ * system keeps: the macOS Keychain or Windows DPAPI.
+ *
+ * Linux always answers `false`. There, when the configured secret store
+ * (GNOME's Secret Service, KWallet) does not answer, Electron 45's
+ * asynchronous encryptor quietly falls back to a key written in Chromium's
+ * source and still reports itself available. `getSelectedStorageBackend()`
+ * names the configured store, not the one in use, and no other API tells
+ * the two apart. So on Linux tokens stay in memory and are never written,
+ * even when a secret store is configured.
+ */
+export const isKeychainEncryption = (
+  platform: NodeJS.Platform,
+  asyncEncryptionAvailable: boolean,
+) => asyncEncryptionAvailable && (platform === "darwin" || platform === "win32");
+
 /** Encrypts session tokens with the operating system's keychain. */
 export class TokenCipher extends Context.Service<
   TokenCipher,
   {
-    /** Whether encryption is real, not a fixed-key fallback. */
+    /**
+     * Whether encryption is real, not a fixed-key fallback. `false` keeps
+     * every token in memory; see `isKeychainEncryption`.
+     */
     readonly isAvailable: Effect.Effect<boolean>;
     /** The encrypted text, as base64. */
     encrypt(plainText: string): Effect.Effect<string, TokenCipherFailed>;
@@ -142,7 +163,10 @@ const toStoredAccount = ({ id, name, email, token }: Entry): StoredAccount => ({
 export class AccountStore extends Context.Service<
   AccountStore,
   {
-    /** `false` when tokens last only until the app quits. */
+    /**
+     * `false` when tokens last only until the app quits: no real encryption,
+     * or a file this run may not write over.
+     */
     readonly remembersAccounts: boolean;
     /** Every account, in the order they were added. */
     readonly accounts: Effect.Effect<ReadonlyArray<StoredAccount>>;
@@ -155,16 +179,25 @@ export class AccountStore extends Context.Service<
       profile: Profile,
       token: string,
     ): Effect.Effect<{ readonly replacedToken: string | undefined }, AccountsNotSaved>;
-    /** Updates the name and email the server reported. */
-    updateProfile(profile: Profile): Effect.Effect<void, AccountsNotSaved>;
+    /**
+     * Updates the name and email the server reported for `token`. Only when
+     * the token is still the account's, so an answer about an old token
+     * never overwrites a newer sign-in's profile.
+     */
+    updateProfile(profile: Profile, token: string): Effect.Effect<void, AccountsNotSaved>;
     /**
      * Forgets an account's token but keeps the account, now signed out.
      * Only when the token is still `token`, so an answer about an old token
      * never drops a newer one.
      */
     dropToken(id: string, token: string): Effect.Effect<void, AccountsNotSaved>;
-    /** Forgets an account. The others stay as they are. */
-    remove(id: string): Effect.Effect<void, AccountsNotSaved>;
+    /**
+     * Forgets an account, and every record in the file with its id, if its
+     * token is still `token` (`undefined` for a signed-out account). A
+     * sign-in that replaced the token meanwhile keeps the account. The
+     * others stay as they are.
+     */
+    remove(id: string, token: string | undefined): Effect.Effect<void, AccountsNotSaved>;
   }
 >()("@zeke/desktop/AccountStore") {
   static readonly layer = Layer.effect(
@@ -173,18 +206,19 @@ export class AccountStore extends Context.Service<
       const cipher = yield* TokenCipher;
       const file = yield* AccountFile;
 
-      const remembersAccounts = yield* cipher.isAvailable;
-      if (!remembersAccounts) {
+      const encrypts = yield* cipher.isAvailable;
+      if (!encrypts) {
         yield* Effect.logWarning(
           "No operating system encryption for saved sign-ins: accounts stay in memory for this run.",
         );
       }
-      const loaded = remembersAccounts
+      const loaded = encrypts
         ? yield* load(cipher, file)
         : { contents: empty, ok: true, reEncrypt: false };
       // When the file could not be read at all, writing would replace
-      // whatever it holds, so this run keeps its accounts in memory.
-      const persists = remembersAccounts && loaded.ok;
+      // whatever it holds, so this run keeps its accounts in memory, and
+      // says so like a computer without a keychain.
+      const persists = encrypts && loaded.ok;
 
       const state = yield* Ref.make(loaded.contents);
       const lock = yield* Semaphore.make(1);
@@ -223,13 +257,11 @@ export class AccountStore extends Context.Service<
       );
 
       /** Applies `change` in memory, then saves; one change at a time. */
-      const change = (update: (entries: ReadonlyArray<Entry>) => ReadonlyArray<Entry>) =>
-        lock.withPermit(
-          Ref.update(state, (contents) => ({
-            ...contents,
-            entries: update(contents.entries),
-          })).pipe(Effect.andThen(persist)),
-        );
+      const change = (update: (contents: Contents) => Contents) =>
+        lock.withPermit(Ref.update(state, update).pipe(Effect.andThen(persist)));
+
+      const changeEntries = (update: (entries: ReadonlyArray<Entry>) => ReadonlyArray<Entry>) =>
+        change((contents) => ({ ...contents, entries: update(contents.entries) }));
 
       // A key change in the keychain asks for tokens to be encrypted again.
       if (loaded.reEncrypt) {
@@ -237,30 +269,34 @@ export class AccountStore extends Context.Service<
       }
 
       return AccountStore.of({
-        remembersAccounts,
+        remembersAccounts: persists,
 
         accounts: Ref.get(state).pipe(Effect.map(({ entries }) => entries.map(toStoredAccount))),
 
         save: (profile, token) =>
           Effect.gen(function* () {
-            const { entries } = yield* Ref.get(state);
-            const replacedToken = entries.find((entry) => entry.id === profile.id)?.token;
+            // Read inside the change, so a save running at the same time
+            // cannot make two saves report the same replaced token.
+            let replacedToken: string | undefined;
             const entry: Entry = { ...profile, token, encryptedToken: null };
-            yield* change((current) =>
-              current.some((existing) => existing.id === profile.id)
+            yield* changeEntries((current) => {
+              replacedToken = current.find((existing) => existing.id === profile.id)?.token;
+              return current.some((existing) => existing.id === profile.id)
                 ? current.map((existing) => (existing.id === profile.id ? entry : existing))
-                : [...current, entry],
-            );
+                : [...current, entry];
+            });
             return { replacedToken };
           }),
 
-        updateProfile: ({ id, name, email }) =>
-          change((entries) =>
-            entries.map((entry) => (entry.id === id ? { ...entry, name, email } : entry)),
+        updateProfile: ({ id, name, email }, token) =>
+          changeEntries((entries) =>
+            entries.map((entry) =>
+              entry.id === id && entry.token === token ? { ...entry, name, email } : entry,
+            ),
           ),
 
         dropToken: (id, token) =>
-          change((entries) =>
+          changeEntries((entries) =>
             entries.map((entry) =>
               entry.id === id && entry.token === token
                 ? { ...entry, token: undefined, encryptedToken: null }
@@ -268,11 +304,26 @@ export class AccountStore extends Context.Service<
             ),
           ),
 
-        remove: (id) => change((entries) => entries.filter((entry) => entry.id !== id)),
+        remove: (id, token) =>
+          change((contents) =>
+            contents.entries.some((entry) => entry.id === id && entry.token === token)
+              ? {
+                  entries: contents.entries.filter((entry) => entry.id !== id),
+                  // A damaged file can hold the same id twice; the copy was
+                  // set aside as unreadable. Remove it too, or it would come
+                  // back on the next start.
+                  unreadable: contents.unreadable.filter((raw) => !hasId(raw, id)),
+                }
+              : contents,
+          ),
       });
     }),
   );
 }
+
+/** Whether a record that did not decode still names the account `id`. */
+const hasId = (raw: unknown, id: string) =>
+  typeof raw === "object" && raw !== null && "id" in raw && raw.id === id;
 
 /**
  * Reads the file. `ok` is `false` when it could not be read at all, so

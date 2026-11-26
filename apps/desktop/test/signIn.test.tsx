@@ -54,6 +54,45 @@ describe("Sign-in in the main area", () => {
     expect(await screen.findByRole("button", { name: "Sign in with Google" })).toBeTruthy();
   });
 
+  it("offers no Cancel while the code is with the server", async () => {
+    stubZeke({ view: { ...emptyView, signIn: "finishing" } });
+    render(<App />);
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    expect(cancel.hasAttribute("disabled") || cancel.hasAttribute("data-disabled")).toBe(true);
+  });
+
+  it("does not paint a slow first answer over a newer pushed view", async () => {
+    const firstAnswer = Promise.withResolvers<typeof emptyView>();
+    const zeke = stubZeke({ view: waiting, getAccounts: () => firstAnswer.promise });
+    render(<App />);
+
+    // The check at start-up finishes and is pushed before the first answer.
+    act(() => zeke.push({ ...emptyView, accounts: [adaAccount] }));
+    expect(await screen.findByText("Nothing here yet")).toBeTruthy();
+    await act(async () => firstAnswer.resolve(waiting));
+    expect(screen.queryByRole("textbox", { name: "Paste code" })).toBeNull();
+    expect(screen.getByText("Nothing here yet")).toBeTruthy();
+  });
+
+  it("does not paint a slow action answer over a newer pushed view", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [{ ...adaAccount, status: "checking" }] },
+    });
+    const answer = Promise.withResolvers<typeof emptyView>();
+    window.zeke.checkAccounts = () => answer.promise;
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Accounts" }));
+    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
+    await user.click(within(dialog).getByRole("button", { name: "Check again" }));
+    act(() => zeke.push({ ...emptyView, accounts: [adaAccount] }));
+    await act(async () =>
+      answer.resolve({ ...emptyView, accounts: [{ ...adaAccount, status: "checking" }] }),
+    );
+    expect(within(dialog).getByRole("listitem").textContent).toContain("Signed in");
+  });
+
   it("shows a problem as a plain sentence", async () => {
     stubZeke({ view: { ...waiting, notice: "That code has expired or was already used." } });
     render(<App />);
@@ -78,7 +117,7 @@ describe("Sign-in in the main area", () => {
     const button = await screen.findByRole("button", { name: "Sign in with Google" });
     expect(button.hasAttribute("disabled") || button.hasAttribute("data-disabled")).toBe(true);
     expect(screen.getByText("This copy of Zeke has no server to sign in to yet.")).toBeTruthy();
-    expect(screen.getByText(/no keychain Zeke can use/)).toBeTruthy();
+    expect(screen.getByText(/cannot keep your sign-ins safely/)).toBeTruthy();
   });
 
   it("never shows the words token, session, PKCE or OAuth", async () => {

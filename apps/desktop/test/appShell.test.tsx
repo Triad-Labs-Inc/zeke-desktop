@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { HealthReportEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,7 +28,15 @@ describe("AppShell", () => {
     stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
     render(<App />);
 
-    expect(await screen.findByText("Nothing here yet")).toBeTruthy();
+    // "Nothing here yet" also shows before the accounts arrive, so first
+    // wait for the account itself.
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Accounts" }));
+    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
+    expect(await within(dialog).findByText("ada@test.invalid")).toBeTruthy();
+    await user.keyboard("{Escape}");
+
+    expect(screen.getByText("Nothing here yet")).toBeTruthy();
     expect(screen.getByText("Workspaces come next.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Sign in with Google" })).toBeNull();
   });

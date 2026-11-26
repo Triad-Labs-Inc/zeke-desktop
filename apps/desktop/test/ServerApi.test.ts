@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { NotSignedIn } from "@zeke/shared";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { codeChallengeFor, makeSignInSecrets } from "../src/main/accounts/pkce.ts";
 import { ServerApi } from "../src/main/accounts/ServerApi.ts";
 import { ada, makeFakeServer, scheme, serverAddress } from "./accountsFakes.ts";
@@ -131,6 +132,60 @@ describe("ServerApi.currentUser and signOut", () => {
       );
       assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "no-server" });
       assert.strictEqual(server.requests.length, 0);
+    }),
+  );
+});
+
+/** A response that sends its status and headers, then never sends its body. */
+const stalledResponse = (status: number, signal: AbortSignal | null | undefined) =>
+  new Response(
+    new ReadableStream({
+      start(controller) {
+        // Like a real `fetch`, aborting the request ends the body read.
+        signal?.addEventListener("abort", () => controller.error(signal.reason));
+      },
+    }),
+    { status, headers: { "content-type": "application/json" } },
+  );
+
+const stalledUnauthorized: typeof globalThis.fetch = async (_input, init) =>
+  stalledResponse(401, init?.signal);
+
+describe("ServerApi with a body that stalls", () => {
+  it.live("acts on a 401 without waiting for its body", () =>
+    Effect.gen(function* () {
+      const fetch = stalledUnauthorized;
+      const failure = yield* Effect.gen(function* () {
+        const api = yield* ServerApi;
+        return yield* api.currentUser("token");
+      }).pipe(
+        Effect.provide(ServerApi.layer({ serverAddress, scheme, fetch })),
+        Effect.flip,
+        Effect.timeoutOrElse({
+          duration: "2 seconds",
+          orElse: () => Effect.die(new Error("The 401 waited for its body")),
+        }),
+      );
+      assert.instanceOf(failure, NotSignedIn);
+    }),
+  );
+
+  it.effect("times out a 200 whose body never arrives, and cancels the read", () =>
+    Effect.gen(function* () {
+      let requestSignal: AbortSignal | null | undefined;
+      const fetch: typeof globalThis.fetch = async (_input, init) => {
+        requestSignal = init?.signal;
+        return stalledResponse(200, init?.signal);
+      };
+      const failure = yield* Effect.gen(function* () {
+        const api = yield* ServerApi;
+        const checking = yield* Effect.forkChild(api.currentUser("token").pipe(Effect.flip));
+        yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 1)));
+        yield* TestClock.adjust("15 seconds");
+        return yield* Fiber.join(checking);
+      }).pipe(Effect.provide(ServerApi.layer({ serverAddress, scheme, fetch })));
+      assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "timeout" });
+      assert.isTrue(requestSignal?.aborted);
     }),
   );
 });

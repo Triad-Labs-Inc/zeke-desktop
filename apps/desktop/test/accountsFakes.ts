@@ -31,6 +31,7 @@ export const makeMemoryFile = (contents?: string) => {
     contents,
     failRead: false,
     failWrite: false,
+    failSetAside: false,
     writes: 0,
     setAside: [] as Array<string>,
   };
@@ -51,9 +52,13 @@ export const makeMemoryFile = (contents?: string) => {
           file.writes += 1;
           return Effect.void;
         }),
-      setAside: Effect.sync(() => {
+      setAside: Effect.suspend(() => {
+        if (file.failSetAside) {
+          return Effect.fail(new AccountFileFailed({ operation: "set-aside" }));
+        }
         if (file.contents !== undefined) file.setAside.push(file.contents);
         file.contents = undefined;
+        return Effect.void;
       }),
     }),
   );
@@ -67,23 +72,29 @@ const sealedPrefix = "sealed:";
 /**
  * A cipher that only pretends: base64 of a prefix and the text, so a test
  * can tell sealed values apart and the plain token never appears in the
- * file. `available: false` is a computer with no keychain.
+ * file. `available: false` is a computer with no keychain. `yieldOnEncrypt`
+ * lets other fibers run in the middle of a save, as the real one does.
  */
 export const makeTestCipher = (options: { available?: boolean } = {}) => {
   const cipher = {
     available: options.available ?? true,
     reEncrypt: false,
     encryptions: 0,
+    yieldOnEncrypt: false,
   };
   const layer = Layer.succeed(
     TokenCipher,
     TokenCipher.of({
       isAvailable: Effect.sync(() => cipher.available),
       encrypt: (plainText) =>
-        Effect.sync(() => {
-          cipher.encryptions += 1;
-          return Buffer.from(sealedPrefix + plainText).toString("base64");
-        }),
+        (cipher.yieldOnEncrypt ? Effect.yieldNow : Effect.void).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              cipher.encryptions += 1;
+              return Buffer.from(sealedPrefix + plainText).toString("base64");
+            }),
+          ),
+        ),
       decrypt: (encrypted) => {
         const text = Buffer.from(encrypted, "base64").toString("utf8");
         return text.startsWith(sealedPrefix)

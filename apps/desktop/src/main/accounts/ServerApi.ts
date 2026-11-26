@@ -115,16 +115,21 @@ const makeServerApi = ({
 }): ServerApi["Service"] => {
   const origin = `${scheme}:/`;
 
-  /** Sends one request and reads its JSON body, if it has one. */
+  /**
+   * Sends one request and, for a 200, reads its JSON body. Every other
+   * answer is decided by its status alone, so a body that stalls cannot
+   * delay acting on a 401. The request and the body read are one promise
+   * under one abort signal, so the timeout cancels both.
+   */
   const send = (path: string, init: RequestOptions) =>
     Effect.gen(function* () {
       if (serverAddress === undefined) {
         return yield* new ServerUnreachable({ reason: "no-server" });
       }
       const url = new URL(path, serverAddress);
-      const response = yield* Effect.tryPromise({
-        try: (signal) =>
-          fetch(url, {
+      return yield* Effect.tryPromise({
+        try: async (signal): Promise<{ readonly status: number; readonly body: unknown }> => {
+          const response = await fetch(url, {
             method: init.method,
             headers: { origin, accept: "application/json", ...init.headers },
             ...(init.body === undefined ? {} : { body: init.body }),
@@ -132,14 +137,18 @@ const makeServerApi = ({
             // A redirect could carry the bearer token somewhere else.
             redirect: "error",
             signal,
-          }),
+          });
+          if (response.status !== 200) {
+            // Not read, so let it go.
+            response.body?.cancel().catch(() => {});
+            return { status: response.status, body: undefined };
+          }
+          // A body that is not JSON is treated like no body.
+          const body: unknown = await response.json().catch(() => undefined);
+          return { status: response.status, body };
+        },
         catch: () => new ServerUnreachable({ reason: "network" }),
       });
-      // A body that is not JSON is treated like no body; the status decides.
-      const body = yield* Effect.promise((): Promise<unknown> =>
-        response.json().catch(() => undefined),
-      );
-      return { status: response.status, body };
     }).pipe(
       Effect.timeoutOrElse({
         duration: requestTimeout,
@@ -205,6 +214,10 @@ const makeServerApi = ({
       send(signOutPath, jsonPost("{}", bearer(token))).pipe(
         Effect.flatMap(({ status }) => {
           // 401: the session had already ended, which is what we wanted.
+          // Known limit: Better Auth answers 200 even when deleting the
+          // session failed in its database. The app forgets the token either
+          // way, so this computer cannot use it again; the session then ends
+          // when it expires.
           if (status === 200 || status === 401) {
             return Effect.void;
           }

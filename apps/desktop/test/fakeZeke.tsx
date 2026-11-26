@@ -46,6 +46,8 @@ export function stubZeke(
   options: {
     view?: AccountsViewEncoded;
     getHealthReport?: ZekeApi["getHealthReport"];
+    /** Answers the first ask for the accounts; defaults to the current view. */
+    getAccounts?: ZekeApi["getAccounts"];
     /** The view each call answers with; defaults to the current one. */
     answer?: Partial<Record<AccountsCall, AccountsViewEncoded>>;
   } = {},
@@ -62,7 +64,7 @@ export function stubZeke(
 
   const zeke: ZekeApi = {
     getHealthReport: options.getHealthReport ?? (() => Promise.resolve(report)),
-    getAccounts: () => Promise.resolve(current),
+    getAccounts: options.getAccounts ?? (() => Promise.resolve(current)),
     startSignIn: () => respond("startSignIn"),
     cancelSignIn: () => respond("cancelSignIn"),
     pasteSignInCode: (code) => respond("pasteSignInCode", code),

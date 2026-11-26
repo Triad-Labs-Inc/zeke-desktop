@@ -24,6 +24,38 @@ export type AccountsIpcHandlers = Record<
   (input: unknown) => Effect.Effect<AccountsViewEncoded>
 >;
 
+/** What `index.ts` learns about the frame that sent an IPC call. */
+export interface IpcSender {
+  /** The call came from the main frame of one of the app's windows. */
+  readonly isAppWindowMainFrame: boolean;
+  /** That frame's address; `undefined` when the frame is gone. */
+  readonly frameUrl: string | undefined;
+}
+
+/**
+ * Whether an account call may be answered. Only our own page, in the main
+ * frame of our own window, may ask: should anything else ever load in a
+ * window or a frame (a bug, or a page that slips past the navigation
+ * guard), it gets no account actions. `appPageUrl` is the page the window
+ * loads: the dev server's address in development, the packaged `file:`
+ * page otherwise.
+ */
+export const isAppSender = (sender: IpcSender, appPageUrl: string) => {
+  if (!sender.isAppWindowMainFrame || sender.frameUrl === undefined) {
+    return false;
+  }
+  try {
+    const frame = new URL(sender.frameUrl);
+    const app = new URL(appPageUrl);
+    // Any `file:` origin is the same opaque "null", so compare the path.
+    return app.protocol === "file:"
+      ? frame.protocol === "file:" && frame.pathname === app.pathname
+      : frame.origin === app.origin;
+  } catch {
+    return false;
+  }
+};
+
 export const makeAccountsIpcHandlers = Effect.gen(function* () {
   const accounts = yield* Accounts;
 

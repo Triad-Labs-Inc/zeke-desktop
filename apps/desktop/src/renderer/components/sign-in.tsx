@@ -16,15 +16,18 @@ export function Notice({ text }: { text: string | null }) {
   );
 }
 
-/** Said when the app cannot keep sign-ins between runs. */
+/**
+ * Said when the app cannot keep sign-ins between runs: no keychain it can
+ * trust (always on Linux), or an accounts file it could not read.
+ */
 export function NotRememberedNote({ accounts }: { accounts: AccountsController }) {
   if (accounts.view === undefined || accounts.view.remembersAccounts) {
     return null;
   }
   return (
     <p className="text-xs/[18px] text-muted-foreground">
-      This computer has no keychain Zeke can use, so you will need to sign in again each time you
-      open Zeke.
+      Zeke cannot keep your sign-ins safely on this computer, so you will need to sign in again each
+      time you open Zeke.
     </p>
   );
 }
@@ -115,7 +118,12 @@ export function PendingSignIn({ accounts }: { accounts: AccountsController }) {
         </div>
       </form>
       <div>
-        <Button variant="ghost" onClick={() => accounts.act(() => window.zeke.cancelSignIn())}>
+        {/* Once the code is with the server, cancelling would only wait for it. */}
+        <Button
+          variant="ghost"
+          disabled={finishing}
+          onClick={() => accounts.act(() => window.zeke.cancelSignIn())}
+        >
           Cancel
         </Button>
       </div>

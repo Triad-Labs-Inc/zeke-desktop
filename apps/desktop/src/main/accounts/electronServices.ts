@@ -2,10 +2,17 @@ import { AccountsView } from "@zeke/shared";
 import { BrowserWindow, safeStorage, shell } from "electron";
 import { Effect, Layer, Schema } from "effect";
 import { Buffer } from "node:buffer";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { readFile, rename } from "node:fs/promises";
 import { IpcChannel } from "../../ipc.ts";
 import { AccountsListener, BrowserNotOpened, SystemBrowser } from "./Accounts.ts";
-import { AccountFile, AccountFileFailed, TokenCipher, TokenCipherFailed } from "./AccountStore.ts";
+import {
+  AccountFile,
+  AccountFileFailed,
+  isKeychainEncryption,
+  TokenCipher,
+  TokenCipherFailed,
+} from "./AccountStore.ts";
+import { writePrivateFile } from "./privateFile.ts";
 
 /**
  * The Electron and Node implementations of the accounts services. This is
@@ -15,25 +22,20 @@ import { AccountFile, AccountFileFailed, TokenCipher, TokenCipherFailed } from "
  */
 
 /**
- * `safeStorage`'s asynchronous API: the macOS Keychain, Windows DPAPI, or a
- * Linux secret store. (The synchronous functions are deprecated in Electron
- * 45 and print warnings.)
+ * `safeStorage`'s asynchronous API: the macOS Keychain or Windows DPAPI.
+ * (The synchronous functions are deprecated in Electron 45 and print
+ * warnings.)
  *
- * On Linux without a secret store Electron falls back to `basic_text`, a
- * key written in Electron's source, which protects nothing. That counts as
- * no encryption: the store then keeps tokens in memory only.
+ * On Linux it is never counted as available, because Electron cannot say
+ * whether it encrypts with the secret store or with a fixed fallback key
+ * (see `isKeychainEncryption`). The store then keeps tokens in memory only
+ * and never calls `encrypt`.
  */
 export const electronTokenCipher = Layer.succeed(
   TokenCipher,
   TokenCipher.of({
     isAvailable: Effect.promise(() => safeStorage.isAsyncEncryptionAvailable()).pipe(
-      Effect.map(
-        (available) =>
-          available &&
-          !(
-            process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text"
-          ),
-      ),
+      Effect.map((available) => isKeychainEncryption(process.platform, available)),
       Effect.orElseSucceed(() => false),
     ),
     encrypt: (plainText) =>
@@ -74,14 +76,7 @@ export const electronAccountFile = (filePath: string) =>
       }),
       write: (contents) =>
         Effect.tryPromise({
-          // Write a temporary file and rename it over the old one, so a
-          // crash mid-write never leaves half a file. Only this user may
-          // read it.
-          try: async () => {
-            const temporaryPath = `${filePath}.tmp`;
-            await writeFile(temporaryPath, contents, { encoding: "utf8", mode: 0o600 });
-            await rename(temporaryPath, filePath);
-          },
+          try: () => writePrivateFile(filePath, contents),
           catch: () => new AccountFileFailed({ operation: "write" }),
         }),
       setAside: Effect.tryPromise({

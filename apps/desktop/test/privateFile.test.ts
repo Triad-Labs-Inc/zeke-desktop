@@ -1,0 +1,46 @@
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { writePrivateFile } from "../src/main/accounts/privateFile.ts";
+
+let folder = "";
+
+beforeEach(async () => {
+  folder = await mkdtemp(path.join(tmpdir(), "zeke-private-file-"));
+});
+
+afterEach(async () => {
+  await rm(folder, { recursive: true, force: true });
+});
+
+describe("writePrivateFile", () => {
+  it.skipIf(process.platform === "win32")(
+    "writes a file only this user can read, whatever lies at the old temporary path",
+    async () => {
+      const target = path.join(folder, "accounts.json");
+      const elsewhere = path.join(folder, "elsewhere.txt");
+      await writeFile(elsewhere, "untouched", { mode: 0o644 });
+      // What an older version's fixed temporary name could meet: a link to
+      // another file, which a plain write would follow.
+      await symlink(elsewhere, `${target}.tmp`);
+
+      await writePrivateFile(target, "secret contents");
+
+      expect(await readFile(target, "utf8")).toBe("secret contents");
+      expect((await stat(target)).mode & 0o777).toBe(0o600);
+      expect(await readFile(elsewhere, "utf8")).toBe("untouched");
+    },
+  );
+
+  it("leaves no temporary file behind when the write fails", async () => {
+    // A folder at the target makes the rename fail.
+    const target = path.join(folder, "accounts.json");
+    await mkdir(target);
+
+    await expect(writePrivateFile(target, "contents")).rejects.toThrow(
+      /EISDIR|EEXIST|ENOTEMPTY|EPERM/,
+    );
+    expect(await readdir(folder)).toEqual(["accounts.json"]);
+  });
+});
