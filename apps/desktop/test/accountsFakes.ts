@@ -326,7 +326,7 @@ export const accountsLayer = (
 };
 
 /** Lets the fake server's promises and forked fibers run. */
-const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 1)));
+export const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 1)));
 
 /** Waits until the view satisfies `done`, letting background work run. */
 export const waitForView = (done: (view: AccountsView) => boolean) =>

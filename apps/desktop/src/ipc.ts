@@ -13,18 +13,22 @@ export const IpcChannel = {
   accountsChanged: "accounts:changed",
 } as const;
 
-/** The channels the window invokes for accounts; each answers with the new view. */
-export type AccountsChannel = (typeof IpcChannel)[
-  "getAccounts" | "startSignIn" | "cancelSignIn" | "pasteSignInCode" | "checkAccounts" | "signOut"];
-
-export const accountsChannels: ReadonlyArray<AccountsChannel> = [
+/**
+ * The channels the window invokes for accounts; each answers with the new
+ * view. `AccountsChannel` is derived from this list, so a channel added
+ * here must also get a handler (`AccountsIpcHandlers` is keyed by it) and
+ * none can have a handler without being registered.
+ */
+export const accountsChannels = [
   IpcChannel.getAccounts,
   IpcChannel.startSignIn,
   IpcChannel.cancelSignIn,
   IpcChannel.pasteSignInCode,
   IpcChannel.checkAccounts,
   IpcChannel.signOut,
-];
+] as const;
+
+export type AccountsChannel = (typeof accountsChannels)[number];
 
 /**
  * What the preload script exposes to the window as `window.zeke`. Account

@@ -89,11 +89,19 @@ export class AccountFileFailed extends Schema.TaggedError<
 >()("AccountFileFailed", { operation: Schema.Literals(["read", "write", "set-aside"]) }) {}
 
 /**
- * Every change applies in memory, for this run, even when it cannot be
- * written to the file. `saved` says whether it reached the file.
+ * Every change applies in memory, for this run. `persisted` says what
+ * happened to the file:
+ *
+ * - `written`: the file has the change. A token that could not be encrypted
+ *   was left out (its account then needs a new sign-in next run); that is
+ *   logged.
+ * - `memory-only`: this run does not write the file at all (no real
+ *   encryption, or a file it may not write over), as the window already
+ *   says through `remembersAccounts`.
+ * - `failed`: the file should have been written and was not.
  */
-export interface Saved {
-  readonly saved: boolean;
+export interface Persisted {
+  readonly persisted: "written" | "memory-only" | "failed";
 }
 
 /** One account as the rest of the main process sees it. */
@@ -138,6 +146,10 @@ const decodeFileEntry = Schema.decodeUnknownOption(FileEntry);
  * `null` with a `token` means the token is new and still to be encrypted.
  * A `token` of `undefined` with an `encryptedToken` is a token this
  * computer could not decrypt: it is written back unchanged.
+ *
+ * `oldEncryptedToken` is the loaded value of a token the keychain asked to
+ * encrypt again. It still decrypts, so it is written back if encrypting
+ * again fails. Any change to the token clears it.
  */
 interface Entry {
   readonly id: string;
@@ -145,6 +157,7 @@ interface Entry {
   readonly email: string;
   readonly token: string | undefined;
   readonly encryptedToken: string | null;
+  readonly oldEncryptedToken: string | null;
 }
 
 interface Contents {
@@ -180,19 +193,19 @@ export class AccountStore extends Context.Service<
     save(
       profile: Profile,
       token: string,
-    ): Effect.Effect<{ readonly replacedToken: string | undefined } & Saved>;
+    ): Effect.Effect<{ readonly replacedToken: string | undefined } & Persisted>;
     /**
      * Updates the name and email the server reported for `token`. Only when
      * the token is still the account's, so an answer about an old token
      * never overwrites a newer sign-in's profile.
      */
-    updateProfile(profile: Profile, token: string): Effect.Effect<Saved>;
+    updateProfile(profile: Profile, token: string): Effect.Effect<Persisted>;
     /**
      * Forgets an account's token but keeps the account, now signed out.
      * Only when the token is still `token`, so an answer about an old token
      * never drops a newer one.
      */
-    dropToken(id: string, token: string): Effect.Effect<Saved>;
+    dropToken(id: string, token: string): Effect.Effect<Persisted>;
     /**
      * Forgets an account, and every record in the file with its id, unless
      * it now holds a token other than `token` (`undefined` for a signed-out
@@ -200,7 +213,7 @@ export class AccountStore extends Context.Service<
      * account, while a token dropped meanwhile does not. The others stay as
      * they are.
      */
-    remove(id: string, token: string | undefined): Effect.Effect<Saved>;
+    remove(id: string, token: string | undefined): Effect.Effect<Persisted>;
   }
 >()("@zeke/desktop/AccountStore") {
   static readonly layer = Layer.effect(
@@ -228,25 +241,28 @@ export class AccountStore extends Context.Service<
 
       /**
        * Encrypts a token that is not encrypted yet. When that fails, the
-       * entry stays as it is: the file then gets it without a token, as an
-       * account that needs a new sign-in, so other changes still reach the
-       * file, and the next write tries again.
+       * entry stays as it is, so the next write tries again, and the file
+       * gets its old encrypted value if it has one, or no token: other
+       * changes still reach the file.
        */
       const encryptNewToken = (entry: Entry) =>
         entry.token !== undefined && entry.encryptedToken === null
           ? cipher.encrypt(entry.token).pipe(
               Effect.map((encryptedToken) => ({
-                entry: { ...entry, encryptedToken },
-                encrypted: true,
+                entry: { ...entry, encryptedToken, oldEncryptedToken: null },
+                tokenLeftOut: false,
               })),
-              Effect.orElseSucceed(() => ({ entry, encrypted: false })),
+              Effect.orElseSucceed(() => ({
+                entry,
+                tokenLeftOut: entry.oldEncryptedToken === null,
+              })),
             )
-          : Effect.succeed({ entry, encrypted: true });
+          : Effect.succeed({ entry, tokenLeftOut: false });
 
-      /** Writes the whole file from memory. Returns whether all of it was saved. */
+      /** Writes the whole file from memory. */
       const persist = Effect.gen(function* () {
         if (!persists) {
-          return false;
+          return "memory-only" as const;
         }
         const contents = yield* Ref.get(state);
         const results = yield* Effect.forEach(contents.entries, encryptNewToken);
@@ -256,20 +272,21 @@ export class AccountStore extends Context.Service<
           id: entry.id,
           name: entry.name,
           email: entry.email,
-          encryptedToken: entry.encryptedToken,
+          encryptedToken: entry.encryptedToken ?? entry.oldEncryptedToken,
         }));
         yield* file.write(
           JSON.stringify({ version: 1, accounts: [...fileEntries, ...contents.unreadable] }),
         );
-        const allEncrypted = results.every((result) => result.encrypted);
-        if (!allEncrypted) {
-          yield* Effect.logWarning("A sign-in could not be encrypted; it was saved without it.");
+        if (results.some((result) => result.tokenLeftOut)) {
+          yield* Effect.logWarning(
+            "A session token could not be encrypted; its account was saved signed out.",
+          );
         }
-        return allEncrypted;
+        return "written" as const;
       }).pipe(
         Effect.catch((error) =>
           Effect.logWarning(`Saving the accounts failed (${error.operation})`).pipe(
-            Effect.as(false),
+            Effect.as("failed" as const),
           ),
         ),
       );
@@ -277,7 +294,7 @@ export class AccountStore extends Context.Service<
       /**
        * Applies `update` in memory, then saves; one change at a time.
        * `update` returns what the change reports and the new contents; the
-       * result adds whether the change reached the file.
+       * result adds what happened to the file.
        */
       const modifyContents = <A extends object>(
         update: (contents: Contents) => readonly [A, Contents],
@@ -285,13 +302,19 @@ export class AccountStore extends Context.Service<
         lock.withPermit(
           Effect.gen(function* () {
             const result = yield* Ref.modify(state, update);
-            const saved = yield* persist;
-            return { ...result, saved };
+            const persisted = yield* persist;
+            return { ...result, persisted };
           }),
         );
 
+      /** A change with nothing to report besides what happened to the file. */
+      const nothingElse = {};
+
       const modifyEntries = (update: (entries: ReadonlyArray<Entry>) => ReadonlyArray<Entry>) =>
-        modifyContents((contents) => [{}, { ...contents, entries: update(contents.entries) }]);
+        modifyContents((contents) => [
+          nothingElse,
+          { ...contents, entries: update(contents.entries) },
+        ]);
 
       // A key change in the keychain asks for tokens to be encrypted again.
       if (loaded.reEncrypt) {
@@ -305,7 +328,12 @@ export class AccountStore extends Context.Service<
 
         save: (profile, token) =>
           modifyContents((contents) => {
-            const entry: Entry = { ...profile, token, encryptedToken: null };
+            const entry: Entry = {
+              ...profile,
+              token,
+              encryptedToken: null,
+              oldEncryptedToken: null,
+            };
             const existing = contents.entries.find((known) => known.id === profile.id);
             const entries =
               existing === undefined
@@ -325,7 +353,7 @@ export class AccountStore extends Context.Service<
           modifyEntries((entries) =>
             entries.map((entry) =>
               entry.id === id && entry.token === token
-                ? { ...entry, token: undefined, encryptedToken: null }
+                ? { ...entry, token: undefined, encryptedToken: null, oldEncryptedToken: null }
                 : entry,
             ),
           ),
@@ -336,10 +364,10 @@ export class AccountStore extends Context.Service<
             // A dropped token is the same token having died; only a
             // different one, from a newer sign-in, keeps the account.
             if (entry !== undefined && entry.token !== undefined && entry.token !== token) {
-              return [{}, contents];
+              return [nothingElse, contents];
             }
             return [
-              {},
+              nothingElse,
               {
                 entries: contents.entries.filter((known) => known.id !== id),
                 // A damaged file can hold the same id twice; the copy was set
@@ -407,6 +435,7 @@ const load = (cipher: TokenCipher["Service"], file: AccountFile["Service"]) =>
         token: Option.isSome(decrypted) ? decrypted.value.plainText : undefined,
         // `null` makes the next write encrypt the token again.
         encryptedToken: shouldReEncrypt ? null : encryptedToken,
+        oldEncryptedToken: shouldReEncrypt ? encryptedToken : null,
       });
     }
     if (unreadable.length > 0) {

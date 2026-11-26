@@ -319,7 +319,7 @@ describe("AccountStore", () => {
         }),
       );
       // The change applied, so the replaced token is still reported.
-      assert.deepStrictEqual(result.saved, { replacedToken: "first-token", saved: false });
+      assert.deepStrictEqual(result.saved, { replacedToken: "first-token", persisted: "failed" });
       assert.deepStrictEqual(result.accounts, [{ ...ada, token: "second-token" }]);
     }),
   );
@@ -340,8 +340,9 @@ describe("AccountStore", () => {
           }),
         cipher,
       );
-      assert.isFalse(results.addAda.saved);
-      assert.isFalse(results.removeGrace.saved);
+      // Both writes happened; only Ada's token was left out of the file.
+      assert.strictEqual(results.addAda.persisted, "written");
+      assert.strictEqual(results.removeGrace.persisted, "written");
       // This run keeps Ada's token; the file has her without it, and no Grace.
       assert.deepStrictEqual(results.accounts, [{ ...ada, token: "ada-token" }]);
       const written: unknown = JSON.parse(file.contents ?? "");
@@ -357,6 +358,22 @@ describe("AccountStore", () => {
       yield* withStore(file, (store) => store.accounts, cipher);
       assert.strictEqual(cipher.encryptions, 1);
       assert.strictEqual(file.writes, 1);
+    }),
+  );
+
+  it.effect("keeps the old encrypted token when encrypting it again fails", () =>
+    Effect.gen(function* () {
+      const original = sealForTest("ada-token");
+      const file = fileWith([{ ...ada, encryptedToken: original }]);
+      const cipher = makeTestCipher();
+      cipher.reEncrypt = true;
+      cipher.refuseToEncrypt = "ada-token";
+      yield* withStore(file, (store) => store.save(grace, "grace-token"), cipher);
+      assert.include(file.contents ?? "", original);
+
+      // The next run, with the keychain working again, still has Ada signed in.
+      const accounts = yield* withStore(file, (store) => store.accounts);
+      assert.deepStrictEqual(accounts[0], { ...ada, token: "ada-token" });
     }),
   );
 });

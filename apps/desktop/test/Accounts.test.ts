@@ -12,6 +12,7 @@ import {
   makeWorld,
   requestUrl,
   sealForTest,
+  settle,
   type TestWorld,
   waitForView,
 } from "./accountsFakes.ts";
@@ -571,6 +572,9 @@ describe("A token that answers for someone else", () => {
       const view = yield* run(world, (accounts) =>
         Effect.gen(function* () {
           yield* accounts.completeSignIn(yield* signInAs(world, accounts, ada));
+          // Let the session-ending work forked in the background run.
+          yield* settle;
+          yield* settle;
           return yield* accounts.view;
         }),
       );
@@ -762,7 +766,14 @@ describe("Signing out", () => {
       const view = yield* run(world, (accounts) =>
         Effect.gen(function* () {
           yield* accounts.completeSignIn(yield* signInAs(world, accounts, ada));
-          return yield* accounts.view;
+          const signedIn = yield* accounts.view;
+          // Not writing the file is expected here, so no problem is shown.
+          assert.isNull(signedIn.notice, "after signing in");
+          yield* accounts.checkAccounts;
+          assert.isNull((yield* accounts.view).notice, "after a check");
+          yield* accounts.signOut(ada.id);
+          assert.isNull((yield* accounts.view).notice, "after signing out");
+          return signedIn;
         }),
       );
       assert.isFalse(view.remembersAccounts);

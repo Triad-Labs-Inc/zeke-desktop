@@ -19,7 +19,7 @@ import {
   startChecks,
   statusOf,
 } from "./accountChecks.ts";
-import { AccountStore, type Saved, type StoredAccount } from "./AccountStore.ts";
+import { AccountStore, type Persisted, type StoredAccount } from "./AccountStore.ts";
 import { makeSignInSecrets, type SignInSecrets } from "./pkce.ts";
 import { ServerApi, type ServerUnreachable, SignInCodeRejected } from "./ServerApi.ts";
 import type { SignInCodeContents } from "./signInCode.ts";
@@ -228,7 +228,7 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
 
     // Every change to the sign-in or to the checks goes through these, which
     // tell the window. (`modify…` returns a value, `update…` does not.) A
-    // store change is always followed by `reportSaved`, which does too.
+    // store change is always followed by `reportPersisted`, which does too.
     const updateFlow = (update: (state: SignInFlow) => SignInFlow) =>
       Ref.update(flow, update).pipe(Effect.andThen(publish));
     const modifyChecks = <A>(modify: (state: AccountChecks) => readonly [A, AccountChecks]) =>
@@ -242,26 +242,33 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
       updateFlow((state) => ({ ...state, signIn: idle, notice }));
 
     /**
-     * Tells the window about a store change. One that applied but did not
-     * reach the file still holds for this run; the notice says so.
+     * Tells the window about a store change. One that should have reached
+     * the file and did not still holds for this run; the notice says so.
      */
-    const reportSaved = ({ saved }: Saved) =>
-      updateFlow((state) => (saved ? state : { ...state, notice: notices.notSaved }));
+    const reportPersisted = ({ persisted }: Persisted) =>
+      updateFlow((state) =>
+        persisted === "failed" ? { ...state, notice: notices.notSaved } : state,
+      );
 
     /**
-     * Ends a token's session on the server; failures are logged. A token
-     * that answered for someone else is never sent: that would end the
-     * other person's session.
+     * Decides now how to end a token's session on the server, and returns
+     * that call (failures are logged) for the caller to run, at once or in
+     * the background. A token that answered for someone else is never
+     * sent: that would end the other person's session. Deciding before the
+     * caller forgets the token is what keeps that rule.
      */
     const endSessionOnServer = (token: string) =>
-      Effect.gen(function* () {
-        if (isWrongAccount(yield* Ref.get(checks), token)) {
-          return;
-        }
-        yield* server
-          .signOut(token)
-          .pipe(Effect.catch((error) => Effect.logWarning(`Signing out failed: ${error.reason}`)));
-      });
+      Ref.get(checks).pipe(
+        Effect.map((known) =>
+          isWrongAccount(known, token)
+            ? Effect.void
+            : server
+                .signOut(token)
+                .pipe(
+                  Effect.catch((error) => Effect.logWarning(`Signing out failed: ${error.reason}`)),
+                ),
+        ),
+      );
 
     /** Clears the pending sign-in `state` when its time is up. */
     const expire = (state: string) =>
@@ -339,28 +346,31 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
         }
 
         const { token, user } = exchanged.success;
-        const { replacedToken, saved } = yield* store.save(user, token);
+        const { replacedToken, persisted } = yield* store.save(user, token);
         // Signing in again as the same person replaced a token: end its
         // session in the background, and forget it.
         if (replacedToken !== undefined) {
-          yield* Effect.forkIn(endSessionOnServer(replacedToken), scope);
+          const endReplacedSession = yield* endSessionOnServer(replacedToken);
           yield* updateChecks((state) => forget(state, replacedToken));
+          yield* Effect.forkIn(endReplacedSession, scope);
         }
         yield* updateChecks((state) => markSignedIn(state, token));
-        return yield* updateFlow((state) => ({
+        yield* updateFlow((state) => ({
           ...state,
           signIn: idle,
           finishedState: pending.secrets.state,
-          notice: saved ? null : notices.notSaved,
+          notice: null,
         }));
+        return yield* reportPersisted({ persisted });
       }).pipe(Semaphore.withPermit(signInLock));
 
     /** Records a check's answer; returns whether it was still the latest. */
     const recordAnswer = (token: string, check: number, status: "signed-in" | "unreachable") =>
-      modifyChecks((state) => {
-        const next = finishCheck(state, token, check, status);
-        return [next !== state, next] as const;
-      });
+      modifyChecks((state) =>
+        isLatestCheck(state, token, check)
+          ? ([true, finishCheck(state, token, check, status)] as const)
+          : ([false, state] as const),
+      );
 
     const checkAccount = ({ account, check }: { account: AccountWithToken; check: number }) =>
       Effect.gen(function* () {
@@ -374,7 +384,7 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
         if (Result.isSuccess(answer) && answer.success.id === account.id) {
           // Only the latest check's profile is kept, as with its status.
           if (yield* recordAnswer(account.token, check, "signed-in")) {
-            yield* reportSaved(yield* store.updateProfile(answer.success, account.token));
+            yield* reportPersisted(yield* store.updateProfile(answer.success, account.token));
           }
           return;
         }
@@ -389,7 +399,7 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
           // A dead session never comes back, so a 401 applies whatever other
           // checks answered since, as long as the account still holds this
           // token (the store checks that).
-          yield* reportSaved(yield* store.dropToken(account.id, account.token));
+          yield* reportPersisted(yield* store.dropToken(account.id, account.token));
           yield* updateChecks((state) => forget(state, account.token));
           return;
         }
@@ -418,10 +428,10 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
         // The account is forgotten here even when the server cannot be
         // reached; its session then ends when it expires.
         if (token !== undefined) {
-          yield* endSessionOnServer(token);
+          yield* yield* endSessionOnServer(token);
         }
         // Kept only if a sign-in gave the account a different token meanwhile.
-        yield* reportSaved(yield* store.remove(accountId, token));
+        yield* reportPersisted(yield* store.remove(accountId, token));
         yield* updateChecks((state) => forget(state, token));
       });
 
