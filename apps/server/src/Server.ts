@@ -26,6 +26,12 @@ export default class Server extends Cloudflare.Worker<Server>()(
     // URL. `strictPort` fails `alchemy dev` when 1337 is taken, in place of
     // quietly moving to the next free port.
     dev: { port: 1337, strictPort: true },
+    // First-days check: the bundled script of the desktop sign-in page
+    // (`checks/auth/signInPage/`). Build it first with
+    // `pnpm --filter @zeke/server build`. The path is relative to the
+    // repository root, where `alchemy` runs. A request that matches a file
+    // here is answered with the file and never reaches `fetch` below.
+    assets: "apps/server/out/sign-in-page",
   },
   Effect.gen(function* () {
     // Throwaway first-days checks: the CheckRoom Durable Object, an R2

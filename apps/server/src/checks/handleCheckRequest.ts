@@ -2,7 +2,9 @@ import type * as Cloudflare from "@alchemy.run/cloudflare";
 import { Effect, Option } from "effect";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { desktopSignInPath } from "@zeke/shared";
 import { authCheckPage } from "./auth/authCheckPage.ts";
+import { desktopSignInPage } from "./auth/signInPage/desktopSignInPage.ts";
 import type CheckRoom from "./CheckRoom.ts";
 import { type CheckQueueMessage, queueResultKey } from "./CheckStorage.ts";
 import { handleDbCheck } from "./db/handleDbCheck.ts";
@@ -23,6 +25,8 @@ import { callSlackApiTest } from "./SlackApiTest.ts";
  * - `GET` or `POST /check/db` queries the local Postgres (`alchemy dev` only).
  * - `GET /check/auth` is a page for signing in with Google in a browser
  *   (`alchemy dev` only). Better Auth itself answers under `/api/auth/*`.
+ * - `GET /check/desktop-sign-in` is the page the desktop app opens in the
+ *   system browser to sign in (`alchemy dev` only).
  */
 
 /** The `CheckRoom` namespace the Worker gets by yielding the class. */
@@ -94,6 +98,12 @@ export const handleCheckRequest = Effect.fn(function* (
 
   if (pathname === "/check/auth") {
     return bindings.devOnly === undefined ? noDatabase() : HttpServerResponse.html(authCheckPage);
+  }
+
+  if (pathname === desktopSignInPath) {
+    return bindings.devOnly === undefined
+      ? noDatabase()
+      : HttpServerResponse.html(desktopSignInPage);
   }
 
   if (pathname === "/check/secrets") {

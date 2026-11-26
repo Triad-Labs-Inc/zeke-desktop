@@ -1,6 +1,8 @@
 import { BetterAuth } from "@alchemy.run/better-auth";
 import { Drizzle } from "@alchemy.run/better-auth/Drizzle";
 import type * as Cloudflare from "@alchemy.run/cloudflare";
+import { electron } from "@better-auth/electron";
+import { desktopTrustedOrigins } from "@zeke/shared";
 import { bearer } from "better-auth/plugins";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Effect, Redacted } from "effect";
@@ -76,6 +78,9 @@ export const makeCheckAuth = (
       google: {
         clientId: Redacted.value(secrets.googleClientId),
         clientSecret: Redacted.value(secrets.googleClientSecret),
+        // Google shows its account picker every time, so "Add account" in
+        // the desktop app can choose a second Google account.
+        prompt: "select_account",
       },
     },
     // TEMPORARY first-days stand-in, to be deleted: email and password let
@@ -84,8 +89,14 @@ export const makeCheckAuth = (
     // this module exists only under `alchemy dev`, so deployed stages can
     // never offer it.
     emailAndPassword: { enabled: true },
-    // The next checks send the session token as a bearer token.
-    plugins: [bearer()],
+    // The desktop app sends each account's session token as a bearer token.
+    // `electron()` adds the desktop sign-in routes under
+    // `/api/auth/electron/*` and hands the browser's sign-in to the app (see
+    // `desktopSignInPage.ts`). It stores its one-time codes in the
+    // `verification` table, so it needs no tables of its own.
+    plugins: [bearer(), electron()],
+    // The Electron client sends `<scheme>:/` as its Origin.
+    trustedOrigins: desktopTrustedOrigins,
     advanced: {
       // Cloudflare sets this header on every request and replaces any value
       // the client sent.

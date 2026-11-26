@@ -1,6 +1,7 @@
 import { Button } from "@ui-sdk/react/button";
 import type { HealthReportEncoded } from "@zeke/shared";
 import { useEffect, useState } from "react";
+import { AccountsPanel } from "./AccountsPanel.tsx";
 
 /** Asks the main process for its HealthReport; logs and returns "failed" if that fails. */
 async function fetchHealthReport(): Promise<HealthReportEncoded | "failed"> {
@@ -46,6 +47,8 @@ export function App() {
       >
         Check again
       </Button>
+
+      <AccountsPanel />
     </main>
   );
 }

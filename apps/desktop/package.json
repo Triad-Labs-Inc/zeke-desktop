@@ -8,13 +8,15 @@
     "dev": "install-electron && electron-vite dev",
     "build": "electron-vite build",
     "start": "install-electron && electron-vite preview",
-    "typecheck": "effect-tsgo tsc -p tsconfig.node.json && effect-tsgo tsc -p tsconfig.web.json",
+    "typecheck": "effect-tsgo tsc -p tsconfig.node.json && effect-tsgo tsc -p tsconfig.web.json && effect-tsgo tsc -p checks/tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
+    "@better-auth/electron": "1.7.28",
     "@ui-sdk/core": "0.1.0-beta.17",
     "@ui-sdk/react": "0.1.0-beta.17",
     "@zeke/shared": "workspace:*",
+    "better-auth": "1.7.28",
     "effect": "^4.1.5",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
