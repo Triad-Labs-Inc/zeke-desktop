@@ -11,6 +11,16 @@
     "test": {
       "dependsOn": ["^test"]
     },
+    // These packages test against the real local Postgres. A cache hit would
+    // replay a pass without asking the database, so their tests always run.
+    "@zeke/db#test": {
+      "dependsOn": ["^test"],
+      "cache": false
+    },
+    "@zeke/server#test": {
+      "dependsOn": ["^test"],
+      "cache": false
+    },
     "//#typecheck:stack": {
       "cache": false
     }

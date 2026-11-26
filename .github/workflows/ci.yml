@@ -18,7 +18,9 @@ jobs:
     timeout-minutes: 15
     # The same local-only Postgres as docker-compose.yml, for the database
     # tests. These credentials are not secrets. Keep them in sync with
-    # packages/db/src/localDatabase.ts.
+    # packages/db/src/localDatabase.ts. The health check uses TCP, as the
+    # tests do, so the temporary socket-only server of first start does not
+    # count as ready.
     services:
       postgres:
         image: postgres:18-alpine
@@ -29,7 +31,7 @@ jobs:
           POSTGRES_PASSWORD: local-dev-only
           POSTGRES_DB: zeke_desktop
         options: >-
-          --health-cmd "pg_isready -U zeke_desktop -d zeke_desktop"
+          --health-cmd "pg_isready -h 127.0.0.1 -U zeke_desktop -d zeke_desktop"
           --health-interval 2s
           --health-timeout 5s
           --health-retries 15

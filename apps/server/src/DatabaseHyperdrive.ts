@@ -12,6 +12,12 @@ const localOrigin = {
 } as const;
 
 /**
+ * The name of the Worker's Hyperdrive binding, which is the connection's
+ * logical id. `Server.ts` looks for it inside the running Worker.
+ */
+export const databaseBindingName = "Database";
+
+/**
  * The Hyperdrive connection the Worker uses under `alchemy dev`.
  *
  * Under `alchemy dev`, Alchemy creates no Hyperdrive configuration in
@@ -24,7 +30,7 @@ const localOrigin = {
  * Hyperdrive: `origin` becomes the PlanetScale origin and `dev` stays the
  * local container.
  */
-export const DatabaseHyperdrive = Cloudflare.Hyperdrive.Connection("Database", {
+export const DatabaseHyperdrive = Cloudflare.Hyperdrive.Connection(databaseBindingName, {
   origin: localOrigin,
   // The local container has no TLS.
   dev: { ...localOrigin, sslmode: "disable" },

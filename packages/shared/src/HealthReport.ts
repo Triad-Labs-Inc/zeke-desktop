@@ -3,10 +3,11 @@ import { Schema } from "effect";
 /**
  * Whether a service can use its database.
  *
- * - `ok`: a write and a read-back of it succeeded.
- * - `unreachable`: the service has a database, but the query failed.
- * - `none`: the service has no database. The desktop app never has one, and
- *   a deployed server stage has none before launch.
+ * - `ok`: the database answered a read of a table its migrations create.
+ * - `unreachable`: the service has a database, but connecting or the query
+ *   failed, or it timed out.
+ * - `none`: this service has no server Postgres. The desktop app reports it,
+ *   and so does a deployed server stage before launch.
  */
 export const DatabaseStatus = Schema.Literals(["ok", "unreachable", "none"]);
 
