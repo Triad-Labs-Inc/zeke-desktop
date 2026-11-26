@@ -1,20 +1,16 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import * as Drizzle from "@alchemy.run/drizzle/Postgres";
+import { makeDatabase } from "@zeke/db";
 import { ALCHEMY_DEV } from "alchemy";
 import { Effect } from "effect";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
-import { DatabaseHyperdrive } from "./db/DatabaseHyperdrive.ts";
-import { makeDrizzleDatabaseHealth } from "./db/drizzleDatabaseHealth.ts";
+import { DatabaseHyperdrive } from "./DatabaseHyperdrive.ts";
 import { handleRequest } from "./handleRequest.ts";
 
-/** The health check over the local Postgres, through Hyperdrive and Drizzle. */
+/** The health check over the local Postgres, reached through Hyperdrive. */
 const makeLocalDatabaseHealth = Effect.gen(function* () {
   const hyperdrive = yield* Cloudflare.Hyperdrive.Connect(DatabaseHyperdrive);
-  // Hyperdrive pools connections in transaction mode, so named prepared
-  // statements are turned off: a later query can reach a database session
-  // that never prepared them.
-  const db = yield* Drizzle.Postgres(hyperdrive.connectionString, { client: { prepare: false } });
-  return makeDrizzleDatabaseHealth(db);
+  const database = yield* makeDatabase(hyperdrive.connectionString);
+  return DatabaseHealth.fromDatabase(database);
 });
 
 /**

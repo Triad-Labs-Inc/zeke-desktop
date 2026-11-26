@@ -7,7 +7,7 @@
 # The credentials below are not secrets: they belong to this local container
 # only, which listens on 127.0.0.1, so nothing outside this machine can reach
 # it. CI uses the same values. Keep them in sync with
-# apps/server/src/db/localDatabase.ts.
+# packages/db/src/localDatabase.ts.
 
 name: zeke-desktop
 

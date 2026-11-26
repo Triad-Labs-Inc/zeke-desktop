@@ -84,10 +84,14 @@ A pnpm workspace run by Turborepo.
   `window.zeke` API.
 - `docker-compose.yml`: the local Postgres, on `127.0.0.1:54320`.
 - `apps/server`: the Cloudflare Worker. `src/Server.ts` declares it for the
-  Stack; tests call its handlers without Cloudflare. `src/db` holds the
-  Drizzle schema and the local database's address; `migrations` holds the
-  committed migrations that drizzle-kit generates from the schema.
+  Stack; tests call its handlers without Cloudflare.
 - `packages/shared`: the event Schemas both apps import.
+- `packages/db`: the only code that talks to Postgres. It holds the Drizzle
+  schema, the committed migrations that drizzle-kit generates from it, and
+  the database connection. It exports operations and keeps its tables
+  private, so the checks of design decision 1 live in one place. The server
+  imports it; the desktop app never does, because it talks to the server.
+  Cloudflare resources such as Hyperdrive stay in the server and the Stack.
 
 Workspace packages export TypeScript source, not builds. Whatever bundles
 them must include them: see `bundledWorkspacePackages` in
@@ -101,14 +105,13 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
 - `pnpm db:up`: start the local Postgres in Docker and wait until it is
   ready. `pnpm db:down` stops it and keeps its data.
 - `pnpm db:migrate`: apply the committed migrations to the local Postgres.
-- `pnpm db:generate`: write a new migration after `apps/server/src/db/schema.ts`
+- `pnpm db:generate`: write a new migration after `packages/db/src/schema.ts`
   changes. Commit the result; do not edit a migration by hand.
 - `pnpm alchemy dev`: run the Worker locally at `http://localhost:1337`. The
   port is fixed; if it is taken, the command fails. It needs the local
   Postgres, and an Alchemy profile signed in to Cloudflare and Infisical.
 - `pnpm check`: format check, lint, type-check, tests and build, as CI runs
-  them. The server's database tests need `pnpm db:up` and `pnpm db:migrate`
-  first.
+  them. The database tests need `pnpm db:up` and `pnpm db:migrate` first.
 - `pnpm format`: rewrite files with Prettier.
 - `pnpm typecheck`: TypeScript 7 through `effect-tsgo tsc`, which adds
   Effect's diagnostics (a floating Effect is an error). Settings live in the
@@ -122,9 +125,9 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
 ## Non-negotiable design decisions
 
 1. **Workspace isolation is ours.** Every stored row carries its workspace, and
-   one access layer enforces it. Resolve the workspace, the member and the role
-   from our rows and the session, whatever a WebSocket event or model output
-   claims.
+   one access layer, `packages/db`, enforces it. Resolve the workspace, the
+   member and the role from our rows and the session, whatever a WebSocket
+   event or model output claims.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -183,6 +186,8 @@ Ask before breaking one of these.
   WebSocket events.
 - Clerk, Better Auth's organization or multi-session plugins: workspaces and
   roles are our tables, and several accounts are several stored tokens.
+- A dependency on `@zeke/db` in `apps/desktop`, or a query on a table from
+  outside `packages/db`.
 - A `wrangler` config beside the Stack, or resources created by hand.
 - Redis, a second database, or a dedicated search service: search is Postgres
   full-text.

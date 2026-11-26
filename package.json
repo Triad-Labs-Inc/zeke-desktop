@@ -17,8 +17,8 @@
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
-    "db:generate": "pnpm --filter @zeke/server db:generate",
-    "db:migrate": "pnpm --filter @zeke/server db:migrate"
+    "db:generate": "pnpm --filter @zeke/db db:generate",
+    "db:migrate": "pnpm --filter @zeke/db db:migrate"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.87",

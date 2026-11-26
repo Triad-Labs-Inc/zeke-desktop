@@ -1,6 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { Redacted } from "effect";
-import { localDatabase } from "./localDatabase.ts";
+import { localDatabase } from "@zeke/db";
 
 const localOrigin = {
   scheme: "postgres",
