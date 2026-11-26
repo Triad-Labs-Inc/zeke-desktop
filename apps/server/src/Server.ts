@@ -1,7 +1,13 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { Effect } from "effect";
+import { Config, Effect, Layer, Stream } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import CheckRoom from "./checks/CheckRoom.ts";
+import {
+  CheckBucket,
+  CheckQueue,
+  type CheckQueueMessage,
+  queueResultKey,
+} from "./checks/CheckStorage.ts";
 import { handleCheckRequest } from "./checks/handleCheckRequest.ts";
 import { handleRequest } from "./handleRequest.ts";
 
@@ -13,18 +19,58 @@ export default class Server extends Cloudflare.Worker<Server>()(
   "Server",
   { main: import.meta.url },
   Effect.gen(function* () {
-    // Throwaway first-days check: binds the CheckRoom Durable Object.
+    // Throwaway first-days checks: the CheckRoom Durable Object, an R2
+    // bucket, a Queue with a consumer, and the sign-in secret bindings.
     const checkRooms = yield* CheckRoom;
+    const checkBucket = yield* Cloudflare.R2.ReadWriteBucket(CheckBucket);
+    const checkQueueResource = yield* CheckQueue;
+    const checkQueue = yield* Cloudflare.Queues.WriteQueue(checkQueueResource);
+
+    // The consumer stores each message in the bucket, so `/check/queue/:id`
+    // can show that a sent message came back through the queue.
+    yield* Cloudflare.Queues.consumeQueueMessages<CheckQueueMessage>(
+      checkQueueResource,
+      (messages) =>
+        Stream.runForEach(messages, (message) =>
+          checkBucket
+            .put(queueResultKey(message.body.id), JSON.stringify(message.body))
+            .pipe(Effect.asVoid),
+        ),
+    );
+
+    // Reading a Config here binds it to the Worker as a secret, for the
+    // Better Auth and Google sign-in work that follows. On deployed stages
+    // the values come from Infisical. `alchemy dev` does not load Infisical
+    // (see alchemy.run.ts), so each one is optional: when it is missing,
+    // nothing is bound and `/check/secrets` reports it as unbound.
+    const secrets = {
+      BETTER_AUTH_SECRET: yield* Config.option(Config.Redacted("BETTER_AUTH_SECRET")),
+      GOOGLE_CLIENT_ID: yield* Config.option(Config.Redacted("GOOGLE_CLIENT_ID")),
+      GOOGLE_CLIENT_SECRET: yield* Config.option(Config.Redacted("GOOGLE_CLIENT_SECRET")),
+    };
 
     return {
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest;
         const { pathname } = new URL(request.originalUrl);
         if (pathname.startsWith("/check/")) {
-          return yield* handleCheckRequest(request, pathname, checkRooms);
+          return yield* handleCheckRequest(request, pathname, {
+            rooms: checkRooms,
+            bucket: checkBucket,
+            queue: checkQueue,
+            secrets,
+          });
         }
         return yield* handleRequest;
       }),
     };
-  }),
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Cloudflare.R2.ReadWriteBucketBinding,
+        Cloudflare.Queues.WriteQueueBinding,
+        Cloudflare.Queues.EventSourceLive,
+      ),
+    ),
+  ),
 ) {}
