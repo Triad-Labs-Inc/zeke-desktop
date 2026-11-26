@@ -1,0 +1,123 @@
+import { localDatabaseUrl, makeAuthDatabase } from "@zeke/db";
+import { RuntimeContext } from "alchemy";
+import { makeSignature } from "better-auth/crypto";
+import { Effect, Redacted } from "effect";
+import * as HttpEffect from "effect/http/HttpEffect";
+import { Auth } from "../src/Auth.ts";
+import {
+  authFromBetterAuth,
+  type BetterAuthServer,
+  localBaseUrl,
+  makeBetterAuth,
+} from "../src/betterAuth.ts";
+import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { handleRequest } from "../src/handleRequest.ts";
+
+/**
+ * Better Auth over the real local Postgres, for tests. Users and sessions
+ * are created here, in test code, through Better Auth's own internal
+ * adapter: the server has no sign-in path other than Google.
+ */
+
+/** Obviously fake values; tests never see a real secret. */
+export const testSecrets = {
+  betterAuthSecret: Redacted.make("test-only-better-auth-secret-0000000000000000"),
+  googleClientId: Redacted.make("test-only-client-id.apps.googleusercontent.com"),
+  googleClientSecret: Redacted.make("test-only-google-client-secret"),
+};
+
+/** Better Auth over the database at `url`, with the test secrets. */
+export const makeTestBetterAuth = (url = localDatabaseUrl) =>
+  makeBetterAuth(makeAuthDatabase(Effect.succeed(Redacted.make(url))), testSecrets);
+
+/**
+ * The Worker's handler with `auth`, as a Promise-returning `fetch`.
+ * Requests go to the local Worker's address, the `baseURL` Better Auth is
+ * built with.
+ */
+export const makeTestHandler = (auth: Auth["Service"]) => {
+  const handler = HttpEffect.toWebHandler(
+    handleRequest.pipe(
+      Effect.provideService(DatabaseHealth, DatabaseHealth.none),
+      Effect.provideService(Auth, auth),
+    ),
+  );
+  return (path: string, init?: RequestInit) =>
+    handler(new Request(new URL(path, localBaseUrl), init));
+};
+
+/** The same handler, as an Effect-returning `fetch`. */
+export const makeTestFetch = (auth: Auth["Service"]) => {
+  const handler = makeTestHandler(auth);
+  return (path: string, init?: RequestInit) => Effect.promise(() => handler(path, init));
+};
+
+/** Builds Better Auth and a `fetch` to the Worker over it. */
+export const makeSignInServer = Effect.gen(function* () {
+  const betterAuth = yield* makeTestBetterAuth();
+  const auth = authFromBetterAuth(betterAuth);
+  return { betterAuth, fetch: makeTestFetch(auth), handler: makeTestHandler(auth) };
+});
+
+type BetterAuthInstance = Effect.Success<BetterAuthServer["auth"]>;
+type AuthContext = Awaited<BetterAuthInstance["$context"]>;
+
+/**
+ * Runs `use` with the Better Auth instance a request would get. The scope
+ * opens and closes the database pool around it.
+ */
+export const withBetterAuth = <A>(
+  betterAuth: BetterAuthServer,
+  use: (auth: BetterAuthInstance) => Promise<A>,
+) =>
+  Effect.gen(function* () {
+    const auth = yield* betterAuth.auth;
+    return yield* Effect.promise(() => use(auth));
+  }).pipe(Effect.scoped, Effect.provide(RuntimeContext.phantom));
+
+/** Runs `use` with Better Auth's internal context, as a request sees it. */
+export const withAuthContext = <A>(
+  betterAuth: BetterAuthServer,
+  use: (context: AuthContext) => Promise<A>,
+) => withBetterAuth(betterAuth, async (auth) => use(await auth.$context));
+
+export interface TestSession {
+  readonly user: { readonly id: string; readonly name: string; readonly email: string };
+  /** The session token, as the desktop app holds it. */
+  readonly token: string;
+  /** The `Cookie` header a browser sends, signed as Better Auth signs it. */
+  readonly cookie: string;
+}
+
+/**
+ * Creates a user as Google sign-in would (a user with a Google account),
+ * and a session for them. The email is unique, so tests repeat on a
+ * database that keeps its data. Delete the user with {@link deleteUser}.
+ */
+export const createSignedInUser = (betterAuth: BetterAuthServer, name: string) =>
+  withAuthContext(betterAuth, async (context): Promise<TestSession> => {
+    const email = `${name.toLowerCase()}-${crypto.randomUUID()}@test.invalid`;
+    const { user } = await context.internalAdapter.createOAuthUser(
+      { name, email, emailVerified: true },
+      {
+        providerId: "google",
+        accountId: crypto.randomUUID(),
+        accessToken: "fake-google-access-token",
+        refreshToken: "fake-google-refresh-token",
+        idToken: "fake-google-id-token",
+        scope: "openid email profile",
+      },
+    );
+    const session = await context.internalAdapter.createSession(user.id);
+    const signedToken = `${session.token}.${await makeSignature(session.token, context.secret)}`;
+    const cookie = `${context.authCookies.sessionToken.name}=${encodeURIComponent(signedToken)}`;
+    return {
+      user: { id: user.id, name: user.name, email: user.email },
+      token: session.token,
+      cookie,
+    };
+  });
+
+/** Deletes a test user with their sessions and accounts. */
+export const deleteUser = (betterAuth: BetterAuthServer, userId: string) =>
+  withAuthContext(betterAuth, (context) => context.internalAdapter.deleteUser(userId));

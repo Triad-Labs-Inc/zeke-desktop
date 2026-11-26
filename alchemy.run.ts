@@ -16,8 +16,10 @@ export default Alchemy.Stack(
     // Secrets come from Infisical project `zeke-desktop`: environment `prod`
     // for the `prod` stage, `dev` for every other stage, `alchemy dev`
     // included. Alchemy logs in with the machine identity stored in the
-    // Alchemy profile (`alchemy profile edit --add Infisical`). No secret is
-    // bound to the Worker yet; the sign-in work adds the first ones.
+    // Alchemy profile (`alchemy profile edit --add Infisical`). Only the
+    // local Worker under `alchemy dev` binds secrets today: the three
+    // sign-in secrets, read in `apps/server/src/Server.ts`. A deployed stage
+    // has no database and binds none.
     secrets: ({ stage }) => [
       Infisical.Secrets({
         project: "zeke-desktop",
