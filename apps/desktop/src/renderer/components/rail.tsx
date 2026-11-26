@@ -1,7 +1,12 @@
+import type { AccountsController } from "../lib/useAccounts.ts";
+import { AccountsButton } from "./accounts.tsx";
 import { AppStatus } from "./app-status.tsx";
 
-/** The narrow column on the far left: the Zeke mark on top, App status at the bottom. */
-export function Rail() {
+/**
+ * The narrow column on the far left: the Zeke mark on top, Accounts and
+ * App status at the bottom.
+ */
+export function Rail({ accounts }: { accounts: AccountsController }) {
   return (
     <aside
       aria-label="Zeke"
@@ -14,6 +19,7 @@ export function Rail() {
         Z
       </div>
       <div className="flex-1" />
+      <AccountsButton accounts={accounts} />
       <AppStatus />
     </aside>
   );

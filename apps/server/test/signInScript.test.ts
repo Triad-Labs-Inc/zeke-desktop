@@ -1,16 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import { electronProxyClient } from "@better-auth/electron/proxy";
-import { desktopLinkScheme } from "@zeke/shared";
+import { desktopCallbackPath, desktopLinkScheme } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import vm from "node:vm";
 import { localBaseUrl } from "../src/betterAuth.ts";
 import { signInPageResponse } from "../src/signInPage/signInPage.ts";
-import {
-  desktopCallbackPath,
-  desktopCodeCookieName,
-  signInScript,
-} from "../src/signInPage/signInScript.ts";
+import { desktopCodeCookieName, signInScript } from "../src/signInPage/signInScript.ts";
 import { makeSignInServer, withAuthContext } from "./testBetterAuth.ts";
 
 /**

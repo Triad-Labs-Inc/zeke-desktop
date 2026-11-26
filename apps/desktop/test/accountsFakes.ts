@@ -1,0 +1,309 @@
+import { type AccountsView, desktopLinkScheme } from "@zeke/shared";
+import { type Duration, Effect, Layer, Schema } from "effect";
+import { Buffer } from "node:buffer";
+import {
+  Accounts,
+  AccountsListener,
+  BrowserNotOpened,
+  SystemBrowser,
+} from "../src/main/accounts/Accounts.ts";
+import {
+  AccountFile,
+  AccountFileFailed,
+  AccountStore,
+  TokenCipher,
+  TokenCipherFailed,
+} from "../src/main/accounts/AccountStore.ts";
+import { codeChallengeFor } from "../src/main/accounts/pkce.ts";
+import { ServerApi } from "../src/main/accounts/ServerApi.ts";
+
+/**
+ * Stand-ins for Electron, the disk and the server, so the accounts code runs
+ * in CI with no display, no keychain, no Google and no network.
+ */
+
+export const serverAddress = "http://localhost:1337";
+export const scheme = desktopLinkScheme.development;
+
+/** An in-memory accounts file. */
+export const makeMemoryFile = (contents?: string) => {
+  const file = {
+    contents,
+    failRead: false,
+    failWrite: false,
+    writes: 0,
+    setAside: [] as Array<string>,
+  };
+  const layer = Layer.succeed(
+    AccountFile,
+    AccountFile.of({
+      read: Effect.suspend(() =>
+        file.failRead
+          ? Effect.fail(new AccountFileFailed({ operation: "read" }))
+          : Effect.succeed(file.contents),
+      ),
+      write: (text) =>
+        Effect.suspend(() => {
+          if (file.failWrite) {
+            return Effect.fail(new AccountFileFailed({ operation: "write" }));
+          }
+          file.contents = text;
+          file.writes += 1;
+          return Effect.void;
+        }),
+      setAside: Effect.sync(() => {
+        if (file.contents !== undefined) file.setAside.push(file.contents);
+        file.contents = undefined;
+      }),
+    }),
+  );
+  return Object.assign(file, { layer });
+};
+
+export type MemoryFile = ReturnType<typeof makeMemoryFile>;
+
+const sealedPrefix = "sealed:";
+
+/**
+ * A cipher that only pretends: base64 of a prefix and the text, so a test
+ * can tell sealed values apart and the plain token never appears in the
+ * file. `available: false` is a computer with no keychain.
+ */
+export const makeTestCipher = (options: { available?: boolean } = {}) => {
+  const cipher = {
+    available: options.available ?? true,
+    reEncrypt: false,
+    encryptions: 0,
+  };
+  const layer = Layer.succeed(
+    TokenCipher,
+    TokenCipher.of({
+      isAvailable: Effect.sync(() => cipher.available),
+      encrypt: (plainText) =>
+        Effect.sync(() => {
+          cipher.encryptions += 1;
+          return Buffer.from(sealedPrefix + plainText).toString("base64");
+        }),
+      decrypt: (encrypted) => {
+        const text = Buffer.from(encrypted, "base64").toString("utf8");
+        return text.startsWith(sealedPrefix)
+          ? Effect.succeed({
+              plainText: text.slice(sealedPrefix.length),
+              shouldReEncrypt: cipher.reEncrypt,
+            })
+          : Effect.fail(new TokenCipherFailed({ operation: "decrypt" }));
+      },
+    }),
+  );
+  return Object.assign(cipher, { layer });
+};
+
+export const sealForTest = (plainText: string) =>
+  Buffer.from(sealedPrefix + plainText).toString("base64");
+
+export interface TestUser {
+  readonly id: string;
+  readonly name: string;
+  readonly email: string;
+}
+
+export const ada: TestUser = {
+  id: "adaUserId0000000000000000000000a",
+  name: "Ada",
+  email: "ada@test.invalid",
+};
+export const grace: TestUser = {
+  id: "graceUserId00000000000000000000g",
+  name: "Grace",
+  email: "grace@test.invalid",
+};
+
+/** The JSON code the sign-in page hands over: base64url with `=` padding. */
+export const makeCode = (identifier: string, state: string) => {
+  const unpadded = Buffer.from(JSON.stringify({ identifier, state })).toString("base64url");
+  return unpadded + "=".repeat((4 - (unpadded.length % 4)) % 4);
+};
+
+interface RecordedRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly headers: Record<string, string>;
+  readonly body: string | undefined;
+}
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+
+/** The address of a `fetch` call. */
+export const requestUrl = (input: string | URL | Request) =>
+  new URL(input instanceof Request ? input.url : input.toString());
+
+/** The body the app sends to exchange a code. */
+const ExchangeRequest = Schema.fromJsonString(
+  Schema.Struct({ token: Schema.String, state: Schema.String, code_verifier: Schema.String }),
+);
+
+/**
+ * A fake Zeke server behind `fetch`, with the behaviour of the real one's
+ * routes: the Electron plugin's code exchange (one use, state and PKCE
+ * checked), `GET /api/me` and `POST /api/auth/sign-out`.
+ */
+export const makeFakeServer = () => {
+  const codes = new Map<string, { state: string; codeChallenge: string; user: TestUser }>();
+  const sessions = new Map<string, TestUser>();
+  const requests: Array<RecordedRequest> = [];
+  let tokenCount = 0;
+  const server = {
+    codes,
+    sessions,
+    requests,
+    /** `unavailable`: answers 503. `down`: the request fails. */
+    mode: "up" as "up" | "unavailable" | "down",
+
+    /**
+     * What the browser does after Google: the page reads `state` and
+     * `code_challenge` from the address the app opened, and the plugin
+     * issues a code for `user`.
+     */
+    issueCode(openedAddress: string, user: TestUser) {
+      const url = new URL(openedAddress);
+      const identifier = `code${String(codes.size).padStart(28, "0")}`;
+      codes.set(identifier, {
+        state: url.searchParams.get("state") ?? "",
+        codeChallenge: url.searchParams.get("code_challenge") ?? "",
+        user,
+      });
+      return makeCode(identifier, url.searchParams.get("state") ?? "");
+    },
+
+    /** A session made outside the app, for tests that start signed in. */
+    addSession(user: TestUser) {
+      tokenCount += 1;
+      const token = `session-token-${tokenCount}`;
+      sessions.set(token, user);
+      return token;
+    },
+  };
+
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const url = requestUrl(input);
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    requests.push({ method: init?.method ?? "GET", path: url.pathname, headers, body });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "SignInUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+
+    if (url.pathname === "/api/auth/electron/token" && init?.method === "POST") {
+      const request = Schema.decodeUnknownSync(ExchangeRequest)(body);
+      const issued = codes.get(request.token);
+      codes.delete(request.token);
+      if (issued === undefined) return json(404, { code: "INVALID_TOKEN" });
+      if (issued.state !== request.state) return json(400, { code: "STATE_MISMATCH" });
+      if (codeChallengeFor(request.code_verifier) !== issued.codeChallenge) {
+        return json(400, { code: "INVALID_CODE_VERIFIER" });
+      }
+      const token = server.addSession(issued.user);
+      return json(200, { token, user: { ...issued.user, emailVerified: true, image: null } });
+    }
+    if (url.pathname === "/api/me" && init?.method === "GET") {
+      const user = bearer === undefined ? undefined : sessions.get(bearer);
+      if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+      return json(200, { _tag: "CurrentUser", ...user });
+    }
+    if (url.pathname === "/api/auth/sign-out" && init?.method === "POST") {
+      if (bearer !== undefined) sessions.delete(bearer);
+      return json(200, { success: true });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  return Object.assign(server, { fetch });
+};
+
+export type FakeServer = ReturnType<typeof makeFakeServer>;
+
+/** A browser that records what it was asked to open. */
+export const makeFakeBrowser = () => {
+  const browser = { opened: [] as Array<string>, fail: false };
+  const layer = Layer.succeed(
+    SystemBrowser,
+    SystemBrowser.of({
+      open: (url) =>
+        Effect.suspend(() => {
+          if (browser.fail) return Effect.fail(new BrowserNotOpened());
+          browser.opened.push(url);
+          return Effect.void;
+        }),
+    }),
+  );
+  return Object.assign(browser, { layer });
+};
+
+/** Collects every view the window would have been sent. */
+export const makeFakeListener = () => {
+  const views: Array<AccountsView> = [];
+  const layer = Layer.succeed(
+    AccountsListener,
+    AccountsListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
+  );
+  return Object.assign(views, { layer });
+};
+
+export interface TestWorld {
+  readonly file: MemoryFile;
+  readonly cipher: ReturnType<typeof makeTestCipher>;
+  readonly server: FakeServer;
+  readonly browser: ReturnType<typeof makeFakeBrowser>;
+  readonly listener: ReturnType<typeof makeFakeListener>;
+}
+
+export const makeWorld = (options: { file?: MemoryFile; available?: boolean } = {}): TestWorld => ({
+  file: options.file ?? makeMemoryFile(),
+  cipher: makeTestCipher({ available: options.available ?? true }),
+  server: makeFakeServer(),
+  browser: makeFakeBrowser(),
+  listener: makeFakeListener(),
+});
+
+/** The `Accounts` service over a test world, as the app builds it. */
+export const accountsLayer = (
+  world: TestWorld,
+  options: { serverAddress?: string | undefined; lifetime?: Duration.Input } = {},
+) => {
+  const address = "serverAddress" in options ? options.serverAddress : serverAddress;
+  return Accounts.layer({
+    build: "development",
+    serverAddress: address,
+    pendingSignInLifetime: options.lifetime ?? "10 minutes",
+  }).pipe(
+    Layer.provide([
+      AccountStore.layer.pipe(Layer.provide([world.cipher.layer, world.file.layer])),
+      ServerApi.layer({ serverAddress: address, scheme, fetch: world.server.fetch }),
+      world.browser.layer,
+      world.listener.layer,
+    ]),
+  );
+};
+
+/** Lets the fake server's promises and forked fibers run. */
+export const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 1)));
+
+/** Waits until the view satisfies `done`, letting background work run. */
+export const waitForView = (done: (view: AccountsView) => boolean) =>
+  Effect.gen(function* () {
+    const accounts = yield* Accounts;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const view = yield* accounts.view;
+      if (done(view)) return view;
+      yield* settle;
+    }
+    return yield* Effect.die(new Error("The view never reached the expected state"));
+  });

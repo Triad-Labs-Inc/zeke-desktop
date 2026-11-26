@@ -1,13 +1,23 @@
+import { type DesktopBuild, desktopLinkScheme } from "@zeke/shared";
 import { app, BrowserWindow, ipcMain, utilityProcess } from "electron";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import path from "node:path";
 import { IpcChannel } from "../ipc.ts";
+import { Accounts, defaultPendingSignInLifetime } from "./accounts/Accounts.ts";
+import { makeAccountsIpcHandlers } from "./accounts/accountsIpc.ts";
+import { AccountStore } from "./accounts/AccountStore.ts";
+import {
+  electronAccountFile,
+  electronAccountsListener,
+  electronSystemBrowser,
+  electronTokenCipher,
+} from "./accounts/electronServices.ts";
+import { serverAddressFor } from "./accounts/serverAddress.ts";
+import { ServerApi } from "./accounts/ServerApi.ts";
+import { claimSignInLinks, type SignInLinks } from "./accounts/signInLinks.ts";
 import { makeHealthReport } from "./healthReport.ts";
 
 const APP_ID = "so.zeke.desktop";
-
-/** Links such as `zeke-desktop://...` open this app. Sign-in will use it. */
-const PROTOCOL_SCHEME = "zeke-desktop";
 
 const createWindow = Effect.sync(() => {
   const mainWindow = new BrowserWindow({
@@ -45,12 +55,72 @@ const startRunner = Effect.sync(() =>
   }),
 );
 
+/** Sign-in and accounts, over Electron, the file system and the server. */
+const accountsLayer = (build: DesktopBuild) => {
+  const serverAddress = serverAddressFor(build);
+  return Accounts.layer({
+    build,
+    serverAddress,
+    pendingSignInLifetime: defaultPendingSignInLifetime,
+  }).pipe(
+    Layer.provide([
+      AccountStore.layer.pipe(
+        Layer.provide([
+          electronTokenCipher,
+          electronAccountFile(path.join(app.getPath("userData"), "accounts.json")),
+        ]),
+      ),
+      ServerApi.layer({ serverAddress, scheme: desktopLinkScheme[build], fetch: globalThis.fetch }),
+      electronSystemBrowser,
+      electronAccountsListener,
+    ]),
+  );
+};
+
+/** Everything that runs once the app is ready, with `Accounts` available. */
+const runApp = (signInLinks: SignInLinks) =>
+  Effect.gen(function* () {
+    // Electron calls the handlers below outside this Effect; they run with its services.
+    const context = yield* Effect.context<Accounts>();
+    const runPromise = Effect.runPromiseWith(context);
+    const runSync = Effect.runSyncWith(context);
+    const runFork = Effect.runForkWith(context);
+
+    ipcMain.handle(IpcChannel.getHealthReport, () => runPromise(makeHealthReport));
+    const accountsHandlers = yield* makeAccountsIpcHandlers;
+    for (const [channel, handler] of Object.entries(accountsHandlers)) {
+      ipcMain.handle(channel, (_event, input: unknown) => runPromise(handler(input)));
+    }
+
+    const accounts = yield* Accounts;
+    signInLinks.deliverTo((code) => runFork(accounts.completeSignIn(code)));
+
+    yield* startRunner;
+    yield* createWindow;
+
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        runSync(createWindow);
+      }
+    });
+
+    // Keep the services, and the fibers they started, alive until the app quits.
+    return yield* Effect.never;
+  });
+
 const main = Effect.gen(function* () {
   app.setAppUserModelId(APP_ID);
-  // In development the executable is Electron itself, so only an installed
-  // app claims the scheme.
-  if (app.isPackaged) {
-    app.setAsDefaultProtocolClient(PROTOCOL_SCHEME);
+
+  // A development run has its own link scheme, so it never takes sign-in
+  // links away from an installed copy of the app on the same computer.
+  const build: DesktopBuild = app.isPackaged ? "installed" : "development";
+
+  // Before the app is ready: macOS may deliver the sign-in link while the
+  // app is still starting.
+  const signInLinks = claimSignInLinks(desktopLinkScheme[build]);
+  if (!signInLinks.isOnlyCopy) {
+    // Another copy runs; it receives the link through `second-instance`.
+    return yield* Effect.sync(() => app.quit());
   }
 
   app.on("window-all-closed", () => {
@@ -61,21 +131,7 @@ const main = Effect.gen(function* () {
 
   yield* Effect.promise(() => app.whenReady());
 
-  // Electron calls the handlers below outside this Effect; they run with its services.
-  const context = yield* Effect.context();
-  const runPromise = Effect.runPromiseWith(context);
-  const runSync = Effect.runSyncWith(context);
-
-  ipcMain.handle(IpcChannel.getHealthReport, () => runPromise(makeHealthReport));
-
-  yield* startRunner;
-  yield* createWindow;
-
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      runSync(createWindow);
-    }
-  });
+  return yield* runApp(signInLinks).pipe(Effect.provide(accountsLayer(build)));
 });
 
 Effect.runFork(

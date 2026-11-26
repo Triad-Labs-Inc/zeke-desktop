@@ -1,4 +1,10 @@
-import { currentUserPath, desktopBuildQueryParameter, desktopLinkScheme } from "@zeke/shared";
+import {
+  currentUserPath,
+  desktopBuildQueryParameter,
+  desktopCallbackPath,
+  desktopLinkScheme,
+  signOutPath,
+} from "@zeke/shared";
 import { authBasePath } from "../Auth.ts";
 
 /**
@@ -9,13 +15,6 @@ import { authBasePath } from "../Auth.ts";
  * identifier inside it.
  */
 export const desktopCodeCookieName = "better-auth.electron";
-
-/**
- * Where the desktop app expects the code: `<scheme>:/` followed by this
- * path, then `#token=<code>`. The plugin's proxy client builds the same link
- * with its default `callbackPath`.
- */
-export const desktopCallbackPath = "/auth/callback";
 
 /**
  * Everything the script needs from the server, written into it as one JSON
@@ -29,7 +28,7 @@ const scriptConfig = {
   desktopCallbackPath,
   currentUserPath,
   socialSignInPath: `${authBasePath}/sign-in/social`,
-  signOutPath: `${authBasePath}/sign-out`,
+  signOutPath,
 };
 
 /**
