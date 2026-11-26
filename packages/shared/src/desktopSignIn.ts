@@ -65,3 +65,11 @@ export const desktopCodeExchangePath = "/api/auth/electron/token";
 
 /** The server path that ends the session of the token a request carries. */
 export const signOutPath = "/api/auth/sign-out";
+
+/**
+ * The most pasted text the window sends for a sign-in code. Longer text is
+ * refused before it is even trimmed; the paste field stops at the same
+ * length. It lives here, in a file that imports nothing, so the window can
+ * import it without bundling Effect.
+ */
+export const maxPastedCodeLength = 2048;

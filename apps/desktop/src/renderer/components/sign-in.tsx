@@ -1,3 +1,4 @@
+import { maxPastedCodeLength } from "@zeke/shared/desktopSignIn";
 import { type FormEvent, useId, useState } from "react";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import { Button } from "./ui/button.tsx";
@@ -110,7 +111,7 @@ export function PendingSignIn({ accounts }: { accounts: AccountsController }) {
             onValueChange={(value) => setCode(value)}
             autoComplete="off"
             spellCheck={false}
-            maxLength={2048}
+            maxLength={maxPastedCodeLength}
           />
           <Button type="submit" variant="outline" disabled={finishing || code.trim() === ""}>
             Continue

@@ -12,6 +12,7 @@ import {
   electronAccountsListener,
   electronSystemBrowser,
   electronTokenCipher,
+  ipcSenderOf,
 } from "./accounts/electronServices.ts";
 import { serverAddressFor } from "./accounts/serverAddress.ts";
 import { ServerApi } from "./accounts/ServerApi.ts";
@@ -78,7 +79,7 @@ const accountsLayer = (build: DesktopBuild) => {
       ),
       ServerApi.layer({ serverAddress, scheme: desktopLinkScheme[build], fetch: globalThis.fetch }),
       electronSystemBrowser,
-      electronAccountsListener,
+      electronAccountsListener(appPageUrl()),
     ]),
   );
 };
@@ -98,16 +99,7 @@ const runApp = (signInLinks: SignInLinks) =>
       ipcMain.handle(channel, (event, input: unknown) => {
         // Account actions only for our own page in our own window's main
         // frame; see `isAppSender`.
-        const frame = event.senderFrame;
-        const sender = {
-          isAppWindowMainFrame:
-            frame !== null &&
-            BrowserWindow.fromWebContents(event.sender) !== null &&
-            frame.processId === event.sender.mainFrame.processId &&
-            frame.routingId === event.sender.mainFrame.routingId,
-          frameUrl: frame?.url,
-        };
-        if (!isAppSender(sender, appPageUrl())) {
+        if (!isAppSender(ipcSenderOf(event), appPageUrl())) {
           return Promise.reject(new Error("Account calls are answered only for the app's window."));
         }
         return runPromise(handler(input));

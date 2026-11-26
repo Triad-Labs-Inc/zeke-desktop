@@ -1,4 +1,5 @@
 import {
+  AccountId,
   CurrentUser,
   currentUserPath,
   desktopCodeExchangePath,
@@ -49,7 +50,8 @@ export interface NewSession {
  */
 const NewSessionAnswer = Schema.Struct({
   token: Schema.String.check(Schema.isMinLength(1)),
-  user: Schema.Struct({ id: Schema.String, name: Schema.String, email: Schema.String }),
+  // The id the accounts file keeps; one it would refuse later is refused now.
+  user: Schema.Struct({ id: AccountId, name: Schema.String, email: Schema.String }),
 });
 
 const decodeNewSession = Schema.decodeUnknownEffect(NewSessionAnswer);
@@ -82,11 +84,14 @@ export class ServerApi extends Context.Service<
    * the app sends `<scheme>:/` as its `Origin`, as the Electron plugin's
    * own client does, and the server trusts exactly those origins.
    */
-  static readonly layer = (options: {
-    readonly serverAddress: string | undefined;
-    readonly scheme: string;
-    readonly fetch: typeof globalThis.fetch;
-  }) => Layer.succeed(ServerApi, makeServerApi(options));
+  static readonly layer = (options: ServerApiOptions) =>
+    Layer.succeed(ServerApi, makeServerApi(options));
+}
+
+export interface ServerApiOptions {
+  readonly serverAddress: string | undefined;
+  readonly scheme: string;
+  readonly fetch: typeof globalThis.fetch;
 }
 
 interface RequestOptions {
@@ -108,11 +113,7 @@ const makeServerApi = ({
   serverAddress,
   scheme,
   fetch,
-}: {
-  readonly serverAddress: string | undefined;
-  readonly scheme: string;
-  readonly fetch: typeof globalThis.fetch;
-}): ServerApi["Service"] => {
+}: ServerApiOptions): ServerApi["Service"] => {
   const origin = `${scheme}:/`;
 
   /**

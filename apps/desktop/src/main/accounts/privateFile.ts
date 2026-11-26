@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { rename, rm, writeFile } from "node:fs/promises";
+import { open, rename, rm } from "node:fs/promises";
 
 /**
  * Replaces `filePath` with `contents` in one step, readable by this user
@@ -14,11 +14,21 @@ import { rename, rm, writeFile } from "node:fs/promises";
  */
 export const writePrivateFile = async (filePath: string, contents: string) => {
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  // Only a file this call created is ever removed on failure.
+  let created = false;
   try {
-    await writeFile(temporaryPath, contents, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    const file = await open(temporaryPath, "wx", 0o600);
+    created = true;
+    try {
+      await file.writeFile(contents, "utf8");
+    } finally {
+      await file.close();
+    }
     await rename(temporaryPath, filePath);
   } catch (error) {
-    await rm(temporaryPath, { force: true }).catch(() => {});
+    if (created) {
+      await rm(temporaryPath, { force: true }).catch(() => {});
+    }
     throw error;
   }
 };

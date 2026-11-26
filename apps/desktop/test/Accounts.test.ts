@@ -1,17 +1,17 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { Accounts, notices } from "../src/main/accounts/Accounts.ts";
+import { Accounts, afterFailedExchange, notices } from "../src/main/accounts/Accounts.ts";
+import { ServerUnreachable, SignInCodeRejected } from "../src/main/accounts/ServerApi.ts";
 import {
   accountsLayer,
   ada,
+  contentsOf,
   grace,
-  makeCode,
   makeMemoryFile,
   makeWorld,
   requestUrl,
   sealForTest,
-  settle,
   type TestWorld,
   waitForView,
 } from "./accountsFakes.ts";
@@ -33,14 +33,15 @@ const run = <A, E>(
  * Holds the requests `fetch` sends to `path` until `release` is called;
  * each then gets the fake server's answer, or fails like a network error
  * when `release("fail")` is used. Only the first `count` such requests are
- * held (all of them by default).
+ * held (all of them by default). It works whenever it is called, because
+ * the fake server's `fetch` always goes through `server.answer`.
  */
 const holdRequests = (world: TestWorld, path: string, count = Number.POSITIVE_INFINITY) => {
-  const answering = world.server.fetch;
+  const answering = world.server.answer;
   const release = Promise.withResolvers<"answer" | "fail">();
   let held = 0;
   let released = 0;
-  const fetch: typeof globalThis.fetch = async (input, init) => {
+  world.server.answer = async (input, init) => {
     if (requestUrl(input).pathname !== path || held >= count) {
       return answering(input, init);
     }
@@ -52,7 +53,6 @@ const holdRequests = (world: TestWorld, path: string, count = Number.POSITIVE_IN
     }
     return answering(input, init);
   };
-  Object.assign(world.server, { fetch });
   return {
     release: (how: "answer" | "fail" = "answer") => release.resolve(how),
     held: () => held,
@@ -72,7 +72,15 @@ const lastOpened = (world: TestWorld) => {
 const signInAs = (world: TestWorld, accounts: Accounts["Service"], user: typeof ada) =>
   Effect.gen(function* () {
     yield* accounts.startSignIn;
-    return world.server.issueCode(lastOpened(world), user);
+    return contentsOf(world.server.issueCode(lastOpened(world), user));
+  });
+
+/** Runs `release` and waits until the window has been sent a new view since. */
+const releaseAndWaitForPublish = (world: TestWorld, release: () => void) =>
+  Effect.gen(function* () {
+    const published = world.listener.length;
+    release();
+    yield* waitForView(() => world.listener.length > published);
   });
 
 describe("Sign-in through the browser", () => {
@@ -93,7 +101,9 @@ describe("Sign-in through the browser", () => {
             assert.isAbove((opened.searchParams.get("state") ?? "").length, 20);
             assert.strictEqual((yield* accounts.view).signIn, "waiting");
 
-            yield* accounts.completeSignIn(world.server.issueCode(opened.toString(), ada));
+            yield* accounts.completeSignIn(
+              contentsOf(world.server.issueCode(opened.toString(), ada)),
+            );
             return yield* accounts.view;
           }),
         );
@@ -114,16 +124,19 @@ describe("Sign-in through the browser", () => {
       const view = yield* run(world, (accounts) =>
         Effect.gen(function* () {
           yield* accounts.startSignIn;
-          yield* accounts.completeSignIn(
-            makeCode("someIdentifier000000000000000000", "other-state"),
-          );
+          yield* accounts.completeSignIn({
+            identifier: "someIdentifier000000000000000000",
+            state: "other-state",
+          });
           const refused = yield* accounts.view;
           assert.strictEqual(refused.notice, notices.otherAttempt);
           assert.strictEqual(refused.signIn, "waiting");
           // Nothing was sent to the server.
           assert.isFalse(world.server.requests.some((r) => r.path === "/api/auth/electron/token"));
 
-          yield* accounts.completeSignIn(world.server.issueCode(lastOpened(world), ada));
+          yield* accounts.completeSignIn(
+            contentsOf(world.server.issueCode(lastOpened(world), ada)),
+          );
           return yield* accounts.view;
         }),
       );
@@ -153,7 +166,7 @@ describe("Sign-in through the browser", () => {
       const world = makeWorld();
       const view = yield* run(world, (accounts) =>
         accounts
-          .completeSignIn(makeCode("someIdentifier000000000000000000", "state"))
+          .completeSignIn({ identifier: "someIdentifier000000000000000000", state: "state" })
           .pipe(Effect.andThen(accounts.view)),
       );
       assert.strictEqual(view.notice, notices.notWaiting);
@@ -283,28 +296,52 @@ describe("Sign-in through the browser", () => {
     }),
   );
 
-  it.effect("a sign-in whose time runs out during a failed exchange does not keep waiting", () =>
+  it.effect("a sign-in whose time ran out during a failed exchange stops waiting at once", () =>
     Effect.gen(function* () {
       const world = makeWorld();
-      // The exchange never answers; it times out after 15 seconds, past the
-      // 10-second lifetime, and a timeout is a failure worth retrying.
       const exchange = holdRequests(world, "/api/auth/electron/token");
-      const view = yield* run(
+      const afterExchange = yield* run(
         world,
         (accounts) =>
           Effect.gen(function* () {
             const code = yield* signInAs(world, accounts, ada);
             const finishing = yield* Effect.forkChild(accounts.completeSignIn(code));
             yield* waitForView(() => exchange.held() === 1);
-            // The expiry timer fires during the exchange, then the timeout.
-            yield* TestClock.adjust("15 seconds");
+            // The lifetime passes during the exchange. The expiry timer now
+            // waits for the exchange to finish.
+            yield* TestClock.adjust("10 seconds");
+            const published = world.listener.length;
+            // A network failure, which could otherwise be retried.
+            exchange.release("fail");
             yield* Fiber.join(finishing);
-            return yield* waitForView((current) => current.signIn !== "finishing");
+            return world.listener.slice(published);
           }),
         { lifetime: "10 seconds" },
       );
+      // The first view after the exchange is already the expired one: the
+      // exchange read the clock again, rather than going back to waiting
+      // until the timer cleared it.
+      assert.strictEqual(afterExchange[0]?.signIn, "idle");
+      assert.strictEqual(afterExchange[0]?.notice, notices.expired);
+    }),
+  );
+
+  it.effect("a timed-out exchange asks to start again, since the code may be spent", () =>
+    Effect.gen(function* () {
+      const world = makeWorld();
+      const exchange = holdRequests(world, "/api/auth/electron/token");
+      const view = yield* run(world, (accounts) =>
+        Effect.gen(function* () {
+          const code = yield* signInAs(world, accounts, ada);
+          const finishing = yield* Effect.forkChild(accounts.completeSignIn(code));
+          yield* waitForView(() => exchange.held() === 1);
+          yield* TestClock.adjust("15 seconds");
+          yield* Fiber.join(finishing);
+          return yield* accounts.view;
+        }),
+      );
       assert.strictEqual(view.signIn, "idle");
-      assert.strictEqual(view.notice, notices.expired);
+      assert.strictEqual(view.notice, notices.unfinished);
     }),
   );
 
@@ -402,17 +439,15 @@ describe("Checking accounts with GET /api/me", () => {
   it.effect("a request that never answers counts as unreachable after its timeout", () =>
     Effect.gen(function* () {
       const { world, adaToken } = signedInWorld();
-      const answering = world.server.fetch;
-      const hanging: typeof globalThis.fetch = (input, init) =>
-        requestUrl(input).pathname === "/api/me" ? new Promise(() => {}) : answering(input, init);
-      const slowWorld = { ...world, server: Object.assign(world.server, { fetch: hanging }) };
+      // Never released.
+      holdRequests(world, "/api/me");
       const view = yield* Effect.gen(function* () {
         const accounts = yield* Accounts;
         yield* waitForView((current) => current.accounts.every((a) => a.status === "checking"));
         yield* TestClock.adjust("15 seconds");
         yield* waitForView((current) => current.accounts.every((a) => a.status !== "checking"));
         return yield* accounts.view;
-      }).pipe(Effect.provide(accountsLayer(slowWorld)));
+      }).pipe(Effect.provide(accountsLayer(world)));
       assert.deepStrictEqual(
         view.accounts.map((account) => account.status),
         ["unreachable", "unreachable"],
@@ -434,10 +469,7 @@ describe("Answers that arrive late", () => {
           // Ada signs in again while her old token's check is out.
           yield* accounts.completeSignIn(yield* signInAs(world, accounts, ada));
           world.server.sessions.delete(adaToken);
-          check.release(how);
-          // Let the late answer arrive and be handled.
-          yield* waitForView(() => check.released() === 1);
-          yield* settle;
+          yield* releaseAndWaitForPublish(world, () => check.release(how));
           return yield* accounts.view;
         }).pipe(Effect.provide(accountsLayer(world)));
         assert.strictEqual(view.accounts[0]?.status, "signed-in", how);
@@ -457,10 +489,7 @@ describe("Answers that arrive late", () => {
         yield* accounts.checkAccounts.pipe(Effect.forkChild);
         yield* waitForView((current) => current.accounts[1]?.status === "signed-in");
         yield* waitForView((current) => current.accounts[0]?.status === "signed-in");
-        firstCheck.release("fail");
-        // Let the late failure arrive and be handled.
-        yield* waitForView(() => firstCheck.released() === 1);
-        yield* settle;
+        yield* releaseAndWaitForPublish(world, () => firstCheck.release("fail"));
         return yield* accounts.view;
       }).pipe(Effect.provide(accountsLayer(world)));
       assert.deepStrictEqual(
@@ -470,14 +499,43 @@ describe("Answers that arrive late", () => {
     }),
   );
 
-  it.effect("a token that answers for someone else is not used, and is kept", () =>
+  it.effect("an older 401 after a newer 503 for the same token signs the account out", () =>
     Effect.gen(function* () {
-      const world = makeWorld();
-      const token = world.server.addSession(grace);
-      world.file.contents = JSON.stringify({
-        version: 1,
-        accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
-      });
+      const { world, adaToken } = signedInWorld();
+      const firstCheck = holdRequests(world, "/api/me", 1);
+      const view = yield* Effect.gen(function* () {
+        const accounts = yield* Accounts;
+        yield* waitForView(() => firstCheck.held() === 1);
+        world.server.mode = "unavailable";
+        yield* accounts.checkAccounts;
+        assert.strictEqual((yield* accounts.view).accounts[0]?.status, "unreachable");
+        // The session ended; the first check's 401 arrives last.
+        world.server.mode = "up";
+        world.server.sessions.delete(adaToken);
+        yield* releaseAndWaitForPublish(world, () => firstCheck.release());
+        return yield* accounts.view;
+      }).pipe(Effect.provide(accountsLayer(world)));
+      assert.strictEqual(view.accounts[0]?.status, "signed-out");
+      assert.notInclude(world.file.contents ?? "", sealForTest(adaToken));
+    }),
+  );
+});
+
+/** A world whose file holds Ada with a token the server knows as Grace's. */
+const wrongAccountWorld = () => {
+  const world = makeWorld();
+  const token = world.server.addSession(grace);
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
+  });
+  return { world, token };
+};
+
+describe("A token that answers for someone else", () => {
+  it.effect("is not used, and is kept", () =>
+    Effect.gen(function* () {
+      const { world, token } = wrongAccountWorld();
       const view = yield* run(world, (accounts) => accounts.view);
       assert.deepStrictEqual(view.accounts, [{ ...ada, status: "signed-out" }]);
       // Only a 401 drops a token: the file still holds it.
@@ -485,9 +543,60 @@ describe("Answers that arrive late", () => {
       assert.notInclude(world.file.contents ?? "", grace.email);
     }),
   );
+
+  it.effect("stays signed out for the run, and is never checked again", () =>
+    Effect.gen(function* () {
+      const { world } = wrongAccountWorld();
+      const view = yield* run(world, (accounts) =>
+        Effect.gen(function* () {
+          world.server.mode = "unavailable";
+          yield* accounts.checkAccounts;
+          return yield* accounts.view;
+        }),
+      );
+      assert.deepStrictEqual(view.accounts, [{ ...ada, status: "signed-out" }]);
+      assert.strictEqual(world.server.requests.filter((r) => r.path === "/api/me").length, 1);
+    }),
+  );
+
+  it.effect("is removed here only: it is never sent to the server's sign-out", () =>
+    Effect.gen(function* () {
+      const { world, token } = wrongAccountWorld();
+      const view = yield* run(world, (accounts) =>
+        accounts.signOut(ada.id).pipe(Effect.andThen(accounts.view)),
+      );
+      assert.deepStrictEqual(view.accounts, []);
+      assert.isFalse(world.server.requests.some((r) => r.path === "/api/auth/sign-out"));
+      // Grace's session is untouched.
+      assert.isTrue(world.server.sessions.has(token));
+    }),
+  );
 });
 
 describe("Signing out", () => {
+  it.effect("removes the account when a 401 drops its token while the sign-out waits", () =>
+    Effect.gen(function* () {
+      const { world, adaToken } = signedInWorld();
+      const check = holdRequests(world, "/api/me", 1);
+      const signOutRequests = holdRequests(world, "/api/auth/sign-out");
+      const view = yield* Effect.gen(function* () {
+        const accounts = yield* Accounts;
+        yield* waitForView(() => check.held() === 1);
+        const signingOut = yield* Effect.forkChild(accounts.signOut(ada.id));
+        yield* waitForView(() => signOutRequests.held() === 1);
+        // The session ends, and the check's 401 drops the token first.
+        world.server.sessions.delete(adaToken);
+        check.release();
+        yield* waitForView((current) => current.accounts[0]?.status === "signed-out");
+        signOutRequests.release();
+        yield* Fiber.join(signingOut);
+        return yield* accounts.view;
+      }).pipe(Effect.provide(accountsLayer(world)));
+      assert.deepStrictEqual(view.accounts, [{ ...grace, status: "signed-in" }]);
+      assert.notInclude(world.file.contents ?? "", ada.email);
+    }),
+  );
+
   it.effect("a sign-in that finishes while the sign-out waits for the server is kept", () =>
     Effect.gen(function* () {
       const world = makeWorld();
@@ -561,4 +670,44 @@ describe("Signing out", () => {
       assert.isUndefined(world.file.contents);
     }),
   );
+});
+
+describe("afterFailedExchange", () => {
+  it.each([
+    [
+      "spent",
+      new SignInCodeRejected({ reason: "spent-or-expired" }),
+      false,
+      notices.spentCode,
+      false,
+    ],
+    ["mismatch", new SignInCodeRejected({ reason: "mismatch" }), false, notices.refusedCode, false],
+    ["timeout", new ServerUnreachable({ reason: "timeout" }), false, notices.unfinished, false],
+    [
+      "unexpected answer",
+      new ServerUnreachable({ reason: "unexpected-answer" }),
+      false,
+      notices.unfinished,
+      false,
+    ],
+    ["network", new ServerUnreachable({ reason: "network" }), false, notices.unreachable, true],
+    ["no server", new ServerUnreachable({ reason: "no-server" }), false, notices.unreachable, true],
+    ["503", new ServerUnreachable({ reason: "unavailable" }), false, notices.unreachable, true],
+    [
+      "network, expired",
+      new ServerUnreachable({ reason: "network" }),
+      true,
+      notices.expired,
+      false,
+    ],
+    [
+      "spent, expired",
+      new SignInCodeRejected({ reason: "spent-or-expired" }),
+      true,
+      notices.spentCode,
+      false,
+    ],
+  ] as const)("%s", (_name, error, expired, notice, keepWaiting) => {
+    assert.deepStrictEqual(afterFailedExchange(error, expired), { notice, keepWaiting });
+  });
 });

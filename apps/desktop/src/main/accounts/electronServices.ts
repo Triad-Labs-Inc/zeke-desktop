@@ -1,10 +1,10 @@
-import { AccountsView } from "@zeke/shared";
-import { BrowserWindow, safeStorage, shell } from "electron";
-import { Effect, Layer, Schema } from "effect";
+import { BrowserWindow, type IpcMainInvokeEvent, safeStorage, shell } from "electron";
+import { Effect, Layer } from "effect";
 import { Buffer } from "node:buffer";
 import { readFile, rename } from "node:fs/promises";
 import { IpcChannel } from "../../ipc.ts";
 import { AccountsListener, BrowserNotOpened, SystemBrowser } from "./Accounts.ts";
+import { encodeView, isAppPage, type IpcSender } from "./accountsIpc.ts";
 import {
   AccountFile,
   AccountFileFailed,
@@ -108,18 +108,40 @@ export const electronSystemBrowser = Layer.succeed(
   }),
 );
 
-const encodeView = Schema.encodeSync(AccountsView);
+/**
+ * Sends every new view to the app's windows, only while a window's main
+ * frame shows the app's own page (see `isAppPage`).
+ */
+export const electronAccountsListener = (appPageUrl: string) =>
+  Layer.succeed(
+    AccountsListener,
+    AccountsListener.of({
+      changed: (view) =>
+        Effect.sync(() => {
+          const encoded = encodeView(view);
+          for (const window of BrowserWindow.getAllWindows()) {
+            if (isAppPage(window.webContents.mainFrame.url, appPageUrl)) {
+              window.webContents.send(IpcChannel.accountsChanged, encoded);
+            }
+          }
+        }),
+    }),
+  );
 
-/** Sends every new view to the app's windows. */
-export const electronAccountsListener = Layer.succeed(
-  AccountsListener,
-  AccountsListener.of({
-    changed: (view) =>
-      Effect.sync(() => {
-        const encoded = encodeView(view);
-        for (const window of BrowserWindow.getAllWindows()) {
-          window.webContents.send(IpcChannel.accountsChanged, encoded);
-        }
-      }),
-  }),
-);
+/**
+ * What an IPC call says about its sender, for `isAppSender`: whether it
+ * came from the main frame of one of the app's windows, and that frame's
+ * address.
+ */
+export const ipcSenderOf = (event: IpcMainInvokeEvent): IpcSender => {
+  const frame = event.senderFrame;
+  const mainFrame = event.sender.mainFrame;
+  return {
+    isAppWindowMainFrame:
+      frame !== null &&
+      BrowserWindow.fromWebContents(event.sender) !== null &&
+      frame.processId === mainFrame.processId &&
+      frame.routingId === mainFrame.routingId,
+    frameUrl: frame?.url,
+  };
+};

@@ -11,8 +11,9 @@ import { Buffer } from "node:buffer";
  * The code is base64url of the JSON `{ identifier, state }` (the whole
  * value of the Electron plugin's cookie, not the bare identifier its docs
  * name). The link comes from the operating system and the pasted code from
- * the window, so both are untrusted: these functions check them strictly
- * and return nothing for anything else. They never log what they read.
+ * the window, so both are untrusted: these functions check them strictly,
+ * decode them, and return nothing for anything else. They never log what
+ * they read.
  */
 
 /** Longer than any real link; anything longer is not ours. */
@@ -23,13 +24,32 @@ const tokenPrefix = "#token=";
 const isSignInCode = Schema.is(SignInCode);
 
 /**
- * The code in pasted text or in a link's fragment, or `undefined` when it
- * is not one. Surrounding spaces are dropped, and `%3D` is read as the `=`
- * padding, since a browser or the operating system may encode it.
+ * What the code holds. `identifier` is the 32-character value the server
+ * generated; `state` is the value the app put in the sign-in page's address.
  */
-export const readSignInCode = (text: string): string | undefined => {
+const SignInCodeContents = Schema.fromJsonString(
+  Schema.Struct({
+    identifier: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9]{1,128}$/)),
+    state: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  }),
+);
+
+export type SignInCodeContents = typeof SignInCodeContents.Type;
+
+const decodeContents = Schema.decodeUnknownOption(SignInCodeContents);
+
+/**
+ * What the code in pasted text or in a link's fragment holds, or
+ * `undefined` when it is not a code. Surrounding spaces are dropped, and
+ * `%3D` is read as the `=` padding, since a browser or the operating system
+ * may encode it.
+ */
+export const readSignInCode = (text: string): SignInCodeContents | undefined => {
   const code = text.trim().replaceAll("%3D", "=").replaceAll("%3d", "=");
-  return isSignInCode(code) ? code : undefined;
+  if (!isSignInCode(code)) {
+    return undefined;
+  }
+  return Option.getOrUndefined(decodeContents(Buffer.from(code, "base64url").toString("utf8")));
 };
 
 /**
@@ -37,7 +57,7 @@ export const readSignInCode = (text: string): string | undefined => {
  * anything else: another scheme, another path, a query, a user or port, or
  * a fragment that is not exactly `#token=<code>`.
  */
-export const readSignInLink = (link: string, scheme: string): string | undefined => {
+export const readSignInLink = (link: string, scheme: string): SignInCodeContents | undefined => {
   if (link.length > maxLinkLength || !link.startsWith(`${scheme}://`)) {
     return undefined;
   }
@@ -65,7 +85,7 @@ export const readSignInLink = (link: string, scheme: string): string | undefined
 export const findSignInLink = (
   commandLine: ReadonlyArray<string>,
   scheme: string,
-): string | undefined => {
+): SignInCodeContents | undefined => {
   for (const argument of commandLine) {
     const code = readSignInLink(argument, scheme);
     if (code !== undefined) {
@@ -74,22 +94,3 @@ export const findSignInLink = (
   }
   return undefined;
 };
-
-/**
- * What the code holds. `identifier` is the 32-character value the server
- * generated; `state` is the value the app put in the sign-in page's address.
- */
-const SignInCodeContents = Schema.fromJsonString(
-  Schema.Struct({
-    identifier: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9]{1,128}$/)),
-    state: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
-  }),
-);
-
-export type SignInCodeContents = typeof SignInCodeContents.Type;
-
-const decodeContents = Schema.decodeUnknownOption(SignInCodeContents);
-
-/** The identifier and state inside a code that passed {@link readSignInCode}. */
-export const decodeSignInCode = (code: string): Option.Option<SignInCodeContents> =>
-  decodeContents(Buffer.from(code, "base64url").toString("utf8"));

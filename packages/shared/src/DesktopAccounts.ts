@@ -65,7 +65,9 @@ export type AccountsViewEncoded = typeof AccountsView.Encoded;
 /**
  * The code a person pastes from the sign-in page: base64url, with the `=`
  * padding Better Auth adds, and short. The window sends untrusted text, so
- * the main process decodes it with this before using it.
+ * the main process decodes it with this before using it. The pasted text
+ * may be longer, up to `maxPastedCodeLength` (in `desktopSignIn.ts`), for
+ * the spaces around it.
  */
 export const SignInCode = Schema.String.check(
   Schema.isMinLength(1),

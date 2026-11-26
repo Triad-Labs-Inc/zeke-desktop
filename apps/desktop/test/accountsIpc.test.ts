@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { AccountsView } from "@zeke/shared";
 import { Effect, Schema } from "effect";
+import { pathToFileURL } from "node:url";
 import { IpcChannel } from "../src/ipc.ts";
 import { notices } from "../src/main/accounts/Accounts.ts";
 import { isAppSender, makeAccountsIpcHandlers } from "../src/main/accounts/accountsIpc.ts";
@@ -85,6 +86,8 @@ describe("Account IPC handlers", () => {
   );
 });
 
+const sender = (frameUrl: string) => ({ isAppWindowMainFrame: true, frameUrl });
+
 describe("isAppSender", () => {
   const packaged = "file:///Applications/Zeke.app/Contents/Resources/app/out/renderer/index.html";
   const devServer = "http://localhost:5173/";
@@ -96,6 +99,29 @@ describe("isAppSender", () => {
     );
     assert.isTrue(
       isAppSender({ isAppWindowMainFrame: true, frameUrl: "http://localhost:5173/x" }, devServer),
+    );
+  });
+
+  it("compares a packaged page as a file path, as Windows and Chromium write it", () => {
+    // Node's pathToFileURL writes the drive letter as it was given;
+    // Chromium may write it in lower case.
+    const windowsApp = "file:///C:/Program%20Files/Zeke/resources/app/out/renderer/index.html";
+    assert.isTrue(
+      isAppSender(
+        sender("file:///c:/Program%20Files/Zeke/resources/app/out/renderer/index.html"),
+        windowsApp,
+        "win32",
+      ),
+    );
+    assert.isFalse(isAppSender(sender("file:///C:/Other/index.html"), windowsApp, "win32"));
+    // A space, written escaped by one side and from a plain path by the other.
+    const macApp = pathToFileURL("/Users/a b/Zeke.app/Contents/out/renderer/index.html").href;
+    assert.isTrue(
+      isAppSender(
+        sender("file:///Users/a%20b/Zeke.app/Contents/out/renderer/index.html"),
+        macApp,
+        "darwin",
+      ),
     );
   });
 

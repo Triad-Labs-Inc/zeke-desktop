@@ -16,6 +16,7 @@ export {
   desktopCodeExchangePath,
   desktopLinkScheme,
   desktopTrustedOrigins,
+  maxPastedCodeLength,
   signInPagePath,
   signOutPath,
 } from "./desktopSignIn.ts";

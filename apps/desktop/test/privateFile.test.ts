@@ -1,8 +1,14 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writePrivateFile } from "../src/main/accounts/privateFile.ts";
+
+// A known temporary name, so a test can put a file there first.
+vi.mock("node:crypto", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:crypto")>()),
+  randomUUID: () => "known-name",
+}));
 
 let folder = "";
 
@@ -42,5 +48,14 @@ describe("writePrivateFile", () => {
       /EISDIR|EEXIST|ENOTEMPTY|EPERM/,
     );
     expect(await readdir(folder)).toEqual(["accounts.json"]);
+  });
+
+  it("never removes a file that was already at the temporary path", async () => {
+    const target = path.join(folder, "accounts.json");
+    const someoneElses = `${target}.known-name.tmp`;
+    await writeFile(someoneElses, "not ours");
+
+    await expect(writePrivateFile(target, "contents")).rejects.toThrow(/EEXIST/);
+    expect(await readFile(someoneElses, "utf8")).toBe("not ours");
   });
 });

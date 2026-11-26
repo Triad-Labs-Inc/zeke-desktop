@@ -1,26 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { Option } from "effect";
-import {
-  decodeSignInCode,
-  findSignInLink,
-  readSignInCode,
-  readSignInLink,
-} from "../src/main/accounts/signInCode.ts";
+import { findSignInLink, readSignInCode, readSignInLink } from "../src/main/accounts/signInCode.ts";
 import { makeCode, scheme } from "./accountsFakes.ts";
 
 const code = makeCode("abcdefghijklmnopqrstuvwxyz012345", "state-from-an-app");
 const link = `${scheme}://auth/callback#token=${code}`;
+const contents = { identifier: "abcdefghijklmnopqrstuvwxyz012345", state: "state-from-an-app" };
 
 describe("readSignInLink", () => {
   it("reads the code from the link the sign-in page opens", () => {
     expect(code).toMatch(/=$/);
-    expect(readSignInLink(link, scheme)).toBe(code);
+    expect(readSignInLink(link, scheme)).toEqual(contents);
   });
 
   it("reads a code whose padding arrived percent-encoded", () => {
-    expect(readSignInLink(link.replaceAll("=", "%3D").replace("token%3D", "token="), scheme)).toBe(
-      code,
-    );
+    expect(
+      readSignInLink(link.replaceAll("=", "%3D").replace("token%3D", "token="), scheme),
+    ).toEqual(contents);
   });
 
   it.each([
@@ -47,7 +42,7 @@ describe("readSignInLink", () => {
 describe("findSignInLink", () => {
   it("finds the link among the arguments a second launch gets", () => {
     const argv = ["/Applications/Zeke", "--flag", "/path/to/app", link];
-    expect(findSignInLink(argv, scheme)).toBe(code);
+    expect(findSignInLink(argv, scheme)).toEqual(contents);
   });
 
   it("finds nothing in an ordinary launch", () => {
@@ -57,7 +52,7 @@ describe("findSignInLink", () => {
 
 describe("readSignInCode", () => {
   it("accepts a pasted code with spaces around it", () => {
-    expect(readSignInCode(`  ${code}\n`)).toBe(code);
+    expect(readSignInCode(`  ${code}\n`)).toEqual(contents);
   });
 
   it.each(["", "   ", "not a code!", "a".repeat(513), "abc===", "a b"])("refuses %j", (text) => {
@@ -65,16 +60,10 @@ describe("readSignInCode", () => {
   });
 });
 
-describe("decodeSignInCode", () => {
-  it("returns the identifier and the state inside the code", () => {
-    expect(decodeSignInCode(code)).toEqual(
-      Option.some({ identifier: "abcdefghijklmnopqrstuvwxyz012345", state: "state-from-an-app" }),
-    );
-  });
-
+describe("readSignInCode contents", () => {
   it("refuses base64url that does not hold the expected JSON", () => {
-    expect(Option.isNone(decodeSignInCode("aGVsbG8"))).toBe(true);
-    expect(Option.isNone(decodeSignInCode(makeCode("not alphanumeric!", "state")))).toBe(true);
-    expect(Option.isNone(decodeSignInCode(makeCode("abc", "")))).toBe(true);
+    expect(readSignInCode("aGVsbG8")).toBeUndefined();
+    expect(readSignInCode(makeCode("not alphanumeric!", "state"))).toBeUndefined();
+    expect(readSignInCode(makeCode("abc", ""))).toBeUndefined();
   });
 });

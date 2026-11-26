@@ -1,6 +1,6 @@
 import { app, BrowserWindow } from "electron";
 import path from "node:path";
-import { findSignInLink, readSignInLink } from "./signInCode.ts";
+import { findSignInLink, readSignInLink, type SignInCodeContents } from "./signInCode.ts";
 
 /**
  * Makes the operating system hand `<scheme>://auth/callback#token=<code>`
@@ -28,7 +28,7 @@ export interface SignInLinks {
   /** `false` when another copy of the app already runs; quit then. */
   readonly isOnlyCopy: boolean;
   /** Passes each code, including any that arrived earlier, to `onCode`. */
-  deliverTo(onCode: (code: string) => void): void;
+  deliverTo(onCode: (code: SignInCodeContents) => void): void;
 }
 
 /** Brings the app's window to the front when a link arrives. */
@@ -48,9 +48,9 @@ export const claimSignInLinks = (scheme: string): SignInLinks => {
     return { isOnlyCopy: false, deliverTo: () => {} };
   }
 
-  const waiting: Array<string> = [];
-  let deliver: ((code: string) => void) | undefined;
-  const receive = (code: string | undefined) => {
+  const waiting: Array<SignInCodeContents> = [];
+  let deliver: ((code: SignInCodeContents) => void) | undefined;
+  const receive = (code: SignInCodeContents | undefined) => {
     if (code === undefined) {
       return;
     }

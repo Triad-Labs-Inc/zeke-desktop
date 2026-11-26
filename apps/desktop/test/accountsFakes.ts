@@ -16,6 +16,7 @@ import {
 } from "../src/main/accounts/AccountStore.ts";
 import { codeChallengeFor } from "../src/main/accounts/pkce.ts";
 import { ServerApi } from "../src/main/accounts/ServerApi.ts";
+import { readSignInCode, type SignInCodeContents } from "../src/main/accounts/signInCode.ts";
 
 /**
  * Stand-ins for Electron, the disk and the server, so the accounts code runs
@@ -148,6 +149,13 @@ const json = (status: number, body: unknown) =>
     headers: { "content-type": "application/json" },
   });
 
+/** What a code holds, as the link and paste readers hand it to `Accounts`. */
+export const contentsOf = (code: string): SignInCodeContents => {
+  const contents = readSignInCode(code);
+  if (contents === undefined) throw new Error("Not a sign-in code");
+  return contents;
+};
+
 /** The address of a `fetch` call. */
 export const requestUrl = (input: string | URL | Request) =>
   new URL(input instanceof Request ? input.url : input.toString());
@@ -199,7 +207,7 @@ export const makeFakeServer = () => {
     },
   };
 
-  const fetch: typeof globalThis.fetch = async (input, init) => {
+  const answerRequest: typeof globalThis.fetch = async (input, init) => {
     const url = requestUrl(input);
     const headers = Object.fromEntries(new Headers(init?.headers).entries());
     const body = typeof init?.body === "string" ? init.body : undefined;
@@ -236,7 +244,15 @@ export const makeFakeServer = () => {
     return new Response("Not found", { status: 404 });
   };
 
-  return Object.assign(server, { fetch });
+  const withAnswer = Object.assign(server, {
+    /**
+     * Answers each request. A test may wrap it at any time, before or after
+     * the app is built: `fetch` below always calls the current one.
+     */
+    answer: answerRequest,
+  });
+  const fetch: typeof globalThis.fetch = (input, init) => withAnswer.answer(input, init);
+  return Object.assign(withAnswer, { fetch });
 };
 
 export type FakeServer = ReturnType<typeof makeFakeServer>;

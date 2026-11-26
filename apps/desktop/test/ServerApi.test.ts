@@ -89,6 +89,24 @@ describe("ServerApi.exchangeCode", () => {
   );
 });
 
+describe("ServerApi.exchangeCode answers", () => {
+  it.effect("refuses a user id the accounts file would not keep", () =>
+    Effect.gen(function* () {
+      const server = makeFakeServer();
+      const secrets = makeSignInSecrets();
+      server.codes.set("known", {
+        state: secrets.state,
+        codeChallenge: secrets.codeChallenge,
+        user: { ...ada, id: "not an id!" },
+      });
+      const failure = yield* withApi(server, (api) =>
+        api.exchangeCode({ identifier: "known", state: secrets.state }, secrets.codeVerifier),
+      ).pipe(Effect.flip);
+      assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+    }),
+  );
+});
+
 describe("ServerApi.currentUser and signOut", () => {
   it.effect("send one bearer token and no cookie; 401 is NotSignedIn, the rest unreachable", () =>
     Effect.gen(function* () {

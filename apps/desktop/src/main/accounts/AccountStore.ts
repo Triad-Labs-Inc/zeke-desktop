@@ -192,10 +192,11 @@ export class AccountStore extends Context.Service<
      */
     dropToken(id: string, token: string): Effect.Effect<void, AccountsNotSaved>;
     /**
-     * Forgets an account, and every record in the file with its id, if its
-     * token is still `token` (`undefined` for a signed-out account). A
-     * sign-in that replaced the token meanwhile keeps the account. The
-     * others stay as they are.
+     * Forgets an account, and every record in the file with its id, unless
+     * it now holds a token other than `token` (`undefined` for a signed-out
+     * account): a sign-in that replaced the token meanwhile keeps the
+     * account, while a token dropped meanwhile does not. The others stay as
+     * they are.
      */
     remove(id: string, token: string | undefined): Effect.Effect<void, AccountsNotSaved>;
   }
@@ -257,11 +258,15 @@ export class AccountStore extends Context.Service<
       );
 
       /** Applies `change` in memory, then saves; one change at a time. */
-      const change = (update: (contents: Contents) => Contents) =>
-        lock.withPermit(Ref.update(state, update).pipe(Effect.andThen(persist)));
+      /**
+       * Applies `update` in memory, then saves; one change at a time.
+       * `update` returns what the change reports and the new contents.
+       */
+      const change = <A>(update: (contents: Contents) => readonly [A, Contents]) =>
+        lock.withPermit(Ref.modify(state, update).pipe(Effect.tap(() => persist)));
 
       const changeEntries = (update: (entries: ReadonlyArray<Entry>) => ReadonlyArray<Entry>) =>
-        change((contents) => ({ ...contents, entries: update(contents.entries) }));
+        change((contents) => [undefined, { ...contents, entries: update(contents.entries) }]);
 
       // A key change in the keychain asks for tokens to be encrypted again.
       if (loaded.reEncrypt) {
@@ -274,18 +279,14 @@ export class AccountStore extends Context.Service<
         accounts: Ref.get(state).pipe(Effect.map(({ entries }) => entries.map(toStoredAccount))),
 
         save: (profile, token) =>
-          Effect.gen(function* () {
-            // Read inside the change, so a save running at the same time
-            // cannot make two saves report the same replaced token.
-            let replacedToken: string | undefined;
+          change((contents) => {
             const entry: Entry = { ...profile, token, encryptedToken: null };
-            yield* changeEntries((current) => {
-              replacedToken = current.find((existing) => existing.id === profile.id)?.token;
-              return current.some((existing) => existing.id === profile.id)
-                ? current.map((existing) => (existing.id === profile.id ? entry : existing))
-                : [...current, entry];
-            });
-            return { replacedToken };
+            const existing = contents.entries.find((known) => known.id === profile.id);
+            const entries =
+              existing === undefined
+                ? [...contents.entries, entry]
+                : contents.entries.map((known) => (known.id === profile.id ? entry : known));
+            return [{ replacedToken: existing?.token }, { ...contents, entries }];
           }),
 
         updateProfile: ({ id, name, email }, token) =>
@@ -305,17 +306,24 @@ export class AccountStore extends Context.Service<
           ),
 
         remove: (id, token) =>
-          change((contents) =>
-            contents.entries.some((entry) => entry.id === id && entry.token === token)
-              ? {
-                  entries: contents.entries.filter((entry) => entry.id !== id),
-                  // A damaged file can hold the same id twice; the copy was
-                  // set aside as unreadable. Remove it too, or it would come
-                  // back on the next start.
-                  unreadable: contents.unreadable.filter((raw) => !hasId(raw, id)),
-                }
-              : contents,
-          ),
+          change((contents) => {
+            const entry = contents.entries.find((known) => known.id === id);
+            // A dropped token is the same token having died; only a
+            // different one, from a newer sign-in, keeps the account.
+            if (entry !== undefined && entry.token !== undefined && entry.token !== token) {
+              return [undefined, contents];
+            }
+            return [
+              undefined,
+              {
+                entries: contents.entries.filter((known) => known.id !== id),
+                // A damaged file can hold the same id twice; the copy was set
+                // aside as unreadable. Remove it too, or it would come back on
+                // the next start.
+                unreadable: contents.unreadable.filter((raw) => !hasId(raw, id)),
+              },
+            ];
+          }),
       });
     }),
   );

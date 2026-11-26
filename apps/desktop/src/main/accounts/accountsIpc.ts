@@ -1,5 +1,12 @@
-import { AccountId, AccountsView, type AccountsViewEncoded } from "@zeke/shared";
+import {
+  AccountId,
+  AccountsView,
+  type AccountsViewEncoded,
+  maxPastedCodeLength,
+} from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { type AccountsChannel, IpcChannel } from "../../ipc.ts";
 import { Accounts, notices } from "./Accounts.ts";
 import { readSignInCode } from "./signInCode.ts";
@@ -13,11 +20,9 @@ import { readSignInCode } from "./signInCode.ts";
  * a bad one changes nothing. Every answer is the encoded `AccountsView`.
  */
 
-const encodeView = Schema.encodeEffect(AccountsView);
+/** The view as it crosses IPC, for answers and for pushes. */
+export const encodeView = Schema.encodeSync(AccountsView);
 const decodeAccountId = Schema.decodeUnknownOption(AccountId);
-
-/** Longer pasted text is refused before it is even trimmed. */
-const maxPastedLength = 2048;
 
 export type AccountsIpcHandlers = Record<
   AccountsChannel,
@@ -33,45 +38,67 @@ export interface IpcSender {
 }
 
 /**
- * Whether an account call may be answered. Only our own page, in the main
- * frame of our own window, may ask: should anything else ever load in a
- * window or a frame (a bug, or a page that slips past the navigation
- * guard), it gets no account actions. `appPageUrl` is the page the window
- * loads: the dev server's address in development, the packaged `file:`
- * page otherwise.
+ * Whether a frame at `frameUrl` shows the app's own page, `appPageUrl`: the
+ * dev server's address in development, the packaged `file:` page otherwise.
+ * A `file:` page is compared as a file path, because Chromium and Node
+ * write file URLs differently (a Windows drive letter's case, escaping).
  */
-export const isAppSender = (sender: IpcSender, appPageUrl: string) => {
-  if (!sender.isAppWindowMainFrame || sender.frameUrl === undefined) {
-    return false;
-  }
+export const isAppPage = (
+  frameUrl: string,
+  appPageUrl: string,
+  platform: NodeJS.Platform = process.platform,
+) => {
   try {
-    const frame = new URL(sender.frameUrl);
+    const frame = new URL(frameUrl);
     const app = new URL(appPageUrl);
-    // Any `file:` origin is the same opaque "null", so compare the path.
-    return app.protocol === "file:"
-      ? frame.protocol === "file:" && frame.pathname === app.pathname
-      : frame.origin === app.origin;
+    if (app.protocol !== "file:") {
+      return frame.origin === app.origin;
+    }
+    if (frame.protocol !== "file:") {
+      return false;
+    }
+    const windows = platform === "win32";
+    const paths = windows ? path.win32 : path.posix;
+    const filePath = (url: URL) => paths.resolve(fileURLToPath(url, { windows }));
+    return windows
+      ? filePath(frame).toLowerCase() === filePath(app).toLowerCase()
+      : filePath(frame) === filePath(app);
   } catch {
     return false;
   }
 };
 
+/**
+ * Whether an account call may be answered. Only our own page, in the main
+ * frame of our own window, may ask: should anything else ever load in a
+ * window or a frame (a bug, or a page that slips past the navigation
+ * guard), it gets no account actions.
+ */
+export const isAppSender = (
+  sender: IpcSender,
+  appPageUrl: string,
+  platform: NodeJS.Platform = process.platform,
+) =>
+  sender.isAppWindowMainFrame &&
+  sender.frameUrl !== undefined &&
+  isAppPage(sender.frameUrl, appPageUrl, platform);
+
 export const makeAccountsIpcHandlers = Effect.gen(function* () {
   const accounts = yield* Accounts;
 
-  const answer = <E>(action: Effect.Effect<void, E>) =>
+  const answer = (action: Effect.Effect<void>) =>
     action.pipe(
       Effect.andThen(accounts.view),
-      Effect.flatMap(encodeView),
       // Every action reports its problems in the view, and the view holds
-      // plain values, so a failure here is a bug.
-      Effect.orDie,
+      // plain values, so a failure to encode it is a bug.
+      Effect.map(encodeView),
     );
 
   const pasteSignInCode = (input: unknown) => {
-    // `readSignInCode` decodes the text with the shared `SignInCode` Schema.
+    // `readSignInCode` checks the text with the shared `SignInCode` Schema
+    // and decodes what the code holds.
     const code =
-      typeof input === "string" && input.length <= maxPastedLength
+      typeof input === "string" && input.length <= maxPastedCodeLength
         ? readSignInCode(input)
         : undefined;
     return code === undefined

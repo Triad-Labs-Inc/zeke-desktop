@@ -106,6 +106,22 @@ describe("AccountStore", () => {
     }),
   );
 
+  it.effect("removes an account whose token was dropped since the removal was asked for", () =>
+    Effect.gen(function* () {
+      const file = makeMemoryFile();
+      const accounts = yield* withStore(file, (store) =>
+        Effect.gen(function* () {
+          yield* store.save(ada, "ada-token");
+          // A 401 dropped the token while the sign-out waited for the server.
+          yield* store.dropToken(ada.id, "ada-token");
+          yield* store.remove(ada.id, "ada-token");
+          return yield* store.accounts;
+        }),
+      );
+      assert.deepStrictEqual(accounts, []);
+    }),
+  );
+
   it.effect("removing an account also removes a duplicate record of it from the file", () =>
     Effect.gen(function* () {
       const file = fileWith([
