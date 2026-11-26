@@ -30,5 +30,29 @@
         "allow": ["**/*.css"]
       }
     ]
-  }
+  },
+  "overrides": [
+    {
+      "files": ["apps/desktop/src/renderer/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@ui-sdk/**"],
+                "message": "Import our components from components/ui instead. Only apps/desktop/src/renderer/components/ui may import @ui-sdk."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/desktop/src/renderer/components/ui/**"],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    }
+  ]
 }

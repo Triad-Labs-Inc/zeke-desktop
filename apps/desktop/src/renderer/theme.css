@@ -1,0 +1,139 @@
+/*
+ * The window's design tokens, in the shape of a tweakcn (tweakcn.com) export
+ * for Tailwind 4 and shadcn's variable names.
+ *
+ * To re-theme the app, paste the `:root`, `.dark` and `@theme inline` blocks
+ * of an export over the three blocks below. Leave out the rest of the export:
+ * `@import "tailwindcss"`, `@custom-variant dark` and the `@layer base` block
+ * already live in styles.css, as do the tokens shadcn has no name for.
+ *
+ * Values come from the Paper design file. A value the design does not define
+ * is marked derived.
+ */
+
+:root {
+  --background: #ffffff;
+  --foreground: #37352f;
+  --card: #ffffff;
+  --card-foreground: #37352f;
+  --popover: #ffffff;
+  --popover-foreground: #37352f;
+  --primary: #37352f;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f1ef;
+  --secondary-foreground: #37352f;
+  --muted: #f1f1ef;
+  --muted-foreground: #72716e;
+  --accent: #f1f0ed;
+  --accent-foreground: #37352f;
+  --destructive: #b4412f;
+  --destructive-foreground: #ffffff; /* derived */
+  --border: #e9e9e7;
+  --input: #e9e9e7;
+  --ring: #787774; /* derived */
+  --chart-1: #5b6b8c; /* derived */
+  --chart-2: #6e8b6a; /* derived */
+  --chart-3: #c2603f; /* derived */
+  --chart-4: #8c7b5b; /* derived */
+  --chart-5: #787774; /* derived */
+  --sidebar: #f7f6f3;
+  --sidebar-foreground: #37352f;
+  --sidebar-primary: #37352f;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e9e9e7;
+  --sidebar-accent-foreground: #37352f;
+  --sidebar-border: #e9e9e7;
+  --sidebar-ring: #787774; /* derived */
+  --font-sans: "Geist Variable", "Geist", system-ui, sans-serif;
+  --font-serif: ui-serif, Georgia, serif; /* derived */
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
+  --radius: 10px;
+  /* The design defines one shadow, for floating menus. A tweakcn paste brings the full scale. */
+  --shadow-md: 0px 6px 20px #37352f14;
+}
+
+.dark {
+  --background: #191816;
+  --foreground: #f2f1ef;
+  --card: #191816;
+  --card-foreground: #f2f1ef;
+  --popover: #191816;
+  --popover-foreground: #f2f1ef;
+  --primary: #f2f1ef;
+  --primary-foreground: #191816;
+  --secondary: #2a2927;
+  --secondary-foreground: #f2f1ef;
+  --muted: #2a2927;
+  --muted-foreground: #a39f9a;
+  --accent: #2a2927;
+  --accent-foreground: #f2f1ef;
+  --destructive: #f0705c;
+  --destructive-foreground: #191816; /* derived */
+  --border: #2e2c2a;
+  --input: #34312f;
+  --ring: #a39f9a; /* derived */
+  --chart-1: #7c8db0; /* derived */
+  --chart-2: #8fae8a; /* derived */
+  --chart-3: #d9795a; /* derived */
+  --chart-4: #b09c78; /* derived */
+  --chart-5: #a39f9a; /* derived */
+  --sidebar: #22211f;
+  --sidebar-foreground: #f2f1ef;
+  --sidebar-primary: #f2f1ef;
+  --sidebar-primary-foreground: #191816;
+  --sidebar-accent: #34312f;
+  --sidebar-accent-foreground: #f2f1ef;
+  --sidebar-border: #2e2c2a;
+  --sidebar-ring: #a39f9a; /* derived */
+  --font-sans: "Geist Variable", "Geist", system-ui, sans-serif;
+  --font-serif: ui-serif, Georgia, serif; /* derived */
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
+  --radius: 10px;
+  --shadow-md: 0px 6px 20px #00000066; /* derived */
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --font-serif: var(--font-serif);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --shadow-md: var(--shadow-md);
+}
