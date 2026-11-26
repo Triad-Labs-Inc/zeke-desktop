@@ -1,34 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { HealthReportEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ZekeApi } from "../src/ipc.ts";
 import { App } from "../src/renderer/App.tsx";
+import { adaAccount, emptyView, installDialogShims, report, stubZeke } from "./fakeZeke.tsx";
 
-// jsdom has no Web Animations API; ui-sdk asks for running animations before it
-// unmounts a closed dialog. None run here.
-Object.defineProperty(Element.prototype, "getAnimations", { value: () => [], configurable: true });
-
-// jsdom has no showPopover(), so ui-sdk renders the dialog into <body> instead
-// of the top layer, but it still sets the popover attribute, which jsdom's own
-// stylesheet hides. Show popovers so the dialog is in the accessibility tree.
-document.head.append(
-  Object.assign(document.createElement("style"), { textContent: "[popover] { display: block; }" }),
-);
-
-const report: HealthReportEncoded = {
-  _tag: "HealthReport",
-  service: "desktop",
-  status: "ok",
-  database: "none",
-  checkedAt: "2026-11-26T12:00:00.000Z",
-};
-
-function stubZeke(getHealthReport: ZekeApi["getHealthReport"]) {
-  const zeke: ZekeApi = { getHealthReport };
-  vi.stubGlobal("zeke", zeke);
-}
+installDialogShims();
 
 afterEach(() => {
   cleanup();
@@ -37,18 +15,34 @@ afterEach(() => {
 });
 
 describe("AppShell", () => {
-  it("shows honest empty states", () => {
-    stubZeke(() => Promise.resolve(report));
+  it("offers sign-in when no account is signed in", async () => {
+    stubZeke();
     render(<App />);
 
     expect(screen.getByRole("heading", { level: 1, name: "Zeke" })).toBeTruthy();
     expect(screen.getByText("No workspace yet")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Sign in with Google" })).toBeTruthy();
+  });
+
+  it("shows an honest empty state once an account is signed in", async () => {
+    stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
+    render(<App />);
+
+    // "Nothing here yet" also shows before the accounts arrive, so first
+    // wait for the account itself.
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Accounts" }));
+    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
+    expect(await within(dialog).findByText("ada@test.invalid")).toBeTruthy();
+    await user.keyboard("{Escape}");
+
     expect(screen.getByText("Nothing here yet")).toBeTruthy();
-    expect(screen.getByText("Sign-in and workspaces come next.")).toBeTruthy();
+    expect(screen.getByText("Workspaces come next.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in with Google" })).toBeNull();
   });
 
   it("opens App status with the report, and Escape closes it back to the trigger", async () => {
-    stubZeke(() => Promise.resolve(report));
+    stubZeke();
     const user = userEvent.setup();
     render(<App />);
 
@@ -68,7 +62,7 @@ describe("AppShell", () => {
 
   it("keeps Check again pending until the main process answers", async () => {
     const answers: Array<(report: HealthReportEncoded) => void> = [];
-    stubZeke(() => new Promise((resolve) => answers.push(resolve)));
+    stubZeke({ getHealthReport: () => new Promise((resolve) => answers.push(resolve)) });
     const user = userEvent.setup();
     render(<App />);
     answers[0]?.(report);
@@ -86,7 +80,7 @@ describe("AppShell", () => {
 
   it("marks the status as a problem when the main process does not answer", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    stubZeke(() => Promise.reject(new Error("no answer")));
+    stubZeke({ getHealthReport: () => Promise.reject(new Error("no answer")) });
     const user = userEvent.setup();
     render(<App />);
 

@@ -81,7 +81,8 @@ A pnpm workspace run by Turborepo.
 - `apps/desktop`: the Electron app, built with electron-vite. `src/main` is
   the main process, `src/preload` the bridge to the window, `src/renderer` the
   window, `src/runner` the runner. `src/ipc.ts` names the IPC channels and the
-  `window.zeke` API.
+  `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
+  accounts. See "Sign-in in the desktop app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -215,8 +216,8 @@ UI SDK traps:
   declared first in `styles.css` so our classes win.
 - Fonts are bundled, and `assetsInlineLimit` is 0, because the policy blocks
   remote fonts and `data:` fonts.
-- In jsdom tests, dialogs need the two small shims at the top of
-  `test/appShell.test.tsx`.
+- In jsdom tests, dialogs need the two small shims in `installDialogShims()`
+  in `test/fakeZeke.tsx`.
 
 ### Sign-in on the server
 
@@ -254,6 +255,62 @@ which hands a browser sign-in to the desktop app.
 - Tests create users and sessions through Better Auth's internal adapter, in
   test code only (`apps/server/test/testBetterAuth.ts`). Shipped code has no
   sign-in path besides Google, not even behind a development flag.
+
+### Sign-in in the desktop app
+
+The main process starts a sign-in, opens the server's sign-in page in the
+system browser, receives the one-time code back through a
+`zeke-desktop://auth/callback#token=<code>` link (or pasted into the window),
+and exchanges it at `/api/auth/electron/token` for a session of its own.
+
+- Tokens never leave the main process. The window gets only the
+  `AccountsView` Schema over IPC: names, emails, statuses and a notice. Every
+  value the window sends back is decoded before use. Account calls are
+  answered, and updates sent, only for the app's own page in the window's
+  main frame.
+- Several accounts are several tokens in `userData/accounts.json`, each
+  encrypted with `safeStorage`'s async API, on macOS and Windows only. On
+  Linux tokens stay in memory for that run and nothing is written: Electron
+  cannot tell a real secret store from its fixed-key fallback. The same
+  happens anywhere the accounts file cannot be read, and the window says so.
+  A change that cannot be written still holds for the run. A new token that
+  cannot be encrypted is saved without it, so the next run asks for a new
+  sign-in; a saved token that cannot be encrypted again keeps its old
+  encrypted value in the file.
+- Only a 401 from `/api/me` drops a token. A 503, a network error or a
+  timeout keeps it and shows the account as not reachable. A token that
+  answers for a different person shows the account as signed out for the rest
+  of the run and is never checked or sent anywhere again; Remove forgets it
+  on this computer only.
+- Server answers can arrive late. `accountChecks.ts` keeps them per token:
+  only the latest check of a token counts, and forgetting a token cancels its
+  check. Sign-out removes an account unless a newer sign-in gave it a
+  different token meanwhile.
+- The server spends a sign-in code when it reads it. After a network error or
+  a 503 the app keeps waiting for a retry; after a timeout or any other
+  answer the person starts again.
+- Sign-out forgets the account here even when the server cannot be reached
+  or fails to end the session (Better Auth answers 200 either way); that
+  session then ends when it expires.
+- The app does not use the client half of `@better-auth/electron`: it runs
+  only in Electron's main process type, calls the deprecated sync
+  `safeStorage`, and keeps verifiers forever. `pkce.ts` and `ServerApi.ts`
+  send the same request, and `test/ServerApi.test.ts` pins it.
+- A development run (`dev` and `start`) uses the scheme `zeke-desktop-dev` and
+  the server `http://localhost:1337`. An installed build has no server until
+  issue #10; `serverAddress.ts` is the one place that decides. The address
+  never comes from the window or a link.
+- Link listeners are registered before `app.whenReady()`, because macOS can
+  deliver `open-url` during start-up, and `safeStorage` works only after it,
+  so early codes wait. The window opens before the saved accounts load,
+  because decrypting them can wait for a Keychain prompt; account calls wait
+  until they are ready. Windows and Linux deliver the link as a second copy's
+  command line, which is why the app holds the single-instance lock. A
+  development run on Linux may not get the link at all (no desktop entry is
+  installed); the pasted code is the way in there.
+- Only `electronServices.ts` and `signInLinks.ts` import `electron`. The
+  rest of the accounts code runs in tests with fakes, so keep Electron calls
+  in those two.
 
 ### Guests
 
@@ -300,9 +357,12 @@ fonts in the real Electron window on macOS the same day; the dialog and
 tooltip there are still for a maintainer to confirm.
 
 Sign-in from the desktop app through the browser and two accounts signed in
-at once were proven on macOS on 2026-11-26 with throwaway code. The server
-side is now in the repository and has run up to Google's consent screen; a
-real Google sign-in against it, and the desktop side, are still to come.
+at once were proven on macOS on 2026-11-26 with throwaway code. A real Google
+sign-in in a browser against the server in the repository was proven the same
+day. The desktop code in the repository has run against the local server with
+hand-made sessions, but not yet in a real Electron window: the link back to
+the app, `safeStorage` and the window itself are for a maintainer to confirm
+on a Mac.
 
 ## Working agreements
 
