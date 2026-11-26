@@ -82,6 +82,9 @@ A pnpm workspace run by Turborepo.
   the main process, `src/preload` the bridge to the window, `src/renderer` the
   window, `src/runner` the runner. `src/ipc.ts` names the IPC channels and the
   `window.zeke` API.
+- `apps/desktop/src/renderer`: the window. `theme.css` holds the design
+  tokens, `components/ui` our own components, `components` the layout built
+  from them. See "The window's components and tokens" below.
 - `docker-compose.yml`: the local Postgres, on `127.0.0.1:54320`.
 - `apps/server`: the Cloudflare Worker. `src/Server.ts` declares it for the
   Stack; tests call its handlers without Cloudflare.
@@ -166,6 +169,47 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
     `@alchemy.run/*` packages), Drizzle 1.0 (`drizzle-orm`, `drizzle-kit`),
     UI SDK.
 
+### The window's components and tokens
+
+The window follows shadcn/ui's conventions, with UI SDK (`@ui-sdk/react`,
+ui-sdk.dev) as the behaviour layer underneath.
+
+- **Tokens use shadcn's names** (`--background`, `--primary`, `--sidebar`,
+  `--radius` and the rest) so the app can be themed with tweakcn.
+  `src/renderer/theme.css` has the shape of a tweakcn export for Tailwind 4:
+  paste an export's `:root`, `.dark` and `@theme inline` blocks over it.
+  Values come from the Paper design file. Tokens shadcn has no name for live
+  in `styles.css`, where a paste does not delete them.
+- **Dark mode is a `.dark` class on `<html>`** that
+  `lib/systemAppearance.ts` sets from the operating system. It is a class
+  because theme exports put dark values under `.dark`.
+- **We own the components.** One file per component in `components/ui`, in
+  shadcn's shape: its component and prop names, `cn()`, `cva` variants. The
+  inside of each is written over UI SDK parts. Add a component when a screen
+  needs it, modelled on shadcn's current one. The shadcn CLI cannot generate
+  them: it targets Radix, Base UI and React Aria.
+- **Only `components/ui` imports `@ui-sdk/*`**; a lint rule enforces it. If
+  UI SDK proves unusable, the fallback is official shadcn on Base UI with the
+  same tokens, files and names, so only the inside of each component changes.
+
+UI SDK traps:
+
+- It is a young beta. Read its docs and types in `node_modules/@ui-sdk`
+  before using a part; shadcn's Radix selectors do not apply. State is
+  `data-open` and `data-closed`, not `data-state`. Rendering as another
+  element is the `render` prop, not `asChild`.
+- Dialogs and tooltips do not portal. They render in place and go to the
+  browser's top layer through the popover API, and UI SDK resets their inset,
+  size, border and background. Position the content with our own classes.
+- UI SDK parts set their own `data-slot` and ignore one passed in.
+- It adds `<style>` elements at runtime, which is why the Content Security
+  Policy allows inline styles. Its styles sit in the `ui-sdk` cascade layer,
+  declared first in `styles.css` so our classes win.
+- Fonts are bundled, and `assetsInlineLimit` is 0, because the policy blocks
+  remote fonts and `data:` fonts.
+- In jsdom tests, dialogs need the two small shims at the top of
+  `test/appShell.test.tsx`.
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -191,16 +235,23 @@ Ask before breaking one of these.
 - A `wrangler` config beside the Stack, or resources created by hand.
 - Redis, a second database, or a dedicated search service: search is Postgres
   full-text.
+- Radix, Base UI, React Aria or another primitive library, components from
+  the shadcn CLI or a third-party registry, or an `@ui-sdk/*` import outside
+  `components/ui`.
 - A prompt, field or store for Claude Code, Codex, Pi or OpenCode credentials.
 - Email as a sign-in method or for invites: sign-in is Google only, and
   invites are links.
 
 ## Not yet tested
 
-Two parts of the stack have not run yet: the database on a deployed stage
-(PlanetScale Postgres through Hyperdrive, issue #10) and UI SDK components in
-the Electron window (issue #3). Issue #2 points to the fallback for each. If one
-fails, stop and bring the user the fallback.
+One part of the stack has not run yet: the database on a deployed stage
+(PlanetScale Postgres through Hyperdrive, issue #10). Issue #2 points to its
+fallback. If it fails, stop and bring the user the fallback.
+
+UI SDK components (button, dialog, tooltip) were proven on 2026-11-26 in the
+built window under its Content Security Policy, in Chromium, in light and
+dark and from the keyboard. Electron cannot start on the build machine, so the
+same check in the real Electron window on macOS is still open (issue #2).
 
 Sign-in from the desktop app through the browser and two accounts signed in
 at once were proven on macOS on 2026-11-26 (issue #2). Their code is not in

@@ -55,5 +55,10 @@ export default defineConfig({
   },
   renderer: {
     plugins: [react(), tailwindcss(), contentSecurityPolicyForBuild()],
+    build: {
+      // Vite inlines small files as data: URLs, which the policy blocks for
+      // fonts. The window loads from disk, so separate files cost nothing.
+      assetsInlineLimit: 0,
+    },
   },
 });
