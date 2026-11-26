@@ -1,0 +1,74 @@
+{
+  "type": "base",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "5dc25c49-5f98-440e-8a51-087a3278332d",
+  "prevIds": [
+    "00000000-0000-0000-0000-000000000000"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "health_checks"
+      ],
+      "writes": [
+        "s|tbl|public.health_checks",
+        "n|tbl|public.health_checks",
+        "e|tbl|public.health_checks",
+        "n|rel|public.health_checks",
+        "n|type|public.health_checks",
+        "n|rel|public.health_checks_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "ddl": [
+    {
+      "schema": "public",
+      "name": "health_checks",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "table": "health_checks",
+      "name": "service",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "health_checks",
+      "name": "checked_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "health_checks",
+      "name": "health_checks_pkey",
+      "columns": [
+        "service"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    }
+  ]
+}

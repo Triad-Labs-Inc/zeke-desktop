@@ -1,1 +1,1 @@
-export { HealthReport, type HealthReportEncoded } from "./HealthReport.ts";
+export { DatabaseStatus, HealthReport, type HealthReportEncoded } from "./HealthReport.ts";

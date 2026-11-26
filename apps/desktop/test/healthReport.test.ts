@@ -5,7 +5,7 @@ import { TestClock } from "effect/testing";
 import { makeHealthReport } from "../src/main/healthReport.ts";
 
 describe("makeHealthReport", () => {
-  it.effect("reports the desktop as ok at the current time, encoded for IPC", () =>
+  it.effect("reports the desktop as ok, with no database, encoded for IPC", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.UTC(2026, 10, 26, 12, 0, 0));
 
@@ -14,6 +14,7 @@ describe("makeHealthReport", () => {
         _tag: "HealthReport",
         service: "desktop",
         status: "ok",
+        database: "none",
         checkedAt: "2026-11-26T12:00:00.000Z",
       });
 
