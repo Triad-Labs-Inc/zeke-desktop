@@ -6,13 +6,13 @@ import { localDatabase } from "./localDatabase.ts";
  * THROWAWAY first-days check, not product code. Delete it once the real
  * database exists.
  *
- * It answers one question: can a Worker under `alchemy dev` reach Postgres
- * through a Hyperdrive binding and query it with Drizzle?
+ * The Hyperdrive connection that `/check/db` and Better Auth use under
+ * `alchemy dev`.
  *
  * Under `alchemy dev`, Alchemy creates no Hyperdrive configuration in
  * Cloudflare. The local Worker connects straight to the `dev` origin: the
- * Postgres in `docker-compose.yml`. The Stack declares this resource only
- * under `alchemy dev` (see `alchemy.run.ts`), so `origin`, which the type
+ * Postgres in `docker-compose.yml`. The Worker binds this resource only
+ * under `alchemy dev` (see `devOnlyChecks.ts`), so `origin`, which the type
  * requires, never reaches Cloudflare.
  *
  * LATER: deployed stages will get PlanetScale Postgres behind Hyperdrive.

@@ -8,7 +8,7 @@ import { localDatabaseUrl } from "./apps/server/src/checks/db/localDatabase.ts";
  */
 export default defineConfig({
   dialect: "postgresql",
-  schema: "./apps/server/src/checks/db/schema.ts",
+  schema: ["./apps/server/src/checks/db/schema.ts", "./apps/server/src/checks/db/authSchema.ts"],
   out: "./apps/server/src/checks/db/migrations",
   dbCredentials: { url: localDatabaseUrl },
 });

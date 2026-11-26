@@ -2,7 +2,6 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Infisical from "@alchemy.run/infisical";
 import * as Alchemy from "alchemy";
 import { Effect } from "effect";
-import CheckDb from "./apps/server/src/checks/db/CheckDb.ts";
 import Server from "./apps/server/src/Server.ts";
 
 /**
@@ -26,20 +25,10 @@ export default Alchemy.Stack(
     ],
   },
   Effect.gen(function* () {
-    const { dev } = yield* Alchemy.AlchemyContext;
+    // First-days check: deployed stages have no database yet. The Worker
+    // binds the local Postgres through Hyperdrive only under `alchemy dev`
+    // (see apps/server/src/checks/devOnlyChecks.ts).
     const server = yield* Server;
-
-    // First-days check: deployed stages have no database yet, so the
-    // database check Worker, its Hyperdrive binding and the local Postgres
-    // exist only under `alchemy dev`.
-    if (!dev) {
-      return { serverUrl: server.url.as<string>() };
-    }
-
-    const checkDb = yield* CheckDb;
-    return {
-      serverUrl: server.url.as<string>(),
-      checkDbUrl: checkDb.url.as<string>(),
-    };
+    return { serverUrl: server.url.as<string>() };
   }),
 );

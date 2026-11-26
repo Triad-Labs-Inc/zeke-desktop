@@ -1,9 +1,12 @@
 import type * as Cloudflare from "@alchemy.run/cloudflare";
-import { Effect, Option, type Redacted } from "effect";
+import { Effect, Option } from "effect";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { authCheckPage } from "./auth/authCheckPage.ts";
 import type CheckRoom from "./CheckRoom.ts";
 import { type CheckQueueMessage, queueResultKey } from "./CheckStorage.ts";
+import { handleDbCheck } from "./db/handleDbCheck.ts";
+import type { DevOnlyChecks, SignInSecrets } from "./devOnlyChecks.ts";
 import { callSlackApiTest } from "./SlackApiTest.ts";
 
 /**
@@ -17,6 +20,9 @@ import { callSlackApiTest } from "./SlackApiTest.ts";
  * - `GET /check/queue/:id` shows the message once the consumer stored it.
  * - `GET /check/secrets` says which sign-in secrets are bound. It never
  *   returns a value.
+ * - `GET` or `POST /check/db` queries the local Postgres (`alchemy dev` only).
+ * - `GET /check/auth` is a page for signing in with Google in a browser
+ *   (`alchemy dev` only). Better Auth itself answers under `/api/auth/*`.
  */
 
 /** The `CheckRoom` namespace the Worker gets by yielding the class. */
@@ -27,17 +33,21 @@ export interface CheckBindings {
   readonly rooms: CheckRooms;
   readonly bucket: Cloudflare.R2.ReadWriteBucketClient;
   readonly queue: Cloudflare.Queues.WriteQueueClient;
-  readonly secrets: {
-    readonly BETTER_AUTH_SECRET: Option.Option<Redacted.Redacted>;
-    readonly GOOGLE_CLIENT_ID: Option.Option<Redacted.Redacted>;
-    readonly GOOGLE_CLIENT_SECRET: Option.Option<Redacted.Redacted>;
-  };
+  readonly secrets: SignInSecrets;
+  /** The database checks, present only under `alchemy dev`. */
+  readonly devOnly: DevOnlyChecks | undefined;
 }
 
 const roomPath = /^\/check\/room\/([A-Za-z0-9_-]{1,64})$/;
 const queueResultPath = /^\/check\/queue\/([0-9a-f-]{36})$/;
 
 const notFound = () => HttpServerResponse.text("Not found", { status: 404 });
+
+const noDatabase = () =>
+  HttpServerResponse.jsonUnsafe(
+    { ok: false, error: "NoDatabase", reason: "No database on this stage yet." },
+    { status: 503 },
+  );
 
 /** Turn a failed binding call into a 502 that names the failing check. */
 const failedCheck = (check: string, errorName: string) => (error: { readonly message: string }) =>
@@ -53,6 +63,11 @@ export const handleCheckRequest = Effect.fn(function* (
   pathname: string,
   bindings: CheckBindings,
 ) {
+  if (pathname === "/check/db") {
+    return bindings.devOnly === undefined
+      ? noDatabase()
+      : yield* handleDbCheck(request, bindings.devOnly.db);
+  }
   if (request.method === "POST" && pathname === "/check/r2") {
     return yield* checkR2(bindings.bucket);
   }
@@ -75,6 +90,10 @@ export const handleCheckRequest = Effect.fn(function* (
         ),
       ),
     );
+  }
+
+  if (pathname === "/check/auth") {
+    return bindings.devOnly === undefined ? noDatabase() : HttpServerResponse.html(authCheckPage);
   }
 
   if (pathname === "/check/secrets") {
