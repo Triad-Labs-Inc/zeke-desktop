@@ -10,7 +10,7 @@ export const makeHealthReport: Effect.Effect<HealthReportEncoded> = Effect.gen(f
     _tag: "HealthReport",
     service: "desktop",
     status: "ok",
-    // The desktop app has no database of its own.
+    // The desktop app has no server Postgres.
     database: "none",
     checkedAt,
   });

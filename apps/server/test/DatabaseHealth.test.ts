@@ -64,6 +64,12 @@ describe("DatabaseHealth.fromDatabase", () => {
       const database = yield* makeDatabase(Effect.succeed(Redacted.make(localDatabaseUrl)));
       // @ts-expect-error The Database handle has no `drizzle` property to read.
       assert.isUndefined(database.drizzle);
+      // Nothing to find at runtime either: no own keys, strings or symbols.
+      assert.deepStrictEqual(Reflect.ownKeys(database), []);
+      // Its prototype holds only the constructor.
+      assert.deepStrictEqual(Reflect.ownKeys(Reflect.getPrototypeOf(database) ?? {}), [
+        "constructor",
+      ]);
     }),
   );
 });

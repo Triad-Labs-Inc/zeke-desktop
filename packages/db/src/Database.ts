@@ -4,32 +4,44 @@ import { Cause, Context, Effect, Predicate, Schema } from "effect";
 import type { Redacted } from "effect";
 
 /**
- * The key the Drizzle client is stored under. It is not exported from
- * `index.ts`, so code outside this package cannot name it, and TypeScript
- * gives that code no property to read: the client stays reachable only
- * through {@link drizzleOf}, which this package's operations use.
+ * The value behind a {@link Database}: an empty, frozen object. It has no
+ * fields at runtime. The `private declare` brand exists only for TypeScript,
+ * so that a plain `{}` cannot stand in for a handle.
  */
-const drizzleClient = Symbol("@zeke/db/drizzleClient");
+class DatabaseHandle {
+  declare private readonly brand: never;
+}
 
 /**
  * The database, reached only through this package's operations. Code outside
  * the package builds one with {@link makeDatabase} and provides it to those
- * operations; it cannot run queries of its own, because the Drizzle client
- * sits under a key it cannot name (see `drizzleClient` above).
+ * operations; it cannot run queries of its own. The handle is a
+ * {@link DatabaseHandle} with no own properties: the Drizzle client is kept in
+ * `drizzleClients` below, keyed by the handle, and that map is not exported.
  */
-export class Database extends Context.Service<
-  Database,
-  {
-    readonly [drizzleClient]: EffectPgDatabase;
-  }
->()("@zeke/db/Database") {}
+export class Database extends Context.Service<Database, DatabaseHandle>()("@zeke/db/Database") {}
 
 /**
- * The Drizzle client inside a {@link Database}. For this package's
- * operations only: `index.ts` does not export it.
+ * The Drizzle client for each handle {@link makeDatabase} built. Only this
+ * module can read it, so holding a handle gives no way to the client. A
+ * `WeakMap` lets a handle and its client be garbage collected together.
  */
-export const drizzleOf = (database: Database["Service"]): EffectPgDatabase =>
-  database[drizzleClient];
+const drizzleClients = new WeakMap<Database["Service"], EffectPgDatabase>();
+
+/**
+ * The Drizzle client behind a {@link Database}. For this package's
+ * operations only: `index.ts` does not export it.
+ *
+ * A handle without a client was not built by {@link makeDatabase}; that is a
+ * bug, so it throws (a defect when called inside an Effect).
+ */
+export const drizzleOf = (database: Database["Service"]): EffectPgDatabase => {
+  const drizzle = drizzleClients.get(database);
+  if (drizzle === undefined) {
+    throw new Error("This Database handle was not built by makeDatabase.");
+  }
+  return drizzle;
+};
 
 /**
  * What went wrong, as a category that is safe to log:
@@ -92,5 +104,10 @@ export const toDatabaseError = (error: { readonly cause: unknown }): DatabaseErr
  */
 export const makeDatabase = <E, R>(connectionString: Effect.Effect<Redacted.Redacted, E, R>) =>
   Drizzle.Postgres(connectionString, { client: { prepare: false } }).pipe(
-    Effect.map((drizzle) => Database.of({ [drizzleClient]: drizzle })),
+    Effect.map((drizzle) => {
+      const handle = Database.of(new DatabaseHandle());
+      Object.freeze(handle);
+      drizzleClients.set(handle, drizzle);
+      return handle;
+    }),
   );
