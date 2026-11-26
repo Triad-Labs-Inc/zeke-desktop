@@ -273,6 +273,9 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   Linux tokens stay in memory for that run and nothing is written: Electron
   cannot tell a real secret store from its fixed-key fallback. The same
   happens anywhere the accounts file cannot be read, and the window says so.
+  A change that cannot be written still holds for the run. A token that
+  cannot be encrypted is saved without it, so the next run asks for a new
+  sign-in.
 - Only a 401 from `/api/me` drops a token. A 503, a network error or a
   timeout keeps it and shows the account as not reachable. A token that
   answers for a different person shows the account as signed out for the rest
@@ -298,12 +301,15 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   never comes from the window or a link.
 - Link listeners are registered before `app.whenReady()`, because macOS can
   deliver `open-url` during start-up, and `safeStorage` works only after it,
-  so early codes wait. Windows and Linux deliver the link as a second copy's
+  so early codes wait. The window opens before the saved accounts load,
+  because decrypting them can wait for a Keychain prompt; account calls wait
+  until they are ready. Windows and Linux deliver the link as a second copy's
   command line, which is why the app holds the single-instance lock. A
   development run on Linux may not get the link at all (no desktop entry is
   installed); the pasted code is the way in there.
-- `electronServices.ts` is the only accounts module that imports `electron`.
-  The rest runs in tests with fakes, so keep Electron calls there.
+- Only `electronServices.ts` and `signInLinks.ts` import `electron`. The
+  rest of the accounts code runs in tests with fakes, so keep Electron calls
+  in those two.
 
 ### Guests
 
