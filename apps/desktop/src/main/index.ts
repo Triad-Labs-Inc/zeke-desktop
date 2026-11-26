@@ -14,6 +14,8 @@ const createWindow = Effect.sync(() => {
     width: 1100,
     height: 720,
     title: "Zeke",
+    // Hidden until the page has painted, so the empty white window never flashes.
+    show: false,
     webPreferences: {
       preload: path.join(import.meta.dirname, "../preload/index.cjs"),
       contextIsolation: true,
@@ -21,6 +23,8 @@ const createWindow = Effect.sync(() => {
       sandbox: true,
     },
   });
+
+  mainWindow.once("ready-to-show", () => mainWindow.show());
 
   // The window shows only our own page: no pop-ups, no navigating away.
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));

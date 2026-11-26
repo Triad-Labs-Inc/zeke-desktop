@@ -7,8 +7,7 @@ export function MainArea() {
       </header>
       <div className="flex flex-1 flex-col items-center justify-center text-center">
         <p className="text-foreground">Nothing here yet</p>
-        {/* Not text-muted-foreground: #787774 on white is 4.48:1, just under WCAG AA. */}
-        <p className="text-xs/[18px] text-foreground">Sign-in and workspaces come next.</p>
+        <p className="text-xs/[18px] text-muted-foreground">Sign-in and workspaces come next.</p>
       </div>
     </main>
   );

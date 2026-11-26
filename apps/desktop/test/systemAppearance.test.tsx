@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { followSystemAppearance } from "../src/renderer/lib/systemAppearance.ts";
+import appearanceScript from "../src/renderer/public/appearance.js?raw";
 
 /** A stand-in for the MediaQueryList jsdom lacks, whose `matches` the test can flip. */
 function stubMatchMedia(initiallyDark: boolean) {
@@ -16,6 +17,16 @@ function stubMatchMedia(initiallyDark: boolean) {
       media.dispatchEvent(new Event("change"));
     },
   };
+}
+
+/**
+ * Runs public/appearance.js, which the page loads as a classic script. Not a
+ * <script> element: jsdom would run it in its own window, which the
+ * matchMedia stub does not reach.
+ */
+function runAppearanceScript() {
+  // oxlint-disable-next-line typescript/no-implied-eval
+  new Function(appearanceScript).call(undefined);
 }
 
 afterEach(() => {
@@ -47,5 +58,19 @@ describe("followSystemAppearance", () => {
     const stop = followSystemAppearance();
     expect(document.documentElement.classList.contains("dark")).toBe(false);
     stop();
+  });
+});
+
+describe("appearance.js", () => {
+  it("sets the dark class when the system is dark", () => {
+    stubMatchMedia(true);
+    runAppearanceScript();
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+  });
+
+  it("leaves the class off when the system is light", () => {
+    stubMatchMedia(false);
+    runAppearanceScript();
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
   });
 });

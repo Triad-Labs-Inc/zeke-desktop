@@ -116,7 +116,9 @@ function DialogDescription({
 }: Omit<ComponentProps<typeof DialogDescriptionPrimitive>, "className"> & {
   className?: string;
 }) {
-  return <DialogDescriptionPrimitive className={cn("text-foreground", className)} {...props} />;
+  return (
+    <DialogDescriptionPrimitive className={cn("text-muted-foreground", className)} {...props} />
+  );
 }
 
 export {

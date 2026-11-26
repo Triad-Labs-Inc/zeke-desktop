@@ -180,9 +180,11 @@ ui-sdk.dev) as the behaviour layer underneath.
   paste an export's `:root`, `.dark` and `@theme inline` blocks over it.
   Values come from the Paper design file. Tokens shadcn has no name for live
   in `styles.css`, where a paste does not delete them.
-- **Dark mode is a `.dark` class on `<html>`** that
-  `lib/systemAppearance.ts` sets from the operating system. It is a class
-  because theme exports put dark values under `.dark`.
+- **Dark mode is a `.dark` class on `<html>`** that follows the operating
+  system. It is a class because theme exports put dark values under `.dark`.
+  `public/appearance.js`, a classic script in `<head>`, sets it before the
+  first paint; `lib/systemAppearance.ts` keeps it in step afterwards. The
+  main process shows the window only once the page has painted.
 - **We own the components.** One file per component in `components/ui`, in
   shadcn's shape: its component and prop names, `cn()`, `cva` variants. The
   inside of each is written over UI SDK parts. Add a component when a screen
@@ -250,8 +252,9 @@ fallback. If it fails, stop and bring the user the fallback.
 
 UI SDK components (button, dialog, tooltip) were proven on 2026-11-26 in the
 built window under its Content Security Policy, in Chromium, in light and
-dark and from the keyboard. Electron cannot start on the build machine, so the
-same check in the real Electron window on macOS is still open (issue #2).
+dark and from the keyboard. A maintainer saw the layout, the dark theme and the
+fonts in the real Electron window on macOS the same day; the dialog and
+tooltip there are for a maintainer to confirm on issue #2.
 
 Sign-in from the desktop app through the browser and two accounts signed in
 at once were proven on macOS on 2026-11-26 (issue #2). Their code is not in
