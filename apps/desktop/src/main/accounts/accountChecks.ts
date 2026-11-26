@@ -41,6 +41,12 @@ const withEntry = (checks: AccountChecks, token: string, entry: TokenCheck): Acc
 export const isWrongAccount = (checks: AccountChecks, token: string) =>
   checks.byToken.get(token)?.status === "wrong-account";
 
+/** Whether check number `check` is still the one `token` waits for. */
+export const isLatestCheck = (checks: AccountChecks, token: string, check: number) => {
+  const entry = checks.byToken.get(token);
+  return entry?.status === "checking" && entry.check === check;
+};
+
 /**
  * Starts a check of each account's token, except tokens that answered for
  * someone else. Returns the started checks with their numbers.
@@ -70,10 +76,7 @@ export const finishCheck = (
   check: number,
   status: "signed-in" | "unreachable",
 ): AccountChecks => {
-  const entry = checks.byToken.get(token);
-  return entry?.status === "checking" && entry.check === check
-    ? withEntry(checks, token, { status })
-    : checks;
+  return isLatestCheck(checks, token, check) ? withEntry(checks, token, { status }) : checks;
 };
 
 /** The token answered for someone else; it is not used again this run. */

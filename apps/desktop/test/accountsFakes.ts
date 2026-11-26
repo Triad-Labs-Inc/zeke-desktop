@@ -82,6 +82,8 @@ export const makeTestCipher = (options: { available?: boolean } = {}) => {
     reEncrypt: false,
     encryptions: 0,
     yieldOnEncrypt: false,
+    /** A token this cipher refuses to encrypt, like a denied keychain. */
+    refuseToEncrypt: undefined as string | undefined,
   };
   const layer = Layer.succeed(
     TokenCipher,
@@ -90,9 +92,12 @@ export const makeTestCipher = (options: { available?: boolean } = {}) => {
       encrypt: (plainText) =>
         (cipher.yieldOnEncrypt ? Effect.yieldNow : Effect.void).pipe(
           Effect.andThen(
-            Effect.sync(() => {
+            Effect.suspend(() => {
+              if (plainText === cipher.refuseToEncrypt) {
+                return Effect.fail(new TokenCipherFailed({ operation: "encrypt" }));
+              }
               cipher.encryptions += 1;
-              return Buffer.from(sealedPrefix + plainText).toString("base64");
+              return Effect.succeed(Buffer.from(sealedPrefix + plainText).toString("base64"));
             }),
           ),
         ),
@@ -321,7 +326,7 @@ export const accountsLayer = (
 };
 
 /** Lets the fake server's promises and forked fibers run. */
-export const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 1)));
+const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 1)));
 
 /** Waits until the view satisfies `done`, letting background work run. */
 export const waitForView = (done: (view: AccountsView) => boolean) =>

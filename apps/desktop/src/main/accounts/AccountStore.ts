@@ -88,11 +88,13 @@ export class AccountFileFailed extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("AccountFileFailed", { operation: Schema.Literals(["read", "write", "set-aside"]) }) {}
 
-/** A change was made in memory but could not be saved to the file. */
-export class AccountsNotSaved extends Schema.TaggedError<
-  AccountsNotSaved,
-  { readonly brand: unique symbol }
->()("AccountsNotSaved", {}) {}
+/**
+ * Every change applies in memory, for this run, even when it cannot be
+ * written to the file. `saved` says whether it reached the file.
+ */
+export interface Saved {
+  readonly saved: boolean;
+}
 
 /** One account as the rest of the main process sees it. */
 export interface StoredAccount {
@@ -178,19 +180,19 @@ export class AccountStore extends Context.Service<
     save(
       profile: Profile,
       token: string,
-    ): Effect.Effect<{ readonly replacedToken: string | undefined }, AccountsNotSaved>;
+    ): Effect.Effect<{ readonly replacedToken: string | undefined } & Saved>;
     /**
      * Updates the name and email the server reported for `token`. Only when
      * the token is still the account's, so an answer about an old token
      * never overwrites a newer sign-in's profile.
      */
-    updateProfile(profile: Profile, token: string): Effect.Effect<void, AccountsNotSaved>;
+    updateProfile(profile: Profile, token: string): Effect.Effect<Saved>;
     /**
      * Forgets an account's token but keeps the account, now signed out.
      * Only when the token is still `token`, so an answer about an old token
      * never drops a newer one.
      */
-    dropToken(id: string, token: string): Effect.Effect<void, AccountsNotSaved>;
+    dropToken(id: string, token: string): Effect.Effect<Saved>;
     /**
      * Forgets an account, and every record in the file with its id, unless
      * it now holds a token other than `token` (`undefined` for a signed-out
@@ -198,7 +200,7 @@ export class AccountStore extends Context.Service<
      * account, while a token dropped meanwhile does not. The others stay as
      * they are.
      */
-    remove(id: string, token: string | undefined): Effect.Effect<void, AccountsNotSaved>;
+    remove(id: string, token: string | undefined): Effect.Effect<Saved>;
   }
 >()("@zeke/desktop/AccountStore") {
   static readonly layer = Layer.effect(
@@ -224,22 +226,31 @@ export class AccountStore extends Context.Service<
       const state = yield* Ref.make(loaded.contents);
       const lock = yield* Semaphore.make(1);
 
-      const encryptNewTokens = (entries: ReadonlyArray<Entry>) =>
-        Effect.forEach(entries, (entry) =>
-          entry.token !== undefined && entry.encryptedToken === null
-            ? cipher
-                .encrypt(entry.token)
-                .pipe(Effect.map((encryptedToken) => ({ ...entry, encryptedToken })))
-            : Effect.succeed(entry),
-        );
+      /**
+       * Encrypts a token that is not encrypted yet. When that fails, the
+       * entry stays as it is: the file then gets it without a token, as an
+       * account that needs a new sign-in, so other changes still reach the
+       * file, and the next write tries again.
+       */
+      const encryptNewToken = (entry: Entry) =>
+        entry.token !== undefined && entry.encryptedToken === null
+          ? cipher.encrypt(entry.token).pipe(
+              Effect.map((encryptedToken) => ({
+                entry: { ...entry, encryptedToken },
+                encrypted: true,
+              })),
+              Effect.orElseSucceed(() => ({ entry, encrypted: false })),
+            )
+          : Effect.succeed({ entry, encrypted: true });
 
-      /** Writes the whole file from memory. */
+      /** Writes the whole file from memory. Returns whether all of it was saved. */
       const persist = Effect.gen(function* () {
         if (!persists) {
-          return;
+          return false;
         }
         const contents = yield* Ref.get(state);
-        const entries = yield* encryptNewTokens(contents.entries);
+        const results = yield* Effect.forEach(contents.entries, encryptNewToken);
+        const entries = results.map((result) => result.entry);
         yield* Ref.set(state, { ...contents, entries });
         const fileEntries: ReadonlyArray<FileEntry> = entries.map((entry) => ({
           id: entry.id,
@@ -250,27 +261,41 @@ export class AccountStore extends Context.Service<
         yield* file.write(
           JSON.stringify({ version: 1, accounts: [...fileEntries, ...contents.unreadable] }),
         );
+        const allEncrypted = results.every((result) => result.encrypted);
+        if (!allEncrypted) {
+          yield* Effect.logWarning("A sign-in could not be encrypted; it was saved without it.");
+        }
+        return allEncrypted;
       }).pipe(
-        Effect.tapError((error) =>
-          Effect.logWarning(`Saving the accounts failed (${error.operation})`),
+        Effect.catch((error) =>
+          Effect.logWarning(`Saving the accounts failed (${error.operation})`).pipe(
+            Effect.as(false),
+          ),
         ),
-        Effect.mapError(() => new AccountsNotSaved()),
       );
 
-      /** Applies `change` in memory, then saves; one change at a time. */
       /**
        * Applies `update` in memory, then saves; one change at a time.
-       * `update` returns what the change reports and the new contents.
+       * `update` returns what the change reports and the new contents; the
+       * result adds whether the change reached the file.
        */
-      const change = <A>(update: (contents: Contents) => readonly [A, Contents]) =>
-        lock.withPermit(Ref.modify(state, update).pipe(Effect.tap(() => persist)));
+      const modifyContents = <A extends object>(
+        update: (contents: Contents) => readonly [A, Contents],
+      ) =>
+        lock.withPermit(
+          Effect.gen(function* () {
+            const result = yield* Ref.modify(state, update);
+            const saved = yield* persist;
+            return { ...result, saved };
+          }),
+        );
 
-      const changeEntries = (update: (entries: ReadonlyArray<Entry>) => ReadonlyArray<Entry>) =>
-        change((contents) => [undefined, { ...contents, entries: update(contents.entries) }]);
+      const modifyEntries = (update: (entries: ReadonlyArray<Entry>) => ReadonlyArray<Entry>) =>
+        modifyContents((contents) => [{}, { ...contents, entries: update(contents.entries) }]);
 
       // A key change in the keychain asks for tokens to be encrypted again.
       if (loaded.reEncrypt) {
-        yield* persist.pipe(Effect.ignore);
+        yield* persist;
       }
 
       return AccountStore.of({
@@ -279,7 +304,7 @@ export class AccountStore extends Context.Service<
         accounts: Ref.get(state).pipe(Effect.map(({ entries }) => entries.map(toStoredAccount))),
 
         save: (profile, token) =>
-          change((contents) => {
+          modifyContents((contents) => {
             const entry: Entry = { ...profile, token, encryptedToken: null };
             const existing = contents.entries.find((known) => known.id === profile.id);
             const entries =
@@ -290,14 +315,14 @@ export class AccountStore extends Context.Service<
           }),
 
         updateProfile: ({ id, name, email }, token) =>
-          changeEntries((entries) =>
+          modifyEntries((entries) =>
             entries.map((entry) =>
               entry.id === id && entry.token === token ? { ...entry, name, email } : entry,
             ),
           ),
 
         dropToken: (id, token) =>
-          changeEntries((entries) =>
+          modifyEntries((entries) =>
             entries.map((entry) =>
               entry.id === id && entry.token === token
                 ? { ...entry, token: undefined, encryptedToken: null }
@@ -306,15 +331,15 @@ export class AccountStore extends Context.Service<
           ),
 
         remove: (id, token) =>
-          change((contents) => {
+          modifyContents((contents) => {
             const entry = contents.entries.find((known) => known.id === id);
             // A dropped token is the same token having died; only a
             // different one, from a newer sign-in, keeps the account.
             if (entry !== undefined && entry.token !== undefined && entry.token !== token) {
-              return [undefined, contents];
+              return [{}, contents];
             }
             return [
-              undefined,
+              {},
               {
                 entries: contents.entries.filter((known) => known.id !== id),
                 // A damaged file can hold the same id twice; the copy was set

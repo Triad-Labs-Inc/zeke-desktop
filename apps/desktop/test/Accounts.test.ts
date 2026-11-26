@@ -40,14 +40,12 @@ const holdRequests = (world: TestWorld, path: string, count = Number.POSITIVE_IN
   const answering = world.server.answer;
   const release = Promise.withResolvers<"answer" | "fail">();
   let held = 0;
-  let released = 0;
   world.server.answer = async (input, init) => {
     if (requestUrl(input).pathname !== path || held >= count) {
       return answering(input, init);
     }
     held += 1;
     const how = await release.promise;
-    released += 1;
     if (how === "fail") {
       throw new TypeError("fetch failed");
     }
@@ -56,8 +54,6 @@ const holdRequests = (world: TestWorld, path: string, count = Number.POSITIVE_IN
   return {
     release: (how: "answer" | "fail" = "answer") => release.resolve(how),
     held: () => held,
-    /** How many held requests have been let go. */
-    released: () => released,
   };
 };
 
@@ -345,6 +341,24 @@ describe("Sign-in through the browser", () => {
     }),
   );
 
+  it.effect("a replacing sign-in that cannot be saved still ends the old session", () =>
+    Effect.gen(function* () {
+      const world = makeWorld();
+      const view = yield* run(world, (accounts) =>
+        Effect.gen(function* () {
+          yield* accounts.completeSignIn(yield* signInAs(world, accounts, ada));
+          world.file.failWrite = true;
+          yield* accounts.completeSignIn(yield* signInAs(world, accounts, ada));
+          yield* waitForView(() => !world.server.sessions.has("session-token-1"));
+          return yield* accounts.view;
+        }),
+      );
+      assert.strictEqual(view.notice, notices.notSaved);
+      assert.deepStrictEqual(view.accounts, [{ ...ada, status: "signed-in" }]);
+      assert.deepStrictEqual([...world.server.sessions.keys()], ["session-token-2"]);
+    }),
+  );
+
   it.effect("signing in again as the same person replaces the token and ends the old session", () =>
     Effect.gen(function* () {
       const world = makeWorld();
@@ -458,6 +472,24 @@ describe("Checking accounts with GET /api/me", () => {
 });
 
 describe("Answers that arrive late", () => {
+  it.effect("an older check's profile does not overwrite a newer one", () =>
+    Effect.gen(function* () {
+      const { world, adaToken } = signedInWorld();
+      const firstCheck = holdRequests(world, "/api/me", 1);
+      const view = yield* Effect.gen(function* () {
+        const accounts = yield* Accounts;
+        yield* waitForView(() => firstCheck.held() === 1);
+        world.server.sessions.set(adaToken, { ...ada, name: "Ada, newer" });
+        yield* accounts.checkAccounts;
+        // The held first check answers last, with what is now an older name.
+        world.server.sessions.set(adaToken, { ...ada, name: "Ada, older" });
+        yield* releaseAndWaitForPublish(world, () => firstCheck.release());
+        return yield* accounts.view;
+      }).pipe(Effect.provide(accountsLayer(world)));
+      assert.strictEqual(view.accounts[0]?.name, "Ada, newer");
+    }),
+  );
+
   it.effect("an old token's 401 or failed check leaves a newer sign-in signed in", () =>
     Effect.gen(function* () {
       for (const how of ["answer", "fail"] as const) {
@@ -533,6 +565,74 @@ const wrongAccountWorld = () => {
 };
 
 describe("A token that answers for someone else", () => {
+  it.effect("is not sent to sign-out when a new sign-in replaces it", () =>
+    Effect.gen(function* () {
+      const { world, token } = wrongAccountWorld();
+      const view = yield* run(world, (accounts) =>
+        Effect.gen(function* () {
+          yield* accounts.completeSignIn(yield* signInAs(world, accounts, ada));
+          return yield* accounts.view;
+        }),
+      );
+      assert.deepStrictEqual(view.accounts, [{ ...ada, status: "signed-in" }]);
+      assert.isFalse(
+        world.server.requests.some(
+          (r) =>
+            r.headers["authorization"] === `Bearer ${token}` && r.path === "/api/auth/sign-out",
+        ),
+      );
+      assert.isTrue(world.server.sessions.has(token));
+    }),
+  );
+
+  it.effect("is not sent by a check that was still waiting for a free slot", () =>
+    Effect.gen(function* () {
+      // Four accounts fill the four check slots; the fifth, whose token is
+      // Grace's, waits behind them.
+      const world = makeWorld();
+      const people = [1, 2, 3, 4].map((n) => ({
+        id: `person${n}`,
+        name: `Person ${n}`,
+        email: `person${n}@test.invalid`,
+      }));
+      const tokens = people.map((person) => world.server.addSession(person));
+      const graceToken = world.server.addSession(grace);
+      world.file.contents = JSON.stringify({
+        version: 1,
+        accounts: [
+          ...people.map((person, index) => ({
+            ...person,
+            encryptedToken: sealForTest(tokens[index] ?? ""),
+          })),
+          { ...ada, encryptedToken: sealForTest(graceToken) },
+        ],
+      });
+      const firstFour = holdRequests(world, "/api/me", 4);
+      const view = yield* Effect.gen(function* () {
+        const accounts = yield* Accounts;
+        yield* waitForView(() => firstFour.held() === 4);
+        // A second round finds out the fifth token is someone else's.
+        yield* accounts.checkAccounts;
+        const published = world.listener.length;
+        firstFour.release();
+        // The four held checks are answered, and their answers handled; a
+        // slot freed by the first of them is where the waiting check ran.
+        yield* waitForView(
+          () =>
+            world.server.requests.filter((r) => r.path === "/api/me").length >= 9 &&
+            world.listener.length >= published + 4,
+        );
+        return yield* accounts.view;
+      }).pipe(Effect.provide(accountsLayer(world)));
+      assert.strictEqual(view.accounts[4]?.status, "signed-out");
+      const sentGraceToken = world.server.requests.filter(
+        (r) => r.headers["authorization"] === `Bearer ${graceToken}`,
+      );
+      // Only the second round's check sent it; the waiting one did not.
+      assert.strictEqual(sentGraceToken.length, 1);
+    }),
+  );
+
   it.effect("is not used, and is kept", () =>
     Effect.gen(function* () {
       const { world, token } = wrongAccountWorld();

@@ -29,7 +29,7 @@ export type AccountsIpcHandlers = Record<
   (input: unknown) => Effect.Effect<AccountsViewEncoded>
 >;
 
-/** What `index.ts` learns about the frame that sent an IPC call. */
+/** What `ipcSenderOf` (in `electronServices.ts`) reports about the frame that sent an IPC call. */
 export interface IpcSender {
   /** The call came from the main frame of one of the app's windows. */
   readonly isAppWindowMainFrame: boolean;

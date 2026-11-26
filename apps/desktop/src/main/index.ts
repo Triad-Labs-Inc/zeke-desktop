@@ -3,9 +3,13 @@ import { app, BrowserWindow, ipcMain, utilityProcess } from "electron";
 import { Effect, Layer } from "effect";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { IpcChannel } from "../ipc.ts";
+import { accountsChannels, IpcChannel } from "../ipc.ts";
 import { Accounts, defaultPendingSignInLifetime } from "./accounts/Accounts.ts";
-import { isAppSender, makeAccountsIpcHandlers } from "./accounts/accountsIpc.ts";
+import {
+  type AccountsIpcHandlers,
+  isAppSender,
+  makeAccountsIpcHandlers,
+} from "./accounts/accountsIpc.ts";
 import { AccountStore } from "./accounts/AccountStore.ts";
 import {
   electronAccountFile,
@@ -84,42 +88,47 @@ const accountsLayer = (build: DesktopBuild) => {
   );
 };
 
-/** Everything that runs once the app is ready, with `Accounts` available. */
-const runApp = (signInLinks: SignInLinks) =>
+/** Everything that runs once the app is ready. */
+const runApp = (build: DesktopBuild, signInLinks: SignInLinks) =>
   Effect.gen(function* () {
-    // Electron calls the handlers below outside this Effect; they run with its services.
-    const context = yield* Effect.context<Accounts>();
-    const runPromise = Effect.runPromiseWith(context);
-    const runSync = Effect.runSyncWith(context);
-    const runFork = Effect.runForkWith(context);
+    // The window comes first: building the accounts decrypts the saved
+    // tokens, which on macOS can wait for a Keychain prompt. Until they are
+    // ready, the window's account calls wait (it shows no accounts yet).
+    const accountsHandlers = Promise.withResolvers<AccountsIpcHandlers>();
 
-    ipcMain.handle(IpcChannel.getHealthReport, () => runPromise(makeHealthReport));
-    const accountsHandlers = yield* makeAccountsIpcHandlers;
-    for (const [channel, handler] of Object.entries(accountsHandlers)) {
-      ipcMain.handle(channel, (event, input: unknown) => {
+    ipcMain.handle(IpcChannel.getHealthReport, () => Effect.runPromise(makeHealthReport));
+    for (const channel of accountsChannels) {
+      ipcMain.handle(channel, async (event, input: unknown) => {
         // Account actions only for our own page in our own window's main
         // frame; see `isAppSender`.
         if (!isAppSender(ipcSenderOf(event), appPageUrl())) {
-          return Promise.reject(new Error("Account calls are answered only for the app's window."));
+          throw new Error("Account calls are answered only for the app's window.");
         }
-        return runPromise(handler(input));
+        const handlers = await accountsHandlers.promise;
+        return Effect.runPromise(handlers[channel](input));
       });
     }
-
-    const accounts = yield* Accounts;
-    signInLinks.deliverTo((code) => runFork(accounts.completeSignIn(code)));
 
     yield* startRunner;
     yield* createWindow;
 
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) {
-        runSync(createWindow);
+        Effect.runSync(createWindow);
       }
     });
 
-    // Keep the services, and the fibers they started, alive until the app quits.
-    return yield* Effect.never;
+    return yield* Effect.gen(function* () {
+      accountsHandlers.resolve(yield* makeAccountsIpcHandlers);
+      // Electron calls this outside this Effect; it runs with its services.
+      const runFork = Effect.runForkWith(yield* Effect.context<Accounts>());
+      const accounts = yield* Accounts;
+      // Codes that arrived earlier wait in `signInLinks` until now.
+      signInLinks.deliverTo((code) => runFork(accounts.completeSignIn(code)));
+
+      // Keep the services, and the fibers they started, alive until the app quits.
+      return yield* Effect.never;
+    }).pipe(Effect.provide(accountsLayer(build)));
   });
 
 const main = Effect.gen(function* () {
@@ -145,7 +154,7 @@ const main = Effect.gen(function* () {
 
   yield* Effect.promise(() => app.whenReady());
 
-  return yield* runApp(signInLinks).pipe(Effect.provide(accountsLayer(build)));
+  return yield* runApp(build, signInLinks);
 });
 
 Effect.runFork(

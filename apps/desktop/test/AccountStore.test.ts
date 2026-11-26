@@ -1,10 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
-import {
-  AccountsNotSaved,
-  AccountStore,
-  isKeychainEncryption,
-} from "../src/main/accounts/AccountStore.ts";
+import { AccountStore, isKeychainEncryption } from "../src/main/accounts/AccountStore.ts";
 import {
   ada,
   grace,
@@ -314,15 +310,42 @@ describe("AccountStore", () => {
   it.effect("reports a change it could not save, and keeps it for this run", () =>
     Effect.gen(function* () {
       const file = makeMemoryFile();
-      file.failWrite = true;
       const result = yield* withStore(file, (store) =>
         Effect.gen(function* () {
-          const failure = yield* store.save(ada, "ada-token").pipe(Effect.flip);
-          return { failure, accounts: yield* store.accounts };
+          yield* store.save(ada, "first-token");
+          file.failWrite = true;
+          const saved = yield* store.save(ada, "second-token");
+          return { saved, accounts: yield* store.accounts };
         }),
       );
-      assert.instanceOf(result.failure, AccountsNotSaved);
-      assert.deepStrictEqual(result.accounts, [{ ...ada, token: "ada-token" }]);
+      // The change applied, so the replaced token is still reported.
+      assert.deepStrictEqual(result.saved, { replacedToken: "first-token", saved: false });
+      assert.deepStrictEqual(result.accounts, [{ ...ada, token: "second-token" }]);
+    }),
+  );
+
+  it.effect("writes a token it cannot encrypt as signed out, so other changes still save", () =>
+    Effect.gen(function* () {
+      const file = makeMemoryFile();
+      const cipher = makeTestCipher();
+      const results = yield* withStore(
+        file,
+        (store) =>
+          Effect.gen(function* () {
+            yield* store.save(grace, "grace-token");
+            cipher.refuseToEncrypt = "ada-token";
+            const addAda = yield* store.save(ada, "ada-token");
+            const removeGrace = yield* store.remove(grace.id, "grace-token");
+            return { addAda, removeGrace, accounts: yield* store.accounts };
+          }),
+        cipher,
+      );
+      assert.isFalse(results.addAda.saved);
+      assert.isFalse(results.removeGrace.saved);
+      // This run keeps Ada's token; the file has her without it, and no Grace.
+      assert.deepStrictEqual(results.accounts, [{ ...ada, token: "ada-token" }]);
+      const written: unknown = JSON.parse(file.contents ?? "");
+      assert.deepStrictEqual(written, { version: 1, accounts: [{ ...ada, encryptedToken: null }] });
     }),
   );
 

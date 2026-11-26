@@ -17,6 +17,15 @@ export const IpcChannel = {
 export type AccountsChannel = (typeof IpcChannel)[
   "getAccounts" | "startSignIn" | "cancelSignIn" | "pasteSignInCode" | "checkAccounts" | "signOut"];
 
+export const accountsChannels: ReadonlyArray<AccountsChannel> = [
+  IpcChannel.getAccounts,
+  IpcChannel.startSignIn,
+  IpcChannel.cancelSignIn,
+  IpcChannel.pasteSignInCode,
+  IpcChannel.checkAccounts,
+  IpcChannel.signOut,
+];
+
 /**
  * What the preload script exposes to the window as `window.zeke`. Account
  * calls answer with the whole `AccountsView`, which never holds a token;
