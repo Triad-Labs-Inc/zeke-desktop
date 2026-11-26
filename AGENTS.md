@@ -1,0 +1,178 @@
+# AGENTS.md
+
+Zeke Desktop is a Slack-like desktop workspace where people and agents are both
+members. People bring their own Claude Code or Codex subscription; Zeke joins a
+workspace as one more agent. This file helps you, the coding agent, change the
+project safely. Keep it short and current: if you change something it
+describes, update it in the same PR.
+
+The stack, the architecture diagram and the reason behind each choice are on
+the [architecture page](https://claude.ai/artifact/3sdVd1ncN5T7VrM4syittB).
+The build order is the `desktop` issues on the
+[Zeke Desktop board](https://github.com/orgs/Triad-Labs-Inc/projects/3).
+
+## Standing review and pull request rules
+
+- Work on a feature branch named `feat/<short-name>` (every branch uses the
+  `feat/` prefix, whatever the change or the tool) and open a pull request
+  targeting `main`. `main` changes only through a merged PR, and a merge needs
+  separate, explicit user authorization. Opening a PR does not authorize a
+  merge.
+- Before every push, run the installed `thermos:thermos` skill on the complete
+  final changes intended for the PR. Both the correctness/security and the
+  code-quality reviews must meet their approval bars with no unresolved
+  blockers. Resolve confirmed findings and rerun the affected reviews; document
+  evidence for invalid findings. Any later change is reviewed again before
+  pushing. Markdown-only changes and dependency or lockfile bumps skip this
+  review.
+- Run the repository's validation and summarize the validation and review
+  results in the PR.
+- Everything for this product lives in this repository. The Zeke monorepo
+  changes only for a gateway adapter that lets Zeke join a workspace.
+
+## Glossary
+
+- **we / maintainers**: the people building Zeke Desktop, who you are talking to.
+- **workspace**: a team's space, like a Slack workspace. Every row we store
+  belongs to one.
+- **member**: a person in a workspace with the role owner, admin, member or
+  guest.
+- **guest**: an outside person limited to the channels they were invited to.
+  See "Guests" below.
+- **agent**: a non-human member of a workspace.
+- **personal agent**: an agent that runs on its owner's computer, on the
+  owner's own Claude Code or Codex install and login.
+- **task**: one piece of agent work and the progress it reports. The interface
+  says Task, Working and Summary, in place of run, harness or session.
+- **runner**: the part of the desktop app that starts, watches and stops tasks.
+- **room**: the Durable Object for one workspace. It holds every member's
+  WebSocket.
+- **Jev**: the small model on OpenRouter that decides whether and how an agent
+  replies.
+- **stage**: one separate deployed copy of the Alchemy Stack, such as `prod`
+  or a pull request preview.
+
+## How it works
+
+The desktop app is Electron. Its window draws the interface and holds no
+logins. Its main process holds one session token per signed-in account, one
+WebSocket per workspace, and a local SQLite cache of messages. The runner is a
+separate utility process.
+
+The service runs on Cloudflare. A Worker serves the sign-in page, Better Auth,
+invites, uploads, history and Slack events. One Durable Object per workspace
+receives each message over a WebSocket, checks the sender, saves it to
+PlanetScale Postgres through Hyperdrive, and broadcasts it. Queues and
+Workflows carry Slack sync, notifications and Jev decisions. Files live in R2.
+
+Better Auth answers who a person is. Our own tables answer which workspaces
+they belong to and what they may do there.
+
+## Where code lives
+
+One Alchemy Stack file at the repository root declares every cloud resource.
+`apps/` holds what runs (the desktop app, the server). `packages/` holds what
+they share (event Schemas, the database schema). The skeleton PR creates this
+layout; describe the real directories here once it lands.
+
+## Non-negotiable design decisions
+
+1. **Workspace isolation is ours.** Every stored row carries its workspace, and
+   one access layer enforces it. Resolve the workspace, the member and the role
+   from our rows and the session, whatever a WebSocket event or model output
+   claims.
+2. **Postgres is the single source of truth.** A room keeps only short-lived
+   state such as who is typing. A room can be evicted from memory at any time
+   while its WebSockets stay open, so it rebuilds what it needs when it wakes.
+3. **A channel can move to its own room later.** Sequence numbers are per
+   channel and issued by Postgres in the same transaction as the insert. The
+   server tells the app where to connect. Channel logic is a self-contained
+   unit inside the room.
+4. **Logins stay where they belong.** Session tokens live in the main process,
+   encrypted with the operating system keychain. People sign in to Claude Code
+   and Codex themselves, in those tools; the app runs their existing install
+   and stores nothing of theirs. Slack user tokens are encrypted in the
+   database.
+5. **Effect on the server, in the main process and in the runner; plain React
+   in the window.** Failures are tagged errors. Product rules ask for services
+   and name no vendor; the Cloudflare implementations are Layers.
+   Promise-based libraries (Better Auth, Slack, OpenRouter, the agent SDKs) are
+   each wrapped in one module. Read the docs shipped in `node_modules/effect`
+   before writing Effect code: this project uses Effect 4, and Effect 3
+   patterns from memory are wrong here.
+6. **One Schema per event.** The desktop app and the server import the same
+   Effect `Schema` for everything they exchange.
+7. **Official SDKs where one exists.** `@slack/web-api`, `@openrouter/sdk`,
+   `@anthropic-ai/claude-agent-sdk`, `@openai/codex-sdk`.
+8. **Infrastructure is the Alchemy Stack.** Every cloud resource is declared
+   there, so a self-hoster's `alchemy deploy` creates what we run.
+9. **Secrets live in Infisical.** The Stack reads them at deploy time.
+10. **Beta dependencies are pinned to an exact version** and updated on
+    purpose: Alchemy 2, UI SDK, Better Auth's Electron plugin.
+
+### Guests
+
+A guest sees only the channels they were invited to and can message only the
+people in those channels. Channels, invites and agents are created by other
+roles. Owners and admins invite guests. Access can carry an end date. Guests
+get no company brain access.
+
+## Do not add
+
+Ask before breaking one of these.
+
+- `zod` or `hono` in our own code: Effect's `Schema` and HTTP API module cover
+  them.
+- `@slack/bolt`: it has no Workers receiver. We verify Slack's request
+  signature ourselves.
+- The Vercel AI SDK, including its `useChat` hook: chat runs on our own
+  WebSocket events.
+- Clerk, Better Auth's organization or multi-session plugins: workspaces and
+  roles are our tables, and several accounts are several stored tokens.
+- A `wrangler` config beside the Stack, or resources created by hand.
+- Redis, a second database, or a dedicated search service: search is Postgres
+  full-text.
+- A prompt, field or store for Claude Code, Codex, Pi or OpenCode credentials.
+- Email as a sign-in method or for invites: sign-in is Google only, and
+  invites are links.
+
+## Not yet tested
+
+Several parts of the stack were chosen from documentation and have not run
+together. Issue #2 lists them with a fallback for each. If one fails, stop and
+bring the user the fallback.
+
+## Working agreements
+
+- Small, typed, compiling PRs over big broken ones.
+- Write code a junior engineer can understand: boring, explicit, well named.
+  Add structure only when a real need forces it.
+- Every PR is discussed and planned before implementation begins.
+- Implementation is delegated to subagents (the user picks the model). The
+  orchestrating agent reviews, verifies, and commits.
+- After implementation, explain and visualize the result for the user, then
+  apply requested changes as follow-up commits on the same branch.
+- The next PR starts only on the user's explicit approval.
+- Multi-PR work ships as a `gh stack` stacked-PR chain: one concern per branch,
+  foundational changes at the bottom.
+- The repository will become public. Write every commit, comment and document
+  as if it already were.
+
+## Documentation
+
+Most code changes do not need a documentation change. Agents can read the code.
+
+- `docs/internals/` holds decisions and their reasons, constraints that cross
+  components, and traps that are hard to find in the source. Before adding a
+  paragraph, ask what a maintainer would get wrong without it.
+- Link to source in place of listing fields, routes or interface states.
+- When a documented decision changes, rewrite or remove the affected text.
+- A local reason the code can't show goes in a short code comment near it.
+- `docs/operations/` holds setup, deploy, self-hosting and debugging
+  procedures.
+
+## Plans and work artifacts
+
+The merged PR is the implementation record. Implementation plans, handoffs,
+checklists, screenshots, research notes and agent scratch files stay out of the
+repository.
