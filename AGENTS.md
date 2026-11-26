@@ -70,10 +70,37 @@ they belong to and what they may do there.
 
 ## Where code lives
 
-One Alchemy Stack file at the repository root declares every cloud resource.
-`apps/` holds what runs (the desktop app, the server). `packages/` holds what
-they share (event Schemas, the database schema). The skeleton PR creates this
-layout; describe the real directories here once it lands.
+A pnpm workspace run by Turborepo.
+
+- `alchemy.run.ts`: the Alchemy Stack. It declares every cloud resource.
+- `apps/desktop`: the Electron app, built with electron-vite. `src/main` is
+  the main process, `src/preload` the bridge to the window, `src/renderer` the
+  window, `src/runner` the runner. `src/ipc.ts` names the IPC channels and the
+  `window.zeke` API.
+- `apps/server`: the Cloudflare Worker. `src/Server.ts` declares it for the
+  Stack; tests call its handlers without Cloudflare.
+- `packages/shared`: the event Schemas both apps import.
+
+Workspace packages export TypeScript source, not builds. Whatever bundles
+them must include them: see `bundledWorkspacePackages` in
+`apps/desktop/electron.vite.config.ts`.
+
+## Commands
+
+Run from the repository root with Node 24.11 or newer and the pnpm version in
+`package.json`.
+
+- `pnpm check`: format check, lint, type-check, tests and build, as CI runs
+  them.
+- `pnpm format`: rewrite files with Prettier.
+- `pnpm typecheck`: TypeScript 7 through `effect-tsgo tsc`, which adds
+  Effect's diagnostics (a floating Effect is an error). Settings live in the
+  `@effect/language-service` plugin in `tsconfig.base.json`.
+- `pnpm lint`: Oxlint with type-aware rules.
+- `pnpm --filter @zeke/desktop dev`: run the desktop app. The first run
+  downloads Electron.
+- `pnpm --filter @zeke/desktop start`: build the desktop app and run the
+  production build.
 
 ## Non-negotiable design decisions
 

@@ -1,0 +1,32 @@
+{
+  "name": "zeke-desktop",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.15.0",
+  "engines": {
+    "node": ">=24.11"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck typecheck:stack",
+    "typecheck:stack": "effect-tsgo tsc -p tsconfig.json",
+    "lint": "oxlint",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "turbo run test",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.87",
+    "@effect/platform-node": "^4.1.5",
+    "@effect/tsgo": "0.73.4",
+    "@types/node": "^24.19.4",
+    "alchemy": "2.0.0-beta.87",
+    "effect": "^4.1.5",
+    "oxlint": "^1.95.0",
+    "oxlint-tsgolint": "^7.0.2008",
+    "prettier": "^3.10.1",
+    "turbo": "^2.11.13",
+    "typescript": "^7.0.2"
+  }
+}
