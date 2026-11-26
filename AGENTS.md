@@ -265,13 +265,22 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
 
 - Tokens never leave the main process. The window gets only the
   `AccountsView` Schema over IPC: names, emails, statuses and a notice. Every
-  value the window sends back is decoded before use.
+  value the window sends back is decoded before use, and account calls are
+  answered only for the app's own page in the window's main frame.
 - Several accounts are several tokens in `userData/accounts.json`, each
-  encrypted with `safeStorage`'s async API. Without real encryption (no
-  keychain, or Linux's `basic_text` fallback) tokens stay in memory for that
-  run and nothing is written.
+  encrypted with `safeStorage`'s async API, on macOS and Windows only. On
+  Linux tokens stay in memory for that run and nothing is written: Electron
+  cannot tell a real secret store from its fixed-key fallback. The same
+  happens anywhere the accounts file cannot be read, and the window says so.
 - Only a 401 from `/api/me` drops a token. A 503, a network error or a
-  timeout keeps it and shows the account as not reachable.
+  timeout keeps it and shows the account as not reachable. An answer for a
+  different person shows the account as signed out and keeps the token.
+- Server answers can arrive late. A check's answer applies only if the
+  account still holds the token that was checked, and sign-out removes an
+  account only if its token has not changed meanwhile.
+- Sign-out forgets the account here even when the server cannot be reached
+  or fails to end the session (Better Auth answers 200 either way); that
+  session then ends when it expires.
 - The app does not use the client half of `@better-auth/electron`: it runs
   only in Electron's main process type, calls the deprecated sync
   `safeStorage`, and keeps verifiers forever. `pkce.ts` and `ServerApi.ts`
@@ -283,7 +292,9 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
 - Link listeners are registered before `app.whenReady()`, because macOS can
   deliver `open-url` during start-up, and `safeStorage` works only after it,
   so early codes wait. Windows and Linux deliver the link as a second copy's
-  command line, which is why the app holds the single-instance lock.
+  command line, which is why the app holds the single-instance lock. A
+  development run on Linux may not get the link at all (no desktop entry is
+  installed); the pasted code is the way in there.
 - `electronServices.ts` is the only accounts module that imports `electron`.
   The rest runs in tests with fakes, so keep Electron calls there.
 
