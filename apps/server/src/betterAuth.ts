@@ -1,0 +1,202 @@
+import { BetterAuth, type Database as AuthDatabase } from "@alchemy.run/better-auth";
+import { electron } from "@better-auth/electron";
+import { desktopTrustedOrigins } from "@zeke/shared";
+import { RuntimeContext } from "alchemy";
+import { bearer } from "better-auth/plugins";
+import { Effect, type Layer, Redacted } from "effect";
+import { HttpServerRequest } from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { Auth, authBasePath, notSignedIn, signInUnavailable } from "./Auth.ts";
+
+/**
+ * The one module that wraps Better Auth (AGENTS.md design decision 5). It
+ * builds Better Auth through `@alchemy.run/better-auth`, which creates one
+ * Better Auth instance per request (a `pg` pool cannot outlive a request on
+ * Workers), turns `auth.api.*` failures into a tagged error, and hands
+ * Better Auth's background work to the request's `waitUntil`.
+ *
+ * Google is the only way to sign in. The desktop app gets its own session
+ * through the Electron plugin and sends it as a bearer token.
+ */
+
+/** The three secrets sign-in needs. `Server.ts` reads them from Infisical. */
+export interface SignInSecrets {
+  readonly betterAuthSecret: Redacted.Redacted;
+  readonly googleClientId: Redacted.Redacted;
+  readonly googleClientSecret: Redacted.Redacted;
+}
+
+/**
+ * The local Worker's origin. `Server.ts` pins `alchemy dev` to port 1337,
+ * so Google's redirect address is
+ * `http://localhost:1337/api/auth/callback/google`, the one registered with
+ * Google. A deployed stage gets its own origin when it gets a database
+ * (issue #10).
+ */
+export const localBaseUrl = "http://localhost:1337";
+
+/**
+ * The Better Auth routes this server serves; every other path under
+ * `/api/auth` is a 404. Better Auth registers routes for features we do not
+ * use, such as email and password sign-up, and turns some of them off only
+ * by answering with an error. An allow-list keeps them unreachable, today
+ * and after a Better Auth upgrade adds more.
+ */
+const servedAuthPaths = new Set(
+  [
+    // The signed-in session, for a browser cookie or a bearer token.
+    "/get-session",
+    // Starts Google sign-in. The sign-in page calls it.
+    "/sign-in/social",
+    // Google sends the browser back here.
+    "/callback/google",
+    // Better Auth sends the browser here when a sign-in fails before it can
+    // return to the sign-in page, for example on an expired state.
+    "/error",
+    "/sign-out",
+    // The desktop app exchanges the sign-in page's one-time code for its own
+    // session here.
+    "/electron/token",
+  ].map((path) => `${authBasePath}${path}`),
+);
+
+/**
+ * Sign-in with Google stores nothing of Google's: the server never calls
+ * Google after sign-in, so its tokens are cleared before every write of an
+ * account row. Better Auth would otherwise store them in plain text.
+ */
+const withoutGoogleTokens = () =>
+  Promise.resolve({
+    data: {
+      accessToken: null,
+      refreshToken: null,
+      idToken: null,
+      accessTokenExpiresAt: null,
+      refreshTokenExpiresAt: null,
+    },
+  });
+
+/**
+ * Better Auth's log lines. An error line can carry SQL text, query values
+ * (session tokens among them) and driver errors, so it is logged as a
+ * category only, like `DatabaseHealth` does. Other lines keep their message
+ * and drop their extra arguments, where such details travel.
+ */
+const logBetterAuth = (level: "debug" | "info" | "success" | "warn" | "error", message: string) => {
+  if (level === "error") {
+    console.error("Better Auth reported an error. Its details are not logged.");
+  } else if (level === "warn") {
+    console.warn(`Better Auth: ${message}`);
+  } else {
+    console.info(`Better Auth: ${message}`);
+  }
+};
+
+/**
+ * Builds Better Auth over `database` (from `makeAuthDatabase` in
+ * `@zeke/db`). Tests use the result directly to create users and sessions;
+ * the server wraps it with {@link authFromBetterAuth}.
+ */
+export const makeBetterAuth = (database: Layer.Layer<AuthDatabase>, secrets: SignInSecrets) =>
+  BetterAuth({
+    basePath: authBasePath,
+    baseURL: localBaseUrl,
+    // Our own secret, from Infisical. Passing one also stops Alchemy from
+    // creating a random one as a Stack resource.
+    secret: secrets.betterAuthSecret,
+    // The tables are ours: `packages/db/src/schema.ts` and its drizzle-kit
+    // migrations.
+    migrate: false,
+    socialProviders: {
+      google: {
+        clientId: Redacted.value(secrets.googleClientId),
+        clientSecret: Redacted.value(secrets.googleClientSecret),
+        // Google shows its account picker every time, so adding an account
+        // in the desktop app can choose a second Google account.
+        prompt: "select_account",
+        // Who the person is, and nothing more.
+        disableDefaultScope: true,
+        scope: ["openid", "email", "profile"],
+      },
+    },
+    // `bearer()` accepts a session token as `Authorization: Bearer`, which
+    // is how the desktop app sends each account's session. `electron()`
+    // hands a browser sign-in to the desktop app (see `signInPage/`); it
+    // keeps its one-time codes in the `verifications` table.
+    plugins: [bearer(), electron()],
+    // The desktop app's Better Auth client sends `<scheme>:/` as its Origin.
+    trustedOrigins: desktopTrustedOrigins,
+    databaseHooks: {
+      account: {
+        create: { before: withoutGoogleTokens },
+        update: { before: withoutGoogleTokens },
+      },
+    },
+    logger: { log: logBetterAuth },
+    advanced: {
+      // Cloudflare sets this header on every request and replaces any value
+      // the client sent.
+      ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
+    },
+  }).pipe(Effect.provide(database));
+
+export type BetterAuthServer = Effect.Success<ReturnType<typeof makeBetterAuth>>;
+
+/**
+ * Alchemy types Better Auth's effects as needing its `RuntimeContext`, which
+ * only a running Worker has. Nothing on the paths used here reads it: the
+ * secret is passed as a value and the database connection string comes from
+ * the Worker's environment. Alchemy's `RuntimeContext.phantom` satisfies the
+ * type and provides nothing, so the `Auth` service can say what it really
+ * needs, and tests can run it outside a Worker.
+ */
+const withoutRuntimeContext = Effect.provide(RuntimeContext.phantom);
+
+/** Logs why checking sign-in failed, as a category only, and reports it. */
+const failCheck = (failure: string) =>
+  Effect.logWarning(`Checking sign-in failed: ${failure}`).pipe(
+    Effect.andThen(Effect.fail(signInUnavailable)),
+  );
+
+/** The `Auth` service over Better Auth. */
+export const authFromBetterAuth = (betterAuth: BetterAuthServer) =>
+  Auth.of({
+    signInAvailable: true,
+
+    handleAuthRequest: Effect.gen(function* () {
+      const request = yield* HttpServerRequest;
+      const { pathname } = new URL(request.originalUrl);
+      if (!servedAuthPaths.has(pathname)) {
+        return HttpServerResponse.text("Not found", { status: 404 });
+      }
+      return yield* betterAuth.fetch;
+    }).pipe(
+      withoutRuntimeContext,
+      // Alchemy reads the request body with `orDie`, so these typed
+      // failures never happen; one that did would be a bug.
+      Effect.orDie,
+    ),
+
+    currentUser: Effect.gen(function* () {
+      const request = yield* HttpServerRequest;
+      const session = yield* betterAuth.getSession(new Headers(request.headers));
+      if (session === null) {
+        return yield* notSignedIn;
+      }
+      const { id, name, email } = session.user;
+      return { id, name, email };
+    }).pipe(
+      withoutRuntimeContext,
+      Effect.catchTags({
+        // Better Auth answers 401 when a session vanished while it was
+        // being refreshed. Any other failure, a database failure included,
+        // says nothing about the session. Its error holds the driver's
+        // error, so only the status is logged.
+        BetterAuthApiError: (error) =>
+          error.statusCode === 401
+            ? Effect.fail(notSignedIn)
+            : failCheck(`Better Auth answered ${error.statusCode}`),
+      }),
+      Effect.catchDefect(() => failCheck("an unexpected error")),
+    ),
+  });

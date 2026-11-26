@@ -1,8 +1,10 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { makeDatabase } from "@zeke/db";
+import { makeAuthDatabase, makeDatabase } from "@zeke/db";
 import { ProviderMode } from "alchemy";
 import { WorkerEnvironment } from "alchemy/Workers/WorkerEnvironment";
-import { Effect } from "effect";
+import { Config, Effect } from "effect";
+import { Auth } from "./Auth.ts";
+import { authFromBetterAuth, makeBetterAuth } from "./betterAuth.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { databaseBindingName, DatabaseHyperdrive } from "./DatabaseHyperdrive.ts";
 import { handleRequest } from "./handleRequest.ts";
@@ -37,11 +39,33 @@ const usesLocalDatabase = Effect.gen(function* () {
   return mode === "local";
 });
 
-/** The health check over the local Postgres, reached through Hyperdrive. */
-const makeLocalDatabaseHealth = Effect.gen(function* () {
+/**
+ * The sign-in secrets, from Infisical (see `alchemy.run.ts`). Reading a
+ * Config here binds it to the Worker as a secret, so only a Worker with a
+ * database gets them, and a stage without one needs none. Under
+ * `alchemy dev` a missing secret fails the command.
+ */
+const readSignInSecrets = Effect.gen(function* () {
+  return {
+    betterAuthSecret: yield* Config.Redacted("BETTER_AUTH_SECRET"),
+    googleClientId: yield* Config.Redacted("GOOGLE_CLIENT_ID"),
+    googleClientSecret: yield* Config.Redacted("GOOGLE_CLIENT_SECRET"),
+  };
+});
+
+/**
+ * The services that need the local Postgres, reached through Hyperdrive:
+ * the health check and sign-in.
+ */
+const makeLocalDatabaseServices = Effect.gen(function* () {
   const hyperdrive = yield* Cloudflare.Hyperdrive.Connect(DatabaseHyperdrive);
   const database = yield* makeDatabase(hyperdrive.connectionString);
-  return DatabaseHealth.fromDatabase(database);
+  const secrets = yield* readSignInSecrets;
+  const betterAuth = yield* makeBetterAuth(makeAuthDatabase(hyperdrive.connectionString), secrets);
+  return {
+    databaseHealth: DatabaseHealth.fromDatabase(database),
+    auth: authFromBetterAuth(betterAuth),
+  };
 });
 
 /**
@@ -52,20 +76,25 @@ export default class Server extends Cloudflare.Worker<Server>()(
   "Server",
   {
     main: import.meta.url,
-    // A fixed local address, because sign-in will need an exact redirect
-    // URL. `strictPort` fails `alchemy dev` when 1337 is taken, in place of
-    // quietly moving to the next free port.
+    // A fixed local address, because Google sign-in needs an exact redirect
+    // URL (see `localBaseUrl` in `betterAuth.ts`). `strictPort` fails
+    // `alchemy dev` when 1337 is taken, in place of quietly moving to the
+    // next free port.
     dev: { port: 1337, strictPort: true },
   },
   Effect.gen(function* () {
     // Without a database the Stack neither declares nor binds the Hyperdrive
-    // resource, and `/health` reports `database: "none"`.
-    const databaseHealth = (yield* usesLocalDatabase)
-      ? yield* makeLocalDatabaseHealth
-      : DatabaseHealth.none;
+    // resource or the sign-in secrets, `/health` reports `database: "none"`,
+    // and every sign-in route answers 503.
+    const { databaseHealth, auth } = (yield* usesLocalDatabase)
+      ? yield* makeLocalDatabaseServices
+      : { databaseHealth: DatabaseHealth.none, auth: Auth.unavailable };
 
     return {
-      fetch: handleRequest.pipe(Effect.provideService(DatabaseHealth, databaseHealth)),
+      fetch: handleRequest.pipe(
+        Effect.provideService(DatabaseHealth, databaseHealth),
+        Effect.provideService(Auth, auth),
+      ),
     };
   }).pipe(Effect.provide(Cloudflare.Hyperdrive.ConnectBinding)),
 ) {}
