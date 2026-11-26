@@ -1,0 +1,33 @@
+# Local development Postgres. Deployed stages have no database yet; they will
+# use PlanetScale Postgres behind Hyperdrive later.
+#
+# Start: pnpm db:up    Stop: pnpm db:down (keeps the data volume)
+#
+# The credentials below are for this local container only. It listens on
+# 127.0.0.1, so nothing outside this machine can reach it. Keep them in sync
+# with apps/server/src/checks/db/localDatabase.ts.
+
+name: zeke-desktop
+
+services:
+  postgres:
+    # PlanetScale Postgres creates new databases on Postgres 18.
+    image: postgres:18-alpine
+    ports:
+      # Not 5432, so it can run beside another local Postgres.
+      - "127.0.0.1:54320:5432"
+    environment:
+      POSTGRES_USER: zeke_desktop
+      POSTGRES_PASSWORD: local-dev-only
+      POSTGRES_DB: zeke_desktop
+    volumes:
+      # Postgres 18 images keep their data under /var/lib/postgresql/18.
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zeke_desktop -d zeke_desktop"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  postgres_data:

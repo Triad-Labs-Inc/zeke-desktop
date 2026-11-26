@@ -17,7 +17,13 @@ import { handleRequest } from "./handleRequest.ts";
  */
 export default class Server extends Cloudflare.Worker<Server>()(
   "Server",
-  { main: import.meta.url },
+  {
+    main: import.meta.url,
+    // A fixed local address, because Google sign-in needs an exact redirect
+    // URL. `strictPort` fails `alchemy dev` when 1337 is taken, in place of
+    // quietly moving to the next free port.
+    dev: { port: 1337, strictPort: true },
+  },
   Effect.gen(function* () {
     // Throwaway first-days checks: the CheckRoom Durable Object, an R2
     // bucket, a Queue with a consumer, and the sign-in secret bindings.
@@ -39,10 +45,10 @@ export default class Server extends Cloudflare.Worker<Server>()(
     );
 
     // Reading a Config here binds it to the Worker as a secret, for the
-    // Better Auth and Google sign-in work that follows. On deployed stages
-    // the values come from Infisical. `alchemy dev` does not load Infisical
-    // (see alchemy.run.ts), so each one is optional: when it is missing,
-    // nothing is bound and `/check/secrets` reports it as unbound.
+    // Better Auth and Google sign-in work that follows. The values come from
+    // Infisical, under `alchemy dev` too (see alchemy.run.ts). Each one is
+    // optional: when it is missing, nothing is bound and `/check/secrets`
+    // reports it as unbound.
     const secrets = {
       BETTER_AUTH_SECRET: yield* Config.option(Config.Redacted("BETTER_AUTH_SECRET")),
       GOOGLE_CLIENT_ID: yield* Config.option(Config.Redacted("GOOGLE_CLIENT_ID")),

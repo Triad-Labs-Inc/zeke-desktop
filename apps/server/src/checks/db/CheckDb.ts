@@ -11,21 +11,28 @@ import { checkRows } from "./schema.ts";
  * THROWAWAY first-days check, not product code. Delete it with the rest of
  * `checks/`.
  *
- * A Worker of its own, so the Stack can leave the database check out of
- * `alchemy dev` without touching the main Worker.
+ * A Worker of its own, so the Stack can include the database check only
+ * under `alchemy dev` without touching the main Worker: deployed stages have
+ * no database yet (see `alchemy.run.ts`). It listens on its own fixed port.
  *
  * - `POST /check/db` inserts a row through Hyperdrive and returns it.
  * - `GET /check/db` returns the five newest rows.
  */
 export default class CheckDb extends Cloudflare.Worker<CheckDb>()(
   "CheckDb",
-  { main: import.meta.url },
+  {
+    main: import.meta.url,
+    // `Server` uses 1337. `strictPort` fails `alchemy dev` when the port is
+    // taken, in place of quietly moving to the next free one.
+    dev: { port: 1338, strictPort: true },
+  },
   Effect.gen(function* () {
     const hyperdrive = yield* Cloudflare.Hyperdrive.Connect(CheckHyperdrive);
-    // The connection pool opens on the first query of each request and
-    // closes when the request ends, so no pool outlives a request. Hyperdrive
-    // pools in transaction mode, so named prepared statements are turned off
-    // as the `Drizzle.Postgres` docs advise.
+    // This only builds the query builder. The `@effect/sql-pg` connection
+    // pool opens on the first query of each request and closes when the
+    // request ends, so no pool outlives a request. Hyperdrive pools in
+    // transaction mode, so named prepared statements are turned off as the
+    // `Drizzle.Postgres` docs advise.
     const db = yield* Drizzle.Postgres(hyperdrive.connectionString, {
       client: { prepare: false },
     });

@@ -101,6 +101,11 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   downloads Electron.
 - `pnpm --filter @zeke/desktop start`: build the desktop app and run the
   production build.
+- `pnpm db:up` / `pnpm db:down`: start or stop the local Postgres in
+  `docker-compose.yml`. `pnpm db:migrate` applies migrations to it;
+  `pnpm db:generate` writes a new one from the Drizzle schema.
+- `pnpm alchemy dev`: run the Worker locally on port 1337. It reads secrets
+  from Infisical through the machine identity in your Alchemy profile.
 
 ## Non-negotiable design decisions
 

@@ -66,10 +66,10 @@ export const handleCheckRequest = Effect.fn(function* (
   if (pathname === "/check/slack") {
     return yield* callSlackApiTest.pipe(
       Effect.map((result) => HttpServerResponse.jsonUnsafe(result)),
-      Effect.catchTag("SlackCallError", (error) =>
+      Effect.catchTag("SlackApiTestError", (error) =>
         Effect.succeed(
           HttpServerResponse.jsonUnsafe(
-            { ok: false, error: "SlackCallError", cause: String(error.cause) },
+            { ok: false, error: "SlackApiTestError", step: error.step, cause: String(error.cause) },
             { status: 502 },
           ),
         ),
