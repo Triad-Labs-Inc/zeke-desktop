@@ -273,9 +273,10 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   Linux tokens stay in memory for that run and nothing is written: Electron
   cannot tell a real secret store from its fixed-key fallback. The same
   happens anywhere the accounts file cannot be read, and the window says so.
-  A change that cannot be written still holds for the run. A token that
+  A change that cannot be written still holds for the run. A new token that
   cannot be encrypted is saved without it, so the next run asks for a new
-  sign-in.
+  sign-in; a saved token that cannot be encrypted again keeps its old
+  encrypted value in the file.
 - Only a 401 from `/api/me` drops a token. A 503, a network error or a
   timeout keeps it and shows the account as not reachable. A token that
   answers for a different person shows the account as signed out for the rest
