@@ -265,19 +265,26 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
 
 - Tokens never leave the main process. The window gets only the
   `AccountsView` Schema over IPC: names, emails, statuses and a notice. Every
-  value the window sends back is decoded before use, and account calls are
-  answered only for the app's own page in the window's main frame.
+  value the window sends back is decoded before use. Account calls are
+  answered, and updates sent, only for the app's own page in the window's
+  main frame.
 - Several accounts are several tokens in `userData/accounts.json`, each
   encrypted with `safeStorage`'s async API, on macOS and Windows only. On
   Linux tokens stay in memory for that run and nothing is written: Electron
   cannot tell a real secret store from its fixed-key fallback. The same
   happens anywhere the accounts file cannot be read, and the window says so.
 - Only a 401 from `/api/me` drops a token. A 503, a network error or a
-  timeout keeps it and shows the account as not reachable. An answer for a
-  different person shows the account as signed out and keeps the token.
-- Server answers can arrive late. A check's answer applies only if the
-  account still holds the token that was checked, and sign-out removes an
-  account only if its token has not changed meanwhile.
+  timeout keeps it and shows the account as not reachable. A token that
+  answers for a different person shows the account as signed out for the rest
+  of the run and is never checked or sent anywhere again; Remove forgets it
+  on this computer only.
+- Server answers can arrive late. `accountChecks.ts` keeps them per token:
+  only the latest check of a token counts, and forgetting a token cancels its
+  check. Sign-out removes an account unless a newer sign-in gave it a
+  different token meanwhile.
+- The server spends a sign-in code when it reads it. After a network error or
+  a 503 the app keeps waiting for a retry; after a timeout or any other
+  answer the person starts again.
 - Sign-out forgets the account here even when the server cannot be reached
   or fails to end the session (Better Auth answers 200 either way); that
   session then ends when it expires.
