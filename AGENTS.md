@@ -87,13 +87,18 @@ A pnpm workspace run by Turborepo.
   from them. See "The window's components and tokens" below.
 - `docker-compose.yml`: the local Postgres, on `127.0.0.1:54320`.
 - `apps/server`: the Cloudflare Worker. `src/Server.ts` declares it for the
-  Stack; tests call its handlers without Cloudflare.
+  Stack; tests call its handlers without Cloudflare. `src/Auth.ts` is the
+  service that says who a request is, `src/betterAuth.ts` the one module that
+  wraps Better Auth, `src/signInPage` the page a browser sees. See "Sign-in on
+  the server" below.
 - `packages/shared`: the event Schemas both apps import.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection. It exports operations and keeps its tables
-  private, so the checks of design decision 1 live in one place. The server
-  imports it; the desktop app never does, because it talks to the server.
+  private, so the checks of design decision 1 live in one place. Better
+  Auth's tables live here too, and reach Better Auth only through
+  `makeAuthDatabase`. The server imports it; the desktop app never does,
+  because it talks to the server.
   Cloudflare resources such as Hyperdrive stay in the server and the Stack.
 
 Workspace packages export TypeScript source, not builds. Whatever bundles
@@ -167,7 +172,8 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
 10. **Beta and release-candidate dependencies are pinned to an exact
     version** and updated on purpose: Alchemy 2 (`alchemy` and the
     `@alchemy.run/*` packages), Drizzle 1.0 (`drizzle-orm`, `drizzle-kit`),
-    UI SDK.
+    UI SDK. Better Auth (`better-auth`, `@better-auth/*`) is pinned the same
+    way, because the sign-in page and the tables depend on its internals.
 
 ### The window's components and tokens
 
@@ -212,6 +218,43 @@ UI SDK traps:
 - In jsdom tests, dialogs need the two small shims at the top of
   `test/appShell.test.tsx`.
 
+### Sign-in on the server
+
+Google is the only way to sign in. Better Auth runs in the Worker through
+`@alchemy.run/better-auth`, one instance per request, with two plugins:
+`bearer()`, so a session works as a browser cookie and as the desktop app's
+`Authorization: Bearer` token, and the server side of `@better-auth/electron`,
+which hands a browser sign-in to the desktop app.
+
+- The rest of the server asks the `Auth` service who a request is, and never
+  imports Better Auth. `GET /api/me` is the first route that uses it. It
+  answers 401 `NotSignedIn` or 503 `SignInUnavailable`; a failed check is
+  never a 401, because the desktop app forgets a token it is told is not
+  signed in.
+- `betterAuth.ts` serves an allow-list of Better Auth's routes. A route that
+  is not on the list is a 404, so add a route there on purpose.
+- Better Auth's tables are in `packages/db/src/schema.ts` with plural names.
+  Better Auth refuses to run when a column it knows is missing, so the Google
+  token and `password` columns exist and stay empty: hooks in `betterAuth.ts`
+  clear Google's tokens before every write.
+- The sign-in page (`/sign-in`) has no build step. Its script is plain
+  JavaScript that repeats a few lines of the Electron plugin's browser client,
+  and `test/signInScript.test.ts` fails when the plugin stops agreeing with
+  it. Its colours are copied from the desktop `theme.css`; change both
+  together.
+- The code the page hands to the desktop app is the whole value of the
+  plugin's cookie (base64url of `{identifier, state}`). The plugin's docs name
+  the 32-character identifier inside it, which the server rejects.
+- Only the local Worker under `alchemy dev` has sign-in: it binds
+  `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` and uses
+  `http://localhost:1337` as its address, the one registered with Google.
+  Open the page on `localhost`, not `127.0.0.1`. A deployed stage has no
+  database, binds no secret and answers every sign-in route with 503 until
+  issue #10.
+- Tests create users and sessions through Better Auth's internal adapter, in
+  test code only (`apps/server/test/testBetterAuth.ts`). Shipped code has no
+  sign-in path besides Google, not even behind a development flag.
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -247,18 +290,19 @@ Ask before breaking one of these.
 ## Not yet tested
 
 One part of the stack has not run yet: the database on a deployed stage
-(PlanetScale Postgres through Hyperdrive, issue #10). Issue #2 points to its
-fallback. If it fails, stop and bring the user the fallback.
+(PlanetScale Postgres through Hyperdrive, issue #10). If it fails, stop and
+bring the user the choice of a fallback.
 
 UI SDK components (button, dialog, tooltip) were proven on 2026-11-26 in the
 built window under its Content Security Policy, in Chromium, in light and
 dark and from the keyboard. A maintainer saw the layout, the dark theme and the
 fonts in the real Electron window on macOS the same day; the dialog and
-tooltip there are for a maintainer to confirm on issue #2.
+tooltip there are still for a maintainer to confirm.
 
 Sign-in from the desktop app through the browser and two accounts signed in
-at once were proven on macOS on 2026-11-26 (issue #2). Their code is not in
-the repository yet.
+at once were proven on macOS on 2026-11-26 with throwaway code. The server
+side is now in the repository and has run up to Google's consent screen; a
+real Google sign-in against it, and the desktop side, are still to come.
 
 ## Working agreements
 
