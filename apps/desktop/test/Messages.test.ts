@@ -469,7 +469,7 @@ describe("Sending a message", () => {
     }),
   );
 
-  it.effect("keeps a failed message's text, and retries it with the same id", () =>
+  it.effect("keeps a failed message's text, and sends the same text again with a new id", () =>
     Effect.gen(function* () {
       const { world, engine, general, messageRoutes } = adaWorld();
       const [failed, sent] = yield* run(world, (messages) =>
@@ -488,9 +488,11 @@ describe("Sending a message", () => {
         problem: notices.unreachable,
       });
       assert.isNull(sent.channel?.unsent);
-      const [first, retry] = clientIdsSentTo(world, messagesPath(engine, general.id));
+      // Only Try again (`retryUnsent`) reuses the failed message's id.
+      const [first, second] = clientIdsSentTo(world, messagesPath(engine, general.id));
       assert.isDefined(first);
-      assert.strictEqual(retry, first);
+      assert.isDefined(second);
+      assert.notStrictEqual(second, first);
       assert.strictEqual(messageRoutes.messagesOf(general.id).length, 3);
     }),
   );
@@ -514,7 +516,7 @@ describe("Sending a message", () => {
           };
           yield* messages.send(ada.id, engine, general.id, "Only once");
           assert.strictEqual((yield* messages.view).channel?.unsent?.status, "failed");
-          yield* messages.send(ada.id, engine, general.id, "Only once");
+          yield* messages.retryUnsent(ada.id, engine, general.id);
           return yield* messages.view;
         }),
       );
@@ -604,7 +606,7 @@ describe("Sending a message", () => {
     }),
   );
 
-  it.effect("sends a changed text as a new message with a new id", () =>
+  it.effect("sends a changed text as a new message with a new id, which Try again then sends", () =>
     Effect.gen(function* () {
       const { world, engine, general } = adaWorld();
       yield* run(world, (messages) =>
@@ -613,7 +615,7 @@ describe("Sending a message", () => {
           yield* messages.send(ada.id, engine, general.id, "First draft");
           yield* messages.send(ada.id, engine, general.id, "Second draft");
           world.server.mode = "up";
-          yield* messages.send(ada.id, engine, general.id, "Second draft");
+          yield* messages.retryUnsent(ada.id, engine, general.id);
         }),
       );
       const [first, second, retry] = clientIdsSentTo(world, messagesPath(engine, general.id));

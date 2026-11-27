@@ -13,56 +13,51 @@ describe("safeLinkUrl", () => {
     );
   });
 
-  it("accepts a mailto link whose query only starts a message", () => {
+  it("accepts a mailto link to one plain address", () => {
     for (const text of [
-      "mailto:someone@zeke.example?subject=Hello",
-      "mailto:someone@zeke.example?subject=Hi&body=See%20you&cc=a@zeke.example&bcc=b@zeke.example",
-      "mailto:someone@zeke.example?SUBJECT=Hello&Body=x",
-      "mailto:someone@zeke.example?",
+      "mailto:someone@zeke.example",
+      "MAILTO:first.last+tag@mail-1.zeke.example",
+      "mailto:o'neil@zeke.example",
     ]) {
       assert.isDefined(safeLinkUrl(text), text);
     }
   });
 
-  it("refuses a mailto link with any other query parameter, such as an attachment", () => {
+  it("refuses a mailto link with anything but one plain address", () => {
     for (const text of [
+      // Parameters, which mail programs read: `attach` mails a local file.
+      "mailto:someone@zeke.example?subject=Hello",
       "mailto:someone@zeke.example?attach=/etc/passwd",
-      "mailto:someone@zeke.example?subject=Hi&attachment=~/.ssh/id_ed25519",
-      "mailto:someone@zeke.example?ATTACH=file:///etc/passwd",
-      // The name percent-encoded: "%61ttach" is "attach".
-      "mailto:someone@zeke.example?%61ttach=/etc/passwd",
-      "mailto:someone@zeke.example?to=other@zeke.example",
-      "mailto:someone@zeke.example?subject=Hi&x",
-    ]) {
-      assert.isUndefined(safeLinkUrl(text), text);
-    }
-  });
-
-  it("refuses a mailto link a mail program could split differently from the URL parser", () => {
-    for (const text of [
-      // A fragment, which a mail program may read as part of the query.
+      "mailto:someone@zeke.example?",
+      "mailto:someone@zeke.example?body=%26attach%3D/etc/passwd",
+      "mailto:someone@zeke.example?subject=a%3Battach=x",
+      // A fragment, "&" or ";", which a mail program may split on.
       "mailto:a@zeke.example#?attach=1",
-      "mailto:a@zeke.example?subject=x#&attach=y",
-      // A second "?".
-      "mailto:a@zeke.example?subject=x?attach=y",
-      // An encoded "?", "&" or "#" in the address, in either case.
-      "mailto:a%3Fattach=x@zeke.example",
-      "mailto:a%3fattach=x@zeke.example",
-      "mailto:a%26attach=x@zeke.example",
-      "mailto:a%23attach=x@zeke.example",
-      // A "&" in the address, which a mail program may read as the start
-      // of a parameter.
       "mailto:a@zeke.example&attach=/etc/passwd",
-      "mailto:a@zeke.example&attach=/etc/passwd?subject=Hi",
-      // A ";" in the query, which some mail programs split parameters on.
-      "mailto:a@zeke.example?subject=x;attach=y",
-      "mailto:a@zeke.example?subject=x&body=y;attach=z",
+      "mailto:a@zeke.example;attach=/etc/passwd",
+      // Several addresses.
+      "mailto:a@zeke.example,b@zeke.example",
+      "mailto:a@b@zeke.example",
+      // Anything percent-encoded, such as a line break that starts a header.
+      "mailto:%0D%0Abcc:x@zeke.example",
+      "mailto:a%3Fattach=x@zeke.example",
+      "mailto:caf%C3%A9@zeke.example",
+      // No address, no local part, no domain, or a domain with other characters.
+      "mailto:",
+      "mailto:zeke.example",
+      "mailto:@zeke.example",
+      "mailto:someone@",
+      "mailto:someone@zeke_example",
+      "mailto:someone@[127.0.0.1]",
+      "mailto:someone@zeke.example/",
+      "mailto:someone@zeke.example:25",
+      "mailto:someone@zekе.example",
+      // Whitespace or a control character.
+      "mailto:some one@zeke.example",
+      "mailto:someone@zeke.example\u0000",
     ]) {
-      assert.isUndefined(safeLinkUrl(text), text);
+      assert.isUndefined(safeLinkUrl(text), JSON.stringify(text));
     }
-    // Encoded characters in the query are text in the subject or body.
-    assert.isDefined(safeLinkUrl("mailto:a@zeke.example?subject=Why%3F%20Q%26A"));
-    assert.isDefined(safeLinkUrl("mailto:a@b.example?subject=Hi&body=There"));
   });
 
   it("returns a look-alike host in its plain ASCII form", () => {
@@ -119,7 +114,6 @@ describe("safeLinkUrl", () => {
       "https://",
       "http://",
       "https:///path",
-      "mailto:",
     ]) {
       assert.isUndefined(safeLinkUrl(text), text);
     }

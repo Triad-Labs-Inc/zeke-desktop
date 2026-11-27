@@ -395,10 +395,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   out the next sequence under that lock, in the insert's transaction
   (`sendMessage` in `packages/db/src/messages.ts` says why). The
   `clientMessageId` makes a send happen once.
-- Length is counted in UTF-16 code units, as the window counts it
-  (`packages/shared/src/messageText.ts`).
-- The send route is the one body over 4 KiB: 64 KiB, because 10,000 code
-  units written as `\uXXXX` escapes are 60,000 bytes.
+- Length counts UTF-16 code units, as the window does (`messageText.ts`).
+- The send route takes a 64 KiB body, every other route 4 KiB (`messageRoutes.ts`).
 - Never log message text; `apps/server/test/messages.test.ts` checks the
   captured logs.
 
@@ -579,9 +577,9 @@ explained in the file named:
 - Nothing is live yet: the newest page loads when the channel on screen
   changes, after a send, and when the window gets focus (`Messages.ts`).
 - From send until saved or failed, the main process owns a message's text
-  and makes its `clientMessageId`. Try again is its own request,
-  `retryUnsentMessage`, which carries no text and reuses the id
-  (`messageLists.ts`, `message-composer.tsx`).
+  and makes its `clientMessageId`. Try again, `retryUnsentMessage`, is the
+  only way to send a failed message again with its id; every send of text
+  is a new message (`messageLists.ts`, `composerText.ts`).
 - A link opens only if `safeLinkUrl` allows it, asked in the window and
   again in the main process (`messageLinks.ts`).
 - Never log a message's text or a link; `test/Messages.test.ts` checks

@@ -72,10 +72,9 @@ export type OlderMessagesStatus = typeof OlderMessagesStatus.Type;
  * - `sending`: the main process is sending it. Another send in this
  *   channel does nothing until it is answered.
  * - `failed`: it was not sent, for the reason in `problem`. The window
- *   keeps `text` in the text box and offers "Try again", its own request
- *   (`retryUnsentMessage`) that carries no text: the main process sends
- *   the text it holds again with the same `clientMessageId`, so a message
- *   the server did save, whose answer was lost, is not posted twice.
+ *   keeps `text` in the text box and offers "Try again", the one way to
+ *   send it again (`retryUnsentMessage`; `messageLists.ts` in the desktop
+ *   main process says why).
  */
 export const UnsentMessageView = Schema.Struct({
   text: Schema.String,

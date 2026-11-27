@@ -40,8 +40,9 @@ import { Button } from "./ui/button.tsx";
  * Rename and Leave channel for those who may; then its messages
  * (`message-list.tsx`) and, for someone in the channel, the text box
  * (`message-composer.tsx`). Someone reading a public channel they have not
- * joined gets "Join to post" in place of the text box. Both the messages
- * and the text box are keyed by channel, so each channel starts afresh.
+ * joined gets "Join to post" in place of the text box. Everything on the
+ * page that holds state about one channel is keyed with `channelKey`, so
+ * each channel starts afresh.
  *
  * Buttons are chosen with `workspacePermissions.ts`, the person's role in
  * the workspace and the channel's own fields being the inputs; the server
@@ -102,7 +103,7 @@ export function ChannelPage({
             // A new channel on screen (the open one was found to be gone,
             // say) closes the dialog instead of showing the new channel's
             // name over people it has not loaded.
-            key={channel.id}
+            key={`people ${channelKey(entry, channel)}`}
             entry={entry}
             channel={channel}
             channels={channels}
@@ -134,7 +135,7 @@ export function ChannelPage({
             {shown?.status === "unreachable" ? <CouldNotLoad channels={channels} /> : null}
           </div>
           <MessagePane
-            key={`messages ${channel.id}`}
+            key={`messages ${channelKey(entry, channel)}`}
             entry={entry}
             channel={channel}
             messages={messages}
@@ -142,7 +143,7 @@ export function ChannelPage({
           />
           {canPostInChannel(channel) ? (
             <MessageComposer
-              key={`text box ${channel.id}`}
+              key={`text box ${channelKey(entry, channel)}`}
               entry={entry}
               channel={channel}
               messages={messages}
@@ -154,6 +155,17 @@ export function ChannelPage({
       )}
     </main>
   );
+}
+
+/**
+ * The key for the parts of the page that hold state about one channel.
+ * The same workspace can be on screen through two accounts, with the same
+ * channel ids, so the key names the account and the workspace as well:
+ * otherwise switching accounts would keep the text box, and Enter would
+ * post what was typed as one person as the other.
+ */
+function channelKey(entry: AccountWorkspace, channel: ChannelEntry) {
+  return `${entry.accountId} ${entry.workspace.id} ${channel.id}`;
 }
 
 /** The page when no channel is on screen: loading, a failure, or none to show. */

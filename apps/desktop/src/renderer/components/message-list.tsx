@@ -1,6 +1,7 @@
 import type { ChannelMessagesViewEncoded } from "@zeke/shared";
 import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { formatTime, initials, layoutMessages } from "../lib/messageGroups.ts";
+import { initials } from "../lib/initials.ts";
+import { formatTime, layoutMessages } from "../lib/messageGroups.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
@@ -379,8 +380,10 @@ const MessageRow = memo(function MessageRow({
             {/*
              * The time of a grouped message shows on hover or focus. It is
              * always in the layout (and the accessibility tree), only
-             * transparent, so showing it moves nothing. A long time
-             * ("10:31 PM") overflows to the left, into the row's padding.
+             * transparent, so showing it moves nothing. Times are 24-hour
+             * (`formatTime`), and the widest, "23:59", fits in the avatar's
+             * 32 pixels at this size; anything wider stays on one line and
+             * overflows to the left, into the row's padding.
              */}
             <time
               dateTime={sentAt}

@@ -363,7 +363,9 @@ export interface ZekeApi {
    * Sends `text` (Markdown, 1 to `messageMaxLength` characters, not only
    * spaces; see `messageText.ts`) to the channel on screen as a new
    * message. While it is out, and after it failed, it is `channel.unsent`.
-   * A send while one is out in this channel does nothing.
+   * It is always a new message, even with a failed message's text: only
+   * `retryUnsentMessage` sends that again (see `messageLists.ts`). A send
+   * while one is out in this channel does nothing.
    */
   sendMessage(
     accountId: string,

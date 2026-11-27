@@ -6,10 +6,10 @@
  * message text is written by other people, so a link in it is hostile until
  * this rule says otherwise.
  *
- * A link may be opened when its text is an absolute `http:`, `https:` or
- * `mailto:` URL written plainly, with nothing that could make it look like
- * a different address than the one it opens, and, for `mailto:`, nothing
- * that could make the mail program do more than start a message.
+ * A link may be opened when its text is an absolute `http:` or `https:`
+ * URL written plainly, with nothing that could make it look like a
+ * different address than the one it opens, or a `mailto:` link to one
+ * plain address and nothing else.
  */
 
 /** The longest link text accepted, and the longest normalised URL returned. */
@@ -39,38 +39,15 @@ const forbiddenCharacter = /[\s\p{Cc}\p{Cf}\\]/u;
 const typedScheme = /^([A-Za-z][A-Za-z0-9+.-]*):/;
 
 /**
- * The only query parameters a `mailto:` link may carry, lowercase. Some
- * mail programs read others, such as `attach` or `attachment`, as a local
- * file to attach, which would let a message mail one of the person's files
- * away with one click. So any other parameter refuses the whole link.
+ * What may follow `mailto:`: one plain address, `local@domain`, with no
+ * `?`, `#`, `&`, `;`, `,`, `%`, whitespace or control character anywhere,
+ * and a domain of letters, digits, dots and hyphens. Mail programs read
+ * parameters such as `attach` (a local file to attach) and split the text
+ * differently from the URL parser, in ways no list of refused encodings
+ * keeps up with; so a message link opens an address and never fills in an
+ * email.
  */
-const allowedMailtoParameters = new Set(["subject", "body", "cc", "bcc"]);
-
-/** A percent-encoded `?`, `&` or `#`, in any case. */
-const encodedQueryCharacter = /%(3f|26|23)/i;
-
-/**
- * Whether the typed `mailto:` text splits into an address and a query in
- * only one way: no `#`, at most one `?`, no `&` and no encoded `?`, `&`
- * or `#` in the address, and no `;` in the query. A mail program that
- * splits the text differently from the URL parser could otherwise find an
- * `attach` parameter the parameter check never saw, as in
- * `mailto:a@b.example#?attach=x`, `mailto:a@b.example?subject=x?attach=y`,
- * `mailto:a%3Fattach=x@b.example`, `mailto:a@b.example&attach=x` or
- * `mailto:a@b.example?subject=x;attach=y` (some programs split parameters
- * on `;` as well as on `&`).
- */
-const isPlainMailto = (text: string) => {
-  const [address = "", ...queries] = text.split("?");
-  const query = queries[0] ?? "";
-  return (
-    !text.includes("#") &&
-    queries.length <= 1 &&
-    !address.includes("&") &&
-    !encodedQueryCharacter.test(address) &&
-    !query.includes(";")
-  );
-};
+const plainMailAddress = /^[^?#&;,%@\s\p{Cc}]+@[A-Za-z0-9.-]+$/u;
 
 /**
  * The normalised URL (`new URL(text).href`) when `text` may be opened as a
@@ -80,9 +57,8 @@ const isPlainMailto = (text: string) => {
  * relative and protocol-relative text, `http(s)` text that does not start
  * with `scheme://` or has no host, a user name or password
  * (`https://google.com@evil.example` opens `evil.example`), a `mailto:`
- * query parameter other than those in {@link allowedMailtoParameters}, a
- * `mailto:` text that is not plain (see {@link isPlainMailto}), and text
- * longer than {@link linkUrlMaxLength}.
+ * link to anything but one plain address (see {@link plainMailAddress}),
+ * and text longer than {@link linkUrlMaxLength}.
  */
 export const safeLinkUrl = (text: string): string | undefined => {
   if (text.length === 0 || text.length > linkUrlMaxLength) {
@@ -127,16 +103,8 @@ export const safeLinkUrl = (text: string): string | undefined => {
   if (isWeb && url.hostname === "") {
     return undefined;
   }
-  if (scheme === "mailto:") {
-    if (url.pathname === "" || !isPlainMailto(text)) {
-      return undefined;
-    }
-    // `searchParams` decodes the names, so `%61ttach` is read as `attach`.
-    for (const name of url.searchParams.keys()) {
-      if (!allowedMailtoParameters.has(name.toLowerCase())) {
-        return undefined;
-      }
-    }
+  if (scheme === "mailto:" && !plainMailAddress.test(text.slice(scheme.length))) {
+    return undefined;
   }
   // Normalising can lengthen the text, for example by percent-encoding.
   if (url.href.length > linkUrlMaxLength) {

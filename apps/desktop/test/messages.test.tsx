@@ -16,6 +16,7 @@ import {
   emptyMessages,
   emptyView,
   emptyWorkspaces,
+  graceAccount,
   installDialogShims,
   stubZeke,
 } from "./fakeZeke.tsx";
@@ -516,6 +517,32 @@ describe("Scrolling the messages", () => {
   });
 });
 
+/**
+ * Ada's and Grace's accounts, both members of the same workspace, which
+ * has the same channel ids whichever account it is reached through.
+ */
+const graceSignedIn = { ...graceAccount, status: "signed-in" } as const;
+
+const workspacesFor = (accountId: string): WorkspacesViewEncoded => ({
+  ...emptyWorkspaces,
+  accounts: [adaAccount.id, graceSignedIn.id].map((id) => ({
+    accountId: id,
+    status: "loaded" as const,
+    workspaces: [{ id: engineId, name: "Analytical Engine", role: "member" as const }],
+  })),
+  selected: { accountId, workspaceId: engineId },
+});
+
+const channelsFor = (accountId: string): ChannelsViewEncoded => {
+  const view = channelsView();
+  return { ...view, workspace: { ...view.workspace!, accountId } };
+};
+
+const messagesFor = (accountId: string): MessagesViewEncoded => {
+  const view = messagesView();
+  return { ...view, channel: { ...view.channel!, accountId } };
+};
+
 describe("The text box", () => {
   it("sends with Enter exactly as typed, starts a new line with Shift+Enter, and empties once saved", async () => {
     const zeke = stubZeke({
@@ -659,6 +686,37 @@ describe("The text box", () => {
     await user.keyboard("{Enter}");
     expect(sendCalls(zeke).map((call) => call.arguments.at(-1))).toEqual(["Lost?", "Lost?!"]);
     expect(retryCalls(zeke)).toHaveLength(2);
+  });
+
+  it("keeps the text, editable, when the main process does not answer a send", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+    });
+    window.zeke.sendMessage = (accountId, workspaceId, channelId, text) => {
+      zeke.messageCalls.push({
+        name: "sendMessage",
+        arguments: [accountId, workspaceId, channelId, text],
+      });
+      return Promise.reject(new Error("The main process is gone"));
+    };
+    const user = userEvent.setup();
+    render(<App />);
+    const box = await textBox();
+    await user.type(box, "Still here{Enter}");
+    expect(await within(main()).findByText("Zeke could not do that. Try again.")).toBeTruthy();
+    expect(box.value).toBe("Still here");
+    expect(box.readOnly).toBe(false);
+
+    // Nothing is held, so Enter sends it again as a new message.
+    await user.type(box, "!{Enter}");
+    expect(sendCalls(zeke).map((call) => call.arguments.at(-1))).toEqual([
+      "Still here",
+      "Still here!",
+    ]);
   });
 
   it("empties when the first view about the channel is the answer of a send that saved it", async () => {
@@ -886,6 +944,43 @@ describe("The text box", () => {
     expect((await textBox()).value).toBe("Half written");
     act(() => zeke.pushChannels(channelsView(design)));
     expect((await textBox("design")).value).toBe("Other");
+  });
+
+  it("keeps each account's text apart when the same workspace is open through two accounts", async () => {
+    const showAccount = (accountId: string) =>
+      act(() => {
+        zeke.pushWorkspaces(workspacesFor(accountId));
+        zeke.pushChannels(channelsFor(accountId));
+        zeke.pushMessages(messagesFor(accountId));
+      });
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount, graceSignedIn] },
+      workspaces: workspacesFor(adaAccount.id),
+      channels: channelsFor(adaAccount.id),
+      messages: messagesFor(adaAccount.id),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await textBox(), "Written as Ada");
+
+    showAccount(graceSignedIn.id);
+    const graceBox = await textBox();
+    expect(graceBox.value).toBe("");
+    expect(within(main()).getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    await user.click(graceBox);
+    await user.keyboard("{Enter}");
+    expect(sendCalls(zeke)).toEqual([]);
+
+    showAccount(adaAccount.id);
+    const adaBox = await textBox();
+    expect(adaBox.value).toBe("Written as Ada");
+    await user.click(adaBox);
+    await user.keyboard("{Enter}");
+    expect(sendCalls(zeke)).toEqual([
+      { name: "sendMessage", arguments: [adaAccount.id, engineId, general.id, "Written as Ada"] },
+    ]);
   });
 
   it("lets a guest post in a channel they are in", async () => {

@@ -396,10 +396,10 @@ export class Messages extends Context.Service<
     loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
      * Sends `text` to the channel on screen, as its unsent message until the
-     * server saves it. Try again is `retryUnsent`; the same text sent
-     * here after a failure also reuses its `clientMessageId`, a second
-     * line of defence. A send while one is out in that channel does
-     * nothing.
+     * server saves it. It is always a new message with a new
+     * `clientMessageId`; only `retryUnsent` sends a failed one again
+     * (`messageLists.ts` says why). A send while one is out in that
+     * channel does nothing.
      */
     send(
       accountId: string,

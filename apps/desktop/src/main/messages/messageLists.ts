@@ -48,11 +48,13 @@ import type { ChannelKey, ChannelOnScreen } from "../channels/channelLists.ts";
  * - A message being sent is the channel's unsent message, kept per channel
  *   (account, workspace and channel), at most {@link maxUnsentMessages}.
  *   One send at a time per channel. A failed one keeps its text and its
- *   `clientMessageId`. Trying again is its own request, which carries no
- *   text ({@link startRetry}): it sends the failed message with its id, so
- *   the server saves it at most once, and does nothing once a load showed
- *   it saved. Sending the same text again also reuses the id, a second
- *   line of defence.
+ *   `clientMessageId`. Trying again is the one way to send it again: its
+ *   own request, which carries no text ({@link startRetry}). It sends the
+ *   failed message with its id, so the server saves it at most once, even
+ *   when the first send was saved and only its answer was lost, and does
+ *   nothing once a load showed it saved. Any send of text
+ *   ({@link startSend}) is a new message with a new id, even the same
+ *   text, and replaces the failed one.
  */
 
 /** The messages of the channel on screen. */
@@ -473,24 +475,21 @@ export interface StartedSend extends ChannelKey {
 }
 
 /**
- * Makes `text` the unsent message of `key`, being sent, and returns the
- * send to run; `undefined` while a send of `key` is out already. A failed
- * message with the same text keeps its id, a second line of defence behind
- * {@link startRetry}; any other text is a new message with
- * `newClientMessageId`, and the failed one is forgotten.
+ * Makes `text` the unsent message of `key`, being sent with
+ * `clientMessageId`, and returns the send to run; `undefined` while a send
+ * of `key` is out already. A failed unsent message of `key` is replaced.
+ * A new message passes a new id; only {@link startRetry} passes the failed
+ * message's own (see the top of this file).
  */
 export const startSend = (
   state: MessagesState,
   key: ChannelKey,
   text: string,
-  newClientMessageId: string,
+  clientMessageId: string,
 ): readonly [StartedSend | undefined, MessagesState] => {
-  const current = unsentOf(state, key);
-  if (current?.status === "sending") {
+  if (unsentOf(state, key)?.status === "sending") {
     return [undefined, state];
   }
-  const clientMessageId =
-    current !== undefined && current.text === text ? current.clientMessageId : newClientMessageId;
   const entry: UnsentMessage = {
     accountId: key.accountId,
     workspaceId: key.workspaceId,

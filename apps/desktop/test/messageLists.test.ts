@@ -299,7 +299,7 @@ describe("addMessages", () => {
 });
 
 describe("unsent messages", () => {
-  it("sends one at a time per channel, and retries a failed text with the same id", () => {
+  it("sends one at a time per channel, and a send after a failure is a new message with a new id", () => {
     const loaded = loadedWith(page([], 0, false));
     const [first, sending] = startSend(loaded, general, "Hello", uuid(1));
     expect(first?.clientMessageId).toBe(uuid(1));
@@ -312,13 +312,15 @@ describe("unsent messages", () => {
       status: "failed",
       problem: "No network.",
     });
-    const [retry] = startSend(failed, general, "Hello", uuid(3));
-    expect(retry?.clientMessageId).toBe(uuid(1));
-    const [changed, changing] = startSend(failed, general, "Hello!", uuid(3));
-    expect(changed?.clientMessageId).toBe(uuid(3));
-    expect(changing.unsent.filter((entry) => entry.channelId === general.channelId)).toHaveLength(
-      1,
-    );
+    // Only `startRetry` sends the failed message again with its id: the
+    // same text sent again is a new message, and replaces the failed one.
+    for (const text of ["Hello", "Hello!"]) {
+      const [again, sendingAgain] = startSend(failed, general, text, uuid(3));
+      expect(again?.clientMessageId).toBe(uuid(3));
+      expect(sendingAgain.unsent.filter((entry) => entry.channelId === general.channelId)).toEqual([
+        expect.objectContaining({ clientMessageId: uuid(3), text, status: "sending" }),
+      ]);
+    }
   });
 
   it("forgets a send once saved, and ignores an answer for an id no longer unsent", () => {

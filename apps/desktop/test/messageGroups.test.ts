@@ -1,11 +1,6 @@
 import type { MessageViewEncoded } from "@zeke/shared";
 import { describe, expect, it } from "vitest";
-import {
-  dayLabel,
-  formatTime,
-  initials,
-  layoutMessages,
-} from "../src/renderer/lib/messageGroups.ts";
+import { dayLabel, formatTime, layoutMessages } from "../src/renderer/lib/messageGroups.ts";
 
 // A time zone eight hours behind UTC in November, so a day in UTC and a
 // day here differ. Node reads TZ again whenever it is set.
@@ -119,19 +114,5 @@ describe("layoutMessages", () => {
 
   it("lays out nothing for no messages", () => {
     expect(layoutMessages([], now)).toEqual([]);
-  });
-});
-
-describe("initials", () => {
-  it.each([
-    ["Ada Lovelace", "AL"],
-    ["Grace Brewster Murray Hopper", "GH"],
-    ["  ada  ", "A"],
-    ["élise durand", "ÉD"],
-    ["😀 Smile", "😀S"],
-    ["", "?"],
-    ["   ", "?"],
-  ])("%j is %j", (name, expected) => {
-    expect(initials(name)).toBe(expected);
   });
 });

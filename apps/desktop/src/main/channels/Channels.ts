@@ -718,8 +718,9 @@ export class Channels extends Context.Service<
     select(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
      * Shows a public channel from the loaded Browse list that the person is
-     * not in, to read it without joining. Not remembered. Anything else,
-     * or a role that cannot browse, does nothing.
+     * not in, to read it without joining. Not remembered. A channel that
+     * is not in the loaded Browse list does nothing (the server never
+     * gives a guest the Browse list).
      */
     viewChannel(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /** Creates a channel with the person in it, and selects it. */

@@ -3,7 +3,7 @@ import { windowLocale } from "./days.ts";
 
 /**
  * How the message list lays out its messages: which ones start a group,
- * where a day separator goes, and how days, times and initials read. Pure
+ * where a day separator goes, and how days and times read. Pure
  * functions, so they are tested with a fixed clock and time zone.
  *
  * Days and times use this computer's time zone, and the window's locale
@@ -106,23 +106,4 @@ export function dayLabel(date: Date, now: Date): string {
 /** The time of an ISO 8601 instant, in hours and minutes ("9:41", "17:05"). */
 export function formatTime(iso: string): string {
   return formatFor("time", { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
-}
-
-/**
- * Up to two letters for an avatar: the first letters of the first and last
- * words of `name` ("Ada Lovelace" is "AL"), or "?" for an empty name.
- * Letters outside the basic plane, such as an emoji, stay whole.
- */
-export function initials(name: string): string {
-  const words = name
-    .trim()
-    .split(/\s+/)
-    .filter((word) => word.length > 0);
-  const first = words[0];
-  if (first === undefined) {
-    return "?";
-  }
-  const last = words.length > 1 ? words.at(-1) : undefined;
-  const letters = [first, last].map((word) => (word === undefined ? "" : Array.from(word)[0]));
-  return letters.join("").toUpperCase();
 }

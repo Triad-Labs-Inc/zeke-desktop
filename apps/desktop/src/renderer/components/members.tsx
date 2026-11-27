@@ -9,7 +9,8 @@ import { type FormEvent, useId, useState } from "react";
 import { dayInputValue, formatDay, todayInputValue } from "../lib/days.ts";
 import { roleName } from "../lib/roles.ts";
 import type { Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
-import { initialOf, type AccountWorkspace } from "../lib/workspaces.ts";
+import { initialOf } from "../lib/initials.ts";
+import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { InviteLinks } from "./invite-links.tsx";
 import { Notice } from "./notice.tsx";
 import {

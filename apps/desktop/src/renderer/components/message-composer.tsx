@@ -3,9 +3,16 @@ import {
   messageMaxLength,
   messageTextProblem,
 } from "@zeke/shared/messageText";
-import type { UnsentMessageView } from "@zeke/shared";
 import { LoaderCircleIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
+import {
+  answered,
+  decideComposer,
+  handOver,
+  notAnswered,
+  startComposer,
+  typeText,
+} from "../lib/composerText.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -15,15 +22,9 @@ import { Textarea } from "./ui/textarea.tsx";
 /** From this many characters on, the text box shows how many there are. */
 const showCountFrom = 9_000;
 
-/** The text the main process holds for this channel, and what it is doing with it. */
-interface HeldText {
-  readonly text: string | null;
-  readonly status: UnsentMessageView["status"] | null;
-}
-
 /**
  * The text box at the bottom of a channel the person is in, with Send.
- * The page that shows it keys it by channel.
+ * The page that shows it keys it by account, workspace and channel.
  *
  * - Enter sends and Shift+Enter starts a new line. An Enter that confirms
  *   a word in an input method (Japanese, Chinese, Korean…) does not send.
@@ -31,12 +32,11 @@ interface HeldText {
  *   `messageMaxLength`, counted as the server counts it. There is no
  *   `maxLength` on the element, so a long paste is never cut silently.
  * - From the moment a message is sent until it is saved or has failed,
- *   the main process owns its text (the view's `unsent`): the box shows it
- *   read-only, and this channel's draft is forgotten. Once it is saved the
- *   box empties, however the main process learnt it (the send's answer, or
- *   a later load that found it). When it fails, the box shows it again,
- *   also after the person left the channel and came back, with why and
- *   "Try again".
+ *   the main process owns its text: the box shows it read-only, and this
+ *   channel's draft is forgotten. Once it is saved the box empties; when
+ *   it fails, the box shows it again, with why and "Try again". When the
+ *   main process does not answer the call at all, the box keeps the text,
+ *   editable. The rules are in `composerText.ts`.
  * - Try again, and Enter or Send while the box holds exactly the failed
  *   text, ask the main process to send its failed message again
  *   (`retryUnsentMessage`), which carries no text: the main process sends
@@ -55,75 +55,39 @@ export function MessageComposer({
   channel: ChannelEntry;
   messages: MessagesController;
 }) {
-  const [text, setText] = useState(() => messages.draftOf(entry, channel));
-  // The text this box handed to the main process, until the call answers.
-  // It covers the moment before the main process's first view of the send
-  // arrives: without it, a second Enter then could send the text again.
-  const [handedOver, setHandedOver] = useState<string | null>(null);
-  // The text of the last send from this box whose call has answered, until
-  // the rule below has looked at it.
-  const [settled, setSettled] = useState<string | null>(null);
+  const [state, setState] = useState(() => startComposer(messages.draftOf(entry, channel)));
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const problemId = useId();
 
   const view = messagesOf(messages, entry, channel);
-  const unsent = view?.unsent ?? null;
-  const held: HeldText =
-    handedOver !== null
-      ? { text: handedOver, status: "sending" }
-      : { text: unsent?.text ?? null, status: unsent?.status ?? null };
-  const busy = held.status === "sending";
-
-  // The one rule that follows the main process's text, applied while
-  // rendering, as React advises for state that follows a prop. It waits
-  // for a view about this channel: before it, nothing is known.
-  const [seen, setSeen] = useState<HeldText | undefined>(undefined);
-  if (view !== undefined && (seen?.text !== held.text || seen?.status !== held.status)) {
-    setSeen(held);
-    if (held.text === null) {
-      // Saved: the box empties if it still shows that text. The person's
-      // own edit of it since stays, as a new message.
-      if (seen !== undefined && seen.text !== null && text === seen.text) {
-        setText("");
-      }
-    } else if (held.status === "failed" && text === "") {
-      // Failed: the box shows it again, also when the box opens on a
-      // channel whose last send failed.
-      setText(held.text);
-    }
+  // The box follows what the main process holds while rendering, as React
+  // advises for state that follows a prop: `decideComposer` returns the
+  // same state when nothing changed, so this sets state only on a change.
+  const decision = decideComposer(state, view?.unsent);
+  if (decision.state !== state) {
+    setState(decision.state);
   }
-  // Once a send from this box has answered, the box empties if it still
-  // shows the text sent and the main process holds nothing unsent for this
-  // channel: the message was saved. This does not depend on the rule
-  // above having seen the send, which it cannot when the first view about
-  // this channel is the send's own answer.
-  if (settled !== null && handedOver === null) {
-    setSettled(null);
-    if (view !== undefined && view.unsent === null && text === settled) {
-      setText("");
-    }
-  }
+  const { text } = decision.state;
+  const { failed, sending } = decision;
 
   const changeText = (next: string) => {
-    setText(next);
+    setState((current) => typeText(current, next));
     // Drafts hold only what the person typed: the text the main process
     // holds comes back from it, and must not outlive it in a draft.
-    messages.setDraft(entry, channel, next === held.text ? "" : next);
+    messages.setDraft(entry, channel, next === decision.heldText ? "" : next);
   };
 
-  const shownText = busy && held.text !== null ? held.text : text;
   const problem = messageTextProblem(text);
   const tooLongBy = text.length - messageMaxLength;
-  const canSend = !busy && problem === undefined;
-  const failed = unsent?.status === "failed" && unsent.text === text ? unsent : null;
+  const canSend = !sending && problem === undefined;
 
   const send = () => {
     if (!canSend) {
       return undefined;
     }
     const sent = text;
-    setHandedOver(sent);
+    setState((current) => handOver(current, sent));
     messages.setDraft(entry, channel, "");
     // Send moves focus to its button, which turns off: the box takes it
     // back, so the person can write the next message.
@@ -134,9 +98,10 @@ export function MessageComposer({
       failed !== null
         ? () => window.zeke.retryUnsentMessage(entry.accountId, entry.workspace.id, channel.id)
         : () => window.zeke.sendMessage(entry.accountId, entry.workspace.id, channel.id, sent);
-    return messages.act(call).finally(() => {
-      setHandedOver(null);
-      setSettled(sent);
+    // `act` resolves to `undefined` only when the main process did not
+    // answer at all; then the text stays, since nothing says it was sent.
+    return messages.act(call).then((next) => {
+      setState(next === undefined ? notAnswered : answered);
     });
   };
 
@@ -196,9 +161,9 @@ export function MessageComposer({
           placeholder={`Message #${channel.name}`}
           rows={1}
           autoResize
-          value={shownText}
+          value={decision.shownText}
           onValueChange={changeText}
-          readOnly={busy}
+          readOnly={sending}
           aria-invalid={invalid}
           aria-describedby={invalid || failed !== null ? problemId : undefined}
           onKeyDown={onKeyDown}
@@ -218,7 +183,7 @@ export function MessageComposer({
           pendingAnnouncement="Sending"
           onClick={send}
         >
-          {busy ? <LoaderCircleIcon aria-hidden="true" className="animate-spin" /> : null}
+          {sending ? <LoaderCircleIcon aria-hidden="true" className="animate-spin" /> : null}
           Send
         </Button>
       </div>
