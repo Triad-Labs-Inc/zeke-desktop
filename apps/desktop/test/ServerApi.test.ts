@@ -780,7 +780,6 @@ describe("ServerApi channel calls", () => {
     [401, { _tag: "NotSignedIn" }],
     [403, { _tag: "WorkspaceActionNotAllowed" }],
     [400, { _tag: "InvalidWorkspaceRequest" }],
-    [409, { _tag: "ChannelNameTaken" }],
     [503, { _tag: "ServerUnreachable", reason: "unavailable" }],
     [500, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
   ] as const)("map a %d to its failure, for every channel call", ([status, expected]) =>
@@ -803,6 +802,39 @@ describe("ServerApi channel calls", () => {
       );
       for (const failure of failures) {
         assert.deepInclude(failure, expected);
+      }
+    }),
+  );
+
+  it.effect("count a 409 as a taken name only on create and rename", () =>
+    Effect.gen(function* () {
+      const channelId = workspaceId;
+      const [named, others] = yield* withFetch(answering(409), (api) =>
+        Effect.all([
+          Effect.all([
+            api
+              .createChannel("token", workspaceId, { name: "ideas", visibility: "public" })
+              .pipe(Effect.flip),
+            api.renameChannel("token", workspaceId, channelId, "ideas").pipe(Effect.flip),
+          ]),
+          // The server answers 409 only where a name is chosen.
+          Effect.all([
+            api.listChannels("token", workspaceId).pipe(Effect.flip),
+            api.listPublicChannels("token", workspaceId).pipe(Effect.flip),
+            api.joinChannel("token", workspaceId, channelId).pipe(Effect.flip),
+            api.leaveChannel("token", workspaceId, channelId).pipe(Effect.flip),
+            api.listChannelMembers("token", workspaceId, channelId).pipe(Effect.flip),
+            api.addChannelMember("token", workspaceId, channelId, ada.id).pipe(Effect.flip),
+            api.removeChannelMember("token", workspaceId, channelId, ada.id).pipe(Effect.flip),
+          ]),
+        ]),
+      );
+      for (const failure of named) {
+        assert.deepInclude(failure, { _tag: "ChannelNameTaken" });
+      }
+      assert.strictEqual(others.length, 7);
+      for (const failure of others) {
+        assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
       }
     }),
   );

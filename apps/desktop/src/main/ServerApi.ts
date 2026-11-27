@@ -405,7 +405,10 @@ const noSuchMember = new MemberNotFound({ message: "No such member." });
 const noSuchInvite = new InviteNotFound({ message: "No such invite." });
 const noSuchChannel = new ChannelNotFound({ message: "No such channel." });
 
-/** The failure for a 409, which only the channel routes answer: another channel has the name. */
+/**
+ * The failure for a 409, which only creating and renaming a channel
+ * answer: another channel has the name.
+ */
 const nameTaken = new ChannelNameTaken({ message: "Another channel has this name." });
 
 /** A JSON body from a request Schema; see `RequestNotEncoded` for one that does not encode. */
@@ -748,7 +751,6 @@ const makeServerApi = ({
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace],
         decodeChannelList,
-        nameTaken,
       ),
 
     listPublicChannels: (token, workspaceId) =>
@@ -757,7 +759,6 @@ const makeServerApi = ({
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace],
         decodeChannelList,
-        nameTaken,
       ),
 
     createChannel: (token, workspaceId, channel) =>
@@ -790,7 +791,6 @@ const makeServerApi = ({
         bodylessJsonRequest("POST", bearer(token)),
         [noSuchWorkspace, noSuchChannel],
         decodeChannelList,
-        nameTaken,
       ),
 
     leaveChannel: (token, workspaceId, channelId) =>
@@ -799,7 +799,6 @@ const makeServerApi = ({
         bodylessJsonRequest("POST", bearer(token)),
         [noSuchWorkspace, noSuchChannel],
         decodeChannelList,
-        nameTaken,
       ),
 
     listChannelMembers: (token, workspaceId, channelId) =>
@@ -808,7 +807,6 @@ const makeServerApi = ({
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace, noSuchChannel],
         decodeChannelMemberList,
-        nameTaken,
       ),
 
     addChannelMember: (token, workspaceId, channelId, userId) =>
@@ -819,7 +817,6 @@ const makeServerApi = ({
           jsonRequest("POST", body, bearer(token)),
           [noSuchWorkspace, noSuchChannel, noSuchMember],
           decodeChannelMemberList,
-          nameTaken,
         );
       }),
 
@@ -829,7 +826,6 @@ const makeServerApi = ({
         bodylessJsonRequest("DELETE", bearer(token)),
         [noSuchWorkspace, noSuchChannel, noSuchMember],
         decodeChannelMemberList,
-        nameTaken,
       ),
 
     previewInvite: (code) =>

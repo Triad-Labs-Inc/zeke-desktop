@@ -229,6 +229,20 @@ describe("the lists", () => {
     expect(firstAnswer.status).toBe("loaded");
   });
 
+  it("keeps a list load out after a failed one when a channel is found gone", () => {
+    const state = loadedWith([channel("general"), channel("plans")]);
+    const [failedLoad, failing] = startLoad(state);
+    const failed = finishLoad(failing, failedLoad?.load ?? 0, { kind: "failed" });
+    expect(failed.status).toBe("unreachable");
+    // "Try again" starts a load, and a channel is found gone while it is out.
+    const [retry, retrying] = startLoad(failed);
+    const answer = finishLoad(removeChannel(retrying, "id-plans"), retry?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general")],
+    });
+    expect(answer.status).toBe("loaded");
+  });
+
   it("forgets another channel's people when a new channel's load starts, and counts them", () => {
     const state = loadedWith([channel("general"), channel("design")]);
     const [started, loading] = startPeopleLoad(state, "id-design");

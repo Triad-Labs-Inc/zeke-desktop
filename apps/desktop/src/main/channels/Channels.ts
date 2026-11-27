@@ -352,8 +352,21 @@ const makeChannels = Effect.gen(function* () {
         // have been removed from it or left the workspace meanwhile.
         // Loading both again keeps a retry from failing the same way.
         yield* reload;
-        if (channelId !== undefined && current.people?.channelId === channelId) {
+        // Each load waits for the server, and meanwhile the person may have
+        // switched workspace or opened another channel's people. So the
+        // state is read again after each: the people are loaded again only
+        // while this workspace is still on screen and the people shown are
+        // still this channel's, and the notice is shown only while this
+        // workspace is still on screen.
+        const afterReload = yield* Ref.get(state);
+        if (!isTarget(afterReload, workspaceId, session.token)) {
+          return;
+        }
+        if (channelId !== undefined && afterReload.people?.channelId === channelId) {
           yield* reloadPeople(channelId);
+          if (!isTarget(yield* Ref.get(state), workspaceId, session.token)) {
+            return;
+          }
         }
       }
       yield* setNotice(noticeFor(failure, badRequest));

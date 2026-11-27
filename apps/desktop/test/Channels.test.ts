@@ -574,6 +574,70 @@ describe("Channel actions", () => {
     }),
   );
 
+  it.effect("repairs nothing in another workspace after a refused removal", () =>
+    Effect.gen(function* () {
+      const { world, engine, compilers, design } = adaWorld();
+      const view = yield* run(world, (channels, workspaces) =>
+        Effect.gen(function* () {
+          yield* channels.loadPeople(ada.id, engine, design.id);
+          // Someone else removes Grace from #design meanwhile.
+          design.members.delete(grace.id);
+          // The list load that follows the refusal waits until the person
+          // has switched to Compilers.
+          const held = holdRequests(world, `/api/workspaces/${engine}/channels`, { count: 1 });
+          const removing = yield* Effect.forkChild(
+            channels.removePerson(ada.id, engine, design.id, grace.id),
+          );
+          yield* waitForChannels(() => held.held() === 1);
+          yield* workspaces.select(ada.id, compilers);
+          yield* waitForChannels(
+            (current) => current.workspace?.workspaceId === compilers && channelsSettled(current),
+          );
+          held.release();
+          yield* Fiber.join(removing);
+          return yield* channels.view;
+        }),
+      );
+      assert.deepStrictEqual(
+        requestsTo(world, "GET", `/api/workspaces/${compilers}/channels/${design.id}/members`),
+        [],
+      );
+      assert.strictEqual(view.workspace?.workspaceId, compilers);
+      assert.isNull(view.notice);
+    }),
+  );
+
+  it.effect("keeps another channel's people on screen after a refused removal", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = adaWorld();
+      const [generalId, view] = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          yield* channels.loadPeople(ada.id, engine, design.id);
+          design.members.delete(grace.id);
+          // The list load that follows the refusal waits until the person
+          // has opened the people of "general".
+          const held = holdRequests(world, `/api/workspaces/${engine}/channels`, { count: 1 });
+          const removing = yield* Effect.forkChild(
+            channels.removePerson(ada.id, engine, design.id, grace.id),
+          );
+          yield* waitForChannels(() => held.held() === 1);
+          const general = (yield* channels.view).workspace?.channels.find(
+            (channel) => channel.isGeneral,
+          );
+          yield* channels.loadPeople(ada.id, engine, general?.id ?? "");
+          held.release();
+          yield* Fiber.join(removing);
+          return [general?.id, yield* channels.view] as const;
+        }),
+      );
+      assert.strictEqual(view.workspace?.people?.channelId, generalId);
+      assert.deepStrictEqual(peopleOf(view), [
+        ["Ada", "owner", true],
+        ["Grace", "member", false],
+      ]);
+    }),
+  );
+
   it.effect("does not let an older list answer bring back a channel just left", () =>
     Effect.gen(function* () {
       const { world, engine, design } = adaWorld();

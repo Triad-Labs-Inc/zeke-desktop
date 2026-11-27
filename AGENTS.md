@@ -431,11 +431,10 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   from the window, a link or pasted text.
 - `accounts.json`, `workspace-selection.json` and `channel-selection.json`
   are kept per server, so a token only ever goes to the server that issued
-  it: every saved token is
-  checked at start-up, and another server's 401 would drop it. The build's
-  own server keeps them in the user-data folder; any other origin gets
-  `servers/<hash>` there (`serverAddress.ts`). A run with no server sends
-  no token anywhere.
+  it: every saved token is checked at start-up, and another server's 401
+  would drop it. The build's own server keeps them in the user-data folder;
+  any other origin gets `servers/<hash>` there (`serverAddress.ts`). A run
+  with no server sends no token anywhere.
 - Link listeners are registered before `app.whenReady()`, because macOS can
   deliver `open-url` during start-up, and `safeStorage` works only after it,
   so early codes wait. The window opens before the saved accounts load,

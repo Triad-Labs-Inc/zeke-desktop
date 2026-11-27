@@ -282,9 +282,9 @@ export const finishBrowseLoad = (
 /**
  * "general" first, then by name: close to the server's order, which sorts
  * names with Postgres' collation and may place `-` and `_` differently.
- * It only places a channel just created or renamed until the next load,
- * which `create` and `rename` start at once, puts the server's own order
- * in place.
+ * It places a channel just created or renamed only until the next load,
+ * which `create` and `rename` start at once and which puts the server's own
+ * order back.
  */
 const inListOrder = (left: Channel, right: Channel) => {
   if (left.isGeneral !== right.isGeneral) {
@@ -296,7 +296,8 @@ const inListOrder = (left: Channel, right: Channel) => {
 /**
  * Puts the person's channels from a join or leave answer in place, and
  * updates the public channels they appear in, so Browse shows Open for a
- * channel just joined.
+ * channel just joined. It marks the list loaded, since the answer it puts
+ * in place is the whole list.
  *
  * It also forgets the channel list's load still out, if any. That load was
  * sent before this answer arrived, so its answer can be older than the
@@ -359,10 +360,11 @@ export const removeChannel = (state: ChannelsState, channelId: string): Channels
   ...state,
   channels: state.channels.filter((channel) => channel.id !== channelId),
   // The load still out is forgotten, as in `setChannels`, so an answer
-  // sent before the channel went cannot bring it back. The workspace's
-  // first load is kept: until it answers there is no list to bring the
-  // channel back into, and forgetting it would leave the list loading.
-  load: state.status === "loading" ? state.load : undefined,
+  // sent before the channel went cannot bring it back. A load still out
+  // while the list is not loaded is kept, because its answer is what marks
+  // the list loaded: forgetting it would leave the list loading or
+  // unreachable.
+  load: state.status === "loaded" ? undefined : state.load,
   people: state.people?.channelId === channelId ? null : state.people,
   browse:
     state.browse === null
