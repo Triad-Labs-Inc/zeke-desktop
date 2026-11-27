@@ -2,6 +2,7 @@ import type { GrantableRole } from "@zeke/shared";
 import {
   canCreateInvite,
   canManageInvites,
+  isAlwaysInGeneral,
   isSingleUseInvite,
 } from "@zeke/shared/workspacePermissions";
 import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
@@ -16,6 +17,7 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import {
+  channelMembers,
   type WorkspaceRole,
   users,
   workspaceInvites,
@@ -23,6 +25,7 @@ import {
   workspaces,
 } from "./schema.ts";
 import {
+  addToGeneralChannel,
   InvalidGuestAccessEnd,
   isInTheFuture,
   lockActor,
@@ -312,9 +315,15 @@ const alreadyAMember = (
  * - Anyone else with a dead link gets {@link InviteNotValid}, the same for
  *   every way a link can be dead.
  * - A guest whose end date has passed is not a member: a live invite
- *   replaces their row, with the new role, end date and joining date.
+ *   replaces their row, with the new role, end date and joining date, and
+ *   deletes their old channel rows, so the new invite is a fresh start and
+ *   the channels they were in do not silently come back.
  * - Anyone else gets a new row with the invite's role (and a guest link's
  *   end date).
+ *
+ * An owner, admin or member who joins is added to "general" in the same
+ * transaction (`isAlwaysInGeneral`); a guest is in no channel until an
+ * owner or admin adds them.
  *
  * A single-use link (`isSingleUseInvite`) is marked used in the same
  * transaction as the row it wrote, so it lets in exactly one person.
@@ -390,7 +399,18 @@ export const acceptInvite = (input: {
             return alreadyAMember(workspace, row.role);
           }
         } else {
-          // A guest whose end date has passed: the invite replaces the row.
+          // A guest whose end date has passed: the invite replaces the row,
+          // and their old channels go with it. Their member row is locked
+          // above, so these deletes keep the lock order in `workspaces.ts`.
+          yield* tx
+            .delete(channelMembers)
+            .where(
+              and(
+                eq(channelMembers.workspaceId, invite.workspaceId),
+                eq(channelMembers.userId, input.userId),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
           yield* tx
             .update(workspaceMembers)
             .set({ ...newRow, createdAt: sql`now()` })
@@ -401,6 +421,10 @@ export const acceptInvite = (input: {
               ),
             )
             .pipe(Effect.mapError(toDatabaseError));
+        }
+
+        if (isAlwaysInGeneral(invite.role)) {
+          yield* addToGeneralChannel(tx, invite.workspaceId, input.userId);
         }
 
         if (isSingleUseInvite(invite.role)) {

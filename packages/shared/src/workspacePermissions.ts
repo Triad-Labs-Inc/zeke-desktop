@@ -1,10 +1,11 @@
+import type { ChannelVisibility } from "./Channels.ts";
 import type { GrantableRole } from "./WorkspaceMembers.ts";
 import type { WorkspaceRole } from "./Workspaces.ts";
 
 /**
  * Who may do what in a workspace: the one table of permissions. `@zeke/db`
- * asks these functions in every operation on members and invites (a write
- * inside its transaction), so the server's answer is the rule; the desktop
+ * asks these functions in every operation on members, invites and channels
+ * (a write inside its transaction), so the server's answer is the rule; the desktop
  * window asks the same functions only to decide which buttons to show.
  *
  * This file imports nothing at runtime (the imports above are types and are
@@ -23,7 +24,21 @@ import type { WorkspaceRole } from "./Workspaces.ts";
  * - Anyone but the owner can leave. Nobody changes their own role or removes
  *   themselves through the member routes; leaving is its own action.
  *
- * Guests' channel rules arrive with channels.
+ * Channels:
+ *
+ * - Every workspace has a "general" channel that every owner, admin and
+ *   member is in. Nobody leaves it, renames it or is removed from it, except
+ *   that a guest added to it can be removed.
+ * - Owners, admins and members create channels, browse the public ones and
+ *   join them. A private channel is seen only by the people in it, owners
+ *   and admins included.
+ * - Guests see only the channels they were added to, create none, browse
+ *   none, join none themselves, and add nobody. Only an owner or admin who
+ *   is in a channel adds a guest to it.
+ * - Anyone in a channel but a guest can add people to it. Anyone can leave a
+ *   channel but "general".
+ * - Whoever created a channel, and owners and admins who are in it, rename
+ *   it and remove people from it.
  */
 
 /**
@@ -125,6 +140,95 @@ export const canSetGuestAccessEnd = (input: {
 
 /** Anyone but the owner can leave; a workspace always keeps its owner. */
 export const canLeaveWorkspace = (role: WorkspaceRole) => role !== "owner";
+
+/**
+ * A person acting on a channel, as the channel checks need them: their
+ * workspace role, whether they are in the channel, and whether they created
+ * it. The window's `Channel` view carries the last two.
+ */
+export interface PersonInChannel {
+  readonly role: WorkspaceRole;
+  readonly isInChannel: boolean;
+  readonly isCreator: boolean;
+}
+
+/**
+ * Whether a person with this role is always in the workspace's "general"
+ * channel: every role but guest. `@zeke/db` adds them to it when they join
+ * the workspace or stop being a guest; a guest is in it only if someone
+ * added them.
+ */
+export const isAlwaysInGeneral = (role: WorkspaceRole) => role !== "guest";
+
+/** Creating a channel: anyone but a guest. */
+export const canCreateChannels = (role: WorkspaceRole) => role !== "guest";
+
+/** Listing the workspace's public channels, to browse them: anyone but a guest. */
+export const canBrowseChannels = (role: WorkspaceRole) => role !== "guest";
+
+/**
+ * Seeing a channel at all: whoever is in it, and for a public channel anyone
+ * but a guest. A private channel is invisible to everyone else, owners and
+ * admins included.
+ */
+export const canSeeChannel = (input: {
+  readonly role: WorkspaceRole;
+  readonly visibility: ChannelVisibility;
+  readonly isInChannel: boolean;
+}) => input.isInChannel || (input.visibility === "public" && input.role !== "guest");
+
+/**
+ * Joining a channel by oneself: a public channel, anyone but a guest.
+ * Nobody joins a private channel by themselves; someone in it adds them.
+ */
+export const canJoinChannel = (input: {
+  readonly role: WorkspaceRole;
+  readonly visibility: ChannelVisibility;
+}) => input.visibility === "public" && input.role !== "guest";
+
+/**
+ * `actor` adding a person whose workspace role is `targetRole` to a channel,
+ * public or private. The actor must be in the channel and not a guest, and
+ * only an owner or admin adds a guest.
+ */
+export const canAddToChannel = (input: {
+  readonly actor: Pick<PersonInChannel, "role" | "isInChannel">;
+  readonly targetRole: WorkspaceRole;
+}) => {
+  const { actor, targetRole } = input;
+  if (!actor.isInChannel || actor.role === "guest") return false;
+  return targetRole === "guest" ? runsWorkspace(actor.role) : true;
+};
+
+/** Leaving a channel: anyone, but nobody leaves "general". */
+export const canLeaveChannel = (input: { readonly isGeneral: boolean }) => !input.isGeneral;
+
+/** Whether `actor` runs this channel: in it, not a guest, and its creator, an owner or an admin. */
+const runsChannel = (actor: PersonInChannel) =>
+  actor.isInChannel && actor.role !== "guest" && (actor.isCreator || runsWorkspace(actor.role));
+
+/** Renaming a channel: whoever runs it ({@link runsChannel}), and never "general". */
+export const canRenameChannel = (input: {
+  readonly actor: PersonInChannel;
+  readonly isGeneral: boolean;
+}) => !input.isGeneral && runsChannel(input.actor);
+
+/**
+ * `actor` removing `target` from a channel. Whoever runs the channel
+ * ({@link runsChannel}) removes anyone else; leaving is its own action. In
+ * "general" only a guest can be removed, because every owner, admin and
+ * member is always in it.
+ */
+export const canRemoveFromChannel = (input: {
+  readonly actor: PersonInChannel & { readonly userId: string };
+  readonly target: PersonInWorkspace;
+  readonly isGeneral: boolean;
+}) => {
+  const { actor, target, isGeneral } = input;
+  if (actor.userId === target.userId) return false;
+  if (isGeneral && isAlwaysInGeneral(target.role)) return false;
+  return runsChannel(actor);
+};
 
 /**
  * Whether this role may add agents to the workspace: guests may not. It is

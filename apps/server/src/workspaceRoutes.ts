@@ -11,8 +11,15 @@ import { Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
+import { routeChannels } from "./channelRoutes.ts";
 import { createInvite, listInvites, revokeInvite } from "./inviteRoutes.ts";
-import { answerFailures, decodeJsonBody, privateResponse, toWorkspace } from "./jsonRoutes.ts";
+import {
+  answerFailures,
+  decodeJsonBody,
+  decodeSegment,
+  privateResponse,
+  toWorkspace,
+} from "./jsonRoutes.ts";
 import { changeMember, leave, listMembers, removeMember } from "./memberRoutes.ts";
 import { Workspaces } from "./Workspaces.ts";
 
@@ -28,13 +35,16 @@ import { Workspaces } from "./Workspaces.ts";
  *   `PATCH` and `DELETE <id>/members/<userId>`, `POST <id>/leave`.
  * - The invite link routes (`inviteRoutes.ts`): `GET` and `POST
  *   <id>/invites`, `DELETE <id>/invites/<inviteId>`.
+ * - The channel routes (`channelRoutes.ts`): everything under
+ *   `<id>/channels` and `<id>/public-channels`.
  *
  * Success is 200, never 201: the desktop app reads a body only from a 200.
  *
  * Every route checks in the same order: sign-in first, then membership of
- * the workspace the path names (`Workspaces.memberOf`), then the body, then
- * the role. So a person who is not a member gets 404 whatever their body
- * holds, and learns nothing about the workspace.
+ * the workspace the path names (`Workspaces.memberOf`), then (for a route
+ * that names a channel) the channel check, then the body, then the role. So
+ * a person who is not a member gets 404 whatever their body holds, and
+ * learns nothing about the workspace.
  */
 
 const encodeWorkspace = HttpServerResponse.schemaJson(Workspace);
@@ -78,20 +88,6 @@ const renameWorkspace = (rawWorkspaceId: string) =>
   });
 
 /**
- * A path segment as the client meant it: member user ids and invite ids are
- * written with `encodeURIComponent` (`workspaceMemberPath` and
- * `workspaceInvitePath`). A segment that is not valid percent-encoding stays
- * as it is; it then matches nothing.
- */
-const decodeSegment = (segment: string) => {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return segment;
-  }
-};
-
-/**
  * The route for a path under `/api/workspaces/`, split into its segments,
  * with its failures answered, or `undefined` when there is none. Every
  * segment must be non-empty, so a trailing slash or a double slash matches
@@ -101,7 +97,13 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   if (segments.some((segment) => segment === "")) {
     return undefined;
   }
-  const [workspaceId = "", collection, item, ...rest] = segments;
+  const [workspaceId = "", ...underWorkspace] = segments;
+  const [collection, item, ...rest] = underWorkspace;
+  // The channel routes go deeper than the others, so they match their own
+  // segments.
+  if (collection === "channels" || collection === "public-channels") {
+    return routeChannels(method, workspaceId, underWorkspace);
+  }
   if (rest.length > 0) {
     return undefined;
   }

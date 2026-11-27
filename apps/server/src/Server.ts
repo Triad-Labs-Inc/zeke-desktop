@@ -5,6 +5,7 @@ import { WorkerEnvironment } from "alchemy/Workers/WorkerEnvironment";
 import { Config, Effect } from "effect";
 import { Auth } from "./Auth.ts";
 import { authFromBetterAuth, makeBetterAuth } from "./betterAuth.ts";
+import { Channels } from "./Channels.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { databaseBindingName, DatabaseHyperdrive } from "./DatabaseHyperdrive.ts";
 import { handleRequest } from "./handleRequest.ts";
@@ -59,7 +60,7 @@ const readSignInSecrets = Effect.gen(function* () {
 
 /**
  * The services that need the local Postgres, reached through Hyperdrive:
- * the health check, sign-in, workspaces, members and invites.
+ * the health check, sign-in, workspaces, members, invites and channels.
  *
  * The public origin (`ZEKE_PUBLIC_URL`, see `publicOrigin.ts`) is read here
  * only, so a stage without a database never binds it.
@@ -80,6 +81,7 @@ const makeLocalDatabaseServices = Effect.gen(function* () {
     workspaces: Workspaces.fromDatabase(database),
     members: Members.fromDatabase(database),
     invites: Invites.fromDatabase(database, publicOrigin),
+    channels: Channels.fromDatabase(database),
   };
 });
 
@@ -100,17 +102,19 @@ export default class Server extends Cloudflare.Worker<Server>()(
   Effect.gen(function* () {
     // Without a database the Stack neither declares nor binds the Hyperdrive
     // resource or the sign-in secrets, `/health` reports `database: "none"`,
-    // and every sign-in route answers 503, the workspace, member and invite
-    // routes included.
-    const { databaseHealth, auth, workspaces, members, invites } = (yield* usesLocalDatabase)
-      ? yield* makeLocalDatabaseServices
-      : {
-          databaseHealth: DatabaseHealth.none,
-          auth: Auth.unavailable,
-          workspaces: Workspaces.unavailable,
-          members: Members.unavailable,
-          invites: Invites.unavailable,
-        };
+    // and every sign-in route answers 503, the workspace, member, invite and
+    // channel routes included.
+    const { databaseHealth, auth, workspaces, members, invites, channels } =
+      (yield* usesLocalDatabase)
+        ? yield* makeLocalDatabaseServices
+        : {
+            databaseHealth: DatabaseHealth.none,
+            auth: Auth.unavailable,
+            workspaces: Workspaces.unavailable,
+            members: Members.unavailable,
+            invites: Invites.unavailable,
+            channels: Channels.unavailable,
+          };
 
     return {
       fetch: handleRequest.pipe(
@@ -119,6 +123,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(Workspaces, workspaces),
         Effect.provideService(Members, members),
         Effect.provideService(Invites, invites),
+        Effect.provideService(Channels, channels),
       ),
     };
   }).pipe(Effect.provide(Cloudflare.Hyperdrive.ConnectBinding)),

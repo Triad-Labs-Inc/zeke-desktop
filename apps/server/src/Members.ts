@@ -26,7 +26,8 @@ import {
   writeFailures,
 } from "./Workspaces.ts";
 
-const memberNotFound = new MemberNotFound({
+/** The person is not in this workspace. `Channels.ts` answers it too. */
+export const memberNotFound = new MemberNotFound({
   message: "This person is not a member of this workspace.",
 });
 

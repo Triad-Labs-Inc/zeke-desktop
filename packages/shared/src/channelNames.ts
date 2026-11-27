@@ -1,0 +1,33 @@
+/**
+ * The rules for a channel name, in a file that imports nothing, so the
+ * desktop window can check a name as people type it without bundling
+ * Effect. `Channels.ts` builds the `ChannelName` Schema from the same
+ * values, and the server decodes every name it receives with that Schema.
+ *
+ * A channel name is lowercase ASCII letters, digits, `-` and `_`, starts
+ * with a letter or a digit, and is 1 to {@link channelNameMaxLength}
+ * characters long. Nothing is trimmed or lowercased on the server: a name
+ * of any other shape is refused, and the window turns what people type into
+ * this shape first.
+ */
+
+/** The longest channel name. Every allowed character is one code unit. */
+export const channelNameMaxLength = 80;
+
+/**
+ * The characters a channel name may hold: see the top of this file. The
+ * length is checked separately, so the pattern says nothing about it. Use
+ * `channelNamePattern.source` for an HTML `pattern` attribute.
+ */
+export const channelNamePattern = /^[a-z0-9][a-z0-9_-]*$/;
+
+/** Whether `name` is a valid channel name, exactly as the server checks it. */
+export const isChannelName = (name: string) =>
+  name.length >= 1 && name.length <= channelNameMaxLength && channelNamePattern.test(name);
+
+/**
+ * The name of the channel every workspace has, which every owner, admin and
+ * member is in. It is created with the workspace and cannot be renamed, so
+ * no other channel can take its name.
+ */
+export const generalChannelName = "general";

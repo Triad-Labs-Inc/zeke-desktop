@@ -1,3 +1,4 @@
+import { generalChannelName } from "@zeke/shared/channelNames";
 import { canRenameWorkspace } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -9,7 +10,13 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { type WorkspaceRole, workspaceMembers, workspaces } from "./schema.ts";
+import {
+  channelMembers,
+  channels,
+  type WorkspaceRole,
+  workspaceMembers,
+  workspaces,
+} from "./schema.ts";
 
 /**
  * Workspaces and who belongs to them.
@@ -22,11 +29,13 @@ import { type WorkspaceRole, workspaceMembers, workspaces } from "./schema.ts";
  * The rule for every later feature: an operation that touches a workspace's
  * data takes a `WorkspaceMember`, never a bare workspace id. Holding one
  * proves the membership was checked against our rows; the workspace, the
- * person and their role all come from it.
+ * person and their role all come from it. An operation on one channel's
+ * data goes one step further and takes the `ChannelAccess` that
+ * `findChannelAccess` in `channels.ts` builds from a `WorkspaceMember`.
  *
  * A member row counts only while it is active ({@link activeMember}): a
  * guest whose end date has passed is not a member for any check, here or in
- * the writes in `members.ts` and `invites.ts`.
+ * the writes in `members.ts`, `invites.ts` and `channels.ts`.
  */
 
 /**
@@ -100,8 +109,9 @@ export class WorkspaceRoleNotAllowed extends Schema.TaggedError<
 export const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Creates a workspace and makes `userId` its owner, in one transaction:
- * either both rows are written or neither is.
+ * Creates a workspace and makes `userId` its owner, with its "general"
+ * channel and the owner in it, in one transaction: either every row is
+ * written or none is.
  */
 export const createWorkspace = (input: {
   readonly name: string;
@@ -123,6 +133,24 @@ export const createWorkspace = (input: {
         yield* tx
           .insert(workspaceMembers)
           .values({ workspaceId: workspace.id, userId: input.userId, role: "owner" })
+          .pipe(Effect.mapError(toDatabaseError));
+        const [general] = yield* tx
+          .insert(channels)
+          .values({
+            workspaceId: workspace.id,
+            name: generalChannelName,
+            visibility: "public",
+            isGeneral: true,
+            createdBy: input.userId,
+          })
+          .returning({ id: channels.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        if (general === undefined) {
+          return yield* Effect.die(new Error("Creating a general channel returned no row."));
+        }
+        yield* tx
+          .insert(channelMembers)
+          .values({ channelId: general.id, workspaceId: workspace.id, userId: input.userId })
           .pipe(Effect.mapError(toDatabaseError));
         return { id: workspace.id, name: workspace.name, role: "owner" as const };
       }),
@@ -200,11 +228,20 @@ export const findWorkspaceMember = (input: {
  * 1. at most one `workspace_invites` row (`revokeWorkspaceInvite` and
  *    `acceptInvite` in `invites.ts`);
  * 2. then `workspace_members` rows, only through {@link lockMemberRows},
- *    which locks them in one statement in user id order.
+ *    which locks them in one statement in user id order;
+ * 3. then at most one `channels` row (every write to one channel in
+ *    `channels.ts` locks it, so writes to the same channel take turns);
+ * 4. then `channel_members` rows, which are only inserted or deleted for
+ *    people whose `workspace_members` row the write locked in step 2.
  *
  * What a write does after these locks (inserting a new row, or renaming the
  * `workspaces` row) waits on no row that another write holds while it waits
- * for one of these. Code added later that locks rows must keep this order.
+ * for one of these. Inserting a `channel_members` row also takes a share
+ * lock on its channel and member rows (the foreign keys' check), which is
+ * steps 2 and 3 in the same order. Removing someone from a workspace locks
+ * their member row (step 2) before its foreign key deletes their
+ * `channel_members` rows (step 4), so it keeps the order too. Code added
+ * later that locks rows must keep this order.
  */
 
 /**
@@ -259,6 +296,31 @@ export const lockActor = (tx: Transaction, member: WorkspaceMember) =>
       return yield* new NotAWorkspaceMember();
     }
     return { userId: row.userId, role: row.role };
+  });
+
+/**
+ * Adds `userId` to the workspace's "general" channel, if they are not in it
+ * already. Call it inside the write that makes them an owner, admin or
+ * member (`isAlwaysInGeneral`), after locking their `workspace_members` row:
+ * the lock order above. Every workspace has a general channel from the
+ * moment it is created (or from the backfill migration, for older ones), so
+ * a missing one is a bug.
+ */
+export const addToGeneralChannel = (tx: Transaction, workspaceId: string, userId: string) =>
+  Effect.gen(function* () {
+    const [general] = yield* tx
+      .select({ id: channels.id })
+      .from(channels)
+      .where(and(eq(channels.workspaceId, workspaceId), eq(channels.isGeneral, true)))
+      .pipe(Effect.mapError(toDatabaseError));
+    if (general === undefined) {
+      return yield* Effect.die(new Error("A workspace has no general channel."));
+    }
+    return yield* tx
+      .insert(channelMembers)
+      .values({ channelId: general.id, workspaceId, userId })
+      .onConflictDoNothing()
+      .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
   });
 
 /**

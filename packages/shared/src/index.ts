@@ -1,3 +1,30 @@
+export {
+  AddChannelMemberRequest,
+  Channel,
+  ChannelId,
+  ChannelList,
+  ChannelMember,
+  ChannelMemberList,
+  channelMemberPath,
+  channelMembersPath,
+  ChannelName,
+  ChannelNameTaken,
+  ChannelNotFound,
+  channelPath,
+  ChannelVisibility,
+  CreateChannelRequest,
+  joinChannelPath,
+  leaveChannelPath,
+  publicChannelsPath,
+  RenameChannelRequest,
+  workspaceChannelsPath,
+} from "./Channels.ts";
+export {
+  channelNameMaxLength,
+  channelNamePattern,
+  generalChannelName,
+  isChannelName,
+} from "./channelNames.ts";
 export { CurrentUser, currentUserPath, NotSignedIn, SignInUnavailable } from "./CurrentUser.ts";
 export {
   AccountId,
@@ -77,17 +104,27 @@ export {
 } from "./WorkspaceMembers.ts";
 export {
   canAddAgents,
+  canAddToChannel,
+  canBrowseChannels,
   canChangeMemberRole,
+  canCreateChannels,
   canCreateInvite,
+  canJoinChannel,
+  canLeaveChannel,
   canLeaveWorkspace,
   canManageInvites,
   canManageMembers,
+  canRemoveFromChannel,
   canRemoveMember,
+  canRenameChannel,
   canRenameWorkspace,
+  canSeeChannel,
   canSeeMembers,
   canSetGuestAccessEnd,
   grantableRoles,
+  isAlwaysInGeneral,
   isSingleUseInvite,
+  type PersonInChannel,
   type PersonInWorkspace,
 } from "./workspacePermissions.ts";
 export { localServerOrigin, serverOriginProblem } from "./serverOrigins.ts";

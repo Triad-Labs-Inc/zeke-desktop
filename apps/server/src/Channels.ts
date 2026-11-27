@@ -1,0 +1,229 @@
+import {
+  addChannelMember,
+  type ChannelAccess,
+  type ChannelMemberDetails,
+  type ChannelOfMember,
+  createChannel,
+  type Database,
+  findChannelAccess,
+  joinChannel,
+  leaveChannel,
+  listChannelMembers,
+  listChannelsOf,
+  listPublicChannels,
+  removeChannelMember,
+  renameChannel,
+  type WorkspaceMember,
+} from "@zeke/db";
+import {
+  ChannelNameTaken,
+  ChannelNotFound,
+  type ChannelVisibility,
+  MemberNotFound,
+  type WorkspaceActionNotAllowed,
+  type WorkspaceNotFound,
+  type WorkspacesUnavailable,
+} from "@zeke/shared";
+import { Context, Effect } from "effect";
+import { memberNotFound } from "./Members.ts";
+import {
+  databaseFailures,
+  runOn,
+  workspaceActionNotAllowed,
+  workspaceNotFound,
+  workspacesUnavailable,
+  writeFailures,
+} from "./Workspaces.ts";
+
+/**
+ * The one answer for a channel the person may not see: one that does not
+ * exist, an id that is not a uuid, a channel of another workspace, and a
+ * private channel they are not in. Every such answer is this value, so the
+ * bodies are identical byte for byte.
+ */
+export const channelNotFound = new ChannelNotFound({
+  message: "This channel does not exist, or you cannot see it.",
+});
+
+const channelNameTaken = new ChannelNameTaken({
+  message: "Another channel in this workspace already has this name.",
+});
+
+const notInChannel = new MemberNotFound({
+  message: "This person is not in this channel.",
+});
+
+/**
+ * {@link writeFailures} plus the channel check's own answer, for every call
+ * that takes a `ChannelAccess`: a channel the person can no longer see is
+ * 404 `ChannelNotFound`, and a person no longer in the workspace is 404
+ * `WorkspaceNotFound`, which tells the desktop app to drop the workspace.
+ */
+const channelFailures = {
+  ...writeFailures,
+  NoChannelAccess: () => Effect.fail(channelNotFound),
+};
+
+/** The ways a write to one channel can fail. */
+type ChannelWriteFailure =
+  ChannelNotFound | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable;
+
+/**
+ * Channels and the people in them. The routes in `channelRoutes.ts` use this
+ * service after `Workspaces.memberOf`; `Server.ts` picks the
+ * implementation, and tests provide their own.
+ *
+ * {@link Channels.accessTo} is the channel check on the server: every route
+ * that names a channel gets its `ChannelAccess` from it, and later features
+ * (messages) reuse it. The rules are in `@zeke/shared/workspacePermissions`,
+ * and `@zeke/db` asks them inside each write.
+ */
+export class Channels extends Context.Service<
+  Channels,
+  {
+    /**
+     * Checks that the member may see the channel `rawChannelId` names, the
+     * id exactly as the request path gave it. Fails with `ChannelNotFound`
+     * for every channel they may not see, and with `WorkspaceNotFound` when
+     * they are no longer a member of the workspace.
+     */
+    readonly accessTo: (
+      member: WorkspaceMember,
+      rawChannelId: string,
+    ) => Effect.Effect<ChannelAccess, ChannelNotFound | WorkspaceNotFound | WorkspacesUnavailable>;
+
+    /** The channels the member is in, "general" first. */
+    readonly list: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<ReadonlyArray<ChannelOfMember>, WorkspacesUnavailable>;
+
+    /** Every public channel of the workspace, to browse. Not for guests. */
+    readonly listPublic: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<
+      ReadonlyArray<ChannelOfMember>,
+      WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /** Creates a channel with the member in it. */
+    readonly create: (
+      member: WorkspaceMember,
+      input: { readonly name: string; readonly visibility: ChannelVisibility },
+    ) => Effect.Effect<
+      ChannelOfMember,
+      WorkspaceNotFound | WorkspaceActionNotAllowed | ChannelNameTaken | WorkspacesUnavailable
+    >;
+
+    /** Renames the channel. */
+    readonly rename: (
+      access: ChannelAccess,
+      name: string,
+    ) => Effect.Effect<ChannelOfMember, ChannelWriteFailure | ChannelNameTaken>;
+
+    /** The person joins a public channel. */
+    readonly join: (access: ChannelAccess) => Effect.Effect<void, ChannelWriteFailure>;
+
+    /** The person leaves the channel. Nobody leaves "general". */
+    readonly leave: (access: ChannelAccess) => Effect.Effect<void, ChannelWriteFailure>;
+
+    /** The people in the channel. */
+    readonly listMembers: (
+      access: ChannelAccess,
+    ) => Effect.Effect<ReadonlyArray<ChannelMemberDetails>, WorkspacesUnavailable>;
+
+    /** Adds a member of the workspace to the channel. */
+    readonly addMember: (
+      access: ChannelAccess,
+      targetUserId: string,
+    ) => Effect.Effect<void, ChannelWriteFailure | MemberNotFound>;
+
+    /** Removes a person from the channel. */
+    readonly removeMember: (
+      access: ChannelAccess,
+      targetUserId: string,
+    ) => Effect.Effect<void, ChannelWriteFailure | MemberNotFound>;
+  }
+>()("@zeke/server/Channels") {
+  /**
+   * For a server without a database. Every call answers 503 with the
+   * workspaces' answer: every channel route asks `Workspaces.memberOf`
+   * first, which already answers that on such a server.
+   */
+  static readonly unavailable = Channels.of({
+    accessTo: () => Effect.fail(workspacesUnavailable),
+    list: () => Effect.fail(workspacesUnavailable),
+    listPublic: () => Effect.fail(workspacesUnavailable),
+    create: () => Effect.fail(workspacesUnavailable),
+    rename: () => Effect.fail(workspacesUnavailable),
+    join: () => Effect.fail(workspacesUnavailable),
+    leave: () => Effect.fail(workspacesUnavailable),
+    listMembers: () => Effect.fail(workspacesUnavailable),
+    addMember: () => Effect.fail(workspacesUnavailable),
+    removeMember: () => Effect.fail(workspacesUnavailable),
+  });
+
+  /** For a server with a database. */
+  static readonly fromDatabase = (database: Database["Service"]) => {
+    const run = runOn(database);
+
+    return Channels.of({
+      accessTo: (member, rawChannelId) =>
+        run(findChannelAccess(member, rawChannelId)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
+            NoChannelAccess: () => Effect.fail(channelNotFound),
+          }),
+        ),
+
+      list: (member) => run(listChannelsOf(member)).pipe(Effect.catchTags(databaseFailures)),
+
+      listPublic: (member) =>
+        run(listPublicChannels(member)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
+          }),
+        ),
+
+      create: (member, input) =>
+        run(createChannel(member, input)).pipe(
+          Effect.catchTags({
+            ...writeFailures,
+            ChannelNameInUse: () => Effect.fail(channelNameTaken),
+          }),
+        ),
+
+      rename: (access, name) =>
+        run(renameChannel(access, name)).pipe(
+          Effect.catchTags({
+            ...channelFailures,
+            ChannelNameInUse: () => Effect.fail(channelNameTaken),
+          }),
+        ),
+
+      join: (access) => run(joinChannel(access)).pipe(Effect.catchTags(channelFailures)),
+
+      leave: (access) => run(leaveChannel(access)).pipe(Effect.catchTags(channelFailures)),
+
+      listMembers: (access) =>
+        run(listChannelMembers(access)).pipe(Effect.catchTags(databaseFailures)),
+
+      addMember: (access, targetUserId) =>
+        run(addChannelMember(access, targetUserId)).pipe(
+          Effect.catchTags({
+            ...channelFailures,
+            WorkspaceMemberNotFound: () => Effect.fail(memberNotFound),
+          }),
+        ),
+
+      removeMember: (access, targetUserId) =>
+        run(removeChannelMember(access, targetUserId)).pipe(
+          Effect.catchTags({
+            ...channelFailures,
+            ChannelMemberNotFound: () => Effect.fail(notInChannel),
+          }),
+        ),
+    });
+  };
+}
