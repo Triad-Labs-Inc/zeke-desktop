@@ -1,5 +1,7 @@
 import type {
   AccountsViewEncoded,
+  ChannelsViewEncoded,
+  ChannelVisibility,
   GrantableRole,
   HealthReportEncoded,
   JoinViewEncoded,
@@ -44,6 +46,19 @@ export const IpcChannel = {
   dismissInvite: "join:dismiss",
   /** Main to window: the pending invite or the notice changed. */
   joinChanged: "join:changed",
+  getChannels: "channels:get",
+  refreshChannels: "channels:refresh",
+  selectChannel: "channels:select",
+  createChannel: "channels:create",
+  renameChannel: "channels:rename",
+  browseChannels: "channels:browse",
+  joinChannel: "channels:join",
+  leaveChannel: "channels:leave",
+  loadChannelPeople: "channels:load-people",
+  addToChannel: "channels:add-person",
+  removeFromChannel: "channels:remove-person",
+  /** Main to window: the channels, the selected channel or the notice changed. */
+  channelsChanged: "channels:changed",
 } as const;
 
 /**
@@ -102,10 +117,31 @@ export const joinChannels = [
 export type JoinChannel = (typeof joinChannels)[number];
 
 /**
+ * The IPC channels the window invokes for the workspace's channels (chat
+ * channels, hence the doubled name), like `accountsChannels`.
+ */
+export const channelsChannels = [
+  IpcChannel.getChannels,
+  IpcChannel.refreshChannels,
+  IpcChannel.selectChannel,
+  IpcChannel.createChannel,
+  IpcChannel.renameChannel,
+  IpcChannel.browseChannels,
+  IpcChannel.joinChannel,
+  IpcChannel.leaveChannel,
+  IpcChannel.loadChannelPeople,
+  IpcChannel.addToChannel,
+  IpcChannel.removeFromChannel,
+] as const;
+
+export type ChannelsChannel = (typeof channelsChannels)[number];
+
+/**
  * What the preload script exposes to the window as `window.zeke`. Account
  * calls answer with the whole `AccountsView`, workspace calls with the
- * whole `WorkspacesView`, members calls with the whole `MembersView` and
- * join calls with the whole `JoinView`. None ever holds a token, and none
+ * whole `WorkspacesView`, members calls with the whole `MembersView`,
+ * channels calls with the whole `ChannelsView` and join calls with the
+ * whole `JoinView`. None ever holds a token, and none
  * holds an invite code except the `MembersView`'s one link just created.
  * Problems arrive in the view's `notice`.
  *
@@ -113,6 +149,7 @@ export type JoinChannel = (typeof joinChannels)[number];
  * on, as the view's `workspace.accountId` and `workspace.workspaceId`; it
  * does nothing unless that workspace is still the one on screen, so a
  * click that lands after the selection changed cannot act on another.
+ * Channels calls do the same, and also name the channel they act on.
  */
 export interface ZekeApi {
   getHealthReport(): Promise<HealthReportEncoded>;
@@ -205,4 +242,66 @@ export interface ZekeApi {
   dismissInvite(): Promise<JoinViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onJoinChanged(listener: (view: JoinViewEncoded) => void): () => void;
+
+  /** The channels of the selected workspace. */
+  getChannels(): Promise<ChannelsViewEncoded>;
+  /** Loads the person's channels in the selected workspace again. Shows no notice. */
+  refreshChannels(): Promise<ChannelsViewEncoded>;
+  /** Shows a channel the person is in, and remembers it for this workspace. */
+  selectChannel(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+  ): Promise<ChannelsViewEncoded>;
+  /**
+   * Creates a channel and selects it. `name` must already have the shape
+   * of a channel name (see `channelNames.ts`); the main process refuses
+   * any other.
+   */
+  createChannel(
+    accountId: string,
+    workspaceId: string,
+    name: string,
+    visibility: ChannelVisibility,
+  ): Promise<ChannelsViewEncoded>;
+  renameChannel(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    name: string,
+  ): Promise<ChannelsViewEncoded>;
+  /** Loads the workspace's public channels into `workspace.browse`. */
+  browseChannels(accountId: string, workspaceId: string): Promise<ChannelsViewEncoded>;
+  /** Joins a public channel and selects it. */
+  joinChannel(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+  ): Promise<ChannelsViewEncoded>;
+  /** Leaves a channel; the selection moves on. */
+  leaveChannel(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+  ): Promise<ChannelsViewEncoded>;
+  /** Loads a channel's people into `workspace.people`. */
+  loadChannelPeople(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+  ): Promise<ChannelsViewEncoded>;
+  addToChannel(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    userId: string,
+  ): Promise<ChannelsViewEncoded>;
+  removeFromChannel(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    userId: string,
+  ): Promise<ChannelsViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onChannelsChanged(listener: (view: ChannelsViewEncoded) => void): () => void;
 }

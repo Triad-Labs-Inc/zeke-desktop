@@ -5,6 +5,7 @@ import {
   canRemoveMember,
   canSeeMembers,
   canSetGuestAccessEnd,
+  isAlwaysInGeneral,
 } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
@@ -19,6 +20,7 @@ import {
 } from "./Database.ts";
 import { users, type WorkspaceRole, workspaceMembers } from "./schema.ts";
 import {
+  addToGeneralChannel,
   InvalidGuestAccessEnd,
   isInTheFuture,
   lockActor,
@@ -156,6 +158,10 @@ export const listWorkspaceMembers = (
  * Changes `targetUserId`'s role to `role`, if `canChangeMemberRole` allows
  * it. Any change of role clears the end date, which only a guest has. The
  * same role again changes nothing.
+ *
+ * A guest who becomes a member or admin is added to "general" in the same
+ * transaction (`isAlwaysInGeneral`). A member or admin who becomes a guest
+ * keeps every channel they are in, general included.
  */
 export const changeMemberRole = (
   member: WorkspaceMember,
@@ -185,6 +191,9 @@ export const changeMemberRole = (
               ),
             )
             .pipe(Effect.mapError(toDatabaseError));
+          if (isAlwaysInGeneral(role)) {
+            yield* addToGeneralChannel(tx, member.workspaceId, target.userId);
+          }
         }
         return yield* readMemberDetails(tx, member.workspaceId, target.userId);
       }),
@@ -240,7 +249,11 @@ export const setGuestAccessEnd = (
     );
   }).pipe(Effect.withSpan("setGuestAccessEnd"));
 
-/** Removes `targetUserId` from the member's workspace, if `canRemoveMember` allows it. */
+/**
+ * Removes `targetUserId` from the member's workspace, if `canRemoveMember`
+ * allows it. The foreign key from `channel_members` deletes their channel
+ * rows with their member row.
+ */
 export const removeWorkspaceMember = (
   member: WorkspaceMember,
   targetUserId: string,
@@ -272,7 +285,8 @@ export const removeWorkspaceMember = (
 
 /**
  * The member leaves their workspace. Anyone but the owner may
- * (`canLeaveWorkspace`); a workspace always keeps its owner.
+ * (`canLeaveWorkspace`); a workspace always keeps its owner. Their channel
+ * rows go with their member row, as in {@link removeWorkspaceMember}.
  */
 export const leaveWorkspace = (
   member: WorkspaceMember,

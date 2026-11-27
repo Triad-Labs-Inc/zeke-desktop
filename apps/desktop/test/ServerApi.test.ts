@@ -5,6 +5,7 @@ import { TestClock } from "effect/testing";
 import { codeChallengeFor, makeSignInSecrets } from "../src/main/accounts/pkce.ts";
 import { RequestNotEncoded, ServerApi } from "../src/main/ServerApi.ts";
 import { ada, grace, makeFakeServer, scheme, serverAddress } from "./accountsFakes.ts";
+import { installChannelRoutes } from "./channelsFakes.ts";
 import { installMemberRoutes } from "./membersFakes.ts";
 
 /**
@@ -645,6 +646,209 @@ describe("ServerApi invite calls", () => {
       );
       assert.deepInclude(preview, { _tag: previewTag });
       assert.deepInclude(accept, { _tag: acceptTag });
+    }),
+  );
+});
+
+/** Ada owns a workspace with Grace and Linus, and #design with Ada and Grace. */
+const channelsServer = () => {
+  const { server, token, id } = membersServer();
+  const routes = installChannelRoutes(server);
+  const design = routes.addChannel(id, "design", "public", [ada, grace]);
+  return { server, routes, token, id, design };
+};
+
+describe("ServerApi channel calls", () => {
+  it.effect("send each request with one bearer token, JSON where it changes something", () =>
+    Effect.gen(function* () {
+      const { server, token, id, design } = channelsServer();
+      yield* withFetch(server.fetch, (api) =>
+        Effect.gen(function* () {
+          const list = yield* api.listChannels(token, id);
+          assert.deepStrictEqual(
+            list.channels.map((channel) => channel.name),
+            ["general", "design"],
+          );
+          const created = yield* api.createChannel(token, id, {
+            name: "ideas",
+            visibility: "private",
+          });
+          assert.strictEqual(created.visibility, "private");
+          const renamed = yield* api.renameChannel(token, id, design.id, "art");
+          assert.strictEqual(renamed.name, "art");
+          const browsed = yield* api.listPublicChannels(token, id);
+          assert.deepStrictEqual(
+            browsed.channels.map((channel) => channel.name),
+            ["art", "general"],
+          );
+          const people = yield* api.listChannelMembers(token, id, design.id);
+          assert.strictEqual(people.members.length, 2);
+          const added = yield* api.addChannelMember(token, id, design.id, linus.id);
+          assert.strictEqual(added.members.length, 3);
+          const removed = yield* api.removeChannelMember(token, id, design.id, linus.id);
+          assert.strictEqual(removed.members.length, 2);
+          const left = yield* api.leaveChannel(token, id, design.id);
+          assert.deepStrictEqual(
+            left.channels.map((channel) => channel.name),
+            ["general", "ideas"],
+          );
+          const joined = yield* api.joinChannel(token, id, design.id);
+          assert.strictEqual(joined.channels.length, 3);
+        }),
+      );
+
+      const channelPath = `/api/workspaces/${id}/channels/${design.id}`;
+      assert.deepStrictEqual(
+        server.requests.map((request) => [request.method, request.path]),
+        [
+          ["GET", `/api/workspaces/${id}/channels`],
+          ["POST", `/api/workspaces/${id}/channels`],
+          ["PATCH", channelPath],
+          ["GET", `/api/workspaces/${id}/public-channels`],
+          ["GET", `${channelPath}/members`],
+          ["POST", `${channelPath}/members`],
+          ["DELETE", `${channelPath}/members/${linus.id}`],
+          ["POST", `${channelPath}/leave`],
+          ["POST", `${channelPath}/join`],
+        ],
+      );
+      for (const request of server.requests) {
+        assert.strictEqual(request.headers["authorization"], `Bearer ${token}`);
+        assert.strictEqual(request.headers["origin"], "zeke-desktop-dev:/");
+        assert.isUndefined(request.headers["cookie"]);
+        assert.strictEqual(
+          request.headers["content-type"],
+          request.method === "GET" ? undefined : "application/json",
+        );
+      }
+      const [, create, rename, , , add, remove, leave, join] = server.requests;
+      assert.strictEqual(create?.body, '{"name":"ideas","visibility":"private"}');
+      assert.strictEqual(rename?.body, '{"name":"art"}');
+      assert.strictEqual(add?.body, `{"userId":"${linus.id}"}`);
+      for (const request of [remove, leave, join]) {
+        assert.isUndefined(request?.body);
+      }
+    }),
+  );
+
+  it.effect("tell which thing a 404 did not find, and a taken name, from the answer", () =>
+    Effect.gen(function* () {
+      const { server, token, id, design, routes } = channelsServer();
+      const secret = routes.addChannel(id, "secret", "private", [grace]);
+      const failures = yield* withFetch(server.fetch, (api) =>
+        Effect.all([
+          api.listChannels(token, "00000000-0000-4000-8000-00000000ffff").pipe(Effect.flip),
+          api.renameChannel(token, id, secret.id, "open").pipe(Effect.flip),
+          api.removeChannelMember(token, id, design.id, "nobody").pipe(Effect.flip),
+          api.createChannel(token, id, { name: "secret", visibility: "public" }).pipe(Effect.flip),
+          api.renameChannel(token, id, design.id, "general").pipe(Effect.flip),
+        ]),
+      );
+      assert.deepStrictEqual(
+        failures.map((failure) => failure.name),
+        [
+          "WorkspaceNotFound",
+          "ChannelNotFound",
+          "MemberNotFound",
+          "ChannelNameTaken",
+          "ChannelNameTaken",
+        ],
+      );
+    }),
+  );
+
+  it.effect("count a 404 without a known tag as an unexpected answer", () =>
+    Effect.gen(function* () {
+      const failures = yield* withFetch(answering(404, { error: "no route" }), (api) =>
+        Effect.all([
+          api.listChannels("token", workspaceId).pipe(Effect.flip),
+          api.joinChannel("token", workspaceId, workspaceId).pipe(Effect.flip),
+        ]),
+      );
+      const channelNotFoundOnList = yield* withFetch(
+        answering(404, { _tag: "ChannelNotFound" }),
+        // Listing names no channel, so it cannot answer ChannelNotFound.
+        (api) => api.listChannels("token", workspaceId).pipe(Effect.flip),
+      );
+      for (const failure of [...failures, channelNotFoundOnList]) {
+        assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+      }
+    }),
+  );
+
+  it.effect.each([
+    [401, { _tag: "NotSignedIn" }],
+    [403, { _tag: "WorkspaceActionNotAllowed" }],
+    [400, { _tag: "InvalidWorkspaceRequest" }],
+    [503, { _tag: "ServerUnreachable", reason: "unavailable" }],
+    [500, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
+  ] as const)("map a %d to its failure, for every channel call", ([status, expected]) =>
+    Effect.gen(function* () {
+      const channelId = workspaceId;
+      const failures = yield* withFetch(answering(status), (api) =>
+        Effect.all([
+          api.listChannels("token", workspaceId).pipe(Effect.flip),
+          api.listPublicChannels("token", workspaceId).pipe(Effect.flip),
+          api
+            .createChannel("token", workspaceId, { name: "ideas", visibility: "public" })
+            .pipe(Effect.flip),
+          api.renameChannel("token", workspaceId, channelId, "ideas").pipe(Effect.flip),
+          api.joinChannel("token", workspaceId, channelId).pipe(Effect.flip),
+          api.leaveChannel("token", workspaceId, channelId).pipe(Effect.flip),
+          api.listChannelMembers("token", workspaceId, channelId).pipe(Effect.flip),
+          api.addChannelMember("token", workspaceId, channelId, ada.id).pipe(Effect.flip),
+          api.removeChannelMember("token", workspaceId, channelId, ada.id).pipe(Effect.flip),
+        ]),
+      );
+      for (const failure of failures) {
+        assert.deepInclude(failure, expected);
+      }
+    }),
+  );
+
+  it.effect("count a 409 as a taken name only on create and rename", () =>
+    Effect.gen(function* () {
+      const channelId = workspaceId;
+      const [named, others] = yield* withFetch(answering(409), (api) =>
+        Effect.all([
+          Effect.all([
+            api
+              .createChannel("token", workspaceId, { name: "ideas", visibility: "public" })
+              .pipe(Effect.flip),
+            api.renameChannel("token", workspaceId, channelId, "ideas").pipe(Effect.flip),
+          ]),
+          // The server answers 409 only where a name is chosen.
+          Effect.all([
+            api.listChannels("token", workspaceId).pipe(Effect.flip),
+            api.listPublicChannels("token", workspaceId).pipe(Effect.flip),
+            api.joinChannel("token", workspaceId, channelId).pipe(Effect.flip),
+            api.leaveChannel("token", workspaceId, channelId).pipe(Effect.flip),
+            api.listChannelMembers("token", workspaceId, channelId).pipe(Effect.flip),
+            api.addChannelMember("token", workspaceId, channelId, ada.id).pipe(Effect.flip),
+            api.removeChannelMember("token", workspaceId, channelId, ada.id).pipe(Effect.flip),
+          ]),
+        ]),
+      );
+      for (const failure of named) {
+        assert.deepInclude(failure, { _tag: "ChannelNameTaken" });
+      }
+      assert.strictEqual(others.length, 7);
+      for (const failure of others) {
+        assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+      }
+    }),
+  );
+
+  it.effect("send nothing for a name the request Schema refuses", () =>
+    Effect.gen(function* () {
+      const { server, token, id } = channelsServer();
+      const failure = yield* withFetch(server.fetch, (api) =>
+        api
+          .createChannel(token, id, { name: "Not A Name", visibility: "public" })
+          .pipe(Effect.flip),
+      );
+      assert.instanceOf(failure, RequestNotEncoded);
+      assert.deepStrictEqual(server.requests, []);
     }),
   );
 });

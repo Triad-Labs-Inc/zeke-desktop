@@ -140,13 +140,13 @@ describe("The main area", () => {
     expect(await screen.findByRole("button", { name: "Sign in with Google" })).toBeTruthy();
   });
 
-  it("shows the selected workspace's name, and a quiet page", async () => {
+  it("shows the selected workspace's name while its channels load", async () => {
     stubZeke({ view: twoAccounts, workspaces: twoAccountsWorkspaces });
     render(<App />);
     expect(
       await screen.findByRole("heading", { level: 1, name: "Analytical Engine" }),
     ).toBeTruthy();
-    expect(screen.getByText("Channels will appear here.")).toBeTruthy();
+    expect(screen.getByText("Loading the channels…")).toBeTruthy();
   });
 
   it("asks to create a workspace when every list loaded empty", async () => {

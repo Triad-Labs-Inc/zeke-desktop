@@ -1,0 +1,652 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "18edac9e-3ea3-43fa-91e7-035618711ba3",
+  "prevIds": [
+    "1e3a112a-70d4-447f-9ec5-0d1403bc2495"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_members"
+      ],
+      "writes": [
+        "s|tbl|public.channel_members",
+        "n|tbl|public.channel_members",
+        "e|tbl|public.channel_members",
+        "n|rel|public.channel_members",
+        "n|type|public.channel_members",
+        "n|rel|public.channel_members_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "channels"
+      ],
+      "writes": [
+        "s|tbl|public.channels",
+        "n|tbl|public.channels",
+        "e|tbl|public.channels",
+        "n|rel|public.channels",
+        "n|type|public.channels",
+        "n|rel|public.channels_pkey",
+        "n|rel|public.channels_id_workspace_id_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "channel_members",
+        "channel_members_workspace_id_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.channel_members_workspace_id_user_id_idx",
+        "n|idx|public.channel_members_workspace_id_user_id_idx",
+        "e|idx|public.channel_members_workspace_id_user_id_idx",
+        "n|rel|public.channel_members_workspace_id_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.channel_members",
+        "n|sch|public",
+        "n|col|public.channel_members.workspace_id",
+        "n|col|public.channel_members.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "channels",
+        "channels_workspace_id_name_idx"
+      ],
+      "writes": [
+        "s|idx|public.channels_workspace_id_name_idx",
+        "n|idx|public.channels_workspace_id_name_idx",
+        "e|idx|public.channels_workspace_id_name_idx",
+        "n|rel|public.channels_workspace_id_name_idx"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.channels.workspace_id",
+        "n|col|public.channels.name"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "channels",
+        "channels_one_general_idx"
+      ],
+      "writes": [
+        "s|idx|public.channels_one_general_idx",
+        "n|idx|public.channels_one_general_idx",
+        "e|idx|public.channels_one_general_idx",
+        "n|rel|public.channels_one_general_idx"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.channels.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_members"
+      ],
+      "writes": [
+        "s|fk|public.channel_members.channel_members_channel_fkey",
+        "n|fk|public.channel_members.channel_members_channel_fkey",
+        "e|fk|public.channel_members.channel_members_channel_fkey",
+        "n|con|public.channel_members.channel_members_channel_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.channel_members",
+        "n|sch|public",
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.channel_members.channel_id",
+        "n|col|public.channel_members.workspace_id",
+        "n|col|public.channels.id",
+        "n|col|public.channels.workspace_id",
+        "e|uniqueness|public.channels.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_members"
+      ],
+      "writes": [
+        "s|fk|public.channel_members.channel_members_workspace_member_fkey",
+        "n|fk|public.channel_members.channel_members_workspace_member_fkey",
+        "e|fk|public.channel_members.channel_members_workspace_member_fkey",
+        "n|con|public.channel_members.channel_members_workspace_member_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.channel_members",
+        "n|sch|public",
+        "n|tbl|public.workspace_members",
+        "n|sch|public",
+        "n|col|public.channel_members.workspace_id",
+        "n|col|public.channel_members.user_id",
+        "n|col|public.workspace_members.workspace_id",
+        "n|col|public.workspace_members.user_id",
+        "e|uniqueness|public.workspace_members.user_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "channels"
+      ],
+      "writes": [
+        "s|fk|public.channels.channels_workspace_id_workspaces_id_fkey",
+        "n|fk|public.channels.channels_workspace_id_workspaces_id_fkey",
+        "e|fk|public.channels.channels_workspace_id_workspaces_id_fkey",
+        "n|con|public.channels.channels_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.channels.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "channels"
+      ],
+      "writes": [
+        "s|fk|public.channels.channels_created_by_users_id_fkey",
+        "n|fk|public.channels.channels_created_by_users_id_fkey",
+        "e|fk|public.channels.channels_created_by_users_id_fkey",
+        "n|con|public.channels.channels_created_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.channels.created_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "channel_members",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "channels",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_members",
+        "name": "channel_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_members",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_members",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_members",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "visibility",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "is_general",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_members",
+        "name": "channel_members_workspace_id_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_workspace_id_name_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_one_general_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"is_general\"",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_members",
+        "name": "channel_members_channel_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "channel_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "channels",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_members",
+        "name": "channel_members_workspace_member_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspace_members",
+        "columnsTo": [
+          "workspace_id",
+          "user_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_created_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "created_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_members",
+        "name": "channel_members_pkey",
+        "columns": [
+          "channel_id",
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_id_workspace_id_key",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "workspace_id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_visibility_check",
+        "value": "\"visibility\" in ('public', 'private')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_general_check",
+        "value": "not \"is_general\" or (\"visibility\" = 'public' and \"name\" = 'general')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

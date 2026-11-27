@@ -68,28 +68,31 @@ export const writeSelection = (file: SelectionFile["Service"], selected: Workspa
 const isMissingFile = (error: unknown) =>
   error instanceof Error && "code" in error && error.code === "ENOENT";
 
+/**
+ * Reads and writes the text file at `filePath`, in the app's user-data
+ * folder, for `SelectionFile` and the channels' `ChannelSelectionFile`.
+ */
+export const nodeTextFile = (filePath: string): SelectionFile["Service"] => ({
+  read: Effect.tryPromise({
+    try: async () => {
+      try {
+        return await readFile(filePath, "utf8");
+      } catch (error) {
+        if (isMissingFile(error)) {
+          return undefined;
+        }
+        throw error;
+      }
+    },
+    catch: () => new SelectionFileFailed({ operation: "read" }),
+  }),
+  write: (contents) =>
+    Effect.tryPromise({
+      try: () => writePrivateFile(filePath, contents),
+      catch: () => new SelectionFileFailed({ operation: "write" }),
+    }),
+});
+
 /** The selection file at `filePath`, in the app's user-data folder. */
 export const nodeSelectionFile = (filePath: string) =>
-  Layer.succeed(
-    SelectionFile,
-    SelectionFile.of({
-      read: Effect.tryPromise({
-        try: async () => {
-          try {
-            return await readFile(filePath, "utf8");
-          } catch (error) {
-            if (isMissingFile(error)) {
-              return undefined;
-            }
-            throw error;
-          }
-        },
-        catch: () => new SelectionFileFailed({ operation: "read" }),
-      }),
-      write: (contents) =>
-        Effect.tryPromise({
-          try: () => writePrivateFile(filePath, contents),
-          catch: () => new SelectionFileFailed({ operation: "write" }),
-        }),
-    }),
-  );
+  Layer.succeed(SelectionFile, SelectionFile.of(nodeTextFile(filePath)));

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./channelNames": "./src/channelNames.ts",
     "./desktopInvites": "./src/desktopInvites.ts",
     "./desktopSignIn": "./src/desktopSignIn.ts",
     "./serverOrigins": "./src/serverOrigins.ts",

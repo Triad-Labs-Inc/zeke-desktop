@@ -1,0 +1,61 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Option, Schema } from "effect";
+import { ChannelsView, type ChannelsViewEncoded } from "../src/index.ts";
+
+const workspace: NonNullable<ChannelsViewEncoded["workspace"]> = {
+  accountId: "ada",
+  workspaceId: "00000000-0000-4000-8000-000000000001",
+  status: "loaded",
+  channels: [
+    {
+      id: "20000000-0000-4000-8000-000000000001",
+      name: "general",
+      visibility: "public",
+      isGeneral: true,
+      isInChannel: true,
+      isCreator: false,
+      memberCount: 3,
+    },
+  ],
+  selectedChannelId: "20000000-0000-4000-8000-000000000001",
+  people: {
+    channelId: "20000000-0000-4000-8000-000000000001",
+    status: "loaded",
+    people: [
+      {
+        userId: "ada",
+        name: "Ada",
+        email: "ada@test.invalid",
+        image: null,
+        role: "owner",
+        isYou: true,
+      },
+    ],
+  },
+  browse: null,
+};
+
+const view: ChannelsViewEncoded = { _tag: "ChannelsView", workspace, notice: null };
+
+describe("ChannelsView", () => {
+  it("crosses IPC unchanged", () => {
+    const decoded = Schema.decodeUnknownSync(ChannelsView)(view);
+    assert.deepStrictEqual(Schema.encodeSync(ChannelsView)(decoded), view);
+  });
+
+  it("refuses a visibility or status it does not know", () => {
+    const decode = Schema.decodeUnknownOption(ChannelsView);
+    const [channel] = workspace.channels;
+    assert.isTrue(
+      Option.isNone(
+        decode({
+          ...view,
+          workspace: { ...workspace, channels: [{ ...channel, visibility: "secret" }] },
+        }),
+      ),
+    );
+    assert.isTrue(
+      Option.isNone(decode({ ...view, workspace: { ...workspace, status: "failed" } })),
+    );
+  });
+});

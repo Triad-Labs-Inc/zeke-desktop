@@ -4,14 +4,28 @@
 //
 // These functions write what no shipped operation writes: they delete
 // workspaces, add members with any role (and a guest end date in the past),
-// and expire invite links. Tests use them to set up cases
-// and to remove what they created. They still go through the package, so
-// the tables stay private.
+// expire invite links, and delete a workspace's general channel. Tests use
+// them to set up cases and to remove what they created. They still go
+// through the package, so the tables stay private.
 
-import { eq, inArray, or, sql } from "drizzle-orm";
+import { isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
-import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
-import { type WorkspaceRole, workspaceInvites, workspaceMembers, workspaces } from "./schema.ts";
+import {
+  Database,
+  type DatabaseError,
+  drizzleOf,
+  inTransaction,
+  toDatabaseError,
+} from "./Database.ts";
+import {
+  channels,
+  type WorkspaceRole,
+  workspaceInvites,
+  workspaceMembers,
+  workspaces,
+} from "./schema.ts";
+import { addToGeneralChannel } from "./workspaces.ts";
 
 /**
  * Deletes every workspace `userId` created or is a member of, with all of
@@ -34,7 +48,9 @@ export const deleteWorkspacesOfUserForTests = (
 
 /**
  * Adds `userId` to a workspace with `role`, and for a guest an optional
- * `accessEndsAt`, which may be in the past. For tests only: shipped code
+ * `accessEndsAt`, which may be in the past. Like an invite, it puts an
+ * owner, admin or member in the workspace's "general" channel too, so a test
+ * starts from what shipped code guarantees. For tests only: shipped code
  * adds members only through an invite.
  */
 export const addWorkspaceMemberForTests = (input: {
@@ -45,7 +61,30 @@ export const addWorkspaceMemberForTests = (input: {
 }): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    yield* drizzle.insert(workspaceMembers).values(input).pipe(Effect.mapError(toDatabaseError));
+    yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* tx.insert(workspaceMembers).values(input).pipe(Effect.mapError(toDatabaseError));
+        if (isAlwaysInGeneral(input.role)) {
+          yield* addToGeneralChannel(tx, input.workspaceId, input.userId);
+        }
+      }),
+    );
+  });
+
+/**
+ * Deletes a workspace's "general" channel and who is in it, as a workspace
+ * made before channels existed had none. For tests of the backfill
+ * migration only: shipped code never deletes a channel.
+ */
+export const deleteGeneralChannelForTests = (
+  workspaceId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(channels)
+      .where(and(eq(channels.workspaceId, workspaceId), eq(channels.isGeneral, true)))
+      .pipe(Effect.mapError(toDatabaseError));
   });
 
 /**

@@ -1,0 +1,70 @@
+import type { ChannelsViewEncoded } from "@zeke/shared";
+import { useEffect } from "react";
+import { type MainProcessActions, useMainProcessActions } from "./useMainProcessView.ts";
+import type { AccountWorkspace } from "./workspaces.ts";
+
+export type WorkspaceChannels = NonNullable<ChannelsViewEncoded["workspace"]>;
+export type ChannelEntry = WorkspaceChannels["channels"][number];
+export type ChannelPerson = NonNullable<WorkspaceChannels["people"]>["people"][number];
+
+export type ChannelsController = MainProcessActions<ChannelsViewEncoded>;
+
+const getChannels = () => window.zeke.getChannels();
+const onChannelsChanged = (listener: (view: ChannelsViewEncoded) => void) =>
+  window.zeke.onChannelsChanged(listener);
+
+/**
+ * The channels of the selected workspace (see `useMainProcessActions`).
+ * Nothing is live yet, so the list is loaded again whenever the window
+ * gets focus: coming back to the app shows channels someone added the
+ * person to, or removed them from, meanwhile.
+ */
+export function useChannels(): ChannelsController {
+  const channels = useMainProcessActions("channels", getChannels, onChannelsChanged);
+  const { act } = channels;
+  useEffect(() => {
+    const refresh = () => {
+      void act(() => window.zeke.refreshChannels());
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [act]);
+  return channels;
+}
+
+/**
+ * The channels view, only when it is about `entry`, the workspace on
+ * screen: a view the main process has not replaced yet (just after a
+ * change of selection) never shows another workspace's channels.
+ */
+export function channelsOf(
+  channels: ChannelsController,
+  entry: AccountWorkspace,
+): WorkspaceChannels | undefined {
+  const current = channels.view?.workspace;
+  return current !== null &&
+    current !== undefined &&
+    current.accountId === entry.accountId &&
+    current.workspaceId === entry.workspace.id
+    ? current
+    : undefined;
+}
+
+/** The channel on screen, if any. */
+export function selectedChannelOf(shown: WorkspaceChannels | undefined): ChannelEntry | undefined {
+  return shown?.channels.find((channel) => channel.id === shown.selectedChannelId);
+}
+
+/**
+ * What people type, turned into the shape of a channel name as they type:
+ * lowercase, with spaces as hyphens. Anything else that does not fit is
+ * left for `isChannelName` to point out.
+ */
+export function toChannelName(text: string) {
+  return text.toLowerCase().replaceAll(/\s/g, "-");
+}
+
+/** "1 person", "3 people". */
+export function peopleCount(count: number) {
+  return count === 1 ? "1 person" : `${count} people`;
+}

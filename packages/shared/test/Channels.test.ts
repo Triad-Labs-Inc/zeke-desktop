@@ -1,0 +1,207 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Effect, Exit, Schema } from "effect";
+import {
+  AddChannelMemberRequest,
+  ChannelList,
+  ChannelMemberList,
+  channelMemberPath,
+  channelMembersPath,
+  ChannelName,
+  channelNameMaxLength,
+  channelNamePattern,
+  ChannelNameTaken,
+  ChannelNotFound,
+  channelPath,
+  CreateChannelRequest,
+  isChannelName,
+  joinChannelPath,
+  leaveChannelPath,
+  publicChannelsPath,
+  RenameChannelRequest,
+  workspaceChannelsPath,
+} from "../src/index.ts";
+
+const fails = <A, E>(effect: Effect.Effect<A, E>) =>
+  Effect.gen(function* () {
+    const exit = yield* Effect.exit(effect);
+    assert.isTrue(Exit.isFailure(exit));
+  });
+
+const workspaceId = "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e";
+const channelId = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+
+const validNames = [
+  "general",
+  "a",
+  "0",
+  "design-team",
+  "q4_plans",
+  "2027",
+  "a-_-b",
+  "x".repeat(80),
+];
+
+const invalidNames = [
+  "",
+  "Design",
+  "design team",
+  " design",
+  "design ",
+  "-design",
+  "_design",
+  "x".repeat(81),
+  "café",
+  "design\n",
+  "a\u0000b",
+  "#design",
+  "design.team",
+];
+
+describe("ChannelName", () => {
+  const decode = Schema.decodeUnknownEffect(ChannelName);
+
+  it.effect("accepts lowercase letters, digits, - and _, starting with a letter or digit", () =>
+    Effect.gen(function* () {
+      for (const name of validNames) {
+        assert.strictEqual(yield* decode(name), name);
+      }
+    }),
+  );
+
+  it.effect("refuses anything else, without trimming or lowercasing", () =>
+    Effect.gen(function* () {
+      for (const name of invalidNames) {
+        yield* fails(decode(name));
+      }
+      yield* fails(decode(42));
+    }),
+  );
+
+  it("agrees with isChannelName, which the window uses", () => {
+    assert.strictEqual(channelNameMaxLength, 80);
+    for (const name of validNames) {
+      assert.isTrue(isChannelName(name), name);
+    }
+    for (const name of invalidNames) {
+      assert.isFalse(isChannelName(name), name);
+    }
+    // The pattern alone leaves the length to the separate check.
+    assert.isTrue(channelNamePattern.test("x".repeat(81)));
+  });
+});
+
+describe("the channel request bodies", () => {
+  it.effect("decode valid bodies and refuse invalid ones", () =>
+    Effect.gen(function* () {
+      const create = Schema.decodeUnknownEffect(CreateChannelRequest);
+      assert.deepStrictEqual(yield* create({ name: "design", visibility: "private" }), {
+        name: "design",
+        visibility: "private",
+      });
+      yield* fails(create({ name: "design" }));
+      yield* fails(create({ name: "design", visibility: "secret" }));
+      yield* fails(create({ name: "Design", visibility: "public" }));
+
+      const rename = Schema.decodeUnknownEffect(RenameChannelRequest);
+      assert.deepStrictEqual(yield* rename({ name: "design-2" }), { name: "design-2" });
+      yield* fails(rename({ name: "" }));
+
+      const add = Schema.decodeUnknownEffect(AddChannelMemberRequest);
+      assert.deepStrictEqual(yield* add({ userId: "u1" }), { userId: "u1" });
+      yield* fails(add({ userId: "" }));
+      yield* fails(add({}));
+    }),
+  );
+});
+
+describe("the channel paths", () => {
+  it("name the routes under one workspace", () => {
+    const base = `/api/workspaces/${workspaceId}`;
+    assert.strictEqual(workspaceChannelsPath(workspaceId), `${base}/channels`);
+    assert.strictEqual(publicChannelsPath(workspaceId), `${base}/public-channels`);
+    assert.strictEqual(channelPath(workspaceId, channelId), `${base}/channels/${channelId}`);
+    assert.strictEqual(
+      joinChannelPath(workspaceId, channelId),
+      `${base}/channels/${channelId}/join`,
+    );
+    assert.strictEqual(
+      leaveChannelPath(workspaceId, channelId),
+      `${base}/channels/${channelId}/leave`,
+    );
+    assert.strictEqual(
+      channelMembersPath(workspaceId, channelId),
+      `${base}/channels/${channelId}/members`,
+    );
+    assert.strictEqual(
+      channelMemberPath(workspaceId, channelId, "user1"),
+      `${base}/channels/${channelId}/members/user1`,
+    );
+  });
+
+  it("percent-encode every value into its own segment", () => {
+    assert.strictEqual(publicChannelsPath("a/b"), "/api/workspaces/a%2Fb/public-channels");
+    assert.strictEqual(channelPath("a/b", "../c"), "/api/workspaces/a%2Fb/channels/..%2Fc");
+    assert.strictEqual(
+      channelMemberPath("a", "b?c", "user 1/2"),
+      "/api/workspaces/a/channels/b%3Fc/members/user%201%2F2",
+    );
+  });
+});
+
+describe("ChannelList and ChannelMemberList", () => {
+  it.effect("decode the encoded form and encode it back unchanged", () =>
+    Effect.gen(function* () {
+      const channels = {
+        _tag: "ChannelList",
+        channels: [
+          {
+            _tag: "Channel",
+            id: channelId,
+            name: "general",
+            visibility: "public",
+            isGeneral: true,
+            isInChannel: true,
+            isCreator: false,
+            memberCount: 3,
+          },
+        ],
+      } as const;
+      const list = yield* Schema.decodeEffect(ChannelList)(channels);
+      assert.strictEqual(list.channels[0]?.visibility, "public");
+      assert.deepStrictEqual(yield* Schema.encodeEffect(ChannelList)(list), channels);
+
+      const members = {
+        _tag: "ChannelMemberList",
+        members: [
+          {
+            _tag: "ChannelMember",
+            userId: "u1",
+            name: "Ada",
+            email: "ada@example.com",
+            image: null,
+            role: "guest",
+            joinedAt: "2026-11-01T10:00:00.000Z",
+          },
+        ],
+      } as const;
+      const memberList = yield* Schema.decodeEffect(ChannelMemberList)(members);
+      assert.strictEqual(memberList.members[0]?.role, "guest");
+      assert.deepStrictEqual(yield* Schema.encodeEffect(ChannelMemberList)(memberList), members);
+    }),
+  );
+});
+
+describe("the channel error bodies", () => {
+  it.effect("encode as their tag and message", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(
+        yield* Schema.encodeEffect(ChannelNotFound)(new ChannelNotFound({ message: "No." })),
+        { _tag: "ChannelNotFound", message: "No." },
+      );
+      assert.deepStrictEqual(
+        yield* Schema.encodeEffect(ChannelNameTaken)(new ChannelNameTaken({ message: "Taken." })),
+        { _tag: "ChannelNameTaken", message: "Taken." },
+      );
+    }),
+  );
+});

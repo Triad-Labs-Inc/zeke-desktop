@@ -14,10 +14,16 @@
 // `acceptInvite` in `invites.ts`: the person is not a member yet, and the
 // code itself is the capability.
 //
+// The channel check is `findChannelAccess` in `channels.ts`, built on a
+// `WorkspaceMember`, and it is the only way to get a `ChannelAccess`, whose
+// class is not exported either. An operation on one channel's data (its
+// people now, its messages later) takes a `ChannelAccess`, never a bare
+// channel id.
+//
 // Who may do what is decided by the functions in
-// `@zeke/shared/workspacePermissions`, which every operation on members or
-// invites asks: a write inside its transaction, against the role it just
-// locked.
+// `@zeke/shared/workspacePermissions`, which every operation on members,
+// invites or channels asks: a write inside its transaction, against the
+// role it just locked.
 //
 // `@zeke/db/testing` (`testing.ts`) is a separate entry for tests only.
 //
@@ -27,6 +33,24 @@ export { Database, DatabaseError, makeDatabase } from "./Database.ts";
 export { localDatabase, localDatabaseUrl } from "./localDatabase.ts";
 export { checkDatabase } from "./checkDatabase.ts";
 export { makeAuthDatabase } from "./authDatabase.ts";
+export {
+  addChannelMember,
+  type ChannelAccess,
+  type ChannelMemberDetails,
+  ChannelMemberNotFound,
+  ChannelNameInUse,
+  type ChannelOfMember,
+  createChannel,
+  findChannelAccess,
+  joinChannel,
+  leaveChannel,
+  listChannelMembers,
+  listChannelsOf,
+  listPublicChannels,
+  NoChannelAccess,
+  removeChannelMember,
+  renameChannel,
+} from "./channels.ts";
 export {
   acceptInvite,
   createWorkspaceInvite,

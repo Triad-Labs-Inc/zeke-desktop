@@ -84,6 +84,27 @@ export const toDatabaseError = (error: { readonly cause: unknown }): DatabaseErr
   return new DatabaseError({ reason: failedToConnect ? "connection" : "query", cause: error });
 };
 
+/**
+ * Whether `error` is a query that broke the unique index or constraint
+ * named `constraint`. An operation uses it to turn that one violation into
+ * its own error (a channel name already in use, say) and let every other
+ * failure stay a {@link DatabaseError}. The driver reports the violated
+ * constraint by name as a `UniqueViolation` reason.
+ */
+export const isUniqueViolation = (error: DatabaseError, constraint: string) => {
+  const query: unknown = error.cause;
+  if (!Predicate.hasProperty(query, "cause")) {
+    return false;
+  }
+  const driverError = Cause.isCause(query.cause) ? Cause.squash(query.cause) : query.cause;
+  return (
+    Predicate.hasProperty(driverError, "reason") &&
+    Predicate.isTagged(driverError.reason, "UniqueViolation") &&
+    Predicate.hasProperty(driverError.reason, "constraint") &&
+    driverError.reason.constraint === constraint
+  );
+};
+
 /** The `tx` a Drizzle transaction hands to its body. */
 export type Transaction = Parameters<Parameters<EffectPgDatabase["transaction"]>[0]>[0];
 

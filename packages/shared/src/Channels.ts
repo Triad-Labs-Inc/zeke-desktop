@@ -1,0 +1,160 @@
+import { Schema } from "effect";
+import { channelNameMaxLength, channelNamePattern } from "./channelNames.ts";
+import { WorkspaceRole, workspacePath } from "./Workspaces.ts";
+
+/**
+ * The server paths for a workspace's channels. Each value is
+ * percent-encoded into its own segment, as in `workspacePath`.
+ *
+ * `GET` lists the channels the signed-in person is in, `POST` creates one.
+ */
+export const workspaceChannelsPath = (workspaceId: string) =>
+  `${workspacePath(workspaceId)}/channels`;
+
+/** `GET` lists the workspace's public channels, to browse and join. Not for guests. */
+export const publicChannelsPath = (workspaceId: string) =>
+  `${workspacePath(workspaceId)}/public-channels`;
+
+/** One channel: `PATCH` renames it. */
+export const channelPath = (workspaceId: string, channelId: string) =>
+  `${workspaceChannelsPath(workspaceId)}/${encodeURIComponent(channelId)}`;
+
+/** Where the signed-in person joins a public channel: `POST`. */
+export const joinChannelPath = (workspaceId: string, channelId: string) =>
+  `${channelPath(workspaceId, channelId)}/join`;
+
+/** Where the signed-in person leaves a channel: `POST`. */
+export const leaveChannelPath = (workspaceId: string, channelId: string) =>
+  `${channelPath(workspaceId, channelId)}/leave`;
+
+/** The people in a channel: `GET` lists them, `POST` adds one. */
+export const channelMembersPath = (workspaceId: string, channelId: string) =>
+  `${channelPath(workspaceId, channelId)}/members`;
+
+/** One person in a channel: `DELETE` removes them from it. */
+export const channelMemberPath = (workspaceId: string, channelId: string, userId: string) =>
+  `${channelMembersPath(workspaceId, channelId)}/${encodeURIComponent(userId)}`;
+
+/** A channel id: a UUID, in lower or upper case hex. */
+export const ChannelId = Schema.String.check(Schema.isUUID());
+
+export type ChannelId = typeof ChannelId.Type;
+
+/**
+ * A channel name: see `channelNames.ts` for the rule. Nothing is trimmed or
+ * lowercased; any other shape is refused.
+ */
+export const ChannelName = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(channelNameMaxLength),
+  Schema.isPattern(channelNamePattern),
+);
+
+/**
+ * Who can find a channel. Anyone in the workspace but a guest can see,
+ * browse and join a public channel; a private channel is seen only by the
+ * people in it. It is fixed when the channel is created.
+ * The same list as `channelVisibilities` and the `channels` CHECK in
+ * `packages/db/src/schema.ts`; change all three together.
+ */
+export const ChannelVisibility = Schema.Literals(["public", "private"]);
+
+export type ChannelVisibility = typeof ChannelVisibility.Type;
+
+/**
+ * A channel as the signed-in person sees it. With their workspace role,
+ * these are the inputs the channel functions in `workspacePermissions.ts`
+ * need, so the window can choose its buttons from this alone.
+ */
+export const Channel = Schema.TaggedStruct("Channel", {
+  id: ChannelId,
+  name: Schema.String,
+  visibility: ChannelVisibility,
+  /** The workspace's "general" channel, which nobody leaves or renames. */
+  isGeneral: Schema.Boolean,
+  /** Whether the signed-in person is in it, not only able to see it. */
+  isInChannel: Schema.Boolean,
+  /** Whether the signed-in person created it. */
+  isCreator: Schema.Boolean,
+  /** How many people can reach it now: guests whose end date passed are not counted. */
+  memberCount: Schema.Int,
+});
+
+export type Channel = typeof Channel.Type;
+
+/**
+ * `GET /api/workspaces/<id>/channels`: the channels the signed-in person is
+ * in, "general" first, then by name. `GET …/public-channels` answers the same
+ * shape with every public channel, by name, whether they are in it or not.
+ * Joining and leaving answer the person's channels after the change.
+ */
+export const ChannelList = Schema.TaggedStruct("ChannelList", {
+  channels: Schema.Array(Channel),
+});
+
+export type ChannelList = typeof ChannelList.Type;
+
+/**
+ * A person in a channel. `role` is their role in the workspace. Guests
+ * whose end date has passed are left out: they cannot reach the channel.
+ */
+export const ChannelMember = Schema.TaggedStruct("ChannelMember", {
+  userId: Schema.String,
+  name: Schema.String,
+  email: Schema.String,
+  image: Schema.NullOr(Schema.String),
+  role: WorkspaceRole,
+  /** When they joined this channel. */
+  joinedAt: Schema.DateTimeUtcFromString,
+});
+
+export type ChannelMember = typeof ChannelMember.Type;
+
+/** `GET /api/workspaces/<id>/channels/<channelId>/members`, by when they joined. */
+export const ChannelMemberList = Schema.TaggedStruct("ChannelMemberList", {
+  members: Schema.Array(ChannelMember),
+});
+
+export type ChannelMemberList = typeof ChannelMemberList.Type;
+
+/** The JSON body of `POST /api/workspaces/<id>/channels`. */
+export const CreateChannelRequest = Schema.Struct({
+  name: ChannelName,
+  visibility: ChannelVisibility,
+});
+
+export type CreateChannelRequest = typeof CreateChannelRequest.Type;
+
+/** The JSON body of `PATCH /api/workspaces/<id>/channels/<channelId>`. */
+export const RenameChannelRequest = Schema.Struct({ name: ChannelName });
+
+export type RenameChannelRequest = typeof RenameChannelRequest.Type;
+
+/** The JSON body of `POST /api/workspaces/<id>/channels/<channelId>/members`. */
+export const AddChannelMemberRequest = Schema.Struct({
+  userId: Schema.String.check(Schema.isMinLength(1)),
+});
+
+export type AddChannelMemberRequest = typeof AddChannelMemberRequest.Type;
+
+/**
+ * The channel does not exist, or the signed-in person may not see it: a
+ * private channel they are not in, any channel for a guest who was not
+ * added to it, or a channel of another workspace. The server answers 404
+ * with one body in every case, so nobody learns which private channels
+ * exist, owners and admins included.
+ */
+export class ChannelNotFound extends Schema.TaggedError<
+  ChannelNotFound,
+  { readonly brand: unique symbol }
+>()("ChannelNotFound", { message: Schema.String }) {}
+
+/**
+ * Another channel of the workspace already has this name. The server
+ * answers 409. A private channel's name counts too, so this does tell
+ * someone that a channel with that name exists.
+ */
+export class ChannelNameTaken extends Schema.TaggedError<
+  ChannelNameTaken,
+  { readonly brand: unique symbol }
+>()("ChannelNameTaken", { message: Schema.String }) {}

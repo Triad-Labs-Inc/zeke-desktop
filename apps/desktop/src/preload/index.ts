@@ -1,5 +1,6 @@
 import type {
   AccountsViewEncoded,
+  ChannelsViewEncoded,
   JoinViewEncoded,
   MembersViewEncoded,
   WorkspacesViewEncoded,
@@ -81,6 +82,33 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.joinChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.joinChanged, handler);
+    };
+  },
+  getChannels: () => ipcRenderer.invoke(IpcChannel.getChannels),
+  refreshChannels: () => ipcRenderer.invoke(IpcChannel.refreshChannels),
+  selectChannel: (accountId, workspaceId, channelId) =>
+    ipcRenderer.invoke(IpcChannel.selectChannel, { accountId, workspaceId, channelId }),
+  createChannel: (accountId, workspaceId, name, visibility) =>
+    ipcRenderer.invoke(IpcChannel.createChannel, { accountId, workspaceId, name, visibility }),
+  renameChannel: (accountId, workspaceId, channelId, name) =>
+    ipcRenderer.invoke(IpcChannel.renameChannel, { accountId, workspaceId, channelId, name }),
+  browseChannels: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.browseChannels, { accountId, workspaceId }),
+  joinChannel: (accountId, workspaceId, channelId) =>
+    ipcRenderer.invoke(IpcChannel.joinChannel, { accountId, workspaceId, channelId }),
+  leaveChannel: (accountId, workspaceId, channelId) =>
+    ipcRenderer.invoke(IpcChannel.leaveChannel, { accountId, workspaceId, channelId }),
+  loadChannelPeople: (accountId, workspaceId, channelId) =>
+    ipcRenderer.invoke(IpcChannel.loadChannelPeople, { accountId, workspaceId, channelId }),
+  addToChannel: (accountId, workspaceId, channelId, userId) =>
+    ipcRenderer.invoke(IpcChannel.addToChannel, { accountId, workspaceId, channelId, userId }),
+  removeFromChannel: (accountId, workspaceId, channelId, userId) =>
+    ipcRenderer.invoke(IpcChannel.removeFromChannel, { accountId, workspaceId, channelId, userId }),
+  onChannelsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: ChannelsViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.channelsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.channelsChanged, handler);
     };
   },
 };

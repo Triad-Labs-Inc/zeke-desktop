@@ -1,0 +1,355 @@
+import { canAddToChannel, canRemoveFromChannel } from "@zeke/shared/workspacePermissions";
+import { UsersRoundIcon } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { roleName } from "../lib/roles.ts";
+import {
+  type ChannelEntry,
+  type ChannelPerson,
+  type ChannelsController,
+  channelsOf,
+  peopleCount,
+} from "../lib/useChannels.ts";
+import type { MembersController } from "../lib/useMembers.ts";
+import { initialOf, type AccountWorkspace } from "../lib/workspaces.ts";
+import { Notice } from "./notice.tsx";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "./ui/alert-dialog.tsx";
+import { Button } from "./ui/button.tsx";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "./ui/dialog.tsx";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.tsx";
+
+/**
+ * The channel header's people count, and the dialog it opens: the people
+ * in the channel, Remove for those the person may remove, and Add people
+ * when they may add anyone.
+ *
+ * Opening it loads the channel's people and the workspace's members
+ * again: those to add are the workspace's members who are not in the
+ * channel yet, leaving out guests whose access ended and, unless the
+ * person is an owner or admin, every guest (`canAddToChannel`).
+ */
+export function ChannelPeopleButton({
+  entry,
+  channel,
+  channels,
+  members,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry;
+  channels: ChannelsController;
+  members: MembersController;
+}) {
+  const [open, setOpen] = useState(false);
+
+  const changeOpen = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      void channels.act(() =>
+        window.zeke.loadChannelPeople(entry.accountId, entry.workspace.id, channel.id),
+      );
+      void members.act(() => window.zeke.refreshMembers());
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={changeOpen}>
+      <DialogTrigger render={<Button variant="ghost" />}>
+        <UsersRoundIcon aria-hidden="true" />
+        {peopleCount(channel.memberCount)}
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="wrap-anywhere">People in #{channel.name}</DialogTitle>
+          <DialogDescription>
+            {channel.visibility === "private"
+              ? "Only these people can see this channel."
+              : "Anyone in the workspace but a guest can also find and join it."}
+          </DialogDescription>
+        </DialogHeader>
+        <Notice text={channels.notice} />
+        <ChannelPeople entry={entry} channel={channel} channels={channels} members={members} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ChannelPeople({
+  entry,
+  channel,
+  channels,
+  members,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry;
+  channels: ChannelsController;
+  members: MembersController;
+}) {
+  const list = useRef<HTMLUListElement>(null);
+  // The Remove button that opened the confirmation, to give focus back to.
+  const opener = useRef<HTMLElement | null>(null);
+  const [removing, setRemoving] = useState<ChannelPerson | undefined>(undefined);
+  const people = channelsOf(channels, entry)?.people;
+  const shown = people?.channelId === channel.id ? people : undefined;
+
+  if (shown === undefined || (shown.status === "loading" && shown.people.length === 0)) {
+    return (
+      <p role="status" className="text-muted-foreground">
+        Loading the people in this channel…
+      </p>
+    );
+  }
+
+  const actor = {
+    userId: entry.accountId,
+    role: entry.workspace.role,
+    isInChannel: channel.isInChannel,
+    isCreator: channel.isCreator,
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      {shown.status === "unreachable" ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <p role="alert">Zeke could not load the people in this channel.</p>
+          <Button
+            variant="outline"
+            pendingAnnouncement="Loading"
+            onClick={() =>
+              channels.act(() =>
+                window.zeke.loadChannelPeople(entry.accountId, entry.workspace.id, channel.id),
+              )
+            }
+          >
+            Try again
+          </Button>
+        </div>
+      ) : null}
+      {shown.people.length === 0 ? null : (
+        <ul
+          ref={list}
+          tabIndex={-1}
+          aria-label="People in this channel"
+          className="flex max-h-72 flex-col divide-y overflow-y-auto focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          {shown.people.map((person) => (
+            <li key={person.userId} className="flex items-center gap-3 py-2.5">
+              <span
+                aria-hidden="true"
+                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted font-medium text-muted-foreground"
+              >
+                {initialOf(person.name)}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="flex min-w-0 items-baseline gap-2">
+                  <span className="truncate font-medium">{person.name}</span>
+                  {person.isYou ? (
+                    <span className="shrink-0 text-xs/[18px] text-muted-foreground">You</span>
+                  ) : null}
+                </p>
+                <p className="truncate text-xs/[18px] text-muted-foreground">{person.email}</p>
+              </div>
+              <span className="shrink-0 text-[13px]/4 text-muted-foreground">
+                {roleName[person.role]}
+              </span>
+              {canRemoveFromChannel({ actor, target: person, isGeneral: channel.isGeneral }) ? (
+                <Button
+                  variant="ghost"
+                  aria-label={`Remove ${person.name} from #${channel.name}`}
+                  onClick={(event) => {
+                    opener.current = event.currentTarget;
+                    setRemoving(person);
+                  }}
+                >
+                  Remove
+                </Button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {/* Whoever may add anyone may add a member: this asks whether they may add anyone at all. */}
+      {canAddToChannel({ actor, targetRole: "member" }) ? (
+        <AddPeople
+          entry={entry}
+          channel={channel}
+          inChannel={shown.people}
+          channels={channels}
+          members={members}
+        />
+      ) : null}
+      <AlertDialog
+        open={removing !== undefined}
+        onOpenChange={(next) => {
+          if (!next) setRemoving(undefined);
+        }}
+      >
+        <AlertDialogContent
+          // The row, and its Remove button, are gone once the person is
+          // removed; the list takes focus then.
+          finalFocus={() => (opener.current?.isConnected ? opener.current : list.current)}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Remove {removing?.name} from #{channel.name}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {channel.visibility === "private"
+                ? "They can no longer see this channel. Someone in it can add them back."
+                : "They leave this channel. They can join it again, or be added back."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              action={() =>
+                removing === undefined
+                  ? undefined
+                  : channels.act(() =>
+                      window.zeke.removeFromChannel(
+                        entry.accountId,
+                        entry.workspace.id,
+                        channel.id,
+                        removing.userId,
+                      ),
+                    )
+              }
+            >
+              Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
+/**
+ * Add people: a choice of the workspace's members who may be added, then
+ * Add. The list comes from the members view, which the dialog loaded again
+ * when it opened; if it cannot load, this says so and the people above
+ * stay.
+ */
+function AddPeople({
+  entry,
+  channel,
+  inChannel,
+  channels,
+  members,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry;
+  inChannel: ReadonlyArray<ChannelPerson>;
+  channels: ChannelsController;
+  members: MembersController;
+}) {
+  const [chosen, setChosen] = useState<string | null>(null);
+  const titleId = useId();
+  const workspaceMembers = members.view?.workspace;
+  const shown =
+    workspaceMembers !== null &&
+    workspaceMembers !== undefined &&
+    workspaceMembers.accountId === entry.accountId &&
+    workspaceMembers.workspaceId === entry.workspace.id
+      ? workspaceMembers
+      : undefined;
+  const actor = { role: entry.workspace.role, isInChannel: channel.isInChannel };
+  const candidates = (shown?.members ?? []).filter(
+    (member) =>
+      !member.accessEnded &&
+      !inChannel.some((person) => person.userId === member.userId) &&
+      canAddToChannel({ actor, targetRole: member.role }),
+  );
+  const choice = candidates.find((member) => member.userId === chosen);
+
+  let body;
+  if (shown === undefined || (shown.status === "loading" && shown.members.length === 0)) {
+    body = (
+      <p role="status" className="text-muted-foreground">
+        Loading the people in this workspace…
+      </p>
+    );
+  } else if (shown.status === "unreachable" && shown.members.length === 0) {
+    body = (
+      <p role="alert">
+        Zeke could not load the people in this workspace, so you cannot add anyone right now.
+      </p>
+    );
+  } else if (candidates.length === 0) {
+    body = (
+      <p className="text-muted-foreground">Everyone you can add is already in this channel.</p>
+    );
+  } else {
+    body = (
+      <div className="flex items-center gap-2">
+        <Select
+          value={choice?.userId ?? null}
+          onValueChange={(userId) => setChosen(userId)}
+          placeholder="Choose a person"
+        >
+          <SelectTrigger aria-label="Person to add" className="min-w-0 flex-1">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {candidates.map((member) => (
+              <SelectItem key={member.userId} value={member.userId}>
+                {member.name} · {roleName[member.role]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Button
+          disabled={choice === undefined}
+          onClick={async () => {
+            if (choice === undefined) return;
+            const added = await channels.act(() =>
+              window.zeke.addToChannel(
+                entry.accountId,
+                entry.workspace.id,
+                channel.id,
+                choice.userId,
+              ),
+            );
+            if (added) {
+              setChosen(null);
+            } else {
+              // A refusal can mean the list of people to add is out of date
+              // (the person left the workspace, or their role changed).
+              void members.act(() => window.zeke.refreshMembers());
+            }
+          }}
+        >
+          Add
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <section aria-labelledby={titleId} className="flex flex-col gap-2 border-t pt-4">
+      <h3 id={titleId} className="text-[13px]/4 font-medium">
+        Add people
+      </h3>
+      {shown?.status === "unreachable" && shown.members.length > 0 ? (
+        <p className="text-xs/[18px] text-muted-foreground">
+          Zeke could not load the newest list of people in this workspace.
+        </p>
+      ) : null}
+      {body}
+    </section>
+  );
+}

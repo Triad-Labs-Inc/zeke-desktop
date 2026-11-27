@@ -1,22 +1,37 @@
+import { canBrowseChannels, canCreateChannels } from "@zeke/shared/workspacePermissions";
 import { UsersRoundIcon } from "lucide-react";
-import { useRef } from "react";
+import { useId, useRef } from "react";
+import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
-import { findSelectedEntry } from "../lib/workspaces.ts";
+import { type AccountWorkspace, findSelectedEntry } from "../lib/workspaces.ts";
+import { BrowseChannelsButton } from "./channel-browse.tsx";
+import { ChannelLabel, CreateChannelButton } from "./channels.tsx";
+import { Button } from "./ui/button.tsx";
 import { RenameWorkspaceButton } from "./workspaces.tsx";
+
+/** The look of a page in the sidebar: Members, and each channel. */
+const pageButtonClass = cn(
+  "flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-sidebar-foreground hover:bg-sidebar-accent",
+  "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+  "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium",
+  "[&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
+);
 
 /**
  * The workspace's sidebar: the selected workspace's name, with Rename for
- * its owner, and its pages: Members for now, channels later. When Rename's
- * dialog closes after its button has gone, the sidebar itself takes focus;
- * see `RenameWorkspaceButton` for the rest.
+ * its owner, and its pages: Members, then the channels the person is in.
+ * When Rename's dialog closes after its button has gone, the sidebar
+ * itself takes focus; see `RenameWorkspaceButton` for the rest.
  */
 export function Sidebar({
   workspaces,
+  channels,
   pages,
 }: {
   workspaces: WorkspacesController;
+  channels: ChannelsController;
   pages: WorkspacePageController;
 }) {
   const selected = findSelectedEntry(workspaces.view);
@@ -47,27 +62,106 @@ export function Sidebar({
         />
       </div>
       {selected === undefined ? null : (
-        <nav aria-label="Workspace pages">
+        <nav aria-label="Workspace pages" className="flex min-h-0 flex-col overflow-y-auto">
           <ul className="flex flex-col gap-0.5">
             <li>
               <button
                 type="button"
                 aria-current={pages.page === "members" ? "page" : undefined}
                 onClick={() => pages.show("members")}
-                className={cn(
-                  "flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-sidebar-foreground hover:bg-sidebar-accent",
-                  "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-                  "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium",
-                  "[&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
-                )}
+                className={pageButtonClass}
               >
                 <UsersRoundIcon aria-hidden="true" />
                 Members
               </button>
             </li>
           </ul>
+          <SidebarChannels entry={selected} channels={channels} pages={pages} />
         </nav>
       )}
     </aside>
+  );
+}
+
+/**
+ * The Channels section: its heading, with Create channel and Browse
+ * channels for those who may, then the channels the person is in. Picking
+ * one shows it and asks the main process to remember it. While the list
+ * loads, or after it failed, a quiet line says so; a failed load keeps the
+ * list it had.
+ */
+function SidebarChannels({
+  entry,
+  channels,
+  pages,
+}: {
+  entry: AccountWorkspace;
+  channels: ChannelsController;
+  pages: WorkspacePageController;
+}) {
+  const headingId = useId();
+  const shown = channelsOf(channels, entry);
+  const role = entry.workspace.role;
+  return (
+    <section aria-labelledby={headingId} className="flex flex-col">
+      <div className="flex items-center gap-0.5 px-2 pt-3 pb-1.5">
+        <h3
+          id={headingId}
+          className="min-w-0 flex-1 text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase"
+        >
+          Channels
+        </h3>
+        {canCreateChannels(role) ? (
+          <CreateChannelButton entry={entry} channels={channels} pages={pages} />
+        ) : null}
+        {canBrowseChannels(role) ? (
+          <BrowseChannelsButton entry={entry} channels={channels} pages={pages} />
+        ) : null}
+      </div>
+      {shown === undefined || (shown.status === "loading" && shown.channels.length === 0) ? (
+        <p role="status" className="px-2 py-1.5 text-[13px]/4 text-muted-foreground">
+          Loading channels…
+        </p>
+      ) : (
+        <>
+          <ul aria-labelledby={headingId} className="flex flex-col gap-0.5">
+            {shown.channels.map((channel) => (
+              <li key={channel.id}>
+                <button
+                  type="button"
+                  aria-current={
+                    pages.page === "channel" && shown.selectedChannelId === channel.id
+                      ? "page"
+                      : undefined
+                  }
+                  onClick={() => {
+                    pages.show("channel");
+                    void channels.act(() =>
+                      window.zeke.selectChannel(entry.accountId, entry.workspace.id, channel.id),
+                    );
+                  }}
+                  className={pageButtonClass}
+                >
+                  <ChannelLabel channel={channel} />
+                </button>
+              </li>
+            ))}
+          </ul>
+          {shown.status === "unreachable" ? (
+            <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-[13px]/4">
+              <p className="text-muted-foreground">Zeke could not load the channels.</p>
+              <Button
+                variant="link"
+                className="h-auto p-0"
+                pendingAnnouncement="Loading"
+                onClick={() => channels.act(() => window.zeke.refreshChannels())}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : null}
+        </>
+      )}
+    </section>
   );
 }

@@ -1,0 +1,226 @@
+import type { ChannelMemberDetails, ChannelOfMember } from "@zeke/db";
+import {
+  AddChannelMemberRequest,
+  Channel,
+  ChannelList,
+  ChannelMemberList,
+  channelNameMaxLength,
+  CreateChannelRequest,
+  InvalidWorkspaceRequest,
+  RenameChannelRequest,
+} from "@zeke/shared";
+import { DateTime, Effect } from "effect";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { Auth } from "./Auth.ts";
+import { Channels } from "./Channels.ts";
+import {
+  answerFailures,
+  decodeJsonBody,
+  decodeSegment,
+  privateResponse,
+  requireJsonContentType,
+} from "./jsonRoutes.ts";
+import { Workspaces } from "./Workspaces.ts";
+
+/**
+ * The channel routes, under `/api/workspaces/<id>`; `workspaceRoutes.ts`
+ * hands them every path that starts with `channels` or `public-channels`,
+ * and {@link routeChannels} matches the rest.
+ *
+ * - `GET channels`: the channels the person is in.
+ * - `POST channels` with `{ "name": …, "visibility": "public" | "private" }`:
+ *   answers the new `Channel`. Not for guests.
+ * - `GET public-channels`: every public channel, to browse. Not for guests.
+ * - `PATCH channels/<channelId>` with `{ "name": … }`: answers the renamed
+ *   `Channel`.
+ * - `POST channels/<channelId>/join` and `POST channels/<channelId>/leave`:
+ *   answer the person's `ChannelList` after the change.
+ * - `GET channels/<channelId>/members`: the people in the channel.
+ * - `POST channels/<channelId>/members` with `{ "userId": … }` and
+ *   `DELETE channels/<channelId>/members/<userId>`: answer the
+ *   `ChannelMemberList` after the change.
+ *
+ * Every route that names a channel checks in this order: sign-in,
+ * `Workspaces.memberOf`, `Channels.accessTo`, then the body (or the JSON
+ * content type for a route without one), then the role inside the write. So
+ * a person who may not see the channel gets the one `ChannelNotFound`
+ * answer whatever their body holds. Join, leave and `DELETE` carry no body
+ * but still need `content-type: application/json` (see `jsonRoutes.ts`).
+ */
+
+const encodeChannel = HttpServerResponse.schemaJson(Channel);
+const encodeChannelList = HttpServerResponse.schemaJson(ChannelList);
+const encodeChannelMemberList = HttpServerResponse.schemaJson(ChannelMemberList);
+
+const nameRule = `a name of 1 to ${channelNameMaxLength} lowercase letters, digits, - and _, starting with a letter or digit`;
+
+const invalidCreateRequest = new InvalidWorkspaceRequest({
+  message: `Send JSON like { "name": "…", "visibility": "public" | "private" } with ${nameRule}.`,
+});
+
+const invalidRenameRequest = new InvalidWorkspaceRequest({
+  message: `Send JSON like { "name": "…" } with ${nameRule}.`,
+});
+
+const invalidAddMemberRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "userId": "…" } with the id of a member of this workspace.',
+});
+
+const toChannel = (channel: ChannelOfMember): Channel => ({ _tag: "Channel", ...channel });
+
+const channelListResponse = (channels: ReadonlyArray<ChannelOfMember>) =>
+  encodeChannelList({ _tag: "ChannelList", channels: channels.map(toChannel) }, privateResponse);
+
+const channelMemberListResponse = (members: ReadonlyArray<ChannelMemberDetails>) =>
+  encodeChannelMemberList(
+    {
+      _tag: "ChannelMemberList",
+      members: members.map((member) => ({
+        _tag: "ChannelMember",
+        userId: member.userId,
+        name: member.name,
+        email: member.email,
+        image: member.image,
+        role: member.role,
+        joinedAt: DateTime.fromDateUnsafe(member.joinedAt),
+      })),
+    },
+    privateResponse,
+  );
+
+/** Sign-in, then membership of the workspace the path names. */
+const signedInMember = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    return yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
+  });
+
+/** Sign-in, membership, then the channel check for the channel the path names. */
+const signedInAccess = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    return yield* (yield* Channels).accessTo(member, rawChannelId);
+  });
+
+/** `GET /api/workspaces/<id>/channels`. */
+const listChannels = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    return yield* channelListResponse(yield* (yield* Channels).list(member));
+  });
+
+/** `POST /api/workspaces/<id>/channels`. */
+const createChannel = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const body = yield* decodeJsonBody(CreateChannelRequest, invalidCreateRequest);
+    const channel = yield* (yield* Channels).create(member, body);
+    return yield* encodeChannel(toChannel(channel), privateResponse);
+  });
+
+/** `GET /api/workspaces/<id>/public-channels`. */
+const listPublicChannels = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    return yield* channelListResponse(yield* (yield* Channels).listPublic(member));
+  });
+
+/** `PATCH /api/workspaces/<id>/channels/<channelId>`. */
+const renameChannel = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const body = yield* decodeJsonBody(RenameChannelRequest, invalidRenameRequest);
+    const channel = yield* (yield* Channels).rename(access, body.name);
+    return yield* encodeChannel(toChannel(channel), privateResponse);
+  });
+
+/** `POST /api/workspaces/<id>/channels/<channelId>/join` and `…/leave`. */
+const joinOrLeaveChannel = (
+  rawWorkspaceId: string,
+  rawChannelId: string,
+  action: "join" | "leave",
+) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const channels = yield* Channels;
+    const access = yield* channels.accessTo(member, rawChannelId);
+    yield* requireJsonContentType;
+    yield* action === "join" ? channels.join(access) : channels.leave(access);
+    return yield* channelListResponse(yield* channels.list(member));
+  });
+
+/** `GET /api/workspaces/<id>/channels/<channelId>/members`. */
+const listChannelMembers = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    return yield* channelMemberListResponse(yield* (yield* Channels).listMembers(access));
+  });
+
+/** `POST /api/workspaces/<id>/channels/<channelId>/members`. */
+const addChannelMember = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const body = yield* decodeJsonBody(AddChannelMemberRequest, invalidAddMemberRequest);
+    const channels = yield* Channels;
+    yield* channels.addMember(access, body.userId);
+    return yield* channelMemberListResponse(yield* channels.listMembers(access));
+  });
+
+/** `DELETE /api/workspaces/<id>/channels/<channelId>/members/<userId>`. */
+const removeChannelMember = (rawWorkspaceId: string, rawChannelId: string, userId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    yield* requireJsonContentType;
+    const channels = yield* Channels;
+    yield* channels.removeMember(access, userId);
+    return yield* channelMemberListResponse(yield* channels.listMembers(access));
+  });
+
+/**
+ * The route for `method` and the segments after `/api/workspaces/<id>/`,
+ * which start with `channels` or `public-channels`, with its failures
+ * answered, or `undefined` when there is none.
+ */
+export const routeChannels = (
+  method: string,
+  workspaceId: string,
+  segments: ReadonlyArray<string>,
+) => {
+  const [collection, rawChannelId, item, rawUserId, ...rest] = segments;
+  if (rest.length > 0) {
+    return undefined;
+  }
+  if (collection === "public-channels") {
+    return rawChannelId === undefined && method === "GET"
+      ? answerFailures(listPublicChannels(workspaceId))
+      : undefined;
+  }
+  if (collection !== "channels") {
+    return undefined;
+  }
+  if (rawChannelId === undefined) {
+    if (method === "GET") return answerFailures(listChannels(workspaceId));
+    if (method === "POST") return answerFailures(createChannel(workspaceId));
+    return undefined;
+  }
+  const channelId = decodeSegment(rawChannelId);
+  if (item === undefined) {
+    return method === "PATCH" ? answerFailures(renameChannel(workspaceId, channelId)) : undefined;
+  }
+  if ((item === "join" || item === "leave") && rawUserId === undefined) {
+    return method === "POST"
+      ? answerFailures(joinOrLeaveChannel(workspaceId, channelId, item))
+      : undefined;
+  }
+  if (item === "members") {
+    if (rawUserId === undefined) {
+      if (method === "GET") return answerFailures(listChannelMembers(workspaceId, channelId));
+      if (method === "POST") return answerFailures(addChannelMember(workspaceId, channelId));
+      return undefined;
+    }
+    return method === "DELETE"
+      ? answerFailures(removeChannelMember(workspaceId, channelId, decodeSegment(rawUserId)))
+      : undefined;
+  }
+  return undefined;
+};

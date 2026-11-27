@@ -36,7 +36,7 @@ interface Controllers {
 
 /**
  * The rail's workspaces: every signed-in account's together, one square
- * each with the name's first letter. Clicking one shows its home page. The
+ * each with the name's first letter. Clicking one shows its channel. The
  * list scrolls inside the rail when it is long.
  */
 export function WorkspaceRailList({
@@ -108,8 +108,8 @@ function WorkspaceSquare({
                 : "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent/70",
             )}
             onClick={() => {
-              // Clicking the workspace on screen goes back to its home page.
-              pages.show("home");
+              // Clicking the workspace on screen goes back to its channel.
+              pages.show("channel");
               return workspaces.act(() => window.zeke.selectWorkspace(accountId, workspace.id));
             }}
           />

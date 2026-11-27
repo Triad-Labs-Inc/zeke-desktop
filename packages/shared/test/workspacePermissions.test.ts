@@ -2,16 +2,26 @@ import { assert, describe, it } from "@effect/vitest";
 import { Schema } from "effect";
 import {
   canAddAgents,
+  canAddToChannel,
+  canBrowseChannels,
   canChangeMemberRole,
+  canCreateChannels,
   canCreateInvite,
+  canJoinChannel,
+  canLeaveChannel,
   canLeaveWorkspace,
   canManageInvites,
   canManageMembers,
+  canRemoveFromChannel,
   canRemoveMember,
+  canRenameChannel,
   canRenameWorkspace,
+  canSeeChannel,
   canSeeMembers,
   canSetGuestAccessEnd,
   GrantableRole,
+  type ChannelVisibility,
+  isAlwaysInGeneral,
   isSingleUseInvite,
   type WorkspaceRole,
 } from "../src/index.ts";
@@ -224,6 +234,212 @@ describe("canSetGuestAccessEnd", () => {
     for (const role of roles) {
       const self = { userId: "same", role };
       assert.isFalse(canSetGuestAccessEnd({ actor: self, target: self }));
+    }
+  });
+});
+
+describe("the one-role channel permissions", () => {
+  it("always in general: anyone but a guest", () => {
+    assert.deepStrictEqual(answers(isAlwaysInGeneral), {
+      owner: true,
+      admin: true,
+      member: true,
+      guest: false,
+    });
+  });
+
+  it("create channels and browse the public ones: anyone but a guest", () => {
+    const expected = { owner: true, admin: true, member: true, guest: false };
+    assert.deepStrictEqual(answers(canCreateChannels), expected);
+    assert.deepStrictEqual(answers(canBrowseChannels), expected);
+  });
+});
+
+const visibilities: ReadonlyArray<ChannelVisibility> = ["public", "private"];
+
+describe("canSeeChannel", () => {
+  // For each visibility, then whether the person is in the channel.
+  const expected: Readonly<
+    Record<ChannelVisibility, Readonly<Record<"inChannel" | "notInChannel", ByRole>>>
+  > = {
+    public: {
+      inChannel: { owner: true, admin: true, member: true, guest: true },
+      notInChannel: { owner: true, admin: true, member: true, guest: false },
+    },
+    private: {
+      inChannel: { owner: true, admin: true, member: true, guest: true },
+      notInChannel: { owner: false, admin: false, member: false, guest: false },
+    },
+  };
+
+  it("shows a channel to the people in it, and a public one to anyone but a guest", () => {
+    for (const visibility of visibilities) {
+      for (const isInChannel of [true, false]) {
+        assert.deepStrictEqual(
+          answers((role) => canSeeChannel({ role, visibility, isInChannel })),
+          expected[visibility][isInChannel ? "inChannel" : "notInChannel"],
+          `${visibility}, in it: ${isInChannel}`,
+        );
+      }
+    }
+  });
+});
+
+describe("canJoinChannel", () => {
+  it("lets anyone but a guest join a public channel, and nobody a private one", () => {
+    assert.deepStrictEqual(
+      answers((role) => canJoinChannel({ role, visibility: "public" })),
+      { owner: true, admin: true, member: true, guest: false },
+    );
+    assert.deepStrictEqual(
+      answers((role) => canJoinChannel({ role, visibility: "private" })),
+      { owner: false, admin: false, member: false, guest: false },
+    );
+  });
+});
+
+describe("canAddToChannel", () => {
+  // Rows: who adds, while in the channel. Columns: the role of who is added.
+  const expected: Readonly<Record<WorkspaceRole, ByRole>> = {
+    owner: { owner: true, admin: true, member: true, guest: true },
+    admin: { owner: true, admin: true, member: true, guest: true },
+    member: { owner: true, admin: true, member: true, guest: false },
+    guest: { owner: false, admin: false, member: false, guest: false },
+  };
+
+  it("follows the table for someone in the channel", () => {
+    for (const actorRole of roles) {
+      assert.deepStrictEqual(
+        answers((targetRole) =>
+          canAddToChannel({ actor: { role: actorRole, isInChannel: true }, targetRole }),
+        ),
+        expected[actorRole],
+        actorRole,
+      );
+    }
+  });
+
+  it("lets nobody add people to a channel they are not in", () => {
+    for (const actorRole of roles) {
+      for (const targetRole of roles) {
+        assert.isFalse(
+          canAddToChannel({ actor: { role: actorRole, isInChannel: false }, targetRole }),
+        );
+      }
+    }
+  });
+});
+
+describe("canLeaveChannel", () => {
+  it("lets anyone leave any channel but general", () => {
+    assert.isTrue(canLeaveChannel({ isGeneral: false }));
+    assert.isFalse(canLeaveChannel({ isGeneral: true }));
+  });
+});
+
+/** A person acting on a channel: in it or not, its creator or not. */
+const inChannel = (role: WorkspaceRole, isInChannel: boolean, isCreator: boolean) => ({
+  userId: "actor",
+  role,
+  isInChannel,
+  isCreator,
+});
+
+/** Each way of being related to a channel, named for the failure messages. */
+const relations = [
+  { name: "creator in it", isInChannel: true, isCreator: true },
+  { name: "in it", isInChannel: true, isCreator: false },
+  { name: "creator not in it", isInChannel: false, isCreator: true },
+  { name: "not in it", isInChannel: false, isCreator: false },
+] as const;
+
+type Relation = (typeof relations)[number]["name"];
+
+describe("canRenameChannel", () => {
+  // Rows: how the actor relates to the channel. Columns: their workspace role.
+  const expected: Readonly<Record<Relation, ByRole>> = {
+    "creator in it": { owner: true, admin: true, member: true, guest: false },
+    "in it": { owner: true, admin: true, member: false, guest: false },
+    "creator not in it": { owner: false, admin: false, member: false, guest: false },
+    "not in it": { owner: false, admin: false, member: false, guest: false },
+  };
+
+  it("lets the creator, owners and admins in the channel rename it, but no guest", () => {
+    for (const relation of relations) {
+      assert.deepStrictEqual(
+        answers((role) =>
+          canRenameChannel({
+            actor: inChannel(role, relation.isInChannel, relation.isCreator),
+            isGeneral: false,
+          }),
+        ),
+        expected[relation.name],
+        relation.name,
+      );
+    }
+  });
+
+  it("lets nobody rename general", () => {
+    for (const role of roles) {
+      for (const relation of relations) {
+        assert.isFalse(
+          canRenameChannel({
+            actor: inChannel(role, relation.isInChannel, relation.isCreator),
+            isGeneral: true,
+          }),
+        );
+      }
+    }
+  });
+});
+
+describe("canRemoveFromChannel", () => {
+  // Rows: how the actor relates to the channel. Columns: their workspace
+  // role. The target's role does not matter outside general.
+  const expected: Readonly<Record<Relation, ByRole>> = {
+    "creator in it": { owner: true, admin: true, member: true, guest: false },
+    "in it": { owner: true, admin: true, member: false, guest: false },
+    "creator not in it": { owner: false, admin: false, member: false, guest: false },
+    "not in it": { owner: false, admin: false, member: false, guest: false },
+  };
+
+  it("lets the creator, owners and admins in the channel remove anyone else", () => {
+    for (const relation of relations) {
+      for (const targetRole of roles) {
+        assert.deepStrictEqual(
+          answers((role) =>
+            canRemoveFromChannel({
+              actor: inChannel(role, relation.isInChannel, relation.isCreator),
+              target: target(targetRole),
+              isGeneral: false,
+            }),
+          ),
+          expected[relation.name],
+          `${relation.name}, removing a ${targetRole}`,
+        );
+      }
+    }
+  });
+
+  it("removes only guests from general", () => {
+    // An owner in general, which the owner always is.
+    const owner = inChannel("owner", true, true);
+    assert.deepStrictEqual(
+      answers((targetRole) =>
+        canRemoveFromChannel({ actor: owner, target: target(targetRole), isGeneral: true }),
+      ),
+      { owner: false, admin: false, member: false, guest: true },
+    );
+  });
+
+  it("never lets anyone remove themselves", () => {
+    for (const role of roles) {
+      for (const isGeneral of [true, false]) {
+        const self = { userId: "same", role, isInChannel: true, isCreator: true };
+        assert.isFalse(
+          canRemoveFromChannel({ actor: self, target: { userId: "same", role }, isGeneral }),
+        );
+      }
     }
   });
 });

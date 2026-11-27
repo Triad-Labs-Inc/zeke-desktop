@@ -1,14 +1,17 @@
+import { generalChannelName } from "@zeke/shared/channelNames";
 import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, sql } from "drizzle-orm";
 import {
   boolean,
   check,
+  foreignKey,
   index,
   pgTable,
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -153,7 +156,8 @@ export const authRelations = defineRelationsPart(authTables, (r) => ({
 }));
 
 // Our own tables. They answer which workspaces a person belongs to and what
-// they may do there. Every operation on them lives in `workspaces.ts`.
+// they may do there. The operations on them live in `workspaces.ts`,
+// `members.ts`, `invites.ts` and `channels.ts`.
 
 /**
  * The roles a member can have in a workspace. The `workspace_members` CHECK
@@ -282,5 +286,103 @@ export const workspaceInvites = pgTable(
       "workspace_invites_guest_access_ends_at_check",
       sql`${table.guestAccessEndsAt} is null or ${table.role} = 'guest'`,
     ),
+  ],
+);
+
+/**
+ * Who can find a channel. The `channels` CHECK constraint allows exactly
+ * these, and `ChannelVisibility` in `packages/shared/src/Channels.ts` lists
+ * the same; change all three together.
+ */
+export const channelVisibilities = ["public", "private"] as const;
+
+export type ChannelVisibility = (typeof channelVisibilities)[number];
+
+/**
+ * A channel in a workspace. Its name is unique in the workspace, whatever
+ * the channel's visibility, and its visibility never changes.
+ *
+ * Every workspace has exactly one "general" channel (`is_general`): public,
+ * named `general`, created in the same transaction as the workspace. The
+ * partial unique index and the CHECK below hold that whatever a future bug
+ * tries; renaming it is refused in `channels.ts`, and its name being taken
+ * keeps anyone from creating another channel called `general`.
+ *
+ * `created_by` is only a record of who made it, as on `workspaces`: it is
+ * set to null when that user is deleted, and it lets the creator rename the
+ * channel and remove people from it while they are in it.
+ */
+export const channels = pgTable(
+  "channels",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    visibility: text("visibility", { enum: channelVisibilities }).notNull(),
+    isGeneral: boolean("is_general").default(false).notNull(),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    // Names are unique per workspace. `channels.ts` turns a violation of
+    // this index into `ChannelNameInUse`, by its name.
+    uniqueIndex("channels_workspace_id_name_idx").on(table.workspaceId, table.name),
+    uniqueIndex("channels_one_general_idx")
+      .on(table.workspaceId)
+      .where(sql`${table.isGeneral}`),
+    // What `channel_members` references, so a channel row there always
+    // belongs to the same workspace as the person in it.
+    unique("channels_id_workspace_id_key").on(table.id, table.workspaceId),
+    // The same list as `channelVisibilities` above and `ChannelVisibility`
+    // in `packages/shared/src/Channels.ts`; change all three together.
+    check("channels_visibility_check", sql`${table.visibility} in ('public', 'private')`),
+    check(
+      "channels_general_check",
+      sql`not ${table.isGeneral} or (${table.visibility} = 'public' and ${table.name} = ${sql.raw(`'${generalChannelName}'`)})`,
+    ),
+  ],
+);
+
+/**
+ * Who is in a channel. The primary key allows one row per person per
+ * channel.
+ *
+ * The second foreign key, to the person's `workspace_members` row, is the
+ * schema half of "channel access ends with workspace membership": removing
+ * someone from the workspace, or their leaving it, deletes their rows here,
+ * and a row here can never name someone outside the channel's workspace. A
+ * guest whose end date has passed keeps their rows (their member row stays
+ * too), and the checks in `channels.ts` refuse them until the date is
+ * extended.
+ */
+export const channelMembers = pgTable(
+  "channel_members",
+  {
+    channelId: uuid("channel_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.channelId, table.userId] }),
+    foreignKey({
+      name: "channel_members_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "channel_members_workspace_member_fkey",
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+    // The channels of one person in one workspace. It also serves the
+    // foreign key above when a member row is deleted.
+    index("channel_members_workspace_id_user_id_idx").on(table.workspaceId, table.userId),
   ],
 );

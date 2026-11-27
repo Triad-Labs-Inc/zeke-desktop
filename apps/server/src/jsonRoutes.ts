@@ -1,5 +1,7 @@
 import type { WorkspaceOfMember } from "@zeke/db";
 import {
+  ChannelNameTaken,
+  ChannelNotFound,
   InvalidWorkspaceRequest,
   InviteNotFound,
   MemberNotFound,
@@ -16,10 +18,11 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 /**
  * What the JSON routes under `/api/workspaces` and `/api/invites` share:
- * reading a body, the CSRF rule, and turning every failure into its answer.
+ * reading a body, the CSRF rule, reading a path segment, and turning every
+ * failure into its answer.
  */
 
-/** A person's workspaces, members and invites are theirs: no cache may keep them. */
+/** A person's workspaces, members, invites and channels are theirs: no cache may keep them. */
 export const privateResponse = { headers: { "cache-control": "no-store" } };
 
 /**
@@ -76,6 +79,20 @@ export const requireJsonContentType = HttpServerRequest.HttpServerRequest.pipe(
   ),
 );
 
+/**
+ * A path segment as the client meant it: ids in a path are written with
+ * `encodeURIComponent` (`workspaceMemberPath`, `workspaceInvitePath`,
+ * `channelMemberPath` and the rest). A segment that is not valid
+ * percent-encoding stays as it is; it then matches nothing.
+ */
+export const decodeSegment = (segment: string) => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
 /** A workspace from `@zeke/db` as the `Workspace` Schema's value. */
 export const toWorkspace = (workspace: WorkspaceOfMember): Workspace => ({
   _tag: "Workspace",
@@ -113,6 +130,8 @@ const routeFailures = [
   routeFailure(WorkspacesUnavailable, 503),
   routeFailure(MemberNotFound, 404),
   routeFailure(InviteNotFound, 404),
+  routeFailure(ChannelNotFound, 404),
+  routeFailure(ChannelNameTaken, 409),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

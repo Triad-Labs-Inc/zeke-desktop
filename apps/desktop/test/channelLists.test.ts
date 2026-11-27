@@ -1,0 +1,275 @@
+import type { Channel, ChannelMember } from "@zeke/shared";
+import { DateTime } from "effect";
+import { describe, expect, it } from "vitest";
+import {
+  addChannel,
+  channelsForView,
+  finishLoad,
+  finishPeopleLoad,
+  followSelection,
+  maxRememberedChannels,
+  noChannels,
+  rememberChannel,
+  removeChannel,
+  selectedChannelId,
+  setChannels,
+  startBrowseLoad,
+  startLoad,
+  startPeopleLoad,
+} from "../src/main/channels/channelLists.ts";
+
+const engine = {
+  accountId: "ada",
+  workspaceId: "00000000-0000-4000-8000-000000000001",
+  workspaceName: "Analytical Engine",
+  token: "token-1",
+};
+
+const channel = (name: string, extra: Partial<Channel> = {}): Channel => ({
+  _tag: "Channel",
+  id: `id-${name}`,
+  name,
+  visibility: "public",
+  isGeneral: name === "general",
+  isInChannel: true,
+  isCreator: false,
+  memberCount: 2,
+  ...extra,
+});
+
+const person = (userId: string): ChannelMember => ({
+  _tag: "ChannelMember",
+  userId,
+  name: userId,
+  email: `${userId}@test.invalid`,
+  image: null,
+  role: "member",
+  joinedAt: DateTime.makeUnsafe("2026-11-01T00:00:00.000Z"),
+});
+
+/** The state after `engine`'s list loaded with `channels`. */
+const loadedWith = (channels: ReadonlyArray<Channel>, remembered = noChannels([]).remembered) => {
+  const [started, loading] = followSelection(noChannels(remembered), engine);
+  return finishLoad(loading, started?.load ?? 0, { kind: "loaded", list: channels });
+};
+
+describe("followSelection", () => {
+  it("starts a load for a newly selected workspace, and none without a token", () => {
+    const [started, state] = followSelection(noChannels([]), engine);
+    expect(started).toEqual({
+      accountId: "ada",
+      workspaceId: engine.workspaceId,
+      token: "token-1",
+      load: 1,
+    });
+    expect(state.status).toBe("loading");
+
+    const [none, unconfirmed] = followSelection(noChannels([]), { ...engine, token: undefined });
+    expect(none).toBeUndefined();
+    expect(unconfirmed.status).toBe("unreachable");
+  });
+
+  it("drops a late answer after the selection moved on, and keeps what is remembered", () => {
+    const remembered = [{ accountId: "ada", workspaceId: "other", channelId: "id-x" }];
+    const [first, loading] = followSelection(noChannels(remembered), engine);
+    const [, other] = followSelection(loading, { ...engine, workspaceId: "other" });
+    const late = finishLoad(other, first?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general")],
+    });
+    expect(late).toBe(other);
+    expect(other.remembered).toEqual(remembered);
+  });
+
+  it("starts from empty lists and no notice for another workspace", () => {
+    const state = { ...loadedWith([channel("general")]), notice: "Something" };
+    const [, other] = followSelection(state, { ...engine, workspaceId: "other" });
+    expect(other.channels).toEqual([]);
+    expect(other.notice).toBeNull();
+  });
+});
+
+describe("finishLoad", () => {
+  it("keeps the list it had when a load fails", () => {
+    const state = loadedWith([channel("general")]);
+    const [started, reloading] = followSelection(state, { ...engine, token: "token-2" });
+    const failed = finishLoad(reloading, started?.load ?? 0, { kind: "failed" });
+    expect(failed.status).toBe("unreachable");
+    expect(failed.channels).toEqual([channel("general")]);
+  });
+});
+
+describe("selectedChannelId", () => {
+  it("is the remembered channel while the person is in it", () => {
+    const state = loadedWith(
+      [channel("general"), channel("design")],
+      [{ accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-design" }],
+    );
+    expect(selectedChannelId(state)).toBe("id-design");
+  });
+
+  it("falls back to general, then the first, then none", () => {
+    const remembered = [
+      { accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-gone" },
+    ];
+    expect(selectedChannelId(loadedWith([channel("general"), channel("a")], remembered))).toBe(
+      "id-general",
+    );
+    expect(selectedChannelId(loadedWith([channel("b"), channel("c")], remembered))).toBe("id-b");
+    expect(selectedChannelId(loadedWith([], remembered))).toBeNull();
+  });
+
+  it("never uses another workspace's or account's choice", () => {
+    const state = loadedWith(
+      [channel("general"), channel("design")],
+      [
+        { accountId: "grace", workspaceId: engine.workspaceId, channelId: "id-design" },
+        { accountId: "ada", workspaceId: "other", channelId: "id-design" },
+      ],
+    );
+    expect(selectedChannelId(state)).toBe("id-general");
+  });
+
+  it("moves on when the selected channel leaves the list", () => {
+    const state = loadedWith(
+      [channel("general"), channel("design")],
+      [{ accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-design" }],
+    );
+    expect(selectedChannelId(removeChannel(state, "id-design"))).toBe("id-general");
+  });
+});
+
+describe("rememberChannel", () => {
+  it("puts the newest choice first, in place of its workspace's earlier one", () => {
+    const remembered = rememberChannel(
+      [
+        { accountId: "ada", workspaceId: "w1", channelId: "c1" },
+        { accountId: "ada", workspaceId: "w2", channelId: "c2" },
+      ],
+      { accountId: "ada", workspaceId: "w2", channelId: "c3" },
+    );
+    expect(remembered).toEqual([
+      { accountId: "ada", workspaceId: "w2", channelId: "c3" },
+      { accountId: "ada", workspaceId: "w1", channelId: "c1" },
+    ]);
+  });
+
+  it(`keeps at most ${maxRememberedChannels}, dropping the oldest`, () => {
+    const many = Array.from({ length: maxRememberedChannels }, (_, index) => ({
+      accountId: "ada",
+      workspaceId: `w${index}`,
+      channelId: "c",
+    }));
+    const remembered = rememberChannel(many, {
+      accountId: "ada",
+      workspaceId: "new",
+      channelId: "c",
+    });
+    expect(remembered).toHaveLength(maxRememberedChannels);
+    expect(remembered[0]?.workspaceId).toBe("new");
+    expect(remembered.at(-1)?.workspaceId).toBe(`w${maxRememberedChannels - 2}`);
+  });
+});
+
+describe("the lists", () => {
+  it("adds a created channel in the list's order: general first, then by name", () => {
+    const state = addChannel(loadedWith([channel("general"), channel("zoo")]), channel("art"));
+    expect(state.channels.map((candidate) => candidate.name)).toEqual(["general", "art", "zoo"]);
+  });
+
+  it("updates Browse with a join's answer", () => {
+    const [, browsing] = startBrowseLoad(loadedWith([channel("general")]));
+    const withBrowse = {
+      ...browsing,
+      browse: {
+        status: "loaded" as const,
+        load: undefined,
+        channels: [channel("lounge", { isInChannel: false, memberCount: 1 })],
+      },
+    };
+    const joined = setChannels(withBrowse, [channel("general"), channel("lounge")]);
+    expect(joined.browse?.channels[0]?.isInChannel).toBe(true);
+    expect(joined.browse?.channels[0]?.memberCount).toBe(2);
+  });
+
+  it("drops a list load that started before a join or leave answer", () => {
+    const state = loadedWith([channel("general"), channel("design")]);
+    // A refresh is out when the leave's answer arrives.
+    const [refresh, refreshing] = startLoad(state);
+    const left = setChannels(refreshing, [channel("general")]);
+    const late = finishLoad(left, refresh?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general"), channel("design")],
+    });
+    expect(late.channels.map((candidate) => candidate.name)).toEqual(["general"]);
+    // A load started afterwards still counts.
+    const [next, loading] = startLoad(late);
+    const loaded = finishLoad(loading, next?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general"), channel("lounge")],
+    });
+    expect(loaded.channels.map((candidate) => candidate.name)).toEqual(["general", "lounge"]);
+  });
+
+  it("drops a list load that started before a channel was found gone, unless it is the first", () => {
+    const state = loadedWith([channel("general"), channel("plans")]);
+    const [refresh, refreshing] = startLoad(state);
+    const gone = removeChannel(refreshing, "id-plans");
+    const late = finishLoad(gone, refresh?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general"), channel("plans")],
+    });
+    expect(late.channels.map((candidate) => candidate.name)).toEqual(["general"]);
+
+    const [first, loading] = followSelection(noChannels([]), engine);
+    const firstAnswer = finishLoad(removeChannel(loading, "id-plans"), first?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general")],
+    });
+    expect(firstAnswer.status).toBe("loaded");
+  });
+
+  it("keeps a list load out after a failed one when a channel is found gone", () => {
+    const state = loadedWith([channel("general"), channel("plans")]);
+    const [failedLoad, failing] = startLoad(state);
+    const failed = finishLoad(failing, failedLoad?.load ?? 0, { kind: "failed" });
+    expect(failed.status).toBe("unreachable");
+    // "Try again" starts a load, and a channel is found gone while it is out.
+    const [retry, retrying] = startLoad(failed);
+    const answer = finishLoad(removeChannel(retrying, "id-plans"), retry?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general")],
+    });
+    expect(answer.status).toBe("loaded");
+  });
+
+  it("forgets another channel's people when a new channel's load starts, and counts them", () => {
+    const state = loadedWith([channel("general"), channel("design")]);
+    const [started, loading] = startPeopleLoad(state, "id-design");
+    expect(loading.people).toMatchObject({ channelId: "id-design", status: "loading" });
+    const loaded = finishPeopleLoad(loading, started?.load ?? 0, {
+      kind: "loaded",
+      list: [person("ada"), person("grace"), person("linus")],
+    });
+    expect(loaded.people?.status).toBe("loaded");
+    expect(loaded.channels.find((candidate) => candidate.id === "id-design")?.memberCount).toBe(3);
+    const [, other] = startPeopleLoad(loaded, "id-general");
+    expect(other.people).toMatchObject({ channelId: "id-general", members: [] });
+  });
+});
+
+describe("channelsForView", () => {
+  it("carries no token, no load numbers, and marks the person", () => {
+    const [started, loading] = startPeopleLoad(loadedWith([channel("general")]), "id-general");
+    const state = finishPeopleLoad(loading, started?.load ?? 0, {
+      kind: "loaded",
+      list: [person("ada"), person("grace")],
+    });
+    const view = channelsForView(state);
+    expect(JSON.stringify(view)).not.toContain("token-1");
+    expect(view?.channels[0]).not.toHaveProperty("_tag");
+    expect(view?.selectedChannelId).toBe("id-general");
+    expect(view?.people?.people.map((member) => member.isYou)).toEqual([true, false]);
+    expect(channelsForView(noChannels([]))).toBeNull();
+  });
+});

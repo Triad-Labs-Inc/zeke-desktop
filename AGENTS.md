@@ -41,6 +41,10 @@ The build order is the `desktop` issues on the
   See "Guests" below.
 - **invite**: a link that lets whoever holds it join a workspace with one
   role. See "Invites and roles on the server" below.
+- **channel**: a named conversation in a workspace, public or private. See
+  "Channels on the server" below.
+- **general**: the channel every workspace has, which every owner, admin and
+  member is in.
 - **agent**: a non-human member of a workspace.
 - **personal agent**: an agent that runs on its owner's computer, on the
   owner's own Claude Code or Codex install and login.
@@ -86,15 +90,16 @@ A pnpm workspace run by Turborepo.
   `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
   accounts, `src/main/workspaces` their workspaces and the remembered
   selection, `src/main/members` the people and invite links of the selected
-  workspace, `src/main/invites` joining with an invite. What they share
+  workspace, `src/main/channels` its channels and the remembered channel,
+  `src/main/invites` joining with an invite. What they share
   sits directly in `src/main`: `ServerApi.ts`, the server calls;
   `appLinks.ts`, which receives the app's links from the operating system,
   and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
   file only this user can read; `appPage.ts`, which page and frame may call
   the main process; and `appWindows.ts`, which reads Electron's real frames
   for that sender check and sends views to the window. See "Sign-in in the
-  desktop app", "Workspaces in the desktop app" and "Members and invites in
-  the desktop app" below.
+  desktop app", "Workspaces in the desktop app", "Members and invites in
+  the desktop app" and "Channels in the desktop app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -106,7 +111,9 @@ A pnpm workspace run by Turborepo.
   the server" below.
 - `packages/shared`: the event Schemas both apps import, and the permission
   table (`workspacePermissions.ts`) that the server, `@zeke/db` and the
-  window share.
+  window share. Files with a lowercase name and no Effect import, such as
+  `workspaceNames.ts` and `channelNames.ts`, are for the window to use
+  without bundling Effect.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection. It exports operations and keeps its tables
@@ -130,7 +137,10 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   ready. `pnpm db:down` stops it and keeps its data.
 - `pnpm db:migrate`: apply the committed migrations to the local Postgres.
 - `pnpm db:generate`: write a new migration after `packages/db/src/schema.ts`
-  changes. Commit the result; do not edit a migration by hand.
+  changes. Commit the result; do not edit a generated migration by hand. Data
+  that existing rows need (a backfill) goes in a separate custom migration,
+  `pnpm --filter @zeke/db exec drizzle-kit generate --custom --name=<name>`,
+  whose SQL you write. Make it safe to run twice, and test it.
 - `pnpm alchemy dev`: run the Worker locally at `http://localhost:1337`. The
   port is fixed; if it is taken, the command fails. It needs the local
   Postgres, and an Alchemy profile signed in to Cloudflare and Infisical.
@@ -151,7 +161,9 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
 1. **Workspace isolation is ours.** Every stored row carries its workspace, and
    one access layer, `packages/db`, enforces it: an operation on a
    workspace's data takes the `WorkspaceMember` that only
-   `findWorkspaceMember` builds, never a bare workspace id. Resolve the
+   `findWorkspaceMember` builds, never a bare workspace id, and an operation
+   on one channel's data takes the `ChannelAccess` that only
+   `findChannelAccess` builds, never a bare channel id. Resolve the
    workspace, the member and the role from our rows and the session, whatever
    a WebSocket event or model output claims.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
@@ -281,10 +293,10 @@ which hands a browser sign-in to the desktop app.
 ### Workspaces on the server
 
 The routes are in `src/workspaceRoutes.ts`, which also matches the member
-routes (`src/memberRoutes.ts`) and the invite link routes
-(`src/inviteRoutes.ts`) under `/api/workspaces/<id>`. Every route that names
-a workspace gets its member from `Workspaces.memberOf` in
-`src/Workspaces.ts`.
+routes (`src/memberRoutes.ts`), the invite link routes
+(`src/inviteRoutes.ts`) and the channel routes (`src/channelRoutes.ts`)
+under `/api/workspaces/<id>`. Every route that names a workspace gets its
+member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 
 - "Does not exist" and "not a member" are one answer: 404
   `WorkspaceNotFound` with the same body, also for an id that is not a UUID.
@@ -335,6 +347,39 @@ a workspace gets its member from `Workspaces.memberOf` in
   only that origin, so while it is set, open the sign-in page on it, not on
   `localhost`. See `docs/operations/two-computer-test.md`.
 
+### Channels on the server
+
+- The channel check is `findChannelAccess` in `packages/db/src/channels.ts`,
+  and the server's is `Channels.accessTo` (`src/Channels.ts`), after
+  `Workspaces.memberOf`. It re-reads the person's member row with
+  `activeMember` in the same query, so someone removed, or a guest whose end
+  date passed, is refused there and not in each route. That refusal is 404
+  `WorkspaceNotFound`, which tells the desktop app to drop the workspace.
+- A `ChannelAccess` says whether the person is in the channel
+  (`isInChannel`) or only sees it because it is public and they are not a
+  guest. Later features decide reading and posting from it.
+- A channel the person may not see is one answer, 404 `ChannelNotFound`
+  with the same body (`channelNotFound` in `src/Channels.ts`): one that does
+  not exist, an id that is not a UUID, another workspace's channel, and a
+  private channel they are not in, also for owners and admins. Never tell
+  them apart. The channel check runs before the body. A taken name is 409
+  `ChannelNameTaken` even when a private channel holds it, which does tell
+  that the name exists.
+- A channel write locks member rows (`lockMemberRows`), then the channel
+  row, then reads or writes `channel_members`: the lock order next to
+  `lockMemberRows`, extended.
+- "general" is created with the workspace, in the same transaction. Every
+  write that makes someone an owner, admin or member (`acceptInvite`,
+  `changeMemberRole`) adds them to it in the same transaction
+  (`isAlwaysInGeneral`). Nobody leaves or renames it. A guest is in it only
+  if an owner or admin added them. The backfill migration gave older
+  workspaces theirs.
+- `channel_members` has a foreign key to the person's `workspace_members`
+  row, on delete cascade: leaving or being removed from a workspace deletes
+  their channel rows. A guest whose end date passed keeps them and gets them
+  back when the date is extended; a new invite after that starts afresh and
+  deletes them.
+
 ### Sign-in in the desktop app
 
 The main process starts a sign-in, opens the server's sign-in page in the
@@ -384,12 +429,12 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   place. An installed build ignores it and has no server until issue #10.
   `serverAddress.ts` is the one place that decides. The address never comes
   from the window, a link or pasted text.
-- `accounts.json` and `workspace-selection.json` are kept per server, so a
-  token only ever goes to the server that issued it: every saved token is
-  checked at start-up, and another server's 401 would drop it. The build's
-  own server keeps them in the user-data folder; any other origin gets
-  `servers/<hash>` there (`serverAddress.ts`). A run with no server sends
-  no token anywhere.
+- `accounts.json`, `workspace-selection.json` and `channel-selection.json`
+  are kept per server, so a token only ever goes to the server that issued
+  it: every saved token is checked at start-up, and another server's 401
+  would drop it. The build's own server keeps them in the user-data folder;
+  any other origin gets `servers/<hash>` there (`serverAddress.ts`). A run
+  with no server sends no token anywhere.
 - Link listeners are registered before `app.whenReady()`, because macOS can
   deliver `open-url` during start-up, and `safeStorage` works only after it,
   so early codes wait. The window opens before the saved accounts load,
@@ -403,8 +448,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`
-  and `members`; those of `workspaces` and `invites` reach it through
-  `appWindows.ts`. The rest of the main process code runs in tests with
+  and `members`; those of `workspaces`, `channels` and `invites` reach it
+  through `appWindows.ts`. The rest of the main process code runs in tests with
   fakes, so keep Electron calls there.
 
 ### Workspaces in the desktop app
@@ -466,13 +511,38 @@ pending invite. What all three need from an account's session is in
 - The members notice shows above every page, since it outlives the
   workspace it was about (being removed moves the selection on).
 
+### Channels in the desktop app
+
+`Channels` (`src/main/channels`) follows the selected workspace through
+`Workspaces.follow`, like `Members`, with the same rules: only a
+`signed-in` account's token, actions that name the workspace (and the
+channel) and do nothing once it is off screen, late answers dropped, a
+failed load kept as "unreachable" rather than "no channels", and a 401
+handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
+
+- The channel on screen is computed: the one the person last chose in
+  that workspace while they are still in it, else "general", else the
+  first. The choices sit in `channel-selection.json` beside
+  `workspace-selection.json`, per account and workspace, at most 100. It
+  is written only when the person selects, creates or joins a channel, so
+  an outage at start-up cannot overwrite it.
+- A `ChannelNotFound` takes the channel out of the list at once, the
+  selection moves on, and the notice says so. Leaving does the same
+  without a notice. A `WorkspaceNotFound` is handled as for the members.
+- Nothing is live yet. The list loads again when the workspace is
+  selected, a channel is selected, Browse opens, after every action, and
+  whenever the window gets focus (`useChannels`).
+- The channels notice shows above every page, beside the members notice.
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
 people in those channels. Channels, invites and agents are created by other
 roles. Owners and admins invite guests. Access can carry an end date. Guests
 get no company brain access. The end date and `canAddAgents` exist today
-(see "Invites and roles on the server"); channel rules arrive with channels.
+(see "Invites and roles on the server"), and so do the channel rules (see
+"Channels on the server"): a guest sees only the channels an owner or admin
+added them to, and cannot create, browse or join channels.
 
 ## Do not add
 
@@ -531,6 +601,12 @@ Members page, the invite links section and the join dialog) only in jsdom:
 the screens in a real window, the invite link opening the app, the clipboard
 and `ZEKE_SERVER_URL` through a tunnel are for a maintainer to confirm,
 following `docs/operations/two-computer-test.md`.
+
+The channel routes have run only in tests, against the local Postgres.
+The channel screens (the sidebar list, the channel page and its dialogs)
+have run only in jsdom, and `Channels` only with a fake server: the
+screens, the remembered channel file and the whole flow against a real
+server in a real Electron window are for a maintainer to confirm on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

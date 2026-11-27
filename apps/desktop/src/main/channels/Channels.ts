@@ -1,0 +1,650 @@
+import {
+  type Channel,
+  ChannelNameTaken,
+  channelNameRule,
+  ChannelNotFound,
+  type ChannelsView,
+  type ChannelVisibility,
+  InvalidWorkspaceRequest,
+  MemberNotFound,
+  NotSignedIn,
+  WorkspaceActionNotAllowed,
+  WorkspaceNotFound,
+} from "@zeke/shared";
+import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
+import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
+import { describeFailure, findSession, sessionNotices } from "../accounts/accountSessions.ts";
+import { type ChannelsCallFailure, RequestNotEncoded, ServerApi } from "../ServerApi.ts";
+import { Workspaces } from "../workspaces/Workspaces.ts";
+import {
+  ChannelSelectionFile,
+  readRememberedChannels,
+  writeRememberedChannels,
+} from "./ChannelSelectionFile.ts";
+import {
+  addChannel,
+  channelNameOf,
+  channelsForView,
+  type ChannelsLoadOutcome,
+  type ChannelsState,
+  finishBrowseLoad,
+  finishLoad,
+  finishPeopleLoad,
+  followSelection,
+  isListed,
+  isOnScreen,
+  isTarget,
+  noChannels,
+  rememberChannel,
+  removeChannel,
+  replaceChannel,
+  setChannels,
+  setPeople,
+  type StartedChannelsLoad,
+  startBrowseLoad,
+  startLoad,
+  startPeopleLoad,
+} from "./channelLists.ts";
+
+/**
+ * The channels of the selected workspace, as the window may know them. It
+ * follows the selection (`Workspaces.follow`, like `Members`; see
+ * `channelLists.ts` for which token is used and which answers count),
+ * remembers the channel chosen in each workspace, and runs the actions the
+ * window offers. The window shows buttons by `workspacePermissions.ts`, but
+ * the server decides: a refusal comes back as a plain sentence in the
+ * view's `notice`.
+ *
+ * Nothing is live yet: the lists are loaded again when the workspace is
+ * selected, when a channel is selected, when Browse opens, after every
+ * action, and when the window asks (`refresh`, which it does when it gets
+ * focus).
+ *
+ * When the server answers that the person is not in the workspace, the
+ * workspace leaves the rail (`Workspaces.workspaceGone`), as for the
+ * members. When it answers that a channel is not there for them, the
+ * channel leaves the list at once and the selection moves on.
+ */
+
+/** Hears about every change, to pass it on to the window. */
+export class ChannelsListener extends Context.Service<
+  ChannelsListener,
+  { changed(view: ChannelsView): Effect.Effect<void> }
+>()("@zeke/desktop/ChannelsListener") {}
+
+/** What people read when a channels action goes wrong. No ids, codes or jargon. */
+export const notices = {
+  ...sessionNotices,
+  notAllowed: "Your role in this workspace does not allow that.",
+  nameTaken: "Another channel in this workspace already has this name.",
+  invalidName: channelNameRule,
+  personGone: "That person is no longer in this workspace, or not in this channel.",
+  notDone: "Zeke could not do that. Try again.",
+  channelGone: (channelName: string | undefined) =>
+    channelName === undefined
+      ? "You are no longer in that channel, or it no longer exists."
+      : `You are no longer in #${channelName}, or it no longer exists.`,
+  noLongerIn: (workspaceName: string) => `You are no longer in ${workspaceName}.`,
+} as const;
+
+/** The workspace's name for "You are no longer in …", when the rail had none. */
+const unnamedWorkspace = "this workspace";
+
+/** The notice for a refused action; `badRequest` is the one for a 400. */
+const noticeFor = (failure: ChannelsCallFailure, badRequest: string) => {
+  if (failure instanceof NotSignedIn) {
+    return notices.signInAgain;
+  }
+  if (failure instanceof WorkspaceActionNotAllowed) {
+    return notices.notAllowed;
+  }
+  if (failure instanceof ChannelNameTaken) {
+    return notices.nameTaken;
+  }
+  if (failure instanceof MemberNotFound) {
+    return notices.personGone;
+  }
+  if (failure instanceof InvalidWorkspaceRequest) {
+    return badRequest;
+  }
+  if (failure instanceof RequestNotEncoded) {
+    return notices.notDone;
+  }
+  return notices.unreachable;
+};
+
+const makeChannels = Effect.gen(function* () {
+  const accounts = yield* Accounts;
+  const workspaces = yield* Workspaces;
+  const server = yield* ServerApi;
+  const listener = yield* ChannelsListener;
+  const selectionFile = yield* ChannelSelectionFile;
+  // Loads started by a selection change run in the layer's scope.
+  const scope = yield* Effect.scope;
+
+  const state = yield* Ref.make<ChannelsState>(
+    noChannels(yield* readRememberedChannels(selectionFile)),
+  );
+  // Selection changes run one at a time, so the last applies the newest
+  // selection. Nothing that holds it calls another service's actions:
+  // those tell their followers, which would wait for it.
+  const followLock = yield* Semaphore.make(1);
+  // Choices are written one at a time, so the file ends with the last.
+  const writeLock = yield* Semaphore.make(1);
+
+  const view: Effect.Effect<ChannelsView> = Effect.gen(function* () {
+    const current = yield* Ref.get(state);
+    return { _tag: "ChannelsView", workspace: channelsForView(current), notice: current.notice };
+  });
+
+  const publish = view.pipe(Effect.flatMap((current) => listener.changed(current)));
+
+  // Every change goes through these, which tell the window.
+  const modifyState = <A>(modify: (current: ChannelsState) => readonly [A, ChannelsState]) =>
+    Ref.modify(state, modify).pipe(Effect.tap(() => publish));
+  const updateState = (update: (current: ChannelsState) => ChannelsState) =>
+    modifyState((current) => [undefined, update(current)] as const);
+  const setNotice = (notice: string | null) => updateState((current) => ({ ...current, notice }));
+
+  /** Asks `Accounts`, the one place that drops a token, to check the accounts again. */
+  const checkAccountsLater = Effect.forkIn(accounts.checkAccounts, scope).pipe(Effect.asVoid);
+
+  /**
+   * The workspace is gone for the person: it leaves the rail, the
+   * selection moves on, and the notice says why.
+   */
+  const workspaceGone = (session: SignedInSession, workspaceId: string, workspaceName: string) =>
+    Effect.gen(function* () {
+      yield* workspaces.workspaceGone(session, workspaceId);
+      yield* setNotice(notices.noLongerIn(workspaceName));
+    });
+
+  /**
+   * The channel is gone for the person: it leaves the lists, the selection
+   * moves on (see `selectedChannelId`), and the notice says why.
+   */
+  const channelGone = (channelId: string) =>
+    updateState((current) => ({
+      ...removeChannel(current, channelId),
+      notice: notices.channelGone(channelNameOf(current, channelId)),
+    }));
+
+  /**
+   * What every failed load does besides recording it: a workspace or
+   * channel that is gone is taken away, and a 401 asks for the accounts to
+   * be checked again. `finished` is the state the failure was recorded in,
+   * or `undefined` when the load was no longer the latest, which changes
+   * nothing.
+   */
+  const loadFailed = (
+    load: StartedChannelsLoad,
+    failure: ChannelsCallFailure,
+    finished: ChannelsState | undefined,
+    channelId?: string,
+  ) =>
+    Effect.gen(function* () {
+      if (finished === undefined) {
+        return;
+      }
+      if (failure instanceof WorkspaceNotFound) {
+        yield* workspaceGone(
+          { accountId: load.accountId, token: load.token },
+          load.workspaceId,
+          finished.target?.workspaceName ?? unnamedWorkspace,
+        );
+      }
+      if (failure instanceof ChannelNotFound && channelId !== undefined) {
+        yield* channelGone(channelId);
+      }
+      if (failure instanceof NotSignedIn) {
+        yield* checkAccountsLater;
+      }
+    });
+
+  /**
+   * Runs one load: sends `call`, then records its answer with `finish`
+   * while it is still the latest load of its list.
+   */
+  const runAnyLoad = <A>(
+    what: string,
+    load: StartedChannelsLoad,
+    call: Effect.Effect<ReadonlyArray<A>, ChannelsCallFailure>,
+    finish: (
+      current: ChannelsState,
+      load: number,
+      outcome: ChannelsLoadOutcome<A>,
+    ) => ChannelsState,
+    channelId?: string,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const answer = yield* call.pipe(Effect.result);
+      if (Result.isSuccess(answer)) {
+        yield* updateState((current) =>
+          finish(current, load.load, { kind: "loaded", list: answer.success }),
+        );
+        return;
+      }
+      yield* Effect.logWarning(`Loading ${what} failed: ${describeFailure(answer.failure)}`);
+      const finished = yield* modifyState((current) => {
+        const next = finish(current, load.load, { kind: "failed" });
+        return [next === current ? undefined : next, next] as const;
+      });
+      yield* loadFailed(load, answer.failure, finished, channelId);
+    });
+
+  const runLoad = (load: StartedChannelsLoad) =>
+    runAnyLoad(
+      "channels",
+      load,
+      server
+        .listChannels(load.token, load.workspaceId)
+        .pipe(Effect.map((answer) => answer.channels)),
+      finishLoad,
+    );
+
+  /** Loads the person's channels again, and waits for the answer. */
+  const reload = Effect.gen(function* () {
+    const started = yield* modifyState(startLoad);
+    if (started !== undefined) {
+      yield* runLoad(started);
+    }
+  });
+
+  /** Loads `channelId`'s people again, and waits for the answer. */
+  const reloadPeople = (channelId: string) =>
+    Effect.gen(function* () {
+      const started = yield* modifyState((current) => startPeopleLoad(current, channelId));
+      if (started === undefined) {
+        return;
+      }
+      yield* runAnyLoad(
+        "channel people",
+        started,
+        server
+          .listChannelMembers(started.token, started.workspaceId, channelId)
+          .pipe(Effect.map((answer) => answer.members)),
+        finishPeopleLoad,
+        channelId,
+      );
+    });
+
+  /**
+   * Follows the selection. `Workspaces` runs it inside each of its
+   * changes, so the load it starts runs in the background.
+   */
+  const selectionChanged = Effect.gen(function* () {
+    const workspacesView = yield* workspaces.view;
+    const sessions = yield* accounts.signedInSessions;
+    const selected = workspacesView.selected;
+    const started = yield* modifyState((current) => {
+      if (selected === null) {
+        return followSelection(current, null);
+      }
+      const workspace = workspacesView.accounts
+        .find((list) => list.accountId === selected.accountId)
+        ?.workspaces.find((candidate) => candidate.id === selected.workspaceId);
+      return followSelection(current, {
+        ...selected,
+        workspaceName: workspace?.name ?? unnamedWorkspace,
+        token: sessions.find((session) => session.accountId === selected.accountId)?.token,
+      });
+    });
+    if (started !== undefined) {
+      yield* Effect.forkIn(runLoad(started), scope);
+    }
+  }).pipe(Semaphore.withPermit(followLock));
+
+  /**
+   * The account's session for an action on the workspace on screen, or
+   * `undefined` after logging or showing why there is none. The window
+   * names the workspace, so a click that lands after the selection
+   * changed does nothing to the newly selected one.
+   */
+  const sessionFor = (accountId: string, workspaceId: string) =>
+    Effect.gen(function* () {
+      if (!isOnScreen(yield* Ref.get(state), accountId, workspaceId)) {
+        yield* Effect.logWarning(
+          "The window acted on a workspace that is not on screen; nothing was done.",
+        );
+        return undefined;
+      }
+      const lookup = yield* findSession(accounts, accountId);
+      if (lookup.found) {
+        return lookup.session;
+      }
+      yield* setNotice(lookup.notice);
+      return undefined;
+    });
+
+  /** Shows a refused action, and repairs what the refusal says is out of date. */
+  const actionFailed = (
+    session: SignedInSession,
+    workspaceId: string,
+    channelId: string | undefined,
+    failure: ChannelsCallFailure,
+    badRequest: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* Effect.logWarning(`A channels action failed: ${describeFailure(failure)}`);
+      const current = yield* Ref.get(state);
+      if (!isTarget(current, workspaceId, session.token)) {
+        // Another workspace is on screen by now; its lists are not touched.
+        return;
+      }
+      if (failure instanceof WorkspaceNotFound) {
+        yield* workspaceGone(
+          session,
+          workspaceId,
+          current.target?.workspaceName ?? unnamedWorkspace,
+        );
+        return;
+      }
+      if (failure instanceof ChannelNotFound && channelId !== undefined) {
+        yield* channelGone(channelId);
+        return;
+      }
+      if (failure instanceof NotSignedIn) {
+        yield* checkAccountsLater;
+      }
+      if (failure instanceof WorkspaceActionNotAllowed || failure instanceof MemberNotFound) {
+        // Something on screen was out of date: the person's own role, their
+        // channels, or the people of the channel the action named, who may
+        // have been removed from it or left the workspace meanwhile.
+        // Loading both again keeps a retry from failing the same way.
+        yield* reload;
+        // Each load waits for the server, and meanwhile the person may have
+        // switched workspace or opened another channel's people. So the
+        // state is read again after each: the people are loaded again only
+        // while this workspace is still on screen and the people shown are
+        // still this channel's, and the notice is shown only while this
+        // workspace is still on screen.
+        const afterReload = yield* Ref.get(state);
+        if (!isTarget(afterReload, workspaceId, session.token)) {
+          return;
+        }
+        if (channelId !== undefined && afterReload.people?.channelId === channelId) {
+          yield* reloadPeople(channelId);
+          if (!isTarget(yield* Ref.get(state), workspaceId, session.token)) {
+            return;
+          }
+        }
+      }
+      yield* setNotice(noticeFor(failure, badRequest));
+    });
+
+  /**
+   * Runs one action on the workspace on screen: clears the notice, sends
+   * `call` with the account's token, then runs `succeeded` with the
+   * answer, or shows the refusal. `channelId` is the channel it acts on,
+   * taken out of the list if the server says it is not there.
+   */
+  const act = <A>(
+    accountId: string,
+    workspaceId: string,
+    channelId: string | undefined,
+    call: (token: string) => Effect.Effect<A, ChannelsCallFailure>,
+    succeeded: (session: SignedInSession, answer: A) => Effect.Effect<void>,
+    badRequest: string = notices.notDone,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const session = yield* sessionFor(accountId, workspaceId);
+      if (session === undefined) {
+        return;
+      }
+      const answer = yield* call(session.token).pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* actionFailed(session, workspaceId, channelId, answer.failure, badRequest);
+        return;
+      }
+      yield* succeeded(session, answer.success);
+    });
+
+  /**
+   * An action's success step that puts the answer into the lists with
+   * `apply`, if they are still `workspaceId`'s, loaded with the token the
+   * action was sent with. Returns whether it did.
+   */
+  const applyAnswer = <A>(
+    session: SignedInSession,
+    workspaceId: string,
+    answer: A,
+    apply: (current: ChannelsState, answer: A) => ChannelsState,
+  ) =>
+    modifyState((current) =>
+      isTarget(current, workspaceId, session.token)
+        ? ([true, apply(current, answer)] as const)
+        : ([false, current] as const),
+    );
+
+  /**
+   * Remembers `channelId` as the person's choice in the workspace on
+   * screen, shows it, and writes the file. Only a choice, a create or a
+   * join calls this, never a load.
+   */
+  const remember = (accountId: string, workspaceId: string, channelId: string) =>
+    Effect.gen(function* () {
+      const remembered = yield* modifyState((current) => {
+        const next = rememberChannel(current.remembered, { accountId, workspaceId, channelId });
+        return [next, { ...current, remembered: next }] as const;
+      });
+      yield* writeRememberedChannels(selectionFile, remembered);
+    }).pipe(Semaphore.withPermit(writeLock));
+
+  const refresh = Effect.gen(function* () {
+    // The window calls this whenever it gets focus, so it shows no notice
+    // and leaves the one on screen alone: an account that cannot be used
+    // right now is shown elsewhere already.
+    const { target } = yield* Ref.get(state);
+    if (target?.token !== undefined) {
+      yield* reload;
+    }
+  });
+
+  const select = (accountId: string, workspaceId: string, channelId: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const current = yield* Ref.get(state);
+      if (!isOnScreen(current, accountId, workspaceId) || !isListed(current, channelId)) {
+        yield* Effect.logWarning(
+          "The window selected a channel that is not on screen; nothing was done.",
+        );
+        return;
+      }
+      yield* remember(accountId, workspaceId, channelId);
+      // Nothing is live yet, so opening a channel is a good moment to catch up.
+      yield* refresh;
+    });
+
+  const create = (
+    accountId: string,
+    workspaceId: string,
+    name: string,
+    visibility: ChannelVisibility,
+  ) =>
+    act(
+      accountId,
+      workspaceId,
+      undefined,
+      (token) => server.createChannel(token, workspaceId, { name, visibility }),
+      (session, channel: Channel) =>
+        Effect.gen(function* () {
+          if (yield* applyAnswer(session, workspaceId, channel, addChannel)) {
+            yield* remember(accountId, workspaceId, channel.id);
+            yield* reload;
+          }
+        }),
+      notices.invalidName,
+    );
+
+  const rename = (accountId: string, workspaceId: string, channelId: string, name: string) =>
+    act(
+      accountId,
+      workspaceId,
+      channelId,
+      (token) => server.renameChannel(token, workspaceId, channelId, name),
+      (session, channel: Channel) =>
+        Effect.gen(function* () {
+          if (yield* applyAnswer(session, workspaceId, channel, replaceChannel)) {
+            yield* reload;
+          }
+        }),
+      notices.invalidName,
+    );
+
+  const browse = (accountId: string, workspaceId: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const session = yield* sessionFor(accountId, workspaceId);
+      if (session === undefined) {
+        return;
+      }
+      const started = yield* modifyState(startBrowseLoad);
+      if (started === undefined) {
+        return;
+      }
+      const loadPublic = runAnyLoad(
+        "public channels",
+        started,
+        server
+          .listPublicChannels(started.token, started.workspaceId)
+          .pipe(Effect.map((answer) => answer.channels)),
+        finishBrowseLoad,
+      );
+      // The person's own list too, so Join and Open agree with it.
+      yield* Effect.all([loadPublic, reload], { concurrency: "unbounded", discard: true });
+    });
+
+  const join = (accountId: string, workspaceId: string, channelId: string) =>
+    act(
+      accountId,
+      workspaceId,
+      channelId,
+      (token) => server.joinChannel(token, workspaceId, channelId),
+      (session, answer) =>
+        Effect.gen(function* () {
+          if (yield* applyAnswer(session, workspaceId, answer.channels, setChannels)) {
+            yield* remember(accountId, workspaceId, channelId);
+          }
+        }),
+    );
+
+  const leave = (accountId: string, workspaceId: string, channelId: string) =>
+    act(
+      accountId,
+      workspaceId,
+      channelId,
+      (token) => server.leaveChannel(token, workspaceId, channelId),
+      // The answer no longer lists the channel, so the selection moves on
+      // by itself. Browse still lists a public one; it loads again when it
+      // next opens.
+      (session, answer) =>
+        applyAnswer(session, workspaceId, answer.channels, setChannels).pipe(Effect.asVoid),
+    );
+
+  const loadPeople = (accountId: string, workspaceId: string, channelId: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const session = yield* sessionFor(accountId, workspaceId);
+      if (session === undefined) {
+        return;
+      }
+      yield* reloadPeople(channelId);
+    });
+
+  const addPerson = (accountId: string, workspaceId: string, channelId: string, userId: string) =>
+    act(
+      accountId,
+      workspaceId,
+      channelId,
+      (token) => server.addChannelMember(token, workspaceId, channelId, userId),
+      (session, answer) =>
+        applyAnswer(session, workspaceId, answer.members, (current, members) =>
+          setPeople(current, channelId, members),
+        ).pipe(Effect.asVoid),
+    );
+
+  const removePerson = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    userId: string,
+  ) =>
+    act(
+      accountId,
+      workspaceId,
+      channelId,
+      (token) => server.removeChannelMember(token, workspaceId, channelId, userId),
+      (session, answer) =>
+        applyAnswer(session, workspaceId, answer.members, (current, members) =>
+          setPeople(current, channelId, members),
+        ).pipe(Effect.asVoid),
+    );
+
+  // Follow every selection change from now on, starting with the current one.
+  yield* workspaces.follow(selectionChanged);
+  yield* selectionChanged;
+
+  return Channels.of({
+    view,
+    refresh,
+    select,
+    create,
+    rename,
+    browse,
+    join,
+    leave,
+    loadPeople,
+    addPerson,
+    removePerson,
+  });
+});
+
+export class Channels extends Context.Service<
+  Channels,
+  {
+    readonly view: Effect.Effect<ChannelsView>;
+    /**
+     * Loads the person's channels in the selected workspace again. It shows
+     * no notice, since the window calls it whenever it gets focus.
+     */
+    readonly refresh: Effect.Effect<void>;
+    /** Shows a channel the person is in, remembers it, and loads the list again. */
+    select(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
+    /** Creates a channel with the person in it, and selects it. */
+    create(
+      accountId: string,
+      workspaceId: string,
+      name: string,
+      visibility: ChannelVisibility,
+    ): Effect.Effect<void>;
+    rename(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      name: string,
+    ): Effect.Effect<void>;
+    /** Loads the workspace's public channels, and the person's own, for Browse. */
+    browse(accountId: string, workspaceId: string): Effect.Effect<void>;
+    /** The person joins a public channel, and it is selected. */
+    join(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
+    /** The person leaves a channel; the selection moves on. */
+    leave(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
+    /** Loads the people of a channel. */
+    loadPeople(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
+    addPerson(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      userId: string,
+    ): Effect.Effect<void>;
+    removePerson(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      userId: string,
+    ): Effect.Effect<void>;
+  }
+>()("@zeke/desktop/Channels") {
+  static readonly layer = Layer.effect(Channels, makeChannels);
+}
