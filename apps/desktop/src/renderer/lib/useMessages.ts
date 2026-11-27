@@ -7,11 +7,7 @@ import type { AccountWorkspace } from "./workspaces.ts";
 export type ChannelMessages = NonNullable<MessagesViewEncoded["channel"]>;
 export type MessageEntry = ChannelMessages["messages"][number];
 
-/**
- * The messages of the channel on screen. Unlike the other controllers,
- * `act` resolves to the view the call answered with, because the text box
- * reads it to know whether its message was saved.
- */
+/** The messages of the channel on screen. */
 export interface MessagesController extends MainProcessView<MessagesViewEncoded> {
   /**
    * Asks the main process to open a link from a message in the system

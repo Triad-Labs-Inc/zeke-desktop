@@ -26,7 +26,10 @@ export const MessageView = Schema.Struct({
   sequence: Schema.Int,
   /** `null` when the account that wrote it no longer exists. */
   author: Schema.NullOr(MessageAuthorView),
-  /** Whether the account looking at the window wrote it. */
+  /**
+   * Whether the account looking at the window wrote it. The list goes to
+   * the bottom for the person's own new message.
+   */
   isOwn: Schema.Boolean,
   /**
    * The Markdown exactly as it was sent. Other people wrote it: the window
@@ -99,6 +102,7 @@ export const ChannelMessagesView = Schema.Struct({
 });
 
 export type ChannelMessagesView = typeof ChannelMessagesView.Type;
+export type ChannelMessagesViewEncoded = typeof ChannelMessagesView.Encoded;
 
 /**
  * Everything the window needs to draw the messages of the channel on

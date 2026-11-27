@@ -8,7 +8,8 @@
  *
  * A link may be opened when its text is an absolute `http:`, `https:` or
  * `mailto:` URL written plainly, with nothing that could make it look like
- * a different address than the one it opens.
+ * a different address than the one it opens, and, for `mailto:`, nothing
+ * that could make the mail program do more than start a message.
  */
 
 /** The longest link text accepted, and the longest normalised URL returned. */
@@ -38,14 +39,23 @@ const forbiddenCharacter = /[\s\p{Cc}\p{Cf}\\]/u;
 const typedScheme = /^([A-Za-z][A-Za-z0-9+.-]*):/;
 
 /**
+ * The only query parameters a `mailto:` link may carry, lowercase. Some
+ * mail programs read others, such as `attach` or `attachment`, as a local
+ * file to attach, which would let a message mail one of the person's files
+ * away with one click. So any other parameter refuses the whole link.
+ */
+const allowedMailtoParameters = new Set(["subject", "body", "cc", "bcc"]);
+
+/**
  * The normalised URL (`new URL(text).href`) when `text` may be opened as a
  * link, else `undefined`. See the top of this file for the rule. Refused:
  * any scheme but `http:`, `https:` and `mailto:` (so `javascript:`,
  * `data:`, `file:`, `blob:` and the app's own `zeke-desktop:` in any case),
  * relative and protocol-relative text, `http(s)` text that does not start
  * with `scheme://` or has no host, a user name or password
- * (`https://google.com@evil.example` opens `evil.example`), and text
- * longer than {@link linkUrlMaxLength}.
+ * (`https://google.com@evil.example` opens `evil.example`), a `mailto:`
+ * query parameter other than those in {@link allowedMailtoParameters}, and
+ * text longer than {@link linkUrlMaxLength}.
  */
 export const safeLinkUrl = (text: string): string | undefined => {
   if (text.length === 0 || text.length > linkUrlMaxLength) {
@@ -90,8 +100,16 @@ export const safeLinkUrl = (text: string): string | undefined => {
   if (isWeb && url.hostname === "") {
     return undefined;
   }
-  if (scheme === "mailto:" && url.pathname === "") {
-    return undefined;
+  if (scheme === "mailto:") {
+    if (url.pathname === "") {
+      return undefined;
+    }
+    // `searchParams` decodes the names, so `%61ttach` is read as `attach`.
+    for (const name of url.searchParams.keys()) {
+      if (!allowedMailtoParameters.has(name.toLowerCase())) {
+        return undefined;
+      }
+    }
   }
   // Normalising can lengthen the text, for example by percent-encoding.
   if (url.href.length > linkUrlMaxLength) {

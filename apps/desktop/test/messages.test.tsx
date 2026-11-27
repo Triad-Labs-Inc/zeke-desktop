@@ -156,6 +156,26 @@ const textBox = (name = "general") =>
 const sendCalls = (zeke: ReturnType<typeof stubZeke>) =>
   zeke.messageCalls.filter((call) => call.name === "sendMessage");
 
+/**
+ * Makes `sendMessage` wait, as a slow server would: each call is recorded
+ * like the others, and answers with the view passed to `answer`.
+ */
+function holdSends(zeke: ReturnType<typeof stubZeke>) {
+  const waiting: Array<(view: MessagesViewEncoded) => void> = [];
+  window.zeke.sendMessage = (accountId, workspaceId, channelId, text) => {
+    zeke.messageCalls.push({
+      name: "sendMessage",
+      arguments: [accountId, workspaceId, channelId, text],
+    });
+    return new Promise((resolve) => waiting.push(resolve));
+  };
+  return {
+    answer: (view: MessagesViewEncoded) => {
+      for (const resolve of waiting.splice(0)) resolve(view);
+    },
+  };
+}
+
 /*
  * jsdom has no layout. The message list's scroller gets a scroll height,
  * a client height and a scroll position the test controls, clamped as a
@@ -634,6 +654,146 @@ describe("The text box", () => {
     // Changed text is a new message: the old problem no longer applies.
     await user.type(box, "!");
     expect(within(main()).queryByText(problem)).toBeNull();
+  });
+
+  it("sends once on a double Enter before the main process says it is sending", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+    });
+    const held = holdSends(zeke);
+    const user = userEvent.setup();
+    render(<App />);
+    const box = await textBox();
+    await user.type(box, "Once");
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(sendCalls(zeke).map((call) => call.arguments.at(-1))).toEqual(["Once"]);
+    expect(box.value).toBe("Once");
+    expect(box.readOnly).toBe(true);
+
+    await act(async () => held.answer(messagesView()));
+    expect(box.value).toBe("");
+    expect(box.readOnly).toBe(false);
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("empties when a load finds a message saved whose answer was lost", async () => {
+    const problem = "Zeke could not reach the server. Try again.";
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+      answerMessages: {
+        sendMessage: messagesView({ unsent: { text: "Lost", status: "failed", problem } }),
+        // The window gets focus; the reload shows the message saved after all.
+        refreshMessages: messagesView({ messages: [message(1, now.toISOString(), ada, "Lost")] }),
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const box = await textBox();
+    await user.type(box, "Lost{Enter}");
+    expect(await within(main()).findByText(problem)).toBeTruthy();
+    expect(box.value).toBe("Lost");
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(box.value).toBe(""));
+    expect(within(main()).queryByText(problem)).toBeNull();
+    expect(within(main()).getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    await user.keyboard("{Enter}");
+    expect(sendCalls(zeke)).toHaveLength(1);
+  });
+
+  it("does not bring back a message saved while another channel was on screen", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+    });
+    const held = holdSends(zeke);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await textBox(), "Sent from general{Enter}");
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ unsent: { text: "Sent from general", status: "sending", problem: null } }),
+      ),
+    );
+    // The person opens #design while the message is on its way, and it is saved.
+    act(() => zeke.pushChannels(channelsView(design)));
+    act(() => zeke.pushMessages(messagesView({}, design)));
+    expect((await textBox("design")).value).toBe("");
+    await act(async () => held.answer(messagesView({}, design)));
+
+    // Back in general, the message is in the list, and not in the text box.
+    act(() => zeke.pushChannels(channelsView(general)));
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ messages: [message(1, now.toISOString(), ada, "Sent from general")] }),
+      ),
+    );
+    const box = await textBox();
+    expect(box.value).toBe("");
+    expect(within(main()).getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    await user.click(box);
+    await user.keyboard("{Enter}");
+    expect(sendCalls(zeke)).toHaveLength(1);
+  });
+
+  it("brings back a message that failed while another channel was on screen", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+    });
+    const held = holdSends(zeke);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await textBox(), "Try later{Enter}");
+    act(() => zeke.pushChannels(channelsView(design)));
+    act(() => zeke.pushMessages(messagesView({}, design)));
+    await act(async () => held.answer(messagesView({}, design)));
+
+    act(() => zeke.pushChannels(channelsView(general)));
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ unsent: { text: "Try later", status: "failed", problem: "Not sent." } }),
+      ),
+    );
+    const box = await textBox();
+    expect(box.value).toBe("Try later");
+    expect(within(main()).getByText("Not sent.")).toBeTruthy();
+  });
+
+  it("keeps the person's edit of a failed message when a load finds the original saved", async () => {
+    const problem = "Zeke could not reach the server. Try again.";
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ unsent: { text: "Draft", status: "failed", problem } }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const box = await textBox();
+    await waitFor(() => expect(box.value).toBe("Draft"));
+    await user.type(box, " two");
+    act(() =>
+      zeke.pushMessages(messagesView({ messages: [message(1, now.toISOString(), ada, "Draft")] })),
+    );
+    expect(box.value).toBe("Draft two");
   });
 
   it("keeps the text read-only while it is being sent, and empties once saved", async () => {

@@ -164,6 +164,30 @@ const holdAnswer = (world: TestWorld, path: string) => {
   return { release: () => release.resolve(), held: () => held };
 };
 
+/**
+ * Holds the `GET` requests to `path` until released; `release("fail")`
+ * then fails them like a network error. Sends go through.
+ */
+const holdGets = (world: TestWorld, path: string) => {
+  const answering = world.server.answer;
+  const release = Promise.withResolvers<"answer" | "fail">();
+  let held = 0;
+  world.server.answer = async (input, init) => {
+    if ((init?.method ?? "GET") !== "GET" || requestUrl(input).pathname !== path) {
+      return answering(input, init);
+    }
+    held += 1;
+    if ((await release.promise) === "fail") {
+      throw new TypeError("fetch failed");
+    }
+    return answering(input, init);
+  };
+  return {
+    release: (how: "answer" | "fail" = "answer") => release.resolve(how),
+    held: () => held,
+  };
+};
+
 describe("Loading the messages", () => {
   it.effect("loads the channel on screen with the account's token, and follows it", () =>
     Effect.gen(function* () {
@@ -385,6 +409,63 @@ describe("Sending a message", () => {
         textsOf(current)?.includes("Yes, *here*"),
       );
       assert.isNull(firstWithMessage?.channel?.unsent);
+    }),
+  );
+
+  it.effect(
+    "shows a message that continues the list at once, and loads the newest page after",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general } = adaWorld();
+        const path = messagesPath(engine, general.id);
+        const [shown, after] = yield* run(world, (messages) =>
+          Effect.gen(function* () {
+            // The reload after the send does not answer until released, so
+            // the send can finish only if it does not wait for it.
+            const held = holdGets(world, path);
+            yield* messages.send(ada.id, engine, general.id, "Right after");
+            const view = yield* messages.view;
+            yield* waitForMessages(() => held.held() === 1);
+            held.release();
+            yield* waitForMessages(() => world.server.requests.at(-1)?.method === "GET");
+            yield* settle;
+            return [view, yield* messages.view] as const;
+          }),
+        );
+        assert.deepStrictEqual(sequencesOf(shown), [1, 2, 3]);
+        assert.isNull(shown.channel?.unsent);
+        assert.deepStrictEqual(sequencesOf(after), [1, 2, 3]);
+        assert.strictEqual(after.channel?.status, "loaded");
+      }),
+  );
+
+  it.effect("loads the newest page first when others posted, and clears the text if it fails", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const path = messagesPath(engine, general.id);
+      const [during, after] = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          messageRoutes.post(general, grace, "Meanwhile");
+          const held = holdGets(world, path);
+          const sending = yield* Effect.forkChild(
+            messages.send(ada.id, engine, general.id, "After a gap"),
+          );
+          yield* waitForMessages(() => held.held() === 1);
+          const view = yield* messages.view;
+          held.release("fail");
+          yield* Fiber.join(sending);
+          return [view, yield* messages.view] as const;
+        }),
+      );
+      // While the reload is out, the message is not shown alone, in place of the list.
+      assert.deepStrictEqual(sequencesOf(during), [1, 2]);
+      assert.strictEqual(during.channel?.unsent?.status, "sending");
+      // The reload failed, but the message is saved: no longer unsent, and
+      // the list follows the rule for a gap (only the new message, with
+      // older ones to load).
+      assert.isNull(after.channel?.unsent);
+      assert.deepStrictEqual(sequencesOf(after), [4]);
+      assert.isTrue(after.channel?.hasOlder);
     }),
   );
 

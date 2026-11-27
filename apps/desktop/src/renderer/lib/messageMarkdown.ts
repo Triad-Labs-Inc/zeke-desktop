@@ -184,6 +184,12 @@ function addParagraph(
  * Lookup tables built once per message, so no search has to walk the text
  * again: for each position, where the next character of a kind is (or the
  * text's length when there is none), and the runs of backticks.
+ *
+ * All of it is read-only except each backtick run list's `searchedUpTo`, a
+ * cursor that only moves forward. That is correct because the parser asks
+ * for closing backticks at ever later positions, in one pass over the
+ * text, so a run left behind is never needed again; it is what keeps
+ * text full of backticks linear.
  */
 type Tables = {
   source: string;
@@ -195,10 +201,10 @@ type Tables = {
   nextUrlEnd: Int32Array;
   /**
    * Every run of backticks, by its length: where each run starts, in order,
-   * and how many of them a search has already passed. Searches only move
-   * forward, so each run is passed once.
+   * and `searchedUpTo`, the forward-only cursor: how many of those runs the
+   * searches so far have moved past.
    */
-  backtickRuns: Map<number, { starts: number[]; passed: number }>;
+  backtickRuns: Map<number, { starts: number[]; searchedUpTo: number }>;
 };
 
 function buildTables(source: string): Tables {
@@ -240,7 +246,7 @@ function buildTables(source: string): Tables {
     const runLength = index - start;
     const runs = tables.backtickRuns.get(runLength);
     if (runs === undefined) {
-      tables.backtickRuns.set(runLength, { starts: [start], passed: 0 });
+      tables.backtickRuns.set(runLength, { starts: [start], searchedUpTo: 0 });
     } else {
       runs.starts.push(start);
     }
@@ -270,14 +276,6 @@ function parseInlines(
 ): MessageInline[] {
   const { source } = tables;
   const tokens: Token[] = [];
-  const pushText = (text: string) => {
-    const last = tokens.at(-1);
-    if (last?.kind === "text") {
-      last.text += text;
-    } else {
-      tokens.push({ kind: "text", text });
-    }
-  };
 
   let index = from;
   while (index < to) {
@@ -288,7 +286,7 @@ function parseInlines(
       while (end < to && !special.has(source[end]!)) {
         end += 1;
       }
-      pushText(source.slice(index, end));
+      appendText(tokens, source.slice(index, end));
       index = end;
       continue;
     }
@@ -296,10 +294,10 @@ function parseInlines(
     if (character === "\\") {
       const next = source[index + 1];
       if (index + 1 < to && next !== undefined && escapable.has(next)) {
-        pushText(next);
+        appendText(tokens, next);
         index += 2;
       } else {
-        pushText("\\");
+        appendText(tokens, "\\");
         index += 1;
       }
       continue;
@@ -313,7 +311,7 @@ function parseInlines(
       const runLength = runEnd - index;
       const closing = findClosingBackticks(tables, index, runLength, to);
       if (closing === undefined) {
-        pushText(source.slice(index, runEnd));
+        appendText(tokens, source.slice(index, runEnd));
         index = runEnd;
       } else {
         tokens.push({
@@ -332,7 +330,7 @@ function parseInlines(
       }
       const marker = readMarker(source, index, runEnd, from, to);
       if (marker === undefined) {
-        pushText(source.slice(index, runEnd));
+        appendText(tokens, source.slice(index, runEnd));
       } else {
         tokens.push(marker);
       }
@@ -343,11 +341,11 @@ function parseInlines(
     if (character === "[") {
       const link = allowLinks ? readLink(tables, index, to) : undefined;
       if (link === undefined) {
-        pushText("[");
+        appendText(tokens, "[");
         index += 1;
       } else if (link.url === undefined) {
         // A refused url: the whole `[label](url)` stays as typed.
-        pushText(source.slice(index, link.end));
+        appendText(tokens, source.slice(index, link.end));
         index = link.end;
       } else {
         const children = parseInlines(tables, index + 1, link.labelEnd, false);
@@ -360,12 +358,12 @@ function parseInlines(
     // "h" or "H": perhaps a bare URL.
     const bare = allowLinks ? readBareUrl(source, index, from, to) : undefined;
     if (bare === undefined) {
-      pushText(character);
+      appendText(tokens, character);
       index += 1;
     } else {
       const typed = source.slice(index, bare.end);
       if (bare.url === undefined) {
-        pushText(typed);
+        appendText(tokens, typed);
       } else {
         tokens.push({
           kind: "piece",
@@ -394,10 +392,13 @@ function findClosingBackticks(
   if (runs === undefined) {
     return undefined;
   }
-  while (runs.passed < runs.starts.length && runs.starts[runs.passed]! < start + runLength) {
-    runs.passed += 1;
+  while (
+    runs.searchedUpTo < runs.starts.length &&
+    runs.starts[runs.searchedUpTo]! < start + runLength
+  ) {
+    runs.searchedUpTo += 1;
   }
-  const closing = runs.starts[runs.passed];
+  const closing = runs.starts[runs.searchedUpTo];
   const limit = Math.min(tables.nextNewline[start]!, to);
   if (closing === undefined || closing + runLength > limit) {
     return undefined;
@@ -609,13 +610,16 @@ function emphasis(marker: string, children: MessageInline[]): MessageInline {
   return { kind: "italic", children };
 }
 
-/** Adds text, joining it to the text before it so the tree stays small. */
-function appendText(children: MessageInline[], text: string) {
-  const last = children.at(-1);
+/**
+ * Adds text to a list of pieces or tokens, joining it to the text before
+ * it so the tree stays small.
+ */
+function appendText(list: Array<MessageInline | Token>, text: string) {
+  const last = list.at(-1);
   if (last?.kind === "text") {
     last.text += text;
   } else {
-    children.push({ kind: "text", text });
+    list.push({ kind: "text", text });
   }
 }
 

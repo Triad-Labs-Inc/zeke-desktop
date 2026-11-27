@@ -403,7 +403,7 @@ describe("sending a message", () => {
               400,
               InvalidWorkspaceRequest,
             );
-            assert.include(refused.message, "1 to 10000 characters");
+            assert.include(refused.message, "1 to 10,000 characters");
           }
           const notJson = yield* team.fetch(path, {
             method: "POST",

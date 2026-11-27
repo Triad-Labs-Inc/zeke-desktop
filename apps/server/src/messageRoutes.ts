@@ -3,6 +3,7 @@ import {
   InvalidWorkspaceRequest,
   type Message,
   MessagePage,
+  formatCharacterCount,
   messageMaxLength,
   messagePageMaxLimit,
   messagePageSize,
@@ -12,11 +13,9 @@ import {
 import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { Auth } from "./Auth.ts";
-import { Channels } from "./Channels.ts";
 import { answerFailures, decodeJsonBody, privateResponse } from "./jsonRoutes.ts";
 import { Messages } from "./Messages.ts";
-import { Workspaces } from "./Workspaces.ts";
+import { signedInAccess } from "./signedInRequests.ts";
 
 /**
  * The message routes, under `/api/workspaces/<id>/channels/<channelId>`;
@@ -51,7 +50,7 @@ const encodeMessageSent = HttpServerResponse.schemaJson(MessageSent);
 const maxMessageBodySize = ByteSize.kibibytes(64);
 
 const invalidSendRequest = new InvalidWorkspaceRequest({
-  message: `Send JSON like { "clientMessageId": "<a new random uuid>", "text": "…" } with a text of 1 to ${messageMaxLength} characters that is not only whitespace and holds no NUL character or lone surrogate.`,
+  message: `Send JSON like { "clientMessageId": "<a new random uuid>", "text": "…" } with a text of 1 to ${formatCharacterCount(messageMaxLength)} characters that is not only whitespace and holds no NUL character or lone surrogate.`,
 });
 
 const invalidPageRequest = new InvalidWorkspaceRequest({
@@ -133,18 +132,10 @@ const messagePageResponse = (page: ChannelMessagePage) =>
     privateResponse,
   );
 
-/** Sign-in, membership, then the channel check for the channel the path names. */
-const signedInAccess = (rawWorkspaceId: string, channelId: string) =>
-  Effect.gen(function* () {
-    const user = yield* (yield* Auth).currentUser;
-    const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
-    return yield* (yield* Channels).accessTo(member, channelId);
-  });
-
 /** `POST /api/workspaces/<id>/channels/<channelId>/messages`. */
-const sendMessage = (rawWorkspaceId: string, channelId: string) =>
+const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
-    const access = yield* signedInAccess(rawWorkspaceId, channelId);
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
     const body = yield* decodeJsonBody(SendMessageRequest, invalidSendRequest, {
       maxBodySize: maxMessageBodySize,
     });
@@ -160,9 +151,9 @@ const sendMessage = (rawWorkspaceId: string, channelId: string) =>
   });
 
 /** `GET /api/workspaces/<id>/channels/<channelId>/messages`, with its query. */
-const listMessages = (rawWorkspaceId: string, channelId: string) =>
+const listMessages = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
-    const access = yield* signedInAccess(rawWorkspaceId, channelId);
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
     const request = yield* HttpServerRequest.HttpServerRequest;
     const query = readPageQuery(new URL(request.originalUrl).searchParams);
     if (query === undefined) {
@@ -178,11 +169,11 @@ const listMessages = (rawWorkspaceId: string, channelId: string) =>
 
 /**
  * The route for `method` on `…/channels/<channelId>/messages`, with its
- * failures answered, or `undefined` when there is none. `channelId` is
- * already percent-decoded.
+ * failures answered, or `undefined` when there is none. `rawChannelId` is
+ * already percent-decoded, and not yet checked.
  */
-export const routeMessages = (method: string, workspaceId: string, channelId: string) => {
-  if (method === "GET") return answerFailures(listMessages(workspaceId, channelId));
-  if (method === "POST") return answerFailures(sendMessage(workspaceId, channelId));
+export const routeMessages = (method: string, rawWorkspaceId: string, rawChannelId: string) => {
+  if (method === "GET") return answerFailures(listMessages(rawWorkspaceId, rawChannelId));
+  if (method === "POST") return answerFailures(sendMessage(rawWorkspaceId, rawChannelId));
   return undefined;
 };

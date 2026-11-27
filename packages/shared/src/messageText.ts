@@ -39,6 +39,10 @@ export const messageTextProblem = (text: string): MessageTextProblem | undefined
   }
   return undefined;
 };
-
-/** Whether `text` can be sent as a message, exactly as the server checks it. */
-export const isMessageText = (text: string) => messageTextProblem(text) === undefined;
+/**
+ * A number of characters as the English sentences about messages write it,
+ * with a comma between thousands: "10,000". It does not follow the
+ * computer's locale, because the sentence around it is English.
+ */
+export const formatCharacterCount = (count: number) =>
+  String(count).replace(/\B(?=(\d{3})+$)/g, ",");

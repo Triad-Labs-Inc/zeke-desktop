@@ -1,12 +1,4 @@
-import {
-  memo,
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-} from "react";
+import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { formatTime, initials, layoutMessages } from "../lib/messageGroups.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { type ChannelMessages, type MessagesController, messagesOf } from "../lib/useMessages.ts";
@@ -28,14 +20,11 @@ export function ChannelMessages({
   channel,
   messages,
   canPost,
-  ownSendRef,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   messages: MessagesController;
   canPost: boolean;
-  /** Set by the text box while the person's own message is on its way; see `MessageList`. */
-  ownSendRef: RefObject<boolean>;
 }) {
   const view = messagesOf(messages, entry, channel);
   if (view === undefined || (view.status === "loading" && view.messages.length === 0)) {
@@ -62,15 +51,7 @@ export function ChannelMessages({
       </Centered>
     );
   }
-  return (
-    <MessageList
-      entry={entry}
-      channel={channel}
-      view={view}
-      messages={messages}
-      ownSendRef={ownSendRef}
-    />
-  );
+  return <MessageList entry={entry} channel={channel} view={view} messages={messages} />;
 }
 
 function Centered({ children }: { children: ReactNode }) {
@@ -137,8 +118,9 @@ const scrollToBottom = (scroller: HTMLElement) => {
  *
  * - When the messages first appear, it shows the newest at the bottom.
  * - When messages are added at the bottom (a send, a reload), it stays at
- *   the bottom if it was there, and always after the person's own send
- *   (`ownSendRef`). Someone who scrolled up to read is not moved.
+ *   the bottom if it was there, and always when the new last message is
+ *   the person's own (`isOwn`). Someone who scrolled up to read is not
+ *   moved by others' messages.
  * - When older messages are added at the top, the message the person was
  *   looking at stays where it was: the scroll position moves by exactly
  *   the height that was added above. That is done here, by hand, and the
@@ -165,13 +147,11 @@ function MessageList({
   channel,
   view,
   messages,
-  ownSendRef,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   view: ChannelMessages;
   messages: MessagesController;
-  ownSendRef: RefObject<boolean>;
 }) {
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -188,7 +168,9 @@ function MessageList({
   // messages change, which every load and push does.
   const layout = useMemo(() => layoutMessages(view.messages), [view.messages]);
   const firstId = view.messages[0]?.id;
-  const lastId = view.messages.at(-1)?.id;
+  const last = view.messages.at(-1);
+  const lastId = last?.id;
+  const lastIsOwn = last?.isOwn ?? false;
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -209,14 +191,14 @@ function MessageList({
       }
     }
     if (before.lastId !== undefined && lastId !== before.lastId) {
-      if (was.atBottom || ownSendRef.current) {
+      // The person's own new message is shown even if they had scrolled up.
+      if (was.atBottom || lastIsOwn) {
         scrollToBottom(element);
       }
-      ownSendRef.current = false;
     }
     shown.current = { firstId, lastId };
     snapshot.current = measure(element);
-  }, [view.messages, firstId, lastId, ownSendRef]);
+  }, [view.messages, firstId, lastId, lastIsOwn]);
 
   // A row drawn for the first time, a code block, a font that loads late or
   // a window resized all change heights without a new message: someone at

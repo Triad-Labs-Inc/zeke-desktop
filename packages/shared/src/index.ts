@@ -43,7 +43,7 @@ export {
   SendMessageRequest,
 } from "./Messages.ts";
 export {
-  isMessageText,
+  formatCharacterCount,
   messageMaxLength,
   messageTextProblem,
   type MessageTextProblem,
@@ -91,6 +91,7 @@ export {
 } from "./DesktopChannels.ts";
 export {
   ChannelMessagesView,
+  type ChannelMessagesViewEncoded,
   MessageAuthorView,
   MessagesView,
   type MessagesViewEncoded,

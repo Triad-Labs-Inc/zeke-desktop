@@ -163,9 +163,8 @@ export type MessagesChannel = (typeof messagesChannels)[number];
  * whole `WorkspacesView`, members calls with the whole `MembersView`,
  * channels calls with the whole `ChannelsView`, messages calls with the
  * whole `MessagesView` and join calls with the whole `JoinView`. None ever
- * holds a token, and none
- * holds an invite code except the `MembersView`'s one link just created.
- * Problems arrive in the view's `notice`.
+ * holds a token, and none holds an invite code except the `MembersView`'s
+ * one link just created. Problems arrive in the view's `notice`.
  *
  * Every members call that changes something names the workspace it acts
  * on, as the view's `workspace.accountId` and `workspace.workspaceId`; it
@@ -359,11 +358,11 @@ export interface ZekeApi {
     channelId: string,
   ): Promise<MessagesViewEncoded>;
   /**
-   * Sends `text` (Markdown, 1 to 10,000 characters, not only spaces; see
-   * `messageText.ts`) to the channel on screen. While it is out, and after
-   * it failed, it is `channel.unsent`. Sending the same text again after a
-   * failure is the retry: it can never post the message twice. A send
-   * while one is out in this channel does nothing.
+   * Sends `text` (Markdown, 1 to `messageMaxLength` characters, not only
+   * spaces; see `messageText.ts`) to the channel on screen. While it is
+   * out, and after it failed, it is `channel.unsent`. Sending the same text
+   * again after a failure is the retry: it can never post the message
+   * twice. A send while one is out in this channel does nothing.
    */
   sendMessage(
     accountId: string,

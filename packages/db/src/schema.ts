@@ -393,10 +393,9 @@ export const channelMembers = pgTable(
  * or deletes a message, so there is no `updated_at`. Deleting the channel
  * (through its workspace) deletes its messages.
  *
- * `sequence` is the message's place in its channel, 1 for the first and
- * then one more each time, with no gaps. `sendMessage` in `messages.ts`
- * gives it out under the channel row's lock; the unique constraint and the
- * CHECK below hold the shape whatever a future bug tries.
+ * `sequence` is the message's place in its channel, 1, 2, 3 with no gaps:
+ * `sendMessage` in `messages.ts` says how it is given out, and why it is
+ * not a Postgres sequence.
  *
  * `author_user_id` is set to null when that user is deleted, and there is
  * deliberately no foreign key to `channel_members` or `workspace_members`:

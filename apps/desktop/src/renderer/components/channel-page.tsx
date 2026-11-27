@@ -66,9 +66,6 @@ export function ChannelPage({
   notices: ReactNode;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  // Set by the text box while the person's own message is on its way, so
-  // the list scrolls to it even if the person had scrolled up.
-  const ownSendRef = useRef(false);
   const focusHeading = () => heading.current;
   const shown = channelsOf(channels, entry);
   const channel = selectedChannelOf(shown);
@@ -142,7 +139,6 @@ export function ChannelPage({
             channel={channel}
             messages={messages}
             canPost={canPostInChannel(channel)}
-            ownSendRef={ownSendRef}
           />
           {canPostInChannel(channel) ? (
             <MessageComposer
@@ -150,7 +146,6 @@ export function ChannelPage({
               entry={entry}
               channel={channel}
               messages={messages}
-              ownSendRef={ownSendRef}
             />
           ) : (
             <ReadingBar entry={entry} channel={channel} channels={channels} />

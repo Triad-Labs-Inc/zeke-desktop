@@ -48,7 +48,7 @@ import {
   startBrowseLoad,
   startLoad,
   startPeopleLoad,
-  viewChannel as startViewing,
+  startViewingChannel,
 } from "./channelLists.ts";
 
 /**
@@ -505,11 +505,11 @@ const makeChannels = Effect.gen(function* () {
         );
         return;
       }
-      const viewing = yield* modifyState((current) => {
-        const next = startViewing(current, channelId);
+      const started = yield* modifyState((current) => {
+        const next = startViewingChannel(current, channelId);
         return next === undefined ? ([false, current] as const) : ([true, next] as const);
       });
-      if (!viewing) {
+      if (!started) {
         yield* Effect.logWarning(
           "The window asked to view a channel that Browse does not offer; nothing was done.",
         );

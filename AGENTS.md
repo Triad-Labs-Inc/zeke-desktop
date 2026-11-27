@@ -392,10 +392,9 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   rules are `canReadChannel` and `canPostInChannel`; every operation in
   `packages/db/src/messages.ts` takes a `ChannelAccess`.
 - A send runs `lockChannel`: the sender's member row, then the channel
-  row, then it reads and inserts `messages` of that channel. The sequence
-  is the channel's largest plus 1, computed under the channel row's lock,
-  so it starts at 1 with no duplicate or gap. Not a Postgres sequence: one
-  is shared by every channel and a rollback leaves a gap in it.
+  row, then it reads and inserts `messages` of that channel. Why the
+  sequence is given out that way, and not by a Postgres sequence, is in
+  `sendMessage`'s doc in `packages/db/src/messages.ts`.
 - The `clientMessageId` makes a send happen once: the same id, author and
   channel answers the saved message, and the retry's text is ignored.
 - Text is stored exactly as typed. Its length is counted in UTF-16 code
@@ -478,8 +477,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`
   and `members`; those of `workspaces`, `channels`, `messages` and
-  `invites` reach it through `appWindows.ts`. The rest of the main process code runs in tests with
-  fakes, so keep Electron calls there.
+  `invites` reach it through `appWindows.ts`. The rest of the main process
+  code runs in tests with fakes, so keep Electron calls there.
 
 ### Workspaces in the desktop app
 
@@ -582,53 +581,44 @@ screen, late answers dropped, a failed load kept as "unreachable", and a
 401 handed to `Accounts`. `messageLists.ts` holds its rules.
 
 - Messages from the server enter the state only through `addMessages`,
-  whatever the source: a page, a send's answer, later the live feed and
-  the SQLite cache. It keeps one ascending run with no gap and no
-  duplicate, keeps `latestSequence` from going back, and clears an unsent
-  message once a message with its `clientMessageId` and author arrives.
-  Feed new sources through it; do not add a second way in.
+  whatever the source: a page, a send's answer, and later live delivery
+  and a local cache. It keeps one run with no gap and no duplicate, and
+  clears an unsent message once the server shows it saved. Feed new
+  sources through it; do not add a second way in.
 - Nothing is live yet. The newest page loads when the channel on screen
   changes, after a send, and when the window gets focus; a page that does
-  not reach back to the loaded run replaces it. PR 4's catch-up with the
-  `after` route replaces that rule. Another channel starts from nothing.
-- The main process, not the window, makes the `clientMessageId`. A failed
-  send stays as the channel's unsent message, kept in memory per channel
-  (50 at most); sending the same text again reuses its id, so the server
-  saves it once. One send at a time per channel.
+  not reach back to the loaded run replaces it. Catching up with the
+  `after` route, once there is a local cache, replaces that rule.
+- The main process, not the window, makes the `clientMessageId`. A
+  failed send stays as the channel's unsent message; sending the same text
+  again reuses its id, so the server saves it once. From the moment a
+  message is sent until it is saved or has failed, the main process owns
+  its text: the text box forgets its draft, shows the unsent text, and
+  empties once the unsent message is cleared, however that happened.
 - A token the server answered 401 for is not loaded with again by itself:
   checking the account makes the token leave and come back, which would
   otherwise loop. The window's refresh and the person's actions still
   use it.
 - Links: the window draws a link only when `safeLinkUrl` allows it, and
-  `openLink` asks it again before `SystemBrowser`, the app's one
-  `shell.openExternal`, which allows `http:`, `https:` and `mailto:`.
+  `openLink` asks it again before the system browser opens it. A
+  `mailto:` link may carry only `subject`, `body`, `cc` and `bcc`.
 - Never log a message's text or a link: log lines are fixed sentences
-  with at most a failure's name, `ServerApi` drops Schema errors, and
-  `test/Messages.test.ts` checks the captured logs.
-- The view's messages are kept encoded as they enter, so a push does not
-  encode thousands of messages again (about 12 ms for 5,000).
+  with at most a failure's name, and `test/Messages.test.ts` checks the
+  captured logs.
 
 The window (`components/message-list.tsx`, `message-composer.tsx`,
-`lib/useMessages.ts`, `lib/messageGroups.ts`):
+`lib/useMessages.ts`):
 
 - Message text reaches the screen only through `MessageText`, with the
   stable `openLink` of `useMessages`. Never as HTML, a class or a style.
 - Every push carries fresh objects, so each row is a `memo` component
-  whose props are the plain values it draws, never the message object; a
-  push that adds one message renders one row (`messageListPerformance`
-  test). Keep it so when adding a field to a row.
-- There is no virtual list: rows set `content-visibility: auto` with an
-  estimated `contain-intrinsic-size`. When older messages arrive above,
-  the list moves `scrollTop` by the added height itself, keyed on the
-  first message's id, and turns Chromium's scroll anchoring off
+  whose props are the plain values it draws, never the message object.
+  Keep it so when adding a field to a row; the `messageListPerformance`
+  test counts the rows a push renders.
+- There is no virtual list: rows set `content-visibility: auto`. When
+  older messages arrive above, the list moves `scrollTop` by the added
+  height itself, and turns Chromium's scroll anchoring off
   (`overflow-anchor: none`) so the two do not both move it.
-- The text box keeps a failed message's text and offers Try again, which
-  sends the same text; the main process then reuses its send-once id.
-  Changed text is a new message. Drafts are kept per channel in memory.
-- Enter sends, Shift+Enter starts a line, and an Enter that confirms an
-  input method's word (composition, `isComposing`, key code 229) does not
-  send. No `maxLength`: a text over the limit is shown as too long, never
-  cut.
 
 ### Guests
 
@@ -710,8 +700,7 @@ The message routes have run only in tests, against the local Postgres.
 messages against a real server in a real Electron window, and links
 opening in the system browser, are for a maintainer to confirm on a Mac.
 The message screens (the list, the text box and "Join to post") have run
-only in jsdom, and their row markup once in headless Chromium for layout
-timing: scrolling (opening at the bottom, older pages keeping their
+only in jsdom: scrolling (opening at the bottom, older pages keeping their
 place, no jump while scrolling up through rows not drawn yet),
 `content-visibility`, an input method's Enter and link opening in a real
 Electron window are for a maintainer to confirm on a Mac.

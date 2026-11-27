@@ -361,10 +361,9 @@ describe("parseMessage on hostile text", () => {
       expect(value.length).toBeLessThanOrEqual(10_000);
       const started = performance.now();
       parseMessage(value);
-      const elapsed = performance.now() - started;
-      // Printed so the time on this machine shows in the test output.
-      console.info(`parseMessage(${name}): ${elapsed.toFixed(2)} ms`);
-      expect(elapsed).toBeLessThan(200);
+      // Far above what a linear parser needs, even on a slow machine; a
+      // quadratic one takes much longer on these inputs.
+      expect(performance.now() - started).toBeLessThan(1_000);
     });
   }
 

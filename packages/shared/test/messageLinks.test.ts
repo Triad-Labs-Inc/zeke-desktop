@@ -13,6 +13,31 @@ describe("safeLinkUrl", () => {
     );
   });
 
+  it("accepts a mailto link whose query only starts a message", () => {
+    for (const text of [
+      "mailto:someone@zeke.example?subject=Hello",
+      "mailto:someone@zeke.example?subject=Hi&body=See%20you&cc=a@zeke.example&bcc=b@zeke.example",
+      "mailto:someone@zeke.example?SUBJECT=Hello&Body=x",
+      "mailto:someone@zeke.example?",
+    ]) {
+      assert.isDefined(safeLinkUrl(text), text);
+    }
+  });
+
+  it("refuses a mailto link with any other query parameter, such as an attachment", () => {
+    for (const text of [
+      "mailto:someone@zeke.example?attach=/etc/passwd",
+      "mailto:someone@zeke.example?subject=Hi&attachment=~/.ssh/id_ed25519",
+      "mailto:someone@zeke.example?ATTACH=file:///etc/passwd",
+      // The name percent-encoded: "%61ttach" is "attach".
+      "mailto:someone@zeke.example?%61ttach=/etc/passwd",
+      "mailto:someone@zeke.example?to=other@zeke.example",
+      "mailto:someone@zeke.example?subject=Hi&x",
+    ]) {
+      assert.isUndefined(safeLinkUrl(text), text);
+    }
+  });
+
   it("returns a look-alike host in its plain ASCII form", () => {
     // The Cyrillic "а" turns into punycode, so the address shows what it is.
     assert.strictEqual(safeLinkUrl("https://exаmple.com"), "https://xn--exmple-4nf.com/");

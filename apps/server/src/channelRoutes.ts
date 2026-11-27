@@ -11,7 +11,6 @@ import {
 } from "@zeke/shared";
 import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { Auth } from "./Auth.ts";
 import { Channels } from "./Channels.ts";
 import {
   answerFailures,
@@ -21,7 +20,7 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { routeMessages } from "./messageRoutes.ts";
-import { Workspaces } from "./Workspaces.ts";
+import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 
 /**
  * The channel routes, under `/api/workspaces/<id>`; `workspaceRoutes.ts`
@@ -90,20 +89,6 @@ const channelMemberListResponse = (members: ReadonlyArray<ChannelMemberDetails>)
     },
     privateResponse,
   );
-
-/** Sign-in, then membership of the workspace the path names. */
-const signedInMember = (rawWorkspaceId: string) =>
-  Effect.gen(function* () {
-    const user = yield* (yield* Auth).currentUser;
-    return yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
-  });
-
-/** Sign-in, membership, then the channel check for the channel the path names. */
-const signedInAccess = (rawWorkspaceId: string, rawChannelId: string) =>
-  Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
-    return yield* (yield* Channels).accessTo(member, rawChannelId);
-  });
 
 /** `GET /api/workspaces/<id>/channels`. */
 const listChannels = (rawWorkspaceId: string) =>

@@ -1,8 +1,6 @@
 import { Schema } from "effect";
 import { ChannelId, channelPath } from "./Channels.ts";
-import { messageMaxLength, messageTextProblem } from "./messageText.ts";
-
-export { messageMaxLength };
+import { formatCharacterCount, messageMaxLength, messageTextProblem } from "./messageText.ts";
 
 /**
  * The server path for a channel's messages: `POST` sends one, `GET` reads
@@ -89,7 +87,7 @@ const LatestSequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 /** What each problem of `messageText.ts` says when the server refuses a text. */
 const problemMessages = {
   empty: "A message needs at least one character that is not a space.",
-  "too-long": `A message holds at most ${messageMaxLength} characters.`,
+  "too-long": `A message holds at most ${formatCharacterCount(messageMaxLength)} characters.`,
   "not-storable": "A message cannot hold a NUL character or a lone surrogate.",
 } as const;
 

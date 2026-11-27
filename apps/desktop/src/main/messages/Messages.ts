@@ -1,6 +1,7 @@
 import {
   ChannelNotFound,
   InvalidWorkspaceRequest,
+  formatCharacterCount,
   messageMaxLength,
   messagePageSize,
   type MessagesViewEncoded,
@@ -12,11 +13,11 @@ import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
 import { describeFailure, findSession, sessionNotices } from "../accounts/accountSessions.ts";
+import type { ChannelKey } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { type ChannelsCallFailure, RequestNotEncoded, ServerApi } from "../ServerApi.ts";
 import {
   addMessages,
-  type ChannelKey,
   failSend,
   finishNewestLoad,
   finishOlderLoad,
@@ -26,6 +27,7 @@ import {
   forgetWorkspace,
   isOnScreen,
   isTarget,
+  leavesGap,
   type MessagesState,
   messagesForView,
   noMessages,
@@ -64,7 +66,7 @@ export class MessagesListener extends Context.Service<
 export const notices = {
   ...sessionNotices,
   joinToPost: "Join this channel to post in it.",
-  invalidText: `A message needs 1 to ${messageMaxLength} characters, and not only spaces.`,
+  invalidText: `A message needs 1 to ${formatCharacterCount(messageMaxLength)} characters, and not only spaces.`,
   notDone: "Zeke could not do that. Try again.",
   linkNotOpened: "Zeke could not open that link.",
 } as const;
@@ -149,6 +151,29 @@ const makeMessages = Effect.gen(function* () {
       return false;
     });
 
+  /**
+   * After a failed load: logs it (`what` names the load), records the
+   * failure with `finish`, and, only if `finish` changed something (the
+   * load was still the latest of its kind), repairs what the failure says
+   * is out of date.
+   */
+  const loadFailed = (
+    what: string,
+    load: StartedMessagesLoad,
+    failure: ChannelsCallFailure,
+    finish: (current: MessagesState) => MessagesState,
+  ) =>
+    Effect.gen(function* () {
+      yield* Effect.logWarning(`${what} failed: ${describeFailure(failure)}`);
+      const wasLatest = yield* modifyState((current) => {
+        const next = finish(current);
+        return [next !== current, next] as const;
+      });
+      if (wasLatest) {
+        yield* repairAfter(load, load.token, failure);
+      }
+    });
+
   /** Loads the newest page with `load`, and records the answer while it is still the latest. */
   const runNewestLoad = (load: StartedMessagesLoad): Effect.Effect<void> =>
     Effect.gen(function* () {
@@ -163,14 +188,9 @@ const makeMessages = Effect.gen(function* () {
         );
         return;
       }
-      yield* Effect.logWarning(`Loading messages failed: ${describeFailure(answer.failure)}`);
-      const wasLatest = yield* modifyState((current) => {
-        const next = finishNewestLoad(current, load.load, { kind: "failed" });
-        return [next !== current, next] as const;
-      });
-      if (wasLatest) {
-        yield* repairAfter(load, load.token, answer.failure);
-      }
+      yield* loadFailed("Loading messages", load, answer.failure, (current) =>
+        finishNewestLoad(current, load.load, { kind: "failed" }),
+      );
     });
 
   /** Loads the newest page again, and waits for the answer. */
@@ -246,14 +266,9 @@ const makeMessages = Effect.gen(function* () {
         );
         return;
       }
-      yield* Effect.logWarning(`Loading older messages failed: ${describeFailure(answer.failure)}`);
-      const wasLatest = yield* modifyState((current) => {
-        const next = finishOlderLoad(current, started.load, { kind: "failed" });
-        return [next !== current, next] as const;
-      });
-      if (wasLatest) {
-        yield* repairAfter(started, started.token, answer.failure);
-      }
+      yield* loadFailed("Loading older messages", started, answer.failure, (current) =>
+        finishOlderLoad(current, started.load, { kind: "failed" }),
+      );
     });
 
   const send = (accountId: string, workspaceId: string, channelId: string, text: string) =>
@@ -286,19 +301,32 @@ const makeMessages = Effect.gen(function* () {
         .sendMessage(token, workspaceId, channelId, { clientMessageId, text })
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {
-        // The newest page is loaded first and holds the message, so it
-        // appears in the list in the same change that clears the text box
-        // (see `addMessages`), even when others posted since the last load.
-        if (isTarget(yield* Ref.get(state), key, token)) {
-          yield* reloadNewest;
-        }
-        yield* updateState((current) =>
-          finishSend(
-            addMessages(current, key, [answer.success.message], answer.success.latestSequence),
-            key,
-            clientMessageId,
-          ),
+        const { message, latestSequence } = answer.success;
+        const saved = (current: MessagesState) =>
+          finishSend(addMessages(current, key, [message], latestSequence), key, clientMessageId);
+        // When the message continues the loaded run (or nothing is loaded),
+        // it shows and the text box clears at once.
+        const addedAtOnce = yield* Ref.modify(state, (current) =>
+          isTarget(current, key, token) && leavesGap(current, key, message.sequence)
+            ? ([false, current] as const)
+            : ([true, saved(current)] as const),
         );
+        if (addedAtOnce) {
+          yield* publish;
+          // Others may have posted too: the newest page loads afterwards,
+          // without holding up the send.
+          if (isTarget(yield* Ref.get(state), key, token)) {
+            yield* Effect.forkIn(reloadNewest, scope);
+          }
+          return;
+        }
+        // Others posted since the last load, so the message alone would
+        // replace the list (see `addMessages`): the newest page, which holds
+        // it, loads first. If that load fails, or another channel is on
+        // screen by then, the message is saved all the same, and
+        // `addMessages` decides what the list shows.
+        yield* reloadNewest;
+        yield* updateState(saved);
         return;
       }
       const failure = answer.failure;

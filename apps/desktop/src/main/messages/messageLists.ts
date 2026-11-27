@@ -1,5 +1,5 @@
 import {
-  type ChannelMessagesView,
+  type ChannelMessagesViewEncoded,
   type ChannelsStatus,
   type Message,
   type MessagePage,
@@ -8,6 +8,7 @@ import {
   type OlderMessagesStatus,
 } from "@zeke/shared";
 import { Schema } from "effect";
+import type { ChannelKey, ChannelOnScreen } from "../channels/channelLists.ts";
 
 /**
  * What the app knows about the messages of the channel on screen, and the
@@ -52,25 +53,10 @@ import { Schema } from "effect";
  *   server saves it at most once.
  */
 
-/** The channel the messages are for, and the token they are loaded with. */
-export interface MessagesTarget {
-  readonly accountId: string;
-  readonly workspaceId: string;
-  readonly channelId: string;
-  /** The account's signed-in token; `undefined` while the account is not `signed-in`. */
-  readonly token: string | undefined;
-}
-
-/** One channel, reached through one account. */
-export interface ChannelKey {
-  readonly accountId: string;
-  readonly workspaceId: string;
-  readonly channelId: string;
-}
-
 /** The messages of the channel on screen. */
 export interface ChannelMessages {
-  readonly target: MessagesTarget;
+  /** The channel the messages are for, and the token they are loaded with. */
+  readonly target: ChannelOnScreen;
   readonly status: ChannelsStatus;
   /**
    * The loaded messages, oldest first, with no gap, each already as the
@@ -147,6 +133,16 @@ export const isOnScreen = (state: MessagesState, key: ChannelKey) =>
 export const isTarget = (state: MessagesState, key: ChannelKey, token: string) =>
   isOnScreen(state, key) && state.channel?.target.token === token;
 
+/**
+ * Whether a message of `key` at `sequence` would leave a gap after the
+ * loaded run, so that {@link addMessages} would replace the run with it:
+ * only while `key` is on screen with messages loaded.
+ */
+export const leavesGap = (state: MessagesState, key: ChannelKey, sequence: number) => {
+  const last = isOnScreen(state, key) ? state.channel?.messages.at(-1)?.sequence : undefined;
+  return last !== undefined && sequence > last + 1;
+};
+
 /** A load of the newest page to run with `token`. */
 export interface StartedMessagesLoad extends ChannelKey {
   readonly token: string;
@@ -183,7 +179,7 @@ export const startNewestLoad = (
  */
 export const followChannel = (
   state: MessagesState,
-  target: MessagesTarget | undefined,
+  target: ChannelOnScreen | undefined,
 ): readonly [StartedMessagesLoad | undefined, MessagesState] => {
   if (target === undefined) {
     return [undefined, state.channel === undefined ? state : { ...state, channel: undefined }];
@@ -447,7 +443,13 @@ export const addMessages = (
     return { ...next, channel: { ...channel, latestSequence: latest } };
   }
   if (loadedFirst === undefined || loadedLast === undefined) {
-    return { ...next, channel: { ...channel, messages: incoming, latestSequence: latest } };
+    // Sequences start at 1 with no gaps, so older messages exist exactly
+    // when the first is later than 1. A page that says otherwise (its
+    // `hasMore`) overrides this in `finishNewestLoad` and `finishOlderLoad`.
+    return {
+      ...next,
+      channel: { ...channel, messages: incoming, latestSequence: latest, hasOlder: first > 1 },
+    };
   }
   if (first > loadedLast + 1) {
     return {
@@ -578,9 +580,7 @@ export const forgetWorkspace = (
  * id the window has no use for. `null` when no channel is on screen. The
  * messages are the stored array itself, already as the window gets it.
  */
-export const messagesForView = (
-  state: MessagesState,
-): typeof ChannelMessagesView.Encoded | null => {
+export const messagesForView = (state: MessagesState): ChannelMessagesViewEncoded | null => {
   const { channel } = state;
   if (channel === undefined) {
     return null;

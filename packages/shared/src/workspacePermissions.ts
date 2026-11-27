@@ -6,7 +6,8 @@ import type { WorkspaceRole } from "./Workspaces.ts";
  * Who may do what in a workspace: the one table of permissions. `@zeke/db`
  * asks these functions in every operation on members, invites, channels and
  * messages (a write inside its transaction), so the server's answer is the
- * rule; the desktop window asks the same functions only to decide which buttons to show.
+ * rule; the desktop window asks the same functions only to decide which
+ * buttons to show.
  *
  * This file imports nothing at runtime (the imports above are types and are
  * erased), so the window can use it without bundling Effect.
@@ -237,15 +238,12 @@ export const canRemoveFromChannel = (input: {
 };
 
 /**
- * Reading a channel's messages. Today it is the same answer as
- * {@link canSeeChannel}: whoever is in the channel, and for a public channel
- * anyone but a guest. It is its own rule so the two can differ later.
+ * Reading a channel's messages. Today it is the same rule as seeing the
+ * channel ({@link canSeeChannel}): whoever is in it, and for a public
+ * channel anyone but a guest. It has its own name so the two can differ
+ * later without hunting for every caller.
  */
-export const canReadChannel = (input: {
-  readonly role: WorkspaceRole;
-  readonly visibility: ChannelVisibility;
-  readonly isInChannel: boolean;
-}) => input.isInChannel || (input.visibility === "public" && input.role !== "guest");
+export const canReadChannel = canSeeChannel;
 
 /**
  * Posting a message in a channel: whoever is in it, whatever their role.

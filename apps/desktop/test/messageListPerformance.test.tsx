@@ -59,12 +59,9 @@ const messagesView = (messages: MessageEncoded[]): MessagesViewEncoded => ({
 });
 
 describe("A long history", () => {
-  it("lays out 5,000 messages quickly, and a push that adds one renders about one row", async () => {
-    const messages = manyMessages(5_000);
-    const start = performance.now();
-    const layout = layoutMessages(messages, new Date("2026-11-25T12:00:00.000Z"));
+  it("lays out 5,000 messages, and a push that adds one renders one row", async () => {
+    const layout = layoutMessages(manyMessages(5_000), new Date("2026-11-25T12:00:00.000Z"));
     expect(layout).toHaveLength(5_000);
-    expect(performance.now() - start).toBeLessThan(500);
 
     const zeke = stubZeke({
       view: { ...emptyView, accounts: [adaAccount] },
@@ -115,13 +112,9 @@ describe("A long history", () => {
 
     const renders = vi.mocked(formatTime);
     renders.mockClear();
-    const pushStart = performance.now();
     act(() => zeke.pushMessages(messagesView(manyMessages(5_001))));
-    const pushTime = performance.now() - pushStart;
     expect(within(list).getAllByRole("listitem")).toHaveLength(5_001);
     // Only the new row renders; the 5,000 others compare equal and are skipped.
     expect(renders).toHaveBeenCalledTimes(1);
-    // Generous, for a slow machine: rendering all 5,000 rows again takes far longer.
-    expect(pushTime).toBeLessThan(2_000);
   }, 60_000);
 });

@@ -250,6 +250,20 @@ describe("addMessages", () => {
     ).toEqual([10, 11, 12]);
   });
 
+  it("knows older messages exist when a send's answer is the first message loaded", () => {
+    // The first load failed, so nothing is loaded; then a send's answer
+    // brings sequence 60: sequences 1 to 59 exist before it.
+    const [started, loading] = followChannel(noMessages, general);
+    const failed = finishNewestLoad(loading, started?.load ?? 0, { kind: "failed" });
+    const sent = addMessages(failed, general, [message(60, { author: "ada" })], 60);
+    expect(sequencesOf(sent)).toEqual([60]);
+    expect(sent.channel?.hasOlder).toBe(true);
+    expect(startOlderLoad(sent)[0]?.before).toBe(60);
+    // The channel's very first message has nothing before it.
+    const first = addMessages(failed, general, [message(1, { author: "ada" })], 1);
+    expect(first.channel?.hasOlder).toBe(false);
+  });
+
   it("marks the person's own messages, and keeps an author that no longer exists", () => {
     const loaded = loadedWith(
       page([message(1, { author: "ada" }), message(2, { author: null })], 2, false),

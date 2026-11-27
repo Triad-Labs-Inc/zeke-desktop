@@ -22,7 +22,7 @@ import {
   startBrowseLoad,
   startLoad,
   startPeopleLoad,
-  viewChannel,
+  startViewingChannel,
 } from "../src/main/channels/channelLists.ts";
 
 const engine = {
@@ -296,7 +296,7 @@ const viewingLounge = () => {
     channel("general"),
     lounge,
   ]);
-  const viewing = viewChannel(state, "id-lounge");
+  const viewing = startViewingChannel(state, "id-lounge");
   if (viewing === undefined) throw new Error("#lounge could not be viewed");
   return viewing;
 };
@@ -329,17 +329,17 @@ describe("viewing a channel without joining it", () => {
   it("refuses a channel Browse does not offer as one to view", () => {
     const loaded = loadedWith([channel("general")]);
     // Browse has not been opened.
-    expect(viewChannel(loaded, "id-lounge")).toBeUndefined();
+    expect(startViewingChannel(loaded, "id-lounge")).toBeUndefined();
     const state = browsing(loaded, [
       channel("general"),
       lounge,
       channel("hidden", { visibility: "private", isInChannel: false }),
     ]);
     // One the person is in, a private one, and one Browse does not list.
-    expect(viewChannel(state, "id-general")).toBeUndefined();
-    expect(viewChannel(state, "id-hidden")).toBeUndefined();
-    expect(viewChannel(state, "id-nowhere")).toBeUndefined();
-    expect(viewChannel(state, "id-lounge")).toBeDefined();
+    expect(startViewingChannel(state, "id-general")).toBeUndefined();
+    expect(startViewingChannel(state, "id-hidden")).toBeUndefined();
+    expect(startViewingChannel(state, "id-nowhere")).toBeUndefined();
+    expect(startViewingChannel(state, "id-lounge")).toBeDefined();
   });
 
   it("stops when the person chooses one of their channels, or another workspace", () => {
@@ -349,10 +349,10 @@ describe("viewing a channel without joining it", () => {
       workspaceId: engine.workspaceId,
       channelId: "id-design",
     });
-    expect(chosen.viewing).toBeNull();
+    expect(chosen.viewedChannel).toBeNull();
     expect(selectedChannelId(chosen)).toBe("id-design");
     const [, other] = followSelection(state, { ...engine, workspaceId: "other" });
-    expect(other.viewing).toBeNull();
+    expect(other.viewedChannel).toBeNull();
     // The same workspace with a new token keeps it.
     const [, reloading] = followSelection(state, { ...engine, token: "token-2" });
     expect(selectedChannelId(reloading)).toBe("id-lounge");
@@ -360,15 +360,15 @@ describe("viewing a channel without joining it", () => {
 
   it("stops when the channel is found gone, or Browse no longer lists it", () => {
     const gone = removeChannel(viewingLounge(), "id-lounge");
-    expect(gone.viewing).toBeNull();
+    expect(gone.viewedChannel).toBeNull();
     expect(selectedChannelId(gone)).toBe("id-general");
     const unlisted = browsing(viewingLounge(), [channel("general")]);
-    expect(unlisted.viewing).toBeNull();
+    expect(unlisted.viewedChannel).toBeNull();
   });
 
   it("keeps its fields fresh from Browse and from a rename", () => {
     const fresh = browsing(viewingLounge(), [{ ...lounge, memberCount: 4 }]);
-    expect(fresh.viewing?.memberCount).toBe(4);
+    expect(fresh.viewedChannel?.memberCount).toBe(4);
     const renamed = replaceChannel(fresh, { ...lounge, name: "hall" });
     expect(channelsForView(renamed)?.viewedChannel?.name).toBe("hall");
   });
@@ -387,7 +387,7 @@ describe("viewing a channel without joining it", () => {
     expect(remembered).toEqual([
       { accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-lounge" },
     ]);
-    expect(adopted.viewing).toBeNull();
+    expect(adopted.viewedChannel).toBeNull();
     expect(selectedChannelId(adopted)).toBe("id-lounge");
   });
 });

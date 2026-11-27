@@ -1,14 +1,10 @@
-import { messageMaxLength, messageTextProblem } from "@zeke/shared/messageText";
-import { LoaderCircleIcon } from "lucide-react";
 import {
-  type KeyboardEvent,
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from "react";
+  formatCharacterCount,
+  messageMaxLength,
+  messageTextProblem,
+} from "@zeke/shared/messageText";
+import { LoaderCircleIcon } from "lucide-react";
+import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { draftKey, type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -18,7 +14,11 @@ import { Textarea } from "./ui/textarea.tsx";
 /** From this many characters on, the text box shows how many there are. */
 const showCountFrom = 9_000;
 
-const numberFormat = new Intl.NumberFormat();
+/** The text the main process holds for this channel, and what it is doing with it. */
+interface HeldText {
+  readonly text: string | null;
+  readonly status: "sending" | "failed" | null;
+}
 
 /**
  * The text box at the bottom of a channel the person is in, with Send.
@@ -29,105 +29,94 @@ const numberFormat = new Intl.NumberFormat();
  * - Nothing is sent while the text is empty, only spaces, or longer than
  *   `messageMaxLength`, counted as the server counts it. There is no
  *   `maxLength` on the element, so a long paste is never cut silently.
- * - The text is sent exactly as typed. While it is being sent it stays in
- *   the box, read-only. Once it is saved the box empties. When it fails,
- *   it stays, with why and "Try again", which sends the same text again:
- *   the main process then sends it with the same send-once id, so it is
- *   never posted twice. Changed text is a new message.
+ * - From the moment a message is sent until it is saved or has failed,
+ *   the main process owns its text (the view's `unsent`): the box shows it
+ *   read-only, and this channel's draft is forgotten. Once it is saved the
+ *   box empties, however the main process learnt it (the send's answer, or
+ *   a later load that found it). When it fails, the box shows it again,
+ *   also after the person left the channel and came back, with why and
+ *   "Try again", which sends the same text again: the main process then
+ *   sends it with the same send-once id, so it is never posted twice.
+ *   Changed text is a new message.
  * - What was typed and not sent is kept per channel while the app runs
- *   (`MessagesController.drafts`). Coming back to a channel whose last
- *   send failed shows that text again.
+ *   (`MessagesController.drafts`).
  */
 export function MessageComposer({
   entry,
   channel,
   messages,
-  ownSendRef,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   messages: MessagesController;
-  /** Tells the list to scroll to the person's own message when it arrives. */
-  ownSendRef: RefObject<boolean>;
 }) {
   const key = draftKey(entry, channel);
   const [text, setText] = useState(() => messages.drafts.get(key) ?? "");
-  const [sending, setSending] = useState(false);
+  // The text this box handed to the main process, until the call answers.
+  // It covers the moment before the main process's first view of the send
+  // arrives: without it, a second Enter then could send the text again.
+  const [handedOver, setHandedOver] = useState<string | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const problemId = useId();
 
   const view = messagesOf(messages, entry, channel);
   const unsent = view?.unsent ?? null;
-  // While a send is out, the box shows the text being sent, also when the
-  // person comes back to this channel during it.
-  const busy = sending || unsent?.status === "sending";
-  const shownText = unsent?.status === "sending" ? unsent.text : text;
+  const held: HeldText =
+    handedOver !== null
+      ? { text: handedOver, status: "sending" }
+      : { text: unsent?.text ?? null, status: unsent?.status ?? null };
+  const busy = held.status === "sending";
 
-  useEffect(() => {
-    if (text === "") {
+  // The one rule that follows the main process's text, applied while
+  // rendering, as React advises for state that follows a prop. It waits
+  // for a view about this channel: before it, nothing is known.
+  const [seen, setSeen] = useState<HeldText | undefined>(undefined);
+  if (view !== undefined && (seen?.text !== held.text || seen?.status !== held.status)) {
+    setSeen(held);
+    if (held.text === null) {
+      // Saved: the box empties if it still shows that text. The person's
+      // own edit of it since stays, as a new message.
+      if (seen !== undefined && seen.text !== null && text === seen.text) {
+        setText("");
+      }
+    } else if (held.status === "failed" && text === "") {
+      // Failed: the box shows it again, also when the box opens on a
+      // channel whose last send failed.
+      setText(held.text);
+    }
+  }
+
+  const changeText = (next: string) => {
+    setText(next);
+    // Drafts hold only what the person typed: the text the main process
+    // holds comes back from it, and must not outlive it in a draft.
+    if (next === "" || next === held.text) {
       messages.drafts.delete(key);
     } else {
-      messages.drafts.set(key, text);
+      messages.drafts.set(key, next);
     }
-  }, [messages.drafts, key, text]);
+  };
 
-  // The first view about this channel brings back a send that failed, if
-  // the box has nothing else in it. This adjusts state while rendering, as
-  // React advises for state that follows a prop, rather than in an effect.
-  const [restored, setRestored] = useState(false);
-  if (view !== undefined && !restored) {
-    setRestored(true);
-    if (view.unsent?.status === "failed" && text === "") {
-      setText(view.unsent.text);
-    }
-  }
-
-  // A send that was out when the box opened, and is now saved, empties it.
-  const sendingText = unsent?.status === "sending" ? unsent.text : null;
-  const [previousSendingText, setPreviousSendingText] = useState(sendingText);
-  if (sendingText !== previousSendingText) {
-    setPreviousSendingText(sendingText);
-    if (previousSendingText !== null && unsent === null && text === previousSendingText) {
-      setText("");
-    }
-  }
-
+  const shownText = busy && held.text !== null ? held.text : text;
   const problem = messageTextProblem(text);
   const tooLongBy = text.length - messageMaxLength;
   const canSend = !busy && problem === undefined;
   const failed = unsent?.status === "failed" && unsent.text === text ? unsent : null;
 
-  const send = async () => {
+  const send = () => {
     if (!canSend) {
-      return;
+      return undefined;
     }
     const sent = text;
-    ownSendRef.current = true;
-    setSending(true);
-    const answer = await messages.act(() =>
-      window.zeke.sendMessage(entry.accountId, entry.workspace.id, channel.id, sent),
-    );
-    setSending(false);
-    const after = answer?.channel;
-    const saved =
-      after !== null &&
-      after !== undefined &&
-      after.accountId === entry.accountId &&
-      after.workspaceId === entry.workspace.id &&
-      after.channelId === channel.id &&
-      after.unsent === null;
-    if (saved) {
-      // Also forget the draft directly: the box may be gone by now (the
-      // person opened another channel), and then it would come back.
-      if (messages.drafts.get(key) === sent) {
-        messages.drafts.delete(key);
-      }
-      setText((current) => (current === sent ? "" : current));
-      textarea.current?.focus();
-    } else {
-      ownSendRef.current = false;
-    }
+    setHandedOver(sent);
+    messages.drafts.delete(key);
+    // Send moves focus to its button, which turns off: the box takes it
+    // back, so the person can write the next message.
+    textarea.current?.focus();
+    return messages
+      .act(() => window.zeke.sendMessage(entry.accountId, entry.workspace.id, channel.id, sent))
+      .finally(() => setHandedOver(null));
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -147,7 +136,7 @@ export function MessageComposer({
   if (problem === "too-long") {
     line = (
       <p id={problemId} role="alert" className="text-destructive">
-        This message is {numberFormat.format(tooLongBy)}{" "}
+        This message is {formatCharacterCount(tooLongBy)}{" "}
         {tooLongBy === 1 ? "character" : "characters"} too long.
       </p>
     );
@@ -171,7 +160,7 @@ export function MessageComposer({
   } else if (text.length >= showCountFrom) {
     line = (
       <p className="text-xs/[18px] text-muted-foreground">
-        {numberFormat.format(text.length)} of {numberFormat.format(messageMaxLength)} characters
+        {formatCharacterCount(text.length)} of {formatCharacterCount(messageMaxLength)} characters
       </p>
     );
   }
@@ -187,7 +176,7 @@ export function MessageComposer({
           rows={1}
           autoResize
           value={shownText}
-          onValueChange={setText}
+          onValueChange={changeText}
           readOnly={busy}
           aria-invalid={invalid}
           aria-describedby={invalid || failed !== null ? problemId : undefined}
