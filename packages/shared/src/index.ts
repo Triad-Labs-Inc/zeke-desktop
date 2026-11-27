@@ -28,7 +28,56 @@ export {
   type WorkspacesViewEncoded,
   WorkspaceView,
 } from "./DesktopWorkspaces.ts";
+export {
+  desktopInviteCodeParameter,
+  desktopInviteLink,
+  desktopInviteLinkPath,
+  inviteCodeMaxLength,
+  invitePageLink,
+  invitePagePath,
+  maxPastedInviteCodeLength,
+} from "./desktopInvites.ts";
 export { DatabaseStatus, HealthReport, type HealthReportEncoded } from "./HealthReport.ts";
+export {
+  acceptInvitePath,
+  AcceptedInvite,
+  CreatedInvite,
+  CreateInviteRequest,
+  Invite,
+  InviteCode,
+  InviteCodeRequest,
+  InviteList,
+  InviteNotFound,
+  InvitePreview,
+  invitePreviewPath,
+  workspaceInvitePath,
+  workspaceInvitesPath,
+} from "./Invites.ts";
+export {
+  ChangeMemberRequest,
+  GrantableRole,
+  leaveWorkspacePath,
+  Member,
+  MemberList,
+  MemberNotFound,
+  workspaceMemberPath,
+  workspaceMembersPath,
+} from "./WorkspaceMembers.ts";
+export {
+  canAddAgents,
+  canChangeMemberRole,
+  canCreateInvite,
+  canLeaveWorkspace,
+  canManageInvites,
+  canManageMembers,
+  canRemoveMember,
+  canRenameWorkspace,
+  canSeeMembers,
+  canSetGuestAccessEnd,
+  grantableRoles,
+  isSingleUseInvite,
+  type PersonInWorkspace,
+} from "./workspacePermissions.ts";
 export {
   CreateWorkspaceRequest,
   InvalidWorkspaceRequest,

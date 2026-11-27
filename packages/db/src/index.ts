@@ -9,7 +9,14 @@
 // The isolation check is `findWorkspaceMember` in `workspaces.ts`, and it is
 // the only way to get a `WorkspaceMember`, whose class is not exported. An
 // operation that touches a workspace's data takes a `WorkspaceMember`, never
-// a bare workspace id.
+// a bare workspace id. The one deliberate exception is the two invite
+// operations that start from a code, `findInviteByCodeHash` and
+// `acceptInvite` in `invites.ts`: the person is not a member yet, and the
+// code itself is the capability.
+//
+// Who may do what is decided by the functions in
+// `@zeke/shared/workspacePermissions`, which every write asks inside its
+// transaction.
 //
 // `@zeke/db/testing` (`testing.ts`) is a separate entry for tests only.
 //
@@ -19,6 +26,26 @@ export { Database, DatabaseError, makeDatabase } from "./Database.ts";
 export { localDatabase, localDatabaseUrl } from "./localDatabase.ts";
 export { checkDatabase } from "./checkDatabase.ts";
 export { makeAuthDatabase } from "./authDatabase.ts";
+export {
+  acceptInvite,
+  createWorkspaceInvite,
+  findInviteByCodeHash,
+  InviteNotValid,
+  listLiveWorkspaceInvites,
+  revokeWorkspaceInvite,
+  type WorkspaceInviteDetails,
+  WorkspaceInviteNotFound,
+} from "./invites.ts";
+export {
+  changeMemberRole,
+  InvalidGuestAccessEnd,
+  leaveWorkspace,
+  listWorkspaceMembers,
+  removeWorkspaceMember,
+  setGuestAccessEnd,
+  type WorkspaceMemberDetails,
+  WorkspaceMemberNotFound,
+} from "./members.ts";
 export {
   createWorkspace,
   findWorkspaceMember,

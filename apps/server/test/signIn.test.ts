@@ -4,7 +4,8 @@ import { CurrentUser, NotSignedIn, SignInUnavailable, desktopLinkScheme } from "
 import { Effect, Logger, Redacted, Schema } from "effect";
 import { createHash, randomBytes } from "node:crypto";
 import { afterEach, vi } from "vitest";
-import { authFromBetterAuth, localBaseUrl } from "../src/betterAuth.ts";
+import { authFromBetterAuth } from "../src/betterAuth.ts";
+import { localBaseUrl } from "../src/publicOrigin.ts";
 import { desktopCodeCookieName } from "../src/signInPage/signInScript.ts";
 import {
   createSignedInUser,

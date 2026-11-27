@@ -23,11 +23,11 @@ export const workspaceNotFound = new WorkspaceNotFound({
   message: "This workspace does not exist, or you are not a member of it.",
 });
 
-const workspaceActionNotAllowed = new WorkspaceActionNotAllowed({
+export const workspaceActionNotAllowed = new WorkspaceActionNotAllowed({
   message: "Your role in this workspace does not allow this.",
 });
 
-const workspacesUnavailable = new WorkspacesUnavailable({
+export const workspacesUnavailable = new WorkspacesUnavailable({
   message: "Workspaces are not available on this server right now.",
 });
 
@@ -40,12 +40,22 @@ const logFailure = (failure: string) =>
 /**
  * Handlers for `Effect.catchTags` that turn a failed or slow query into
  * `WorkspacesUnavailable`. The log gets only a category, never the error
- * itself, which carries the SQL text and the driver's error.
+ * itself, which carries the SQL text and the driver's error. `Members.ts`
+ * and `Invites.ts` use them too.
  */
-const databaseFailures = {
+export const databaseFailures = {
   DatabaseError: (error: DatabaseError) => logFailure(`${error.reason} failed`),
   TimeoutError: () => logFailure("timed out"),
 };
+
+/**
+ * Runs a `@zeke/db` operation on `database`, timed out after
+ * {@link queryTimeout}.
+ */
+export const runOn =
+  (database: Database["Service"]) =>
+  <A, E>(query: Effect.Effect<A, E, Database>) =>
+    query.pipe(Effect.provideService(Database, database), Effect.timeout(queryTimeout));
 
 /**
  * Workspaces for the signed-in person. The routes in `workspaceRoutes.ts`
@@ -86,7 +96,8 @@ export class Workspaces extends Context.Service<
 
     /**
      * Renames the member's workspace. Fails with `WorkspaceActionNotAllowed`
-     * unless the member is its owner.
+     * unless the member is its owner, and with `WorkspaceNotFound` when they
+     * are no longer a member.
      */
     readonly rename: (
       member: WorkspaceMember,
@@ -114,8 +125,7 @@ export class Workspaces extends Context.Service<
    * `WorkspacesUnavailable` (see `databaseFailures`).
    */
   static readonly fromDatabase = (database: Database["Service"]) => {
-    const run = <A, E>(query: Effect.Effect<A, E, Database>) =>
-      query.pipe(Effect.provideService(Database, database), Effect.timeout(queryTimeout));
+    const run = runOn(database);
 
     return Workspaces.of({
       list: (user) => run(listWorkspacesOf(user.id)).pipe(Effect.catchTags(databaseFailures)),

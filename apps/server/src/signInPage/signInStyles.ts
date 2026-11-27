@@ -1,6 +1,7 @@
 /**
  * The sign-in page's stylesheet, served as its own file so the page's
- * Content-Security-Policy can forbid inline styles.
+ * Content-Security-Policy can forbid inline styles. The invite page links to
+ * the same file, so the colours exist here and in the desktop app only.
  *
  * The colours are the desktop window's, copied from
  * `apps/desktop/src/renderer/theme.css` (light `:root` and `.dark` values).

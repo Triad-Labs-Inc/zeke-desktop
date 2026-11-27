@@ -10,17 +10,31 @@ describe("@zeke/db exports", () => {
     assert.deepStrictEqual(Object.keys(publicApi).toSorted(), [
       "Database",
       "DatabaseError",
+      "InvalidGuestAccessEnd",
+      "InviteNotValid",
       "NotAWorkspaceMember",
+      "WorkspaceInviteNotFound",
+      "WorkspaceMemberNotFound",
       "WorkspaceRoleNotAllowed",
+      "acceptInvite",
+      "changeMemberRole",
       "checkDatabase",
       "createWorkspace",
+      "createWorkspaceInvite",
+      "findInviteByCodeHash",
       "findWorkspaceMember",
+      "leaveWorkspace",
+      "listLiveWorkspaceInvites",
+      "listWorkspaceMembers",
       "listWorkspacesOf",
       "localDatabase",
       "localDatabaseUrl",
       "makeAuthDatabase",
       "makeDatabase",
+      "removeWorkspaceMember",
       "renameWorkspace",
+      "revokeWorkspaceInvite",
+      "setGuestAccessEnd",
     ]);
   });
 
@@ -30,6 +44,7 @@ describe("@zeke/db exports", () => {
     assert.deepStrictEqual(Object.keys(testingApi).toSorted(), [
       "addWorkspaceMemberForTests",
       "deleteWorkspacesOfUserForTests",
+      "expireWorkspaceInvitesForTests",
     ]);
   });
 });

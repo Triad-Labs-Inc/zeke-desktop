@@ -39,6 +39,8 @@ The build order is the `desktop` issues on the
   guest.
 - **guest**: an outside person limited to the channels they were invited to.
   See "Guests" below.
+- **invite**: a link that lets whoever holds it join a workspace with one
+  role. See "Invites and roles on the server" below.
 - **agent**: a non-human member of a workspace.
 - **personal agent**: an agent that runs on its owner's computer, on the
   owner's own Claude Code or Codex install and login.
@@ -98,7 +100,9 @@ A pnpm workspace run by Turborepo.
   service that says who a request is, `src/betterAuth.ts` the one module that
   wraps Better Auth, `src/signInPage` the page a browser sees. See "Sign-in on
   the server" below.
-- `packages/shared`: the event Schemas both apps import.
+- `packages/shared`: the event Schemas both apps import, and the permission
+  table (`workspacePermissions.ts`) that the server, `@zeke/db` and the
+  window share.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection. It exports operations and keeps its tables
@@ -258,7 +262,9 @@ which hands a browser sign-in to the desktop app.
 - Only the local Worker under `alchemy dev` has sign-in: it binds
   `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` and uses
   `http://localhost:1337` as its address, the one registered with Google.
-  Open the page on `localhost`, not `127.0.0.1`. A deployed stage has no
+  Open the page on `localhost`, not `127.0.0.1`. `ZEKE_PUBLIC_URL` replaces
+  that address, for reaching the Worker through a tunnel (see "Invites and
+  roles on the server"). A deployed stage has no
   database, binds no secret and answers every sign-in route with 503 until
   issue #10.
 - Tests create users and sessions through Better Auth's internal adapter, in
@@ -267,18 +273,51 @@ which hands a browser sign-in to the desktop app.
 
 ### Workspaces on the server
 
-The routes are in `src/workspaceRoutes.ts`. Every route that names a
-workspace gets its member from `Workspaces.memberOf` in `src/Workspaces.ts`.
+The routes are in `src/workspaceRoutes.ts`, which also matches the member
+routes (`src/memberRoutes.ts`) and the invite link routes
+(`src/inviteRoutes.ts`) under `/api/workspaces/<id>`. Every route that names
+a workspace gets its member from `Workspaces.memberOf` in
+`src/Workspaces.ts`.
 
 - "Does not exist" and "not a member" are one answer: 404
   `WorkspaceNotFound` with the same body, also for an id that is not a UUID.
   Never tell them apart. Checks run in this order: sign-in, then membership,
   then the body, then the role, so a person who is not a member gets 404
   even with an invalid body.
-- Creating and renaming need `content-type: application/json`. A browser
-  cookie also signs a request in, and a page on another site cannot send
-  that content type without a CORS preflight, which the server never grants.
+- Every route that changes something needs `content-type: application/json`,
+  the body-less `DELETE` and leave routes included (`src/jsonRoutes.ts`). A
+  browser cookie also signs a request in, and a page on another site cannot
+  send that content type without a CORS preflight, which the server never
+  grants.
 - Success is 200, not 201: the desktop app reads a body only from a 200.
+
+### Invites and roles on the server
+
+- Who may do what is one table of pure functions,
+  `packages/shared/src/workspacePermissions.ts`. `@zeke/db` asks it inside
+  every write, after locking and re-reading the actor's row, so the role
+  that counts is the one the person has at that moment; the window asks it
+  only to choose which buttons to show. Change a rule there and in its test.
+- A guest's end date lives in the one check: `activeMember` in
+  `packages/db/src/workspaces.ts`, by Postgres' clock. An expired guest gets
+  the same 404 as any non-member, but still appears in the members list so
+  an owner or admin can extend or remove them.
+- `findInviteByCodeHash` and `acceptInvite` are the only operations that do
+  not take a `WorkspaceMember`: the code is the capability. Only its SHA-256
+  is stored (`src/inviteCodes.ts`).
+- An unknown, expired, revoked or used-up code gets one answer, 404
+  `InviteNotFound` with the same body (`inviteNotFound` in `src/Invites.ts`),
+  even for someone already in the workspace. Never tell them apart.
+- The shared link is `<public origin>/invite#<code>`: the code is in the
+  fragment, so it never reaches a server log or a `Referer`. The invite page
+  (`src/invitePage`) posts it to `/api/invites/preview` and opens the app at
+  `<scheme>://invite#code=<code>`, choosing the scheme as the sign-in page
+  does.
+- The public origin is `ZEKE_PUBLIC_URL`, default `http://localhost:1337`
+  (`src/publicOrigin.ts`), read only by the Worker with a database. It is
+  Better Auth's `baseURL` and the origin of invite links. Better Auth trusts
+  only that origin, so while it is set, open the sign-in page on it, not on
+  `localhost`. See `docs/operations/two-computer-test.md`.
 
 ### Sign-in in the desktop app
 
@@ -371,7 +410,8 @@ holds its rules, and their reasons, as pure functions.
 A guest sees only the channels they were invited to and can message only the
 people in those channels. Channels, invites and agents are created by other
 roles. Owners and admins invite guests. Access can carry an end date. Guests
-get no company brain access.
+get no company brain access. The end date and `canAddAgents` exist today
+(see "Invites and roles on the server"); channel rules arrive with channels.
 
 ## Do not add
 
@@ -422,6 +462,10 @@ on a Mac.
 The workspaces window has run only in jsdom, not in a real Electron window:
 the rail, the dialogs and the remembered selection file are for a maintainer
 to confirm on a Mac.
+
+The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
+`alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
+maintainer to confirm, following `docs/operations/two-computer-test.md`.
 
 ## Working agreements
 

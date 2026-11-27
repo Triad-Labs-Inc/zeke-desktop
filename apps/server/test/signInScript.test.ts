@@ -4,7 +4,7 @@ import { desktopCallbackPath, desktopLinkScheme } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import vm from "node:vm";
-import { localBaseUrl } from "../src/betterAuth.ts";
+import { localBaseUrl } from "../src/publicOrigin.ts";
 import { signInPageResponse } from "../src/signInPage/signInPage.ts";
 import { desktopCodeCookieName, signInScript } from "../src/signInPage/signInScript.ts";
 import { makeSignInServer, withAuthContext } from "./testBetterAuth.ts";

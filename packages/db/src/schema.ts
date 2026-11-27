@@ -7,6 +7,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -186,6 +187,11 @@ export const workspaces = pgTable("workspaces", {
  * Who belongs to a workspace, and with which role. The primary key allows one
  * row per person per workspace. Deleting the workspace or the user deletes
  * the row.
+ *
+ * `access_ends_at` is a guest's optional end date. Once it has passed, the
+ * guest is no longer a member for any check (`activeMember` in
+ * `workspaces.ts`), but the row stays so the owner or an admin can extend or
+ * remove it.
  */
 export const workspaceMembers = pgTable(
   "workspace_members",
@@ -197,6 +203,7 @@ export const workspaceMembers = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     role: text("role", { enum: workspaceRoles }).notNull(),
+    accessEndsAt: timestamp("access_ends_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()
@@ -208,11 +215,76 @@ export const workspaceMembers = pgTable(
     // The primary key starts with the workspace, so listing one person's
     // workspaces needs its own index.
     index("workspace_members_user_id_idx").on(table.userId),
+    // Exactly one owner per workspace: `createWorkspace` writes it, and no
+    // operation makes or unmakes an owner. This index refuses a second one
+    // whatever a future bug tries.
+    uniqueIndex("workspace_members_one_owner_idx")
+      .on(table.workspaceId)
+      .where(sql`${table.role} = 'owner'`),
     // The same list as `workspaceRoles` above and `WorkspaceRole` in
     // `packages/shared/src/Workspaces.ts`; change all three together.
     check(
       "workspace_members_role_check",
       sql`${table.role} in ('owner', 'admin', 'member', 'guest')`,
+    ),
+    check(
+      "workspace_members_access_ends_at_check",
+      sql`${table.accessEndsAt} is null or ${table.role} = 'guest'`,
+    ),
+  ],
+);
+
+/**
+ * The roles an invite can give: every role but `owner`. The
+ * `workspace_invites` CHECK constraint allows exactly these, and
+ * `grantableRoles` in `packages/shared/src/workspacePermissions.ts` lists the
+ * same; change all three together.
+ */
+export const inviteRoles = ["admin", "member", "guest"] as const;
+
+/**
+ * An invite link to a workspace. Anyone holding its code can join with
+ * `role`, so only a SHA-256 hash of the code is stored: a copy of this table
+ * cannot be turned back into working links.
+ *
+ * A link is live while it is not revoked, not expired and not used up.
+ * `expires_at` is seven days after creation, from Postgres' clock. A member
+ * link is used by many people and is never used up; an admin or guest link
+ * is for one person, and `used_at` records that it was spent (the CHECK
+ * keeps `used_at` empty on member links). `guest_access_ends_at` is the end
+ * date a guest link gives, and a guest link whose date has passed is not
+ * live either.
+ */
+export const workspaceInvites = pgTable(
+  "workspace_invites",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    role: text("role", { enum: inviteRoles }).notNull(),
+    codeHash: text("code_hash").notNull().unique(),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true })
+      .default(sql`now() + interval '7 days'`)
+      .notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    guestAccessEndsAt: timestamp("guest_access_ends_at", { withTimezone: true }),
+  },
+  (table) => [
+    // Listing a workspace's links, newest first.
+    index("workspace_invites_workspace_id_idx").on(table.workspaceId, table.createdAt),
+    // The same list as `inviteRoles` above; never `owner`.
+    check("workspace_invites_role_check", sql`${table.role} in ('admin', 'member', 'guest')`),
+    check(
+      "workspace_invites_used_at_check",
+      sql`${table.usedAt} is null or ${table.role} in ('admin', 'guest')`,
+    ),
+    check(
+      "workspace_invites_guest_access_ends_at_check",
+      sql`${table.guestAccessEndsAt} is null or ${table.role} = 'guest'`,
     ),
   ],
 );

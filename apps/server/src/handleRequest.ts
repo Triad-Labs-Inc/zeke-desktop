@@ -10,6 +10,8 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth, isAuthPath } from "./Auth.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
+import { invitePageResponse } from "./invitePage/invitePage.ts";
+import { handleInvitesRequest, isInvitesPath } from "./inviteRoutes.ts";
 import { signInPageResponse } from "./signInPage/signInPage.ts";
 import { handleWorkspacesRequest, isWorkspacesPath } from "./workspaceRoutes.ts";
 
@@ -79,11 +81,20 @@ export const handleRequest = Effect.gen(function* () {
     return yield* handleWorkspacesRequest;
   }
 
+  if (isInvitesPath(pathname)) {
+    return yield* handleInvitesRequest;
+  }
+
   if (isGet) {
     const auth = yield* Auth;
     const signInPage = signInPageResponse(pathname, auth.signInAvailable);
     if (signInPage !== undefined) {
       return signInPage;
+    }
+    // Invites exist exactly where sign-in does: on a server with a database.
+    const invitePage = invitePageResponse(pathname, auth.signInAvailable);
+    if (invitePage !== undefined) {
+      return invitePage;
     }
   }
 

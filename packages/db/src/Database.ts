@@ -84,6 +84,25 @@ export const toDatabaseError = (error: { readonly cause: unknown }): DatabaseErr
   return new DatabaseError({ reason: failedToConnect ? "connection" : "query", cause: error });
 };
 
+/** The `tx` a Drizzle transaction hands to its body. */
+export type Transaction = Parameters<Parameters<EffectPgDatabase["transaction"]>[0]>[0];
+
+/**
+ * Runs `body` in one transaction: it commits when `body` succeeds and rolls
+ * back when it fails, whatever the error. The queries inside fail with a
+ * {@link DatabaseError} already (map them with `toDatabaseError`); the
+ * transaction itself fails with the driver's `SqlError` when it cannot begin
+ * or commit, for example when no connection opens, and that becomes a
+ * `DatabaseError` here too.
+ */
+export const inTransaction = <A, E>(
+  drizzle: EffectPgDatabase,
+  body: (tx: Transaction) => Effect.Effect<A, E>,
+) =>
+  drizzle
+    .transaction(body)
+    .pipe(Effect.catchTag("SqlError", (error) => Effect.fail(toDatabaseError({ cause: error }))));
+
 /**
  * Builds the {@link Database} for a Postgres connection string.
  *

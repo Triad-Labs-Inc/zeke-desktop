@@ -1,0 +1,545 @@
+import { assert, describe, it } from "@effect/vitest";
+import { and, eq, sql } from "drizzle-orm";
+import { Effect, Exit } from "effect";
+import { drizzleOf } from "../src/Database.ts";
+import {
+  acceptInvite,
+  createWorkspace,
+  createWorkspaceInvite,
+  Database,
+  findInviteByCodeHash,
+  findWorkspaceMember,
+  InvalidGuestAccessEnd,
+  InviteNotValid,
+  listLiveWorkspaceInvites,
+  listWorkspacesOf,
+  revokeWorkspaceInvite,
+  WorkspaceInviteNotFound,
+  WorkspaceRoleNotAllowed,
+} from "../src/index.ts";
+import type { GrantableRole } from "@zeke/shared/workspacePermissions";
+import { workspaceInvites, workspaceMembers } from "../src/schema.ts";
+import { addWorkspaceMemberForTests, expireWorkspaceInvitesForTests } from "../src/testing.ts";
+import { atLocalDatabase, deleteUsers, insertUser, timeout } from "./testDatabase.ts";
+
+/**
+ * The invite operations against the real local Postgres, including several
+ * people accepting one link at the same moment. The server hashes real
+ * codes; here any unique string stands in for a hash.
+ */
+
+const newCodeHash = () => `test-hash-${crypto.randomUUID()}`;
+const inAnHour = () => new Date(Date.now() + 60 * 60_000);
+const aMinuteAgo = () => new Date(Date.now() - 60_000);
+
+/** A workspace owned by a new user, with an admin, a member and a guest. */
+const makeTeam = Effect.gen(function* () {
+  const owner = yield* insertUser("Owner");
+  const workspace = yield* createWorkspace({ name: "Team", userId: owner });
+  const people: Record<string, string> = { owner };
+  for (const role of ["admin", "member", "guest"] as const) {
+    const userId = yield* insertUser(role);
+    yield* addWorkspaceMemberForTests({ workspaceId: workspace.id, userId, role });
+    people[role] = userId;
+  }
+  const memberOf = (userId: string) => findWorkspaceMember({ workspaceId: workspace.id, userId });
+  const userIds = Object.values(people);
+  return {
+    workspaceId: workspace.id,
+    owner,
+    admin: people.admin ?? "",
+    member: people.member ?? "",
+    guest: people.guest ?? "",
+    memberOf,
+    cleanUp: deleteUsers(...userIds),
+  };
+});
+
+/** Creates an invite as the workspace's owner and returns its code hash and id. */
+const inviteAsOwner = (
+  team: Effect.Success<typeof makeTeam>,
+  role: "admin" | "member" | "guest",
+  guestAccessEndsAt: Date | null = null,
+) =>
+  Effect.gen(function* () {
+    const codeHash = newCodeHash();
+    const owner = yield* team.memberOf(team.owner);
+    const invite = yield* createWorkspaceInvite(owner, { role, codeHash, guestAccessEndsAt });
+    return { codeHash, id: invite.id };
+  });
+
+/** How many member rows a workspace has for `userId`, straight from the table. */
+const memberRows = (workspaceId: string, userId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({ role: workspaceMembers.role, accessEndsAt: workspaceMembers.accessEndsAt })
+      .from(workspaceMembers)
+      .where(
+        and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)),
+      );
+  });
+
+describe("createWorkspaceInvite and listLiveWorkspaceInvites", () => {
+  it.live(
+    "create a link that expires in seven days, and list it for the owner and admins",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const admin = yield* team.memberOf(team.admin);
+          const endsAt = inAnHour();
+          const created = yield* createWorkspaceInvite(admin, {
+            role: "guest",
+            codeHash: newCodeHash(),
+            guestAccessEndsAt: endsAt,
+          });
+          assert.strictEqual(created.role, "guest");
+          assert.strictEqual(created.createdByName, "admin");
+          assert.strictEqual(created.guestAccessEndsAt?.getTime(), endsAt.getTime());
+          const lifetime = created.expiresAt.getTime() - created.createdAt.getTime();
+          assert.strictEqual(lifetime, 7 * 24 * 60 * 60 * 1000);
+
+          for (const viewer of [team.owner, team.admin]) {
+            const listed = yield* listLiveWorkspaceInvites(yield* team.memberOf(viewer));
+            assert.deepStrictEqual(listed, [created]);
+          }
+          for (const viewer of [team.member, team.guest]) {
+            const error = yield* Effect.flip(
+              listLiveWorkspaceInvites(yield* team.memberOf(viewer)),
+            );
+            assert.instanceOf(error, WorkspaceRoleNotAllowed);
+          }
+          yield* team.cleanUp;
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "keep admin links to the owner and refuse members and guests any link",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const allowed: ReadonlyArray<readonly [string, "admin" | "member" | "guest"]> = [
+            [team.owner, "admin"],
+            [team.owner, "member"],
+            [team.owner, "guest"],
+            [team.admin, "member"],
+            [team.admin, "guest"],
+          ];
+          for (const [actor, role] of allowed) {
+            const member = yield* team.memberOf(actor);
+            yield* createWorkspaceInvite(member, {
+              role,
+              codeHash: newCodeHash(),
+              guestAccessEndsAt: null,
+            });
+          }
+          // An `owner` invite does not type-check, and the shared
+          // permission tests cover `canCreateInvite` for it.
+          const refused: ReadonlyArray<readonly [string, GrantableRole]> = [
+            [team.admin, "admin"],
+            [team.member, "member"],
+            [team.member, "guest"],
+            [team.guest, "guest"],
+          ];
+          for (const [actor, role] of refused) {
+            const member = yield* team.memberOf(actor);
+            const error = yield* Effect.flip(
+              createWorkspaceInvite(member, {
+                role,
+                codeHash: newCodeHash(),
+                guestAccessEndsAt: null,
+              }),
+            );
+            assert.instanceOf(error, WorkspaceRoleNotAllowed, `${role} by ${actor}`);
+          }
+
+          // A demoted admin holding a stale WorkspaceMember is refused.
+          const staleAdmin = yield* team.memberOf(team.admin);
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle
+            .update(workspaceMembers)
+            .set({ role: "member" })
+            .where(eq(workspaceMembers.userId, team.admin));
+          const demoted = yield* Effect.flip(
+            createWorkspaceInvite(staleAdmin, {
+              role: "member",
+              codeHash: newCodeHash(),
+              guestAccessEndsAt: null,
+            }),
+          );
+          assert.instanceOf(demoted, WorkspaceRoleNotAllowed);
+
+          const owner = yield* team.memberOf(team.owner);
+          for (const [role, endsAt] of [
+            ["member", inAnHour()],
+            ["admin", inAnHour()],
+            ["guest", aMinuteAgo()],
+          ] as const) {
+            const error = yield* Effect.flip(
+              createWorkspaceInvite(owner, {
+                role,
+                codeHash: newCodeHash(),
+                guestAccessEndsAt: endsAt,
+              }),
+            );
+            assert.instanceOf(error, InvalidGuestAccessEnd, role);
+          }
+          yield* team.cleanUp;
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("acceptInvite", () => {
+  it.live(
+    "lets many people join through one member link, which stays live",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const { codeHash } = yield* inviteAsOwner(team, "member");
+          assert.deepStrictEqual(yield* findInviteByCodeHash(codeHash), {
+            workspaceName: "Team",
+            role: "member",
+          });
+
+          const joiners = [yield* insertUser("Ada"), yield* insertUser("Grace")];
+          for (const userId of joiners) {
+            const result = yield* acceptInvite({ codeHash, userId });
+            assert.deepStrictEqual(result, {
+              workspace: { id: team.workspaceId, name: "Team", role: "member" },
+              alreadyMember: false,
+            });
+            assert.deepStrictEqual(yield* listWorkspacesOf(userId), [result.workspace]);
+          }
+          const live = yield* listLiveWorkspaceInvites(yield* team.memberOf(team.owner));
+          assert.strictEqual(live.length, 1);
+          yield* team.cleanUp;
+          yield* deleteUsers(...joiners);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "spends a guest link on its first use, and gives the guest its end date",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const endsAt = inAnHour();
+          const { codeHash } = yield* inviteAsOwner(team, "guest", endsAt);
+          const ada = yield* insertUser("Ada");
+          const grace = yield* insertUser("Grace");
+
+          const joined = yield* acceptInvite({ codeHash, userId: ada });
+          assert.strictEqual(joined.workspace.role, "guest");
+          const rows = yield* memberRows(team.workspaceId, ada);
+          assert.strictEqual(rows[0]?.accessEndsAt?.getTime(), endsAt.getTime());
+
+          const second = yield* Effect.flip(acceptInvite({ codeHash, userId: grace }));
+          assert.instanceOf(second, InviteNotValid);
+          assert.deepStrictEqual(yield* memberRows(team.workspaceId, grace), []);
+          const live = yield* listLiveWorkspaceInvites(yield* team.memberOf(team.owner));
+          assert.deepStrictEqual(live, []);
+          yield* team.cleanUp;
+          yield* deleteUsers(ada, grace);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "leaves a member's role alone and does not spend a single-use link on them",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const { codeHash } = yield* inviteAsOwner(team, "admin");
+          const result = yield* acceptInvite({ codeHash, userId: team.guest });
+          assert.deepStrictEqual(result, {
+            workspace: { id: team.workspaceId, name: "Team", role: "guest" },
+            alreadyMember: true,
+          });
+          assert.strictEqual((yield* memberRows(team.workspaceId, team.guest))[0]?.role, "guest");
+          // The link still works for the person it was meant for.
+          assert.deepStrictEqual(yield* findInviteByCodeHash(codeHash), {
+            workspaceName: "Team",
+            role: "admin",
+          });
+          yield* team.cleanUp;
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "replaces the row of a guest whose end date has passed",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const ada = yield* insertUser("Ada");
+          yield* addWorkspaceMemberForTests({
+            workspaceId: team.workspaceId,
+            userId: ada,
+            role: "guest",
+            accessEndsAt: aMinuteAgo(),
+          });
+          const { codeHash } = yield* inviteAsOwner(team, "member");
+          const result = yield* acceptInvite({ codeHash, userId: ada });
+          assert.deepStrictEqual(result, {
+            workspace: { id: team.workspaceId, name: "Team", role: "member" },
+            alreadyMember: false,
+          });
+          assert.deepStrictEqual(yield* memberRows(team.workspaceId, ada), [
+            { role: "member", accessEndsAt: null },
+          ]);
+          yield* team.cleanUp;
+          yield* deleteUsers(ada);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "refuses unknown, revoked, expired, used-up and past-end-date links with one error",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const ada = yield* insertUser("Ada");
+          const grace = yield* insertUser("Grace");
+          const owner = yield* team.memberOf(team.owner);
+
+          const revoked = yield* inviteAsOwner(team, "member");
+          yield* revokeWorkspaceInvite(owner, revoked.id);
+          const usedUp = yield* inviteAsOwner(team, "guest");
+          yield* acceptInvite({ codeHash: usedUp.codeHash, userId: grace });
+          const pastEnd = yield* inviteAsOwner(team, "guest", inAnHour());
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle
+            .update(workspaceInvites)
+            .set({ guestAccessEndsAt: sql`now() - interval '1 second'` })
+            .where(eq(workspaceInvites.id, pastEnd.id));
+
+          // The expired link is made last: expiring moves every link of the
+          // workspace, which the cases above no longer mind.
+          const expired = yield* inviteAsOwner(team, "member");
+          yield* expireWorkspaceInvitesForTests(team.workspaceId);
+
+          for (const codeHash of [
+            newCodeHash(),
+            revoked.codeHash,
+            usedUp.codeHash,
+            pastEnd.codeHash,
+            expired.codeHash,
+          ]) {
+            for (const error of [
+              yield* Effect.flip(acceptInvite({ codeHash, userId: ada })),
+              yield* Effect.flip(findInviteByCodeHash(codeHash)),
+              // Even someone already in the workspace gets the same answer.
+              yield* Effect.flip(acceptInvite({ codeHash, userId: team.member })),
+            ]) {
+              assert.instanceOf(error, InviteNotValid);
+              assert.deepStrictEqual(Object.keys(error), ["_tag"]);
+            }
+          }
+          assert.deepStrictEqual(yield* listWorkspacesOf(ada), []);
+          yield* team.cleanUp;
+          yield* deleteUsers(ada, grace);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("revokeWorkspaceInvite", () => {
+  it.live(
+    "lets an admin revoke any link, the owner's admin link included, once",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const adminLink = yield* inviteAsOwner(team, "admin");
+          const admin = yield* team.memberOf(team.admin);
+          yield* revokeWorkspaceInvite(admin, adminLink.id);
+          const again = yield* Effect.flip(revokeWorkspaceInvite(admin, adminLink.id));
+          assert.instanceOf(again, WorkspaceInviteNotFound);
+          for (const id of [crypto.randomUUID(), "not-a-uuid"]) {
+            const error = yield* Effect.flip(revokeWorkspaceInvite(admin, id));
+            assert.instanceOf(error, WorkspaceInviteNotFound);
+          }
+
+          const memberLink = yield* inviteAsOwner(team, "member");
+          for (const actor of [team.member, team.guest]) {
+            const error = yield* Effect.flip(
+              revokeWorkspaceInvite(yield* team.memberOf(actor), memberLink.id),
+            );
+            assert.instanceOf(error, WorkspaceRoleNotAllowed);
+          }
+          assert.deepStrictEqual(yield* findInviteByCodeHash(memberLink.codeHash), {
+            workspaceName: "Team",
+            role: "member",
+          });
+          yield* team.cleanUp;
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the invite operations across workspaces", () => {
+  it.live(
+    "never list or revoke another workspace's links, even with their real ids",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const link = yield* inviteAsOwner(team, "member");
+          const grace = yield* insertUser("Grace");
+          const graces = yield* createWorkspace({ name: "Grace's", userId: grace });
+          const graceOwner = yield* findWorkspaceMember({ workspaceId: graces.id, userId: grace });
+
+          assert.deepStrictEqual(yield* listLiveWorkspaceInvites(graceOwner), []);
+          const error = yield* Effect.flip(revokeWorkspaceInvite(graceOwner, link.id));
+          assert.instanceOf(error, WorkspaceInviteNotFound);
+          assert.deepStrictEqual(yield* findInviteByCodeHash(link.codeHash), {
+            workspaceName: "Team",
+            role: "member",
+          });
+          yield* team.cleanUp;
+          yield* deleteUsers(grace);
+        }),
+      ),
+    timeout,
+  );
+});
+
+/**
+ * Runs every effect at once. Each `acceptInvite` is a transaction, and the
+ * pool hands each its own connection, so they really reach Postgres at the
+ * same moment and wait on each other's locks.
+ */
+const allAtOnce = <A, E, R>(effects: ReadonlyArray<Effect.Effect<A, E, R>>) =>
+  Effect.forEach(effects, Effect.exit, { concurrency: "unbounded" });
+
+describe("acceptInvite at the same moment", () => {
+  const people = 8;
+
+  it.live(
+    "lets exactly one of many people through one single-use link",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const everyJoiner: Array<string> = [];
+          for (const role of ["guest", "admin"] as const) {
+            const { codeHash } = yield* inviteAsOwner(team, role);
+            const joiners: Array<string> = [];
+            for (let index = 0; index < people; index += 1) {
+              joiners.push(yield* insertUser(`Joiner${index}`));
+            }
+            const exits = yield* allAtOnce(
+              joiners.map((userId) => acceptInvite({ codeHash, userId })),
+            );
+            const joined = exits.filter(Exit.isSuccess);
+            assert.strictEqual(joined.length, 1, role);
+            for (const exit of exits.filter(Exit.isFailure)) {
+              assert.include(String(exit), "InviteNotValid");
+            }
+            let rows = 0;
+            for (const userId of joiners) {
+              rows += (yield* memberRows(team.workspaceId, userId)).length;
+            }
+            assert.strictEqual(rows, 1, role);
+            everyJoiner.push(...joiners);
+          }
+          yield* team.cleanUp;
+          yield* deleteUsers(...everyJoiner);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "writes one row when the same person accepts twice",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const ada = yield* insertUser("Ada");
+          const grace = yield* insertUser("Grace");
+          const linus = yield* insertUser("Linus");
+
+          // A member link: both succeed, one of them as already a member.
+          const memberLink = yield* inviteAsOwner(team, "member");
+          const twice = yield* allAtOnce([
+            acceptInvite({ codeHash: memberLink.codeHash, userId: ada }),
+            acceptInvite({ codeHash: memberLink.codeHash, userId: ada }),
+          ]);
+          const results = twice.filter(Exit.isSuccess).map((exit) => exit.value.alreadyMember);
+          assert.deepStrictEqual(
+            results.toSorted((a, b) => Number(a) - Number(b)),
+            [false, true],
+          );
+          assert.strictEqual((yield* memberRows(team.workspaceId, ada)).length, 1);
+
+          // A guest link: the first spends it, the second finds it spent.
+          const guestLink = yield* inviteAsOwner(team, "guest");
+          const guestTwice = yield* allAtOnce([
+            acceptInvite({ codeHash: guestLink.codeHash, userId: grace }),
+            acceptInvite({ codeHash: guestLink.codeHash, userId: grace }),
+          ]);
+          assert.strictEqual(guestTwice.filter(Exit.isSuccess).length, 1);
+          assert.strictEqual((yield* memberRows(team.workspaceId, grace)).length, 1);
+
+          // Two different links at once: one row, and both answer success.
+          const first = yield* inviteAsOwner(team, "member");
+          const second = yield* inviteAsOwner(team, "member");
+          const twoLinks = yield* allAtOnce([
+            acceptInvite({ codeHash: first.codeHash, userId: linus }),
+            acceptInvite({ codeHash: second.codeHash, userId: linus }),
+          ]);
+          assert.strictEqual(twoLinks.filter(Exit.isSuccess).length, 2);
+          assert.strictEqual((yield* memberRows(team.workspaceId, linus)).length, 1);
+
+          yield* team.cleanUp;
+          yield* deleteUsers(ada, grace, linus);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "lets everyone through a member link",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const { codeHash } = yield* inviteAsOwner(team, "member");
+          const joiners: Array<string> = [];
+          for (let index = 0; index < people; index += 1) {
+            joiners.push(yield* insertUser(`Joiner${index}`));
+          }
+          const exits = yield* allAtOnce(
+            joiners.map((userId) => acceptInvite({ codeHash, userId })),
+          );
+          assert.strictEqual(exits.filter(Exit.isSuccess).length, people);
+          for (const userId of joiners) {
+            assert.deepStrictEqual(yield* memberRows(team.workspaceId, userId), [
+              { role: "member", accessEndsAt: null },
+            ]);
+          }
+          yield* team.cleanUp;
+          yield* deleteUsers(...joiners);
+        }),
+      ),
+    timeout,
+  );
+});

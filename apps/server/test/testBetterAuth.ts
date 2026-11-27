@@ -4,14 +4,12 @@ import { makeSignature } from "better-auth/crypto";
 import { Effect, Redacted } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
-import {
-  authFromBetterAuth,
-  type BetterAuthServer,
-  localBaseUrl,
-  makeBetterAuth,
-} from "../src/betterAuth.ts";
+import { authFromBetterAuth, type BetterAuthServer, makeBetterAuth } from "../src/betterAuth.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
+import { Invites } from "../src/Invites.ts";
+import { Members } from "../src/Members.ts";
+import { localBaseUrl } from "../src/publicOrigin.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 
 /**
@@ -27,28 +25,34 @@ export const testSecrets = {
   googleClientSecret: Redacted.make("test-only-google-client-secret"),
 };
 
-/** Better Auth over the database at `url`, with the test secrets. */
+/** Better Auth over the database at `url`, with the test secrets, at the local address. */
 export const makeTestBetterAuth = (url = localDatabaseUrl) =>
-  makeBetterAuth(makeAuthDatabase(Effect.succeed(Redacted.make(url))), testSecrets);
+  makeBetterAuth(makeAuthDatabase(Effect.succeed(Redacted.make(url))), testSecrets, localBaseUrl);
 
 /** The database at `url`, through `@zeke/db`'s operations only. */
 export const makeTestDatabase = (url = localDatabaseUrl) =>
   makeDatabase(Effect.succeed(Redacted.make(url)));
 
+/** The services behind the routes that need a database; each is unavailable unless given. */
+export interface TestServices {
+  readonly workspaces?: Workspaces["Service"];
+  readonly members?: Members["Service"];
+  readonly invites?: Invites["Service"];
+}
+
 /**
- * The Worker's handler with `auth` and `workspaces` (unavailable unless
- * given), as a Promise-returning `fetch`. Requests go to the local Worker's
- * address, the `baseURL` Better Auth is built with.
+ * The Worker's handler with `auth` and `services`, as a Promise-returning
+ * `fetch`. Requests go to the local Worker's address, the `baseURL` Better
+ * Auth is built with.
  */
-export const makeTestHandler = (
-  auth: Auth["Service"],
-  workspaces: Workspaces["Service"] = Workspaces.unavailable,
-) => {
+export const makeTestHandler = (auth: Auth["Service"], services: TestServices = {}) => {
   const handler = HttpEffect.toWebHandler(
     handleRequest.pipe(
       Effect.provideService(DatabaseHealth, DatabaseHealth.none),
       Effect.provideService(Auth, auth),
-      Effect.provideService(Workspaces, workspaces),
+      Effect.provideService(Workspaces, services.workspaces ?? Workspaces.unavailable),
+      Effect.provideService(Members, services.members ?? Members.unavailable),
+      Effect.provideService(Invites, services.invites ?? Invites.unavailable),
     ),
   );
   return (path: string, init?: RequestInit) =>
@@ -56,29 +60,31 @@ export const makeTestHandler = (
 };
 
 /** The same handler, as an Effect-returning `fetch`. */
-export const makeTestFetch = (
-  auth: Auth["Service"],
-  workspaces: Workspaces["Service"] = Workspaces.unavailable,
-) => {
-  const handler = makeTestHandler(auth, workspaces);
+export const makeTestFetch = (auth: Auth["Service"], services: TestServices = {}) => {
+  const handler = makeTestHandler(auth, services);
   return (path: string, init?: RequestInit) => Effect.promise(() => handler(path, init));
 };
 
 /**
- * Builds Better Auth, the workspace service and a `fetch` to the Worker over
- * them, all on the local database. `database` is for `@zeke/db/testing`.
+ * Builds Better Auth, the workspace, member and invite services and a
+ * `fetch` to the Worker over them, all on the local database. `database` is
+ * for `@zeke/db/testing`.
  */
 export const makeSignInServer = Effect.gen(function* () {
   const betterAuth = yield* makeTestBetterAuth();
   const auth = authFromBetterAuth(betterAuth);
   const database = yield* makeTestDatabase();
-  const workspaces = Workspaces.fromDatabase(database);
+  const services = {
+    workspaces: Workspaces.fromDatabase(database),
+    members: Members.fromDatabase(database),
+    invites: Invites.fromDatabase(database, localBaseUrl),
+  };
   return {
     betterAuth,
     database,
-    workspaces,
-    fetch: makeTestFetch(auth, workspaces),
-    handler: makeTestHandler(auth, workspaces),
+    ...services,
+    fetch: makeTestFetch(auth, services),
+    handler: makeTestHandler(auth, services),
   };
 });
 

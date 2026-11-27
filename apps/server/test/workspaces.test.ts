@@ -368,7 +368,7 @@ describe("workspace routes without a usable session", () => {
   it.effect("answer 503 SignInUnavailable on a server without sign-in", () =>
     Effect.gen(function* () {
       // A deployed stage before launch: no database, so no sign-in either.
-      const fetch = makeTestFetch(Auth.unavailable, Workspaces.unavailable);
+      const fetch = makeTestFetch(Auth.unavailable);
       for (const [path, init] of everyRoute(crypto.randomUUID())) {
         const response = yield* fetch(path, init);
         yield* expectJson(response, 503, SignInUnavailable);
@@ -387,7 +387,7 @@ const fakeSignedInAuth = Auth.of({
 describe("workspace routes without a working database", () => {
   it.effect("answer 503 WorkspacesUnavailable from the unavailable service", () =>
     Effect.gen(function* () {
-      const fetch = makeTestFetch(fakeSignedInAuth, Workspaces.unavailable);
+      const fetch = makeTestFetch(fakeSignedInAuth);
       for (const [path, init] of everyRoute(crypto.randomUUID())) {
         const response = yield* fetch(path, init);
         yield* expectJson(response, 503, WorkspacesUnavailable);
@@ -417,7 +417,7 @@ describe("workspace routes without a working database", () => {
           memberOf: (user, id) => failing.memberOf(user, id).pipe(withLogs),
           rename: (member, name) => failing.rename(member, name).pipe(withLogs),
         });
-        const fetch = makeTestFetch(authFromBetterAuth(betterAuth), workspaces);
+        const fetch = makeTestFetch(authFromBetterAuth(betterAuth), { workspaces });
 
         for (const [path, init] of everyRoute(crypto.randomUUID(), bearer(ada.token))) {
           const response = yield* fetch(path, init);
@@ -456,7 +456,7 @@ describe("workspace paths and methods these routes do not serve", () => {
         ["POST", `${workspacesPath}x`],
       ];
       for (const auth of [fakeSignedInAuth, Auth.unavailable]) {
-        const fetch = makeTestFetch(auth, Workspaces.unavailable);
+        const fetch = makeTestFetch(auth);
         for (const [method, path] of unserved) {
           const response = yield* fetch(path, {
             method,

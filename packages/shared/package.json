@@ -5,8 +5,10 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./desktopInvites": "./src/desktopInvites.ts",
     "./desktopSignIn": "./src/desktopSignIn.ts",
-    "./workspaceNames": "./src/workspaceNames.ts"
+    "./workspaceNames": "./src/workspaceNames.ts",
+    "./workspacePermissions": "./src/workspacePermissions.ts"
   },
   "scripts": {
     "typecheck": "effect-tsgo tsc -p tsconfig.json",

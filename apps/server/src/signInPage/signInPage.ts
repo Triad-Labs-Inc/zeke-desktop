@@ -11,12 +11,13 @@ export const signInPageRoutes = {
 } as const;
 
 /**
- * Sent with the page and its two files. The policy allows only this
- * origin's script, stylesheet and fetches: no inline script or style, no
- * images, no other site, no framing. `no-referrer` keeps the address, which
- * holds the desktop app's sign-in values, out of other sites' logs.
+ * Sent with the page and its two files, and with the invite page's. The
+ * policy allows only this origin's script, stylesheet and fetches: no inline
+ * script or style, no images, no other site, no framing. `no-referrer` keeps
+ * the address, which holds the desktop app's sign-in values, out of other
+ * sites' logs.
  */
-const securityHeaders = {
+export const securityHeaders = {
   "content-security-policy":
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -26,7 +27,7 @@ const securityHeaders = {
 };
 
 /** Escapes text for HTML element content and quoted attribute values. */
-const escapeHtml = (text: string) =>
+export const escapeHtml = (text: string) =>
   text
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")

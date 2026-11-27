@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { and, eq, inArray, sql } from "drizzle-orm";
-import { Cause, Effect, Exit, Redacted } from "effect";
+import { and, eq, sql } from "drizzle-orm";
+import { Cause, Effect, Exit } from "effect";
 import { drizzleOf } from "../src/Database.ts";
 import {
   createWorkspace,
@@ -9,13 +9,13 @@ import {
   findWorkspaceMember,
   listWorkspacesOf,
   localDatabaseUrl,
-  makeDatabase,
   NotAWorkspaceMember,
   renameWorkspace,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
 import { users, workspaceMembers, workspaces } from "../src/schema.ts";
-import { addWorkspaceMemberForTests, deleteWorkspacesOfUserForTests } from "../src/testing.ts";
+import { addWorkspaceMemberForTests } from "../src/testing.ts";
+import { atDatabase, atLocalDatabase, deleteUsers, insertUser, timeout } from "./testDatabase.ts";
 
 /**
  * These tests use the real local Postgres, so they fail when it is down. Start
@@ -23,44 +23,6 @@ import { addWorkspaceMemberForTests, deleteWorkspacesOfUserForTests } from "../s
  * on the real clock (`it.live`) and delete the users and workspaces they
  * create.
  */
-
-const timeout = 10_000;
-
-/** Builds the database at `url` and provides it to `effect`. */
-const atDatabase = <A, E>(url: string, effect: Effect.Effect<A, E, Database>) =>
-  Effect.gen(function* () {
-    const database = yield* makeDatabase(Effect.succeed(Redacted.make(url)));
-    return yield* effect.pipe(Effect.provideService(Database, database));
-    // The connection pool belongs to this scope and closes with it.
-  }).pipe(Effect.scoped);
-
-const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database>) =>
-  atDatabase(localDatabaseUrl, effect);
-
-/**
- * Inserts a user straight into `users`, as the foreign keys need one. The
- * server's tests create users through Better Auth; this package has no
- * Better Auth.
- */
-const insertUser = (name: string) =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    const id = `test-${crypto.randomUUID()}`;
-    yield* drizzle
-      .insert(users)
-      .values({ id, name, email: `${name.toLowerCase()}-${id}@test.invalid` });
-    return id;
-  });
-
-/** Deletes test users and every workspace they created or belong to. */
-const deleteUsers = (...userIds: ReadonlyArray<string>) =>
-  Effect.gen(function* () {
-    for (const userId of userIds) {
-      yield* deleteWorkspacesOfUserForTests(userId);
-    }
-    const drizzle = drizzleOf(yield* Database);
-    yield* drizzle.delete(users).where(inArray(users.id, [...userIds]));
-  });
 
 /** The stored name of a workspace, read straight from the table. */
 const storedName = (workspaceId: string) =>
@@ -255,6 +217,51 @@ describe("findWorkspaceMember", () => {
   );
 });
 
+describe("a guest's end date", () => {
+  it.live(
+    "makes findWorkspaceMember and listWorkspacesOf treat an expired guest as not a member",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const ada = yield* insertUser("Ada");
+          const grace = yield* insertUser("Grace");
+          const linus = yield* insertUser("Linus");
+          const created = yield* createWorkspace({ name: "Engines", userId: ada });
+          const past = new Date(Date.now() - 60_000);
+          const future = new Date(Date.now() + 60 * 60_000);
+          yield* addWorkspaceMemberForTests({
+            workspaceId: created.id,
+            userId: grace,
+            role: "guest",
+            accessEndsAt: past,
+          });
+          yield* addWorkspaceMemberForTests({
+            workspaceId: created.id,
+            userId: linus,
+            role: "guest",
+            accessEndsAt: future,
+          });
+
+          const error = yield* Effect.flip(
+            findWorkspaceMember({ workspaceId: created.id, userId: grace }),
+          );
+          assert.instanceOf(error, NotAWorkspaceMember);
+          assert.deepStrictEqual(yield* listWorkspacesOf(grace), []);
+
+          // An end date still ahead changes nothing yet.
+          const member = yield* findWorkspaceMember({ workspaceId: created.id, userId: linus });
+          assert.strictEqual(member.role, "guest");
+          assert.deepStrictEqual(yield* listWorkspacesOf(linus), [
+            { id: created.id, name: "Engines", role: "guest" },
+          ]);
+
+          yield* deleteUsers(ada, grace, linus);
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("renameWorkspace", () => {
   it.live(
     "renames for the owner, and moves updated_at forward",
@@ -363,6 +370,51 @@ describe("the workspace tables", () => {
           );
           assert.isTrue(Exit.isFailure(exit));
           yield* deleteUsers(ada);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "refuse a second owner in the same workspace",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const ada = yield* insertUser("Ada");
+          const grace = yield* insertUser("Grace");
+          const created = yield* createWorkspace({ name: "One owner", userId: ada });
+          const exit = yield* Effect.exit(
+            addWorkspaceMemberForTests({ workspaceId: created.id, userId: grace, role: "owner" }),
+          );
+          assert.isTrue(Exit.isFailure(exit));
+          assert.include(String(exit), "workspace_members_one_owner_idx");
+          // Owners of different workspaces are fine.
+          yield* createWorkspace({ name: "Grace's own", userId: grace });
+          yield* deleteUsers(ada, grace);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "refuse an end date on anyone but a guest",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const ada = yield* insertUser("Ada");
+          const grace = yield* insertUser("Grace");
+          const created = yield* createWorkspace({ name: "Dates", userId: ada });
+          const exit = yield* Effect.exit(
+            addWorkspaceMemberForTests({
+              workspaceId: created.id,
+              userId: grace,
+              role: "member",
+              accessEndsAt: new Date(Date.now() + 60_000),
+            }),
+          );
+          assert.isTrue(Exit.isFailure(exit));
+          assert.include(String(exit), "workspace_members_access_ends_at_check");
+          yield* deleteUsers(ada, grace);
         }),
       ),
     timeout,

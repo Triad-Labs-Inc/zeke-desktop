@@ -1,6 +1,14 @@
-import { and, asc, eq, exists } from "drizzle-orm";
+import { canRenameWorkspace } from "@zeke/shared/workspacePermissions";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
-import { Database, DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
+import {
+  Database,
+  type DatabaseError,
+  drizzleOf,
+  inTransaction,
+  type Transaction,
+  toDatabaseError,
+} from "./Database.ts";
 import { type WorkspaceRole, workspaceMembers, workspaces } from "./schema.ts";
 
 /**
@@ -15,7 +23,22 @@ import { type WorkspaceRole, workspaceMembers, workspaces } from "./schema.ts";
  * data takes a `WorkspaceMember`, never a bare workspace id. Holding one
  * proves the membership was checked against our rows; the workspace, the
  * person and their role all come from it.
+ *
+ * A member row counts only while it is active ({@link activeMember}): a
+ * guest whose end date has passed is not a member for any check, here or in
+ * the writes in `members.ts` and `invites.ts`.
  */
+
+/**
+ * The one condition for "this `workspace_members` row is a member right
+ * now": no end date, or an end date still ahead by Postgres' clock. Only a
+ * guest row can have an end date. Every check of a member row uses this, so
+ * an expired guest is refused everywhere at once.
+ *
+ * `now()` is the start of the current transaction, so every statement in
+ * one transaction agrees on it.
+ */
+export const activeMember = sql`(${workspaceMembers.accessEndsAt} is null or ${workspaceMembers.accessEndsAt} > now())`;
 
 /** A workspace as one person sees it: with their own role in it. */
 export interface WorkspaceOfMember {
@@ -55,6 +78,16 @@ class WorkspaceMember {
 export type { WorkspaceMember };
 
 /**
+ * Builds a {@link WorkspaceMember}. For this package's operations only:
+ * `index.ts` does not export it.
+ */
+export const makeWorkspaceMember = (fields: {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly role: WorkspaceRole;
+}) => new WorkspaceMember(fields);
+
+/**
  * The person is not a member of the workspace. It is the same error whether
  * the workspace does not exist or the person simply has no row in it, so a
  * caller cannot learn which workspaces exist.
@@ -74,16 +107,7 @@ export class WorkspaceRoleNotAllowed extends Schema.TaggedError<
  * The shape of a Postgres `uuid`. A value of another shape is not sent to
  * Postgres, which would fail the query with an error in place of an answer.
  */
-const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * Wraps a failed transaction as a {@link DatabaseError}. The queries inside
- * already fail with one; the transaction itself fails with the driver's
- * `SqlError` when it cannot begin or commit, for example when no connection
- * opens. `toDatabaseError` reads the driver's error from `cause`.
- */
-const transactionError = (error: DatabaseError | { readonly _tag: "SqlError" }) =>
-  error instanceof DatabaseError ? error : toDatabaseError({ cause: error });
+export const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Creates a workspace and makes `userId` its owner, in one transaction:
@@ -95,31 +119,30 @@ export const createWorkspace = (input: {
 }): Effect.Effect<WorkspaceOfMember, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    return yield* drizzle
-      .transaction((tx) =>
-        Effect.gen(function* () {
-          const [workspace] = yield* tx
-            .insert(workspaces)
-            .values({ name: input.name, createdBy: input.userId })
-            .returning({ id: workspaces.id, name: workspaces.name })
-            .pipe(Effect.mapError(toDatabaseError));
-          if (workspace === undefined) {
-            // `insert ... returning` gives back the row it wrote.
-            return yield* Effect.die(new Error("Creating a workspace returned no row."));
-          }
-          yield* tx
-            .insert(workspaceMembers)
-            .values({ workspaceId: workspace.id, userId: input.userId, role: "owner" })
-            .pipe(Effect.mapError(toDatabaseError));
-          return { id: workspace.id, name: workspace.name, role: "owner" as const };
-        }),
-      )
-      .pipe(Effect.mapError(transactionError));
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const [workspace] = yield* tx
+          .insert(workspaces)
+          .values({ name: input.name, createdBy: input.userId })
+          .returning({ id: workspaces.id, name: workspaces.name })
+          .pipe(Effect.mapError(toDatabaseError));
+        if (workspace === undefined) {
+          // `insert ... returning` gives back the row it wrote.
+          return yield* Effect.die(new Error("Creating a workspace returned no row."));
+        }
+        yield* tx
+          .insert(workspaceMembers)
+          .values({ workspaceId: workspace.id, userId: input.userId, role: "owner" })
+          .pipe(Effect.mapError(toDatabaseError));
+        return { id: workspace.id, name: workspace.name, role: "owner" as const };
+      }),
+    );
   }).pipe(Effect.withSpan("createWorkspace"));
 
 /**
  * The workspaces `userId` is a member of, each with their own role in it,
- * oldest first.
+ * oldest first. A workspace where they are a guest whose end date has
+ * passed is not listed.
  */
 export const listWorkspacesOf = (
   userId: string,
@@ -131,7 +154,7 @@ export const listWorkspacesOf = (
         .select({ id: workspaces.id, name: workspaces.name, role: workspaceMembers.role })
         .from(workspaceMembers)
         .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
-        .where(eq(workspaceMembers.userId, userId))
+        .where(and(eq(workspaceMembers.userId, userId), activeMember))
         // The id breaks ties between workspaces created in the same instant.
         .orderBy(asc(workspaces.createdAt), asc(workspaces.id))
         .pipe(Effect.mapError(toDatabaseError))
@@ -143,8 +166,9 @@ export const listWorkspacesOf = (
  * `workspaceId` and returns it as a {@link WorkspaceMember}.
  *
  * Fails with {@link NotAWorkspaceMember} when there is no such row, whether
- * the workspace does not exist or the person is not in it, and also when
- * `workspaceId` is not a uuid at all. A member row exists only while its
+ * the workspace does not exist or the person is not in it, when the row is
+ * a guest's whose end date has passed, and also when `workspaceId` is not a
+ * uuid at all. A member row exists only while its
  * workspace does (deleting the workspace deletes its members), so the row
  * alone proves both.
  */
@@ -168,6 +192,7 @@ export const findWorkspaceMember = (input: {
         and(
           eq(workspaceMembers.workspaceId, input.workspaceId),
           eq(workspaceMembers.userId, input.userId),
+          activeMember,
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));
@@ -178,12 +203,54 @@ export const findWorkspaceMember = (input: {
   }).pipe(Effect.withSpan("findWorkspaceMember"));
 
 /**
- * Renames the member's workspace. Only an owner may.
+ * Locks the `workspace_members` rows of `userIds` in one workspace until the
+ * transaction ends, and reads them with whether each is active. Another
+ * write to the same rows waits, so what this reads stays true until the
+ * transaction commits.
  *
- * `member` was read earlier in the request, so the update checks the owner
- * row again in the same statement: a person removed or demoted in between
- * cannot rename. When that check or the workspace is gone, it fails with
- * {@link NotAWorkspaceMember}.
+ * The rows are locked in order of user id, in every operation, so two
+ * transactions that lock the same two people cannot wait on each other
+ * forever. A person with no row is simply missing from the result.
+ */
+export const lockMemberRows = (
+  tx: Transaction,
+  workspaceId: string,
+  userIds: ReadonlyArray<string>,
+) =>
+  tx
+    .select({
+      userId: workspaceMembers.userId,
+      role: workspaceMembers.role,
+      accessEndsAt: workspaceMembers.accessEndsAt,
+      isActive: sql<boolean>`${activeMember}`,
+    })
+    .from(workspaceMembers)
+    .where(
+      and(eq(workspaceMembers.workspaceId, workspaceId), inArray(workspaceMembers.userId, userIds)),
+    )
+    .orderBy(asc(workspaceMembers.userId))
+    .for("update")
+    .pipe(Effect.mapError(toDatabaseError));
+
+/**
+ * The re-check every write starts with. `member` was read earlier in the
+ * request, so the write locks the person's row and reads their role again:
+ * someone removed in between, or a guest whose end date passed, fails with
+ * {@link NotAWorkspaceMember}, and someone demoted acts with their new role.
+ */
+export const lockActor = (tx: Transaction, member: WorkspaceMember) =>
+  Effect.gen(function* () {
+    const [row] = yield* lockMemberRows(tx, member.workspaceId, [member.userId]);
+    if (row === undefined || !row.isActive) {
+      return yield* new NotAWorkspaceMember();
+    }
+    return { userId: row.userId, role: row.role };
+  });
+
+/**
+ * Renames the member's workspace. Only the owner may (`canRenameWorkspace`),
+ * as their row says inside the write ({@link lockActor}). When the person or
+ * the workspace is gone, it fails with {@link NotAWorkspaceMember}.
  */
 export const renameWorkspace = (
   member: WorkspaceMember,
@@ -194,38 +261,27 @@ export const renameWorkspace = (
   Database
 > =>
   Effect.gen(function* () {
-    if (member.role !== "owner") {
-      return yield* new WorkspaceRoleNotAllowed();
-    }
     const drizzle = drizzleOf(yield* Database);
-    const [workspace] = yield* (
-      drizzle
-        .update(workspaces)
-        // `updated_at` is stamped by the column's `$onUpdate`, with this
-        // process's clock.
-        .set({ name })
-        .where(
-          and(
-            eq(workspaces.id, member.workspaceId),
-            exists(
-              drizzle
-                .select({ userId: workspaceMembers.userId })
-                .from(workspaceMembers)
-                .where(
-                  and(
-                    eq(workspaceMembers.workspaceId, member.workspaceId),
-                    eq(workspaceMembers.userId, member.userId),
-                    eq(workspaceMembers.role, "owner"),
-                  ),
-                ),
-            ),
-          ),
-        )
-        .returning({ id: workspaces.id, name: workspaces.name })
-        .pipe(Effect.mapError(toDatabaseError))
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const actor = yield* lockActor(tx, member);
+        if (!canRenameWorkspace(actor.role)) {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
+        const [workspace] = yield* (
+          tx
+            .update(workspaces)
+            // `updated_at` is stamped by the column's `$onUpdate`, with this
+            // process's clock.
+            .set({ name })
+            .where(eq(workspaces.id, member.workspaceId))
+            .returning({ id: workspaces.id, name: workspaces.name })
+            .pipe(Effect.mapError(toDatabaseError))
+        );
+        if (workspace === undefined) {
+          return yield* new NotAWorkspaceMember();
+        }
+        return { id: workspace.id, name: workspace.name, role: actor.role };
+      }),
     );
-    if (workspace === undefined) {
-      return yield* new NotAWorkspaceMember();
-    }
-    return { id: workspace.id, name: workspace.name, role: member.role };
   }).pipe(Effect.withSpan("renameWorkspace"));
