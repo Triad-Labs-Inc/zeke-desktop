@@ -20,7 +20,7 @@ import {
   TokenCipherFailed,
 } from "../src/main/accounts/AccountStore.ts";
 import { codeChallengeFor } from "../src/main/accounts/pkce.ts";
-import { ServerApi } from "../src/main/accounts/ServerApi.ts";
+import { ServerApi } from "../src/main/ServerApi.ts";
 import { readSignInCode, type SignInCodeContents } from "../src/main/accounts/signInCode.ts";
 
 /**

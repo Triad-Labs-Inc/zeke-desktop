@@ -18,18 +18,42 @@ export const WorkspaceId = Schema.String.check(Schema.isUUID());
 export type WorkspaceId = typeof WorkspaceId.Type;
 
 /**
+ * Which characters a workspace name may hold, as one pattern in two parts.
+ *
+ * `(?=.*[…])` requires at least one visible character: a letter (with or
+ * without accent marks), a number, punctuation or a symbol, which covers
+ * emoji. So a name made only of zero-width or other invisible characters is
+ * refused.
+ *
+ * `[^…]*` then refuses, anywhere in the name:
+ *
+ * - control characters (category Cc, such as NUL, a tab or a line break):
+ *   Postgres cannot store NUL, and the others have no place in a one-line
+ *   name;
+ * - the line and paragraph separators U+2028 and U+2029 (Zl, Zp), which
+ *   break a line too;
+ * - lone surrogates (Cs), which are not text and cannot be written as
+ *   UTF-8; the `u` flag makes the pattern see them;
+ * - the bidirectional overrides and isolates (U+202A to U+202E and U+2066
+ *   to U+2069), which can make a name read as something it is not.
+ *
+ * Other format characters (Cf) are allowed on purpose: the zero-width joiner
+ * is part of many emoji, and the zero-width non-joiner of some scripts.
+ */
+const allowedNamePattern =
+  /^(?=.*[\p{L}\p{N}\p{P}\p{S}])[^\p{Cc}\p{Zl}\p{Zp}\p{Cs}\u202A-\u202E\u2066-\u2069]*$/u;
+
+/**
  * A workspace name as people type it. Decoding trims the spaces around it,
  * then requires 1 to {@link workspaceNameMaxLength} characters, so a name of
- * only spaces is refused. A control character (Unicode category Cc, such as
- * NUL, a tab or a line break) is refused anywhere in the name: Postgres
- * cannot store NUL, and the others have no place in a one-line name. The
- * server decodes every name it receives with this, whatever the desktop app
- * checked first.
+ * only spaces is refused, and only the characters `allowedNamePattern`
+ * allows. The server decodes every name it receives with this, whatever the
+ * desktop app checked first.
  */
 export const WorkspaceName = Schema.Trim.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(workspaceNameMaxLength),
-  Schema.isPattern(/^\P{Cc}*$/u),
+  Schema.isPattern(allowedNamePattern),
 );
 
 /**

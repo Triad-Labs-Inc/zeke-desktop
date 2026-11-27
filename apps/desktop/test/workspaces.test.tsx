@@ -116,13 +116,19 @@ describe("The rail's workspaces", () => {
     expect((await screen.findByRole("tooltip")).textContent).toBe("Compilersgrace@test.invalid");
   });
 
-  it("offers Create a workspace only while an account is signed in", async () => {
+  it("offers Create a workspace while an account is being checked, not when none is signed in", async () => {
     stubZeke({
       view: { ...emptyView, accounts: [{ ...adaAccount, status: "checking" }] },
       workspaces: listsOf(["loading"]),
     });
     render(<App />);
     expect(await screen.findByText("Loading your workspaces…")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Create a workspace" })).toBeTruthy();
+    cleanup();
+
+    stubZeke({ view: { ...emptyView, accounts: [{ ...adaAccount, status: "signed-out" }] } });
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "Sign in with Google" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Create a workspace" })).toBeNull();
   });
 });
@@ -325,6 +331,54 @@ describe("Creating a workspace", () => {
     await user.click(within(dialog).getByRole("button", { name: "Create" }));
     expect((await within(dialog).findByRole("alert")).textContent).toBe(problem);
     expect(screen.getByRole("dialog", { name: "Create a workspace" })).toBeTruthy();
+  });
+});
+
+describe("The rail's create dialog while the account is checked again", () => {
+  it("stays open with the typed name, and says why it cannot create meanwhile", async () => {
+    const workspaces = {
+      ...emptyWorkspaces,
+      accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [engine] }],
+      selected: { accountId: adaAccount.id, workspaceId: engine.id },
+    } satisfies WorkspacesViewEncoded;
+    const zeke = stubZeke({ view: oneAccount, workspaces });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Create a workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create a workspace" });
+    await user.type(within(dialog).getByRole("textbox", { name: "Workspace name" }), "Babbage");
+
+    // A background check: the account is not confirmed for a moment.
+    act(() => {
+      zeke.push({ ...emptyView, accounts: [{ ...adaAccount, status: "checking" }] });
+      zeke.pushWorkspaces({
+        ...workspaces,
+        accounts: [{ accountId: adaAccount.id, status: "unconfirmed", workspaces: [engine] }],
+      });
+    });
+    const checking = screen.getByRole("dialog", { name: "Create a workspace" });
+    const field = within(checking).getByRole("textbox", { name: "Workspace name" });
+    expect(field instanceof HTMLInputElement && field.value).toBe("Babbage");
+    expect(
+      within(checking).getByText(
+        "Zeke could not confirm your account with the server, so it cannot create a workspace yet.",
+      ),
+    ).toBeTruthy();
+    expect(isDisabled(within(checking).getByRole("button", { name: "Create" }))).toBe(true);
+
+    // Confirmed again: the same dialog, the same name, and Create works.
+    act(() => {
+      zeke.push(oneAccount);
+      zeke.pushWorkspaces(workspaces);
+    });
+    const back = screen.getByRole("dialog", { name: "Create a workspace" });
+    const backField = within(back).getByRole("textbox", { name: "Workspace name" });
+    expect(backField instanceof HTMLInputElement && backField.value).toBe("Babbage");
+    expect(within(back).queryByText(/could not confirm/)).toBeNull();
+    await user.click(within(back).getByRole("button", { name: "Create" }));
+    expect(zeke.workspaceCalls).toEqual([
+      { name: "createWorkspace", arguments: [adaAccount.id, "Babbage"] },
+    ]);
   });
 });
 

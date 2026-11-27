@@ -3,7 +3,7 @@ import { NotSignedIn } from "@zeke/shared";
 import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { codeChallengeFor, makeSignInSecrets } from "../src/main/accounts/pkce.ts";
-import { ServerApi } from "../src/main/accounts/ServerApi.ts";
+import { ServerApi } from "../src/main/ServerApi.ts";
 import { ada, grace, makeFakeServer, scheme, serverAddress } from "./accountsFakes.ts";
 
 /**

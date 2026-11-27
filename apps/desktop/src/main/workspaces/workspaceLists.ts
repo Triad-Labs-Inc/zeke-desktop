@@ -33,11 +33,18 @@ import type { SignedInSession } from "../accounts/Accounts.ts";
  * - A token the server answered 401 for is not loaded again by itself:
  *   `Accounts` checks it, and either drops it (the account is signed out
  *   and its entry goes) or confirms it, which would mean the server
- *   disagrees with itself; then the list waits for "Try again".
+ *   disagrees with itself; then the list shows as `unreachable`, even one
+ *   that never loaded, and waits for "Try again".
  */
 
+/**
+ * A list's status as stored. `unconfirmed` is not one: the window's status
+ * is computed from this and the account (see `viewStatus`).
+ */
+export type StoredListStatus = Exclude<WorkspaceListStatus, "unconfirmed">;
+
 export interface AccountList {
-  readonly status: WorkspaceListStatus;
+  readonly status: StoredListStatus;
   /** The last list loaded this run, oldest first. */
   readonly workspaces: ReadonlyArray<WorkspaceView>;
   /** Whether a load ever succeeded this run. */
@@ -102,16 +109,21 @@ export const followAccounts = (
     if (session === undefined) {
       // `checking` or `unreachable`: keep the list, send nothing with the
       // token, and forget any load still out.
-      const everLoaded = known?.everLoaded ?? false;
-      const status: WorkspaceListStatus = everLoaded
-        ? (known?.status ?? "loading")
-        : account.status === "checking"
-          ? "loading"
-          : "unreachable";
+      let status: StoredListStatus;
+      if (known !== undefined && known.everLoaded) {
+        // A list that loaded keeps the status of its last load.
+        status = known.status;
+      } else if (account.status === "checking") {
+        // A list that never loaded waits for the check.
+        status = "loading";
+      } else {
+        // A list that never loaded, of an account that cannot be reached.
+        status = "unreachable";
+      }
       byAccount.set(account.id, {
         status,
         workspaces: known?.workspaces ?? [],
-        everLoaded,
+        everLoaded: known?.everLoaded ?? false,
         session: undefined,
         load: undefined,
         refusedToken: known?.refusedToken,
@@ -133,7 +145,14 @@ export const followAccounts = (
       refusedToken: undefined,
     };
     if (session.token === base.refusedToken) {
-      byAccount.set(account.id, { ...base, session: session.token, load: undefined });
+      // Confirmed again after a 401: no load by itself, so the list shows
+      // as `unreachable`, which offers "Try again", even if it never loaded.
+      byAccount.set(account.id, {
+        ...base,
+        status: "unreachable",
+        session: session.token,
+        load: undefined,
+      });
       continue;
     }
     lastLoad += 1;
@@ -232,7 +251,7 @@ export const refuseSession = (
   });
 };
 
-/** What {@link putWorkspace} did. */
+/** What putting a server's answer into a list did. */
 export interface PutResult {
   /** Whether the workspace went into the list. */
   readonly applied: boolean;
@@ -241,27 +260,29 @@ export interface PutResult {
 }
 
 /**
- * Puts a workspace the server just created or renamed, answering a request
- * sent with `token`, into the account's list: replaces the one with its id,
- * or adds it at the end (the list is oldest first). A load still out may
- * have been answered before the change, so it is replaced by a new one.
+ * Puts the server's answer to a request sent with `session` into the
+ * account's list. `change` gives the new list, or `undefined` to leave it
+ * as it is. A load still out may have been answered before the change, so
+ * it is replaced by a new one.
  *
- * Nothing changes when the account's list no longer follows `token`: the
- * account signed out, left `signed-in` or moved to another token meanwhile.
+ * Nothing changes when the account's list no longer follows the session's
+ * token: the account signed out, left `signed-in` or moved to another token
+ * meanwhile.
  */
-export const putWorkspace = (
+const putAnswer = (
   lists: WorkspaceLists,
   session: SignedInSession,
-  workspace: WorkspaceView,
+  change: (workspaces: ReadonlyArray<WorkspaceView>) => ReadonlyArray<WorkspaceView> | undefined,
 ): readonly [PutResult, WorkspaceLists] => {
+  const notPut = [{ applied: false, started: [] }, lists] as const;
   const known = lists.byAccount.get(session.accountId);
   if (known === undefined || known.session !== session.token) {
-    return [{ applied: false, started: [] }, lists];
+    return notPut;
   }
-  const exists = known.workspaces.some((candidate) => candidate.id === workspace.id);
-  const workspaces = exists
-    ? known.workspaces.map((candidate) => (candidate.id === workspace.id ? workspace : candidate))
-    : [...known.workspaces, workspace];
+  const workspaces = change(known.workspaces);
+  if (workspaces === undefined) {
+    return notPut;
+  }
   const next = withEntry(lists, session.accountId, { ...known, workspaces });
   if (known.load === undefined) {
     return [{ applied: true, started: [] }, next];
@@ -269,6 +290,40 @@ export const putWorkspace = (
   const [started, reloading] = startLoads(next, [session]);
   return [{ applied: true, started }, reloading];
 };
+
+const replaceById = (workspaces: ReadonlyArray<WorkspaceView>, workspace: WorkspaceView) =>
+  workspaces.map((candidate) => (candidate.id === workspace.id ? workspace : candidate));
+
+const isIn = (workspaces: ReadonlyArray<WorkspaceView>, workspace: WorkspaceView) =>
+  workspaces.some((candidate) => candidate.id === workspace.id);
+
+/**
+ * Puts a workspace the server just created into the list: at the end, as
+ * the list is oldest first, or in place if a load already brought it.
+ */
+export const addCreatedWorkspace = (
+  lists: WorkspaceLists,
+  session: SignedInSession,
+  workspace: WorkspaceView,
+) =>
+  putAnswer(lists, session, (workspaces) =>
+    isIn(workspaces, workspace) ? replaceById(workspaces, workspace) : [...workspaces, workspace],
+  );
+
+/**
+ * Puts a workspace the server just renamed into the list, in place of the
+ * one with its id. If the list no longer has it, nothing changes: a newer
+ * load dropped it, for example because the person was removed from it
+ * meanwhile, and the rename's answer must not bring it back.
+ */
+export const replaceRenamedWorkspace = (
+  lists: WorkspaceLists,
+  session: SignedInSession,
+  workspace: WorkspaceView,
+) =>
+  putAnswer(lists, session, (workspaces) =>
+    isIn(workspaces, workspace) ? replaceById(workspaces, workspace) : undefined,
+  );
 
 /**
  * The status the window sees. A list whose account is not `signed-in` now

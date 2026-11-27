@@ -1,12 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { AccountStatus, WorkspaceView } from "@zeke/shared";
 import {
+  addCreatedWorkspace,
   finishLoad,
   followAccounts,
   listsForView,
   noLists,
-  putWorkspace,
   refuseSession,
+  replaceRenamedWorkspace,
   selectedWorkspace,
   startLoads,
   type WorkspaceLists,
@@ -28,6 +29,10 @@ const adaLoaded = (token = "ada-token", workspaces: ReadonlyArray<WorkspaceView>
   const load = started[0]?.load ?? -1;
   return finishLoad(lists, "ada", load, { kind: "loaded", workspaces });
 };
+
+/** The names in Ada's list, in order. */
+const namesIn = (lists: WorkspaceLists) =>
+  lists.byAccount.get("ada")?.workspaces.map((workspace) => workspace.name);
 
 const statusOf = (lists: WorkspaceLists, accountId: string) =>
   lists.byAccount.get(accountId)?.status;
@@ -195,6 +200,32 @@ describe("A failed load", () => {
     assert.strictEqual(startLoads(back, [{ accountId: "ada", token: "ada-token" }])[0].length, 1);
   });
 
+  it("after a 401 on a list that never loaded, shows unreachable once the token is confirmed", () => {
+    const ada = { accountId: "ada", token: "ada-token" };
+    const [first, loading] = followAccounts(noLists, [account("ada", "signed-in")], [ada]);
+    const refused = finishLoad(loading, "ada", first[0]?.load ?? -1, { kind: "refused" });
+    // Accounts checks the account; the list has nothing to show meanwhile.
+    const checking = followAccounts(refused, [account("ada", "checking")], [])[1];
+    assert.strictEqual(listsForView(checking)[0]?.status, "loading");
+    // The same token is confirmed: no load by itself, and not stuck on
+    // `loading`, so the window offers "Try again".
+    const [none, back] = followAccounts(checking, [account("ada", "signed-in")], [ada]);
+    assert.deepStrictEqual(none, []);
+    assert.deepStrictEqual(listsForView(back), [
+      { accountId: "ada", status: "unreachable", workspaces: [] },
+    ]);
+    // "Try again" loads it.
+    const [again, reloading] = startLoads(back, [ada]);
+    assert.strictEqual(again.length, 1);
+    const loaded = finishLoad(reloading, "ada", again[0]?.load ?? -1, {
+      kind: "loaded",
+      workspaces: [engine],
+    });
+    assert.deepStrictEqual(listsForView(loaded), [
+      { accountId: "ada", status: "loaded", workspaces: [engine] },
+    ]);
+  });
+
   it("startLoads skips a session whose token the list no longer follows", () => {
     const lists = adaLoaded();
     assert.deepStrictEqual(startLoads(lists, [{ accountId: "ada", token: "old-token" }]), [
@@ -220,31 +251,49 @@ describe("A failed load", () => {
   });
 });
 
-describe("putWorkspace", () => {
+describe("Putting a create or rename answer", () => {
   const ada = { accountId: "ada", token: "ada-token" };
 
-  it("replaces a renamed workspace in place and adds a created one at the end", () => {
+  it("a rename replaces the workspace in place", () => {
     const lists = adaLoaded("ada-token", [engine, notes]);
-    const [result, renamed] = putWorkspace(lists, ada, { ...engine, name: "Difference Engine" });
+    const renamed = { ...engine, name: "Difference Engine" };
+    const [result, next] = replaceRenamedWorkspace(lists, ada, renamed);
     assert.deepStrictEqual(result, { applied: true, started: [] });
-    assert.deepStrictEqual(
-      renamed.byAccount.get("ada")?.workspaces.map((workspace) => workspace.name),
-      ["Difference Engine", "Notes"],
-    );
-    const created = putWorkspace(lists, ada, compilers)[1];
+    assert.deepStrictEqual(namesIn(next), ["Difference Engine", "Notes"]);
+  });
+
+  it("a rename does not bring back a workspace a newer load dropped", () => {
+    // Ada was removed from the Analytical Engine while her rename was out,
+    // and a load answered without it before the rename's answer arrived.
+    const [started, reloading] = startLoads(adaLoaded("ada-token", [engine, notes]), [ada]);
+    const dropped = finishLoad(reloading, "ada", started[0]?.load ?? -1, {
+      kind: "loaded",
+      workspaces: [notes],
+    });
+    const renamed = { ...engine, name: "Difference Engine" };
+    assert.deepStrictEqual(replaceRenamedWorkspace(dropped, ada, renamed), [
+      { applied: false, started: [] },
+      dropped,
+    ]);
+  });
+
+  it("a create adds the workspace at the end, or in place if a load already brought it", () => {
+    const lists = adaLoaded("ada-token", [engine, notes]);
+    const [result, created] = addCreatedWorkspace(lists, ada, compilers);
+    assert.deepStrictEqual(result, { applied: true, started: [] });
     assert.deepStrictEqual(
       created.byAccount.get("ada")?.workspaces.map((workspace) => workspace.id),
       [engine.id, notes.id, compilers.id],
     );
+    const alreadyLoaded = adaLoaded("ada-token", [engine, compilers, notes]);
+    const [again, same] = addCreatedWorkspace(alreadyLoaded, ada, compilers);
+    assert.isTrue(again.applied);
+    assert.deepStrictEqual(namesIn(same), ["Analytical Engine", "Compilers", "Notes"]);
   });
 
   it("replaces a load still out, which may have been answered before the change", () => {
-    const [first, loading] = followAccounts(
-      noLists,
-      [account("ada", "signed-in")],
-      [{ accountId: "ada", token: "ada-token" }],
-    );
-    const [{ started }, next] = putWorkspace(loading, ada, compilers);
+    const [first, loading] = followAccounts(noLists, [account("ada", "signed-in")], [ada]);
+    const [{ started }, next] = addCreatedWorkspace(loading, ada, compilers);
     assert.strictEqual(started.length, 1);
     const late = finishLoad(next, "ada", first[0]?.load ?? -1, {
       kind: "loaded",
@@ -255,12 +304,21 @@ describe("putWorkspace", () => {
 
   it("changes nothing for an answer to a token the account no longer holds", () => {
     const lists = adaLoaded();
-    const notPut = [{ applied: false, started: [] }, lists] as const;
-    assert.deepStrictEqual(putWorkspace(lists, { ...ada, token: "old-token" }, compilers), notPut);
+    const notPut = { applied: false, started: [] };
     const signedOut = followAccounts(lists, [], [])[1];
-    assert.deepStrictEqual(putWorkspace(signedOut, ada, compilers), [notPut[0], signedOut]);
     const checking = followAccounts(lists, [account("ada", "checking")], [])[1];
-    assert.deepStrictEqual(putWorkspace(checking, ada, compilers), [notPut[0], checking]);
+    const renamed = { ...engine, name: "Difference Engine" };
+    for (const [put, workspace] of [
+      [addCreatedWorkspace, compilers],
+      [replaceRenamedWorkspace, renamed],
+    ] as const) {
+      assert.deepStrictEqual(put(lists, { ...ada, token: "old-token" }, workspace), [
+        notPut,
+        lists,
+      ]);
+      assert.deepStrictEqual(put(signedOut, ada, workspace), [notPut, signedOut]);
+      assert.deepStrictEqual(put(checking, ada, workspace), [notPut, checking]);
+    }
   });
 });
 

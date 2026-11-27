@@ -24,12 +24,7 @@ export function Sidebar({ workspaces }: { workspaces: WorkspacesController }) {
             {selected.workspace.name}
           </h2>
           {selected.workspace.role === "owner" ? (
-            // Keyed by workspace, so switching workspaces starts the dialog afresh.
-            <RenameWorkspaceButton
-              key={`${selected.accountId}/${selected.workspace.id}`}
-              entry={selected}
-              workspaces={workspaces}
-            />
+            <RenameWorkspaceButton entry={selected} workspaces={workspaces} />
           ) : null}
         </div>
       )}

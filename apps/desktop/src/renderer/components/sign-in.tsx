@@ -97,7 +97,7 @@ export function PendingSignIn({ accounts }: { accounts: AccountsController }) {
             id={codeId}
             aria-describedby={helpId}
             value={code}
-            onValueChange={(value) => setCode(value)}
+            onValueChange={setCode}
             autoComplete="off"
             spellCheck={false}
             maxLength={maxPastedCodeLength}

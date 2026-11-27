@@ -1,6 +1,6 @@
 import { PencilIcon, PlusIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
-import type { AccountsController } from "../lib/useAccounts.ts";
+import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
 import {
@@ -115,14 +115,20 @@ function WorkspaceSquare({
   );
 }
 
-/** The rail's "+" button and its dialog. Shown only while an account is signed in. */
+/**
+ * The rail's "+" button and its dialog. The button shows while any account
+ * has a sign-in, even one the server is checking again, so it does not
+ * come and go with each check; the form says when no account can create a
+ * workspace yet. An open dialog stays open, with what was typed, whatever
+ * the accounts do meanwhile.
+ */
 export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
   const [open, setOpen] = useState(false);
-  if (signedInAccounts(accounts.view).length === 0) {
+  if (!open && !hasUsableAccount(accounts.view)) {
     return null;
   }
   return (
-    <Dialog open={open} onOpenChange={(next) => setOpen(next)}>
+    <Dialog open={open} onOpenChange={setOpen}>
       <Tooltip>
         <TooltipTrigger
           render={

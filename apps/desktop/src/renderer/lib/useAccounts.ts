@@ -1,18 +1,7 @@
 import type { AccountsViewEncoded } from "@zeke/shared";
-import { useCallback } from "react";
-import { useMainProcessView } from "./useMainProcessView.ts";
+import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
 
-export interface AccountsController {
-  /** The main process's latest view; `undefined` until it first answers. */
-  readonly view: AccountsViewEncoded | undefined;
-  /** A problem reaching the main process, or the view's own notice. */
-  readonly notice: string | null;
-  /**
-   * Runs one `window.zeke` account call and shows the view it answers
-   * with. Returns the promise, so a Button stays pending until it settles.
-   */
-  readonly act: (call: () => Promise<AccountsViewEncoded>) => Promise<void>;
-}
+export type AccountsController = MainProcessView<AccountsViewEncoded>;
 
 const getAccounts = () => window.zeke.getAccounts();
 const onAccountsChanged = (listener: (view: AccountsViewEncoded) => void) =>
@@ -23,14 +12,7 @@ const onAccountsChanged = (listener: (view: AccountsViewEncoded) => void) =>
  * `useMainProcessView`). The window never sees a token.
  */
 export function useAccounts(): AccountsController {
-  const { view, notice, act } = useMainProcessView("accounts", getAccounts, onAccountsChanged);
-  const actOnAccounts = useCallback(
-    async (call: () => Promise<AccountsViewEncoded>) => {
-      await act(call);
-    },
-    [act],
-  );
-  return { view, notice, act: actOnAccounts };
+  return useMainProcessView("accounts", getAccounts, onAccountsChanged);
 }
 
 /** Whether any account can be used now: it has a sign-in the app holds. */

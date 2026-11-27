@@ -1,10 +1,11 @@
-import { BrowserWindow, type IpcMainInvokeEvent, safeStorage, shell } from "electron";
+import { safeStorage, shell } from "electron";
 import { Effect, Layer } from "effect";
 import { Buffer } from "node:buffer";
 import { readFile, rename } from "node:fs/promises";
 import { IpcChannel } from "../../ipc.ts";
 import { AccountsListener, BrowserNotOpened, SystemBrowser } from "./Accounts.ts";
-import { encodeView, isAppPage, type IpcSender } from "./accountsIpc.ts";
+import { sendToAppWindows } from "../appWindows.ts";
+import { encodeView } from "./accountsIpc.ts";
 import {
   AccountFile,
   AccountFileFailed,
@@ -19,8 +20,7 @@ import { writePrivateFile } from "./privateFile.ts";
  * module and `signInLinks.ts` are the only accounts modules that import
  * `electron`; tests provide their own services instead. `safeStorage`
  * works only once the app is ready, so these layers are built after
- * `app.whenReady()`. `sendToAppWindows` is exported for the workspaces, so
- * they need no Electron import of their own.
+ * `app.whenReady()`.
  */
 
 /**
@@ -110,19 +110,6 @@ export const electronSystemBrowser = Layer.succeed(
   }),
 );
 
-/**
- * Sends `payload` on `channel` to the app's windows, only while a window's
- * main frame shows the app's own page (see `isAppPage`).
- */
-export const sendToAppWindows = (appPageUrl: string, channel: string, payload: unknown) =>
-  Effect.sync(() => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (isAppPage(window.webContents.mainFrame.url, appPageUrl)) {
-        window.webContents.send(channel, payload);
-      }
-    }
-  });
-
 /** Sends every new accounts view to the app's windows. */
 export const electronAccountsListener = (appPageUrl: string) =>
   Layer.succeed(
@@ -131,21 +118,3 @@ export const electronAccountsListener = (appPageUrl: string) =>
       changed: (view) => sendToAppWindows(appPageUrl, IpcChannel.accountsChanged, encodeView(view)),
     }),
   );
-
-/**
- * What an IPC call says about its sender, for `isAppSender`: whether it
- * came from the main frame of one of the app's windows, and that frame's
- * address.
- */
-export const ipcSenderOf = (event: IpcMainInvokeEvent): IpcSender => {
-  const frame = event.senderFrame;
-  const mainFrame = event.sender.mainFrame;
-  return {
-    isAppWindowMainFrame:
-      frame !== null &&
-      BrowserWindow.fromWebContents(event.sender) !== null &&
-      frame.processId === mainFrame.processId &&
-      frame.routingId === mainFrame.routingId,
-    frameUrl: frame?.url,
-  };
-};

@@ -83,9 +83,11 @@ A pnpm workspace run by Turborepo.
   window, `src/runner` the runner. `src/ipc.ts` names the IPC channels and the
   `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
   accounts, `src/main/workspaces` their workspaces and the remembered
-  selection. `src/main/accounts/ServerApi.ts` holds every server call the
-  main process makes, workspaces included. See "Sign-in in the desktop app"
-  and "Workspaces in the desktop app" below.
+  selection. What both use sits directly in `src/main`: `ServerApi.ts`, the
+  server calls; `appPage.ts`, which page and frame may call the main process;
+  and `appWindows.ts`, the Electron side of that and of sending to the
+  window. See "Sign-in in the desktop app" and "Workspaces in the desktop
+  app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -329,9 +331,10 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   command line, which is why the app holds the single-instance lock. A
   development run on Linux may not get the link at all (no desktop entry is
   installed); the pasted code is the way in there.
-- Only `electronServices.ts` and `signInLinks.ts` import `electron`. The
-  rest of the accounts code runs in tests with fakes, so keep Electron calls
-  in those two.
+- In `src/main/accounts`, only `electronServices.ts` and `signInLinks.ts`
+  import `electron`; elsewhere in `src/main`, only `index.ts` and
+  `appWindows.ts` do. The rest of the main process code runs in tests with
+  fakes, so keep Electron calls in those four.
 
 ### Workspaces in the desktop app
 
@@ -358,8 +361,8 @@ holds its rules, and their reasons, as pure functions.
   user-data folder is written only when the person selects or creates, so an
   outage at start-up cannot overwrite the remembered choice.
 - `electron` stays out of `src/main/workspaces`: the push to the window goes
-  through `sendToAppWindows` in `accounts/electronServices.ts`, and the
-  selection file needs only Node.
+  through `sendToAppWindows` in `src/main/appWindows.ts`, and the selection
+  file needs only Node.
 
 ### Guests
 

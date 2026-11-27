@@ -1,4 +1,5 @@
 import {
+  type AccountStatus,
   type AccountsView,
   InvalidWorkspaceRequest,
   NotSignedIn,
@@ -12,17 +13,18 @@ import {
 } from "@zeke/shared";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
-import { ServerApi, ServerUnreachable, type WorkspaceCallFailure } from "../accounts/ServerApi.ts";
+import { ServerApi, ServerUnreachable, type WorkspaceCallFailure } from "../ServerApi.ts";
 import { readSelection, SelectionFile, writeSelection } from "./SelectionFile.ts";
 import {
+  addCreatedWorkspace,
   finishLoad,
   followAccounts,
   isListed,
   listsForView,
   noLists,
   type PutResult,
-  putWorkspace,
   refuseSession,
+  replaceRenamedWorkspace,
   selectedWorkspace,
   type StartedLoad,
   startLoads,
@@ -50,7 +52,7 @@ export const notices = {
   unreachable: "Zeke could not reach the server. Check your connection, then try again.",
   notAllowed: "Only the owner of this workspace can rename it.",
   gone: "That workspace no longer exists, or you are no longer in it.",
-  invalidName: `A workspace name needs 1 to ${workspaceNameMaxLength} characters, with no tabs or line breaks.`,
+  invalidName: `A workspace name needs 1 to ${workspaceNameMaxLength} characters, with at least one letter, number or symbol, and no tabs, line breaks or invisible control characters.`,
   signInAgain: "This account needs you to sign in again. Open Accounts to sign in.",
   notReady: "Zeke has not confirmed this account with the server yet. Try again in a moment.",
 } as const;
@@ -83,6 +85,13 @@ const stillSignedIn = (sessions: ReadonlyArray<SignedInSession>, session: Signed
   sessions.some(
     (candidate) => candidate.accountId === session.accountId && candidate.token === session.token,
   );
+
+/**
+ * Whether the server has not confirmed the account yet: it is being
+ * checked, or could not be reached. Its token is not used meanwhile.
+ */
+const isUnconfirmed = (status: AccountStatus | undefined) =>
+  status === "checking" || status === "unreachable";
 
 /** The implementation of the `Workspaces` service, declared below. */
 const makeWorkspaces = Effect.gen(function* () {
@@ -199,8 +208,7 @@ const makeWorkspaces = Effect.gen(function* () {
       const account = (yield* accounts.view).accounts.find(
         (candidate) => candidate.id === accountId,
       );
-      const waiting = account?.status === "checking" || account?.status === "unreachable";
-      yield* setNotice(waiting ? notices.notReady : notices.signInAgain);
+      yield* setNotice(isUnconfirmed(account?.status) ? notices.notReady : notices.signInAgain);
       return undefined;
     });
 
@@ -234,17 +242,20 @@ const makeWorkspaces = Effect.gen(function* () {
 
   /**
    * Puts the server's answer to an action sent with `session` into the
-   * list, and starts the load that replaces one still out. Returns whether
-   * it was put: not when the account signed out, left `signed-in` or moved
-   * to another token meanwhile.
+   * list with `put` (`addCreatedWorkspace` or `replaceRenamedWorkspace`),
+   * and starts the load that replaces one still out. Returns whether it was
+   * put: not when the account signed out, left `signed-in` or moved to
+   * another token meanwhile, nor when `put` found nothing to change.
    */
-  const putAnswer = (session: SignedInSession, workspace: Workspace) =>
+  const putAnswer = (
+    session: SignedInSession,
+    workspace: Workspace,
+    put: typeof addCreatedWorkspace,
+  ) =>
     Effect.gen(function* () {
       const notPut: PutResult = { applied: false, started: [] };
       const { applied, started } = yield* withAccounts((state, _accountsView, sessions) =>
-        stillSignedIn(sessions, session)
-          ? putWorkspace(state, session, toView(workspace))
-          : [notPut, state],
+        stillSignedIn(sessions, session) ? put(state, session, toView(workspace)) : [notPut, state],
       );
       yield* Effect.forkIn(runLoads(started), scope);
       return applied;
@@ -262,7 +273,7 @@ const makeWorkspaces = Effect.gen(function* () {
         yield* actionFailed(session, answer.failure);
         return;
       }
-      if (yield* putAnswer(session, answer.success)) {
+      if (yield* putAnswer(session, answer.success, addCreatedWorkspace)) {
         yield* remember({ accountId, workspaceId: answer.success.id });
       }
     });
@@ -281,7 +292,7 @@ const makeWorkspaces = Effect.gen(function* () {
         yield* actionFailed(session, answer.failure);
         return;
       }
-      yield* putAnswer(session, answer.success);
+      yield* putAnswer(session, answer.success, replaceRenamedWorkspace);
     });
 
   const select = (accountId: string, workspaceId: string) =>
@@ -299,10 +310,8 @@ const makeWorkspaces = Effect.gen(function* () {
     // An account the server has not confirmed has no list to load until it
     // is checked again. This waits for the checks, so the window's button
     // stays pending until the lists are known.
-    const unconfirmed = (yield* accounts.view).accounts.some(
-      (account) => account.status === "checking" || account.status === "unreachable",
-    );
-    if (unconfirmed) {
+    const accountsView = yield* accounts.view;
+    if (accountsView.accounts.some((account) => isUnconfirmed(account.status))) {
       yield* accounts.checkAccounts;
     }
     const started = yield* withAccounts((state, _accountsView, sessions) =>

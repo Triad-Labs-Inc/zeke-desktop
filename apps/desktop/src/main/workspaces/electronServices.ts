@@ -1,13 +1,13 @@
 import { Layer } from "effect";
 import { IpcChannel } from "../../ipc.ts";
-import { sendToAppWindows } from "../accounts/electronServices.ts";
+import { sendToAppWindows } from "../appWindows.ts";
 import { WorkspacesListener } from "./Workspaces.ts";
 import { encodeWorkspacesView } from "./workspacesIpc.ts";
 
 /**
  * The Electron implementation of the workspaces services. It is the only
- * workspaces module that reaches Electron, through `sendToAppWindows`; the
- * selection file needs only Node (`SelectionFile.ts`).
+ * workspaces module that reaches Electron, through `sendToAppWindows` in
+ * `appWindows.ts`; the selection file needs only Node (`SelectionFile.ts`).
  */
 
 /** Sends every new workspaces view to the app's windows. */

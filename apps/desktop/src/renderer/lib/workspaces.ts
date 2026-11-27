@@ -1,12 +1,13 @@
 import type { AccountsViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
 
-export type Workspace = WorkspacesViewEncoded["accounts"][number]["workspaces"][number];
+/** A workspace as the window's view lists it. */
+export type ListedWorkspace = WorkspacesViewEncoded["accounts"][number]["workspaces"][number];
 export type Account = AccountsViewEncoded["accounts"][number];
 
 /** A workspace with the account it is reached through. */
 export interface AccountWorkspace {
   readonly accountId: string;
-  readonly workspace: Workspace;
+  readonly workspace: ListedWorkspace;
 }
 
 /**

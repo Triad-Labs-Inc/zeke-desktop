@@ -5,23 +5,20 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { accountsChannels, IpcChannel, workspacesChannels } from "../ipc.ts";
 import { Accounts, defaultPendingSignInLifetime } from "./accounts/Accounts.ts";
-import {
-  type AccountsIpcHandlers,
-  isAppSender,
-  makeAccountsIpcHandlers,
-} from "./accounts/accountsIpc.ts";
+import { type AccountsIpcHandlers, makeAccountsIpcHandlers } from "./accounts/accountsIpc.ts";
 import { AccountStore } from "./accounts/AccountStore.ts";
 import {
   electronAccountFile,
   electronAccountsListener,
   electronSystemBrowser,
   electronTokenCipher,
-  ipcSenderOf,
 } from "./accounts/electronServices.ts";
 import { serverAddressFor } from "./accounts/serverAddress.ts";
-import { ServerApi } from "./accounts/ServerApi.ts";
 import { claimSignInLinks, type SignInLinks } from "./accounts/signInLinks.ts";
+import { isAppSender } from "./appPage.ts";
+import { ipcSenderOf } from "./appWindows.ts";
 import { makeHealthReport } from "./healthReport.ts";
+import { ServerApi } from "./ServerApi.ts";
 import { electronWorkspacesListener } from "./workspaces/electronServices.ts";
 import { nodeSelectionFile } from "./workspaces/SelectionFile.ts";
 import { Workspaces } from "./workspaces/Workspaces.ts";

@@ -1,6 +1,6 @@
 import type { WorkspacesView } from "@zeke/shared";
 import { Effect, Layer } from "effect";
-import { ServerApi } from "../src/main/accounts/ServerApi.ts";
+import { ServerApi } from "../src/main/ServerApi.ts";
 import { SelectionFile, SelectionFileFailed } from "../src/main/workspaces/SelectionFile.ts";
 import { Workspaces, WorkspacesListener } from "../src/main/workspaces/Workspaces.ts";
 import { accountsLayer, scheme, serverAddress, settle, type TestWorld } from "./accountsFakes.ts";

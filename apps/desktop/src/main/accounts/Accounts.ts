@@ -21,7 +21,7 @@ import {
 } from "./accountChecks.ts";
 import { AccountStore, type Persisted, type StoredAccount } from "./AccountStore.ts";
 import { makeSignInSecrets, type SignInSecrets } from "./pkce.ts";
-import { ServerApi, type ServerUnreachable, SignInCodeRejected } from "./ServerApi.ts";
+import { ServerApi, type ServerUnreachable, SignInCodeRejected } from "../ServerApi.ts";
 import type { SignInCodeContents } from "./signInCode.ts";
 
 /**

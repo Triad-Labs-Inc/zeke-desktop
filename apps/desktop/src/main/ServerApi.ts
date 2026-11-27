@@ -14,7 +14,7 @@ import {
   workspacesPath,
 } from "@zeke/shared";
 import { Context, Effect, Layer, Schema } from "effect";
-import type { SignInCodeContents } from "./signInCode.ts";
+import type { SignInCodeContents } from "./accounts/signInCode.ts";
 
 /**
  * The server calls the main process makes for accounts and their

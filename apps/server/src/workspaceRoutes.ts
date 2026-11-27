@@ -55,7 +55,7 @@ const privateResponse = { headers: { "cache-control": "no-store" } };
 const maxBodySize = ByteSize.kibibytes(4);
 
 const invalidRequest = new InvalidWorkspaceRequest({
-  message: `Send JSON like { "name": "…" } with a name of 1 to ${workspaceNameMaxLength} characters and no control characters.`,
+  message: `Send JSON like { "name": "…" } with a name of 1 to ${workspaceNameMaxLength} characters: at least one visible, and no control characters, line separators or text direction controls.`,
 });
 
 /** Whether a request path belongs to the workspace routes. */

@@ -210,7 +210,7 @@ describe("listWorkspacesOf", () => {
 
 describe("findWorkspaceMember", () => {
   it.live(
-    "returns the member with their role and the workspace's name",
+    "returns the member with their role",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -220,7 +220,6 @@ describe("findWorkspaceMember", () => {
           assert.strictEqual(member.workspaceId, created.id);
           assert.strictEqual(member.userId, ada);
           assert.strictEqual(member.role, "owner");
-          assert.strictEqual(member.workspaceName, "Engines");
           yield* deleteUsers(ada);
         }),
       ),

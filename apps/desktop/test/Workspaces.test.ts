@@ -840,6 +840,39 @@ const checkCount = (world: TestWorld) =>
   world.server.requests.filter((request) => request.path === "/api/me").length;
 
 describe("Refresh", () => {
+  it.effect("a list whose first load got a 401 offers Try again once the token is confirmed", () =>
+    Effect.gen(function* () {
+      const { world, adaToken, engine } = signedInWorld();
+      // The workspace routes refuse Ada's token from the start; /api/me
+      // accepts it.
+      const failing = failWorkspaceRoutes(world, 401, [adaToken]);
+      yield* Effect.gen(function* () {
+        const workspaces = yield* Workspaces;
+        // The start-up checks, then the checks the 401 asked for.
+        yield* waitForView(
+          (view) =>
+            checkCount(world) >= 4 &&
+            view.accounts.every((account) => account.status === "signed-in"),
+        );
+        yield* letBackgroundWorkRun;
+        // Not stuck on loading: the window offers "Try again".
+        assert.deepStrictEqual((yield* workspaces.view).accounts[0], {
+          accountId: ada.id,
+          status: "unreachable",
+          workspaces: [],
+        });
+
+        failing.on = false;
+        yield* workspaces.refresh;
+        assert.deepStrictEqual((yield* workspaces.view).accounts[0], {
+          accountId: ada.id,
+          status: "loaded",
+          workspaces: [{ id: engine, name: "Analytical Engine", role: "owner" }],
+        });
+      }).pipe(Effect.provide(workspacesLayer(world, makeWorkspacesWorld())));
+    }),
+  );
+
   it.effect("loads every signed-in account's list again, each with its own token", () =>
     Effect.gen(function* () {
       const { world, adaToken, graceToken } = signedInWorld();

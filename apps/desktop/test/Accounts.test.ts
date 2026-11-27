@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { Accounts, afterFailedExchange, notices } from "../src/main/accounts/Accounts.ts";
-import { ServerUnreachable, SignInCodeRejected } from "../src/main/accounts/ServerApi.ts";
+import { ServerUnreachable, SignInCodeRejected } from "../src/main/ServerApi.ts";
 import {
   accountsLayer,
   ada,

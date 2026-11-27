@@ -63,6 +63,69 @@ describe("WorkspaceName", () => {
     }),
   );
 
+  it.effect("refuses line and paragraph separators inside the name", () =>
+    Effect.gen(function* () {
+      yield* fails(decodeName("a\u2028b"));
+      yield* fails(decodeName("a\u2029b"));
+    }),
+  );
+
+  it.effect("refuses a lone surrogate", () =>
+    Effect.gen(function* () {
+      yield* fails(decodeName("a\ud800b"));
+      yield* fails(decodeName("a\udc00b"));
+      yield* fails(decodeName("\ud83d"));
+    }),
+  );
+
+  it.effect("refuses the bidirectional overrides and isolates", () =>
+    Effect.gen(function* () {
+      for (const control of [
+        "\u202a",
+        "\u202b",
+        "\u202c",
+        "\u202d",
+        "\u202e",
+        "\u2066",
+        "\u2067",
+        "\u2068",
+        "\u2069",
+      ]) {
+        yield* fails(decodeName(`Acme${control}Labs`));
+      }
+    }),
+  );
+
+  it.effect("refuses a name with no visible character", () =>
+    Effect.gen(function* () {
+      // Zero-width space, joiner and non-joiner, a word joiner, an accent
+      // mark on nothing, and an emoji variation selector.
+      for (const name of ["\u200b", "\u200d", "\u200c\u200d", "\u2060", "\u0301", "\ufe0f"]) {
+        yield* fails(decodeName(name));
+      }
+    }),
+  );
+
+  it.effect("accepts names in any script, with emoji, symbols or only numbers", () =>
+    Effect.gen(function* () {
+      for (const name of [
+        "Ünïcödé",
+        // The same name written with combining accent marks.
+        "U\u0308ni\u0308co\u0308de\u0301",
+        "日本語",
+        // An emoji held together by zero-width joiners.
+        "👩\u200d👩\u200d👧 Family",
+        "R&D",
+        "مرحبا",
+        "42",
+        // A zero-width non-joiner, as Persian uses it.
+        "می\u200cخواهم",
+      ]) {
+        assert.strictEqual(yield* decodeName(name), name);
+      }
+    }),
+  );
+
   it.effect("is trimmed inside a request body", () =>
     Effect.gen(function* () {
       // As the server gets it: JSON of unknown shape.

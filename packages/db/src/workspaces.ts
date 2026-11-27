@@ -39,18 +39,15 @@ class WorkspaceMember {
   readonly workspaceId: string;
   readonly userId: string;
   readonly role: WorkspaceRole;
-  readonly workspaceName: string;
 
   constructor(fields: {
     readonly workspaceId: string;
     readonly userId: string;
     readonly role: WorkspaceRole;
-    readonly workspaceName: string;
   }) {
     this.workspaceId = fields.workspaceId;
     this.userId = fields.userId;
     this.role = fields.role;
-    this.workspaceName = fields.workspaceName;
     Object.freeze(this);
   }
 }
@@ -147,7 +144,9 @@ export const listWorkspacesOf = (
  *
  * Fails with {@link NotAWorkspaceMember} when there is no such row, whether
  * the workspace does not exist or the person is not in it, and also when
- * `workspaceId` is not a uuid at all.
+ * `workspaceId` is not a uuid at all. A member row exists only while its
+ * workspace does (deleting the workspace deletes its members), so the row
+ * alone proves both.
  */
 export const findWorkspaceMember = (input: {
   readonly workspaceId: string;
@@ -163,10 +162,8 @@ export const findWorkspaceMember = (input: {
         workspaceId: workspaceMembers.workspaceId,
         userId: workspaceMembers.userId,
         role: workspaceMembers.role,
-        workspaceName: workspaces.name,
       })
       .from(workspaceMembers)
-      .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
       .where(
         and(
           eq(workspaceMembers.workspaceId, input.workspaceId),

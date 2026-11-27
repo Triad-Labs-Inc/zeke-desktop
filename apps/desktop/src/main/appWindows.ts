@@ -1,0 +1,40 @@
+import { BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { Effect } from "effect";
+import { isAppPage, type IpcSender } from "./appPage.ts";
+
+/**
+ * The app's windows, as Electron has them: what the accounts and the
+ * workspaces send to the window, and who sent a window call. The checks
+ * themselves are in `appPage.ts`, which tests can run without Electron.
+ */
+
+/**
+ * Sends `payload` on `channel` to the app's windows, only while a window's
+ * main frame shows the app's own page (see `isAppPage`).
+ */
+export const sendToAppWindows = (appPageUrl: string, channel: string, payload: unknown) =>
+  Effect.sync(() => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (isAppPage(window.webContents.mainFrame.url, appPageUrl)) {
+        window.webContents.send(channel, payload);
+      }
+    }
+  });
+
+/**
+ * What an IPC call says about its sender, for `isAppSender`: whether it
+ * came from the main frame of one of the app's windows, and that frame's
+ * address.
+ */
+export const ipcSenderOf = (event: IpcMainInvokeEvent): IpcSender => {
+  const frame = event.senderFrame;
+  const mainFrame = event.sender.mainFrame;
+  return {
+    isAppWindowMainFrame:
+      frame !== null &&
+      BrowserWindow.fromWebContents(event.sender) !== null &&
+      frame.processId === mainFrame.processId &&
+      frame.routingId === mainFrame.routingId,
+    frameUrl: frame?.url,
+  };
+};

@@ -1,6 +1,6 @@
 import { workspaceNameMaxLength } from "@zeke/shared/workspaceNames";
 import { type FormEvent, useId, useState } from "react";
-import type { AccountsController } from "../lib/useAccounts.ts";
+import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry, signedInAccounts } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
@@ -12,6 +12,19 @@ import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
 /** The sentence under "Create a workspace", in the dialog and on the screen. */
 export const createWorkspaceDescription =
   "A place for your team and its agents. You can rename it later.";
+
+/**
+ * Why the form cannot create a workspace now, when no account is
+ * `signed-in`; `null` when one is.
+ */
+function noAccountReason(accounts: AccountsController) {
+  if (signedInAccounts(accounts.view).length > 0) {
+    return null;
+  }
+  return hasUsableAccount(accounts.view)
+    ? "Zeke could not confirm your account with the server, so it cannot create a workspace yet."
+    : "Sign in to create a workspace.";
+}
 
 /** The "Workspace name" field of the create form and the rename dialog. */
 export function WorkspaceNameField({
@@ -28,7 +41,7 @@ export function WorkspaceNameField({
       <Input
         id={id}
         value={value}
-        onValueChange={(next) => onChange(next)}
+        onValueChange={onChange}
         maxLength={workspaceNameMaxLength}
         autoComplete="off"
       />
@@ -42,7 +55,9 @@ export function WorkspaceNameField({
  * main area's "Create a workspace" screen both use it.
  *
  * It shows a problem only after it was submitted, so a notice left from an
- * earlier action does not appear in a fresh form.
+ * earlier action does not appear in a fresh form. While no account is
+ * `signed-in`, it keeps what was typed, says why it cannot create, and
+ * Create is disabled.
  */
 export function CreateWorkspaceForm({
   accounts,
@@ -62,6 +77,7 @@ export function CreateWorkspaceForm({
   const [submitted, setSubmitted] = useState(false);
   const [pending, setPending] = useState(false);
   const accountLabelId = useId();
+  const reason = noAccountReason(accounts);
 
   // A choice whose account has meanwhile signed out falls back to the default.
   const accountId = choices.some((account) => account.id === chosenAccountId)
@@ -96,7 +112,7 @@ export function CreateWorkspaceForm({
           <RadioGroup
             aria-labelledby={accountLabelId}
             value={accountId ?? null}
-            onValueChange={(value) => setChosenAccountId(value)}
+            onValueChange={setChosenAccountId}
           >
             {choices.map((account) => (
               <label key={account.id} className="flex items-center gap-2.5">
@@ -112,6 +128,7 @@ export function CreateWorkspaceForm({
           </RadioGroup>
         </div>
       ) : null}
+      {reason === null ? null : <p className="text-muted-foreground">{reason}</p>}
       {submitted ? <Notice text={workspaces.notice} /> : null}
       <div>
         <Button type="submit" disabled={!canSubmit || pending}>
