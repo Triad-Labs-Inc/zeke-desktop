@@ -15,6 +15,10 @@ describe("readAppLink", () => {
   it("tells a sign-in link from an invite link", () => {
     expect(readAppLink(signInLink, scheme)).toEqual({ kind: "sign-in", code: signInContents });
     expect(readAppLink(inviteLink, scheme)).toEqual({ kind: "invite", code: "invite-code-1" });
+    expect(readAppLink(`${scheme}://invite/#code=invite-code-1`, scheme)).toEqual({
+      kind: "invite",
+      code: "invite-code-1",
+    });
   });
 
   it.each([

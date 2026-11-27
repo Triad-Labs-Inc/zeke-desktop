@@ -1,8 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { WorkspacesView } from "@zeke/shared";
 import { Effect, Fiber } from "effect";
-import { Accounts } from "../src/main/accounts/Accounts.ts";
-import { Join, notices } from "../src/main/members/Join.ts";
+import { Accounts, notices as accountNotices } from "../src/main/accounts/Accounts.ts";
+import { Join, notices } from "../src/main/invites/Join.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
@@ -15,13 +15,9 @@ import {
   type TestWorld,
   waitForView,
 } from "./accountsFakes.ts";
-import {
-  installMemberRoutes,
-  makeMembersWorld,
-  membersLayer,
-  waitForJoin,
-} from "./membersFakes.ts";
-import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
+import { joinLayer, waitForJoin } from "./invitesFakes.ts";
+import { installMemberRoutes } from "./membersFakes.ts";
+import { type AccountsOptions, makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
 
 type Services = Join | Workspaces | Accounts;
 
@@ -56,12 +52,22 @@ const run = <A, E>(
     workspaces: Workspaces["Service"],
     accounts: Accounts["Service"],
   ) => Effect.Effect<A, E, Services>,
+  accounts: AccountsOptions = {},
 ) =>
   Effect.gen(function* () {
     yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
     yield* waitForWorkspaces(noneLoading);
     return yield* use(yield* Join, yield* Workspaces, yield* Accounts);
-  }).pipe(Effect.provide(membersLayer(world, makeWorkspacesWorld(), makeMembersWorld())));
+  }).pipe(Effect.provide(joinLayer(world, makeWorkspacesWorld(), { accounts })));
+
+/** Answers `path` with `status` and an empty JSON body, and every other request as usual. */
+const answerWith = (world: TestWorld, path: string, status: number) => {
+  const answering = world.server.answer;
+  world.server.answer = async (input, init) =>
+    new URL(input instanceof Request ? input.url : input.toString()).pathname === path
+      ? new Response("{}", { status, headers: { "content-type": "application/json" } })
+      : answering(input, init);
+};
 
 /** Starts a sign-in and finishes it as `user`, the way the browser would. */
 const signIn = (world: TestWorld, accounts: Accounts["Service"], user: TestUser) =>
@@ -197,6 +203,26 @@ describe("Joining with an invite", () => {
     }),
   );
 
+  it.effect("someone already in the workspace is told so even when the link is dead", () =>
+    Effect.gen(function* () {
+      const { world, lisp, invite } = inviteWorld([ada]);
+      world.server.workspaces[0]?.roles.set(ada.id, "member");
+      world.server.workspaces[0]?.people.set(ada.id, ada);
+      const view = yield* run(world, (join) =>
+        Effect.gen(function* () {
+          yield* join.receive(invite.code);
+          // Revoked after the preview, before Ada joins.
+          invite.revoked = true;
+          yield* join.join(ada.id);
+          return yield* join.view;
+        }),
+      );
+      assert.strictEqual(view.invite?.status, "joined");
+      assert.isTrue(view.invite?.alreadyMember);
+      assert.strictEqual(world.server.workspaces.find((one) => one.id === lisp)?.roles.size, 2);
+    }),
+  );
+
   it.effect("a code the server does not know is not valid", () =>
     Effect.gen(function* () {
       const { world, invite } = inviteWorld([ada]);
@@ -235,6 +261,88 @@ describe("Joining with an invite", () => {
           assert.strictEqual(failed.notice, notices.unreachable);
         }),
       );
+    }),
+  );
+});
+
+describe("When joining fails", () => {
+  it.effect("a 401 goes back to the account choice and asks the accounts to be checked", () =>
+    Effect.gen(function* () {
+      const { world, invite } = inviteWorld([ada]);
+      const view = yield* run(world, (join) =>
+        Effect.gen(function* () {
+          yield* join.receive(invite.code);
+          const checksBefore = world.server.requests.filter(
+            (request) => request.path === "/api/me",
+          ).length;
+          answerWith(world, "/api/invites/accept", 401);
+          yield* join.join(ada.id);
+          yield* waitForJoin(
+            () =>
+              world.server.requests.filter((request) => request.path === "/api/me").length >
+              checksBefore,
+          );
+          return yield* join.view;
+        }),
+      );
+      assert.strictEqual(view.invite?.status, "ready");
+      assert.strictEqual(view.notice, notices.signInAgain);
+    }),
+  );
+
+  it.effect("a link the server no longer knows becomes not valid", () =>
+    Effect.gen(function* () {
+      const { world, invite } = inviteWorld([ada]);
+      const view = yield* run(world, (join) =>
+        Effect.gen(function* () {
+          yield* join.receive(invite.code);
+          answerWith(world, "/api/invites/accept", 404);
+          yield* join.join(ada.id);
+          return yield* join.view;
+        }),
+      );
+      assert.strictEqual(view.invite?.status, "not-valid");
+      assert.isNull(view.notice);
+    }),
+  );
+
+  it.effect("an unreachable server goes back to the account choice with a notice", () =>
+    Effect.gen(function* () {
+      const { world, invite } = inviteWorld([ada]);
+      const view = yield* run(world, (join) =>
+        Effect.gen(function* () {
+          yield* join.receive(invite.code);
+          answerWith(world, "/api/invites/accept", 503);
+          yield* join.join(ada.id);
+          return yield* join.view;
+        }),
+      );
+      assert.strictEqual(view.invite?.status, "ready");
+      assert.strictEqual(view.notice, notices.unreachable);
+    }),
+  );
+
+  it.effect("a run with no server says why at once, offers no retry, and sends nothing", () =>
+    Effect.gen(function* () {
+      for (const serverProblem of [undefined, "ZEKE_SERVER_URL must be an origin."]) {
+        const { world, invite } = inviteWorld([ada]);
+        const view = yield* run(
+          world,
+          (join) =>
+            Effect.gen(function* () {
+              yield* join.receive(invite.code);
+              yield* join.retry;
+              yield* join.join(ada.id);
+              return yield* join.view;
+            }),
+          serverProblem === undefined
+            ? { serverAddress: undefined }
+            : { serverAddress: undefined, serverProblem },
+        );
+        assert.strictEqual(view.invite?.status, "no-server");
+        assert.strictEqual(view.notice, serverProblem ?? accountNotices.noServer);
+        assert.deepStrictEqual(world.server.requests, []);
+      }
     }),
   );
 });

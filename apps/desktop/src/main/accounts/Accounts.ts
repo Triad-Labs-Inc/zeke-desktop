@@ -198,6 +198,12 @@ export class Accounts extends Context.Service<
     /** Shows a problem found outside this service, such as a bad paste. */
     showNotice(notice: string): Effect.Effect<void>;
     /**
+     * Why this run talks to no server, as the sentence a sign-in shows;
+     * `undefined` when it has one. For services that would otherwise
+     * offer to try the server again.
+     */
+    readonly noServerNotice: string | undefined;
+    /**
      * Every account whose status is `signed-in`, with its token, in the
      * accounts' order. A token that is still being checked, could not be
      * checked, or answered for someone else is left out.
@@ -241,6 +247,9 @@ const makeAccounts = ({
     const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
     // Starting, cancelling, finishing and expiring a sign-in run one at a time.
     const signInLock = yield* Semaphore.make(1);
+    // The same sentence `startSignIn` shows.
+    const noServerNotice =
+      serverAddress === undefined ? (serverProblem ?? notices.noServer) : undefined;
 
     const view: Effect.Effect<AccountsView> = Effect.gen(function* () {
       const { signIn, notice } = yield* Ref.get(flow);
@@ -500,6 +509,7 @@ const makeAccounts = ({
       checkAccounts,
       signOut,
       showNotice: setNotice,
+      noServerNotice,
       signedInSessions,
       follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
     });

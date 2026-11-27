@@ -38,7 +38,7 @@ function SelectTrigger({ className, size = "default", children, ...props }: Sele
         "hover:bg-accent focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
         "data-disabled:pointer-events-none data-disabled:opacity-50 data-placeholder:text-muted-foreground",
         "[&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
-        size === "sm" ? "h-7" : "h-8",
+        "data-[size=default]:h-8 data-[size=sm]:h-7",
         className,
       )}
       {...props}

@@ -15,10 +15,22 @@ export function formatDay(iso: string) {
   return dayFormat.format(new Date(iso));
 }
 
-/** The `YYYY-MM-DD` a date input shows for an ISO 8601 instant. */
-export function dayInputValue(iso: string) {
-  const date = new Date(iso);
+/** The `YYYY-MM-DD` a date input shows for `date`, in this computer's time zone. */
+function dayOf(date: Date) {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/** The `YYYY-MM-DD` a date input shows for an ISO 8601 instant. */
+export function dayInputValue(iso: string) {
+  return dayOf(new Date(iso));
+}
+
+/**
+ * Today, as a date input's `min`: the earliest last day of access. The
+ * main process and the server still refuse a day that has passed.
+ */
+export function todayInputValue() {
+  return dayOf(new Date());
 }

@@ -7,6 +7,7 @@ import {
   listsForView,
   noLists,
   refuseSession,
+  removeWorkspace,
   replaceRenamedWorkspace,
   selectedWorkspace,
   startLoads,
@@ -319,6 +320,31 @@ describe("Putting a create or rename answer", () => {
       assert.deepStrictEqual(put(signedOut, ada, workspace), [notPut, signedOut]);
       assert.deepStrictEqual(put(checking, ada, workspace), [notPut, checking]);
     }
+  });
+});
+
+describe("removeWorkspace", () => {
+  const ada = { accountId: "ada", token: "ada-token" };
+
+  it("takes the workspace out of the account's list at once", () => {
+    const lists = adaLoaded("ada-token", [engine, notes]);
+    assert.deepStrictEqual(namesIn(removeWorkspace(lists, ada, engine.id)), ["Notes"]);
+    // A workspace that is not there changes nothing.
+    assert.deepStrictEqual(namesIn(removeWorkspace(lists, ada, compilers.id)), [
+      "Analytical Engine",
+      "Notes",
+    ]);
+  });
+
+  it("changes nothing for a token the account no longer holds, or an account it does not know", () => {
+    const lists = adaLoaded("ada-token", [engine, notes]);
+    assert.strictEqual(removeWorkspace(lists, { ...ada, token: "old-token" }, engine.id), lists);
+    assert.strictEqual(
+      removeWorkspace(lists, { accountId: "grace", token: "grace-token" }, engine.id),
+      lists,
+    );
+    const checking = followAccounts(lists, [account("ada", "checking")], [])[1];
+    assert.strictEqual(removeWorkspace(checking, ada, engine.id), checking);
   });
 });
 

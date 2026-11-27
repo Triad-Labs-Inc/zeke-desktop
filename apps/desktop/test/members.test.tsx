@@ -4,6 +4,7 @@ import { userEvent } from "@testing-library/user-event";
 import type { MembersViewEncoded, WorkspaceRole, WorkspacesViewEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { todayInputValue } from "../src/renderer/lib/days.ts";
 import {
   adaAccount,
   emptyMembers,
@@ -271,7 +272,7 @@ describe("The members page", () => {
 });
 
 describe("Who sees which buttons", () => {
-  const endDate = "Change when access ends for Alan Turing";
+  const endDate = "Change end date for Alan Turing";
 
   it("the owner manages everyone but themselves, and cannot leave", async () => {
     stubZeke({ view: oneAccount, workspaces: engineSelected, members: membersAs("owner") });
@@ -392,11 +393,13 @@ describe("Managing people", () => {
     render(<App />);
     await openMembers(user);
     await user.click(
-      await screen.findByRole("button", { name: "Change when access ends for Alan Turing" }),
+      await screen.findByRole("button", { name: "Change end date for Alan Turing" }),
     );
     const dialog = await screen.findByRole("dialog", { name: "When access ends" });
     const field = within(dialog).getByLabelText("Last day");
     expect(field instanceof HTMLInputElement && field.value).toBe("2026-12-12");
+    // A day that has passed cannot be picked; the main process checks again.
+    expect(field.getAttribute("min")).toBe(todayInputValue());
     await user.clear(field);
     await user.type(field, "2027-01-31");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
@@ -416,7 +419,7 @@ describe("Managing people", () => {
     render(<App />);
     await openMembers(user);
     await user.click(
-      await screen.findByRole("button", { name: "Change when access ends for Alan Turing" }),
+      await screen.findByRole("button", { name: "Change end date for Alan Turing" }),
     );
     const dialog = await screen.findByRole("dialog", { name: "When access ends" });
     await user.click(within(dialog).getByRole("button", { name: "Remove end date" }));
@@ -446,9 +449,7 @@ describe("Managing people", () => {
     const user = userEvent.setup();
     render(<App />);
     await openMembers(user);
-    await user.click(
-      await screen.findByRole("button", { name: "Set when access ends for Alan Turing" }),
-    );
+    await user.click(await screen.findByRole("button", { name: "Set end date for Alan Turing" }));
     const dialog = await screen.findByRole("dialog", { name: "When access ends" });
     expect(within(dialog).queryByRole("button", { name: "Remove end date" })).toBeNull();
     const save = within(dialog).getByRole("button", { name: "Save" });
@@ -554,6 +555,9 @@ describe("Invite links", () => {
     const group = await screen.findByRole("radiogroup", { name: "Role" });
     expect(screen.queryByLabelText("Last day of access (optional)")).toBeNull();
     await user.click(within(group).getByText("Guest"));
+    expect(screen.getByLabelText("Last day of access (optional)").getAttribute("min")).toBe(
+      todayInputValue(),
+    );
     await user.type(screen.getByLabelText("Last day of access (optional)"), "2026-12-31");
     await user.click(screen.getByRole("button", { name: "Create link" }));
     expect(zeke.memberCalls).toEqual([

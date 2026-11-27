@@ -39,6 +39,18 @@ describe("writePrivateFile", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "creates a missing folder, readable by this user only",
+    async () => {
+      const target = path.join(folder, "servers", "0123456789abcdef", "accounts.json");
+
+      await writePrivateFile(target, "contents");
+
+      expect(await readFile(target, "utf8")).toBe("contents");
+      expect((await stat(path.dirname(target))).mode & 0o777).toBe(0o700);
+    },
+  );
+
   it("leaves no temporary file behind when the write fails", async () => {
     // A folder at the target makes the rename fail.
     const target = path.join(folder, "accounts.json");

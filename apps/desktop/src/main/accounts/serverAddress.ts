@@ -1,4 +1,5 @@
 import { type DesktopBuild, localServerOrigin, serverOriginProblem } from "@zeke/shared";
+import { createHash } from "node:crypto";
 
 /**
  * The one place that decides which Zeke server the app talks to. It is
@@ -18,6 +19,12 @@ import { type DesktopBuild, localServerOrigin, serverOriginProblem } from "@zeke
  * - An installed build has no server before launch: no deployed stage has
  *   a database until issue #10. Set its address here then; until that,
  *   the app says it has no server to sign in to. It ignores the setting.
+ *
+ * It also decides where the run keeps its saved sign-ins and remembered
+ * selection ({@link ServerChoice.storageFolder}), so a session token is
+ * only ever sent to the server that issued it: every saved token is
+ * checked against this run's server at start-up, and another server would
+ * answer 401, which drops the account.
  */
 const installedServerAddress: string | undefined = undefined;
 
@@ -33,7 +40,37 @@ export interface ServerChoice {
    * given but is not valid; `undefined` otherwise.
    */
   readonly problem: string | undefined;
+  /**
+   * Where this run keeps `accounts.json` and `workspace-selection.json`,
+   * relative to the app's user-data folder. The build's own server keeps
+   * them in that folder itself (`""`), where they always were. Any other
+   * server gets `servers/<hash>`, its own folder: see
+   * {@link storageFolderFor}. A run with no server keeps the build's own
+   * folder; it sends no token anywhere, so nothing there can be dropped.
+   */
+  readonly storageFolder: string;
 }
+
+/** The server a build talks to when nothing else is set. */
+const defaultServerAddress = (build: DesktopBuild) =>
+  build === "installed" ? installedServerAddress : localServerOrigin;
+
+/**
+ * The storage folder for a server other than the build's own. An origin
+ * holds `:` and `/`, which file systems refuse or read as folders, so the
+ * folder is named by the first 16 hex digits of the origin's SHA-256: safe
+ * on every file system, the same on every run, and different for every
+ * origin in practice (64 bits).
+ */
+export const storageFolderFor = (origin: string) =>
+  `servers/${createHash("sha256").update(origin).digest("hex").slice(0, 16)}`;
+
+/** The choice for `address`, with its storage folder. */
+const choose = (build: DesktopBuild, address: string): ServerChoice => ({
+  address,
+  problem: undefined,
+  storageFolder: address === defaultServerAddress(build) ? "" : storageFolderFor(address),
+});
 
 /**
  * The server for this build, from the environment the app started with.
@@ -44,18 +81,21 @@ export const serverAddressFor = (
   environment: Readonly<Record<string, string | undefined>>,
 ): ServerChoice => {
   if (build === "installed") {
-    return { address: installedServerAddress, problem: undefined };
+    return installedServerAddress === undefined
+      ? { address: undefined, problem: undefined, storageFolder: "" }
+      : choose(build, installedServerAddress);
   }
   const setting = environment[serverAddressSetting];
   if (setting === undefined || setting === "") {
-    return { address: localServerOrigin, problem: undefined };
+    return choose(build, localServerOrigin);
   }
   const problem = serverOriginProblem(serverAddressSetting, setting);
   if (problem !== undefined) {
     return {
       address: undefined,
       problem: `${problem} Zeke is not talking to any server. Quit, fix ${serverAddressSetting}, and start Zeke again.`,
+      storageFolder: "",
     };
   }
-  return { address: setting, problem: undefined };
+  return choose(build, setting);
 };

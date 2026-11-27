@@ -10,6 +10,9 @@ import { GrantableRole } from "./WorkspaceMembers.ts";
  * - `not-valid`: the server does not know the code, or it expired, was
  *   revoked or was used up. The server never says which.
  * - `unreachable`: the server could not be asked. `retryInvite` asks again.
+ * - `no-server`: this copy of the app talks to no server, so the invite
+ *   cannot be checked or used. The view's `notice` says why; trying again
+ *   cannot help.
  * - `sign-in-first`: the invite is valid, but no account on this computer is
  *   signed in. It waits until one is, so the person can join without the
  *   link again.
@@ -22,6 +25,7 @@ export const JoinStatus = Schema.Literals([
   "checking",
   "not-valid",
   "unreachable",
+  "no-server",
   "sign-in-first",
   "ready",
   "joining",

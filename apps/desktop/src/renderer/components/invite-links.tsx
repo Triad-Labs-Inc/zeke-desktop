@@ -2,7 +2,7 @@ import type { GrantableRole } from "@zeke/shared";
 import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
 import { canCreateInvite, isSingleUseInvite } from "@zeke/shared/workspacePermissions";
 import { type FormEvent, useId, useState } from "react";
-import { formatDay } from "../lib/days.ts";
+import { formatDay, todayInputValue } from "../lib/days.ts";
 import { roleName } from "../lib/roles.ts";
 import type { Invite, Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
 import {
@@ -48,10 +48,11 @@ export function InviteLinks({
   you: Member;
   members: MembersController;
 }) {
+  const titleId = useId();
   return (
-    <section aria-labelledby="invite-links-title" className="flex flex-col gap-3">
+    <section aria-labelledby={titleId} className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
-        <h2 id="invite-links-title" className="font-display text-base/5 font-bold">
+        <h2 id={titleId} className="font-display text-base/5 font-bold">
           Invite links
         </h2>
         <p className="text-muted-foreground">
@@ -152,6 +153,7 @@ function CreateInviteForm({
           <Input
             id={endDayId}
             type="date"
+            min={todayInputValue()}
             value={endDay}
             onValueChange={setEndDay}
             className="w-44"

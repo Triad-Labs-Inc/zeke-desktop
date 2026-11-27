@@ -24,13 +24,10 @@ import { type AppLinks, claimAppLinks } from "./appLinks.ts";
 import { isAppSender } from "./appPage.ts";
 import { ipcSenderOf } from "./appWindows.ts";
 import { makeHealthReport } from "./healthReport.ts";
-import {
-  electronClipboard,
-  electronJoinListener,
-  electronMembersListener,
-} from "./members/electronServices.ts";
-import { Join } from "./members/Join.ts";
-import { type JoinIpcHandlers, makeJoinIpcHandlers } from "./members/joinIpc.ts";
+import { electronJoinListener } from "./invites/electronServices.ts";
+import { Join } from "./invites/Join.ts";
+import { type JoinIpcHandlers, makeJoinIpcHandlers } from "./invites/joinIpc.ts";
+import { electronClipboard, electronMembersListener } from "./members/electronServices.ts";
 import { Members } from "./members/Members.ts";
 import { makeMembersIpcHandlers, type MembersIpcHandlers } from "./members/membersIpc.ts";
 import { ServerApi } from "./ServerApi.ts";
@@ -91,8 +88,12 @@ const startRunner = Effect.sync(() =>
  * (`Accounts.follow`), and the members follow the selected workspace
  * (`Workspaces.follow`), so each is built on top of the one it follows.
  */
-const servicesLayer = (build: DesktopBuild, { address: serverAddress, problem }: ServerChoice) => {
-  const userData = app.getPath("userData");
+const servicesLayer = (
+  build: DesktopBuild,
+  { address: serverAddress, problem, storageFolder }: ServerChoice,
+) => {
+  // Each server's sign-ins and selection are kept apart; see `serverAddress.ts`.
+  const storage = path.join(app.getPath("userData"), storageFolder);
   const server = ServerApi.layer({
     serverAddress,
     scheme: desktopLinkScheme[build],
@@ -108,7 +109,7 @@ const servicesLayer = (build: DesktopBuild, { address: serverAddress, problem }:
       AccountStore.layer.pipe(
         Layer.provide([
           electronTokenCipher,
-          electronAccountFile(path.join(userData, "accounts.json")),
+          electronAccountFile(path.join(storage, "accounts.json")),
         ]),
       ),
       server,
@@ -119,7 +120,7 @@ const servicesLayer = (build: DesktopBuild, { address: serverAddress, problem }:
   const workspaces = Workspaces.layer.pipe(
     Layer.provide([
       server,
-      nodeSelectionFile(path.join(userData, "workspace-selection.json")),
+      nodeSelectionFile(path.join(storage, "workspace-selection.json")),
       electronWorkspacesListener(appPageUrl()),
     ]),
   );

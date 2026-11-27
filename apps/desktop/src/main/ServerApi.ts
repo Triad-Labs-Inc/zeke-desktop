@@ -118,10 +118,22 @@ export type WorkspaceCallFailure =
   | ServerUnreachable;
 
 /**
- * Every way a call on a workspace's members or invite links can fail: a
- * workspace call's failures, and the person or link not being there.
+ * The app could not turn a request into its JSON body, so nothing was
+ * sent. The request Schemas take only values the app made itself, so this
+ * is a bug in the app, never something the person did.
  */
-export type MembersCallFailure = WorkspaceCallFailure | MemberNotFound | InviteNotFound;
+export class RequestNotEncoded extends Schema.TaggedError<
+  RequestNotEncoded,
+  { readonly brand: unique symbol }
+>()("RequestNotEncoded", {}) {}
+
+/**
+ * Every way a call on a workspace's members or invite links can fail: a
+ * workspace call's failures, the person or link not being there, and a
+ * request the app could not encode.
+ */
+export type MembersCallFailure =
+  WorkspaceCallFailure | MemberNotFound | InviteNotFound | RequestNotEncoded;
 
 /** Every way previewing an invite code can fail. It needs no sign-in. */
 export type InvitePreviewFailure = InviteNotFound | ServerUnreachable;
@@ -297,11 +309,11 @@ const notFoundFailure = (tag: NotFoundTag) => {
   return new WorkspaceNotFound({ message: "No such workspace." });
 };
 
-/** A JSON body from a request Schema; one that does not encode is a bad request. */
+/** A JSON body from a request Schema; see `RequestNotEncoded` for one that does not encode. */
 const encodeBody = <A>(encode: Effect.Effect<A, unknown>) =>
   encode.pipe(
     Effect.map((body) => JSON.stringify(body)),
-    Effect.mapError(() => new InvalidWorkspaceRequest({ message: "Not a valid request." })),
+    Effect.mapError(() => new RequestNotEncoded()),
   );
 
 /**

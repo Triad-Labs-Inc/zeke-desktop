@@ -86,8 +86,8 @@ A pnpm workspace run by Turborepo.
   `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
   accounts, `src/main/workspaces` their workspaces and the remembered
   selection, `src/main/members` the people and invite links of the selected
-  workspace (`Members.ts`) and joining with an invite (`Join.ts`). What they
-  share sits directly in `src/main`: `ServerApi.ts`, the server calls;
+  workspace, `src/main/invites` joining with an invite. What they share
+  sits directly in `src/main`: `ServerApi.ts`, the server calls;
   `appLinks.ts`, which receives the app's links from the operating system,
   and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
   file only this user can read; `appPage.ts`, which page and frame may call
@@ -347,7 +347,7 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   value the window sends back is decoded before use. Account calls are
   answered, and updates sent, only for the app's own page in the window's
   main frame.
-- Several accounts are several tokens in `userData/accounts.json`, each
+- Several accounts are several tokens in `accounts.json`, each
   encrypted with `safeStorage`'s async API, on macOS and Windows only. On
   Linux tokens stay in memory for that run and nothing is written: Electron
   cannot tell a real secret store from its fixed-key fallback. The same
@@ -384,6 +384,12 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   place. An installed build ignores it and has no server until issue #10.
   `serverAddress.ts` is the one place that decides. The address never comes
   from the window, a link or pasted text.
+- `accounts.json` and `workspace-selection.json` are kept per server, so a
+  token only ever goes to the server that issued it: every saved token is
+  checked at start-up, and another server's 401 would drop it. The build's
+  own server keeps them in the user-data folder; any other origin gets
+  `servers/<hash>` there (`serverAddress.ts`). A run with no server sends
+  no token anywhere.
 - Link listeners are registered before `app.whenReady()`, because macOS can
   deliver `open-url` during start-up, and `safeStorage` works only after it,
   so early codes wait. The window opens before the saved accounts load,
@@ -396,10 +402,10 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   (`<scheme>://invite#code=<code>`) alike, with the same early
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
-  `appLinks.ts` in `src/main`, and the `electronServices.ts` of
-  `accounts`, `workspaces` (through `appWindows.ts`) and `members`. The rest
-  of the main process code runs in tests with fakes, so keep Electron calls
-  there.
+  `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`
+  and `members`; those of `workspaces` and `invites` reach it through
+  `appWindows.ts`. The rest of the main process code runs in tests with
+  fakes, so keep Electron calls there.
 
 ### Workspaces in the desktop app
 
@@ -423,9 +429,9 @@ holds its rules, and their reasons, as pure functions.
   again by itself, so a server that disagrees with itself cannot loop.
 - The selection is a pair of account and workspace, since one workspace can
   later be reachable from two accounts. What the view reports is computed
-  from the lists and the remembered pair. `workspace-selection.json` in the
-  user-data folder is written only when the person selects or creates, so an
-  outage at start-up cannot overwrite the remembered choice.
+  from the lists and the remembered pair. `workspace-selection.json` is
+  written only when the person selects or creates, so an outage at start-up
+  cannot overwrite the remembered choice.
 - In `src/main/workspaces`, only `electronServices.ts` reaches Electron,
   through `sendToAppWindows` in `src/main/appWindows.ts`; the selection file
   needs only Node. The rest runs in tests with fakes.
@@ -434,41 +440,31 @@ holds its rules, and their reasons, as pure functions.
 
 `Members` (`src/main/members`) follows the selected workspace through
 `Workspaces.follow`, as `Workspaces` follows `Accounts`; `memberLists.ts`
-holds its rules as pure functions. `Join` holds the one pending invite.
+holds its rules as pure functions. `Join` (`src/main/invites`) holds the one
+pending invite. What all three need from an account's session is in
+`src/main/accounts/accountSessions.ts`.
 
 - The server decides who may do what. The window asks
   `workspacePermissions.ts` only to choose buttons; a refusal comes back as
-  a notice. The invite links are loaded only when the person's role, read
-  from the members answer, may see them.
-- Every members call from the window names the workspace it is for, and
-  does nothing unless that workspace is still on screen: user ids are the
-  same in every workspace, so a late click must not act on another one.
+  a notice.
+- Every members call that changes something names the workspace it is
+  for, and does nothing unless that workspace is still on screen: user ids
+  are the same in every workspace, so a late click must not act on another
+  one.
 - A `WorkspaceNotFound` on any members call means the person was removed
   or their guest access ended: `Workspaces.workspaceGone` takes it out of
-  the rail at once and reloads that account's list, and the notice says so.
-  Leaving does the same without a notice.
+  the rail at once, and the notice says so. Leaving does the same without a
+  notice.
 - The full invite link exists only in the server's answer to the create.
-  It is kept in memory to show once, until dismissed or another workspace
-  is selected, and copied by the main process (`Clipboard`). A development
-  build adds `?desktop_build=development` before the fragment so the invite
-  page opens the development app.
+  It is kept in memory to show once, never written anywhere.
 - A guest end date crosses IPC as a calendar day (`CalendarDate`); the main
   process turns it into the end of that day in the computer's time zone.
-- The pending invite lives in memory only, survives a sign-in, and is
-  replaced by a newer one. Its code never crosses IPC. A pasted link is read
-  only for its code (`inviteCode.ts`); the app asks its own server about it,
-  whatever server the link names. Answers carry the invite's number, so a
-  late one never brings back a dismissed or replaced invite; a join that
-  finishes after Dismiss still puts the workspace in the rail, unselected.
-- In the window, the page shown (home or Members) is remembered with the
-  workspace it was chosen for (`useWorkspacePage.ts`), so any change of
-  selection, leaving included, falls back to the home page by itself. The
-  members page draws a view only when it is about the workspace on screen,
-  and the members notice shows above every page, since it outlives its
-  workspace.
-- Locks: `Members` holds its follow lock only while it reads the selection
-  and updates its own state, never while it calls `Workspaces`, whose
-  changes run the follower and would wait for it.
+- The pending invite lives in memory only and survives a sign-in. Its code
+  never crosses IPC. A pasted link is read only for its code
+  (`inviteCode.ts`); the app asks its own server about it, whatever server
+  the link names.
+- The members notice shows above every page, since it outlives the
+  workspace it was about (being removed moves the selection on).
 
 ### Guests
 
@@ -529,9 +525,9 @@ The workspaces window has run only in jsdom, not in a real Electron window:
 the rail, the dialogs and the remembered selection file are for a maintainer
 to confirm on a Mac.
 
-The members panel, invite links and joining in the desktop app have run only
-in tests with a fake server and fakes for Electron, and their screens (the
-members page, the invite links section and the join dialog) only in jsdom:
+Members, invite links and joining in the desktop app have run only in
+tests with a fake server and fakes for Electron, and their screens (the
+Members page, the invite links section and the join dialog) only in jsdom:
 the screens in a real window, the invite link opening the app, the clipboard
 and `ZEKE_SERVER_URL` through a tunnel are for a maintainer to confirm,
 following `docs/operations/two-computer-test.md`.

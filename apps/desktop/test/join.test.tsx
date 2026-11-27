@@ -167,6 +167,21 @@ describe("The join dialog", () => {
     expect(await screen.findByRole("dialog", { name: "Join Compilers as a member" })).toBeTruthy();
   });
 
+  it("says why when the app talks to no server, and offers no retry", async () => {
+    const problem = "This copy of Zeke has no server to sign in to yet.";
+    stubZeke({
+      view: oneAccount,
+      workspaces: engineSelected,
+      join: { ...inviteIn("no-server", { workspaceName: null, role: null }), notice: problem },
+    });
+    render(<App />);
+    const dialog = await screen.findByRole("dialog", { name: "Join a workspace" });
+    expect(within(dialog).getByRole("alert").textContent).toBe(problem);
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+    // The dialog's own close button, and the footer's.
+    expect(within(dialog).getAllByRole("button", { name: "Close" })).toHaveLength(2);
+  });
+
   it.each([
     {
       how: "Not now",

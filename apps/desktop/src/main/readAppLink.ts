@@ -1,5 +1,5 @@
 import { readSignInLink, type SignInCodeContents } from "./accounts/signInCode.ts";
-import { readInviteLink } from "./members/inviteCode.ts";
+import { readInviteLink } from "./invites/inviteCode.ts";
 
 /**
  * The two kinds of link the operating system hands the app, for

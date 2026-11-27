@@ -160,6 +160,13 @@ function InviteStatus({
           <p role="alert">This invite does not work any more. Ask for a new one.</p>
         </Layout>
       );
+    case "no-server":
+      // The notice says why; trying again cannot help.
+      return (
+        <Layout title="Join a workspace" footer={<Button onClick={dismiss}>Close</Button>}>
+          <Notice text={join.notice} />
+        </Layout>
+      );
     case "unreachable":
       return (
         <Layout
@@ -197,23 +204,24 @@ function InviteStatus({
         />
       );
     case "joined":
-      break;
+      // The main process put the workspace in the rail and selected it.
+      return (
+        <Layout
+          title={
+            invite.alreadyMember
+              ? `You are already in ${workspaceTitle(invite)}`
+              : `You joined ${workspaceTitle(invite)}`
+          }
+          footer={<Button onClick={dismiss}>Done</Button>}
+        >
+          <p role="status" className="text-muted-foreground">
+            It is open in Zeke now.
+          </p>
+        </Layout>
+      );
   }
-  // Joined: the main process put the workspace in the rail and selected it.
-  return (
-    <Layout
-      title={
-        invite.alreadyMember
-          ? `You are already in ${workspaceTitle(invite)}`
-          : `You joined ${workspaceTitle(invite)}`
-      }
-      footer={<Button onClick={dismiss}>Done</Button>}
-    >
-      <p role="status" className="text-muted-foreground">
-        It is open in Zeke now.
-      </p>
-    </Layout>
-  );
+  // Every status is handled above; this stops compiling when one is added.
+  return invite.status satisfies never;
 }
 
 function Layout({
@@ -316,7 +324,7 @@ function ChooseAccount({
   const selectedAccountId = findSelectedEntry(workspaces.view)?.accountId;
   const defaultAccountId =
     choices.find((account) => account.id === selectedAccountId)?.id ?? choices[0]?.id;
-  const [chosenAccountId, setChosenAccountId] = useState<string | null>(null);
+  const [chosenAccountId, setChosenAccountId] = useState<string | undefined>(undefined);
   const accountLabelId = useId();
   // A choice whose account has meanwhile signed out falls back to the default.
   const accountId = choices.some((account) => account.id === chosenAccountId)
@@ -333,9 +341,9 @@ function ChooseAccount({
         <>
           {notNow}
           <Button
-            disabled={joining || accountId === null || accountId === undefined}
+            disabled={joining || accountId === undefined}
             onClick={() => {
-              if (accountId === null || accountId === undefined) return undefined;
+              if (accountId === undefined) return undefined;
               return join.act(() => window.zeke.joinWorkspace(accountId));
             }}
           >
@@ -352,7 +360,7 @@ function ChooseAccount({
           <RadioGroup
             aria-labelledby={accountLabelId}
             value={accountId ?? null}
-            onValueChange={setChosenAccountId}
+            onValueChange={(value) => setChosenAccountId(value ?? undefined)}
             disabled={joining}
           >
             {choices.map((account) => (

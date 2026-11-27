@@ -1,5 +1,4 @@
 import {
-  type AccountStatus,
   type CalendarDate,
   canManageInvites,
   type DesktopBuild,
@@ -16,13 +15,15 @@ import {
 } from "@zeke/shared";
 import { Clock, Context, DateTime, Effect, Layer, Ref, Result, Schema, Semaphore } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
-import { type MembersCallFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
+import { describeFailure, findSession, sessionNotices } from "../accounts/accountSessions.ts";
+import { type MembersCallFailure, RequestNotEncoded, ServerApi } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   addCreatedInvite,
   endOfLocalDay,
   finishLoad,
   followSelection,
+  isOnScreen,
   isTarget,
   type MembersState,
   membersForView,
@@ -70,22 +71,27 @@ export interface MembersSettings {
 
 /** What people read when a members action goes wrong. No ids, codes or jargon. */
 export const notices = {
-  unreachable: "Zeke could not reach the server. Check your connection, then try again.",
+  ...sessionNotices,
   notAllowed: "Your role in this workspace does not allow that.",
   memberGone: "That person is no longer in this workspace.",
   inviteGone: "That invite link is no longer valid.",
   dateHasPassed: "Pick an end date that has not passed yet.",
   notDone: "Zeke could not do that. Try again.",
   notCopied: "Zeke could not copy the link. Select it and copy it yourself.",
-  signInAgain: "This account needs you to sign in again. Open Accounts to sign in.",
-  notReady: "Zeke has not confirmed this account with the server yet. Try again in a moment.",
   noLongerIn: (workspaceName: string) => `You are no longer in ${workspaceName}.`,
 } as const;
 
+/** The workspace's name for "You are no longer in …", when the rail had none. */
+const unnamedWorkspace = "this workspace";
+
 /**
- * The notice for a refused action. `badRequest` is the one for a 400, which
- * for an action with a date means the date has passed by the server's clock.
+ * The notice for a 400. The request was checked before it was sent, so
+ * when it carried a date, the date has passed by the server's clock.
  */
+const badRequestNotice = (sentADate: boolean) =>
+  sentADate ? notices.dateHasPassed : notices.notDone;
+
+/** The notice for a refused action; `badRequest` is the one for a 400. */
 const noticeFor = (failure: MembersCallFailure, badRequest: string) => {
   if (failure instanceof NotSignedIn) {
     return notices.signInAgain;
@@ -102,19 +108,11 @@ const noticeFor = (failure: MembersCallFailure, badRequest: string) => {
   if (failure instanceof InvalidWorkspaceRequest) {
     return badRequest;
   }
+  if (failure instanceof RequestNotEncoded) {
+    return notices.notDone;
+  }
   return notices.unreachable;
 };
-
-/** Whether the workspace on screen is this one. */
-const isOnScreen = (state: MembersState, accountId: string, workspaceId: string) =>
-  state.target?.accountId === accountId && state.target.workspaceId === workspaceId;
-
-/** A failure, for the log: its name or reason. Never a token or a body. */
-const describeFailure = (failure: MembersCallFailure) =>
-  failure instanceof ServerUnreachable ? failure.reason : failure.name;
-
-const isUnconfirmed = (status: AccountStatus | undefined) =>
-  status === "checking" || status === "unreachable";
 
 /** The live links after a load; `null` when the person's role may not see them. */
 type InvitesAnswer = ReadonlyArray<Invite> | null;
@@ -239,7 +237,7 @@ const makeMembers = ({ build }: MembersSettings) =>
           ?.workspaces.find((candidate) => candidate.id === selected.workspaceId);
         return followSelection(current, {
           ...selected,
-          workspaceName: workspace?.name ?? "",
+          workspaceName: workspace?.name ?? unnamedWorkspace,
           token: sessions.find((session) => session.accountId === selected.accountId)?.token,
         });
       });
@@ -262,24 +260,15 @@ const makeMembers = ({ build }: MembersSettings) =>
           );
           return undefined;
         }
-        const session = (yield* accounts.signedInSessions).find(
-          (candidate) => candidate.accountId === accountId,
-        );
-        if (session !== undefined) {
-          return session;
+        const lookup = yield* findSession(accounts, accountId);
+        if (lookup.found) {
+          return lookup.session;
         }
-        const account = (yield* accounts.view).accounts.find(
-          (candidate) => candidate.id === accountId,
-        );
-        yield* setNotice(isUnconfirmed(account?.status) ? notices.notReady : notices.signInAgain);
+        yield* setNotice(lookup.notice);
         return undefined;
       });
 
-    /**
-     * Shows a refused action, and repairs what the refusal says is out of
-     * date. `badRequest` is the notice for a 400, which for these actions
-     * means a date that has passed by the server's clock.
-     */
+    /** Shows a refused action, and repairs what the refusal says is out of date. */
     const actionFailed = (
       session: SignedInSession,
       workspaceId: string,
@@ -294,7 +283,11 @@ const makeMembers = ({ build }: MembersSettings) =>
           return;
         }
         if (failure instanceof WorkspaceNotFound) {
-          yield* workspaceGone(session, workspaceId, current.target?.workspaceName ?? "");
+          yield* workspaceGone(
+            session,
+            workspaceId,
+            current.target?.workspaceName ?? unnamedWorkspace,
+          );
           return;
         }
         if (failure instanceof NotSignedIn) {
@@ -312,15 +305,15 @@ const makeMembers = ({ build }: MembersSettings) =>
       });
 
     /**
-     * Runs one action on the workspace on screen: `call` with the account's
-     * token, then `apply` with the answer, if the lists are still that
-     * workspace's, loaded with that token.
+     * Runs one action on the workspace on screen: clears the notice, sends
+     * `call` with the account's token, then runs `succeeded` with the
+     * answer, or shows the refusal. `badRequest` is the notice for a 400.
      */
     const act = <A>(
       accountId: string,
       workspaceId: string,
       call: (token: string) => Effect.Effect<A, MembersCallFailure>,
-      apply: (current: MembersState, answer: A) => MembersState,
+      succeeded: (session: SignedInSession, answer: A) => Effect.Effect<void>,
       badRequest: string = notices.notDone,
     ) =>
       Effect.gen(function* () {
@@ -334,10 +327,20 @@ const makeMembers = ({ build }: MembersSettings) =>
           yield* actionFailed(session, workspaceId, answer.failure, badRequest);
           return;
         }
-        yield* updateState((current) =>
-          isTarget(current, workspaceId, session.token) ? apply(current, answer.success) : current,
-        );
+        yield* succeeded(session, answer.success);
       });
+
+    /**
+     * An action's success step that puts the answer into the lists with
+     * `apply`, if they are still `workspaceId`'s, loaded with the token the
+     * action was sent with.
+     */
+    const applyAnswer =
+      <A>(workspaceId: string, apply: (current: MembersState, answer: A) => MembersState) =>
+      (session: SignedInSession, answer: A) =>
+        updateState((current) =>
+          isTarget(current, workspaceId, session.token) ? apply(current, answer) : current,
+        );
 
     /**
      * The end of the picked day, or `undefined` after saying it has passed.
@@ -378,7 +381,7 @@ const makeMembers = ({ build }: MembersSettings) =>
         accountId,
         workspaceId,
         (token) => server.changeMemberRole(token, workspaceId, userId, role),
-        replaceMember,
+        applyAnswer(workspaceId, replaceMember),
       );
 
     const setGuestAccessEnd = (
@@ -388,7 +391,6 @@ const makeMembers = ({ build }: MembersSettings) =>
       day: CalendarDate | null,
     ) =>
       Effect.gen(function* () {
-        yield* setNotice(null);
         const endsAt = yield* accessEnd(day);
         if (endsAt === undefined) {
           return;
@@ -397,8 +399,8 @@ const makeMembers = ({ build }: MembersSettings) =>
           accountId,
           workspaceId,
           (token) => server.setGuestAccessEnd(token, workspaceId, userId, endsAt),
-          replaceMember,
-          notices.dateHasPassed,
+          applyAnswer(workspaceId, replaceMember),
+          badRequestNotice(endsAt !== null),
         );
       });
 
@@ -407,25 +409,18 @@ const makeMembers = ({ build }: MembersSettings) =>
         accountId,
         workspaceId,
         (token) => server.removeMember(token, workspaceId, userId),
-        (current, answer) => ({ ...current, members: answer.members }),
+        applyAnswer(workspaceId, (current, answer) => ({ ...current, members: answer.members })),
       );
 
     const leave = (accountId: string, workspaceId: string) =>
-      Effect.gen(function* () {
-        yield* setNotice(null);
-        const session = yield* sessionFor(accountId, workspaceId);
-        if (session === undefined) {
-          return;
-        }
-        const answer = yield* server.leaveWorkspace(session.token, workspaceId).pipe(Effect.result);
-        if (Result.isFailure(answer)) {
-          yield* actionFailed(session, workspaceId, answer.failure, notices.notDone);
-          return;
-        }
+      act(
+        accountId,
+        workspaceId,
+        (token) => server.leaveWorkspace(token, workspaceId),
         // The rail drops it and the selection moves on; this service then
         // follows the new selection.
-        yield* workspaces.workspaceGone(session, workspaceId);
-      });
+        (session) => workspaces.workspaceGone(session, workspaceId),
+      );
 
     const createInvite = (
       accountId: string,
@@ -434,7 +429,6 @@ const makeMembers = ({ build }: MembersSettings) =>
       guestAccessEndDay: CalendarDate | null,
     ) =>
       Effect.gen(function* () {
-        yield* setNotice(null);
         const guestAccessEndsAt = yield* accessEnd(guestAccessEndDay);
         if (guestAccessEndsAt === undefined) {
           return;
@@ -443,8 +437,8 @@ const makeMembers = ({ build }: MembersSettings) =>
           accountId,
           workspaceId,
           (token) => server.createInvite(token, workspaceId, { role, guestAccessEndsAt }),
-          addCreatedInvite,
-          notices.dateHasPassed,
+          applyAnswer(workspaceId, addCreatedInvite),
+          badRequestNotice(guestAccessEndsAt !== null),
         );
       });
 
@@ -453,11 +447,11 @@ const makeMembers = ({ build }: MembersSettings) =>
         accountId,
         workspaceId,
         (token) => server.revokeInvite(token, workspaceId, inviteId),
-        (current, answer) => ({
+        applyAnswer(workspaceId, (current, answer) => ({
           ...current,
           invites: answer.invites,
           createdInvite: current.createdInvite?.id === inviteId ? null : current.createdInvite,
-        }),
+        })),
       );
 
     const copyInviteLink = (accountId: string, workspaceId: string) =>

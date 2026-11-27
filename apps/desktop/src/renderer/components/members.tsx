@@ -6,7 +6,7 @@ import {
   grantableRoles,
 } from "@zeke/shared/workspacePermissions";
 import { type FormEvent, useId, useState } from "react";
-import { dayInputValue, formatDay } from "../lib/days.ts";
+import { dayInputValue, formatDay, todayInputValue } from "../lib/days.ts";
 import { roleName } from "../lib/roles.ts";
 import type { Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
 import { initialOf, type AccountWorkspace } from "../lib/workspaces.ts";
@@ -55,6 +55,7 @@ export function MembersPage({
   entry: AccountWorkspace;
   members: MembersController;
 }) {
+  const peopleTitleId = useId();
   const current = members.view?.workspace;
   const shown =
     current !== null &&
@@ -75,8 +76,8 @@ export function MembersPage({
   const you = shown.members.find((member) => member.isYou);
   return (
     <div className="flex flex-col gap-10">
-      <section aria-labelledby="people-title" className="flex flex-col gap-3">
-        <h2 id="people-title" className="font-display text-base/5 font-bold">
+      <section aria-labelledby={peopleTitleId} className="flex flex-col gap-3">
+        <h2 id={peopleTitleId} className="font-display text-base/5 font-bold">
           People
         </h2>
         {shown.status === "unreachable" ? <CouldNotLoad members={members} /> : null}
@@ -300,6 +301,8 @@ function AccessEndButton({
   const [submitted, setSubmitted] = useState(false);
   const dayId = useId();
   const hasEnd = member.accessEndsAt !== null;
+  // The accessible name starts with the words on the button.
+  const buttonText = hasEnd ? "Change end date" : "Set end date";
 
   const changeOpen = (next: boolean) => {
     if (next) {
@@ -331,14 +334,9 @@ function AccessEndButton({
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger
-        render={
-          <Button
-            variant="ghost"
-            aria-label={`${hasEnd ? "Change" : "Set"} when access ends for ${member.name}`}
-          />
-        }
+        render={<Button variant="ghost" aria-label={`${buttonText} for ${member.name}`} />}
       >
-        {hasEnd ? "Change end date" : "Set end date"}
+        {buttonText}
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
@@ -350,7 +348,13 @@ function AccessEndButton({
         <form onSubmit={submit} className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={dayId}>Last day</Label>
-            <Input id={dayId} type="date" value={day} onValueChange={setDay} />
+            <Input
+              id={dayId}
+              type="date"
+              min={todayInputValue()}
+              value={day}
+              onValueChange={setDay}
+            />
           </div>
           {submitted ? <Notice text={members.notice} /> : null}
           <DialogFooter>

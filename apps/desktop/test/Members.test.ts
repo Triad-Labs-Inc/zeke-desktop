@@ -8,6 +8,7 @@ import { Members, notices } from "../src/main/members/Members.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
+  contentsOf,
   grace,
   holdRequests,
   makeWorld,
@@ -91,12 +92,9 @@ const run = <A, E>(
     return yield* use(yield* Members, yield* Workspaces);
   }).pipe(
     Effect.provide(
-      membersLayer(
-        world,
-        makeWorkspacesWorld(),
-        options.membersWorld ?? makeMembersWorld(),
-        options.build,
-      ),
+      membersLayer(world, makeWorkspacesWorld(), options.membersWorld ?? makeMembersWorld(), {
+        build: options.build,
+      }),
     ),
   );
 
@@ -317,6 +315,104 @@ describe("Changing people", () => {
     }),
   );
 
+  it.effect("a member is refused before the server looks for the person", () =>
+    Effect.gen(function* () {
+      const { world, compilers } = adaWorld();
+      const view = yield* run(world, (members, workspaces) =>
+        Effect.gen(function* () {
+          yield* workspaces.select(ada.id, compilers);
+          yield* waitForMembers(
+            (current) => current.workspace?.workspaceId === compilers && membersSettled(current),
+          );
+          yield* members.changeRole(ada.id, compilers, linus.id, "member");
+          return yield* members.view;
+        }),
+      );
+      // Linus is not in Compilers, but Ada's role is what the server checks first.
+      assert.strictEqual(view.notice, notices.notAllowed);
+    }),
+  );
+
+  it.effect("a refused change without a date is not blamed on a date", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      yield* run(world, (members) =>
+        Effect.gen(function* () {
+          const answering = world.server.answer;
+          world.server.answer = async (input, init) =>
+            init?.method === "PATCH" || init?.method === "POST"
+              ? new Response("{}", { status: 400 })
+              : answering(input, init);
+          yield* members.setGuestAccessEnd(ada.id, engine, linus.id, null);
+          assert.strictEqual((yield* members.view).notice, notices.notDone);
+          yield* members.createInvite(ada.id, engine, "member", null);
+          assert.strictEqual((yield* members.view).notice, notices.notDone);
+          yield* members.createInvite(ada.id, engine, "guest", tomorrow());
+          assert.strictEqual((yield* members.view).notice, notices.dateHasPassed);
+        }),
+      );
+    }),
+  );
+
+  it.effect("while the account is being checked, says so and sends nothing", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      const { afterRefresh, afterRemove, sent } = yield* run(world, (members) =>
+        Effect.gen(function* () {
+          const accounts = yield* Accounts;
+          const held = holdRequests(world, "/api/me");
+          const checking = yield* Effect.forkChild(accounts.checkAccounts);
+          yield* waitForMembers(() => held.held() === 1);
+          const before = world.server.requests.length;
+          yield* members.refresh;
+          const refreshed = yield* members.view;
+          yield* members.remove(ada.id, engine, linus.id);
+          const removed = yield* members.view;
+          const requests = world.server.requests.slice(before);
+          held.release();
+          yield* Fiber.join(checking);
+          return { afterRefresh: refreshed, afterRemove: removed, sent: requests };
+        }),
+      );
+      assert.strictEqual(afterRefresh.notice, notices.notReady);
+      assert.strictEqual(afterRemove.notice, notices.notReady);
+      assert.deepStrictEqual(sent, []);
+    }),
+  );
+
+  it.effect("an answer that arrives after the account got a new token is dropped", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      const view = yield* run(world, (members) =>
+        Effect.gen(function* () {
+          const accounts = yield* Accounts;
+          const held = holdRequests(world, `/api/workspaces/${engine}/invites`, { count: 1 });
+          const creating = yield* Effect.forkChild(
+            members.createInvite(ada.id, engine, "member", null),
+          );
+          yield* waitForMembers(() => held.held() === 1);
+          // The old session stays valid on the server while the request is out.
+          holdRequests(world, "/api/auth/sign-out");
+          // Ada signs in again, so the account moves to a new token.
+          yield* accounts.startSignIn;
+          const opened = world.browser.opened.at(-1) ?? "";
+          yield* accounts.completeSignIn(contentsOf(world.server.issueCode(opened, ada)));
+          held.release();
+          yield* Fiber.join(creating);
+          return yield* members.view;
+        }),
+      );
+      // The server made the link, but its answer was for the old token.
+      assert.strictEqual(
+        world.server.requests.filter((r) => r.method === "POST" && r.path.endsWith("/invites"))
+          .length,
+        1,
+      );
+      assert.isNull(view.workspace?.createdInvite);
+      assert.isNull(view.notice);
+    }),
+  );
+
   it.effect("does nothing for a workspace that is not on screen", () =>
     Effect.gen(function* () {
       const { world, compilers } = adaWorld();
@@ -360,6 +456,27 @@ describe("Leaving and being removed", () => {
       assert.deepStrictEqual(workspacesView.selected, { accountId: ada.id, workspaceId: engine });
       assert.isNull(membersView.notice);
       assert.strictEqual(requestsTo(world, "POST", `/api/workspaces/${compilers}/leave`).length, 1);
+    }),
+  );
+
+  it.effect("leaving while the server cannot be reached keeps the workspace and says so", () =>
+    Effect.gen(function* () {
+      const { world, compilers } = adaWorld();
+      const { workspacesView, membersView } = yield* run(world, (members, workspaces) =>
+        Effect.gen(function* () {
+          yield* workspaces.select(ada.id, compilers);
+          yield* waitForMembers((current) => current.workspace?.workspaceId === compilers);
+          world.server.mode = "down";
+          yield* members.leave(ada.id, compilers);
+          return { workspacesView: yield* workspaces.view, membersView: yield* members.view };
+        }),
+      );
+      assert.strictEqual(membersView.notice, notices.unreachable);
+      assert.strictEqual(membersView.workspace?.workspaceId, compilers);
+      assert.deepStrictEqual(workspacesView.selected, {
+        accountId: ada.id,
+        workspaceId: compilers,
+      });
     }),
   );
 

@@ -81,3 +81,37 @@ export function useMainProcessView<View extends { readonly notice: string | null
 
   return { view, notice: failed ? noAnswer : (view?.notice ?? null), act };
 }
+
+export interface MainProcessActions<View> {
+  /** The main process's latest view; `undefined` until it first answers. */
+  readonly view: View | undefined;
+  /** A problem reaching the main process, or the view's own notice. */
+  readonly notice: string | null;
+  /**
+   * Runs one `window.zeke` call and shows the view it answers with.
+   * Resolves to `true` when the call finished without a problem (the main
+   * process answered, with no notice), so a dialog knows it can close.
+   * Returns the promise, so a Button stays pending until it settles.
+   */
+  readonly act: (call: () => Promise<View>) => Promise<boolean>;
+}
+
+/**
+ * {@link useMainProcessView} for a view whose actions a dialog waits on,
+ * such as the workspaces or the members.
+ */
+export function useMainProcessActions<View extends { readonly notice: string | null }>(
+  name: string,
+  get: () => Promise<View>,
+  onChanged: (listener: (view: View) => void) => () => void,
+): MainProcessActions<View> {
+  const { view, notice, act } = useMainProcessView(name, get, onChanged);
+  const actAndReport = useCallback(
+    async (call: () => Promise<View>) => {
+      const next = await act(call);
+      return next !== undefined && next.notice === null;
+    },
+    [act],
+  );
+  return { view, notice, act: actAndReport };
+}

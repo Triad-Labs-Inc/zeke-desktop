@@ -1,5 +1,4 @@
 import {
-  type AccountStatus,
   type AccountsView,
   InvalidWorkspaceRequest,
   NotSignedIn,
@@ -13,7 +12,13 @@ import {
 } from "@zeke/shared";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
-import { ServerApi, ServerUnreachable, type WorkspaceCallFailure } from "../ServerApi.ts";
+import {
+  describeFailure,
+  findSession,
+  isUnconfirmed,
+  sessionNotices,
+} from "../accounts/accountSessions.ts";
+import { ServerApi, type WorkspaceCallFailure } from "../ServerApi.ts";
 import { readSelection, SelectionFile, writeSelection } from "./SelectionFile.ts";
 import {
   addCreatedWorkspace,
@@ -50,12 +55,10 @@ export class WorkspacesListener extends Context.Service<
 
 /** What people read when a workspace action goes wrong. No ids, codes or jargon. */
 export const notices = {
-  unreachable: "Zeke could not reach the server. Check your connection, then try again.",
+  ...sessionNotices,
   notAllowed: "Only the owner of this workspace can rename it.",
   gone: "That workspace no longer exists, or you are no longer in it.",
   invalidName: `A workspace name needs 1 to ${workspaceNameMaxLength} characters, with at least one letter, number or symbol, and no tabs, line breaks or invisible control characters.`,
-  signInAgain: "This account needs you to sign in again. Open Accounts to sign in.",
-  notReady: "Zeke has not confirmed this account with the server yet. Try again in a moment.",
 } as const;
 
 /** The notice for a failed create or rename. */
@@ -77,22 +80,11 @@ const noticeFor = (failure: WorkspaceCallFailure) => {
 
 const toView = ({ id, name, role }: Workspace): WorkspaceView => ({ id, name, role });
 
-/** A failure, for the log: its name or reason. Never a token or a body. */
-const describeFailure = (failure: WorkspaceCallFailure) =>
-  failure instanceof ServerUnreachable ? failure.reason : failure.name;
-
 /** Whether `Accounts` still says the account is signed in with this token. */
 const stillSignedIn = (sessions: ReadonlyArray<SignedInSession>, session: SignedInSession) =>
   sessions.some(
     (candidate) => candidate.accountId === session.accountId && candidate.token === session.token,
   );
-
-/**
- * Whether the server has not confirmed the account yet: it is being
- * checked, or could not be reached. Its token is not used meanwhile.
- */
-const isUnconfirmed = (status: AccountStatus | undefined) =>
-  status === "checking" || status === "unreachable";
 
 /** The implementation of the `Workspaces` service, declared below. */
 const makeWorkspaces = Effect.gen(function* () {
@@ -207,16 +199,11 @@ const makeWorkspaces = Effect.gen(function* () {
    */
   const sessionFor = (accountId: string) =>
     Effect.gen(function* () {
-      const session = (yield* accounts.signedInSessions).find(
-        (candidate) => candidate.accountId === accountId,
-      );
-      if (session !== undefined) {
-        return session;
+      const lookup = yield* findSession(accounts, accountId);
+      if (lookup.found) {
+        return lookup.session;
       }
-      const account = (yield* accounts.view).accounts.find(
-        (candidate) => candidate.id === accountId,
-      );
-      yield* setNotice(isUnconfirmed(account?.status) ? notices.notReady : notices.signInAgain);
+      yield* setNotice(lookup.notice);
       return undefined;
     });
 

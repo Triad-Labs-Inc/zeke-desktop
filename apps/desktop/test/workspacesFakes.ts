@@ -60,15 +60,30 @@ export const makeWorkspacesWorld = (
   windowViews: makeWorkspacesListener(),
 });
 
+/** The options `accountsLayer` takes: which server the run has, if any. */
+export type AccountsOptions = Parameters<typeof accountsLayer>[1];
+
+/** The server address `accountsLayer` uses for `options`. */
+export const serverAddressOf = (options: AccountsOptions = {}) =>
+  "serverAddress" in options ? options.serverAddress : serverAddress;
+
 /** `Workspaces` on top of `Accounts`, as the app builds them; both services are provided. */
-export const workspacesLayer = (world: TestWorld, workspacesWorld: WorkspacesWorld) =>
+export const workspacesLayer = (
+  world: TestWorld,
+  workspacesWorld: WorkspacesWorld,
+  accountsOptions: AccountsOptions = {},
+) =>
   Workspaces.layer.pipe(
     Layer.provide([
-      ServerApi.layer({ serverAddress, scheme, fetch: world.server.fetch }),
+      ServerApi.layer({
+        serverAddress: serverAddressOf(accountsOptions),
+        scheme,
+        fetch: world.server.fetch,
+      }),
       workspacesWorld.selection.layer,
       workspacesWorld.windowViews.layer,
     ]),
-    Layer.provideMerge(accountsLayer(world)),
+    Layer.provideMerge(accountsLayer(world, accountsOptions)),
   );
 
 /** Waits until the workspaces view satisfies `done`, letting background work run. */

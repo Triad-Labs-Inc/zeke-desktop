@@ -33,7 +33,8 @@ const codeFrom = (text: string) => Option.getOrUndefined(decodeCode(text));
 /**
  * The code in an invite link for `scheme`, or `undefined` when the link is
  * anything else: another scheme, another path, a query, a user or port, or
- * a fragment that is not exactly `#code=<code>`.
+ * a fragment that is not exactly `#code=<code>`. `<scheme>://invite/#…` is
+ * read too: some systems add a `/` after the host of a custom-scheme link.
  */
 export const readInviteLink = (link: string, scheme: string): string | undefined => {
   if (link.length > maxLinkLength || !link.startsWith(`${scheme}://`)) {
@@ -43,8 +44,12 @@ export const readInviteLink = (link: string, scheme: string): string | undefined
   if (url === null || url.protocol !== `${scheme}:`) {
     return undefined;
   }
-  // `scheme://invite` parses with host `invite` and an empty path.
-  if (`/${url.hostname}${url.pathname}` !== desktopInviteLinkPath) {
+  // `scheme://invite` parses with host `invite` and an empty path, and
+  // `scheme://invite/` with the path `/`.
+  if (
+    `/${url.hostname}` !== desktopInviteLinkPath ||
+    (url.pathname !== "" && url.pathname !== "/")
+  ) {
     return undefined;
   }
   if (url.search !== "" || url.username !== "" || url.password !== "" || url.port !== "") {

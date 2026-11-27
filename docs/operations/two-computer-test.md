@@ -78,6 +78,14 @@ only, with no path and no trailing slash. A value that breaks the rule is
 not replaced by `localhost`: the app then talks to no server, and its
 sign-in screen says why. An installed build ignores the setting.
 
+Each server keeps its own sign-ins. The app saves accounts and the chosen
+workspace separately for every server address, because a session belongs
+to the server that issued it. So you sign in once per server: the first
+start with a tunnel's address shows no accounts, and starting again
+without `ZEKE_SERVER_URL` brings back the accounts signed in to
+`localhost`, untouched. A quick tunnel's address changes on every start,
+so each new tunnel needs a new sign-in.
+
 ## On the second computer
 
 1. Clone the repository and install, with Node 24.11 or newer and the pnpm
@@ -102,8 +110,8 @@ sign-in screen says why. An installed build ignores the setting.
    Google there. The page then opens the app, or shows a code to paste into
    it.
 
-4. On the first computer, create an invite link in the workspace's members
-   panel and send it to this computer (a chat message is fine; the link is
+4. On the first computer, create an invite link on the workspace's Members
+   page and send it to this computer (a chat message is fine; the link is
    the invite, so treat it like a password until it is used or expires).
 
 5. Accept the invite, one of two ways:

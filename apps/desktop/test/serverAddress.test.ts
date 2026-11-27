@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { serverAddressFor } from "../src/main/accounts/serverAddress.ts";
+import { serverAddressFor, storageFolderFor } from "../src/main/accounts/serverAddress.ts";
+
+const tunnel = "https://zeke-test.trycloudflare.com";
 
 describe("serverAddressFor", () => {
   it("uses the local Worker in a development run", () => {
     expect(serverAddressFor("development", {})).toEqual({
       address: "http://localhost:1337",
       problem: undefined,
+      storageFolder: "",
     });
     expect(serverAddressFor("development", { ZEKE_SERVER_URL: "" }).address).toBe(
       "http://localhost:1337",
@@ -13,9 +16,11 @@ describe("serverAddressFor", () => {
   });
 
   it("uses ZEKE_SERVER_URL in a development run", () => {
-    expect(
-      serverAddressFor("development", { ZEKE_SERVER_URL: "https://zeke-test.trycloudflare.com" }),
-    ).toEqual({ address: "https://zeke-test.trycloudflare.com", problem: undefined });
+    expect(serverAddressFor("development", { ZEKE_SERVER_URL: tunnel })).toEqual({
+      address: tunnel,
+      problem: undefined,
+      storageFolder: storageFolderFor(tunnel),
+    });
   });
 
   it.each([
@@ -32,11 +37,45 @@ describe("serverAddressFor", () => {
   });
 
   it("ignores ZEKE_SERVER_URL in an installed build", () => {
-    for (const value of ["https://zeke-test.trycloudflare.com", "not an address"]) {
+    for (const value of [tunnel, "not an address"]) {
       expect(serverAddressFor("installed", { ZEKE_SERVER_URL: value })).toEqual({
         address: undefined,
         problem: undefined,
+        storageFolder: "",
       });
     }
+  });
+});
+
+describe("The storage folder", () => {
+  it("stays where it always was for the build's own server, even when set explicitly", () => {
+    expect(serverAddressFor("development", {}).storageFolder).toBe("");
+    expect(
+      serverAddressFor("development", { ZEKE_SERVER_URL: "http://localhost:1337" }).storageFolder,
+    ).toBe("");
+  });
+
+  it("is a folder of its own for every other server", () => {
+    const tunnelFolder = serverAddressFor("development", { ZEKE_SERVER_URL: tunnel }).storageFolder;
+    const otherFolder = serverAddressFor("development", {
+      ZEKE_SERVER_URL: "https://other.trycloudflare.com",
+    }).storageFolder;
+    const localIpFolder = serverAddressFor("development", {
+      ZEKE_SERVER_URL: "http://127.0.0.1:1337",
+    }).storageFolder;
+    for (const folder of [tunnelFolder, otherFolder, localIpFolder]) {
+      expect(folder).toMatch(/^servers\/[0-9a-f]{16}$/);
+    }
+    expect(new Set([tunnelFolder, otherFolder, localIpFolder]).size).toBe(3);
+    // The same server gets the same folder on every run.
+    expect(serverAddressFor("development", { ZEKE_SERVER_URL: tunnel }).storageFolder).toBe(
+      tunnelFolder,
+    );
+  });
+
+  it("is the build's own folder when the run has no server, which sends no token", () => {
+    expect(
+      serverAddressFor("development", { ZEKE_SERVER_URL: "not an address" }).storageFolder,
+    ).toBe("");
   });
 });

@@ -3,7 +3,7 @@ import { NotSignedIn } from "@zeke/shared";
 import { DateTime, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { codeChallengeFor, makeSignInSecrets } from "../src/main/accounts/pkce.ts";
-import { ServerApi } from "../src/main/ServerApi.ts";
+import { RequestNotEncoded, ServerApi } from "../src/main/ServerApi.ts";
 import { ada, grace, makeFakeServer, scheme, serverAddress } from "./accountsFakes.ts";
 import { installMemberRoutes } from "./membersFakes.ts";
 
@@ -546,9 +546,11 @@ describe("ServerApi invite calls", () => {
     }),
   );
 
-  it.effect("refuse an end date on a link that is not for a guest, without a request", () =>
+  it.effect("refuse a body that does not encode as a bug of their own, without a request", () =>
     Effect.gen(function* () {
       const { server, token, id } = membersServer();
+      // An end date on a link that is not for a guest: the request Schema
+      // refuses it, as it would any value a bug let through.
       const failure = yield* withFetch(server.fetch, (api) =>
         api
           .createInvite(token, id, {
@@ -557,7 +559,8 @@ describe("ServerApi invite calls", () => {
           })
           .pipe(Effect.flip),
       );
-      assert.deepInclude(failure, { _tag: "InvalidWorkspaceRequest" });
+      // Not a 400 from the server, which the window would explain as a date.
+      assert.instanceOf(failure, RequestNotEncoded);
       assert.strictEqual(server.requests.length, 0);
     }),
   );

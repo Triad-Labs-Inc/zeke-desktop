@@ -1,6 +1,6 @@
 import { desktopInviteLink, desktopLinkScheme } from "@zeke/shared";
 import { describe, expect, it } from "vitest";
-import { readInviteLink, readPastedInviteCode } from "../src/main/members/inviteCode.ts";
+import { readInviteLink, readPastedInviteCode } from "../src/main/invites/inviteCode.ts";
 import { scheme } from "./accountsFakes.ts";
 
 const code = "Q2h1bmt5LWJhc2U2NHVybC1jb2RlLW9mLTQzLWNoYXJz";
@@ -11,6 +11,10 @@ describe("readInviteLink", () => {
     expect(readInviteLink(`${scheme}://invite#code=${code}`, scheme)).toBe(code);
   });
 
+  it("reads the link with the slash some systems add after its host", () => {
+    expect(readInviteLink(`${scheme}://invite/#code=${code}`, scheme)).toBe(code);
+  });
+
   it("decodes a percent-encoded code", () => {
     expect(readInviteLink(desktopInviteLink(scheme, "a b/c"), scheme)).toBe("a b/c");
   });
@@ -19,7 +23,9 @@ describe("readInviteLink", () => {
     ["another scheme", desktopInviteLink(desktopLinkScheme.installed, code)],
     ["another host", `${scheme}://evil#code=${code}`],
     ["a path", `${scheme}://invite/more#code=${code}`],
-    ["a trailing slash", `${scheme}://invite/#code=${code}`],
+    ["two slashes", `${scheme}://invite//#code=${code}`],
+    ["a host that starts like it", `${scheme}://invites/#code=${code}`],
+    ["the path as a host", `${scheme}:///invite#code=${code}`],
     ["a query", `${scheme}://invite?server=https://evil#code=${code}`],
     ["a user", `${scheme}://someone@invite#code=${code}`],
     ["a port", `${scheme}://invite:8080#code=${code}`],

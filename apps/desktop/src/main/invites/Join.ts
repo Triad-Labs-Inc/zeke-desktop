@@ -1,5 +1,4 @@
 import {
-  type AccountStatus,
   type GrantableRole,
   InviteNotFound,
   type InvitePreview,
@@ -9,6 +8,7 @@ import {
 } from "@zeke/shared";
 import { Context, Effect, Layer, Ref, Result } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
+import { describeFailure, findSession, sessionNotices } from "../accounts/accountSessions.ts";
 import { ServerApi, ServerUnreachable } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 
@@ -29,6 +29,10 @@ import { Workspaces } from "../workspaces/Workspaces.ts";
  * Each invite gets a number, and an answer applies only while its invite is
  * still the pending one, so a late answer never brings back a dismissed or
  * replaced invite.
+ *
+ * When this run talks to no server (`serverAddress.ts`), an invite is
+ * `no-server` at once, with the accounts' sentence for why, and nothing is
+ * sent.
  */
 
 /** Hears about every change, to pass it on to the window. */
@@ -39,16 +43,14 @@ export class JoinListener extends Context.Service<
 
 /** What people read when joining goes wrong. No codes or jargon. */
 export const notices = {
+  ...sessionNotices,
   notACode: "That is not a Zeke invite link or code. Copy the whole link again.",
-  unreachable: "Zeke could not reach the server. Check your connection, then try again.",
-  signInAgain: "This account needs you to sign in again. Open Accounts to sign in.",
-  notReady: "Zeke has not confirmed this account with the server yet. Try again in a moment.",
 } as const;
 
 /** An invite not used yet. Its code never leaves this file. */
 interface OpenInvite {
   readonly number: number;
-  readonly status: "checking" | "not-valid" | "unreachable" | "ready" | "joining";
+  readonly status: "checking" | "not-valid" | "unreachable" | "no-server" | "ready" | "joining";
   readonly code: string;
   readonly preview: InvitePreview | undefined;
 }
@@ -73,9 +75,6 @@ interface JoinState {
 
 /** After a join that failed but may work again, with this account or another. */
 const backToReady = (invite: OpenInvite): OpenInvite => ({ ...invite, status: "ready" });
-
-const isUnconfirmed = (status: AccountStatus | undefined) =>
-  status === "checking" || status === "unreachable";
 
 /** The pending invite as the window sees it: no code. */
 const pendingForView = (
@@ -167,20 +166,28 @@ const makeJoin = Effect.gen(function* () {
 
   const receive = (code: string) =>
     Effect.gen(function* () {
+      const { noServerNotice } = accounts;
       // A newer invite replaces the pending one.
       const number = yield* Ref.modify(state, (current) => {
         const next = current.lastNumber + 1;
         return [
           next,
           {
-            pending: { number: next, status: "checking", code, preview: undefined },
+            pending: {
+              number: next,
+              status: noServerNotice === undefined ? "checking" : "no-server",
+              code,
+              preview: undefined,
+            },
             lastNumber: next,
-            notice: null,
+            notice: noServerNotice ?? null,
           },
         ] as const;
       });
       yield* publish;
-      yield* preview(number, code);
+      if (noServerNotice === undefined) {
+        yield* preview(number, code);
+      }
     });
 
   const retry = Effect.gen(function* () {
@@ -201,16 +208,11 @@ const makeJoin = Effect.gen(function* () {
   /** The account's session, or `undefined` after showing why there is none. */
   const sessionFor = (accountId: string) =>
     Effect.gen(function* () {
-      const session = (yield* accounts.signedInSessions).find(
-        (candidate) => candidate.accountId === accountId,
-      );
-      if (session !== undefined) {
-        return session;
+      const lookup = yield* findSession(accounts, accountId);
+      if (lookup.found) {
+        return lookup.session;
       }
-      const account = (yield* accounts.view).accounts.find(
-        (candidate) => candidate.id === accountId,
-      );
-      yield* setNotice(isUnconfirmed(account?.status) ? notices.notReady : notices.signInAgain);
+      yield* setNotice(lookup.notice);
       return undefined;
     });
 
@@ -251,9 +253,7 @@ const makeJoin = Effect.gen(function* () {
       }
 
       const failure = answer.failure;
-      yield* Effect.logWarning(
-        `Joining with an invite failed: ${failure instanceof ServerUnreachable ? failure.reason : failure.name}`,
-      );
+      yield* Effect.logWarning(`Joining with an invite failed: ${describeFailure(failure)}`);
       if (failure instanceof InviteNotFound) {
         yield* updatePending(number, "joining", (current) => ({ ...current, status: "not-valid" }));
         return;
@@ -285,7 +285,10 @@ export class Join extends Context.Service<
   Join,
   {
     readonly view: Effect.Effect<JoinView>;
-    /** Makes `code` the pending invite, replacing any other, and asks the server about it. */
+    /**
+     * Makes `code` the pending invite, replacing any other, and asks the
+     * server about it, when this run has one.
+     */
     receive(code: string): Effect.Effect<void>;
     /** Asks the server again about an invite it could not be asked about. */
     readonly retry: Effect.Effect<void>;

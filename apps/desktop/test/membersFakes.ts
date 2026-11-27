@@ -3,6 +3,7 @@ import {
   canCreateInvite,
   canLeaveWorkspace,
   canManageInvites,
+  canManageMembers,
   canRemoveMember,
   canSetGuestAccessEnd,
   ChangeMemberRequest,
@@ -10,11 +11,9 @@ import {
   type GrantableRole,
   InviteCodeRequest,
   isSingleUseInvite,
-  type JoinView,
   type MembersView,
 } from "@zeke/shared";
 import { DateTime, Effect, Layer, Option, Schema } from "effect";
-import { Join, JoinListener } from "../src/main/members/Join.ts";
 import { Clipboard, CopyFailed, Members, MembersListener } from "../src/main/members/Members.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import {
@@ -23,17 +22,25 @@ import {
   isActiveMember,
   requestUrl,
   scheme,
-  serverAddress,
   settle,
   type TestUser,
   type TestWorld,
 } from "./accountsFakes.ts";
-import { workspacesLayer, type WorkspacesWorld } from "./workspacesFakes.ts";
+import {
+  type AccountsOptions,
+  serverAddressOf,
+  workspacesLayer,
+  type WorkspacesWorld,
+} from "./workspacesFakes.ts";
 
 /**
  * The member and invite routes on the fake server (`accountsFakes.ts`), with
- * the real server's rules from `workspacePermissions.ts`, and stand-ins for
- * the members' and join's window and the clipboard.
+ * the real server's rules from `workspacePermissions.ts` checked in the real
+ * server's order (`apps/server/src/memberRoutes.ts` and `inviteRoutes.ts`,
+ * then the operations in `packages/db/src/members.ts` and `invites.ts`):
+ * sign-in, membership, the body, then the role, and only then the person or
+ * link the request names. Also stand-ins for the members' window and the
+ * clipboard; `invitesFakes.ts` has joining's.
  */
 
 /** An invite link on the fake server. */
@@ -124,7 +131,11 @@ export const installMemberRoutes = (server: FakeServer) => {
     return invite;
   };
 
-  const isLive = (invite: FakeInvite) => !invite.revoked && !invite.used;
+  /** Not revoked, not used up, and for a guest link, an end date still ahead. */
+  const isLive = (invite: FakeInvite) =>
+    !invite.revoked &&
+    !invite.used &&
+    (invite.guestAccessEndsAt === null || Date.parse(invite.guestAccessEndsAt) > Date.now());
 
   const inviteOf = (invite: FakeInvite) => ({
     _tag: "Invite",
@@ -164,15 +175,23 @@ export const installMemberRoutes = (server: FakeServer) => {
       if (method === "PATCH") {
         const request = saysJson ? decodeBody(ChangeMemberRequest, body) : Option.none();
         if (Option.isNone(request)) return badRequest();
+        // A member or guest is refused before the target is looked up, so
+        // they learn nothing about who is in the workspace.
+        if (!canManageMembers(actorRole)) return notAllowed();
         const targetRole = workspace.roles.get(targetId);
         if (targetRole === undefined) return notFound("MemberNotFound");
         const target = { userId: targetId, role: targetRole };
         const { role, accessEndsAt } = request.value;
         if (role !== undefined) {
           if (!canChangeMemberRole({ actor: person, target, newRole: role })) return notAllowed();
-          workspace.roles.set(targetId, role);
-          if (role !== "guest") workspace.accessEndsAt.delete(targetId);
+          if (role !== targetRole) {
+            workspace.roles.set(targetId, role);
+            workspace.accessEndsAt.delete(targetId);
+          }
         } else {
+          // Only a guest has an end date: for anyone else this is a wrong
+          // request, not a wrong role.
+          if (targetRole !== "guest") return badRequest();
           if (!canSetGuestAccessEnd({ actor: person, target })) return notAllowed();
           if (accessEndsAt == null) {
             workspace.accessEndsAt.delete(targetId);
@@ -185,6 +204,7 @@ export const installMemberRoutes = (server: FakeServer) => {
       }
       if (method === "DELETE") {
         if (!saysJson) return badRequest();
+        if (!canManageMembers(actorRole)) return notAllowed();
         const targetRole = workspace.roles.get(targetId);
         if (targetRole === undefined) return notFound("MemberNotFound");
         if (!canRemoveMember({ actor: person, target: { userId: targetId, role: targetRole } })) {
@@ -219,7 +239,9 @@ export const installMemberRoutes = (server: FakeServer) => {
       if (Option.isNone(request)) return badRequest();
       const { role, guestAccessEndsAt } = request.value;
       if (!canCreateInvite(actorRole, role)) return notAllowed();
-      if (guestAccessEndsAt != null && !isInFuture(guestAccessEndsAt)) return badRequest();
+      if (guestAccessEndsAt != null && (role !== "guest" || !isInFuture(guestAccessEndsAt))) {
+        return badRequest();
+      }
       const invite = addInvite(
         workspace.id,
         actor,
@@ -249,28 +271,36 @@ export const installMemberRoutes = (server: FakeServer) => {
     return new Response("Not found", { status: 404 });
   };
 
-  const liveInvite = (body: string | undefined) => {
+  /** The invite whose code the body names, in whatever state it is. */
+  const inviteWithCode = (body: string | undefined) => {
     const request = decodeBody(InviteCodeRequest, body);
     return Option.isNone(request)
       ? undefined
-      : invites.find((invite) => invite.code === request.value.code && isLive(invite));
+      : invites.find((invite) => invite.code === request.value.code);
   };
 
   const inviteRoute = (pathname: string, user: TestUser | undefined, body: string | undefined) => {
     if (pathname === "/api/invites/preview") {
-      const invite = liveInvite(body);
+      const invite = inviteWithCode(body);
       const workspace = server.workspaces.find((candidate) => candidate.id === invite?.workspaceId);
-      if (invite === undefined || workspace === undefined) return notFound("InviteNotFound");
+      if (invite === undefined || !isLive(invite) || workspace === undefined) {
+        return notFound("InviteNotFound");
+      }
       return json(200, { _tag: "InvitePreview", workspaceName: workspace.name, role: invite.role });
     }
     if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
-    const invite = liveInvite(body);
+    const invite = inviteWithCode(body);
     const workspace = server.workspaces.find((candidate) => candidate.id === invite?.workspaceId);
     if (invite === undefined || workspace === undefined) return notFound("InviteNotFound");
+    // An active member of the invite's workspace is told so whatever state
+    // the link is in; anyone else gets the one answer for a dead link.
     const alreadyMember = isActiveMember(workspace, user.id);
     if (!alreadyMember) {
+      if (!isLive(invite)) return notFound("InviteNotFound");
+      // A guest whose end date passed gets a fresh row, like a newcomer.
       workspace.roles.set(user.id, invite.role);
       workspace.people.set(user.id, user);
+      workspace.accessEndsAt.delete(user.id);
       if (invite.guestAccessEndsAt !== null) {
         workspace.accessEndsAt.set(user.id, invite.guestAccessEndsAt);
       }
@@ -341,16 +371,6 @@ export const makeMembersListener = () => {
   return Object.assign(views, { layer });
 };
 
-/** Collects every join view the window would have been sent. */
-export const makeJoinListener = () => {
-  const views: Array<JoinView> = [];
-  const layer = Layer.succeed(
-    JoinListener,
-    JoinListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
-  );
-  return Object.assign(views, { layer });
-};
-
 /** A clipboard that remembers what was copied; `fail` makes it refuse. */
 export const makeFakeClipboard = () => {
   const clipboard = { copied: [] as Array<string>, fail: false };
@@ -370,33 +390,33 @@ export const makeFakeClipboard = () => {
 
 export interface MembersWorld {
   readonly membersViews: ReturnType<typeof makeMembersListener>;
-  readonly joinViews: ReturnType<typeof makeJoinListener>;
   readonly clipboard: ReturnType<typeof makeFakeClipboard>;
 }
 
 export const makeMembersWorld = (): MembersWorld => ({
   membersViews: makeMembersListener(),
-  joinViews: makeJoinListener(),
   clipboard: makeFakeClipboard(),
 });
 
 /**
- * `Members` and `Join` on top of `Workspaces` and `Accounts`, as the app
- * builds them; all four services are provided.
+ * `Members` on top of `Workspaces` and `Accounts`, as the app builds them;
+ * all three services are provided. `accounts` says which server the run
+ * has, as for `accountsLayer`.
  */
 export const membersLayer = (
   world: TestWorld,
   workspacesWorld: WorkspacesWorld,
   membersWorld: MembersWorld,
-  build: "development" | "installed" = "development",
+  options: { build?: "development" | "installed" | undefined; accounts?: AccountsOptions } = {},
 ) => {
-  const server = ServerApi.layer({ serverAddress, scheme, fetch: world.server.fetch });
-  const members = Members.layer({ build }).pipe(
+  const server = ServerApi.layer({
+    serverAddress: serverAddressOf(options.accounts),
+    scheme,
+    fetch: world.server.fetch,
+  });
+  return Members.layer({ build: options.build ?? "development" }).pipe(
     Layer.provide([server, membersWorld.membersViews.layer, membersWorld.clipboard.layer]),
-  );
-  const join = Join.layer.pipe(Layer.provide([server, membersWorld.joinViews.layer]));
-  return Layer.mergeAll(members, join).pipe(
-    Layer.provideMerge(workspacesLayer(world, workspacesWorld)),
+    Layer.provideMerge(workspacesLayer(world, workspacesWorld, options.accounts)),
   );
 };
 
@@ -414,16 +434,4 @@ export const waitForMembers = (done: (view: MembersView) => boolean) =>
         `The members view never reached the expected state: ${JSON.stringify(yield* members.view)}`,
       ),
     );
-  });
-
-/** Waits until the join view satisfies `done`, letting background work run. */
-export const waitForJoin = (done: (view: JoinView) => boolean) =>
-  Effect.gen(function* () {
-    const join = yield* Join;
-    for (let attempt = 0; attempt < 200; attempt += 1) {
-      const view = yield* join.view;
-      if (done(view)) return view;
-      yield* settle;
-    }
-    return yield* Effect.die(new Error("The join view never reached the expected state"));
   });

@@ -1,10 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
-import { JoinView, MembersView } from "@zeke/shared";
+import { MembersView } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { IpcChannel } from "../src/ipc.ts";
-import { notices as joinNotices } from "../src/main/members/Join.ts";
-import { makeJoinIpcHandlers } from "../src/main/members/joinIpc.ts";
 import { makeMembersIpcHandlers } from "../src/main/members/membersIpc.ts";
 import {
   ada,
@@ -22,10 +20,10 @@ import {
 } from "./membersFakes.ts";
 import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
 
-/** Ada signed in, owning a workspace with Grace as a guest, and a link to Lisp. */
+/** Ada signed in, owning a workspace with Grace as a guest. */
 const adaWorld = () => {
   const world = makeWorld();
-  const routes = installMemberRoutes(world.server);
+  installMemberRoutes(world.server);
   const token = world.server.addSession(ada);
   world.file.contents = JSON.stringify({
     version: 1,
@@ -35,16 +33,13 @@ const adaWorld = () => {
     [ada, "owner"],
     [grace, "guest"],
   ]);
-  const lisp = world.server.addWorkspace("Lisp", [[grace, "owner"]]);
-  const invite = routes.addInvite(lisp, grace, "member");
-  return { world, token, engine, invite };
+  return { world, token, engine };
 };
 
 const withHandlers = <A, E>(
   world: TestWorld,
   use: (handlers: {
     members: Effect.Success<typeof makeMembersIpcHandlers>;
-    join: Effect.Success<typeof makeJoinIpcHandlers>;
   }) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
@@ -52,7 +47,7 @@ const withHandlers = <A, E>(
     yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
     yield* waitForWorkspaces((view) => view.accounts.every((list) => list.status !== "loading"));
     yield* waitForMembers((view) => view.workspace?.status === "loaded");
-    return yield* use({ members: yield* makeMembersIpcHandlers, join: yield* makeJoinIpcHandlers });
+    return yield* use({ members: yield* makeMembersIpcHandlers });
   }).pipe(Effect.provide(membersLayer(world, makeWorkspacesWorld(), makeMembersWorld())));
 
 /** The requests that would change something. */
@@ -158,51 +153,6 @@ describe("Members IPC handlers", () => {
       assert.deepStrictEqual(writes(world), []);
       assert.strictEqual(view.workspace?.members[1]?.role, "guest");
       assert.isNull(view.workspace?.members[1]?.accessEndsAt);
-    }),
-  );
-});
-
-describe("Join IPC handlers", () => {
-  it.effect("take only the code from pasted text, and join with an account", () =>
-    Effect.gen(function* () {
-      const { world, invite } = adaWorld();
-      const encoded = yield* withHandlers(world, ({ join }) =>
-        Effect.gen(function* () {
-          // A link that names another server: only its code is used.
-          const pasted = yield* join[IpcChannel.pasteInviteCode](
-            `https://elsewhere.example/invite#${invite.code}`,
-          );
-          assert.strictEqual(pasted.invite?.status, "ready");
-          return yield* join[IpcChannel.joinWorkspace](ada.id);
-        }),
-      );
-      const view = yield* Schema.decodeUnknownEffect(JoinView)(encoded);
-      assert.strictEqual(view.invite?.status, "joined");
-      assert.notInclude(JSON.stringify(encoded), invite.code);
-      assert.isFalse(world.server.requests.some((request) => request.path.includes("elsewhere")));
-    }),
-  );
-
-  it.effect("say so for pasted text without a code, and ignore bad arguments", () =>
-    Effect.gen(function* () {
-      const { world, invite } = adaWorld();
-      const view = yield* withHandlers(world, ({ join }) =>
-        Effect.gen(function* () {
-          for (const input of [undefined, 7, "", "https://zeke.test/sign-in", "x".repeat(3000)]) {
-            const answer = yield* join[IpcChannel.pasteInviteCode](input);
-            assert.strictEqual(answer.notice, joinNotices.notACode);
-          }
-          yield* join[IpcChannel.pasteInviteCode](invite.code);
-          for (const input of [undefined, 7, "../../etc", { accountId: ada.id }]) {
-            yield* join[IpcChannel.joinWorkspace](input);
-          }
-          return yield* join[IpcChannel.dismissInvite](undefined);
-        }),
-      );
-      assert.isNull(view.invite);
-      assert.isFalse(
-        world.server.requests.some((request) => request.path === "/api/invites/accept"),
-      );
     }),
   );
 });

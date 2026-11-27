@@ -34,13 +34,17 @@ import { DateTime } from "effect";
  *   selected, and never written anywhere.
  */
 
-/** The workspace the lists are for, and the token they are loaded with. */
+/**
+ * The workspace the lists are for, and the token they are loaded with:
+ * the selected workspace, as `Members` reads it from `Workspaces` and
+ * `Accounts`.
+ */
 export interface MembersTarget {
   readonly accountId: string;
   readonly workspaceId: string;
   /** Its name in the rail, for "You are no longer in …". */
   readonly workspaceName: string;
-  /** The account's token; `undefined` while the account is not `signed-in`. */
+  /** The account's signed-in token; `undefined` while the account is not `signed-in`. */
   readonly token: string | undefined;
 }
 
@@ -78,19 +82,23 @@ export interface StartedMembersLoad {
   readonly load: number;
 }
 
-/** The selected workspace, as `Members` reads it from `Workspaces` and `Accounts`. */
-export interface FollowedSelection {
-  readonly accountId: string;
-  readonly workspaceId: string;
-  readonly workspaceName: string;
-  /** The account's signed-in token, or `undefined` when it is not `signed-in`. */
-  readonly token: string | undefined;
-}
+/**
+ * Whether the lists are for this account's workspace, whatever token they
+ * are loaded with: the workspace on screen, which the window's actions name.
+ */
+export const isOnScreen = (state: MembersState, accountId: string, workspaceId: string) =>
+  state.target !== undefined &&
+  state.target.accountId === accountId &&
+  state.target.workspaceId === workspaceId;
 
-const isSameWorkspace = (target: MembersTarget | undefined, selection: FollowedSelection) =>
-  target !== undefined &&
-  target.accountId === selection.accountId &&
-  target.workspaceId === selection.workspaceId;
+/**
+ * Whether the lists are still those of `workspaceId`, loaded with `token`:
+ * an action's answer applies only then. The token names the account.
+ */
+export const isTarget = (state: MembersState, workspaceId: string, token: string) =>
+  state.target !== undefined &&
+  state.target.workspaceId === workspaceId &&
+  state.target.token === token;
 
 /** Starts a new load of the target's lists, if it has a token. */
 export const startLoad = (
@@ -115,13 +123,13 @@ export const startLoad = (
  */
 export const followSelection = (
   state: MembersState,
-  selection: FollowedSelection | null,
+  selection: MembersTarget | null,
 ): readonly [StartedMembersLoad | undefined, MembersState] => {
   if (selection === null) {
     return [undefined, { ...noMembers, lastLoad: state.lastLoad }];
   }
-  const target: MembersTarget = selection;
-  if (!isSameWorkspace(state.target, selection)) {
+  const target = selection;
+  if (!isOnScreen(state, selection.accountId, selection.workspaceId)) {
     return startLoad({
       ...noMembers,
       target,
@@ -170,15 +178,6 @@ export const finishLoad = (
   }
   return { ...state, status: "unreachable", load: undefined };
 };
-
-/**
- * Whether the lists are still those of `workspaceId`, loaded with `token`:
- * an action's answer applies only then.
- */
-export const isTarget = (state: MembersState, workspaceId: string, token: string) =>
-  state.target !== undefined &&
-  state.target.workspaceId === workspaceId &&
-  state.target.token === token;
 
 /** Puts a changed member in place of the one with their user id. */
 export const replaceMember = (state: MembersState, member: Member): MembersState => ({
