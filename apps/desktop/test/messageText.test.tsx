@@ -1,0 +1,202 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { safeLinkUrl } from "@zeke/shared/messageLinks";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MessageText } from "../src/renderer/components/message-text.tsx";
+import { parseMessage } from "../src/renderer/lib/messageMarkdown.ts";
+
+// The real parser, watched, so a test can count how often a message renders:
+// the component parses its text once each time it renders.
+vi.mock("../src/renderer/lib/messageMarkdown.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/renderer/lib/messageMarkdown.ts")>();
+  return { ...original, parseMessage: vi.fn<typeof original.parseMessage>(original.parseMessage) };
+});
+
+afterEach(cleanup);
+
+/** Elements that could run code, load something or take input. None may appear. */
+const forbiddenElements = [
+  "script",
+  "img",
+  "iframe",
+  "frame",
+  "style",
+  "svg",
+  "math",
+  "object",
+  "embed",
+  "video",
+  "audio",
+  "source",
+  "link",
+  "meta",
+  "base",
+  "form",
+  "input",
+  "button",
+  "textarea",
+];
+
+/**
+ * Hostile texts, each with characters that must still show as text. A
+ * quote, `<` and `>` cannot be found by Testing Library's text queries
+ * inside a link, so the check reads `textContent`.
+ */
+const hostileTexts: { text: string; shows: string[] }[] = [
+  { text: "<script>alert(1)</script>", shows: ["<script>alert(1)</script>"] },
+  { text: "<img src=x onerror=alert(1)>", shows: ["<img src=x onerror=alert(1)>"] },
+  { text: '<iframe src="https://evil.example"></iframe>', shows: ["<iframe"] },
+  { text: '<a href="javascript:alert(1)">x</a>', shows: ['<a href="javascript:alert(1)">x</a>'] },
+  { text: "[x](javascript:alert(1))", shows: ["[x](javascript:alert(1))"] },
+  { text: "[x](JaVaScRiPt:alert(1))", shows: ["[x](JaVaScRiPt:alert(1))"] },
+  { text: "[x]( javascript:alert(1))", shows: ["[x]( javascript:alert(1))"] },
+  {
+    text: "[x](data:text/html,<script>alert(1)</script>)",
+    shows: ["[x](data:text/html,<script>alert(1)</script>)"],
+  },
+  { text: "[x](file:///etc/passwd)", shows: ["[x](file:///etc/passwd)"] },
+  {
+    text: "[x](zeke-desktop://auth/callback#token=abc)",
+    shows: ["[x](zeke-desktop://auth/callback#token=abc)"],
+  },
+  { text: "[x](vbscript:msgbox(1))", shows: ["[x](vbscript:msgbox(1))"] },
+  { text: "![x](https://evil.example/pixel.png)", shows: ["!", "x"] },
+  { text: "<style>body{display:none}</style>", shows: ["<style>body{display:none}</style>"] },
+  { text: "<svg onload=alert(1)>", shows: ["<svg onload=alert(1)>"] },
+  {
+    text: "<object data=x></object><embed src=x>",
+    shows: ["<object data=x></object><embed src=x>"],
+  },
+  { text: "<form><input autofocus onfocus=alert(1)>", shows: ["<form><input"] },
+  { text: "&lt;script&gt; &amp; &#60;img&#62;", shows: ["&lt;script&gt; &amp; &#60;img&#62;"] },
+  {
+    text: "[<img src=x onerror=alert(1)>](https://zeke.example)",
+    shows: ["<img src=x onerror=alert(1)>"],
+  },
+  { text: '[x](https://zeke.example/"onmouseover="alert(1))', shows: ["x"] },
+  { text: '[x](https://zeke.example/">alert(1))', shows: ["x"] },
+  {
+    text: 'https://zeke.example/"><script>alert(1)</script>',
+    shows: ["<script>alert(1)</script>"],
+  },
+  { text: "```html\n<script>alert(1)</script>\n```", shows: ["<script>alert(1)</script>"] },
+  { text: "`<img src=x onerror=alert(1)>`", shows: ["<img src=x onerror=alert(1)>"] },
+  { text: '**<b style="color:red">x</b>**', shows: ['<b style="color:red">x</b>'] },
+];
+
+/** For a link's `onOpenLink` in tests that do not click it. */
+const ignoreLink = () => {};
+
+function expectNothingDangerous(container: HTMLElement) {
+  expect(forbiddenElements.filter((name) => container.querySelector(name) !== null)).toEqual([]);
+
+  const attributes = [...container.querySelectorAll("*")].flatMap((element) =>
+    element.getAttributeNames().map((attribute) => `${element.tagName} ${attribute}`),
+  );
+  expect(
+    attributes.filter(
+      (attribute) =>
+        / on/.test(attribute) || attribute.endsWith(" style") || attribute.endsWith(" target"),
+    ),
+  ).toEqual([]);
+
+  const hrefs = [...container.querySelectorAll("a")].map((link) => link.getAttribute("href"));
+  expect(hrefs.map((href) => safeLinkUrl(href ?? ""))).toEqual(hrefs);
+}
+
+describe("MessageText safety", () => {
+  for (const { text, shows } of hostileTexts) {
+    it(`renders ${JSON.stringify(text)} as harmless text`, () => {
+      const { container } = render(<MessageText text={text} onOpenLink={ignoreLink} />);
+      expectNothingDangerous(container);
+      for (const visible of shows) {
+        expect(container.textContent).toContain(visible);
+      }
+    });
+  }
+
+  it("does not put a code block's language word in the DOM", () => {
+    const { container } = render(
+      <MessageText text={"```danger\nhi\n```"} onOpenLink={ignoreLink} />,
+    );
+    expectNothingDangerous(container);
+    expect(container.innerHTML).not.toContain("danger");
+  });
+
+  it("keeps an image's address only as a link, never as an image", () => {
+    const { container } = render(
+      <MessageText text="![x](https://evil.example/pixel.png)" onOpenLink={ignoreLink} />,
+    );
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByRole("link", { name: "x" }).getAttribute("href")).toBe(
+      "https://evil.example/pixel.png",
+    );
+  });
+});
+
+describe("MessageText", () => {
+  it("renders bold, italics, inline code, code blocks and paragraphs", () => {
+    const { container } = render(
+      <MessageText
+        text={"**bold** *italic* `code`\nnext line\n```\nblock\n```"}
+        onOpenLink={ignoreLink}
+      />,
+    );
+    expect(container.querySelector("strong")?.textContent).toBe("bold");
+    expect(container.querySelector("em")?.textContent).toBe("italic");
+    expect(container.querySelector("p > code")?.textContent).toBe("code");
+    expect(container.querySelector("pre > code")?.textContent).toBe("block");
+    expect(container.querySelector("p")?.textContent).toBe("bold italic code\nnext line");
+  });
+
+  it("renders a link that is never followed, with no target and no referrer", () => {
+    render(<MessageText text="[Zeke](https://zeke.example/page)" onOpenLink={ignoreLink} />);
+    const link = screen.getByRole("link", { name: "Zeke" });
+    expect(link.getAttribute("href")).toBe("https://zeke.example/page");
+    expect(link.getAttribute("rel")).toBe("noreferrer noopener");
+    expect(link.hasAttribute("target")).toBe(false);
+  });
+
+  it("hands a clicked link to onOpenLink and prevents the click's default", () => {
+    const onOpenLink = vi.fn<(url: string) => void>();
+    render(<MessageText text="see https://zeke.example/a." onOpenLink={onOpenLink} />);
+    const link = screen.getByRole("link", { name: "https://zeke.example/a" });
+
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    fireEvent(link, click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(onOpenLink).toHaveBeenCalledExactlyOnceWith("https://zeke.example/a");
+  });
+
+  it("hands a middle-clicked link to onOpenLink, and only prevents a right click", () => {
+    const onOpenLink = vi.fn<(url: string) => void>();
+    render(<MessageText text="[Zeke](https://zeke.example)" onOpenLink={onOpenLink} />);
+    const link = screen.getByRole("link", { name: "Zeke" });
+
+    const middle = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
+    fireEvent(link, middle);
+    expect(middle.defaultPrevented).toBe(true);
+    expect(onOpenLink).toHaveBeenCalledExactlyOnceWith("https://zeke.example/");
+
+    const right = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 2 });
+    fireEvent(link, right);
+    expect(right.defaultPrevented).toBe(true);
+    expect(onOpenLink).toHaveBeenCalledOnce();
+  });
+
+  it("renders nothing again when given the same props", () => {
+    const parse = vi.mocked(parseMessage);
+    parse.mockClear();
+    const { rerender } = render(<MessageText text="**same**" onOpenLink={ignoreLink} />);
+    const strong = screen.getByText("same");
+    expect(parse).toHaveBeenCalledOnce();
+
+    rerender(<MessageText text="**same**" onOpenLink={ignoreLink} />);
+    expect(parse).toHaveBeenCalledOnce();
+    expect(screen.getByText("same")).toBe(strong);
+
+    rerender(<MessageText text="**changed**" onOpenLink={ignoreLink} />);
+    expect(parse).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("changed").tagName).toBe("STRONG");
+  });
+});
