@@ -67,6 +67,11 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
     [IpcChannel.sendMessage]: withRequest(decodeSend, "a message to send", (request) =>
       messages.send(request.accountId, request.workspaceId, request.channelId, request.text),
     ),
+    [IpcChannel.retryUnsentMessage]: withRequest(
+      decodeChannel,
+      "a message to send again",
+      (request) => messages.retryUnsent(request.accountId, request.workspaceId, request.channelId),
+    ),
     [IpcChannel.openMessageLink]: withRequest(decodeLinkUrl, "a link to open", (url) =>
       messages.openLink(url),
     ),

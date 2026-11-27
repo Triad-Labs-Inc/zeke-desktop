@@ -1,11 +1,12 @@
 import type { MessagesViewEncoded } from "@zeke/shared";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ChannelEntry } from "./useChannels.ts";
 import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
 
-export type ChannelMessages = NonNullable<MessagesViewEncoded["channel"]>;
-export type MessageEntry = ChannelMessages["messages"][number];
+/** The messages view's part about the channel on screen. */
+export type MessagesOnScreen = NonNullable<MessagesViewEncoded["channel"]>;
+export type MessageEntry = MessagesOnScreen["messages"][number];
 
 /** The messages of the channel on screen. */
 export interface MessagesController extends MainProcessView<MessagesViewEncoded> {
@@ -16,10 +17,12 @@ export interface MessagesController extends MainProcessView<MessagesViewEncoded>
    */
   readonly openLink: (url: string) => void;
   /**
-   * What the person typed and has not sent, per channel (see `draftKey`),
-   * for as long as the app runs. Only the text box reads and writes it.
+   * What the person typed in a channel and has not sent, kept for as long
+   * as the app runs. Only the text box reads and writes it.
    */
-  readonly drafts: Map<string, string>;
+  readonly draftOf: (entry: AccountWorkspace, channel: ChannelEntry) => string;
+  /** Keeps `text` as the channel's draft; an empty text clears it. */
+  readonly setDraft: (entry: AccountWorkspace, channel: ChannelEntry, text: string) => void;
 }
 
 const getMessages = () => window.zeke.getMessages();
@@ -49,7 +52,21 @@ export function useMessages(): MessagesController {
     },
     [act],
   );
-  return { ...messages, openLink, drafts };
+  const draftFunctions = useMemo(
+    () => ({
+      draftOf: (entry: AccountWorkspace, channel: ChannelEntry) =>
+        drafts.get(draftKey(entry, channel)) ?? "",
+      setDraft: (entry: AccountWorkspace, channel: ChannelEntry, text: string) => {
+        if (text === "") {
+          drafts.delete(draftKey(entry, channel));
+        } else {
+          drafts.set(draftKey(entry, channel), text);
+        }
+      },
+    }),
+    [drafts],
+  );
+  return { ...messages, openLink, ...draftFunctions };
 }
 
 /**
@@ -61,7 +78,7 @@ export function messagesOf(
   messages: MessagesController,
   entry: AccountWorkspace,
   channel: ChannelEntry,
-): ChannelMessages | undefined {
+): MessagesOnScreen | undefined {
   const current = messages.view?.channel;
   return current !== null &&
     current !== undefined &&
@@ -72,7 +89,7 @@ export function messagesOf(
     : undefined;
 }
 
-/** The key of a channel's draft in `MessagesController.drafts`. */
-export function draftKey(entry: AccountWorkspace, channel: ChannelEntry) {
+/** The key of a channel's draft. */
+function draftKey(entry: AccountWorkspace, channel: ChannelEntry) {
   return `${entry.accountId} ${entry.workspace.id} ${channel.id}`;
 }

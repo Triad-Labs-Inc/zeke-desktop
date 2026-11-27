@@ -824,11 +824,11 @@ describe("Viewing a channel without joining it", () => {
     }),
   );
 
-  it.effect("does nothing for a channel Browse does not offer, or a role that cannot browse", () =>
+  it.effect("does nothing for a channel Browse does not offer", () =>
     Effect.gen(function* () {
       const { world, engine, compilers, routes, design, secret } = adaWorld();
       const lounge = routes.addChannel(engine, "lounge", "public", [grace], grace);
-      const view = yield* run(world, (channels, workspaces) =>
+      const view = yield* run(world, (channels) =>
         Effect.gen(function* () {
           // Browse is not open yet.
           yield* channels.viewChannel(ada.id, engine, lounge.id);
@@ -837,12 +837,6 @@ describe("Viewing a channel without joining it", () => {
           yield* channels.viewChannel(ada.id, engine, design.id);
           yield* channels.viewChannel(ada.id, engine, secret.id);
           yield* channels.viewChannel(ada.id, compilers, lounge.id);
-          // Ada becomes a guest; the rail learns it, Browse still lists #lounge.
-          world.server.workspaces
-            .find((workspace) => workspace.id === engine)
-            ?.roles.set(ada.id, "guest");
-          yield* workspaces.refresh;
-          yield* channels.viewChannel(ada.id, engine, lounge.id);
           return yield* channels.view;
         }),
       );

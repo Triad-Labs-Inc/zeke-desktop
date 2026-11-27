@@ -35,36 +35,31 @@ const message = (
 
 /** What `layoutMessages` says about each message, as [starts a group, day label]. */
 const shape = (messages: MessageViewEncoded[]) =>
-  layoutMessages(messages, now, "en-GB").map((row) => [row.startsGroup, row.dayLabel]);
+  layoutMessages(messages, now).map((row) => [row.startsGroup, row.dayLabel]);
 
 describe("dayLabel", () => {
   it("says Today and Yesterday by this computer's days, not UTC's", () => {
     // 23:30 on Tuesday in Los Angeles, already Wednesday in UTC.
-    expect(dayLabel(new Date("2026-11-25T07:30:00.000Z"), now, "en-GB")).toBe("Yesterday");
+    expect(dayLabel(new Date("2026-11-25T07:30:00.000Z"), now)).toBe("Yesterday");
     // 00:30 on Wednesday in Los Angeles.
-    expect(dayLabel(new Date("2026-11-25T08:30:00.000Z"), now, "en-GB")).toBe("Today");
+    expect(dayLabel(new Date("2026-11-25T08:30:00.000Z"), now)).toBe("Today");
   });
 
-  it("writes an older day as the locale does, with the year only when it is not this year", () => {
-    expect(dayLabel(new Date("2026-11-23T20:00:00.000Z"), now, "en-GB")).toBe("Monday 23 November");
-    expect(dayLabel(new Date("2026-11-23T20:00:00.000Z"), now, "en-US")).toBe(
-      "Monday, November 23",
-    );
-    expect(dayLabel(new Date("2025-11-23T20:00:00.000Z"), now, "en-GB")).toBe(
-      "Sunday, 23 November 2025",
-    );
+  it("writes an older day in the window's English, with the year only when it is not this year", () => {
+    expect(dayLabel(new Date("2026-11-23T20:00:00.000Z"), now)).toBe("Monday 23 November");
+    expect(dayLabel(new Date("2025-11-23T20:00:00.000Z"), now)).toBe("Sunday, 23 November 2025");
   });
 
   it("knows yesterday across the start of a month and a year", () => {
     const newYear = new Date("2027-01-01T20:00:00.000Z");
-    expect(dayLabel(new Date("2026-12-31T20:00:00.000Z"), newYear, "en-GB")).toBe("Yesterday");
+    expect(dayLabel(new Date("2026-12-31T20:00:00.000Z"), newYear)).toBe("Yesterday");
   });
 });
 
 describe("formatTime", () => {
-  it("writes hours and minutes in this computer's time zone, as the locale does", () => {
-    expect(formatTime("2026-11-25T17:41:00.000Z", "en-GB")).toBe("9:41");
-    expect(formatTime("2026-11-25T17:41:00.000Z", "en-US")).toMatch(/^9:41\sAM$/u);
+  it("writes hours and minutes in this computer's time zone, in the window's English", () => {
+    expect(formatTime("2026-11-25T17:41:00.000Z")).toBe("9:41");
+    expect(formatTime("2026-11-26T01:05:00.000Z")).toBe("17:05");
   });
 });
 

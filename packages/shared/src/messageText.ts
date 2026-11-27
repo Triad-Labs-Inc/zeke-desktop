@@ -1,6 +1,7 @@
 /**
- * The rules for the text of a message, in a file that imports nothing, so
- * the desktop window can check a draft as people type it without bundling
+ * The rules for the text of a message, and how the sentences about it
+ * write a number of characters, in a file that imports nothing, so the
+ * desktop window can check a draft as people type it without bundling
  * Effect. `Messages.ts` builds the `MessageText` Schema from the same
  * function, and the server decodes every message it receives with that
  * Schema.
@@ -39,6 +40,7 @@ export const messageTextProblem = (text: string): MessageTextProblem | undefined
   }
   return undefined;
 };
+
 /**
  * A number of characters as the English sentences about messages write it,
  * with a comma between thousands: "10,000". It does not follow the

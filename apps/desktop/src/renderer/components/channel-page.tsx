@@ -21,7 +21,7 @@ import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import { ChannelLabel, RenameChannelButton } from "./channels.tsx";
 import { MessageComposer } from "./message-composer.tsx";
-import { ChannelMessages } from "./message-list.tsx";
+import { MessagePane } from "./message-list.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -133,7 +133,7 @@ export function ChannelPage({
             {notices}
             {shown?.status === "unreachable" ? <CouldNotLoad channels={channels} /> : null}
           </div>
-          <ChannelMessages
+          <MessagePane
             key={`messages ${channel.id}`}
             entry={entry}
             channel={channel}

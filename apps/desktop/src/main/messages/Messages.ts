@@ -17,24 +17,24 @@ import type { ChannelKey } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { type ChannelsCallFailure, RequestNotEncoded, ServerApi } from "../ServerApi.ts";
 import {
-  addMessages,
   failSend,
   finishNewestLoad,
   finishOlderLoad,
-  finishSend,
+  finishSavedSend,
+  finishSavedSendAfterLoad,
   followChannel,
   forgetChannel,
   forgetWorkspace,
   isOnScreen,
-  isTarget,
-  leavesGap,
   type MessagesState,
   messagesForView,
   noMessages,
   refuseToken,
   type StartedMessagesLoad,
+  type StartedSend,
   startNewestLoad,
   startOlderLoad,
+  startRetry,
   startSend,
 } from "./messageLists.ts";
 
@@ -271,6 +271,53 @@ const makeMessages = Effect.gen(function* () {
       );
     });
 
+  /**
+   * Runs a send that `startSend` or `startRetry` made the channel's unsent
+   * message, and records the answer: the message saved, or why it failed.
+   */
+  const runSend = (started: StartedSend) =>
+    Effect.gen(function* () {
+      const key: ChannelKey = {
+        accountId: started.accountId,
+        workspaceId: started.workspaceId,
+        channelId: started.channelId,
+      };
+      const { clientMessageId, text } = started;
+      const lookup = yield* findSession(accounts, key.accountId);
+      if (!lookup.found) {
+        yield* updateState((current) => failSend(current, key, clientMessageId, lookup.notice));
+        return;
+      }
+      const { token } = lookup.session;
+      const answer = yield* server
+        .sendMessage(token, key.workspaceId, key.channelId, { clientMessageId, text })
+        .pipe(Effect.result);
+      if (Result.isSuccess(answer)) {
+        const saved = { ...key, token, clientMessageId, message: answer.success.message };
+        const step = yield* modifyState((current) => finishSavedSend(current, saved));
+        if (step.kind === "shown") {
+          if (step.reload !== undefined) {
+            yield* Effect.forkIn(runNewestLoad(step.reload), scope);
+          }
+          return;
+        }
+        yield* runNewestLoad(step.load);
+        yield* updateState((current) => finishSavedSendAfterLoad(current, saved, step.load.load));
+        return;
+      }
+      const failure = answer.failure;
+      yield* Effect.logWarning(`Sending a message failed: ${describeFailure(failure)}`);
+      if (yield* repairAfter(key, token, failure)) {
+        return;
+      }
+      yield* updateState((current) => failSend(current, key, clientMessageId, problemFor(failure)));
+      if (failure instanceof WorkspaceActionNotAllowed) {
+        // The person is not in the channel (any more): the channels view
+        // learns it, and the window offers Join.
+        yield* channels.refresh;
+      }
+    });
+
   const send = (accountId: string, workspaceId: string, channelId: string, text: string) =>
     Effect.gen(function* () {
       yield* setNotice(null);
@@ -290,56 +337,26 @@ const makeMessages = Effect.gen(function* () {
         );
         return;
       }
-      const { clientMessageId } = started;
-      const lookup = yield* findSession(accounts, accountId);
-      if (!lookup.found) {
-        yield* updateState((current) => failSend(current, key, clientMessageId, lookup.notice));
+      yield* runSend(started);
+    });
+
+  const retryUnsent = (accountId: string, workspaceId: string, channelId: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "send a message again"))) {
         return;
       }
-      const { token } = lookup.session;
-      const answer = yield* server
-        .sendMessage(token, workspaceId, channelId, { clientMessageId, text })
-        .pipe(Effect.result);
-      if (Result.isSuccess(answer)) {
-        const { message, latestSequence } = answer.success;
-        const saved = (current: MessagesState) =>
-          finishSend(addMessages(current, key, [message], latestSequence), key, clientMessageId);
-        // When the message continues the loaded run (or nothing is loaded),
-        // it shows and the text box clears at once.
-        const addedAtOnce = yield* Ref.modify(state, (current) =>
-          isTarget(current, key, token) && leavesGap(current, key, message.sequence)
-            ? ([false, current] as const)
-            : ([true, saved(current)] as const),
+      const started = yield* modifyState((current) => startRetry(current, key));
+      if (started === undefined) {
+        // Usually a load showed the message saved just before the click
+        // arrived: there is nothing left to send.
+        yield* Effect.logInfo(
+          "The window asked to send a message again, but none had failed in that channel; nothing was done.",
         );
-        if (addedAtOnce) {
-          yield* publish;
-          // Others may have posted too: the newest page loads afterwards,
-          // without holding up the send.
-          if (isTarget(yield* Ref.get(state), key, token)) {
-            yield* Effect.forkIn(reloadNewest, scope);
-          }
-          return;
-        }
-        // Others posted since the last load, so the message alone would
-        // replace the list (see `addMessages`): the newest page, which holds
-        // it, loads first. If that load fails, or another channel is on
-        // screen by then, the message is saved all the same, and
-        // `addMessages` decides what the list shows.
-        yield* reloadNewest;
-        yield* updateState(saved);
         return;
       }
-      const failure = answer.failure;
-      yield* Effect.logWarning(`Sending a message failed: ${describeFailure(failure)}`);
-      if (yield* repairAfter(key, token, failure)) {
-        return;
-      }
-      yield* updateState((current) => failSend(current, key, clientMessageId, problemFor(failure)));
-      if (failure instanceof WorkspaceActionNotAllowed) {
-        // The person is not in the channel (any more): the channels view
-        // learns it, and the window offers Join.
-        yield* channels.refresh;
-      }
+      yield* runSend(started);
     });
 
   const openLink = (url: string) =>
@@ -365,7 +382,7 @@ const makeMessages = Effect.gen(function* () {
   yield* channels.follow(channelChanged);
   yield* channelChanged;
 
-  return Messages.of({ view, refresh, loadOlder, send, openLink });
+  return Messages.of({ view, refresh, loadOlder, send, retryUnsent, openLink });
 });
 
 export class Messages extends Context.Service<
@@ -382,9 +399,9 @@ export class Messages extends Context.Service<
     loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
      * Sends `text` to the channel on screen, as its unsent message until the
-     * server saves it. The same text again after a failure is a retry with
-     * the same `clientMessageId`. A send while one is out in that channel
-     * does nothing.
+     * server saves it. The same text again after a failure reuses its
+     * `clientMessageId`. A send while one is out in that channel does
+     * nothing.
      */
     send(
       accountId: string,
@@ -392,6 +409,13 @@ export class Messages extends Context.Service<
       channelId: string,
       text: string,
     ): Effect.Effect<void>;
+    /**
+     * Sends the channel's failed unsent message again, with its own text and
+     * `clientMessageId`, so it is saved at most once. Does nothing when the
+     * channel has no failed message, such as when a load has just shown it
+     * saved.
+     */
+    retryUnsent(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /** Opens a link from a message in the system browser, if `safeLinkUrl` allows it. */
     openLink(url: string): Effect.Effect<void>;
   }

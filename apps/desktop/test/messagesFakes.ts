@@ -10,6 +10,8 @@ import { ServerApi } from "../src/main/ServerApi.ts";
 import {
   type FakeServer,
   isActiveMember,
+  json,
+  notFound,
   requestUrl,
   scheme,
   settle,
@@ -44,14 +46,6 @@ export interface FakeMessage {
   readonly text: string;
   readonly createdAt: string;
 }
-
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
-
-const notFound = (tag: string) => json(404, { _tag: tag, message: "Not found." });
 
 const decodeSend = Schema.decodeUnknownOption(Schema.fromJsonString(SendMessageRequest));
 

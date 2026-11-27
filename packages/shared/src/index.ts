@@ -31,14 +31,12 @@ export {
   channelMessagesPath,
   Message,
   MessageAuthor,
-  MessageId,
   MessagePage,
   messagePageMaxLimit,
   messagePageSize,
   messagesAfterPath,
   messagesBeforePath,
   MessageSent,
-  MessageSequence,
   MessageText,
   SendMessageRequest,
 } from "./Messages.ts";
@@ -92,7 +90,6 @@ export {
 export {
   ChannelMessagesView,
   type ChannelMessagesViewEncoded,
-  MessageAuthorView,
   MessagesView,
   type MessagesViewEncoded,
   MessageView,

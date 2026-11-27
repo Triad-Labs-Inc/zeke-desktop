@@ -1,7 +1,7 @@
 import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { formatTime, initials, layoutMessages } from "../lib/messageGroups.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
-import { type ChannelMessages, type MessagesController, messagesOf } from "../lib/useMessages.ts";
+import { type MessagesController, type MessagesOnScreen, messagesOf } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { MessageText } from "./message-text.tsx";
@@ -15,7 +15,7 @@ import { Button } from "./ui/button.tsx";
  * A view about another channel (the main process has not replaced it yet)
  * counts as loading, so it never shows another channel's messages.
  */
-export function ChannelMessages({
+export function MessagePane({
   entry,
   channel,
   messages,
@@ -150,7 +150,7 @@ function MessageList({
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
-  view: ChannelMessages;
+  view: MessagesOnScreen;
   messages: MessagesController;
 }) {
   const scroller = useRef<HTMLElement>(null);
@@ -277,7 +277,7 @@ function OlderMessages({
   channel,
   onLoad,
 }: {
-  view: ChannelMessages;
+  view: MessagesOnScreen;
   channel: ChannelEntry;
   onLoad: () => Promise<unknown>;
 }) {

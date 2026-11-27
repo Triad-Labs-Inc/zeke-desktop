@@ -108,6 +108,31 @@ describe("Messages IPC handlers", () => {
     }),
   );
 
+  it.effect("send a failed message again with the window's arguments, carrying no text", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const [failed, retried] = yield* withHandlers(world, (handlers) =>
+        Effect.gen(function* () {
+          const onScreen = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+          world.server.mode = "down";
+          const afterFailure = yield* handlers[IpcChannel.sendMessage]({
+            ...onScreen,
+            text: "Again",
+          });
+          world.server.mode = "up";
+          return [afterFailure, yield* handlers[IpcChannel.retryUnsentMessage](onScreen)] as const;
+        }),
+      );
+      assert.strictEqual(failed.channel?.unsent?.status, "failed");
+      assert.isNull(retried.channel?.unsent);
+      assert.strictEqual(posts(world).length, 2);
+      assert.deepStrictEqual(
+        messageRoutes.messagesOf(general.id).map((message) => message.text),
+        ["Hello", "Again"],
+      );
+    }),
+  );
+
   it.effect("refuse bad arguments before anything is sent or opened", () =>
     Effect.gen(function* () {
       const { world, engine, general } = adaWorld();
@@ -132,6 +157,9 @@ describe("Messages IPC handlers", () => {
           }
           for (const input of [undefined, { ...onScreen, channelId: 1 }, "older"]) {
             yield* handlers[IpcChannel.loadOlderMessages](input);
+          }
+          for (const input of [undefined, { ...onScreen, channelId: "not-a-uuid" }, "again"]) {
+            yield* handlers[IpcChannel.retryUnsentMessage](input);
           }
           for (const input of [
             undefined,

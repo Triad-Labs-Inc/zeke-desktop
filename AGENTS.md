@@ -386,27 +386,21 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 
 ### Messages on the server
 
-- People in a channel read and post. An owner, admin or member who sees a
-  public channel without being in it reads it and must join to post: 403
-  `WorkspaceActionNotAllowed`. Everyone else gets `ChannelNotFound`. The
-  rules are `canReadChannel` and `canPostInChannel`; every operation in
+- Reading and posting are decided from the `ChannelAccess` by
+  `canReadChannel` and `canPostInChannel`: someone who sees a public
+  channel without being in it reads it, and a post gets 403
+  `WorkspaceActionNotAllowed`. Every operation in
   `packages/db/src/messages.ts` takes a `ChannelAccess`.
-- A send runs `lockChannel`: the sender's member row, then the channel
-  row, then it reads and inserts `messages` of that channel. Why the
-  sequence is given out that way, and not by a Postgres sequence, is in
-  `sendMessage`'s doc in `packages/db/src/messages.ts`.
-- The `clientMessageId` makes a send happen once: the same id, author and
-  channel answers the saved message, and the retry's text is ignored.
-- Text is stored exactly as typed. Its length is counted in UTF-16 code
-  units, as the window counts it, and NUL and lone surrogates are refused
+- A send locks the sender's member row, then the channel row, and gives
+  out the next sequence under that lock, in the insert's transaction
+  (`sendMessage` in `packages/db/src/messages.ts` says why). The
+  `clientMessageId` makes a send happen once.
+- Length is counted in UTF-16 code units, as the window counts it
   (`packages/shared/src/messageText.ts`).
 - The send route is the one body over 4 KiB: 64 KiB, because 10,000 code
   units written as `\uXXXX` escapes are 60,000 bytes.
-- Never log message text: not in a log line, a span attribute or an error.
-  `apps/server/test/messages.test.ts` checks the captured logs.
-- Messages are only added, and survive their author leaving: there is no
-  foreign key to `channel_members` or `workspace_members`, and the author
-  becomes null only when the account is deleted.
+- Never log message text; `apps/server/test/messages.test.ts` checks the
+  captured logs.
 
 ### Sign-in in the desktop app
 
@@ -576,49 +570,25 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
 
 `Messages` (`src/main/messages`) follows the channel on screen through
 `Channels.follow`, with the channels' rules: only a `signed-in` account's
-token, actions that name the channel and do nothing once it is off
-screen, late answers dropped, a failed load kept as "unreachable", and a
-401 handed to `Accounts`. `messageLists.ts` holds its rules.
+token, actions that name the channel, late answers dropped, a failed load
+kept as "unreachable", and a 401 handed to `Accounts`. The traps, each
+explained in the file named:
 
-- Messages from the server enter the state only through `addMessages`,
-  whatever the source: a page, a send's answer, and later live delivery
-  and a local cache. It keeps one run with no gap and no duplicate, and
-  clears an unsent message once the server shows it saved. Feed new
-  sources through it; do not add a second way in.
-- Nothing is live yet. The newest page loads when the channel on screen
-  changes, after a send, and when the window gets focus; a page that does
-  not reach back to the loaded run replaces it. Catching up with the
-  `after` route, once there is a local cache, replaces that rule.
-- The main process, not the window, makes the `clientMessageId`. A
-  failed send stays as the channel's unsent message; sending the same text
-  again reuses its id, so the server saves it once. From the moment a
-  message is sent until it is saved or has failed, the main process owns
-  its text: the text box forgets its draft, shows the unsent text, and
-  empties once the unsent message is cleared, however that happened.
-- A token the server answered 401 for is not loaded with again by itself:
-  checking the account makes the token leave and come back, which would
-  otherwise loop. The window's refresh and the person's actions still
-  use it.
-- Links: the window draws a link only when `safeLinkUrl` allows it, and
-  `openLink` asks it again before the system browser opens it. A
-  `mailto:` link may carry only `subject`, `body`, `cc` and `bcc`.
-- Never log a message's text or a link: log lines are fixed sentences
-  with at most a failure's name, and `test/Messages.test.ts` checks the
-  captured logs.
-
-The window (`components/message-list.tsx`, `message-composer.tsx`,
-`lib/useMessages.ts`):
-
-- Message text reaches the screen only through `MessageText`, with the
-  stable `openLink` of `useMessages`. Never as HTML, a class or a style.
-- Every push carries fresh objects, so each row is a `memo` component
-  whose props are the plain values it draws, never the message object.
-  Keep it so when adding a field to a row; the `messageListPerformance`
-  test counts the rows a push renders.
-- There is no virtual list: rows set `content-visibility: auto`. When
-  older messages arrive above, the list moves `scrollTop` by the added
-  height itself, and turns Chromium's scroll anchoring off
-  (`overflow-anchor: none`) so the two do not both move it.
+- Messages from the server enter the state only through `addMessages`;
+  feed a new source through it (`messageLists.ts`).
+- Nothing is live yet: the newest page loads when the channel on screen
+  changes, after a send, and when the window gets focus (`Messages.ts`).
+- From send until saved or failed, the main process owns a message's text
+  and makes its `clientMessageId`. Try again is its own request,
+  `retryUnsentMessage`, which carries no text and reuses the id
+  (`messageLists.ts`, `message-composer.tsx`).
+- A link opens only if `safeLinkUrl` allows it, asked in the window and
+  again in the main process (`messageLinks.ts`).
+- Never log a message's text or a link; `test/Messages.test.ts` checks
+  the captured logs.
+- Message text reaches the page only through `MessageText`, never as
+  HTML; rows are `memo` components of plain values, with no virtual list
+  (`message-list.tsx`).
 
 ### Guests
 

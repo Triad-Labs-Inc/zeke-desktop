@@ -66,7 +66,6 @@ export {
   type ChannelMessagePage,
   listMessagesAfter,
   listMessagesBefore,
-  type MessageAuthorDetails,
   sendMessage,
   type SentMessage,
 } from "./messages.ts";

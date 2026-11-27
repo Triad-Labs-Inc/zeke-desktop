@@ -3,10 +3,11 @@ import {
   messageMaxLength,
   messageTextProblem,
 } from "@zeke/shared/messageText";
+import type { UnsentMessageView } from "@zeke/shared";
 import { LoaderCircleIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 import type { ChannelEntry } from "../lib/useChannels.ts";
-import { draftKey, type MessagesController, messagesOf } from "../lib/useMessages.ts";
+import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { Button } from "./ui/button.tsx";
 import { Textarea } from "./ui/textarea.tsx";
@@ -17,7 +18,7 @@ const showCountFrom = 9_000;
 /** The text the main process holds for this channel, and what it is doing with it. */
 interface HeldText {
   readonly text: string | null;
-  readonly status: "sending" | "failed" | null;
+  readonly status: UnsentMessageView["status"] | null;
 }
 
 /**
@@ -35,11 +36,15 @@ interface HeldText {
  *   box empties, however the main process learnt it (the send's answer, or
  *   a later load that found it). When it fails, the box shows it again,
  *   also after the person left the channel and came back, with why and
- *   "Try again", which sends the same text again: the main process then
- *   sends it with the same send-once id, so it is never posted twice.
- *   Changed text is a new message.
+ *   "Try again".
+ * - Try again, and Enter or Send while the box holds exactly the failed
+ *   text, ask the main process to send its failed message again
+ *   (`retryUnsentMessage`), which carries no text: the main process sends
+ *   the message it holds with its send-once id, so it is never posted
+ *   twice, and does nothing when a load has just shown it saved. Changed
+ *   text is a new message (`sendMessage`).
  * - What was typed and not sent is kept per channel while the app runs
- *   (`MessagesController.drafts`).
+ *   (`MessagesController.draftOf`).
  */
 export function MessageComposer({
   entry,
@@ -50,12 +55,14 @@ export function MessageComposer({
   channel: ChannelEntry;
   messages: MessagesController;
 }) {
-  const key = draftKey(entry, channel);
-  const [text, setText] = useState(() => messages.drafts.get(key) ?? "");
+  const [text, setText] = useState(() => messages.draftOf(entry, channel));
   // The text this box handed to the main process, until the call answers.
   // It covers the moment before the main process's first view of the send
   // arrives: without it, a second Enter then could send the text again.
   const [handedOver, setHandedOver] = useState<string | null>(null);
+  // The text of the last send from this box whose call has answered, until
+  // the rule below has looked at it.
+  const [settled, setSettled] = useState<string | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const problemId = useId();
@@ -86,16 +93,23 @@ export function MessageComposer({
       setText(held.text);
     }
   }
+  // Once a send from this box has answered, the box empties if it still
+  // shows the text sent and the main process holds nothing unsent for this
+  // channel: the message was saved. This does not depend on the rule
+  // above having seen the send, which it cannot when the first view about
+  // this channel is the send's own answer.
+  if (settled !== null && handedOver === null) {
+    setSettled(null);
+    if (view !== undefined && view.unsent === null && text === settled) {
+      setText("");
+    }
+  }
 
   const changeText = (next: string) => {
     setText(next);
     // Drafts hold only what the person typed: the text the main process
     // holds comes back from it, and must not outlive it in a draft.
-    if (next === "" || next === held.text) {
-      messages.drafts.delete(key);
-    } else {
-      messages.drafts.set(key, next);
-    }
+    messages.setDraft(entry, channel, next === held.text ? "" : next);
   };
 
   const shownText = busy && held.text !== null ? held.text : text;
@@ -110,13 +124,20 @@ export function MessageComposer({
     }
     const sent = text;
     setHandedOver(sent);
-    messages.drafts.delete(key);
+    messages.setDraft(entry, channel, "");
     // Send moves focus to its button, which turns off: the box takes it
     // back, so the person can write the next message.
     textarea.current?.focus();
-    return messages
-      .act(() => window.zeke.sendMessage(entry.accountId, entry.workspace.id, channel.id, sent))
-      .finally(() => setHandedOver(null));
+    // The failed text unchanged is the same message: the main process
+    // sends the one it holds again. See the top of this file.
+    const call =
+      failed !== null
+        ? () => window.zeke.retryUnsentMessage(entry.accountId, entry.workspace.id, channel.id)
+        : () => window.zeke.sendMessage(entry.accountId, entry.workspace.id, channel.id, sent);
+    return messages.act(call).finally(() => {
+      setHandedOver(null);
+      setSettled(sent);
+    });
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {

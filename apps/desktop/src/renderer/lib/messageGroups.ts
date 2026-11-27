@@ -1,12 +1,13 @@
 import type { MessageViewEncoded } from "@zeke/shared";
+import { windowLocale } from "./days.ts";
 
 /**
  * How the message list lays out its messages: which ones start a group,
  * where a day separator goes, and how days, times and initials read. Pure
  * functions, so they are tested with a fixed clock and time zone.
  *
- * Days and times use this computer's time zone and, unless a test passes
- * one, its locale.
+ * Days and times use this computer's time zone, and the window's locale
+ * (`windowLocale` in `days.ts` says why).
  */
 
 /** A message more than this long after the one before it starts a new group. */
@@ -38,7 +39,6 @@ const dayNumber = (date: Date) =>
 export function layoutMessages(
   messages: ReadonlyArray<MessageViewEncoded>,
   now: Date = new Date(),
-  locale?: string,
 ): MessageLayout[] {
   const layout: MessageLayout[] = [];
   let previous: { message: MessageViewEncoded; time: number; day: number } | undefined;
@@ -57,7 +57,7 @@ export function layoutMessages(
     layout.push({
       message,
       startsGroup,
-      dayLabel: newDay ? dayLabel(sentAt, now, locale) : null,
+      dayLabel: newDay ? dayLabel(sentAt, now) : null,
     });
     previous = { message, time, day };
   }
@@ -65,29 +65,26 @@ export function layoutMessages(
 }
 
 // Making an `Intl.DateTimeFormat` is slow next to using one, and a long
-// list formats thousands of times, so each format is made once per locale.
+// list formats thousands of times, so each format is made once, on first
+// use: a format keeps the time zone it was made in, and tests set theirs
+// after the imports.
 const formats = new Map<string, Intl.DateTimeFormat>();
 
-function formatFor(
-  name: string,
-  locale: string | undefined,
-  options: Intl.DateTimeFormatOptions,
-): Intl.DateTimeFormat {
-  const key = `${name} ${locale ?? ""}`;
-  let format = formats.get(key);
+const formatFor = (name: string, options: Intl.DateTimeFormatOptions) => {
+  let format = formats.get(name);
   if (format === undefined) {
-    format = new Intl.DateTimeFormat(locale, options);
-    formats.set(key, format);
+    format = new Intl.DateTimeFormat(windowLocale, options);
+    formats.set(name, format);
   }
   return format;
-}
+};
 
 /**
  * The separator for the day of `date`: "Today", "Yesterday", else the
- * weekday and date as the locale writes them ("Monday, 23 November"), with
- * the year when it is not this year.
+ * weekday and date ("Monday 23 November"), with the year when it is not
+ * this year.
  */
-export function dayLabel(date: Date, now: Date, locale?: string): string {
+export function dayLabel(date: Date, now: Date): string {
   const day = dayNumber(date);
   if (day === dayNumber(now)) {
     return "Today";
@@ -97,8 +94,8 @@ export function dayLabel(date: Date, now: Date, locale?: string): string {
     return "Yesterday";
   }
   return date.getFullYear() === now.getFullYear()
-    ? formatFor("day", locale, { weekday: "long", day: "numeric", month: "long" }).format(date)
-    : formatFor("day-year", locale, {
+    ? formatFor("day", { weekday: "long", day: "numeric", month: "long" }).format(date)
+    : formatFor("day-year", {
         weekday: "long",
         day: "numeric",
         month: "long",
@@ -106,9 +103,9 @@ export function dayLabel(date: Date, now: Date, locale?: string): string {
       }).format(date);
 }
 
-/** The time of an ISO 8601 instant, in hours and minutes as the locale writes them. */
-export function formatTime(iso: string, locale?: string): string {
-  return formatFor("time", locale, { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+/** The time of an ISO 8601 instant, in hours and minutes ("9:41", "17:05"). */
+export function formatTime(iso: string): string {
+  return formatFor("time", { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
 }
 
 /**

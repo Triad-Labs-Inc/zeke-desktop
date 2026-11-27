@@ -20,9 +20,8 @@ import type { ChannelKey, ChannelOnScreen } from "../channels/channelLists.ts";
  * server enter the state through {@link addMessages} and nothing else,
  * whatever their source: a loaded page, the answer to a send, and later
  * the live feed and the local cache. It is the one place that keeps the
- * list in order, free of duplicates and without a gap, that keeps
- * `latestSequence` from going backwards, and that clears an unsent message
- * once the server shows it saved.
+ * list in order, free of duplicates and without a gap, and that clears an
+ * unsent message once the server shows it saved.
  *
  * Rules:
  *
@@ -49,8 +48,11 @@ import type { ChannelKey, ChannelOnScreen } from "../channels/channelLists.ts";
  * - A message being sent is the channel's unsent message, kept per channel
  *   (account, workspace and channel), at most {@link maxUnsentMessages}.
  *   One send at a time per channel. A failed one keeps its text and its
- *   `clientMessageId`; sending the same text again reuses the id, so the
- *   server saves it at most once.
+ *   `clientMessageId`. Trying again is its own request, which carries no
+ *   text ({@link startRetry}): it sends the failed message with its id, so
+ *   the server saves it at most once, and does nothing once a load showed
+ *   it saved. Sending the same text again also reuses the id, a second
+ *   line of defence.
  */
 
 /** The messages of the channel on screen. */
@@ -64,8 +66,6 @@ export interface ChannelMessages {
    * a change copies nothing (see {@link addMessages}).
    */
   readonly messages: ReadonlyArray<MessageViewEncoded>;
-  /** The channel's latest sequence, as far as the server said; 0 for none. */
-  readonly latestSequence: number;
   /** Whether older messages exist before the first one loaded. */
   readonly hasOlder: boolean;
   readonly olderStatus: OlderMessagesStatus;
@@ -130,7 +130,7 @@ export const isOnScreen = (state: MessagesState, key: ChannelKey) =>
  * Whether `key` is still the channel on screen, loaded with `token`: an
  * action's follow-up applies only then.
  */
-export const isTarget = (state: MessagesState, key: ChannelKey, token: string) =>
+const isTarget = (state: MessagesState, key: ChannelKey, token: string) =>
   isOnScreen(state, key) && state.channel?.target.token === token;
 
 /**
@@ -138,7 +138,7 @@ export const isTarget = (state: MessagesState, key: ChannelKey, token: string) =
  * loaded run, so that {@link addMessages} would replace the run with it:
  * only while `key` is on screen with messages loaded.
  */
-export const leavesGap = (state: MessagesState, key: ChannelKey, sequence: number) => {
+const leavesGap = (state: MessagesState, key: ChannelKey, sequence: number) => {
   const last = isOnScreen(state, key) ? state.channel?.messages.at(-1)?.sequence : undefined;
   return last !== undefined && sequence > last + 1;
 };
@@ -195,7 +195,6 @@ export const followChannel = (
         target,
         status: target.token === undefined || isRefused ? "unreachable" : "loading",
         messages: [],
-        latestSequence: 0,
         hasOlder: false,
         olderStatus: "idle",
         load: undefined,
@@ -254,7 +253,6 @@ export const finishNewestLoad = (
     },
     channel.target,
     page.messages,
-    page.latestSequence,
   );
   // `hasMore` says whether messages exist before this page, so it is the
   // run's `hasOlder` only when the page holds the oldest loaded message.
@@ -316,7 +314,6 @@ export const finishOlderLoad = (
     { ...state, channel: { ...channel, olderLoad: undefined, olderStatus: "idle" } },
     channel.target,
     outcome.page.messages,
-    outcome.page.latestSequence,
   );
   if (added.channel === undefined) {
     return added;
@@ -389,16 +386,14 @@ const mergeRuns = (
 
 /**
  * The one way messages from the server enter the state; see the top of
- * this file. `messages` are messages of the channel `key`, in any order,
- * and `latestSequence` is the channel's latest sequence when the server
- * answered.
+ * this file. `messages` are messages of the channel `key`, in any order.
  *
  * - While `key` is the channel on screen, they join the loaded run: merged
  *   when they overlap it or continue it. When they are all newer and leave
  *   a gap after it, they replace it (older messages then exist), and an
  *   older page's load still out is forgotten, since its answer would no
  *   longer join the run. Messages older than the run with a gap before it
- *   are left out. `latestSequence` never goes backwards.
+ *   are left out.
  * - Whatever channel is on screen, an unsent message of `key` whose
  *   `clientMessageId` one of them has, written by this account, is saved:
  *   it is no longer unsent. So a message whose answer was lost is cleared
@@ -408,7 +403,6 @@ export const addMessages = (
   state: MessagesState,
   key: ChannelKey,
   messages: ReadonlyArray<Message>,
-  latestSequence: number,
 ): MessagesState => {
   const ownClientIds = new Set(
     messages
@@ -434,13 +428,12 @@ export const addMessages = (
       previous = message.sequence;
     }
   }
-  const latest = Math.max(channel.latestSequence, latestSequence, previous);
   const first = incoming[0]?.sequence;
   const last = incoming.at(-1)?.sequence;
   const loadedFirst = channel.messages[0]?.sequence;
   const loadedLast = channel.messages.at(-1)?.sequence;
   if (first === undefined || last === undefined) {
-    return { ...next, channel: { ...channel, latestSequence: latest } };
+    return next;
   }
   if (loadedFirst === undefined || loadedLast === undefined) {
     // Sequences start at 1 with no gaps, so older messages exist exactly
@@ -448,7 +441,7 @@ export const addMessages = (
     // `hasMore`) overrides this in `finishNewestLoad` and `finishOlderLoad`.
     return {
       ...next,
-      channel: { ...channel, messages: incoming, latestSequence: latest, hasOlder: first > 1 },
+      channel: { ...channel, messages: incoming, hasOlder: first > 1 },
     };
   }
   if (first > loadedLast + 1) {
@@ -457,7 +450,6 @@ export const addMessages = (
       channel: {
         ...channel,
         messages: incoming,
-        latestSequence: latest,
         hasOlder: true,
         olderLoad: undefined,
         olderStatus: "idle",
@@ -465,16 +457,9 @@ export const addMessages = (
     };
   }
   if (last < loadedFirst - 1) {
-    return { ...next, channel: { ...channel, latestSequence: latest } };
+    return next;
   }
-  return {
-    ...next,
-    channel: {
-      ...channel,
-      messages: mergeRuns(channel.messages, incoming),
-      latestSequence: latest,
-    },
-  };
+  return { ...next, channel: { ...channel, messages: mergeRuns(channel.messages, incoming) } };
 };
 
 /** The unsent message of `key`, if any. */
@@ -524,6 +509,93 @@ export const startSend = (
       ),
     },
   ];
+};
+
+/**
+ * Sends the failed unsent message of `key` again, with its own text and
+ * id, and returns the send to run. `undefined` when `key` has no failed
+ * message: none (a load showed it saved, so a retry that lost that race
+ * does nothing), or one being sent already.
+ */
+export const startRetry = (
+  state: MessagesState,
+  key: ChannelKey,
+): readonly [StartedSend | undefined, MessagesState] => {
+  const current = unsentOf(state, key);
+  if (current?.status !== "failed") {
+    return [undefined, state];
+  }
+  return startSend(state, key, current.text, current.clientMessageId);
+};
+
+/** A send the server saved: the message it answered with, for `key`, sent with `token`. */
+export interface SavedSend extends ChannelKey {
+  readonly token: string;
+  readonly clientMessageId: string;
+  readonly message: Message;
+}
+
+/**
+ * What `Messages` does after {@link finishSavedSend}:
+ *
+ * - `shown`: the message is in the list and no longer unsent; run
+ *   `reload`, if any, without waiting for it, since others may have posted
+ *   too.
+ * - `loadFirst`: others posted since the last load, so the message alone
+ *   would replace the list (see {@link addMessages}). Run `load`, which
+ *   holds it, then {@link finishSavedSendAfterLoad}.
+ */
+export type SavedSendStep =
+  | { readonly kind: "shown"; readonly reload: StartedMessagesLoad | undefined }
+  | { readonly kind: "loadFirst"; readonly load: StartedMessagesLoad };
+
+/** The message of `send` added, and its unsent message cleared. */
+const addSaved = (state: MessagesState, send: SavedSend) =>
+  finishSend(addMessages(state, send, [send.message]), send, send.clientMessageId);
+
+/**
+ * Records that the server saved `send`, and says what to do next (see
+ * {@link SavedSendStep}). When the message continues the loaded run, or
+ * its channel is no longer on screen with that token, it is added at once
+ * and the text box clears.
+ */
+export const finishSavedSend = (
+  state: MessagesState,
+  send: SavedSend,
+): readonly [SavedSendStep, MessagesState] => {
+  const onScreen = isTarget(state, send, send.token);
+  if (onScreen && leavesGap(state, send, send.message.sequence)) {
+    const [load, loading] = startNewestLoad(state);
+    if (load !== undefined) {
+      return [{ kind: "loadFirst", load }, loading];
+    }
+  }
+  const saved = addSaved(state, send);
+  if (!onScreen) {
+    return [{ kind: "shown", reload: undefined }, saved];
+  }
+  const [reload, reloading] = startNewestLoad(saved);
+  return [{ kind: "shown", reload }, reloading];
+};
+
+/**
+ * After the `load` that {@link finishSavedSend} asked for has finished,
+ * well or not: the message is saved, so it is no longer unsent. It is added
+ * as `addMessages` decides, unless a newer load of the newest page is still
+ * out: that load superseded `load`, whose answer was dropped, and it holds
+ * the message, so adding it now would only shrink the list to that one
+ * message until the newer answer lands.
+ */
+export const finishSavedSendAfterLoad = (
+  state: MessagesState,
+  send: SavedSend,
+  load: number,
+): MessagesState => {
+  const loadOut = isOnScreen(state, send) ? state.channel?.load : undefined;
+  if (loadOut !== undefined && loadOut !== load) {
+    return finishSend(state, send, send.clientMessageId);
+  }
+  return addSaved(state, send);
 };
 
 /** The send of `clientMessageId` to `key` was saved: it is no longer unsent. */

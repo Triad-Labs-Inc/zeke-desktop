@@ -38,6 +38,25 @@ describe("safeLinkUrl", () => {
     }
   });
 
+  it("refuses a mailto link a mail program could split differently from the URL parser", () => {
+    for (const text of [
+      // A fragment, which a mail program may read as part of the query.
+      "mailto:a@zeke.example#?attach=1",
+      "mailto:a@zeke.example?subject=x#&attach=y",
+      // A second "?".
+      "mailto:a@zeke.example?subject=x?attach=y",
+      // An encoded "?", "&" or "#" in the address, in either case.
+      "mailto:a%3Fattach=x@zeke.example",
+      "mailto:a%3fattach=x@zeke.example",
+      "mailto:a%26attach=x@zeke.example",
+      "mailto:a%23attach=x@zeke.example",
+    ]) {
+      assert.isUndefined(safeLinkUrl(text), text);
+    }
+    // Encoded characters in the query are text in the subject or body.
+    assert.isDefined(safeLinkUrl("mailto:a@zeke.example?subject=Why%3F%20Q%26A"));
+  });
+
   it("returns a look-alike host in its plain ASCII form", () => {
     // The Cyrillic "а" turns into punycode, so the address shows what it is.
     assert.strictEqual(safeLinkUrl("https://exаmple.com"), "https://xn--exmple-4nf.com/");

@@ -6,6 +6,8 @@ import {
   failSend,
   finishNewestLoad,
   finishOlderLoad,
+  finishSavedSend,
+  finishSavedSendAfterLoad,
   finishSend,
   followChannel,
   forgetChannel,
@@ -17,6 +19,7 @@ import {
   refuseToken,
   startNewestLoad,
   startOlderLoad,
+  startRetry,
   startSend,
 } from "../src/main/messages/messageLists.ts";
 
@@ -155,7 +158,6 @@ describe("finishNewestLoad", () => {
     });
     expect(sequencesOf(merged)).toEqual(range(51, 110).map((candidate) => candidate.sequence));
     expect(merged.channel?.hasOlder).toBe(true);
-    expect(merged.channel?.latestSequence).toBe(110);
     const [next, continuing] = startNewestLoad(merged);
     const continued = finishNewestLoad(continuing, next?.load ?? 0, {
       kind: "loaded",
@@ -230,23 +232,18 @@ describe("older pages", () => {
 describe("addMessages", () => {
   it("keeps the list ascending and free of duplicates, whatever order they come in", () => {
     const loaded = loadedWith(page(range(3, 5), 5, true));
-    const added = addMessages(loaded, general, [message(7), message(6), message(5), message(6)], 7);
+    const added = addMessages(loaded, general, [message(7), message(6), message(5), message(6)]);
     expect(sequencesOf(added)).toEqual([3, 4, 5, 6, 7]);
-  });
-
-  it("never lets the latest sequence go backwards", () => {
-    const loaded = loadedWith(page(range(1, 5), 9, false));
-    expect(addMessages(loaded, general, [message(4)], 4).channel?.latestSequence).toBe(9);
   });
 
   it("leaves out messages older than the run with a gap, and another channel's", () => {
     const loaded = loadedWith(page(range(10, 12), 12, true));
-    expect(sequencesOf(addMessages(loaded, general, [message(1)], 12))).toEqual([10, 11, 12]);
+    expect(sequencesOf(addMessages(loaded, general, [message(1)]))).toEqual([10, 11, 12]);
     expect(
-      sequencesOf(addMessages(loaded, design, [message(13, { channelId: design.channelId })], 13)),
+      sequencesOf(addMessages(loaded, design, [message(13, { channelId: design.channelId })])),
     ).toEqual([10, 11, 12]);
     expect(
-      sequencesOf(addMessages(loaded, general, [message(13, { channelId: design.channelId })], 13)),
+      sequencesOf(addMessages(loaded, general, [message(13, { channelId: design.channelId })])),
     ).toEqual([10, 11, 12]);
   });
 
@@ -255,12 +252,12 @@ describe("addMessages", () => {
     // brings sequence 60: sequences 1 to 59 exist before it.
     const [started, loading] = followChannel(noMessages, general);
     const failed = finishNewestLoad(loading, started?.load ?? 0, { kind: "failed" });
-    const sent = addMessages(failed, general, [message(60, { author: "ada" })], 60);
+    const sent = addMessages(failed, general, [message(60, { author: "ada" })]);
     expect(sequencesOf(sent)).toEqual([60]);
     expect(sent.channel?.hasOlder).toBe(true);
     expect(startOlderLoad(sent)[0]?.before).toBe(60);
     // The channel's very first message has nothing before it.
-    const first = addMessages(failed, general, [message(1, { author: "ada" })], 1);
+    const first = addMessages(failed, general, [message(1, { author: "ada" })]);
     expect(first.channel?.hasOlder).toBe(false);
   });
 
@@ -292,14 +289,11 @@ describe("addMessages", () => {
     const [send, sending] = startSend(noMessages, design, "Hi", uuid(9));
     const failed = failSend(sending, design, send?.clientMessageId ?? "", "No network.");
     // Someone else's message with the same id clears nothing.
-    const others = addMessages(failed, design, [message(1, { clientMessageId: uuid(9) })], 1);
+    const others = addMessages(failed, design, [message(1, { clientMessageId: uuid(9) })]);
     expect(others.unsent).toHaveLength(1);
-    const saved = addMessages(
-      failed,
-      design,
-      [message(1, { author: "ada", clientMessageId: uuid(9), channelId: design.channelId })],
-      1,
-    );
+    const saved = addMessages(failed, design, [
+      message(1, { author: "ada", clientMessageId: uuid(9), channelId: design.channelId }),
+    ]);
     expect(saved.unsent).toEqual([]);
   });
 });
@@ -354,6 +348,106 @@ describe("unsent messages", () => {
     expect(
       forgetWorkspace(state, "ada", general.workspaceId).unsent.map((entry) => entry.text),
     ).toEqual(["C"]);
+  });
+});
+
+describe("startRetry", () => {
+  it("sends the failed message again with its own text and id", () => {
+    const [, sending] = startSend(loadedWith(page([], 0, false)), general, "Hello", uuid(1));
+    const failed = failSend(sending, general, uuid(1), "No network.");
+    const [retry, retrying] = startRetry(failed, general);
+    expect([retry?.channelId, retry?.clientMessageId, retry?.text]).toEqual([
+      general.channelId,
+      uuid(1),
+      "Hello",
+    ]);
+    expect(messagesForView(retrying)?.unsent).toEqual({
+      text: "Hello",
+      status: "sending",
+      problem: null,
+    });
+  });
+
+  it("does nothing when no message failed: none, one being sent, or one a load showed saved", () => {
+    const loaded = loadedWith(page([], 0, false));
+    expect(startRetry(loaded, general)).toEqual([undefined, loaded]);
+    const [, sending] = startSend(loaded, general, "Hello", uuid(1));
+    expect(startRetry(sending, general)[0]).toBeUndefined();
+    const failed = failSend(sending, general, uuid(1), "No network.");
+    // The send was saved after all, and a load found it before the retry came.
+    const saved = addMessages(failed, general, [
+      message(1, { author: "ada", clientMessageId: uuid(1) }),
+    ]);
+    expect(startRetry(saved, general)).toEqual([undefined, saved]);
+    // Another channel's failed message is not this channel's.
+    expect(startRetry(failed, design)[0]).toBeUndefined();
+  });
+});
+
+/** `general` loaded with messages 1 to 3, and "Hi" being sent with `uuid(1)`. */
+const sendingHi = () => {
+  const [, sending] = startSend(loadedWith(page(range(1, 3), 3, false)), general, "Hi", uuid(1));
+  return sending;
+};
+/** The server's answer to that send: "Hi" saved at `sequence`. */
+const savedSend = (sequence: number) => ({
+  ...general,
+  clientMessageId: uuid(1),
+  message: message(sequence, { author: "ada", clientMessageId: uuid(1) }),
+});
+
+describe("finishSavedSend", () => {
+  it("shows a message that continues the list at once, and reloads after", () => {
+    const [step, next] = finishSavedSend(sendingHi(), savedSend(4));
+    expect(step.kind).toBe("shown");
+    expect(step.kind === "shown" ? step.reload?.load : undefined).toBe(next.channel?.load);
+    expect(sequencesOf(next)).toEqual([1, 2, 3, 4]);
+    expect(next.unsent).toEqual([]);
+  });
+
+  it("adds the message without a reload once its channel is no longer on screen", () => {
+    const [, other] = followChannel(sendingHi(), design);
+    const [step, next] = finishSavedSend(other, savedSend(4));
+    expect(step).toEqual({ kind: "shown", reload: undefined });
+    expect(next.unsent).toEqual([]);
+  });
+
+  it("loads the newest page first when others posted, keeping the list and the text meanwhile", () => {
+    const [step, loading] = finishSavedSend(sendingHi(), savedSend(6));
+    expect(step.kind).toBe("loadFirst");
+    expect(sequencesOf(loading)).toEqual([1, 2, 3]);
+    expect(messagesForView(loading)?.unsent?.status).toBe("sending");
+    const load = step.kind === "loadFirst" ? step.load.load : 0;
+    const loaded = finishNewestLoad(loading, load, {
+      kind: "loaded",
+      page: page([...range(1, 5), savedSend(6).message], 6, false),
+    });
+    const done = finishSavedSendAfterLoad(loaded, savedSend(6), load);
+    expect(sequencesOf(done)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(done.unsent).toEqual([]);
+  });
+
+  it("adds the message alone when the load it waited for failed", () => {
+    const [step, loading] = finishSavedSend(sendingHi(), savedSend(6));
+    const load = step.kind === "loadFirst" ? step.load.load : 0;
+    const failed = finishNewestLoad(loading, load, { kind: "failed" });
+    const done = finishSavedSendAfterLoad(failed, savedSend(6), load);
+    expect(sequencesOf(done)).toEqual([6]);
+    expect(done.unsent).toEqual([]);
+  });
+
+  it("leaves the message to a newer load still out, so the list does not shrink to it", () => {
+    const [step, loading] = finishSavedSend(sendingHi(), savedSend(6));
+    const load = step.kind === "loadFirst" ? step.load.load : 0;
+    // The window gets focus: a newer load supersedes the one the send waits for.
+    const [, refreshing] = startNewestLoad(loading);
+    const superseded = finishNewestLoad(refreshing, load, {
+      kind: "loaded",
+      page: page(range(1, 6), 6, false),
+    });
+    const done = finishSavedSendAfterLoad(superseded, savedSend(6), load);
+    expect(sequencesOf(done)).toEqual([1, 2, 3]);
+    expect(done.unsent).toEqual([]);
   });
 });
 

@@ -65,6 +65,7 @@ export const IpcChannel = {
   refreshMessages: "messages:refresh",
   loadOlderMessages: "messages:load-older",
   sendMessage: "messages:send",
+  retryUnsentMessage: "messages:retry-unsent",
   openMessageLink: "messages:open-link",
   /** Main to window: the messages of the channel on screen, or the notice, changed. */
   messagesChanged: "messages:changed",
@@ -152,6 +153,7 @@ export const messagesChannels = [
   IpcChannel.refreshMessages,
   IpcChannel.loadOlderMessages,
   IpcChannel.sendMessage,
+  IpcChannel.retryUnsentMessage,
   IpcChannel.openMessageLink,
 ] as const;
 
@@ -359,16 +361,26 @@ export interface ZekeApi {
   ): Promise<MessagesViewEncoded>;
   /**
    * Sends `text` (Markdown, 1 to `messageMaxLength` characters, not only
-   * spaces; see `messageText.ts`) to the channel on screen. While it is
-   * out, and after it failed, it is `channel.unsent`. Sending the same text
-   * again after a failure is the retry: it can never post the message
-   * twice. A send while one is out in this channel does nothing.
+   * spaces; see `messageText.ts`) to the channel on screen as a new
+   * message. While it is out, and after it failed, it is `channel.unsent`.
+   * A send while one is out in this channel does nothing.
    */
   sendMessage(
     accountId: string,
     workspaceId: string,
     channelId: string,
     text: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * Try again: sends the channel's failed `channel.unsent` again. It
+   * carries no text, so it can only ever resend that message, with the id
+   * that makes the server save it at most once. It does nothing when there
+   * is none, such as when a load has just shown the message saved.
+   */
+  retryUnsentMessage(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
   ): Promise<MessagesViewEncoded>;
   /**
    * Opens a link from a message in the system browser, after the main

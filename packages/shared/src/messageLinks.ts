@@ -46,6 +46,22 @@ const typedScheme = /^([A-Za-z][A-Za-z0-9+.-]*):/;
  */
 const allowedMailtoParameters = new Set(["subject", "body", "cc", "bcc"]);
 
+/** A percent-encoded `?`, `&` or `#`, in any case. */
+const encodedQueryCharacter = /%(3f|26|23)/i;
+
+/**
+ * Whether the typed `mailto:` text splits into an address and a query in
+ * only one way: no `#`, at most one `?`, and no encoded `?`, `&` or `#`
+ * in the address. A mail program that splits the text differently from
+ * the URL parser could otherwise find an `attach` parameter the parameter
+ * check never saw, as in `mailto:a@b.example#?attach=x`,
+ * `mailto:a@b.example?subject=x?attach=y` or `mailto:a%3Fattach=x@b.example`.
+ */
+const isPlainMailto = (text: string) => {
+  const [address = "", ...queries] = text.split("?");
+  return !text.includes("#") && queries.length <= 1 && !encodedQueryCharacter.test(address);
+};
+
 /**
  * The normalised URL (`new URL(text).href`) when `text` may be opened as a
  * link, else `undefined`. See the top of this file for the rule. Refused:
@@ -54,8 +70,9 @@ const allowedMailtoParameters = new Set(["subject", "body", "cc", "bcc"]);
  * relative and protocol-relative text, `http(s)` text that does not start
  * with `scheme://` or has no host, a user name or password
  * (`https://google.com@evil.example` opens `evil.example`), a `mailto:`
- * query parameter other than those in {@link allowedMailtoParameters}, and
- * text longer than {@link linkUrlMaxLength}.
+ * query parameter other than those in {@link allowedMailtoParameters}, a
+ * `mailto:` text that is not plain (see {@link isPlainMailto}), and text
+ * longer than {@link linkUrlMaxLength}.
  */
 export const safeLinkUrl = (text: string): string | undefined => {
   if (text.length === 0 || text.length > linkUrlMaxLength) {
@@ -101,7 +118,7 @@ export const safeLinkUrl = (text: string): string | undefined => {
     return undefined;
   }
   if (scheme === "mailto:") {
-    if (url.pathname === "") {
+    if (url.pathname === "" || !isPlainMailto(text)) {
       return undefined;
     }
     // `searchParams` decodes the names, so `%61ttach` is read as `attach`.

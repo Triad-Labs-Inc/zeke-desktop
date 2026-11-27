@@ -3,7 +3,7 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { MessagesViewEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
-import { formatTime, layoutMessages } from "../src/renderer/lib/messageGroups.ts";
+import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { adaAccount, emptyChannels, emptyMessages, emptyView, stubZeke } from "./fakeZeke.tsx";
 
 // The real functions, watched: every message row formats its time once
@@ -58,11 +58,15 @@ const messagesView = (messages: MessageEncoded[]): MessagesViewEncoded => ({
   },
 });
 
-describe("A long history", () => {
-  it("lays out 5,000 messages, and a push that adds one renders one row", async () => {
-    const layout = layoutMessages(manyMessages(5_000), new Date("2026-11-25T12:00:00.000Z"));
-    expect(layout).toHaveLength(5_000);
+/**
+ * How many messages are loaded. Whether a push that adds one message
+ * renders only the new row does not depend on how many there are, so a
+ * few hundred prove it without slowing the suite.
+ */
+const loaded = 200;
 
+describe("Adding a message to the list", () => {
+  it("renders only the new row when a push adds one message", async () => {
     const zeke = stubZeke({
       view: { ...emptyView, accounts: [adaAccount] },
       workspaces: {
@@ -100,21 +104,17 @@ describe("A long history", () => {
           browse: null,
         },
       },
-      messages: messagesView(manyMessages(5_000)),
+      messages: messagesView(manyMessages(loaded)),
     });
     render(<App />);
-    const list = await screen.findByRole(
-      "region",
-      { name: "Messages in #general" },
-      { timeout: 30_000 },
-    );
-    expect(within(list).getAllByRole("listitem")).toHaveLength(5_000);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(loaded);
 
     const renders = vi.mocked(formatTime);
     renders.mockClear();
-    act(() => zeke.pushMessages(messagesView(manyMessages(5_001))));
-    expect(within(list).getAllByRole("listitem")).toHaveLength(5_001);
-    // Only the new row renders; the 5,000 others compare equal and are skipped.
+    act(() => zeke.pushMessages(messagesView(manyMessages(loaded + 1))));
+    expect(within(list).getAllByRole("listitem")).toHaveLength(loaded + 1);
+    // Only the new row renders; the others compare equal and are skipped.
     expect(renders).toHaveBeenCalledTimes(1);
-  }, 60_000);
+  });
 });

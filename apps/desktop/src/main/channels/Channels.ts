@@ -1,5 +1,4 @@
 import {
-  canBrowseChannels,
   type Channel,
   ChannelNameTaken,
   channelNameRule,
@@ -495,16 +494,10 @@ const makeChannels = Effect.gen(function* () {
         );
         return;
       }
-      // Guests cannot browse, so they are never offered a channel to view.
-      const role = (yield* workspaces.view).accounts
-        .find((list) => list.accountId === accountId)
-        ?.workspaces.find((workspace) => workspace.id === workspaceId)?.role;
-      if (role === undefined || !canBrowseChannels(role)) {
-        yield* Effect.logWarning(
-          "The window asked to view a channel the person's role cannot browse; nothing was done.",
-        );
-        return;
-      }
+      // Only a channel in the loaded Browse list can be viewed, and the
+      // server never gives that list to a guest. The role is not checked
+      // again here: the server decides who may read a channel, and answers
+      // `ChannelNotFound` to the messages load of one they may not.
       const started = yield* modifyState((current) => {
         const next = startViewingChannel(current, channelId);
         return next === undefined ? ([false, current] as const) : ([true, next] as const);

@@ -155,6 +155,8 @@ const textBox = (name = "general") =>
   screen.findByRole<HTMLTextAreaElement>("textbox", { name: `Message #${name}` });
 const sendCalls = (zeke: ReturnType<typeof stubZeke>) =>
   zeke.messageCalls.filter((call) => call.name === "sendMessage");
+const retryCalls = (zeke: ReturnType<typeof stubZeke>) =>
+  zeke.messageCalls.filter((call) => call.name === "retryUnsentMessage");
 
 /**
  * Makes `sendMessage` wait, as a slow server would: each call is recorded
@@ -624,16 +626,15 @@ describe("The text box", () => {
     expect(sendCalls(zeke).map((call) => call.arguments.at(-1))).toEqual(["a".repeat(10_000)]);
   });
 
-  it("keeps a failed message with why, and Try again sends the same text again", async () => {
+  it("keeps a failed message with why, and Try again or Enter asks for it to be sent again", async () => {
     const problem = "Zeke could not reach the server. Try again.";
+    const failedLost = messagesView({ unsent: { text: "Lost?", status: "failed", problem } });
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("member"),
       channels: channelsView(),
       messages: messagesView(),
-      answerMessages: {
-        sendMessage: messagesView({ unsent: { text: "Lost?", status: "failed", problem } }),
-      },
+      answerMessages: { sendMessage: failedLost, retryUnsentMessage: failedLost },
     });
     const user = userEvent.setup();
     render(<App />);
@@ -642,18 +643,46 @@ describe("The text box", () => {
     expect(await within(main()).findByText(problem)).toBeTruthy();
     expect(box.value).toBe("Lost?");
 
+    // The unchanged text is the same message: a retry, which carries no text.
     await user.click(within(main()).getByRole("button", { name: "Try again" }));
     await user.click(box);
     await user.keyboard("{Enter}");
-    expect(sendCalls(zeke).map((call) => call.arguments)).toEqual([
-      [adaAccount.id, engineId, general.id, "Lost?"],
-      [adaAccount.id, engineId, general.id, "Lost?"],
-      [adaAccount.id, engineId, general.id, "Lost?"],
+    expect(sendCalls(zeke)).toHaveLength(1);
+    expect(retryCalls(zeke).map((call) => call.arguments)).toEqual([
+      [adaAccount.id, engineId, general.id],
+      [adaAccount.id, engineId, general.id],
     ]);
 
     // Changed text is a new message: the old problem no longer applies.
     await user.type(box, "!");
     expect(within(main()).queryByText(problem)).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(sendCalls(zeke).map((call) => call.arguments.at(-1))).toEqual(["Lost?", "Lost?!"]);
+    expect(retryCalls(zeke)).toHaveLength(2);
+  });
+
+  it("empties when the first view about the channel is the answer of a send that saved it", async () => {
+    // No messages view about #general has come yet when the person sends.
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: emptyMessages,
+    });
+    const held = holdSends(zeke);
+    const user = userEvent.setup();
+    render(<App />);
+    const box = await textBox();
+    await user.type(box, "First words");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(sendCalls(zeke)).toHaveLength(1);
+
+    await act(async () =>
+      held.answer(messagesView({ messages: [message(1, now.toISOString(), ada, "First words")] })),
+    );
+    expect(box.value).toBe("");
+    await user.keyboard("{Enter}");
+    expect(sendCalls(zeke)).toHaveLength(1);
   });
 
   it("sends once on a double Enter before the main process says it is sending", async () => {

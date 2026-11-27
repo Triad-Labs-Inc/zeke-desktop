@@ -527,6 +527,59 @@ describe("Sending a message", () => {
     }),
   );
 
+  it.effect("tries a failed message again with its own text and id", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const view = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          world.server.mode = "down";
+          yield* messages.send(ada.id, engine, general.id, "Again, please");
+          world.server.mode = "up";
+          yield* messages.retryUnsent(ada.id, engine, general.id);
+          return yield* messages.view;
+        }),
+      );
+      const [first, retry] = clientIdsSentTo(world, messagesPath(engine, general.id));
+      assert.isDefined(first);
+      assert.strictEqual(retry, first);
+      assert.strictEqual(messageRoutes.messagesOf(general.id).at(-1)?.text, "Again, please");
+      assert.isNull(view.channel?.unsent);
+    }),
+  );
+
+  it.effect("sends nothing for a retry that arrives after a load showed the message saved", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const path = messagesPath(engine, general.id);
+      const view = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          // The server saves the send, but its answer never arrives.
+          const answering = world.server.answer;
+          world.server.answer = async (input, init) => {
+            const response = await answering(input, init);
+            if (init?.method === "POST" && requestUrl(input).pathname === path) {
+              throw new TypeError("fetch failed");
+            }
+            return response;
+          };
+          yield* messages.send(ada.id, engine, general.id, "hi");
+          assert.strictEqual((yield* messages.view).channel?.unsent?.status, "failed");
+          // The window gets focus: the reload finds "hi" saved, before the
+          // window has drawn that, and the person presses Try again.
+          yield* messages.refresh;
+          yield* messages.retryUnsent(ada.id, engine, general.id);
+          return yield* messages.view;
+        }),
+      );
+      assert.strictEqual(requestsTo(world, "POST", path).length, 1);
+      assert.deepStrictEqual(
+        messageRoutes.messagesOf(general.id).map((message) => message.text),
+        ["Hello from Grace", "Hello from Ada", "hi"],
+      );
+      assert.isNull(view.channel?.unsent);
+    }),
+  );
+
   it.effect("clears a failed message once a load shows it was saved after all", () =>
     Effect.gen(function* () {
       const { world, engine, general } = adaWorld();
