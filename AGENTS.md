@@ -82,7 +82,9 @@ A pnpm workspace run by Turborepo.
   the main process, `src/preload` the bridge to the window, `src/renderer` the
   window, `src/runner` the runner. `src/ipc.ts` names the IPC channels and the
   `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
-  accounts. See "Sign-in in the desktop app" below.
+  accounts, `src/main/workspaces` their workspaces and the remembered
+  selection. See "Sign-in in the desktop app" and "Workspaces in the desktop
+  app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -338,6 +340,35 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   rest of the accounts code runs in tests with fakes, so keep Electron calls
   in those two.
 
+### Workspaces in the desktop app
+
+The window shows the workspaces of every signed-in account together, in the
+rail. `Workspaces` in `src/main/workspaces` keeps them; `workspaceLists.ts`
+holds its rules as pure functions.
+
+- A list is loaded with its account's own token, and only while the account
+  is `signed-in`: the server confirmed this run that the token answers for
+  that person. A token that is `checking`, `unreachable` or answered for
+  someone else could show another person's workspaces under this account.
+- `Workspaces` follows the accounts through `Accounts.follow`, called inside
+  every accounts change, so it never waits for the server there. `Accounts`
+  does not depend on `Workspaces`.
+- A failed load is not "no workspaces": it keeps the list it had and shows
+  the account as `unreachable`. The window offers "Try again" there, never
+  "Create a workspace".
+- A 401 on a workspace call drops nothing here. It asks `Accounts` to check
+  again, the one place that drops a token, and the same token is not loaded
+  again by itself, so a server that disagrees with itself cannot loop.
+- Only the latest load of an account counts, as with `accountChecks.ts`.
+- The selection is a pair of account and workspace, since one workspace can
+  later be reachable from two accounts. What the view reports is computed
+  from the lists and the remembered pair. `workspace-selection.json` in the
+  user-data folder is written only when the person selects or creates, so an
+  outage at start-up cannot overwrite the remembered choice.
+- `electron` stays out of `src/main/workspaces`: the push to the window goes
+  through `sendToAppWindows` in `accounts/electronServices.ts`, and the
+  selection file needs only Node.
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -389,6 +420,10 @@ day. The desktop code in the repository has run against the local server with
 hand-made sessions, but not yet in a real Electron window: the link back to
 the app, `safeStorage` and the window itself are for a maintainer to confirm
 on a Mac.
+
+The workspaces window has run only in jsdom, not in a real Electron window:
+the rail, the dialogs and the remembered selection file are for a maintainer
+to confirm on a Mac.
 
 ## Working agreements
 

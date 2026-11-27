@@ -1,0 +1,307 @@
+import type {
+  AccountStatus,
+  AccountWorkspaces,
+  WorkspaceListStatus,
+  WorkspaceSelection,
+  WorkspaceView,
+} from "@zeke/shared";
+
+/**
+ * What the app knows about each account's workspaces this run. Plain values
+ * and pure functions; `Workspaces` keeps them in one `Ref` and tells the
+ * window after every change.
+ *
+ * Rules:
+ *
+ * - A list is loaded only with the token of an account whose status is
+ *   `signed-in`: the server confirmed this run that the token answers for
+ *   that person, so the list is theirs. While the account is `checking` or
+ *   `unreachable`, it keeps the list it has, and no load is sent.
+ * - Only the latest load of an account counts: an answer applies while the
+ *   account's `load` is still that load's number. A new session, an account
+ *   leaving `signed-in`, a sign-out or a removal moves `load` on or deletes
+ *   the entry, so a late answer changes nothing.
+ * - A failed load keeps the list it had and only changes the status; it
+ *   never empties the list.
+ * - A token the server answered 401 for is not loaded again by itself:
+ *   `Accounts` checks it, and either drops it (the account is signed out
+ *   and its entry goes) or confirms it, which would mean the server
+ *   disagrees with itself; then the list waits for "Try again".
+ */
+
+export interface AccountList {
+  readonly status: WorkspaceListStatus;
+  /** The last list loaded this run, oldest first. */
+  readonly workspaces: ReadonlyArray<WorkspaceView>;
+  /** Whether a load ever succeeded this run. */
+  readonly everLoaded: boolean;
+  /** The token of the session this list follows; `undefined` while the account is not `signed-in`. */
+  readonly session: string | undefined;
+  /** The number of the load still out, if any. */
+  readonly load: number | undefined;
+  /** A token the server answered 401 for; see the rules above. */
+  readonly refusedToken: string | undefined;
+}
+
+export interface WorkspaceLists {
+  /** One entry per account that is not signed out, in the accounts' order. */
+  readonly byAccount: ReadonlyMap<string, AccountList>;
+  /** The number of the last load started, to number the next one. */
+  readonly lastLoad: number;
+}
+
+export const noLists: WorkspaceLists = { byAccount: new Map(), lastLoad: 0 };
+
+export interface Session {
+  readonly accountId: string;
+  readonly token: string;
+}
+
+export interface StartedLoad {
+  readonly accountId: string;
+  readonly token: string;
+  readonly load: number;
+}
+
+/** What a load's answer was. `refused`: the server answered 401. */
+export type LoadOutcome =
+  | { readonly kind: "loaded"; readonly workspaces: ReadonlyArray<WorkspaceView> }
+  | { readonly kind: "failed" }
+  | { readonly kind: "refused" };
+
+const withEntry = (lists: WorkspaceLists, accountId: string, entry: AccountList) => ({
+  ...lists,
+  // `set` on a key already there keeps its place, so the order holds.
+  byAccount: new Map(lists.byAccount).set(accountId, entry),
+});
+
+/** Whether load number `load` is still the one the account waits for. */
+export const isLatestLoad = (lists: WorkspaceLists, accountId: string, load: number) =>
+  lists.byAccount.get(accountId)?.load === load;
+
+/**
+ * Brings the lists in line with the accounts. Returns the loads to start:
+ * one for each account that became `signed-in`, or got a new token, since
+ * the last call.
+ */
+export const followAccounts = (
+  lists: WorkspaceLists,
+  accounts: ReadonlyArray<{ readonly id: string; readonly status: AccountStatus }>,
+  sessions: ReadonlyArray<Session>,
+): readonly [ReadonlyArray<StartedLoad>, WorkspaceLists] => {
+  const byAccount = new Map<string, AccountList>();
+  let lastLoad = lists.lastLoad;
+  const started: Array<StartedLoad> = [];
+
+  for (const account of accounts) {
+    // A signed-out or removed account's workspaces disappear.
+    if (account.status === "signed-out") {
+      continue;
+    }
+    const known = lists.byAccount.get(account.id);
+    const session = sessions.find((candidate) => candidate.accountId === account.id);
+
+    if (session === undefined) {
+      // `checking` or `unreachable`: keep the list, send nothing with the
+      // token, and forget any load still out.
+      const everLoaded = known?.everLoaded ?? false;
+      const status: WorkspaceListStatus = everLoaded
+        ? (known?.status ?? "loading")
+        : account.status === "checking"
+          ? "loading"
+          : "unreachable";
+      byAccount.set(account.id, {
+        status,
+        workspaces: known?.workspaces ?? [],
+        everLoaded,
+        session: undefined,
+        load: undefined,
+        refusedToken: known?.refusedToken,
+      });
+      continue;
+    }
+
+    if (known !== undefined && known.session === session.token) {
+      byAccount.set(account.id, known);
+      continue;
+    }
+
+    const base: AccountList = known ?? {
+      status: "loading",
+      workspaces: [],
+      everLoaded: false,
+      session: undefined,
+      load: undefined,
+      refusedToken: undefined,
+    };
+    if (session.token === base.refusedToken) {
+      byAccount.set(account.id, { ...base, session: session.token, load: undefined });
+      continue;
+    }
+    lastLoad += 1;
+    byAccount.set(account.id, {
+      ...base,
+      status: base.everLoaded ? base.status : "loading",
+      session: session.token,
+      load: lastLoad,
+      refusedToken: undefined,
+    });
+    started.push({ accountId: account.id, token: session.token, load: lastLoad });
+  }
+
+  return [started, { byAccount, lastLoad }];
+};
+
+/**
+ * Starts a new load for each of `sessions` whose account has a list, even
+ * one already loaded or refused: the person asked to try again, or an
+ * action found the list out of date.
+ */
+export const startLoads = (
+  lists: WorkspaceLists,
+  sessions: ReadonlyArray<Session>,
+): readonly [ReadonlyArray<StartedLoad>, WorkspaceLists] => {
+  let next = lists;
+  const started: Array<StartedLoad> = [];
+  for (const session of sessions) {
+    const known = next.byAccount.get(session.accountId);
+    if (known === undefined) {
+      continue;
+    }
+    const load = next.lastLoad + 1;
+    next = withEntry({ ...next, lastLoad: load }, session.accountId, {
+      ...known,
+      status: known.everLoaded ? known.status : "loading",
+      session: session.token,
+      load,
+      refusedToken: undefined,
+    });
+    started.push({ accountId: session.accountId, token: session.token, load });
+  }
+  return [started, next];
+};
+
+/** Records the answer of load number `load`, if it is still the latest. */
+export const finishLoad = (
+  lists: WorkspaceLists,
+  accountId: string,
+  load: number,
+  outcome: LoadOutcome,
+): WorkspaceLists => {
+  const known = lists.byAccount.get(accountId);
+  if (known === undefined || known.load !== load) {
+    return lists;
+  }
+  if (outcome.kind === "loaded") {
+    return withEntry(lists, accountId, {
+      ...known,
+      status: "loaded",
+      workspaces: outcome.workspaces,
+      everLoaded: true,
+      load: undefined,
+    });
+  }
+  return withEntry(lists, accountId, {
+    ...known,
+    status: "unreachable",
+    load: undefined,
+    // After a 401 the token is not loaded again by itself; see the rules above.
+    refusedToken: outcome.kind === "refused" ? known.session : known.refusedToken,
+  });
+};
+
+/**
+ * The server answered 401 to an action sent with `token`. The list stays,
+ * shown as `unreachable` until `Accounts` has checked the account again.
+ * Nothing changes if the account has meanwhile moved to another token.
+ */
+export const refuseSession = (
+  lists: WorkspaceLists,
+  accountId: string,
+  token: string,
+): WorkspaceLists => {
+  const known = lists.byAccount.get(accountId);
+  if (known === undefined || known.session !== token) {
+    return lists;
+  }
+  return withEntry(lists, accountId, {
+    ...known,
+    status: "unreachable",
+    load: undefined,
+    refusedToken: token,
+  });
+};
+
+/**
+ * Puts a workspace the server just created or renamed into the account's
+ * list: replaces the one with its id, or adds it at the end (the list is
+ * oldest first). A load still out may have been answered before the change,
+ * so it is replaced by a new one, which the caller starts.
+ */
+export const putWorkspace = (
+  lists: WorkspaceLists,
+  accountId: string,
+  workspace: WorkspaceView,
+): readonly [ReadonlyArray<StartedLoad>, WorkspaceLists] => {
+  const known = lists.byAccount.get(accountId);
+  if (known === undefined) {
+    return [[], lists];
+  }
+  const exists = known.workspaces.some((candidate) => candidate.id === workspace.id);
+  const workspaces = exists
+    ? known.workspaces.map((candidate) => (candidate.id === workspace.id ? workspace : candidate))
+    : [...known.workspaces, workspace];
+  const next = withEntry(lists, accountId, { ...known, workspaces });
+  if (known.load === undefined || known.session === undefined) {
+    return [[], next];
+  }
+  return startLoads(next, [{ accountId, token: known.session }]);
+};
+
+/** The lists as the window sees them: no tokens, no load numbers. */
+export const listsForView = (lists: WorkspaceLists): ReadonlyArray<AccountWorkspaces> =>
+  [...lists.byAccount].map(([accountId, list]) => ({
+    accountId,
+    status: list.status,
+    workspaces: list.workspaces,
+  }));
+
+/** Whether the pair names a workspace in the lists. */
+export const isListed = (lists: ReadonlyArray<AccountWorkspaces>, selection: WorkspaceSelection) =>
+  lists.some(
+    (list) =>
+      list.accountId === selection.accountId &&
+      list.workspaces.some((workspace) => workspace.id === selection.workspaceId),
+  );
+
+/**
+ * The workspace on screen, computed from the lists and the remembered
+ * choice; never stored:
+ *
+ * - the remembered pair, when it is in its account's list;
+ * - `null` while that account's list is still `loading`, so start-up does
+ *   not show another workspace first;
+ * - otherwise the first workspace in rail order, or `null` when there is
+ *   none.
+ */
+export const selectedWorkspace = (
+  lists: ReadonlyArray<AccountWorkspaces>,
+  remembered: WorkspaceSelection | null,
+): WorkspaceSelection | null => {
+  if (remembered !== null) {
+    if (isListed(lists, remembered)) {
+      return remembered;
+    }
+    const list = lists.find((candidate) => candidate.accountId === remembered.accountId);
+    if (list?.status === "loading") {
+      return null;
+    }
+  }
+  for (const list of lists) {
+    const first = list.workspaces[0];
+    if (first !== undefined) {
+      return { accountId: list.accountId, workspaceId: first.id };
+    }
+  }
+  return null;
+};

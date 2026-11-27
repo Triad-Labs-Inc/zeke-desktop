@@ -20,6 +20,14 @@ export {
   signInPagePath,
   signOutPath,
 } from "./desktopSignIn.ts";
+export {
+  AccountWorkspaces,
+  WorkspaceListStatus,
+  WorkspaceSelection,
+  WorkspacesView,
+  type WorkspacesViewEncoded,
+  WorkspaceView,
+} from "./DesktopWorkspaces.ts";
 export { DatabaseStatus, HealthReport, type HealthReportEncoded } from "./HealthReport.ts";
 export {
   CreateWorkspaceRequest,

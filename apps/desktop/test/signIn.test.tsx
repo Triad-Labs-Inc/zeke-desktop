@@ -68,10 +68,10 @@ describe("Sign-in in the main area", () => {
 
     // The check at start-up finishes and is pushed before the first answer.
     act(() => zeke.push({ ...emptyView, accounts: [adaAccount] }));
-    expect(await screen.findByText("Nothing here yet")).toBeTruthy();
+    expect(await screen.findByText("Loading your workspaces…")).toBeTruthy();
     await act(async () => firstAnswer.resolve(waiting));
     expect(screen.queryByRole("textbox", { name: "Paste code" })).toBeNull();
-    expect(screen.getByText("Nothing here yet")).toBeTruthy();
+    expect(screen.getByText("Loading your workspaces…")).toBeTruthy();
   });
 
   it("does not paint a slow action answer over a newer pushed view", async () => {
@@ -107,7 +107,7 @@ describe("Sign-in in the main area", () => {
     await screen.findByRole("textbox", { name: "Paste code" });
 
     act(() => zeke.push({ ...emptyView, accounts: [adaAccount] }));
-    expect(await screen.findByText("Nothing here yet")).toBeTruthy();
+    expect(await screen.findByText("Loading your workspaces…")).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "Paste code" })).toBeNull();
   });
 

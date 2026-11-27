@@ -1,4 +1,4 @@
-import type { AccountsViewEncoded } from "@zeke/shared";
+import type { AccountsViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
 import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron";
 import { IpcChannel, type ZekeApi } from "../ipc.ts";
 
@@ -18,6 +18,22 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.accountsChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.accountsChanged, handler);
+    };
+  },
+  getWorkspaces: () => ipcRenderer.invoke(IpcChannel.getWorkspaces),
+  refreshWorkspaces: () => ipcRenderer.invoke(IpcChannel.refreshWorkspaces),
+  // Several arguments travel as one object, which the main process decodes.
+  createWorkspace: (accountId, name) =>
+    ipcRenderer.invoke(IpcChannel.createWorkspace, { accountId, name }),
+  renameWorkspace: (accountId, workspaceId, name) =>
+    ipcRenderer.invoke(IpcChannel.renameWorkspace, { accountId, workspaceId, name }),
+  selectWorkspace: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.selectWorkspace, { accountId, workspaceId }),
+  onWorkspacesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: WorkspacesViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.workspacesChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.workspacesChanged, handler);
     };
   },
 };

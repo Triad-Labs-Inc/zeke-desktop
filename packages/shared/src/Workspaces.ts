@@ -1,4 +1,7 @@
 import { Schema } from "effect";
+import { workspaceNameMaxLength } from "./workspaceNames.ts";
+
+export { workspaceNameMaxLength };
 
 /**
  * The server path for the signed-in person's workspaces: `GET` lists them,
@@ -13,9 +16,6 @@ export const workspacePath = (id: string) => `${workspacesPath}/${id}`;
 export const WorkspaceId = Schema.String.check(Schema.isUUID());
 
 export type WorkspaceId = typeof WorkspaceId.Type;
-
-/** The longest workspace name, in characters, after trimming. */
-export const workspaceNameMaxLength = 80;
 
 /**
  * A workspace name as people type it. Decoding trims the spaces around it,

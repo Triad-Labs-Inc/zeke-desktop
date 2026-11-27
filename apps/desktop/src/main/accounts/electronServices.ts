@@ -17,7 +17,7 @@ import { writePrivateFile } from "./privateFile.ts";
 /**
  * The Electron and Node implementations of the accounts services. This
  * module and `signInLinks.ts` are the only accounts modules that import
- * `electron`; tests provide their own services instead. `safeStorage`
+ * `electron` (`workspaces/electronServices.ts` is the workspaces' one); tests provide their own services instead. `safeStorage`
  * works only once the app is ready, so these layers are built after
  * `app.whenReady()`.
  */
@@ -110,22 +110,24 @@ export const electronSystemBrowser = Layer.succeed(
 );
 
 /**
- * Sends every new view to the app's windows, only while a window's main
- * frame shows the app's own page (see `isAppPage`).
+ * Sends `payload` on `channel` to the app's windows, only while a window's
+ * main frame shows the app's own page (see `isAppPage`).
  */
+export const sendToAppWindows = (appPageUrl: string, channel: string, payload: unknown) =>
+  Effect.sync(() => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (isAppPage(window.webContents.mainFrame.url, appPageUrl)) {
+        window.webContents.send(channel, payload);
+      }
+    }
+  });
+
+/** Sends every new accounts view to the app's windows. */
 export const electronAccountsListener = (appPageUrl: string) =>
   Layer.succeed(
     AccountsListener,
     AccountsListener.of({
-      changed: (view) =>
-        Effect.sync(() => {
-          const encoded = encodeView(view);
-          for (const window of BrowserWindow.getAllWindows()) {
-            if (isAppPage(window.webContents.mainFrame.url, appPageUrl)) {
-              window.webContents.send(IpcChannel.accountsChanged, encoded);
-            }
-          }
-        }),
+      changed: (view) => sendToAppWindows(appPageUrl, IpcChannel.accountsChanged, encodeView(view)),
     }),
   );
 

@@ -1,0 +1,376 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import type { WorkspacesViewEncoded } from "@zeke/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/renderer/App.tsx";
+import {
+  adaAccount,
+  emptyView,
+  emptyWorkspaces,
+  graceAccount,
+  installDialogShims,
+  stubZeke,
+} from "./fakeZeke.tsx";
+
+installDialogShims();
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const grace = { ...graceAccount, status: "signed-in" } as const;
+const oneAccount = { ...emptyView, accounts: [adaAccount] };
+const twoAccounts = { ...emptyView, accounts: [adaAccount, grace] };
+
+const engine = { id: "w-engine", name: "Analytical Engine", role: "owner" } as const;
+const notes = { id: "w-notes", name: "notes", role: "member" } as const;
+const compilers = { id: "w-compilers", name: "Compilers", role: "member" } as const;
+
+const adaLists = {
+  accountId: adaAccount.id,
+  status: "loaded",
+  workspaces: [engine, notes],
+} as const;
+
+/** Ada with two workspaces, Grace with one; Ada's Analytical Engine is on screen. */
+const twoAccountsWorkspaces: WorkspacesViewEncoded = {
+  _tag: "WorkspacesView",
+  accounts: [adaLists, { accountId: grace.id, status: "loaded", workspaces: [compilers] }],
+  selected: { accountId: adaAccount.id, workspaceId: engine.id },
+  notice: null,
+};
+
+/** Each account's list with `status` and no workspaces. */
+const listsOf = (
+  statuses: ReadonlyArray<"loading" | "loaded" | "unreachable">,
+): WorkspacesViewEncoded => ({
+  ...emptyWorkspaces,
+  accounts: statuses.map((status, index) => ({
+    accountId: [adaAccount.id, grace.id][index] ?? "",
+    status,
+    workspaces: [],
+  })),
+});
+
+const isDisabled = (element: HTMLElement) =>
+  element.hasAttribute("disabled") || element.hasAttribute("data-disabled");
+
+const railButtons = async () =>
+  within(await screen.findByRole("navigation", { name: "Workspaces" })).getAllByRole("button");
+
+describe("The rail's workspaces", () => {
+  it("shows every signed-in account's workspaces together, and marks the selected one", async () => {
+    stubZeke({ view: twoAccounts, workspaces: twoAccountsWorkspaces });
+    render(<App />);
+    const buttons = await railButtons();
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Analytical Engine",
+      "notes",
+      "Compilers",
+    ]);
+    expect(buttons.map((button) => button.getAttribute("aria-current"))).toEqual([
+      "true",
+      null,
+      null,
+    ]);
+  });
+
+  it("selects the pair of account and workspace that was clicked", async () => {
+    const zeke = stubZeke({ view: twoAccounts, workspaces: twoAccountsWorkspaces });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Compilers" }));
+    expect(zeke.workspaceCalls).toEqual([
+      { name: "selectWorkspace", arguments: [grace.id, compilers.id] },
+    ]);
+  });
+
+  it("puts the name's first letter on each square, upper-cased and whole", async () => {
+    const names = ["Analytical Engine", "notes", "😀 Party", "élan"];
+    stubZeke({
+      view: oneAccount,
+      workspaces: {
+        ...emptyWorkspaces,
+        accounts: [
+          {
+            accountId: adaAccount.id,
+            status: "loaded",
+            workspaces: names.map((name, index) => ({ id: `w-${index}`, name, role: "member" })),
+          },
+        ],
+      },
+    });
+    render(<App />);
+    const buttons = await railButtons();
+    expect(buttons.map((button) => button.textContent)).toEqual(["A", "N", "😀", "É"]);
+  });
+
+  it("names the account in the tooltip only when several are signed in", async () => {
+    stubZeke({ view: twoAccounts, workspaces: twoAccountsWorkspaces });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.hover(await screen.findByRole("button", { name: "Compilers" }));
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Compilersgrace@test.invalid");
+  });
+
+  it("offers Create a workspace only while an account is signed in", async () => {
+    stubZeke({
+      view: { ...emptyView, accounts: [{ ...adaAccount, status: "checking" }] },
+      workspaces: listsOf(["loading"]),
+    });
+    render(<App />);
+    expect(await screen.findByText("Loading your workspaces…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create a workspace" })).toBeNull();
+  });
+});
+
+describe("The main area", () => {
+  it("offers sign-in when no account can be used", async () => {
+    stubZeke({ view: { ...emptyView, accounts: [{ ...adaAccount, status: "signed-out" }] } });
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "Sign in with Google" })).toBeTruthy();
+  });
+
+  it("shows the selected workspace's name, and a quiet page", async () => {
+    stubZeke({ view: twoAccounts, workspaces: twoAccountsWorkspaces });
+    render(<App />);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Analytical Engine" }),
+    ).toBeTruthy();
+    expect(screen.getByText("Channels will appear here.")).toBeTruthy();
+  });
+
+  it("asks to create a workspace when every list loaded empty", async () => {
+    stubZeke({ view: twoAccounts, workspaces: listsOf(["loaded", "loaded"]) });
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Create a workspace" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Workspace name" })).toBeTruthy();
+  });
+
+  it("says it is loading while a list has not loaded yet", async () => {
+    stubZeke({ view: twoAccounts, workspaces: listsOf(["loaded", "loading"]) });
+    render(<App />);
+    expect((await screen.findByRole("status")).textContent).toBe("Loading your workspaces…");
+    expect(screen.queryByRole("heading", { name: "Create a workspace" })).toBeNull();
+  });
+
+  it("offers Try again, never the create screen, when a list could not load", async () => {
+    const zeke = stubZeke({ view: twoAccounts, workspaces: listsOf(["loaded", "unreachable"]) });
+    const user = userEvent.setup();
+    render(<App />);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Zeke could not load your workspaces.",
+    );
+    expect(screen.queryByRole("heading", { name: "Create a workspace" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Workspace name" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(zeke.workspaceCalls).toEqual([{ name: "refreshWorkspaces", arguments: [] }]);
+  });
+
+  it("checks the accounts again too when one could not be reached", async () => {
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [{ ...adaAccount, status: "unreachable" }] },
+      workspaces: listsOf(["unreachable"]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(zeke.calls).toEqual([{ name: "checkAccounts" }]);
+    expect(zeke.workspaceCalls).toEqual([{ name: "refreshWorkspaces", arguments: [] }]);
+  });
+
+  it("does not paint a slow first answer over a newer pushed view", async () => {
+    const firstAnswer = Promise.withResolvers<WorkspacesViewEncoded>();
+    const zeke = stubZeke({ view: twoAccounts, getWorkspaces: () => firstAnswer.promise });
+    render(<App />);
+    act(() => zeke.pushWorkspaces(twoAccountsWorkspaces));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Analytical Engine" }),
+    ).toBeTruthy();
+    await act(async () => firstAnswer.resolve(listsOf(["loading", "loading"])));
+    expect(screen.getByRole("heading", { level: 1, name: "Analytical Engine" })).toBeTruthy();
+    expect(screen.queryByText("Loading your workspaces…")).toBeNull();
+  });
+});
+
+describe("Creating a workspace", () => {
+  it("from the screen, with one account: no account choice, and Enter submits", async () => {
+    const zeke = stubZeke({ view: oneAccount, workspaces: listsOf(["loaded"]) });
+    const user = userEvent.setup();
+    render(<App />);
+    const field = await screen.findByRole("textbox", { name: "Workspace name" });
+    expect(field.getAttribute("maxlength")).toBe("80");
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    const create = screen.getByRole("button", { name: "Create" });
+    expect(isDisabled(create)).toBe(true);
+    await user.type(field, "   ");
+    expect(isDisabled(create)).toBe(true);
+    await user.clear(field);
+    await user.type(field, "Babbage{Enter}");
+    expect(zeke.workspaceCalls).toEqual([
+      { name: "createWorkspace", arguments: [adaAccount.id, "Babbage"] },
+    ]);
+  });
+
+  it("from the screen, with two accounts: the person picks the account", async () => {
+    const zeke = stubZeke({ view: twoAccounts, workspaces: listsOf(["loaded", "loaded"]) });
+    const user = userEvent.setup();
+    render(<App />);
+    const group = await screen.findByRole("radiogroup", { name: "Account" });
+    const radios = within(group).getAllByRole("radio");
+    expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+    expect(group.textContent).toContain("grace@test.invalid");
+    await user.click(within(group).getByText("Grace Hopper"));
+    await user.type(screen.getByRole("textbox", { name: "Workspace name" }), "Compilers");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    expect(zeke.workspaceCalls).toEqual([
+      { name: "createWorkspace", arguments: [grace.id, "Compilers"] },
+    ]);
+  });
+
+  it("from the rail, defaults to the selected workspace's account and closes on success", async () => {
+    const created = {
+      ...twoAccountsWorkspaces,
+      accounts: [
+        adaLists,
+        {
+          accountId: grace.id,
+          status: "loaded",
+          workspaces: [compilers, { id: "w-new", name: "Babbage", role: "owner" }],
+        },
+      ],
+      selected: { accountId: grace.id, workspaceId: "w-new" },
+    } satisfies WorkspacesViewEncoded;
+    const zeke = stubZeke({
+      view: twoAccounts,
+      workspaces: {
+        ...twoAccountsWorkspaces,
+        selected: { accountId: grace.id, workspaceId: compilers.id },
+      },
+      answerWorkspaces: { createWorkspace: created },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Create a workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create a workspace" });
+    const radios = within(dialog).getAllByRole("radio");
+    expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+    await user.type(within(dialog).getByRole("textbox", { name: "Workspace name" }), "Babbage");
+    await user.keyboard("{Enter}");
+    expect(zeke.workspaceCalls).toEqual([
+      { name: "createWorkspace", arguments: [grace.id, "Babbage"] },
+    ]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("heading", { level: 1, name: "Babbage" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Babbage" }).getAttribute("aria-current")).toBe(
+      "true",
+    );
+  });
+
+  it("from the rail, stays open and shows the problem when it fails", async () => {
+    const problem = "Zeke could not reach the server. Check your connection, then try again.";
+    stubZeke({
+      view: oneAccount,
+      workspaces: {
+        ...emptyWorkspaces,
+        accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [engine] }],
+        selected: { accountId: adaAccount.id, workspaceId: engine.id },
+      },
+      answerWorkspaces: {
+        createWorkspace: {
+          ...emptyWorkspaces,
+          accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [engine] }],
+          selected: { accountId: adaAccount.id, workspaceId: engine.id },
+          notice: problem,
+        },
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Create a workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create a workspace" });
+    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+    await user.type(within(dialog).getByRole("textbox", { name: "Workspace name" }), "Babbage");
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(problem);
+    expect(screen.getByRole("dialog", { name: "Create a workspace" })).toBeTruthy();
+  });
+});
+
+describe("Renaming a workspace", () => {
+  const owned = {
+    ...emptyWorkspaces,
+    accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [engine] }],
+    selected: { accountId: adaAccount.id, workspaceId: engine.id },
+  } satisfies WorkspacesViewEncoded;
+
+  it("is offered to the owner, prefilled, and saves the new name", async () => {
+    const renamed = {
+      ...owned,
+      accounts: [
+        {
+          accountId: adaAccount.id,
+          status: "loaded",
+          workspaces: [{ ...engine, name: "Difference Engine" }],
+        },
+      ],
+    } satisfies WorkspacesViewEncoded;
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: owned,
+      answerWorkspaces: { renameWorkspace: renamed },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
+    const title = await within(sidebar).findByRole("heading", { name: "Analytical Engine" });
+    expect(title.getAttribute("title")).toBe("Analytical Engine");
+
+    await user.click(within(sidebar).getByRole("button", { name: "Rename workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Rename workspace" });
+    const field = within(dialog).getByRole("textbox", { name: "Workspace name" });
+    expect(field instanceof HTMLInputElement && field.value).toBe("Analytical Engine");
+    await user.clear(field);
+    await user.type(field, "Difference Engine");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(zeke.workspaceCalls).toEqual([
+      { name: "renameWorkspace", arguments: [adaAccount.id, engine.id, "Difference Engine"] },
+    ]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(within(sidebar).getByRole("heading", { name: "Difference Engine" })).toBeTruthy();
+  });
+
+  it("stays open and shows the problem when it fails", async () => {
+    const problem = "Only the owner of this workspace can rename it.";
+    stubZeke({
+      view: oneAccount,
+      workspaces: owned,
+      answerWorkspaces: { renameWorkspace: { ...owned, notice: problem } },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Rename workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Rename workspace" });
+    await user.type(within(dialog).getByRole("textbox", { name: "Workspace name" }), " 2");
+    await user.keyboard("{Enter}");
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(problem);
+    expect(screen.getByRole("dialog", { name: "Rename workspace" })).toBeTruthy();
+  });
+
+  it("is not offered for another role", async () => {
+    stubZeke({
+      view: twoAccounts,
+      workspaces: {
+        ...twoAccountsWorkspaces,
+        selected: { accountId: grace.id, workspaceId: compilers.id },
+      },
+    });
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
+    expect(await within(sidebar).findByRole("heading", { name: "Compilers" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Rename workspace" })).toBeNull();
+  });
+});

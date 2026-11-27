@@ -8,9 +8,9 @@ import {
   ada,
   contentsOf,
   grace,
+  holdRequests,
   makeMemoryFile,
   makeWorld,
-  requestUrl,
   sealForTest,
   settle,
   type TestWorld,
@@ -29,34 +29,6 @@ const run = <A, E>(
     yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
     return yield* use(accounts);
   }).pipe(Effect.provide(accountsLayer(world, options)));
-
-/**
- * Holds the requests `fetch` sends to `path` until `release` is called;
- * each then gets the fake server's answer, or fails like a network error
- * when `release("fail")` is used. Only the first `count` such requests are
- * held (all of them by default). It works whenever it is called, because
- * the fake server's `fetch` always goes through `server.answer`.
- */
-const holdRequests = (world: TestWorld, path: string, count = Number.POSITIVE_INFINITY) => {
-  const answering = world.server.answer;
-  const release = Promise.withResolvers<"answer" | "fail">();
-  let held = 0;
-  world.server.answer = async (input, init) => {
-    if (requestUrl(input).pathname !== path || held >= count) {
-      return answering(input, init);
-    }
-    held += 1;
-    const how = await release.promise;
-    if (how === "fail") {
-      throw new TypeError("fetch failed");
-    }
-    return answering(input, init);
-  };
-  return {
-    release: (how: "answer" | "fail" = "answer") => release.resolve(how),
-    held: () => held,
-  };
-};
 
 /** The address the app last opened in the browser. */
 const lastOpened = (world: TestWorld) => {

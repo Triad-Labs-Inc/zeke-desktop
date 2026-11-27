@@ -1,12 +1,22 @@
 import type { AccountsController } from "../lib/useAccounts.ts";
+import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { AccountsButton } from "./accounts.tsx";
 import { AppStatus } from "./app-status.tsx";
+import { CreateWorkspaceButton, WorkspaceRailList } from "./workspaces.tsx";
 
 /**
- * The narrow column on the far left: the Zeke mark on top, Accounts and
- * App status at the bottom.
+ * The narrow column on the far left: the Zeke mark on top, then the
+ * workspaces and the button that creates one, and Accounts and App status
+ * at the bottom. A long list of workspaces scrolls; the bottom buttons stay
+ * put.
  */
-export function Rail({ accounts }: { accounts: AccountsController }) {
+export function Rail({
+  accounts,
+  workspaces,
+}: {
+  accounts: AccountsController;
+  workspaces: WorkspacesController;
+}) {
   return (
     <aside
       aria-label="Zeke"
@@ -14,10 +24,12 @@ export function Rail({ accounts }: { accounts: AccountsController }) {
     >
       <div
         aria-hidden="true"
-        className="flex size-8 items-center justify-center rounded-md bg-sidebar-primary font-display text-base/5 font-extrabold text-sidebar-primary-foreground"
+        className="flex size-8 shrink-0 items-center justify-center rounded-md bg-sidebar-primary font-display text-base/5 font-extrabold text-sidebar-primary-foreground"
       >
         Z
       </div>
+      <WorkspaceRailList accounts={accounts} workspaces={workspaces} />
+      <CreateWorkspaceButton accounts={accounts} workspaces={workspaces} />
       <div className="flex-1" />
       <AccountsButton accounts={accounts} />
       <AppStatus />
