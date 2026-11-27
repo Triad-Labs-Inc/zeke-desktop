@@ -11,6 +11,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth, isAuthPath } from "./Auth.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { signInPageResponse } from "./signInPage/signInPage.ts";
+import { handleWorkspacesRequest, isWorkspacesPath } from "./workspaceRoutes.ts";
 
 const encodeHealthReport = HttpServerResponse.schemaJson(HealthReport);
 const encodeCurrentUser = HttpServerResponse.schemaJson(CurrentUser);
@@ -72,6 +73,10 @@ export const handleRequest = Effect.gen(function* () {
 
   if (isGet && pathname === currentUserPath) {
     return yield* currentUser;
+  }
+
+  if (isWorkspacesPath(pathname)) {
+    return yield* handleWorkspacesRequest;
   }
 
   if (isGet) {

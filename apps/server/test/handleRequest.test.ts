@@ -6,6 +6,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../src/Auth.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
+import { Workspaces } from "../src/Workspaces.ts";
 
 /** A signed-in `Auth` that never touches a database. */
 const fakeAvailableAuth = Auth.of({
@@ -23,6 +24,7 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
     handleRequest.pipe(
       Effect.provideService(DatabaseHealth, DatabaseHealth.of({ check: Effect.succeed(status) })),
       Effect.provideService(Auth, auth),
+      Effect.provideService(Workspaces, Workspaces.unavailable),
     ),
   );
 

@@ -100,6 +100,11 @@ A pnpm workspace run by Turborepo.
   Auth's tables live here too, and reach Better Auth only through
   `makeAuthDatabase`. The server imports it; the desktop app never does,
   because it talks to the server.
+  `findWorkspaceMember` in `src/workspaces.ts` is the only way to get a
+  `WorkspaceMember`. An operation that touches a workspace's data takes a
+  `WorkspaceMember`, never a bare workspace id. `@zeke/db/testing` holds
+  helpers that only tests may import, such as deleting a test user's
+  workspaces; a lint rule keeps it out of `apps/server/src`.
   Cloudflare resources such as Hyperdrive stay in the server and the Stack.
 
 Workspace packages export TypeScript source, not builds. Whatever bundles
@@ -134,9 +139,11 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
 ## Non-negotiable design decisions
 
 1. **Workspace isolation is ours.** Every stored row carries its workspace, and
-   one access layer, `packages/db`, enforces it. Resolve the workspace, the
-   member and the role from our rows and the session, whatever a WebSocket
-   event or model output claims.
+   one access layer, `packages/db`, enforces it: its `findWorkspaceMember` is
+   the one membership check, and the server calls it through
+   `Workspaces.memberOf`. Resolve the workspace, the member and the role from
+   our rows and the session, whatever a WebSocket event or model output
+   claims.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -255,6 +262,25 @@ which hands a browser sign-in to the desktop app.
 - Tests create users and sessions through Better Auth's internal adapter, in
   test code only (`apps/server/test/testBetterAuth.ts`). Shipped code has no
   sign-in path besides Google, not even behind a development flag.
+
+### Workspaces on the server
+
+`src/workspaceRoutes.ts` serves `/api/workspaces` (list, create) and
+`/api/workspaces/<id>` (rename). It asks the `Workspaces` service in
+`src/Workspaces.ts`, whose `memberOf` is the check every route that names a
+workspace reuses.
+
+- "Does not exist" and "not a member" are one answer: 404
+  `WorkspaceNotFound` with the same body, also for an id that is not a UUID.
+  Never tell them apart.
+- Checks run in this order: sign-in, then membership, then the body, then
+  the role. A person who is not a member gets 404 even with an invalid body.
+- Creating and renaming need `content-type: application/json`. A browser
+  cookie also signs a request in, and a page on another site cannot send
+  that content type without a CORS preflight, which the server never grants.
+- Success is 200, not 201: the desktop app reads a body only from a 200.
+- Shipped code writes only the `owner` role today. Tests add other roles
+  through `@zeke/db/testing`.
 
 ### Sign-in in the desktop app
 

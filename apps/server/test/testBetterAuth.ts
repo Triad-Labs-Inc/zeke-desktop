@@ -1,4 +1,4 @@
-import { localDatabaseUrl, makeAuthDatabase } from "@zeke/db";
+import { localDatabaseUrl, makeAuthDatabase, makeDatabase } from "@zeke/db";
 import { RuntimeContext } from "alchemy";
 import { makeSignature } from "better-auth/crypto";
 import { Effect, Redacted } from "effect";
@@ -12,6 +12,7 @@ import {
 } from "../src/betterAuth.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
+import { Workspaces } from "../src/Workspaces.ts";
 
 /**
  * Better Auth over the real local Postgres, for tests. Users and sessions
@@ -30,16 +31,24 @@ export const testSecrets = {
 export const makeTestBetterAuth = (url = localDatabaseUrl) =>
   makeBetterAuth(makeAuthDatabase(Effect.succeed(Redacted.make(url))), testSecrets);
 
+/** The database at `url`, through `@zeke/db`'s operations only. */
+export const makeTestDatabase = (url = localDatabaseUrl) =>
+  makeDatabase(Effect.succeed(Redacted.make(url)));
+
 /**
- * The Worker's handler with `auth`, as a Promise-returning `fetch`.
- * Requests go to the local Worker's address, the `baseURL` Better Auth is
- * built with.
+ * The Worker's handler with `auth` and `workspaces` (unavailable unless
+ * given), as a Promise-returning `fetch`. Requests go to the local Worker's
+ * address, the `baseURL` Better Auth is built with.
  */
-export const makeTestHandler = (auth: Auth["Service"]) => {
+export const makeTestHandler = (
+  auth: Auth["Service"],
+  workspaces: Workspaces["Service"] = Workspaces.unavailable,
+) => {
   const handler = HttpEffect.toWebHandler(
     handleRequest.pipe(
       Effect.provideService(DatabaseHealth, DatabaseHealth.none),
       Effect.provideService(Auth, auth),
+      Effect.provideService(Workspaces, workspaces),
     ),
   );
   return (path: string, init?: RequestInit) =>
@@ -47,16 +56,30 @@ export const makeTestHandler = (auth: Auth["Service"]) => {
 };
 
 /** The same handler, as an Effect-returning `fetch`. */
-export const makeTestFetch = (auth: Auth["Service"]) => {
-  const handler = makeTestHandler(auth);
+export const makeTestFetch = (
+  auth: Auth["Service"],
+  workspaces: Workspaces["Service"] = Workspaces.unavailable,
+) => {
+  const handler = makeTestHandler(auth, workspaces);
   return (path: string, init?: RequestInit) => Effect.promise(() => handler(path, init));
 };
 
-/** Builds Better Auth and a `fetch` to the Worker over it. */
+/**
+ * Builds Better Auth, the workspace service and a `fetch` to the Worker over
+ * them, all on the local database. `database` is for `@zeke/db/testing`.
+ */
 export const makeSignInServer = Effect.gen(function* () {
   const betterAuth = yield* makeTestBetterAuth();
   const auth = authFromBetterAuth(betterAuth);
-  return { betterAuth, fetch: makeTestFetch(auth), handler: makeTestHandler(auth) };
+  const database = yield* makeTestDatabase();
+  const workspaces = Workspaces.fromDatabase(database);
+  return {
+    betterAuth,
+    database,
+    workspaces,
+    fetch: makeTestFetch(auth, workspaces),
+    handler: makeTestHandler(auth, workspaces),
+  };
 });
 
 type BetterAuthInstance = Effect.Success<BetterAuthServer["auth"]>;

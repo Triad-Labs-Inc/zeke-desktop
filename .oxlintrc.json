@@ -53,6 +53,22 @@
       "rules": {
         "no-restricted-imports": "off"
       }
+    },
+    {
+      "files": ["apps/server/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@zeke/db/testing",
+                "message": "@zeke/db/testing is for tests only. Shipped code uses the operations in @zeke/db."
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

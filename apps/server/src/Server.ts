@@ -8,6 +8,7 @@ import { authFromBetterAuth, makeBetterAuth } from "./betterAuth.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { databaseBindingName, DatabaseHyperdrive } from "./DatabaseHyperdrive.ts";
 import { handleRequest } from "./handleRequest.ts";
+import { Workspaces } from "./Workspaces.ts";
 
 /**
  * Whether this Worker uses the local Postgres. Only the Worker that
@@ -55,7 +56,7 @@ const readSignInSecrets = Effect.gen(function* () {
 
 /**
  * The services that need the local Postgres, reached through Hyperdrive:
- * the health check and sign-in.
+ * the health check, sign-in and workspaces.
  */
 const makeLocalDatabaseServices = Effect.gen(function* () {
   const hyperdrive = yield* Cloudflare.Hyperdrive.Connect(DatabaseHyperdrive);
@@ -65,6 +66,7 @@ const makeLocalDatabaseServices = Effect.gen(function* () {
   return {
     databaseHealth: DatabaseHealth.fromDatabase(database),
     auth: authFromBetterAuth(betterAuth),
+    workspaces: Workspaces.fromDatabase(database),
   };
 });
 
@@ -85,15 +87,20 @@ export default class Server extends Cloudflare.Worker<Server>()(
   Effect.gen(function* () {
     // Without a database the Stack neither declares nor binds the Hyperdrive
     // resource or the sign-in secrets, `/health` reports `database: "none"`,
-    // and every sign-in route answers 503.
-    const { databaseHealth, auth } = (yield* usesLocalDatabase)
+    // and every sign-in route answers 503, the workspace routes included.
+    const { databaseHealth, auth, workspaces } = (yield* usesLocalDatabase)
       ? yield* makeLocalDatabaseServices
-      : { databaseHealth: DatabaseHealth.none, auth: Auth.unavailable };
+      : {
+          databaseHealth: DatabaseHealth.none,
+          auth: Auth.unavailable,
+          workspaces: Workspaces.unavailable,
+        };
 
     return {
       fetch: handleRequest.pipe(
         Effect.provideService(DatabaseHealth, databaseHealth),
         Effect.provideService(Auth, auth),
+        Effect.provideService(Workspaces, workspaces),
       ),
     };
   }).pipe(Effect.provide(Cloudflare.Hyperdrive.ConnectBinding)),

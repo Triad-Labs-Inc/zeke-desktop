@@ -21,3 +21,19 @@ export {
   signOutPath,
 } from "./desktopSignIn.ts";
 export { DatabaseStatus, HealthReport, type HealthReportEncoded } from "./HealthReport.ts";
+export {
+  CreateWorkspaceRequest,
+  InvalidWorkspaceRequest,
+  RenameWorkspaceRequest,
+  Workspace,
+  WorkspaceActionNotAllowed,
+  WorkspaceId,
+  WorkspaceList,
+  WorkspaceName,
+  workspaceNameMaxLength,
+  WorkspaceNotFound,
+  workspacePath,
+  WorkspaceRole,
+  workspacesPath,
+  WorkspacesUnavailable,
+} from "./Workspaces.ts";
