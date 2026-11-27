@@ -124,20 +124,15 @@ function WorkspaceSquare({
  */
 export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
   const [open, setOpen] = useState(false);
-  // Counts the openings. Each opening gets a new form, so an answer to a
-  // form from an earlier opening neither closes nor blocks this one.
-  const [opening, setOpening] = useState(0);
   if (!open && !hasUsableAccount(accounts.view)) {
     return null;
   }
-  const changeOpen = (next: boolean) => {
-    if (next) {
-      setOpening((count) => count + 1);
-    }
-    setOpen(next);
-  };
+  // A closed dialog's content is removed from the page, so each opening
+  // starts with a fresh form. The form ignores an answer that arrives after
+  // it was removed, so a Create from an earlier opening neither closes nor
+  // blocks this one.
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
+    <Dialog open={open} onOpenChange={setOpen}>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -164,7 +159,6 @@ export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
           <DialogDescription>{createWorkspaceDescription}</DialogDescription>
         </DialogHeader>
         <CreateWorkspaceForm
-          key={opening}
           accounts={accounts}
           workspaces={workspaces}
           onCreated={() => setOpen(false)}

@@ -5,10 +5,9 @@ import { RenameWorkspaceButton } from "./workspaces.tsx";
 
 /**
  * The workspace's sidebar: the selected workspace's name, with Rename for
- * its owner. Channels come later, below it. `RenameWorkspaceButton` is
- * always rendered, even when it shows no button, so React keeps its state
- * and an open dialog stays open when the selection changes. Closing that
- * dialog after the button has gone puts focus on the sidebar itself.
+ * its owner. Channels come later, below it. When Rename's dialog closes
+ * after its button has gone, the sidebar itself takes focus; see
+ * `RenameWorkspaceButton` for the rest.
  */
 export function Sidebar({ workspaces }: { workspaces: WorkspacesController }) {
   const selected = findSelectedEntry(workspaces.view);

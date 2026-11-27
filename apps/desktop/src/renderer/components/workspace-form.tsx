@@ -78,7 +78,9 @@ export function CreateWorkspaceForm({
   const [pending, setPending] = useState(false);
   const accountLabelId = useId();
   // False once the form is gone, for example when its dialog was closed,
-  // so a late answer does not close a dialog opened after it.
+  // so a late answer does not close a dialog opened after it. The effect
+  // sets it again because React's StrictMode runs effects twice in
+  // development, calling the cleanup in between.
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
