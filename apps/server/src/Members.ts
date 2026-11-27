@@ -10,7 +10,7 @@ import {
 } from "@zeke/db";
 import {
   type GrantableRole,
-  InvalidWorkspaceRequest,
+  type InvalidWorkspaceRequest,
   MemberNotFound,
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
@@ -19,18 +19,15 @@ import {
 import { Context, Effect } from "effect";
 import {
   databaseFailures,
+  invalidGuestAccessEnd,
   runOn,
   workspaceActionNotAllowed,
-  workspaceNotFound,
   workspacesUnavailable,
+  writeFailures,
 } from "./Workspaces.ts";
 
-export const memberNotFound = new MemberNotFound({
+const memberNotFound = new MemberNotFound({
   message: "This person is not a member of this workspace.",
-});
-
-export const invalidGuestAccessEnd = new InvalidWorkspaceRequest({
-  message: "Only a guest can have an end date, and it must be in the future.",
 });
 
 /** The ways a change to another member can fail. */
@@ -49,10 +46,13 @@ type ChangeFailure =
 export class Members extends Context.Service<
   Members,
   {
-    /** Everyone in the member's workspace. Every role may list. */
+    /** Everyone in the member's workspace, for the roles `canSeeMembers` allows. */
     readonly list: (
       member: WorkspaceMember,
-    ) => Effect.Effect<ReadonlyArray<WorkspaceMemberDetails>, WorkspacesUnavailable>;
+    ) => Effect.Effect<
+      ReadonlyArray<WorkspaceMemberDetails>,
+      WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
 
     /** Changes another person's role. */
     readonly changeRole: (
@@ -96,15 +96,15 @@ export class Members extends Context.Service<
   /** For a server with a database. */
   static readonly fromDatabase = (database: Database["Service"]) => {
     const run = runOn(database);
-    /** The answers every write shares. */
-    const writeFailures = {
-      ...databaseFailures,
-      NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
-      WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
-    };
 
     return Members.of({
-      list: (member) => run(listWorkspaceMembers(member)).pipe(Effect.catchTags(databaseFailures)),
+      list: (member) =>
+        run(listWorkspaceMembers(member)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
+          }),
+        ),
 
       changeRole: (member, targetUserId, role) =>
         run(changeMemberRole(member, targetUserId, role)).pipe(

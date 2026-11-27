@@ -46,6 +46,7 @@ const person = (
   image: null,
   role,
   accessEndsAt: null,
+  joinedAt: "2026-11-01T12:00:00.000Z",
   accessEnded: false,
   isYou: false,
   ...extra,
@@ -60,7 +61,7 @@ const people = [
 ];
 
 const memberLink: InviteEncoded = {
-  id: "i-member",
+  id: "00000000-0000-4000-8000-0000000000a1",
   role: "member",
   createdAt: "2026-11-27T12:00:00.000Z",
   expiresAt: "2026-12-04T12:00:00.000Z",
@@ -69,7 +70,7 @@ const memberLink: InviteEncoded = {
 };
 
 const guestLink: InviteEncoded = {
-  id: "i-guest",
+  id: "00000000-0000-4000-8000-0000000000a2",
   role: "guest",
   createdAt: "2026-11-27T12:00:00.000Z",
   expiresAt: "2026-12-04T12:00:00.000Z",
@@ -532,11 +533,13 @@ describe("Invite links", () => {
   it("creates a guest link with an end date, shows it once, copies it, and forgets it on Done", async () => {
     const created = membersAs("owner", {
       createdInvite: {
-        id: "i-new",
+        id: "00000000-0000-4000-8000-0000000000a3",
         role: "guest",
-        link: "http://localhost:1337/invite#abc",
+        createdAt: "2026-11-27T12:00:00.000Z",
         expiresAt: "2026-12-04T12:00:00.000Z",
         guestAccessEndsAt: "2026-12-31T12:00:00.000Z",
+        createdByName: "Ada Lovelace",
+        link: "http://localhost:1337/invite#abc",
       },
     });
     const zeke = stubZeke({
@@ -637,7 +640,7 @@ describe("Invite links", () => {
       within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }),
     );
     expect(zeke.memberCalls).toEqual([
-      { name: "revokeInvite", arguments: [adaAccount.id, engine.id, "i-guest"] },
+      { name: "revokeInvite", arguments: [adaAccount.id, engine.id, guestLink.id] },
     ]);
     expect(confirm).toBeTruthy();
   });

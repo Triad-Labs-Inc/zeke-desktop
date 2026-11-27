@@ -82,65 +82,55 @@ export const toWorkspace = (workspace: WorkspaceOfMember): Workspace => ({
   ...workspace,
 });
 
-/** Every failure a JSON route can answer with. */
-export type RouteFailure =
-  | NotSignedIn
-  | SignInUnavailable
-  | WorkspaceNotFound
-  | WorkspaceActionNotAllowed
-  | InvalidWorkspaceRequest
-  | WorkspacesUnavailable
-  | MemberNotFound
-  | InviteNotFound;
+/**
+ * One kind of failure a JSON route can answer with: its error class, which
+ * is also its Schema, and its status. `answer` encodes an error of this
+ * class, and returns `undefined` for any other value.
+ */
+const routeFailure = <E>(
+  errorClass: Schema.ConstraintCodec<E, unknown, unknown> & (new (...args: never) => E),
+  status: number,
+) => {
+  const encode = HttpServerResponse.schemaJson(errorClass);
+  return {
+    errorClass,
+    answer: (error: unknown) =>
+      error instanceof errorClass ? encode(error, { ...privateResponse, status }) : undefined,
+  };
+};
 
-const encodeNotSignedIn = HttpServerResponse.schemaJson(NotSignedIn);
-const encodeSignInUnavailable = HttpServerResponse.schemaJson(SignInUnavailable);
-const encodeWorkspaceNotFound = HttpServerResponse.schemaJson(WorkspaceNotFound);
-const encodeActionNotAllowed = HttpServerResponse.schemaJson(WorkspaceActionNotAllowed);
-const encodeInvalidRequest = HttpServerResponse.schemaJson(InvalidWorkspaceRequest);
-const encodeWorkspacesUnavailable = HttpServerResponse.schemaJson(WorkspacesUnavailable);
-const encodeMemberNotFound = HttpServerResponse.schemaJson(MemberNotFound);
-const encodeInviteNotFound = HttpServerResponse.schemaJson(InviteNotFound);
+/**
+ * Every failure a JSON route can answer with, and its status: the one list
+ * to add a new failure to. The guard and the answer below, and the
+ * `RouteFailure` type, all come from it.
+ */
+const routeFailures = [
+  routeFailure(NotSignedIn, 401),
+  routeFailure(SignInUnavailable, 503),
+  routeFailure(WorkspaceNotFound, 404),
+  routeFailure(WorkspaceActionNotAllowed, 403),
+  routeFailure(InvalidWorkspaceRequest, 400),
+  routeFailure(WorkspacesUnavailable, 503),
+  routeFailure(MemberNotFound, 404),
+  routeFailure(InviteNotFound, 404),
+];
+
+type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;
+
+const isRouteFailure = <E>(error: E): error is Extract<E, RouteFailure> =>
+  routeFailures.some((failure) => error instanceof failure.errorClass);
 
 /** A failure as its JSON answer, with its status. */
 const answerFailure = (error: RouteFailure) => {
-  if (error instanceof NotSignedIn) {
-    return encodeNotSignedIn(error, { ...privateResponse, status: 401 });
+  for (const failure of routeFailures) {
+    const answer = failure.answer(error);
+    if (answer !== undefined) {
+      return answer;
+    }
   }
-  if (error instanceof SignInUnavailable) {
-    return encodeSignInUnavailable(error, { ...privateResponse, status: 503 });
-  }
-  if (error instanceof WorkspaceNotFound) {
-    return encodeWorkspaceNotFound(error, { ...privateResponse, status: 404 });
-  }
-  if (error instanceof WorkspaceActionNotAllowed) {
-    return encodeActionNotAllowed(error, { ...privateResponse, status: 403 });
-  }
-  if (error instanceof InvalidWorkspaceRequest) {
-    return encodeInvalidRequest(error, { ...privateResponse, status: 400 });
-  }
-  if (error instanceof WorkspacesUnavailable) {
-    return encodeWorkspacesUnavailable(error, { ...privateResponse, status: 503 });
-  }
-  if (error instanceof MemberNotFound) {
-    return encodeMemberNotFound(error, { ...privateResponse, status: 404 });
-  }
-  return encodeInviteNotFound(error, { ...privateResponse, status: 404 });
+  // `isRouteFailure` lets through only errors of a class in the list.
+  return Effect.die(new Error("A route failure is missing from routeFailures."));
 };
-
-const routeFailureClasses = [
-  NotSignedIn,
-  SignInUnavailable,
-  WorkspaceNotFound,
-  WorkspaceActionNotAllowed,
-  InvalidWorkspaceRequest,
-  WorkspacesUnavailable,
-  MemberNotFound,
-  InviteNotFound,
-];
-
-const isRouteFailure = <E>(error: E): error is Extract<E, RouteFailure> =>
-  routeFailureClasses.some((failureClass) => error instanceof failureClass);
 
 /**
  * Answers every failure of a route with its JSON body and status. Any other

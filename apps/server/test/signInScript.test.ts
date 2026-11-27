@@ -1,10 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import { electronProxyClient } from "@better-auth/electron/proxy";
-import { desktopCallbackPath, desktopLinkScheme } from "@zeke/shared";
+import { desktopCallbackPath, desktopLinkScheme, localServerOrigin } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import vm from "node:vm";
-import { localBaseUrl } from "../src/publicOrigin.ts";
 import { signInPageResponse } from "../src/signInPage/signInPage.ts";
 import { desktopCodeCookieName, signInScript } from "../src/signInPage/signInScript.ts";
 import { makeSignInServer, withAuthContext } from "./testBetterAuth.ts";
@@ -64,7 +63,7 @@ const runPageScript = (options: {
   const location = {
     search: options.search,
     pathname: "/sign-in",
-    origin: localBaseUrl,
+    origin: localServerOrigin,
     replace: (url: string) => replacedWith.push(url),
     assign: (url: string) => assignedTo.push(url),
   };
@@ -215,7 +214,7 @@ describe("the sign-in page script", () => {
             requests.push({ url: String(url), init });
             const headers = new Headers(init?.headers);
             // A browser sends the page's origin with a same-origin POST.
-            headers.set("origin", localBaseUrl);
+            headers.set("origin", localServerOrigin);
             const response = await handler(String(url), { ...init, headers });
             responses.push(response.clone());
             return response;

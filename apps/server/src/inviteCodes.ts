@@ -1,8 +1,10 @@
-import { invitePageLink } from "@zeke/shared";
 import { Effect } from "effect";
 
 /**
- * Invite codes: making one, hashing it for storage, and the link to share.
+ * Invite codes: making one, hashing it for storage, and what the server
+ * says about one that is not valid. The link to share is `invitePageLink`
+ * in `@zeke/shared`: the invite page on this server, with the code in the
+ * fragment, which a browser never sends to a server.
  *
  * A code is 32 random bytes from Web Crypto, written as base64url (43
  * characters). Only its SHA-256 hash is stored. A plain hash is right here,
@@ -33,10 +35,9 @@ export const hashInviteCode = (code: string) =>
   );
 
 /**
- * The link to share for `code`: the invite page on this server, with the
- * code in the fragment. A browser never sends the fragment to a server, so
- * the code stays out of request logs and `Referer` headers. The link holds
- * nothing about the workspace.
+ * What the API (`inviteNotFound` in `Invites.ts`) and the invite page say
+ * about a code that is unknown, expired, revoked or used up: one sentence
+ * for every case, so nothing tells them apart.
  */
-export const inviteLink = (publicOrigin: string, code: string) =>
-  invitePageLink(publicOrigin, code);
+export const deadInviteSentence =
+  "This invite link is not valid any more. Ask the person who sent it for a new one.";

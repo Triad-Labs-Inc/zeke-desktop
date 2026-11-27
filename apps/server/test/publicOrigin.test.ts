@@ -1,18 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
+import { localServerOrigin } from "@zeke/shared";
 import { ConfigProvider, Effect } from "effect";
-import {
-  localBaseUrl,
-  publicOriginProblem,
-  publicUrlConfigName,
-  readPublicOrigin,
-} from "../src/publicOrigin.ts";
+import { publicOriginProblem, publicUrlConfigName, readPublicOrigin } from "../src/publicOrigin.ts";
 
 describe("publicOriginProblem", () => {
   it("accepts an https origin, and http only on this machine", () => {
     for (const origin of [
       "https://zeke-test.trycloudflare.com",
       "https://zeke.example:8443",
-      localBaseUrl,
       "http://127.0.0.1:1337",
     ]) {
       assert.isUndefined(publicOriginProblem(origin), origin);
@@ -47,7 +42,7 @@ const readWith = (env: Record<string, string>) =>
 describe("readPublicOrigin", () => {
   it.effect("defaults to the local address when the setting is absent", () =>
     Effect.gen(function* () {
-      assert.strictEqual(yield* readWith({}), localBaseUrl);
+      assert.strictEqual(yield* readWith({}), localServerOrigin);
     }),
   );
 

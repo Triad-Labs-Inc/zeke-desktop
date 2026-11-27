@@ -7,20 +7,15 @@ import { Config, Schema } from "effect";
  * redirect address is `<public origin>/api/auth/callback/google`, and invite
  * links start with it.
  *
- * `alchemy dev` serves the Worker at {@link localBaseUrl}. To reach it from
- * another computer through a tunnel, start it with `ZEKE_PUBLIC_URL` set to
- * the tunnel's address (see `docs/operations/two-computer-test.md`). Only
+ * `alchemy dev` serves the Worker at `localServerOrigin` from
+ * `@zeke/shared` (`http://localhost:1337`, on the port `Server.ts` pins),
+ * the address registered with Google and the default public origin. To
+ * reach it from another computer through a tunnel, start it with
+ * `ZEKE_PUBLIC_URL` set to the tunnel's address (see `docs/operations/two-computer-test.md`). Only
  * the Worker with a database reads it, so a deployed stage needs nothing.
  */
 
-/**
- * The local Worker's origin and the default public origin. `Server.ts` pins
- * `alchemy dev` to port 1337, and `http://localhost:1337` is the address
- * registered with Google.
- */
-export const localBaseUrl = localServerOrigin;
-
-/** The name of the setting that overrides {@link localBaseUrl}. */
+/** The name of the setting that overrides `localServerOrigin`. */
 export const publicUrlConfigName = "ZEKE_PUBLIC_URL";
 
 /**
@@ -38,7 +33,7 @@ export const PublicOrigin = Schema.String.check(
 );
 
 /**
- * The public origin from `ZEKE_PUBLIC_URL`, or {@link localBaseUrl} when it
+ * The public origin from `ZEKE_PUBLIC_URL`, or `localServerOrigin` when it
  * is not set. A value that is set but not an origin fails the start with the
  * sentence from {@link publicOriginProblem}.
  *
@@ -48,5 +43,5 @@ export const PublicOrigin = Schema.String.check(
  * running Worker falls back to the same default.
  */
 export const readPublicOrigin = Config.schema(PublicOrigin, publicUrlConfigName).pipe(
-  Config.withDefault(localBaseUrl),
+  Config.withDefault(localServerOrigin),
 );

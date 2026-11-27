@@ -261,8 +261,8 @@ which hands a browser sign-in to the desktop app.
 - The sign-in page (`/sign-in`) has no build step. Its script is plain
   JavaScript that repeats a few lines of the Electron plugin's browser client,
   and `test/signInScript.test.ts` fails when the plugin stops agreeing with
-  it. Its colours are copied from the desktop `theme.css`; change both
-  together.
+  it. Its stylesheet, `src/pageStyles.ts`, which the invite page shares,
+  copies its colours from the desktop `theme.css`; change both together.
 - The code the page hands to the desktop app is the whole value of the
   plugin's cookie (base64url of `{identifier, state}`). The plugin's docs name
   the 32-character identifier inside it, which the server rejects.
@@ -301,10 +301,15 @@ a workspace gets its member from `Workspaces.memberOf` in
 ### Invites and roles on the server
 
 - Who may do what is one table of pure functions,
-  `packages/shared/src/workspacePermissions.ts`. `@zeke/db` asks it inside
-  every write, after locking and re-reading the actor's row, so the role
-  that counts is the one the person has at that moment; the window asks it
-  only to choose which buttons to show. Change a rule there and in its test.
+  `packages/shared/src/workspacePermissions.ts`. `@zeke/db` asks it in every
+  member and invite operation, a write after locking and re-reading the
+  actor's row, so the role that counts is the one the person has at that
+  moment; the window asks it only to choose which buttons to show. Change a
+  rule there and in its test.
+- A write locks at most one invite row first, then member rows in user id
+  order: the lock order next to `lockMemberRows` in
+  `packages/db/src/workspaces.ts`. A write that takes them the other way
+  deadlocks with an accept of the same link.
 - A guest's end date lives in the one check: `activeMember` in
   `packages/db/src/workspaces.ts`, by Postgres' clock. An expired guest gets
   the same 404 as any non-member, but still appears in the members list so
@@ -313,8 +318,12 @@ a workspace gets its member from `Workspaces.memberOf` in
   not take a `WorkspaceMember`: the code is the capability. Only its SHA-256
   is stored (`src/inviteCodes.ts`).
 - An unknown, expired, revoked or used-up code gets one answer, 404
-  `InviteNotFound` with the same body (`inviteNotFound` in `src/Invites.ts`),
-  even for someone already in the workspace. Never tell them apart.
+  `InviteNotFound` with the same body (`inviteNotFound` in `src/Invites.ts`).
+  Never tell them apart. The one exception: an active member of the
+  invite's workspace who accepts its code, live or dead, gets 200
+  `alreadyMember: true` and nothing changes. It tells them only that they
+  are in, which they know, and makes a retry after a lost answer harmless.
+  Preview does not ask who is asking, so a dead code is 404 there for all.
 - The shared link is `<public origin>/invite#<code>`: the code is in the
   fragment, so it never reaches a server log or a `Referer`. The invite page
   (`src/invitePage`) posts it to `/api/invites/preview` and opens the app at

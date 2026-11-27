@@ -3,6 +3,7 @@ import {
   canLeaveWorkspace,
   canManageMembers,
   canRemoveMember,
+  canSeeMembers,
   canSetGuestAccessEnd,
 } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, sql } from "drizzle-orm";
@@ -17,6 +18,8 @@ import {
 } from "./Database.ts";
 import { users, type WorkspaceRole, workspaceMembers } from "./schema.ts";
 import {
+  InvalidGuestAccessEnd,
+  isInTheFuture,
   lockActor,
   lockMemberRows,
   NotAWorkspaceMember,
@@ -52,15 +55,6 @@ export class WorkspaceMemberNotFound extends Schema.TaggedError<
   WorkspaceMemberNotFound,
   { readonly brand: unique symbol }
 >()("WorkspaceMemberNotFound", {}) {}
-
-/**
- * A guest end date that cannot be set: the person is not a guest, or the
- * date is not in the future by Postgres' clock.
- */
-export class InvalidGuestAccessEnd extends Schema.TaggedError<
-  InvalidGuestAccessEnd,
-  { readonly brand: unique symbol }
->()("InvalidGuestAccessEnd", {}) {}
 
 /** The owner first, then admins, members and guests. */
 const roleOrder = sql`case ${workspaceMembers.role} when 'owner' then 0 when 'admin' then 1 when 'member' then 2 else 3 end`;
@@ -127,12 +121,21 @@ const lockActorAndTarget = (tx: Transaction, member: WorkspaceMember, targetUser
 /**
  * Everyone in the member's workspace, guests whose end date has passed
  * included (their row carries the date), the owner first, then admins,
- * members and guests, each group by when they joined. Every role may list.
+ * members and guests, each group by when they joined. Who may list:
+ * `canSeeMembers` (today every role). This is a read, so it trusts the role
+ * `member` was read with in this request.
  */
 export const listWorkspaceMembers = (
   member: WorkspaceMember,
-): Effect.Effect<ReadonlyArray<WorkspaceMemberDetails>, DatabaseError, Database> =>
+): Effect.Effect<
+  ReadonlyArray<WorkspaceMemberDetails>,
+  WorkspaceRoleNotAllowed | DatabaseError,
+  Database
+> =>
   Effect.gen(function* () {
+    if (!canSeeMembers(member.role)) {
+      return yield* new WorkspaceRoleNotAllowed();
+    }
     const drizzle = drizzleOf(yield* Database);
     return yield* (
       drizzle
@@ -291,14 +294,3 @@ export const leaveWorkspace = (
       }),
     );
   }).pipe(Effect.withSpan("leaveWorkspace"));
-
-/** Whether `date` is later than Postgres' `now()`, the clock every check uses. */
-export const isInTheFuture = (tx: Transaction, date: Date) =>
-  Effect.gen(function* () {
-    const result = yield* tx
-      .execute<{ is_future: boolean }>(
-        sql`select ${date.toISOString()}::timestamptz > now() as is_future`,
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    return result.rows[0]?.is_future === true;
-  });

@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { Schema } from "effect";
 import {
   canAddAgents,
   canChangeMemberRole,
@@ -10,6 +11,7 @@ import {
   canRenameWorkspace,
   canSeeMembers,
   canSetGuestAccessEnd,
+  GrantableRole,
   isSingleUseInvite,
   type WorkspaceRole,
 } from "../src/index.ts";
@@ -80,21 +82,30 @@ describe("the one-role permissions", () => {
 });
 
 describe("canCreateInvite", () => {
-  // Rows: who creates. Columns: the role the link gives.
-  const expected: Readonly<Record<WorkspaceRole, ByRole>> = {
-    owner: { owner: false, admin: true, member: true, guest: true },
-    admin: { owner: false, admin: false, member: true, guest: true },
-    member: { owner: false, admin: false, member: false, guest: false },
-    guest: { owner: false, admin: false, member: false, guest: false },
+  // Rows: who creates. Columns: the role the link gives, which is never
+  // `owner`: the type leaves it out.
+  const expected: Readonly<Record<WorkspaceRole, Readonly<Record<GrantableRole, boolean>>>> = {
+    owner: { admin: true, member: true, guest: true },
+    admin: { admin: false, member: true, guest: true },
+    member: { admin: false, member: false, guest: false },
+    guest: { admin: false, member: false, guest: false },
   };
   it("lets the owner create admin links, and the owner and admins member and guest links", () => {
     for (const creator of roles) {
       assert.deepStrictEqual(
-        answers((inviteRole) => canCreateInvite(creator, inviteRole)),
+        {
+          admin: canCreateInvite(creator, "admin"),
+          member: canCreateInvite(creator, "member"),
+          guest: canCreateInvite(creator, "guest"),
+        },
         expected[creator],
         creator,
       );
     }
+  });
+
+  it("has no way to ask for an owner link: the role Schema refuses it", () => {
+    assert.isFalse(Schema.is(GrantableRole)("owner"));
   });
 });
 

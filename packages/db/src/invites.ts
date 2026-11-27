@@ -1,10 +1,11 @@
+import type { GrantableRole } from "@zeke/shared";
 import {
   canCreateInvite,
   canManageInvites,
-  type GrantableRole,
   isSingleUseInvite,
 } from "@zeke/shared/workspacePermissions";
 import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -14,11 +15,18 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { isInTheFuture, InvalidGuestAccessEnd } from "./members.ts";
-import { users, workspaceInvites, workspaceMembers, workspaces } from "./schema.ts";
 import {
-  activeMember,
+  type WorkspaceRole,
+  users,
+  workspaceInvites,
+  workspaceMembers,
+  workspaces,
+} from "./schema.ts";
+import {
+  InvalidGuestAccessEnd,
+  isInTheFuture,
   lockActor,
+  lockMemberRows,
   type NotAWorkspaceMember,
   uuidShape,
   type WorkspaceMember,
@@ -36,6 +44,9 @@ import {
  * person previewing may not be signed in. The code itself is the
  * capability. It is 32 random bytes, only its hash is stored, and these
  * operations reach only the one workspace its invite names.
+ *
+ * Revoking and accepting lock the invite row before any member row: see the
+ * lock order next to `lockMemberRows` in `workspaces.ts`.
  */
 
 /** An invite link as the owner and admins see it. Its code is never stored. */
@@ -52,7 +63,9 @@ export interface WorkspaceInviteDetails {
 /**
  * The code is unknown, expired, revoked or used up, or it is a guest link
  * whose end date has passed. One error for all of them, holding only its
- * tag, so nothing tells the cases apart.
+ * tag, so nothing tells the cases apart. (`acceptInvite` answers an active
+ * member of the invite's workspace before it looks at whether the link is
+ * live, so they never get this error for a code that names their workspace.)
  */
 export class InviteNotValid extends Schema.TaggedError<
   InviteNotValid,
@@ -92,6 +105,14 @@ const inviteDetailsColumns = {
   guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
   createdByName: users.name,
 };
+
+/** Invites with their creator's name, on the database or inside a transaction. */
+const selectInviteDetails = (db: EffectPgDatabase | Transaction) =>
+  db
+    .select(inviteDetailsColumns)
+    .from(workspaceInvites)
+    .leftJoin(users, eq(users.id, workspaceInvites.createdBy))
+    .$dynamic();
 
 /**
  * Creates an invite link to the member's workspace that gives `role`.
@@ -152,13 +173,6 @@ export const createWorkspaceInvite = (
     );
   }).pipe(Effect.withSpan("createWorkspaceInvite"));
 
-const selectInviteDetails = (tx: Transaction) =>
-  tx
-    .select(inviteDetailsColumns)
-    .from(workspaceInvites)
-    .leftJoin(users, eq(users.id, workspaceInvites.createdBy))
-    .$dynamic();
-
 /**
  * The live invite links of the member's workspace, newest first. For the
  * owner and admins only (`canManageInvites`); this is a read, so it trusts
@@ -176,10 +190,7 @@ export const listLiveWorkspaceInvites = (
       return yield* new WorkspaceRoleNotAllowed();
     }
     const drizzle = drizzleOf(yield* Database);
-    return yield* drizzle
-      .select(inviteDetailsColumns)
-      .from(workspaceInvites)
-      .leftJoin(users, eq(users.id, workspaceInvites.createdBy))
+    return yield* selectInviteDetails(drizzle)
       .where(and(eq(workspaceInvites.workspaceId, member.workspaceId), liveInvite))
       .orderBy(desc(workspaceInvites.createdAt), desc(workspaceInvites.id))
       .pipe(Effect.mapError(toDatabaseError));
@@ -200,28 +211,38 @@ export const revokeWorkspaceInvite = (
   Database
 > =>
   Effect.gen(function* () {
+    // An id of another shape is not sent to Postgres, which would fail the
+    // query with an error in place of an answer.
+    const isUuid = uuidShape.test(inviteId);
+    const thisInvite = and(
+      eq(workspaceInvites.id, inviteId),
+      eq(workspaceInvites.workspaceId, member.workspaceId),
+    );
     const drizzle = drizzleOf(yield* Database);
     yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
+        // The invite row first, then the actor's: the lock order in
+        // `workspaces.ts`. The person accepting this link at the same moment
+        // may be this same admin, whose accept locks in the same order.
+        if (isUuid) {
+          yield* tx
+            .select({ id: workspaceInvites.id })
+            .from(workspaceInvites)
+            .where(thisInvite)
+            .for("update")
+            .pipe(Effect.mapError(toDatabaseError));
+        }
         const actor = yield* lockActor(tx, member);
         if (!canManageInvites(actor.role)) {
           return yield* new WorkspaceRoleNotAllowed();
         }
-        // An id of another shape is not sent to Postgres, which would fail
-        // the query with an error in place of an answer.
-        if (!uuidShape.test(inviteId)) {
+        if (!isUuid) {
           return yield* new WorkspaceInviteNotFound();
         }
         const revoked = yield* tx
           .update(workspaceInvites)
           .set({ revokedAt: sql`now()` })
-          .where(
-            and(
-              eq(workspaceInvites.id, inviteId),
-              eq(workspaceInvites.workspaceId, member.workspaceId),
-              liveInvite,
-            ),
-          )
+          .where(and(thisInvite, liveInvite))
           .returning({ id: workspaceInvites.id })
           .pipe(Effect.mapError(toDatabaseError));
         return yield* revoked.length === 0
@@ -234,6 +255,7 @@ export const revokeWorkspaceInvite = (
 /**
  * What a live invite is for: its workspace's name and the role it gives.
  * Needs no sign-in: the code is the capability (see the top of this file).
+ * A dead code is {@link InviteNotValid} for everyone.
  */
 export const findInviteByCodeHash = (
   codeHash: string,
@@ -256,109 +278,91 @@ export const findInviteByCodeHash = (
     return invite;
   }).pipe(Effect.withSpan("findInviteByCodeHash"));
 
-/**
- * The answer for a person whose row another transaction wrote while this
- * one ran: they are a member, and this link is not spent.
- */
-const alreadyJoined = (
-  tx: Transaction,
+/** What `acceptInvite` answers. */
+interface AcceptedInvite {
+  readonly workspace: WorkspaceOfMember;
+  readonly alreadyMember: boolean;
+}
+
+/** The answer for a person who is already a member: their row, unchanged. */
+const alreadyAMember = (
   workspace: { readonly id: string; readonly name: string },
-  userId: string,
-) =>
-  Effect.gen(function* () {
-    const [row] = yield* tx
-      .select({ role: workspaceMembers.role })
-      .from(workspaceMembers)
-      .where(
-        and(eq(workspaceMembers.workspaceId, workspace.id), eq(workspaceMembers.userId, userId)),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    if (row === undefined) {
-      return yield* Effect.die(new Error("A conflicting member row was not found."));
-    }
-    return {
-      workspace: { id: workspace.id, name: workspace.name, role: row.role },
-      alreadyMember: true,
-    };
-  });
+  role: WorkspaceRole,
+): AcceptedInvite => ({
+  workspace: { id: workspace.id, name: workspace.name, role },
+  alreadyMember: true,
+});
 
 /**
  * `userId` accepts the invite whose code hashes to `codeHash`, and gets the
  * workspace as they now see it. The code is the capability (see the top of
  * this file).
  *
- * It runs in one transaction that first locks the invite row, so two people
- * accepting one link wait for each other and see each other's result:
+ * It runs in one transaction that first locks the invite row, in whatever
+ * state it is, so two people accepting one link wait for each other and see
+ * each other's result. Then it locks the person's own member row (the lock
+ * order in `workspaces.ts`) and decides:
  *
- * - A person who is already an active member keeps their row and role, gets
- *   `alreadyMember: true`, and does not spend a single-use link.
- * - A guest whose end date has passed is not a member: the invite replaces
- *   their row, with the new role, end date and joining date.
+ * - A person who is already an active member of the invite's workspace
+ *   keeps their row and role and gets `alreadyMember: true`, whether or not
+ *   the link is still live, and nothing is spent. They are in that
+ *   workspace already, so this tells them nothing new; and a person whose
+ *   first answer was lost, or who accepted twice at once, simply succeeds
+ *   again.
+ * - Anyone else with a dead link gets {@link InviteNotValid}, the same for
+ *   every way a link can be dead.
+ * - A guest whose end date has passed is not a member: a live invite
+ *   replaces their row, with the new role, end date and joining date.
  * - Anyone else gets a new row with the invite's role (and a guest link's
  *   end date).
  *
  * A single-use link (`isSingleUseInvite`) is marked used in the same
  * transaction as the row it wrote, so it lets in exactly one person.
- *
- * Whether the invite is live is checked first, for everyone: a dead code
- * gets {@link InviteNotValid} even from someone who is a member already, so
- * the answer for a dead code never depends on who asks. So the same person
- * accepting a single-use link twice at once joins once, and their second
- * request finds the link spent.
  */
 export const acceptInvite = (input: {
   readonly codeHash: string;
   readonly userId: string;
-}): Effect.Effect<
-  { readonly workspace: WorkspaceOfMember; readonly alreadyMember: boolean },
-  InviteNotValid | DatabaseError,
-  Database
-> =>
+}): Effect.Effect<AcceptedInvite, InviteNotValid | DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const [invite] = yield* tx
-          .select({
-            id: workspaceInvites.id,
-            workspaceId: workspaceInvites.workspaceId,
-            role: workspaceInvites.role,
-            guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
-          })
+        const [locked] = yield* tx
+          .select({ id: workspaceInvites.id })
           .from(workspaceInvites)
-          .where(and(eq(workspaceInvites.codeHash, input.codeHash), liveInvite))
+          .where(eq(workspaceInvites.codeHash, input.codeHash))
           .for("update")
           .pipe(Effect.mapError(toDatabaseError));
-        if (invite === undefined) {
+        if (locked === undefined) {
           return yield* new InviteNotValid();
         }
-        const [workspace] = yield* tx
-          .select({ id: workspaces.id, name: workspaces.name })
-          .from(workspaces)
-          .where(eq(workspaces.id, invite.workspaceId))
+        // Read after taking the lock, in a statement of its own, so a link
+        // that another transaction spent or revoked while this one waited
+        // reads as dead.
+        const [invite] = yield* tx
+          .select({
+            workspaceId: workspaceInvites.workspaceId,
+            workspaceName: workspaces.name,
+            role: workspaceInvites.role,
+            guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
+            isLive: sql<boolean>`${liveInvite}`,
+          })
+          .from(workspaceInvites)
+          .innerJoin(workspaces, eq(workspaces.id, workspaceInvites.workspaceId))
+          .where(eq(workspaceInvites.id, locked.id))
           .pipe(Effect.mapError(toDatabaseError));
-        if (workspace === undefined) {
+        if (invite === undefined) {
           // The invite's foreign key deletes it with its workspace.
           return yield* new InviteNotValid();
         }
+        const workspace = { id: invite.workspaceId, name: invite.workspaceName };
 
-        const [existing] = yield* tx
-          .select({ role: workspaceMembers.role, isActive: sql<boolean>`${activeMember}` })
-          .from(workspaceMembers)
-          .where(
-            and(
-              eq(workspaceMembers.workspaceId, invite.workspaceId),
-              eq(workspaceMembers.userId, input.userId),
-            ),
-          )
-          .for("update")
-          .pipe(Effect.mapError(toDatabaseError));
-
+        const [existing] = yield* lockMemberRows(tx, invite.workspaceId, [input.userId]);
         if (existing?.isActive === true) {
-          return {
-            workspace: { id: workspace.id, name: workspace.name, role: existing.role },
-            alreadyMember: true,
-          };
+          return alreadyAMember(workspace, existing.role);
+        }
+        if (!invite.isLive) {
+          return yield* new InviteNotValid();
         }
 
         const newRow = {
@@ -379,7 +383,11 @@ export const acceptInvite = (input: {
               .pipe(Effect.mapError(toDatabaseError))
           );
           if (inserted.length === 0) {
-            return yield* alreadyJoined(tx, workspace, input.userId);
+            const [row] = yield* lockMemberRows(tx, invite.workspaceId, [input.userId]);
+            if (row === undefined) {
+              return yield* Effect.die(new Error("A conflicting member row was not found."));
+            }
+            return alreadyAMember(workspace, row.role);
           }
         } else {
           // A guest whose end date has passed: the invite replaces the row.
@@ -399,12 +407,12 @@ export const acceptInvite = (input: {
           yield* tx
             .update(workspaceInvites)
             .set({ usedAt: sql`now()` })
-            .where(eq(workspaceInvites.id, invite.id))
+            .where(eq(workspaceInvites.id, locked.id))
             .pipe(Effect.mapError(toDatabaseError));
         }
 
         return {
-          workspace: { id: workspace.id, name: workspace.name, role: invite.role },
+          workspace: { ...workspace, role: invite.role },
           alreadyMember: false,
         };
       }),

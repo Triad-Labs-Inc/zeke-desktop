@@ -15,8 +15,9 @@
 // code itself is the capability.
 //
 // Who may do what is decided by the functions in
-// `@zeke/shared/workspacePermissions`, which every write asks inside its
-// transaction.
+// `@zeke/shared/workspacePermissions`, which every operation on members or
+// invites asks: a write inside its transaction, against the role it just
+// locked.
 //
 // `@zeke/db/testing` (`testing.ts`) is a separate entry for tests only.
 //
@@ -38,7 +39,6 @@ export {
 } from "./invites.ts";
 export {
   changeMemberRole,
-  InvalidGuestAccessEnd,
   leaveWorkspace,
   listWorkspaceMembers,
   removeWorkspaceMember,
@@ -49,6 +49,7 @@ export {
 export {
   createWorkspace,
   findWorkspaceMember,
+  InvalidGuestAccessEnd,
   listWorkspacesOf,
   NotAWorkspaceMember,
   renameWorkspace,

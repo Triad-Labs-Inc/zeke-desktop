@@ -1,4 +1,5 @@
 import type { GrantableRole } from "@zeke/shared";
+import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
 import { canCreateInvite, isSingleUseInvite } from "@zeke/shared/workspacePermissions";
 import { type FormEvent, useId, useState } from "react";
 import { formatDay } from "../lib/days.ts";
@@ -54,7 +55,8 @@ export function InviteLinks({
           Invite links
         </h2>
         <p className="text-muted-foreground">
-          Anyone with a link can join. Every link stops working 7 days after it is made.
+          Anyone with a link can join. Every link stops working {inviteLifetimeDays} days after it
+          is made.
         </p>
       </div>
       {workspace.createdInvite === null ? (

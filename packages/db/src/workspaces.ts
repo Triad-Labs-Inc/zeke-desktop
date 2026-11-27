@@ -78,16 +78,6 @@ class WorkspaceMember {
 export type { WorkspaceMember };
 
 /**
- * Builds a {@link WorkspaceMember}. For this package's operations only:
- * `index.ts` does not export it.
- */
-export const makeWorkspaceMember = (fields: {
-  readonly workspaceId: string;
-  readonly userId: string;
-  readonly role: WorkspaceRole;
-}) => new WorkspaceMember(fields);
-
-/**
  * The person is not a member of the workspace. It is the same error whether
  * the workspace does not exist or the person simply has no row in it, so a
  * caller cannot learn which workspaces exist.
@@ -203,14 +193,26 @@ export const findWorkspaceMember = (input: {
   }).pipe(Effect.withSpan("findWorkspaceMember"));
 
 /**
+ * The lock order. Every write in this package that locks rows takes them in
+ * this order, so two transactions can never each hold a row the other waits
+ * for (Postgres would abort one of them as a deadlock):
+ *
+ * 1. at most one `workspace_invites` row (`revokeWorkspaceInvite` and
+ *    `acceptInvite` in `invites.ts`);
+ * 2. then `workspace_members` rows, only through {@link lockMemberRows},
+ *    which locks them in one statement in user id order.
+ *
+ * What a write does after these locks (inserting a new row, or renaming the
+ * `workspaces` row) waits on no row that another write holds while it waits
+ * for one of these. Code added later that locks rows must keep this order.
+ */
+
+/**
  * Locks the `workspace_members` rows of `userIds` in one workspace until the
  * transaction ends, and reads them with whether each is active. Another
  * write to the same rows waits, so what this reads stays true until the
- * transaction commits.
- *
- * The rows are locked in order of user id, in every operation, so two
- * transactions that lock the same two people cannot wait on each other
- * forever. A person with no row is simply missing from the result.
+ * transaction commits. A person with no row is simply missing from the
+ * result. See the lock order above.
  */
 export const lockMemberRows = (
   tx: Transaction,
@@ -221,7 +223,6 @@ export const lockMemberRows = (
     .select({
       userId: workspaceMembers.userId,
       role: workspaceMembers.role,
-      accessEndsAt: workspaceMembers.accessEndsAt,
       isActive: sql<boolean>`${activeMember}`,
     })
     .from(workspaceMembers)
@@ -245,6 +246,28 @@ export const lockActor = (tx: Transaction, member: WorkspaceMember) =>
       return yield* new NotAWorkspaceMember();
     }
     return { userId: row.userId, role: row.role };
+  });
+
+/**
+ * A guest end date that cannot be set: the person or the link is not a
+ * guest's, or the date is not in the future by Postgres' clock. Setting a
+ * guest's date (`members.ts`) and creating a guest link (`invites.ts`) both
+ * fail with it.
+ */
+export class InvalidGuestAccessEnd extends Schema.TaggedError<
+  InvalidGuestAccessEnd,
+  { readonly brand: unique symbol }
+>()("InvalidGuestAccessEnd", {}) {}
+
+/** Whether `date` is later than Postgres' `now()`, the clock every check uses. */
+export const isInTheFuture = (tx: Transaction, date: Date) =>
+  Effect.gen(function* () {
+    const result = yield* tx
+      .execute<{ is_future: boolean }>(
+        sql`select ${date.toISOString()}::timestamptz > now() as is_future`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return result.rows[0]?.is_future === true;
   });
 
 /**

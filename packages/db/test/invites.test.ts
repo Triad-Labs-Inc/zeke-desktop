@@ -1,4 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
+import type { GrantableRole } from "@zeke/shared";
+import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Exit } from "effect";
 import { drizzleOf } from "../src/Database.ts";
@@ -13,14 +15,15 @@ import {
   InviteNotValid,
   listLiveWorkspaceInvites,
   listWorkspacesOf,
+  NotAWorkspaceMember,
+  removeWorkspaceMember,
   revokeWorkspaceInvite,
   WorkspaceInviteNotFound,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
-import type { GrantableRole } from "@zeke/shared/workspacePermissions";
 import { workspaceInvites, workspaceMembers } from "../src/schema.ts";
 import { addWorkspaceMemberForTests, expireWorkspaceInvitesForTests } from "../src/testing.ts";
-import { atLocalDatabase, deleteUsers, insertUser, timeout } from "./testDatabase.ts";
+import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**
  * The invite operations against the real local Postgres, including several
@@ -43,7 +46,6 @@ const makeTeam = Effect.gen(function* () {
     people[role] = userId;
   }
   const memberOf = (userId: string) => findWorkspaceMember({ workspaceId: workspace.id, userId });
-  const userIds = Object.values(people);
   return {
     workspaceId: workspace.id,
     owner,
@@ -51,7 +53,6 @@ const makeTeam = Effect.gen(function* () {
     member: people.member ?? "",
     guest: people.guest ?? "",
     memberOf,
-    cleanUp: deleteUsers(...userIds),
   };
 });
 
@@ -82,7 +83,7 @@ const memberRows = (workspaceId: string, userId: string) =>
 
 describe("createWorkspaceInvite and listLiveWorkspaceInvites", () => {
   it.live(
-    "create a link that expires in seven days, and list it for the owner and admins",
+    "create a link that expires inviteLifetimeDays after it is made, and list it for the owner and admins",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -98,7 +99,7 @@ describe("createWorkspaceInvite and listLiveWorkspaceInvites", () => {
           assert.strictEqual(created.createdByName, "admin");
           assert.strictEqual(created.guestAccessEndsAt?.getTime(), endsAt.getTime());
           const lifetime = created.expiresAt.getTime() - created.createdAt.getTime();
-          assert.strictEqual(lifetime, 7 * 24 * 60 * 60 * 1000);
+          assert.strictEqual(lifetime, inviteLifetimeDays * 24 * 60 * 60 * 1000);
 
           for (const viewer of [team.owner, team.admin]) {
             const listed = yield* listLiveWorkspaceInvites(yield* team.memberOf(viewer));
@@ -110,7 +111,6 @@ describe("createWorkspaceInvite and listLiveWorkspaceInvites", () => {
             );
             assert.instanceOf(error, WorkspaceRoleNotAllowed);
           }
-          yield* team.cleanUp;
         }),
       ),
     timeout,
@@ -173,7 +173,18 @@ describe("createWorkspaceInvite and listLiveWorkspaceInvites", () => {
           );
           assert.instanceOf(demoted, WorkspaceRoleNotAllowed);
 
+          // Once removed, the same stale admin is not a member at all.
           const owner = yield* team.memberOf(team.owner);
+          yield* removeWorkspaceMember(owner, team.admin);
+          const removed = yield* Effect.flip(
+            createWorkspaceInvite(staleAdmin, {
+              role: "member",
+              codeHash: newCodeHash(),
+              guestAccessEndsAt: null,
+            }),
+          );
+          assert.instanceOf(removed, NotAWorkspaceMember);
+
           for (const [role, endsAt] of [
             ["member", inAnHour()],
             ["admin", inAnHour()],
@@ -188,7 +199,6 @@ describe("createWorkspaceInvite and listLiveWorkspaceInvites", () => {
             );
             assert.instanceOf(error, InvalidGuestAccessEnd, role);
           }
-          yield* team.cleanUp;
         }),
       ),
     timeout,
@@ -219,8 +229,6 @@ describe("acceptInvite", () => {
           }
           const live = yield* listLiveWorkspaceInvites(yield* team.memberOf(team.owner));
           assert.strictEqual(live.length, 1);
-          yield* team.cleanUp;
-          yield* deleteUsers(...joiners);
         }),
       ),
     timeout,
@@ -247,8 +255,11 @@ describe("acceptInvite", () => {
           assert.deepStrictEqual(yield* memberRows(team.workspaceId, grace), []);
           const live = yield* listLiveWorkspaceInvites(yield* team.memberOf(team.owner));
           assert.deepStrictEqual(live, []);
-          yield* team.cleanUp;
-          yield* deleteUsers(ada, grace);
+
+          // Ada again, as after a lost answer: she is in, and nothing changes.
+          const retry = yield* acceptInvite({ codeHash, userId: ada });
+          assert.deepStrictEqual(retry, { workspace: joined.workspace, alreadyMember: true });
+          assert.deepStrictEqual(yield* memberRows(team.workspaceId, ada), rows);
         }),
       ),
     timeout,
@@ -272,7 +283,6 @@ describe("acceptInvite", () => {
             workspaceName: "Team",
             role: "admin",
           });
-          yield* team.cleanUp;
         }),
       ),
     timeout,
@@ -300,8 +310,6 @@ describe("acceptInvite", () => {
           assert.deepStrictEqual(yield* memberRows(team.workspaceId, ada), [
             { role: "member", accessEndsAt: null },
           ]);
-          yield* team.cleanUp;
-          yield* deleteUsers(ada);
         }),
       ),
     timeout,
@@ -333,26 +341,48 @@ describe("acceptInvite", () => {
           const expired = yield* inviteAsOwner(team, "member");
           yield* expireWorkspaceInvitesForTests(team.workspaceId);
 
-          for (const codeHash of [
-            newCodeHash(),
-            revoked.codeHash,
-            usedUp.codeHash,
-            pastEnd.codeHash,
-            expired.codeHash,
-          ]) {
+          // A member of another workspace, and a guest of this one whose end
+          // date has passed: neither is a member here.
+          const outsider = yield* insertUser("Outsider");
+          yield* createWorkspace({ name: "Elsewhere", userId: outsider });
+          const expiredGuest = yield* insertUser("Expired");
+          yield* addWorkspaceMemberForTests({
+            workspaceId: team.workspaceId,
+            userId: expiredGuest,
+            role: "guest",
+            accessEndsAt: aMinuteAgo(),
+          });
+
+          const deadCodes = [revoked.codeHash, usedUp.codeHash, pastEnd.codeHash, expired.codeHash];
+          for (const codeHash of [newCodeHash(), ...deadCodes]) {
             for (const error of [
               yield* Effect.flip(acceptInvite({ codeHash, userId: ada })),
+              yield* Effect.flip(acceptInvite({ codeHash, userId: outsider })),
+              yield* Effect.flip(acceptInvite({ codeHash, userId: expiredGuest })),
+              // Previewing a dead code is refused for everyone.
               yield* Effect.flip(findInviteByCodeHash(codeHash)),
-              // Even someone already in the workspace gets the same answer.
-              yield* Effect.flip(acceptInvite({ codeHash, userId: team.member })),
             ]) {
               assert.instanceOf(error, InviteNotValid);
               assert.deepStrictEqual(Object.keys(error), ["_tag"]);
             }
           }
           assert.deepStrictEqual(yield* listWorkspacesOf(ada), []);
-          yield* team.cleanUp;
-          yield* deleteUsers(ada, grace);
+          // The expired guest's row is still theirs: a dead link replaced nothing.
+          const [expiredRow] = yield* memberRows(team.workspaceId, expiredGuest);
+          assert.strictEqual(expiredRow?.role, "guest");
+          assert.isBelow(expiredRow?.accessEndsAt?.getTime() ?? Infinity, Date.now());
+
+          // An active member of this workspace is told they are in already,
+          // with their row unchanged, whatever state the link is in.
+          for (const codeHash of deadCodes) {
+            assert.deepStrictEqual(yield* acceptInvite({ codeHash, userId: team.member }), {
+              workspace: { id: team.workspaceId, name: "Team", role: "member" },
+              alreadyMember: true,
+            });
+          }
+          assert.deepStrictEqual(yield* memberRows(team.workspaceId, team.member), [
+            { role: "member", accessEndsAt: null },
+          ]);
         }),
       ),
     timeout,
@@ -387,7 +417,6 @@ describe("revokeWorkspaceInvite", () => {
             workspaceName: "Team",
             role: "member",
           });
-          yield* team.cleanUp;
         }),
       ),
     timeout,
@@ -413,8 +442,6 @@ describe("the invite operations across workspaces", () => {
             workspaceName: "Team",
             role: "member",
           });
-          yield* team.cleanUp;
-          yield* deleteUsers(grace);
         }),
       ),
     timeout,
@@ -460,8 +487,6 @@ describe("acceptInvite at the same moment", () => {
             assert.strictEqual(rows, 1, role);
             everyJoiner.push(...joiners);
           }
-          yield* team.cleanUp;
-          yield* deleteUsers(...everyJoiner);
         }),
       ),
     timeout,
@@ -490,13 +515,20 @@ describe("acceptInvite at the same moment", () => {
           );
           assert.strictEqual((yield* memberRows(team.workspaceId, ada)).length, 1);
 
-          // A guest link: the first spends it, the second finds it spent.
+          // A single-use link: the first spends it, and the second, which
+          // finds it spent, finds Grace already in.
           const guestLink = yield* inviteAsOwner(team, "guest");
           const guestTwice = yield* allAtOnce([
             acceptInvite({ codeHash: guestLink.codeHash, userId: grace }),
             acceptInvite({ codeHash: guestLink.codeHash, userId: grace }),
           ]);
-          assert.strictEqual(guestTwice.filter(Exit.isSuccess).length, 1);
+          const guestResults = guestTwice
+            .filter(Exit.isSuccess)
+            .map((exit) => exit.value.alreadyMember);
+          assert.deepStrictEqual(
+            guestResults.toSorted((a, b) => Number(a) - Number(b)),
+            [false, true],
+          );
           assert.strictEqual((yield* memberRows(team.workspaceId, grace)).length, 1);
 
           // Two different links at once: one row, and both answer success.
@@ -508,9 +540,6 @@ describe("acceptInvite at the same moment", () => {
           ]);
           assert.strictEqual(twoLinks.filter(Exit.isSuccess).length, 2);
           assert.strictEqual((yield* memberRows(team.workspaceId, linus)).length, 1);
-
-          yield* team.cleanUp;
-          yield* deleteUsers(ada, grace, linus);
         }),
       ),
     timeout,
@@ -536,8 +565,73 @@ describe("acceptInvite at the same moment", () => {
               { role: "member", accessEndsAt: null },
             ]);
           }
-          yield* team.cleanUp;
-          yield* deleteUsers(...joiners);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("revokeWorkspaceInvite and acceptInvite at the same moment", () => {
+  const rounds = 20;
+
+  it.live(
+    "never deadlock when the admin revoking a link accepts it too, and the link admits nobody new",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const admin = yield* team.memberOf(team.admin);
+          for (let round = 0; round < rounds; round += 1) {
+            // Member and guest links, each started first in turn.
+            const link = yield* inviteAsOwner(team, round % 4 < 2 ? "member" : "guest");
+            const revoke = Effect.exit(revokeWorkspaceInvite(admin, link.id));
+            const accept = Effect.exit(
+              acceptInvite({ codeHash: link.codeHash, userId: team.admin }),
+            );
+            const [revoked, accepted] =
+              round % 2 === 0
+                ? yield* Effect.all([revoke, accept], { concurrency: "unbounded" })
+                : yield* Effect.all([accept, revoke], { concurrency: "unbounded" }).pipe(
+                    Effect.map(([acceptExit, revokeExit]) => [revokeExit, acceptExit] as const),
+                  );
+
+            // Neither fails, so neither was aborted as a deadlock.
+            assert.deepStrictEqual(revoked, Exit.void, `round ${round}`);
+            assert.deepStrictEqual(accepted, Exit.succeed(alreadyAdmin(team.workspaceId)));
+            const newcomer = yield* insertUser("Newcomer");
+            const refused = yield* Effect.flip(
+              acceptInvite({ codeHash: link.codeHash, userId: newcomer }),
+            );
+            assert.instanceOf(refused, InviteNotValid);
+            assert.deepStrictEqual(yield* memberRows(team.workspaceId, newcomer), []);
+          }
+        }),
+      ),
+    // A deadlock costs Postgres' `deadlock_timeout` (one second) per round.
+    rounds * 2_000,
+  );
+});
+
+/** What the admin of `makeTeam` gets for accepting a link to their own workspace. */
+const alreadyAdmin = (workspaceId: string) => ({
+  workspace: { id: workspaceId, name: "Team", role: "admin" as const },
+  alreadyMember: true,
+});
+
+describe("the workspace_invites table", () => {
+  it.live(
+    "refuses an invite that gives the owner role, whatever the code asks",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const drizzle = drizzleOf(yield* Database);
+          const insert = drizzle.execute(
+            sql`insert into workspace_invites (workspace_id, role, code_hash) values (${team.workspaceId}, 'owner', ${newCodeHash()})`,
+          );
+          const exit = yield* Effect.exit(insert);
+          assert.isTrue(Exit.isFailure(exit));
+          assert.include(String(exit), "workspace_invites_role_check");
         }),
       ),
     timeout,

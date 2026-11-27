@@ -12,30 +12,36 @@ import {
 import {
   type GrantableRole,
   InviteNotFound,
+  invitePageLink,
   type InvalidWorkspaceRequest,
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
-  type WorkspacesUnavailable,
+  WorkspacesUnavailable,
 } from "@zeke/shared";
 import { Context, Effect } from "effect";
 import type { SignedInUser } from "./Auth.ts";
-import { generateInviteCode, hashInviteCode, inviteLink } from "./inviteCodes.ts";
-import { invalidGuestAccessEnd } from "./Members.ts";
+import { deadInviteSentence, generateInviteCode, hashInviteCode } from "./inviteCodes.ts";
 import {
   databaseFailures,
+  invalidGuestAccessEnd,
   runOn,
   workspaceActionNotAllowed,
-  workspaceNotFound,
-  workspacesUnavailable,
+  writeFailures,
 } from "./Workspaces.ts";
 
 /**
  * The one answer for a code that is unknown, expired, revoked or used up,
  * and for a link to revoke that is not live. Every such answer is this
- * value, so the bodies are identical byte for byte.
+ * value, so the bodies are identical byte for byte. The invite page says the
+ * same sentence.
  */
 export const inviteNotFound = new InviteNotFound({
-  message: "This invite is not valid any more. Ask for a new one.",
+  message: deadInviteSentence,
+});
+
+/** The answer of every invite call on a server without a database. */
+const invitesUnavailable = new WorkspacesUnavailable({
+  message: "Invites are not available on this server right now.",
 });
 
 /**
@@ -89,7 +95,11 @@ export class Invites extends Context.Service<
       InviteNotFound | WorkspacesUnavailable
     >;
 
-    /** The signed-in person accepts a code. */
+    /**
+     * The signed-in person accepts a code. A member of the invite's
+     * workspace gets `alreadyMember: true` even for a dead code; see
+     * `acceptInvite` in `@zeke/db`.
+     */
     readonly accept: (
       user: SignedInUser,
       code: string,
@@ -99,13 +109,16 @@ export class Invites extends Context.Service<
     >;
   }
 >()("@zeke/server/Invites") {
-  /** For a server without a database. Every call answers 503. */
+  /**
+   * For a server without a database. Every call answers 503, saying that
+   * invites are not available.
+   */
   static readonly unavailable = Invites.of({
-    create: () => Effect.fail(workspacesUnavailable),
-    list: () => Effect.fail(workspacesUnavailable),
-    revoke: () => Effect.fail(workspacesUnavailable),
-    preview: () => Effect.fail(workspacesUnavailable),
-    accept: () => Effect.fail(workspacesUnavailable),
+    create: () => Effect.fail(invitesUnavailable),
+    list: () => Effect.fail(invitesUnavailable),
+    revoke: () => Effect.fail(invitesUnavailable),
+    preview: () => Effect.fail(invitesUnavailable),
+    accept: () => Effect.fail(invitesUnavailable),
   });
 
   /**
@@ -114,11 +127,6 @@ export class Invites extends Context.Service<
    */
   static readonly fromDatabase = (database: Database["Service"], publicOrigin: string) => {
     const run = runOn(database);
-    const writeFailures = {
-      ...databaseFailures,
-      NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
-      WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
-    };
 
     return Invites.of({
       create: (member, input) =>
@@ -126,7 +134,7 @@ export class Invites extends Context.Service<
           const code = yield* generateInviteCode;
           const codeHash = yield* hashInviteCode(code);
           const invite = yield* run(createWorkspaceInvite(member, { ...input, codeHash }));
-          return { invite, link: inviteLink(publicOrigin, code) };
+          return { invite, link: invitePageLink(publicOrigin, code) };
         }).pipe(
           Effect.catchTags({
             ...writeFailures,

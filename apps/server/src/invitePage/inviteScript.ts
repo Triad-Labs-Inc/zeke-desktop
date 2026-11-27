@@ -6,6 +6,7 @@ import {
   inviteCodeMaxLength,
   invitePreviewPath,
 } from "@zeke/shared";
+import { deadInviteSentence } from "../inviteCodes.ts";
 
 /**
  * Everything the script needs from the server, written into it as one JSON
@@ -19,6 +20,7 @@ const scriptConfig = {
   desktopInviteCodeParameter,
   inviteCodeMaxLength,
   invitePreviewPath,
+  deadInviteSentence,
 };
 
 /**
@@ -57,7 +59,7 @@ export const inviteScript = `"use strict";
 
   const notValid = () => {
     inviteSection.hidden = true;
-    show("This invite link is not valid any more. Ask the person who sent it for a new one.");
+    show(config.deadInviteSentence);
   };
 
   // The role in plain words, for "as <phrase>". Only the three roles an

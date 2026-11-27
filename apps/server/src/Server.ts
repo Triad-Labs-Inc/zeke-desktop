@@ -92,7 +92,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
   {
     main: import.meta.url,
     // A fixed local address, because Google sign-in needs an exact redirect
-    // URL (see `localBaseUrl` in `publicOrigin.ts`). `strictPort` fails
+    // URL (see `publicOrigin.ts`). `strictPort` fails
     // `alchemy dev` when 1337 is taken, in place of quietly moving to the
     // next free port.
     dev: { port: 1337, strictPort: true },

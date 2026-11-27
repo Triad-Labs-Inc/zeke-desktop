@@ -1,12 +1,13 @@
+import type { GrantableRole } from "./WorkspaceMembers.ts";
 import type { WorkspaceRole } from "./Workspaces.ts";
 
 /**
  * Who may do what in a workspace: the one table of permissions. `@zeke/db`
- * asks these functions inside every write, so the server's answer is the
- * rule; the desktop window asks the same functions only to decide which
- * buttons to show.
+ * asks these functions in every operation on members and invites (a write
+ * inside its transaction), so the server's answer is the rule; the desktop
+ * window asks the same functions only to decide which buttons to show.
  *
- * This file imports nothing at runtime (the import above is a type and is
+ * This file imports nothing at runtime (the imports above are types and are
  * erased), so the window can use it without bundling Effect.
  *
  * The rules, in plain words:
@@ -27,12 +28,12 @@ import type { WorkspaceRole } from "./Workspaces.ts";
 
 /**
  * The roles an invite link or a role change can give: every role but
- * `owner`. The same list as `inviteRoles` and the `workspace_invites` CHECK
- * in `packages/db/src/schema.ts`; change all three together.
+ * `owner`. The `GrantableRole` Schema in `WorkspaceMembers.ts` and the
+ * `workspace_invites.role` column in `packages/db/src/schema.ts` are built
+ * from this list; that table's CHECK constraint spells it out again in SQL.
+ * Change the two together.
  */
 export const grantableRoles = ["admin", "member", "guest"] as const;
-
-export type GrantableRole = (typeof grantableRoles)[number];
 
 /** A person in a workspace, as the permission checks need them. */
 export interface PersonInWorkspace {
@@ -60,13 +61,12 @@ export const canManageInvites = (role: WorkspaceRole) => runsWorkspace(role);
 
 /**
  * Creating an invite link that gives `inviteRole`. Admin links are the
- * owner's alone; member and guest links are for the owner and admins.
+ * owner's alone; member and guest links are for the owner and admins. No
+ * link gives `owner`: the type leaves it out, and so do the request Schema
+ * and the database's CHECK constraint.
  */
-export const canCreateInvite = (role: WorkspaceRole, inviteRole: WorkspaceRole) => {
-  if (inviteRole === "owner") return false;
-  if (inviteRole === "admin") return role === "owner";
-  return runsWorkspace(role);
-};
+export const canCreateInvite = (role: WorkspaceRole, inviteRole: GrantableRole) =>
+  inviteRole === "admin" ? role === "owner" : runsWorkspace(role);
 
 /**
  * Whether an invite giving `inviteRole` is spent by its first use. A member
@@ -128,6 +128,6 @@ export const canLeaveWorkspace = (role: WorkspaceRole) => role !== "owner";
 
 /**
  * Whether this role may add agents to the workspace. Guests may not. There
- * are no agents yet: Milestone 5 uses this when agents arrive.
+ * are no agents yet; this records the rule for when agents arrive.
  */
 export const canAddAgents = (role: WorkspaceRole) => role !== "guest";

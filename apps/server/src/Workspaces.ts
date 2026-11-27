@@ -8,7 +8,12 @@ import {
   type WorkspaceMember,
   type WorkspaceOfMember,
 } from "@zeke/db";
-import { WorkspaceActionNotAllowed, WorkspaceNotFound, WorkspacesUnavailable } from "@zeke/shared";
+import {
+  InvalidWorkspaceRequest,
+  WorkspaceActionNotAllowed,
+  WorkspaceNotFound,
+  WorkspacesUnavailable,
+} from "@zeke/shared";
 import { Context, Duration, Effect } from "effect";
 import type { SignedInUser } from "./Auth.ts";
 
@@ -31,6 +36,11 @@ export const workspacesUnavailable = new WorkspacesUnavailable({
   message: "Workspaces are not available on this server right now.",
 });
 
+/** Setting a guest's end date and creating a guest link both answer this. */
+export const invalidGuestAccessEnd = new InvalidWorkspaceRequest({
+  message: "Only a guest can have an end date, and it must be in the future.",
+});
+
 /** Logs why a workspace query failed, and reports workspaces as unavailable. */
 const logFailure = (failure: string) =>
   Effect.logWarning(`A workspace query failed: ${failure}`).pipe(
@@ -46,6 +56,18 @@ const logFailure = (failure: string) =>
 export const databaseFailures = {
   DatabaseError: (error: DatabaseError) => logFailure(`${error.reason} failed`),
   TimeoutError: () => logFailure("timed out"),
+};
+
+/**
+ * {@link databaseFailures} plus the answers every write that takes a
+ * `WorkspaceMember` shares: a person no longer in the workspace is 404
+ * `WorkspaceNotFound`, a role that may not do this is 403. Used here and in
+ * `Members.ts` and `Invites.ts`.
+ */
+export const writeFailures = {
+  ...databaseFailures,
+  NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
+  WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
 };
 
 /**
@@ -142,13 +164,7 @@ export class Workspaces extends Context.Service<
         ),
 
       rename: (member, name) =>
-        run(renameWorkspace(member, name)).pipe(
-          Effect.catchTags({
-            ...databaseFailures,
-            WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
-            NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
-          }),
-        ),
+        run(renameWorkspace(member, name)).pipe(Effect.catchTags(writeFailures)),
     });
   };
 }

@@ -1,45 +1,21 @@
 import { signInPagePath } from "@zeke/shared";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { escapeHtml, pageFileResponse, pageStylePath } from "../pages.ts";
 import { signInScript } from "./signInScript.ts";
-import { signInStyles } from "./signInStyles.ts";
-
-/** The page, its script and its stylesheet, all served by the Worker. */
-export const signInPageRoutes = {
-  page: signInPagePath,
-  script: `${signInPagePath}/script.js`,
-  style: `${signInPagePath}/style.css`,
-} as const;
 
 /**
- * Sent with the page and its two files, and with the invite page's. The
- * policy allows only this origin's script, stylesheet and fetches: no inline
- * script or style, no images, no other site, no framing. `no-referrer` keeps
- * the address, which holds the desktop app's sign-in values, out of other
- * sites' logs.
+ * The page and its script, served by the Worker. Its stylesheet is the one
+ * both pages share (`pages.ts`).
  */
-export const securityHeaders = {
-  "content-security-policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
-    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "no-referrer",
-  "cache-control": "no-store",
-};
-
-/** Escapes text for HTML element content and quoted attribute values. */
-export const escapeHtml = (text: string) =>
-  text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
+const signInPageRoutes = {
+  page: signInPagePath,
+  script: `${signInPagePath}/script.js`,
+} as const;
 
 const pageHead = `<meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <title>Sign in to Zeke</title>
-    <link rel="stylesheet" href="${escapeHtml(signInPageRoutes.style)}" />`;
+    <link rel="stylesheet" href="${escapeHtml(pageStylePath)}" />`;
 
 /**
  * The page for both sign-in flows. Every element starts hidden; the script
@@ -98,9 +74,6 @@ const unavailablePage = `<!doctype html>
 </html>
 `;
 
-const respond = (body: string, contentType: string) =>
-  HttpServerResponse.text(body, { contentType, headers: securityHeaders });
-
 /**
  * The response for `GET` on one of {@link signInPageRoutes}, or `undefined`
  * for any other path.
@@ -108,11 +81,12 @@ const respond = (body: string, contentType: string) =>
 export const signInPageResponse = (pathname: string, signInAvailable: boolean) => {
   switch (pathname) {
     case signInPageRoutes.page:
-      return respond(signInAvailable ? availablePage : unavailablePage, "text/html; charset=utf-8");
+      return pageFileResponse(
+        signInAvailable ? availablePage : unavailablePage,
+        "text/html; charset=utf-8",
+      );
     case signInPageRoutes.script:
-      return respond(signInScript, "text/javascript; charset=utf-8");
-    case signInPageRoutes.style:
-      return respond(signInStyles, "text/css; charset=utf-8");
+      return pageFileResponse(signInScript, "text/javascript; charset=utf-8");
     default:
       return undefined;
   }

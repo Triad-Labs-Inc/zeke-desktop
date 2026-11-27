@@ -44,6 +44,7 @@ export {
   desktopInviteLink,
   desktopInviteLinkPath,
   inviteCodeMaxLength,
+  inviteLifetimeDays,
   invitePageLink,
   invitePagePath,
   maxPastedInviteCodeLength,

@@ -12,6 +12,7 @@ import { Auth, isAuthPath } from "./Auth.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { invitePageResponse } from "./invitePage/invitePage.ts";
 import { handleInvitesRequest, isInvitesPath } from "./inviteRoutes.ts";
+import { pageStylePath, pageStyleResponse } from "./pages.ts";
 import { signInPageResponse } from "./signInPage/signInPage.ts";
 import { handleWorkspacesRequest, isWorkspacesPath } from "./workspaceRoutes.ts";
 
@@ -86,6 +87,9 @@ export const handleRequest = Effect.gen(function* () {
   }
 
   if (isGet) {
+    if (pathname === pageStylePath) {
+      return pageStyleResponse();
+    }
     const auth = yield* Auth;
     const signInPage = signInPageResponse(pathname, auth.signInAvailable);
     if (signInPage !== undefined) {

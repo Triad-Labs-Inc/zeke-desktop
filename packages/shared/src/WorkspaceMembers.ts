@@ -1,8 +1,11 @@
-import { Schema } from "effect";
+import { DateTime, Schema } from "effect";
 import { grantableRoles } from "./workspacePermissions.ts";
 import { WorkspaceRole, workspacePath } from "./Workspaces.ts";
 
-/** The server path for a workspace's members: `GET` lists them. */
+/**
+ * The server path for a workspace's members: `GET` lists them. Each value
+ * is percent-encoded into its own segment, as in `workspacePath`.
+ */
 export const workspaceMembersPath = (workspaceId: string) =>
   `${workspacePath(workspaceId)}/members`;
 
@@ -24,8 +27,31 @@ export const GrantableRole = Schema.Literals(grantableRoles);
 
 export type GrantableRole = typeof GrantableRole.Type;
 
-/** A person in a workspace, as the members list shows them. */
-export const Member = Schema.TaggedStruct("Member", {
+/**
+ * Whether a date-time's year is 1 through 9999: the years Postgres can
+ * store, and the ones an ISO 8601 string writes with four digits.
+ */
+const hasStorableYear = (dateTime: DateTime.Utc) => {
+  const year = DateTime.getPartUtc(dateTime, "year");
+  return year >= 1 && year <= 9999;
+};
+
+/**
+ * A guest's end date in a request, as an ISO 8601 string. A year Postgres
+ * cannot store ({@link hasStorableYear}) is refused here, so the server
+ * answers 400 for it rather than failing to write it.
+ */
+export const GuestAccessEndsAt = Schema.DateTimeUtcFromString.check(
+  Schema.makeFilter((dateTime: DateTime.Utc) =>
+    hasStorableYear(dateTime) ? undefined : "The year must be 1 through 9999.",
+  ),
+);
+
+/**
+ * The fields of a person in a workspace, as the members list shows them.
+ * The desktop window's `MemberView` spreads them too.
+ */
+export const memberFields = {
   userId: Schema.String,
   name: Schema.String,
   email: Schema.String,
@@ -38,7 +64,10 @@ export const Member = Schema.TaggedStruct("Member", {
    */
   accessEndsAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   joinedAt: Schema.DateTimeUtcFromString,
-});
+};
+
+/** A person in a workspace, as the members list shows them. */
+export const Member = Schema.TaggedStruct("Member", memberFields);
 
 export type Member = typeof Member.Type;
 
@@ -61,7 +90,7 @@ export type MemberList = typeof MemberList.Type;
  */
 export const ChangeMemberRequest = Schema.Struct({
   role: Schema.optionalKey(GrantableRole),
-  accessEndsAt: Schema.optionalKey(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  accessEndsAt: Schema.optionalKey(Schema.NullOr(GuestAccessEndsAt)),
 }).check(
   Schema.makeFilter((body) =>
     "role" in body === "accessEndsAt" in body

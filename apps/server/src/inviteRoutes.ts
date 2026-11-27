@@ -45,7 +45,9 @@ import { Workspaces } from "./Workspaces.ts";
  * - `POST accept` with `{ "code": … }`: the signed-in person joins.
  *
  * A code that is unknown, expired, revoked or used up gets one answer from
- * both: 404 with the body of `inviteNotFound` in `Invites.ts`.
+ * both: 404 with the body of `inviteNotFound` in `Invites.ts`. Only an
+ * active member of the invite's workspace who accepts its code gets 200
+ * `alreadyMember: true` instead, whatever state the link is in.
  */
 
 const encodeInviteList = HttpServerResponse.schemaJson(InviteList);

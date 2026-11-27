@@ -18,7 +18,7 @@ import {
 } from "../src/index.ts";
 import { type WorkspaceRole, workspaceMembers } from "../src/schema.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
-import { atLocalDatabase, deleteUsers, insertUser, timeout } from "./testDatabase.ts";
+import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**
  * The member operations against the real local Postgres. Each permission is
@@ -31,7 +31,7 @@ const aMinuteAgo = () => new Date(Date.now() - 60_000);
 
 /**
  * A workspace owned by Ada, with one person of each other role, plus an
- * expired guest. Returns everyone's user id and a cleanup.
+ * expired guest. Returns everyone's user id.
  */
 const makeTeam = Effect.gen(function* () {
   const owner = yield* insertUser("Owner");
@@ -52,7 +52,6 @@ const makeTeam = Effect.gen(function* () {
   const member = yield* add("Member", "member");
   const guest = yield* add("Guest", "guest");
   const expiredGuest = yield* add("Expired", "guest", aMinuteAgo());
-  const everyone = [owner, admin, otherAdmin, member, guest, expiredGuest];
   const memberOf = (userId: string) => findWorkspaceMember({ workspaceId: workspace.id, userId });
   return {
     workspaceId: workspace.id,
@@ -63,7 +62,6 @@ const makeTeam = Effect.gen(function* () {
     guest,
     expiredGuest,
     memberOf,
-    cleanUp: deleteUsers(...everyone),
   };
 });
 
@@ -115,9 +113,6 @@ describe("listWorkspaceMembers", () => {
             assert.instanceOf(expired?.joinedAt, Date);
             assert.isNull(members[0]?.accessEndsAt);
           }
-
-          yield* team.cleanUp;
-          yield* deleteUsers(outsider);
         }),
       ),
     timeout,
@@ -151,8 +146,6 @@ describe("changeMemberRole", () => {
             { role: revived.role, accessEndsAt: revived.accessEndsAt },
             { role: "member", accessEndsAt: null },
           );
-
-          yield* team.cleanUp;
         }),
       ),
     timeout,
@@ -193,8 +186,6 @@ describe("changeMemberRole", () => {
             assert.instanceOf(error, WorkspaceRoleNotAllowed);
           }
           assert.strictEqual((yield* storedRow(team.workspaceId, team.owner))?.role, "owner");
-
-          yield* team.cleanUp;
         }),
       ),
     timeout,
@@ -219,8 +210,6 @@ describe("changeMemberRole", () => {
             const error = yield* Effect.flip(changeMemberRole(admin, target, "member"));
             assert.instanceOf(error, WorkspaceMemberNotFound);
           }
-          yield* team.cleanUp;
-          yield* deleteUsers(stranger);
         }),
       ),
     timeout,
@@ -243,7 +232,6 @@ describe("changeMemberRole", () => {
           assert.instanceOf(removed, NotAWorkspaceMember);
 
           assert.strictEqual((yield* storedRow(team.workspaceId, team.guest))?.role, "guest");
-          yield* team.cleanUp;
         }),
       ),
     timeout,
@@ -283,7 +271,6 @@ describe("setGuestAccessEnd", () => {
             assert.instanceOf(error, WorkspaceRoleNotAllowed);
           }
           assert.isNull((yield* storedRow(team.workspaceId, team.guest))?.accessEndsAt);
-          yield* team.cleanUp;
         }),
       ),
     timeout,
@@ -317,7 +304,6 @@ describe("removeWorkspaceMember", () => {
           const self = yield* Effect.flip(removeWorkspaceMember(owner, team.owner));
           assert.instanceOf(self, WorkspaceRoleNotAllowed);
           assert.strictEqual((yield* storedRow(team.workspaceId, team.owner))?.role, "owner");
-          yield* team.cleanUp;
         }),
       ),
     timeout,
@@ -348,7 +334,6 @@ describe("leaveWorkspace", () => {
             .where(eq(workspaceMembers.userId, team.otherAdmin));
           const expired = yield* Effect.flip(leaveWorkspace(staleGuest));
           assert.instanceOf(expired, NotAWorkspaceMember);
-          yield* team.cleanUp;
         }),
       ),
     timeout,
@@ -383,9 +368,6 @@ describe("the member operations across workspaces", () => {
           );
           assert.strictEqual((yield* storedRow(team.workspaceId, team.member))?.role, "member");
           assert.strictEqual((yield* storedRow(team.workspaceId, team.admin))?.role, "admin");
-
-          yield* team.cleanUp;
-          yield* deleteUsers(grace);
         }),
       ),
     timeout,

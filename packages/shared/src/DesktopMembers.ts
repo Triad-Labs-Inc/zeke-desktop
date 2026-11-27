@@ -1,6 +1,6 @@
 import { Schema } from "effect";
-import { GrantableRole } from "./WorkspaceMembers.ts";
-import { WorkspaceRole } from "./Workspaces.ts";
+import { createdInviteFields, inviteFields } from "./Invites.ts";
+import { memberFields } from "./WorkspaceMembers.ts";
 
 /**
  * What the desktop window may know about the people and the invite links of
@@ -36,16 +36,12 @@ export const CalendarDate = Schema.String.check(
 
 export type CalendarDate = typeof CalendarDate.Type;
 
-/** One person in the workspace, as the window shows them. */
+/**
+ * One person in the workspace, as the window shows them: the server's
+ * `Member` fields, and two the main process works out.
+ */
 export const MemberView = Schema.Struct({
-  userId: Schema.String,
-  name: Schema.String,
-  email: Schema.String,
-  /** Their profile picture's address, or `null`. */
-  image: Schema.NullOr(Schema.String),
-  role: WorkspaceRole,
-  /** When a guest's access ends, or `null`: always `null` for other roles. */
-  accessEndsAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  ...memberFields,
   /**
    * Whether `accessEndsAt` had passed when the main process made this view.
    * Such a guest can no longer reach the workspace; the owner and admins
@@ -58,34 +54,23 @@ export const MemberView = Schema.Struct({
 
 export type MemberView = typeof MemberView.Type;
 
-/** A live invite link, without its code: the link itself is never shown again. */
-export const InviteView = Schema.Struct({
-  id: Schema.String,
-  role: GrantableRole,
-  createdAt: Schema.DateTimeUtcFromString,
-  expiresAt: Schema.DateTimeUtcFromString,
-  /** For a guest link, when the guest's access will end, or `null`. */
-  guestAccessEndsAt: Schema.NullOr(Schema.DateTimeUtcFromString),
-  /** Who created it, or `null` once that user is deleted. */
-  createdByName: Schema.NullOr(Schema.String),
-});
+/**
+ * A live invite link, with the server's `Invite` fields. It has no code:
+ * the link itself is never shown again.
+ */
+export const InviteView = Schema.Struct(inviteFields);
 
 export type InviteView = typeof InviteView.Type;
 
 /**
- * The link just created, to show once with "Copy link". The server shows
- * a link only in its answer to the create, so the main process keeps it in
- * memory until the person dismisses it or selects another workspace. In a
- * development build its address carries `?desktop_build=development`, so
- * the invite page opens the development app.
+ * The link just created, to show once with "Copy link": the server's
+ * `CreatedInvite` fields. The server shows a link only in its answer to the
+ * create, so the main process keeps it in memory until the person dismisses
+ * it or selects another workspace. In a development build its address
+ * carries `?desktop_build=development`, so the invite page opens the
+ * development app.
  */
-export const CreatedInviteView = Schema.Struct({
-  id: Schema.String,
-  role: GrantableRole,
-  link: Schema.String,
-  expiresAt: Schema.DateTimeUtcFromString,
-  guestAccessEndsAt: Schema.NullOr(Schema.DateTimeUtcFromString),
-});
+export const CreatedInviteView = Schema.Struct(createdInviteFields);
 
 export type CreatedInviteView = typeof CreatedInviteView.Type;
 

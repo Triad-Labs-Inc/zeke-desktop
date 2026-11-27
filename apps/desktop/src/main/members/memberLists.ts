@@ -230,26 +230,18 @@ export const endOfLocalDay = (day: CalendarDate): DateTime.Utc => {
   return DateTime.fromDateUnsafe(new Date(year, month - 1, date, 23, 59, 59, 999));
 };
 
-const toMemberView = (member: Member, accountId: string, now: number): MemberView => ({
-  userId: member.userId,
-  name: member.name,
-  email: member.email,
-  image: member.image,
-  role: member.role,
-  accessEndsAt: member.accessEndsAt,
-  accessEnded: member.accessEndsAt !== null && DateTime.toEpochMillis(member.accessEndsAt) <= now,
-  isYou: member.userId === accountId,
+const toMemberView = ({ _tag, ...fields }: Member, accountId: string, now: number): MemberView => ({
+  ...fields,
+  accessEnded: fields.accessEndsAt !== null && DateTime.toEpochMillis(fields.accessEndsAt) <= now,
+  isYou: fields.userId === accountId,
 });
 
 const toInviteView = ({ _tag, ...fields }: Invite): InviteView => fields;
 
-const toCreatedInviteView = (created: CreatedInvite, build: DesktopBuild): CreatedInviteView => ({
-  id: created.id,
-  role: created.role,
-  link: shareableInviteLink(created.link, build),
-  expiresAt: created.expiresAt,
-  guestAccessEndsAt: created.guestAccessEndsAt,
-});
+const toCreatedInviteView = (
+  { _tag, ...fields }: CreatedInvite,
+  build: DesktopBuild,
+): CreatedInviteView => ({ ...fields, link: shareableInviteLink(fields.link, build) });
 
 /**
  * The lists as the window sees them, at `now` (epoch milliseconds): no

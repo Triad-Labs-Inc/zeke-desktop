@@ -1,15 +1,14 @@
 import { invitePagePath } from "@zeke/shared";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { escapeHtml, securityHeaders, signInPageRoutes } from "../signInPage/signInPage.ts";
+import { escapeHtml, pageFileResponse, pageStylePath } from "../pages.ts";
 import { inviteScript } from "./inviteScript.ts";
 
 /**
- * The page an invite link opens, and its script. It uses the sign-in page's
- * stylesheet and security headers. Nothing in the HTML comes from the
- * request: the code stays in the address's fragment, and the script writes
- * what the server says about it as text.
+ * The page an invite link opens, and its script. Its stylesheet and
+ * security headers are the ones both pages share (`pages.ts`). Nothing in
+ * the HTML comes from the request: the code stays in the address's
+ * fragment, and the script writes what the server says about it as text.
  */
-export const invitePageRoutes = {
+const invitePageRoutes = {
   page: invitePagePath,
   script: `${invitePagePath}/script.js`,
 } as const;
@@ -18,7 +17,7 @@ const pageHead = `<meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <title>Join a workspace on Zeke</title>
-    <link rel="stylesheet" href="${escapeHtml(signInPageRoutes.style)}" />`;
+    <link rel="stylesheet" href="${escapeHtml(pageStylePath)}" />`;
 
 /** Every element starts hidden; the script in `inviteScript.ts` shows the ones that apply. */
 const availablePage = `<!doctype html>
@@ -64,9 +63,6 @@ const unavailablePage = `<!doctype html>
 </html>
 `;
 
-const respond = (body: string, contentType: string) =>
-  HttpServerResponse.text(body, { contentType, headers: securityHeaders });
-
 /**
  * The response for `GET` on one of {@link invitePageRoutes}, or `undefined`
  * for any other path. `invitesAvailable` is whether this server has a
@@ -75,12 +71,12 @@ const respond = (body: string, contentType: string) =>
 export const invitePageResponse = (pathname: string, invitesAvailable: boolean) => {
   switch (pathname) {
     case invitePageRoutes.page:
-      return respond(
+      return pageFileResponse(
         invitesAvailable ? availablePage : unavailablePage,
         "text/html; charset=utf-8",
       );
     case invitePageRoutes.script:
-      return respond(inviteScript, "text/javascript; charset=utf-8");
+      return pageFileResponse(inviteScript, "text/javascript; charset=utf-8");
     default:
       return undefined;
   }

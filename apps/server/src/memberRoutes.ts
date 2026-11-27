@@ -23,7 +23,8 @@ import { Workspaces } from "./Workspaces.ts";
  * matches the paths. Each checks sign-in, then `Workspaces.memberOf`, then
  * the body, then the role (inside the write, in `@zeke/db`).
  *
- * - `GET members`: everyone in the workspace. Every role may.
+ * - `GET members`: everyone in the workspace. Every role may
+ *   (`canSeeMembers`).
  * - `PATCH members/<userId>` with `{ "role": … }` or `{ "accessEndsAt": … }`:
  *   answers the changed `Member`.
  * - `DELETE members/<userId>`: answers the `MemberList` without them.

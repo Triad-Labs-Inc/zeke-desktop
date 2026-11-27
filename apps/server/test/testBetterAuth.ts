@@ -1,4 +1,5 @@
 import { localDatabaseUrl, makeAuthDatabase, makeDatabase } from "@zeke/db";
+import { localServerOrigin } from "@zeke/shared";
 import { RuntimeContext } from "alchemy";
 import { makeSignature } from "better-auth/crypto";
 import { Effect, Redacted } from "effect";
@@ -9,7 +10,6 @@ import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
-import { localBaseUrl } from "../src/publicOrigin.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 
 /**
@@ -27,7 +27,11 @@ export const testSecrets = {
 
 /** Better Auth over the database at `url`, with the test secrets, at the local address. */
 export const makeTestBetterAuth = (url = localDatabaseUrl) =>
-  makeBetterAuth(makeAuthDatabase(Effect.succeed(Redacted.make(url))), testSecrets, localBaseUrl);
+  makeBetterAuth(
+    makeAuthDatabase(Effect.succeed(Redacted.make(url))),
+    testSecrets,
+    localServerOrigin,
+  );
 
 /** The database at `url`, through `@zeke/db`'s operations only. */
 export const makeTestDatabase = (url = localDatabaseUrl) =>
@@ -56,7 +60,7 @@ export const makeTestHandler = (auth: Auth["Service"], services: TestServices = 
     ),
   );
   return (path: string, init?: RequestInit) =>
-    handler(new Request(new URL(path, localBaseUrl), init));
+    handler(new Request(new URL(path, localServerOrigin), init));
 };
 
 /** The same handler, as an Effect-returning `fetch`. */
@@ -77,7 +81,7 @@ export const makeSignInServer = Effect.gen(function* () {
   const services = {
     workspaces: Workspaces.fromDatabase(database),
     members: Members.fromDatabase(database),
-    invites: Invites.fromDatabase(database, localBaseUrl),
+    invites: Invites.fromDatabase(database, localServerOrigin),
   };
   return {
     betterAuth,

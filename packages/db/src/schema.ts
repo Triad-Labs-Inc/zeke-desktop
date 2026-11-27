@@ -1,3 +1,5 @@
+import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
+import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, sql } from "drizzle-orm";
 import {
   boolean,
@@ -235,20 +237,12 @@ export const workspaceMembers = pgTable(
 );
 
 /**
- * The roles an invite can give: every role but `owner`. The
- * `workspace_invites` CHECK constraint allows exactly these, and
- * `grantableRoles` in `packages/shared/src/workspacePermissions.ts` lists the
- * same; change all three together.
- */
-export const inviteRoles = ["admin", "member", "guest"] as const;
-
-/**
  * An invite link to a workspace. Anyone holding its code can join with
  * `role`, so only a SHA-256 hash of the code is stored: a copy of this table
  * cannot be turned back into working links.
  *
  * A link is live while it is not revoked, not expired and not used up.
- * `expires_at` is seven days after creation, from Postgres' clock. A member
+ * `expires_at` is `inviteLifetimeDays` after creation, from Postgres' clock. A member
  * link is used by many people and is never used up; an admin or guest link
  * is for one person, and `used_at` records that it was spent (the CHECK
  * keeps `used_at` empty on member links). `guest_access_ends_at` is the end
@@ -262,12 +256,13 @@ export const workspaceInvites = pgTable(
     workspaceId: uuid("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
-    role: text("role", { enum: inviteRoles }).notNull(),
+    // The roles an invite can give: `grantableRoles`, every role but `owner`.
+    role: text("role", { enum: grantableRoles }).notNull(),
     codeHash: text("code_hash").notNull().unique(),
     createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true })
-      .default(sql`now() + interval '7 days'`)
+      .default(sql`now() + interval '${sql.raw(String(inviteLifetimeDays))} days'`)
       .notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     usedAt: timestamp("used_at", { withTimezone: true }),
@@ -276,7 +271,8 @@ export const workspaceInvites = pgTable(
   (table) => [
     // Listing a workspace's links, newest first.
     index("workspace_invites_workspace_id_idx").on(table.workspaceId, table.createdAt),
-    // The same list as `inviteRoles` above; never `owner`.
+    // The same list as `grantableRoles`, spelled out in SQL; never `owner`.
+    // Change the two together.
     check("workspace_invites_role_check", sql`${table.role} in ('admin', 'member', 'guest')`),
     check(
       "workspace_invites_used_at_check",

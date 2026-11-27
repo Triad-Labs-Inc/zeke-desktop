@@ -1,6 +1,4 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Database } from "@zeke/db";
-import { deleteWorkspacesOfUserForTests } from "@zeke/db/testing";
 import {
   CreatedInvite,
   desktopInviteLink,
@@ -9,14 +7,14 @@ import {
   Workspace,
   workspaceInvitesPath,
   workspacesPath,
+  localServerOrigin,
 } from "@zeke/shared";
-import { Effect, Schema } from "effect";
+import { Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import vm from "node:vm";
 import { invitePageResponse } from "../src/invitePage/invitePage.ts";
 import { inviteScript } from "../src/invitePage/inviteScript.ts";
-import { localBaseUrl } from "../src/publicOrigin.ts";
-import { createSignedInUser, deleteUser, makeSignInServer } from "./testBetterAuth.ts";
+import { expectJson, jsonRequest, timeout, withSignInServer } from "./testRoutes.ts";
 
 /**
  * The invite page's script, run in a bare JavaScript context with just
@@ -62,7 +60,7 @@ const runPageScript = (options: {
     hash: options.hash,
     search: options.search ?? "",
     pathname: "/invite",
-    origin: localBaseUrl,
+    origin: localServerOrigin,
     assign: (url: string) => assignedTo.push(url),
   };
   vm.runInNewContext(inviteScript, {
@@ -218,44 +216,29 @@ describe("the invite page script", () => {
   it.live(
     "previews a real invite through the real server",
     () =>
-      Effect.gen(function* () {
-        const { betterAuth, database, handler, fetch } = yield* makeSignInServer;
-        const ada = yield* createSignedInUser(betterAuth, "Ada");
-        const headers = {
-          authorization: `Bearer ${ada.token}`,
-          "content-type": "application/json",
-        };
-        const createdWorkspace = yield* fetch(workspacesPath, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ name: "Analytical Engines" }),
-        });
-        const workspace = yield* Schema.decodeUnknownEffect(Workspace)(
-          yield* Effect.promise(() => createdWorkspace.json()),
-        );
-        const createdInvite = yield* fetch(workspaceInvitesPath(workspace.id), {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ role: "member" }),
-        });
-        const invite = yield* Schema.decodeUnknownEffect(CreatedInvite)(
-          yield* Effect.promise(() => createdInvite.json()),
-        );
+      withSignInServer(({ handler, fetch, signIn }) =>
+        Effect.gen(function* () {
+          const ada = yield* signIn("Ada");
+          const createdWorkspace = yield* fetch(
+            workspacesPath,
+            jsonRequest("POST", ada.token, { name: "Analytical Engines" }),
+          );
+          const workspace = yield* expectJson(createdWorkspace, 200, Workspace);
+          const createdInvite = yield* fetch(
+            workspaceInvitesPath(workspace.id),
+            jsonRequest("POST", ada.token, { role: "member" }),
+          );
+          const invite = yield* expectJson(createdInvite, 200, CreatedInvite);
 
-        const page = runPageScript({
-          hash: new URL(invite.link).hash,
-          fetch: (url, init) => handler(String(url), init),
-        });
-        yield* waitFor(() => !page.element("invite").hidden);
-        assert.strictEqual(page.element("workspace-name").textContent, "Analytical Engines");
-        assert.strictEqual(page.element("role-phrase").textContent, "a member");
-
-        yield* deleteWorkspacesOfUserForTests(ada.user.id).pipe(
-          Effect.provideService(Database, database),
-          Effect.scoped,
-        );
-        yield* deleteUser(betterAuth, ada.user.id);
-      }),
-    15_000,
+          const page = runPageScript({
+            hash: new URL(invite.link).hash,
+            fetch: (url, init) => handler(String(url), init),
+          });
+          yield* waitFor(() => !page.element("invite").hidden);
+          assert.strictEqual(page.element("workspace-name").textContent, "Analytical Engines");
+          assert.strictEqual(page.element("role-phrase").textContent, "a member");
+        }),
+      ),
+    timeout,
   );
 });

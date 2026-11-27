@@ -15,7 +15,7 @@ import {
 } from "../src/index.ts";
 import { users, workspaceMembers, workspaces } from "../src/schema.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
-import { atDatabase, atLocalDatabase, deleteUsers, insertUser, timeout } from "./testDatabase.ts";
+import { atDatabase, atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**
  * These tests use the real local Postgres, so they fail when it is down. Start
@@ -73,8 +73,6 @@ describe("createWorkspace", () => {
             memberRows.map((row) => ({ userId: row.userId, role: row.role })),
             [{ userId: ada, role: "owner" }],
           );
-
-          yield* deleteUsers(ada);
         }),
       ),
     timeout,
@@ -162,8 +160,6 @@ describe("listWorkspacesOf", () => {
           assert.deepStrictEqual(yield* listWorkspacesOf(grace), [
             { id: graces.id, name: "Grace's", role: "owner" },
           ]);
-
-          yield* deleteUsers(ada, grace);
         }),
       ),
     timeout,
@@ -182,7 +178,6 @@ describe("findWorkspaceMember", () => {
           assert.strictEqual(member.workspaceId, created.id);
           assert.strictEqual(member.userId, ada);
           assert.strictEqual(member.role, "owner");
-          yield* deleteUsers(ada);
         }),
       ),
     timeout,
@@ -209,8 +204,6 @@ describe("findWorkspaceMember", () => {
             // The error holds only its tag, so nothing in it tells the cases apart.
             assert.deepStrictEqual(Object.keys(error), ["_tag"]);
           }
-
-          yield* deleteUsers(ada, grace);
         }),
       ),
     timeout,
@@ -254,8 +247,6 @@ describe("a guest's end date", () => {
           assert.deepStrictEqual(yield* listWorkspacesOf(linus), [
             { id: created.id, name: "Engines", role: "guest" },
           ]);
-
-          yield* deleteUsers(ada, grace, linus);
         }),
       ),
     timeout,
@@ -280,7 +271,6 @@ describe("renameWorkspace", () => {
           assert.strictEqual(yield* storedName(created.id), "New");
           const after = yield* storedUpdatedAt(created.id);
           assert.isAbove(after?.getTime() ?? 0, before?.getTime() ?? Number.POSITIVE_INFINITY);
-          yield* deleteUsers(ada);
         }),
       ),
     timeout,
@@ -304,7 +294,6 @@ describe("renameWorkspace", () => {
             assert.instanceOf(error, WorkspaceRoleNotAllowed);
           }
           assert.strictEqual(yield* storedName(created.id), "Kept");
-          yield* deleteUsers(ada, ...others);
         }),
       ),
     timeout,
@@ -327,7 +316,6 @@ describe("renameWorkspace", () => {
           const error = yield* Effect.flip(renameWorkspace(member, "Too late"));
           assert.instanceOf(error, NotAWorkspaceMember);
           assert.strictEqual(yield* storedName(created.id), "Kept");
-          yield* deleteUsers(ada);
         }),
       ),
     timeout,
@@ -352,7 +340,6 @@ describe("the workspace tables", () => {
             ),
           );
           assert.isTrue(Exit.isFailure(exit));
-          yield* deleteUsers(ada, grace);
         }),
       ),
     timeout,
@@ -369,7 +356,6 @@ describe("the workspace tables", () => {
             addWorkspaceMemberForTests({ workspaceId: created.id, userId: ada, role: "member" }),
           );
           assert.isTrue(Exit.isFailure(exit));
-          yield* deleteUsers(ada);
         }),
       ),
     timeout,
@@ -390,7 +376,6 @@ describe("the workspace tables", () => {
           assert.include(String(exit), "workspace_members_one_owner_idx");
           // Owners of different workspaces are fine.
           yield* createWorkspace({ name: "Grace's own", userId: grace });
-          yield* deleteUsers(ada, grace);
         }),
       ),
     timeout,
@@ -414,7 +399,6 @@ describe("the workspace tables", () => {
           );
           assert.isTrue(Exit.isFailure(exit));
           assert.include(String(exit), "workspace_members_access_ends_at_check");
-          yield* deleteUsers(ada, grace);
         }),
       ),
     timeout,
@@ -445,8 +429,6 @@ describe("the workspace tables", () => {
           assert.deepStrictEqual(yield* listWorkspacesOf(grace), [
             { id: created.id, name: "Team", role: "admin" },
           ]);
-
-          yield* deleteUsers(grace);
         }),
       ),
     timeout,

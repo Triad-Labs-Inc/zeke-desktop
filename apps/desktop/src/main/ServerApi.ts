@@ -286,13 +286,6 @@ const bodylessJsonRequest = (
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 
-/**
- * One path segment for an id the server routes on. The ids are UUIDs or
- * Better Auth user ids already; escaping keeps anything else inside one
- * segment.
- */
-const segment = (id: string) => encodeURIComponent(id);
-
 /** The failure for a 404 whose body names what was not found. */
 const notFoundFailure = (tag: NotFoundTag) => {
   if (tag === "MemberNotFound") {
@@ -310,9 +303,6 @@ const encodeBody = <A>(encode: Effect.Effect<A, unknown>) =>
     Effect.map((body) => JSON.stringify(body)),
     Effect.mapError(() => new InvalidWorkspaceRequest({ message: "Not a valid request." })),
   );
-
-const memberPath = (workspaceId: string, userId: string) =>
-  workspaceMemberPath(segment(workspaceId), userId);
 
 /**
  * The failure a workspace route's status stands for, after a 200 was ruled
@@ -465,7 +455,7 @@ const makeServerApi = ({
     Effect.gen(function* () {
       const body = yield* encodeBody(encodeChangeMember(change));
       return yield* sendForMembers(
-        memberPath(workspaceId, userId),
+        workspaceMemberPath(workspaceId, userId),
         jsonRequest("PATCH", body, bearer(token)),
         ["WorkspaceNotFound", "MemberNotFound"],
         decodeMember,
@@ -558,16 +548,14 @@ const makeServerApi = ({
 
     renameWorkspace: (token, workspaceId, name) =>
       sendForWorkspaces(
-        // The id is a UUID already; escaping keeps anything else inside one
-        // path segment.
-        workspacePath(encodeURIComponent(workspaceId)),
+        workspacePath(workspaceId),
         jsonRequest("PATCH", JSON.stringify({ name }), bearer(token)),
         decodeWorkspace,
       ),
 
     listMembers: (token, workspaceId) =>
       sendForMembers(
-        workspaceMembersPath(segment(workspaceId)),
+        workspaceMembersPath(workspaceId),
         { method: "GET", headers: bearer(token) },
         ["WorkspaceNotFound"],
         decodeMemberList,
@@ -582,7 +570,7 @@ const makeServerApi = ({
 
     removeMember: (token, workspaceId, userId) =>
       sendForMembers(
-        memberPath(workspaceId, userId),
+        workspaceMemberPath(workspaceId, userId),
         bodylessJsonRequest("DELETE", bearer(token)),
         ["WorkspaceNotFound", "MemberNotFound"],
         decodeMemberList,
@@ -590,7 +578,7 @@ const makeServerApi = ({
 
     leaveWorkspace: (token, workspaceId) =>
       sendForMembers(
-        leaveWorkspacePath(segment(workspaceId)),
+        leaveWorkspacePath(workspaceId),
         bodylessJsonRequest("POST", bearer(token)),
         ["WorkspaceNotFound"],
         decodeWorkspaceList,
@@ -598,7 +586,7 @@ const makeServerApi = ({
 
     listInvites: (token, workspaceId) =>
       sendForMembers(
-        workspaceInvitesPath(segment(workspaceId)),
+        workspaceInvitesPath(workspaceId),
         { method: "GET", headers: bearer(token) },
         ["WorkspaceNotFound"],
         decodeInviteList,
@@ -615,7 +603,7 @@ const makeServerApi = ({
           ),
         );
         return yield* sendForMembers(
-          workspaceInvitesPath(segment(workspaceId)),
+          workspaceInvitesPath(workspaceId),
           jsonRequest("POST", body, bearer(token)),
           ["WorkspaceNotFound"],
           decodeCreatedInvite,
@@ -624,7 +612,7 @@ const makeServerApi = ({
 
     revokeInvite: (token, workspaceId, inviteId) =>
       sendForMembers(
-        workspaceInvitePath(segment(workspaceId), segment(inviteId)),
+        workspaceInvitePath(workspaceId, inviteId),
         bodylessJsonRequest("DELETE", bearer(token)),
         ["WorkspaceNotFound", "InviteNotFound"],
         decodeInviteList,

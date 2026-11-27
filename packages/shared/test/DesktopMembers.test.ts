@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Schema } from "effect";
-import { CalendarDate, MembersView, serverOriginProblem } from "../src/index.ts";
+import { CalendarDate, MembersView } from "../src/index.ts";
 
 const isCalendarDate = Schema.is(CalendarDate);
 
@@ -45,6 +45,7 @@ describe("MembersView", () => {
               image: null,
               role: "guest",
               accessEndsAt: "2026-12-01T23:59:59.999Z",
+              joinedAt: "2026-11-01T10:00:00.000Z",
               accessEnded: false,
               isYou: false,
             },
@@ -56,24 +57,5 @@ describe("MembersView", () => {
       }),
     );
     assert.strictEqual(encoded.workspace?.members[0]?.accessEndsAt, "2026-12-01T23:59:59.999Z");
-  });
-});
-
-describe("serverOriginProblem", () => {
-  it("accepts an https origin, and http only on this machine", () => {
-    for (const origin of ["https://zeke.example", "http://localhost:1337", "http://127.0.0.1:1"]) {
-      assert.isUndefined(serverOriginProblem("SETTING", origin), origin);
-    }
-  });
-
-  it("names the setting in what it says is wrong", () => {
-    for (const value of [
-      "",
-      "http://zeke.example",
-      "https://zeke.example/",
-      "https://a@b.example",
-    ]) {
-      assert.include(serverOriginProblem("SETTING", value) ?? "", "SETTING must be an origin");
-    }
   });
 });

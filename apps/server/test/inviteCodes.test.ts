@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { createHash } from "node:crypto";
-import { generateInviteCode, hashInviteCode, inviteLink } from "../src/inviteCodes.ts";
+import { generateInviteCode, hashInviteCode } from "../src/inviteCodes.ts";
 
 describe("invite codes", () => {
   it.effect("are 32 random bytes as base64url, different every time", () =>
@@ -25,11 +25,4 @@ describe("invite codes", () => {
       assert.notStrictEqual(hash, code);
     }),
   );
-
-  it("are shared in the fragment of the invite page's link", () => {
-    assert.strictEqual(
-      inviteLink("https://zeke-test.trycloudflare.com", "abc"),
-      "https://zeke-test.trycloudflare.com/invite#abc",
-    );
-  });
 });

@@ -15,6 +15,13 @@
  *   the two schemes in `desktopSignIn.ts`.
  */
 
+/**
+ * How many days an invite link works after it is made. The database's
+ * default for `workspace_invites.expires_at` is this many days after
+ * creation (`packages/db/src/schema.ts`), and the window says it in words.
+ */
+export const inviteLifetimeDays = 7;
+
 /** The server path of the invite page. */
 export const invitePagePath = "/invite";
 
