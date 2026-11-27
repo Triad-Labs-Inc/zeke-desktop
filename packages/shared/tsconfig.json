@@ -1,4 +1,9 @@
 {
   "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // For the global `URL` in `serverOrigins.ts`: every place this package
+    // runs (the Worker, Node, the window, a browser script) has it.
+    "lib": ["ES2024", "DOM"]
+  },
   "include": ["src", "test"]
 }

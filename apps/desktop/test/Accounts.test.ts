@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { Accounts, afterFailedExchange, notices } from "../src/main/accounts/Accounts.ts";
+import { type ServerChoice, serverAddressFor } from "../src/main/accounts/serverAddress.ts";
 import { ServerUnreachable, SignInCodeRejected } from "../src/main/ServerApi.ts";
 import {
   accountsLayer,
@@ -11,6 +12,7 @@ import {
   holdRequests,
   makeMemoryFile,
   makeWorld,
+  type MemoryFile,
   sealForTest,
   settle,
   type TestWorld,
@@ -265,6 +267,28 @@ describe("Sign-in through the browser", () => {
     }),
   );
 
+  it.effect("says why there is no server when the address given was not valid", () =>
+    Effect.gen(function* () {
+      const world = makeWorld();
+      const problem = "ZEKE_SERVER_URL must be an origin. Zeke is not talking to any server.";
+      const { atStart, afterSignIn } = yield* run(
+        world,
+        (accounts) =>
+          Effect.gen(function* () {
+            const first = yield* accounts.view;
+            yield* accounts.startSignIn;
+            return { atStart: first, afterSignIn: yield* accounts.view };
+          }),
+        { serverAddress: undefined, serverProblem: problem },
+      );
+      assert.strictEqual(atStart.server, "none");
+      assert.strictEqual(atStart.notice, problem);
+      assert.strictEqual(afterSignIn.notice, problem);
+      assert.deepStrictEqual(world.browser.opened, []);
+      assert.deepStrictEqual(world.server.requests, []);
+    }),
+  );
+
   it.effect("a sign-in whose time ran out during a failed exchange stops waiting at once", () =>
     Effect.gen(function* () {
       const world = makeWorld();
@@ -440,6 +464,75 @@ describe("Checking accounts with GET /api/me", () => {
         ["unreachable", "unreachable"],
       );
       assert.include(world.file.contents ?? "", sealForTest(adaToken));
+    }),
+  );
+});
+
+/** The user-data folder: one accounts file per storage folder, as `index.ts` joins them. */
+const makeUserData = () => {
+  const files = new Map<string, MemoryFile>();
+  return (choice: ServerChoice) => {
+    const file = files.get(choice.storageFolder) ?? makeMemoryFile();
+    files.set(choice.storageFolder, file);
+    return file;
+  };
+};
+
+describe("Saved accounts belong to the server that issued their tokens", () => {
+  const local = serverAddressFor("development", {});
+  const tunnel = serverAddressFor("development", {
+    ZEKE_SERVER_URL: "https://zeke-test.trycloudflare.com",
+  });
+
+  it.effect("a run against another server neither loads nor checks them, nor drops them", () =>
+    Effect.gen(function* () {
+      const accountsFileFor = makeUserData();
+      const localWorld = makeWorld({ file: accountsFileFor(local) });
+      yield* run(localWorld, (accounts) =>
+        Effect.gen(function* () {
+          yield* accounts.completeSignIn(yield* signInAs(localWorld, accounts, ada));
+        }),
+      );
+      const savedLocally = localWorld.file.contents;
+      assert.include(savedLocally ?? "", ada.email);
+
+      // The next start points at a tunnel's server.
+      const tunnelWorld = makeWorld({ file: accountsFileFor(tunnel) });
+      const atTunnel = yield* run(tunnelWorld, (accounts) => accounts.view, {
+        serverAddress: tunnel.address,
+      });
+      assert.deepStrictEqual(atTunnel.accounts, []);
+      assert.deepStrictEqual(tunnelWorld.server.requests, []);
+      assert.strictEqual(localWorld.file.contents, savedLocally);
+
+      // And back to the local server: Ada is still signed in there.
+      const checksBefore = localWorld.server.requests.length;
+      const backHome = yield* run(localWorld, (accounts) => accounts.view);
+      assert.deepStrictEqual(
+        backHome.accounts.map((account) => [account.email, account.status]),
+        [[ada.email, "signed-in"]],
+      );
+      assert.isAbove(localWorld.server.requests.length, checksBefore);
+    }),
+  );
+
+  it.effect("a run with no server sends no saved token anywhere", () =>
+    Effect.gen(function* () {
+      const { world, adaToken } = signedInWorld();
+      const noServer = serverAddressFor("development", { ZEKE_SERVER_URL: "not an address" });
+      const view = yield* run(
+        world,
+        (accounts) =>
+          Effect.gen(function* () {
+            yield* accounts.checkAccounts;
+            yield* accounts.signOut(ada.id);
+            return yield* accounts.view;
+          }),
+        { serverAddress: noServer.address },
+      );
+      assert.deepStrictEqual(world.server.requests, []);
+      assert.strictEqual(view.server, "none");
+      assert.notInclude(JSON.stringify(view), adaToken);
     }),
   );
 });

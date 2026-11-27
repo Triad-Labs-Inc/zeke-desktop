@@ -1,34 +1,44 @@
 import { app, BrowserWindow } from "electron";
 import path from "node:path";
-import { findSignInLink, readSignInLink, type SignInCodeContents } from "./signInCode.ts";
+import type { SignInCodeContents } from "./accounts/signInCode.ts";
+import { type AppLink, findAppLink, readAppLink } from "./readAppLink.ts";
 
 /**
- * Makes the operating system hand `<scheme>://auth/callback#token=<code>`
- * links to this app. Call it before the app is ready: macOS can send
- * `open-url` while the app is still starting. Codes that arrive before
- * {@link SignInLinks.deliverTo} is called wait for it.
+ * Makes the operating system hand this app's links to it: sign-in links
+ * (`<scheme>://auth/callback#token=<code>`) and invite links
+ * (`<scheme>://invite#code=<code>`); `readAppLink.ts` reads them. Call it
+ * before the app is ready: macOS can send `open-url` while the app is
+ * still starting. Links that arrive before {@link AppLinks.deliverTo} is
+ * called wait for it.
  *
- * How the link arrives differs per system:
+ * How a link arrives differs per system:
  *
  * - macOS sends `open-url` to the running app. macOS only lets an app claim
  *   schemes in its `Info.plist`, which a packaged build gets from its
  *   packager settings. A development run registers the running Electron
  *   bundle for `zeke-desktop-dev` (proven on macOS); if the link still
- *   does not arrive, the sign-in page shows a code to paste.
+ *   does not arrive, the sign-in page shows a code to paste, and the
+ *   invite page shows the invite code.
  * - Windows and Linux start a second copy of the app with the link as an
  *   argument. The single-instance lock makes that copy quit, and this copy
  *   gets its command line through `second-instance`. When the app was not
- *   running at all, the link is in this copy's own `process.argv`; it has
- *   no pending sign-in then, and says so.
+ *   running at all, the link is in this copy's own `process.argv`. A
+ *   sign-in code then has no pending sign-in, and says so; an invite waits
+ *   for the person to sign in and join.
  *
- * Anything that is not a valid sign-in link is ignored, and nothing about a
+ * Anything that is not one of our links is ignored, and nothing about a
  * link is logged.
  */
-export interface SignInLinks {
+export interface AppLinks {
   /** `false` when another copy of the app already runs; quit then. */
   readonly isOnlyCopy: boolean;
-  /** Passes each code, including any that arrived earlier, to `onCode`. */
-  deliverTo(onCode: (code: SignInCodeContents) => void): void;
+  /** Passes each link's code, including any that arrived earlier, to its receiver. */
+  deliverTo(receivers: LinkReceivers): void;
+}
+
+export interface LinkReceivers {
+  readonly signIn: (code: SignInCodeContents) => void;
+  readonly invite: (code: string) => void;
 }
 
 /** Brings the app's window to the front when a link arrives. */
@@ -43,21 +53,29 @@ const focusWindow = () => {
   window.focus();
 };
 
-export const claimSignInLinks = (scheme: string): SignInLinks => {
+const deliver = (link: AppLink, receivers: LinkReceivers) => {
+  if (link.kind === "sign-in") {
+    receivers.signIn(link.code);
+  } else {
+    receivers.invite(link.code);
+  }
+};
+
+export const claimAppLinks = (scheme: string): AppLinks => {
   if (!app.requestSingleInstanceLock()) {
     return { isOnlyCopy: false, deliverTo: () => {} };
   }
 
-  const waiting: Array<SignInCodeContents> = [];
-  let deliver: ((code: SignInCodeContents) => void) | undefined;
-  const receive = (code: SignInCodeContents | undefined) => {
-    if (code === undefined) {
+  const waiting: Array<AppLink> = [];
+  let receivers: LinkReceivers | undefined;
+  const receive = (link: AppLink | undefined) => {
+    if (link === undefined) {
       return;
     }
-    if (deliver === undefined) {
-      waiting.push(code);
+    if (receivers === undefined) {
+      waiting.push(link);
     } else {
-      deliver(code);
+      deliver(link, receivers);
     }
   };
 
@@ -67,7 +85,7 @@ export const claimSignInLinks = (scheme: string): SignInLinks => {
   // macOS ignores them and registers the running app bundle. Linux ignores
   // them too and looks for a desktop entry that claims the scheme, which a
   // development run does not install: there the link may not reach the app,
-  // and the code pasted from the sign-in page is the way in.
+  // and the code pasted from the page is the way in.
   const appFolder = process.argv[1];
   const registered =
     process.defaultApp && appFolder !== undefined
@@ -80,22 +98,22 @@ export const claimSignInLinks = (scheme: string): SignInLinks => {
   app.on("open-url", (event, link) => {
     event.preventDefault();
     focusWindow();
-    receive(readSignInLink(link, scheme));
+    receive(readAppLink(link, scheme));
   });
 
   app.on("second-instance", (_event, commandLine) => {
     focusWindow();
-    receive(findSignInLink(commandLine, scheme));
+    receive(findAppLink(commandLine, scheme));
   });
 
-  receive(findSignInLink(process.argv, scheme));
+  receive(findAppLink(process.argv, scheme));
 
   return {
     isOnlyCopy: true,
-    deliverTo: (onCode) => {
-      deliver = onCode;
-      for (const code of waiting.splice(0)) {
-        onCode(code);
+    deliverTo: (newReceivers) => {
+      receivers = newReceivers;
+      for (const link of waiting.splice(0)) {
+        deliver(link, newReceivers);
       }
     },
   };

@@ -6,6 +6,8 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../src/Auth.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
+import { Invites } from "../src/Invites.ts";
+import { Members } from "../src/Members.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 
 /** A signed-in `Auth` that never touches a database. */
@@ -25,6 +27,8 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
       Effect.provideService(DatabaseHealth, DatabaseHealth.of({ check: Effect.succeed(status) })),
       Effect.provideService(Auth, auth),
       Effect.provideService(Workspaces, Workspaces.unavailable),
+      Effect.provideService(Members, Members.unavailable),
+      Effect.provideService(Invites, Invites.unavailable),
     ),
   );
 

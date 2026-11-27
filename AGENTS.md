@@ -39,6 +39,8 @@ The build order is the `desktop` issues on the
   guest.
 - **guest**: an outside person limited to the channels they were invited to.
   See "Guests" below.
+- **invite**: a link that lets whoever holds it join a workspace with one
+  role. See "Invites and roles on the server" below.
 - **agent**: a non-human member of a workspace.
 - **personal agent**: an agent that runs on its owner's computer, on the
   owner's own Claude Code or Codex install and login.
@@ -83,12 +85,16 @@ A pnpm workspace run by Turborepo.
   window, `src/runner` the runner. `src/ipc.ts` names the IPC channels and the
   `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
   accounts, `src/main/workspaces` their workspaces and the remembered
-  selection. What both use sits directly in `src/main`: `ServerApi.ts`, the
-  server calls; `privateFile.ts`, which writes a file only this user can
-  read; `appPage.ts`, which page and frame may call the main process; and
-  `appWindows.ts`, which reads Electron's real frames for that sender check
-  and sends views to the window. See "Sign-in in the desktop app" and
-  "Workspaces in the desktop app" below.
+  selection, `src/main/members` the people and invite links of the selected
+  workspace, `src/main/invites` joining with an invite. What they share
+  sits directly in `src/main`: `ServerApi.ts`, the server calls;
+  `appLinks.ts`, which receives the app's links from the operating system,
+  and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
+  file only this user can read; `appPage.ts`, which page and frame may call
+  the main process; and `appWindows.ts`, which reads Electron's real frames
+  for that sender check and sends views to the window. See "Sign-in in the
+  desktop app", "Workspaces in the desktop app" and "Members and invites in
+  the desktop app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -98,7 +104,9 @@ A pnpm workspace run by Turborepo.
   service that says who a request is, `src/betterAuth.ts` the one module that
   wraps Better Auth, `src/signInPage` the page a browser sees. See "Sign-in on
   the server" below.
-- `packages/shared`: the event Schemas both apps import.
+- `packages/shared`: the event Schemas both apps import, and the permission
+  table (`workspacePermissions.ts`) that the server, `@zeke/db` and the
+  window share.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection. It exports operations and keeps its tables
@@ -226,7 +234,10 @@ UI SDK traps:
 - Fonts are bundled, and `assetsInlineLimit` is 0, because the policy blocks
   remote fonts and `data:` fonts.
 - In jsdom tests, dialogs need the two small shims in `installDialogShims()`
-  in `test/fakeZeke.tsx`.
+  in `test/fakeZeke.tsx`. The select's list works there with the same shims.
+- An alert dialog's confirming button (`AlertDialogAction`) takes the call
+  as its `action`: the dialog stays open, the button pending, until the
+  returned Promise settles.
 
 ### Sign-in on the server
 
@@ -250,15 +261,17 @@ which hands a browser sign-in to the desktop app.
 - The sign-in page (`/sign-in`) has no build step. Its script is plain
   JavaScript that repeats a few lines of the Electron plugin's browser client,
   and `test/signInScript.test.ts` fails when the plugin stops agreeing with
-  it. Its colours are copied from the desktop `theme.css`; change both
-  together.
+  it. Its stylesheet, `src/pageStyles.ts`, which the invite page shares,
+  copies its colours from the desktop `theme.css`; change both together.
 - The code the page hands to the desktop app is the whole value of the
   plugin's cookie (base64url of `{identifier, state}`). The plugin's docs name
   the 32-character identifier inside it, which the server rejects.
 - Only the local Worker under `alchemy dev` has sign-in: it binds
   `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` and uses
   `http://localhost:1337` as its address, the one registered with Google.
-  Open the page on `localhost`, not `127.0.0.1`. A deployed stage has no
+  Open the page on `localhost`, not `127.0.0.1`. `ZEKE_PUBLIC_URL` replaces
+  that address, for reaching the Worker through a tunnel (see "Invites and
+  roles on the server"). A deployed stage has no
   database, binds no secret and answers every sign-in route with 503 until
   issue #10.
 - Tests create users and sessions through Better Auth's internal adapter, in
@@ -267,18 +280,60 @@ which hands a browser sign-in to the desktop app.
 
 ### Workspaces on the server
 
-The routes are in `src/workspaceRoutes.ts`. Every route that names a
-workspace gets its member from `Workspaces.memberOf` in `src/Workspaces.ts`.
+The routes are in `src/workspaceRoutes.ts`, which also matches the member
+routes (`src/memberRoutes.ts`) and the invite link routes
+(`src/inviteRoutes.ts`) under `/api/workspaces/<id>`. Every route that names
+a workspace gets its member from `Workspaces.memberOf` in
+`src/Workspaces.ts`.
 
 - "Does not exist" and "not a member" are one answer: 404
   `WorkspaceNotFound` with the same body, also for an id that is not a UUID.
   Never tell them apart. Checks run in this order: sign-in, then membership,
   then the body, then the role, so a person who is not a member gets 404
   even with an invalid body.
-- Creating and renaming need `content-type: application/json`. A browser
-  cookie also signs a request in, and a page on another site cannot send
-  that content type without a CORS preflight, which the server never grants.
+- Every route that changes something needs `content-type: application/json`,
+  the body-less `DELETE` and leave routes included (`src/jsonRoutes.ts`). A
+  browser cookie also signs a request in, and a page on another site cannot
+  send that content type without a CORS preflight, which the server never
+  grants.
 - Success is 200, not 201: the desktop app reads a body only from a 200.
+
+### Invites and roles on the server
+
+- Who may do what is one table of pure functions,
+  `packages/shared/src/workspacePermissions.ts`. `@zeke/db` asks it in every
+  member and invite operation, a write after locking and re-reading the
+  actor's row, so the role that counts is the one the person has at that
+  moment; the window asks it only to choose which buttons to show. Change a
+  rule there and in its test.
+- A write locks at most one invite row first, then member rows in user id
+  order: the lock order next to `lockMemberRows` in
+  `packages/db/src/workspaces.ts`. A write that takes them the other way
+  deadlocks with an accept of the same link.
+- A guest's end date lives in the one check: `activeMember` in
+  `packages/db/src/workspaces.ts`, by Postgres' clock. An expired guest gets
+  the same 404 as any non-member, but still appears in the members list so
+  an owner or admin can extend or remove them.
+- `findInviteByCodeHash` and `acceptInvite` are the only operations that do
+  not take a `WorkspaceMember`: the code is the capability. Only its SHA-256
+  is stored (`src/inviteCodes.ts`).
+- An unknown, expired, revoked or used-up code gets one answer, 404
+  `InviteNotFound` with the same body (`inviteNotFound` in `src/Invites.ts`).
+  Never tell them apart. The one exception: an active member of the
+  invite's workspace who accepts its code, live or dead, gets 200
+  `alreadyMember: true` and nothing changes. It tells them only that they
+  are in, which they know, and makes a retry after a lost answer harmless.
+  Preview does not ask who is asking, so a dead code is 404 there for all.
+- The shared link is `<public origin>/invite#<code>`: the code is in the
+  fragment, so it never reaches a server log or a `Referer`. The invite page
+  (`src/invitePage`) posts it to `/api/invites/preview` and opens the app at
+  `<scheme>://invite#code=<code>`, choosing the scheme as the sign-in page
+  does.
+- The public origin is `ZEKE_PUBLIC_URL`, default `http://localhost:1337`
+  (`src/publicOrigin.ts`), read only by the Worker with a database. It is
+  Better Auth's `baseURL` and the origin of invite links. Better Auth trusts
+  only that origin, so while it is set, open the sign-in page on it, not on
+  `localhost`. See `docs/operations/two-computer-test.md`.
 
 ### Sign-in in the desktop app
 
@@ -292,7 +347,7 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   value the window sends back is decoded before use. Account calls are
   answered, and updates sent, only for the app's own page in the window's
   main frame.
-- Several accounts are several tokens in `userData/accounts.json`, each
+- Several accounts are several tokens in `accounts.json`, each
   encrypted with `safeStorage`'s async API, on macOS and Windows only. On
   Linux tokens stay in memory for that run and nothing is written: Electron
   cannot tell a real secret store from its fixed-key fallback. The same
@@ -321,9 +376,20 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   `safeStorage`, and keeps verifiers forever. `pkce.ts` and `ServerApi.ts`
   send the same request, and `test/ServerApi.test.ts` pins it.
 - A development run (`dev` and `start`) uses the scheme `zeke-desktop-dev` and
-  the server `http://localhost:1337`. An installed build has no server until
-  issue #10; `serverAddress.ts` is the one place that decides. The address
-  never comes from the window or a link.
+  the server `http://localhost:1337`, or the origin in `ZEKE_SERVER_URL`
+  when it is set (for a tunnel; see `docs/operations/two-computer-test.md`).
+  It must pass the server's own rule for `ZEKE_PUBLIC_URL`
+  (`packages/shared/src/serverOrigins.ts`); a value that does not leaves the
+  app with no server and a notice saying why, never with `localhost` in its
+  place. An installed build ignores it and has no server until issue #10.
+  `serverAddress.ts` is the one place that decides. The address never comes
+  from the window, a link or pasted text.
+- `accounts.json` and `workspace-selection.json` are kept per server, so a
+  token only ever goes to the server that issued it: every saved token is
+  checked at start-up, and another server's 401 would drop it. The build's
+  own server keeps them in the user-data folder; any other origin gets
+  `servers/<hash>` there (`serverAddress.ts`). A run with no server sends
+  no token anywhere.
 - Link listeners are registered before `app.whenReady()`, because macOS can
   deliver `open-url` during start-up, and `safeStorage` works only after it,
   so early codes wait. The window opens before the saved accounts load,
@@ -332,10 +398,14 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   command line, which is why the app holds the single-instance lock. A
   development run on Linux may not get the link at all (no desktop entry is
   installed); the pasted code is the way in there.
-- In `src/main/accounts`, only `electronServices.ts` and `signInLinks.ts`
-  import `electron`; elsewhere in `src/main`, only `index.ts` and
-  `appWindows.ts` do. The rest of the main process code runs in tests with
-  fakes, so keep Electron calls in those four.
+- `appLinks.ts` receives sign-in links and invite links
+  (`<scheme>://invite#code=<code>`) alike, with the same early
+  registration, waiting and single-instance handling.
+- Only these import `electron`: `index.ts`, `appWindows.ts` and
+  `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`
+  and `members`; those of `workspaces` and `invites` reach it through
+  `appWindows.ts`. The rest of the main process code runs in tests with
+  fakes, so keep Electron calls there.
 
 ### Workspaces in the desktop app
 
@@ -359,19 +429,50 @@ holds its rules, and their reasons, as pure functions.
   again by itself, so a server that disagrees with itself cannot loop.
 - The selection is a pair of account and workspace, since one workspace can
   later be reachable from two accounts. What the view reports is computed
-  from the lists and the remembered pair. `workspace-selection.json` in the
-  user-data folder is written only when the person selects or creates, so an
-  outage at start-up cannot overwrite the remembered choice.
+  from the lists and the remembered pair. `workspace-selection.json` is
+  written only when the person selects, creates or joins, so an outage at
+  start-up cannot overwrite the remembered choice.
 - In `src/main/workspaces`, only `electronServices.ts` reaches Electron,
   through `sendToAppWindows` in `src/main/appWindows.ts`; the selection file
   needs only Node. The rest runs in tests with fakes.
+
+### Members and invites in the desktop app
+
+`Members` (`src/main/members`) follows the selected workspace through
+`Workspaces.follow`, as `Workspaces` follows `Accounts`; `memberLists.ts`
+holds its rules as pure functions. `Join` (`src/main/invites`) holds the one
+pending invite. What all three need from an account's session is in
+`src/main/accounts/accountSessions.ts`.
+
+- The server decides who may do what. The window asks
+  `workspacePermissions.ts` only to choose buttons; a refusal comes back as
+  a notice.
+- Every members call that changes something names the workspace it is
+  for, and does nothing unless that workspace is still on screen: user ids
+  are the same in every workspace, so a late click must not act on another
+  one.
+- A `WorkspaceNotFound` on any members call means the person was removed
+  or their guest access ended: `Workspaces.workspaceGone` takes it out of
+  the rail at once, and the notice says so. Leaving does the same without a
+  notice.
+- The full invite link exists only in the server's answer to the create.
+  It is kept in memory to show once, never written anywhere.
+- A guest end date crosses IPC as a calendar day (`CalendarDate`); the main
+  process turns it into the end of that day in the computer's time zone.
+- The pending invite lives in memory only and survives a sign-in. Its code
+  never crosses IPC. A pasted link is read only for its code
+  (`inviteCode.ts`); the app asks its own server about it, whatever server
+  the link names.
+- The members notice shows above every page, since it outlives the
+  workspace it was about (being removed moves the selection on).
 
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
 people in those channels. Channels, invites and agents are created by other
 roles. Owners and admins invite guests. Access can carry an end date. Guests
-get no company brain access.
+get no company brain access. The end date and `canAddAgents` exist today
+(see "Invites and roles on the server"); channel rules arrive with channels.
 
 ## Do not add
 
@@ -408,8 +509,9 @@ UI SDK components (button, dialog, tooltip) were proven on 2026-11-26 in the
 built window under its Content Security Policy, in Chromium, in light and
 dark and from the keyboard. A maintainer saw the layout, the dark theme and the
 fonts in the real Electron window on macOS the same day; the dialog and
-tooltip there are still for a maintainer to confirm, and so is the radio group
-(`components/ui/radio-group.tsx`), which has run only in jsdom tests.
+tooltip there are still for a maintainer to confirm, and so are the radio
+group, the select and the alert dialog (`components/ui/radio-group.tsx`,
+`select.tsx`, `alert-dialog.tsx`), which have run only in jsdom tests.
 
 Sign-in from the desktop app through the browser and two accounts signed in
 at once were proven on macOS on 2026-11-26 with throwaway code. A real Google
@@ -422,6 +524,17 @@ on a Mac.
 The workspaces window has run only in jsdom, not in a real Electron window:
 the rail, the dialogs and the remembered selection file are for a maintainer
 to confirm on a Mac.
+
+Members, invite links and joining in the desktop app have run only in
+tests with a fake server and fakes for Electron, and their screens (the
+Members page, the invite links section and the join dialog) only in jsdom:
+the screens in a real window, the invite link opening the app, the clipboard
+and `ZEKE_SERVER_URL` through a tunnel are for a maintainer to confirm,
+following `docs/operations/two-computer-test.md`.
+
+The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
+`alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
+maintainer to confirm, following `docs/operations/two-computer-test.md`.
 
 ## Working agreements
 

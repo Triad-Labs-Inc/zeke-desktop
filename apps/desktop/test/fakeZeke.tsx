@@ -1,4 +1,10 @@
-import type { AccountsViewEncoded, HealthReportEncoded, WorkspacesViewEncoded } from "@zeke/shared";
+import type {
+  AccountsViewEncoded,
+  HealthReportEncoded,
+  JoinViewEncoded,
+  MembersViewEncoded,
+  WorkspacesViewEncoded,
+} from "@zeke/shared";
 import { vi } from "vitest";
 import type { ZekeApi } from "../src/ipc.ts";
 
@@ -7,7 +13,10 @@ import type { ZekeApi } from "../src/ipc.ts";
  * Each account call records itself and answers with `answer` (by default
  * the current view); `push` acts as the main process sending a new view.
  * Workspace calls do the same with `workspaces`, `answerWorkspaces` and
- * `pushWorkspaces`.
+ * `pushWorkspaces`; members calls with `members`, `answerMembers` and
+ * `pushMembers`; join calls with `join`, `answerJoin` and `pushJoin`. Each
+ * call's arguments are recorded in order (`workspaceCalls`, `memberCalls`,
+ * `joinCalls`), as the window passed them.
  */
 
 export const report: HealthReportEncoded = {
@@ -54,6 +63,30 @@ type AccountsCall =
 type WorkspacesCall =
   "refreshWorkspaces" | "createWorkspace" | "renameWorkspace" | "selectWorkspace";
 
+export const emptyMembers: MembersViewEncoded = {
+  _tag: "MembersView",
+  workspace: null,
+  notice: null,
+};
+
+export const emptyJoin: JoinViewEncoded = { _tag: "JoinView", invite: null, notice: null };
+
+type MembersCall =
+  | "refreshMembers"
+  | "changeMemberRole"
+  | "setGuestAccessEnd"
+  | "removeMember"
+  | "leaveWorkspace"
+  | "createInvite"
+  | "revokeInvite"
+  | "copyInviteLink"
+  | "dismissInviteLink";
+
+type JoinCall = "pasteInviteCode" | "retryInvite" | "joinWorkspace" | "dismissInvite";
+
+/** An argument a call was made with, as the window passed it. */
+type CallArgument = string | null;
+
 export function stubZeke(
   options: {
     view?: AccountsViewEncoded;
@@ -67,6 +100,16 @@ export function stubZeke(
     getWorkspaces?: ZekeApi["getWorkspaces"];
     /** The workspaces view each call answers with; defaults to the current one. */
     answerWorkspaces?: Partial<Record<WorkspacesCall, WorkspacesViewEncoded>>;
+    members?: MembersViewEncoded;
+    /** Answers the first ask for the members; defaults to the current view. */
+    getMembers?: ZekeApi["getMembers"];
+    /** The members view each call answers with; defaults to the current one. */
+    answerMembers?: Partial<Record<MembersCall, MembersViewEncoded>>;
+    join?: JoinViewEncoded;
+    /** Answers the first ask for the join view; defaults to the current view. */
+    getJoin?: ZekeApi["getJoin"];
+    /** The join view each call answers with; defaults to the current one. */
+    answerJoin?: Partial<Record<JoinCall, JoinViewEncoded>>;
   } = {},
 ) {
   let current = options.view ?? emptyView;
@@ -80,6 +123,24 @@ export function stubZeke(
     workspaceCalls.push({ name, arguments: args });
     currentWorkspaces = options.answerWorkspaces?.[name] ?? currentWorkspaces;
     return Promise.resolve(currentWorkspaces);
+  };
+
+  let currentMembers = options.members ?? emptyMembers;
+  const memberListeners = new Set<(view: MembersViewEncoded) => void>();
+  const memberCalls: Array<{ name: MembersCall; arguments: Array<CallArgument> }> = [];
+  const respondMembers = (name: MembersCall, ...args: Array<CallArgument>) => {
+    memberCalls.push({ name, arguments: args });
+    currentMembers = options.answerMembers?.[name] ?? currentMembers;
+    return Promise.resolve(currentMembers);
+  };
+
+  let currentJoin = options.join ?? emptyJoin;
+  const joinListeners = new Set<(view: JoinViewEncoded) => void>();
+  const joinCalls: Array<{ name: JoinCall; arguments: Array<CallArgument> }> = [];
+  const respondJoin = (name: JoinCall, ...args: Array<CallArgument>) => {
+    joinCalls.push({ name, arguments: args });
+    currentJoin = options.answerJoin?.[name] ?? currentJoin;
+    return Promise.resolve(currentJoin);
   };
 
   const respond = (name: AccountsCall, argument?: string) => {
@@ -111,6 +172,37 @@ export function stubZeke(
       workspaceListeners.add(listener);
       return () => workspaceListeners.delete(listener);
     },
+    getMembers: options.getMembers ?? (() => Promise.resolve(currentMembers)),
+    refreshMembers: () => respondMembers("refreshMembers"),
+    changeMemberRole: (accountId, workspaceId, userId, role) =>
+      respondMembers("changeMemberRole", accountId, workspaceId, userId, role),
+    setGuestAccessEnd: (accountId, workspaceId, userId, endDay) =>
+      respondMembers("setGuestAccessEnd", accountId, workspaceId, userId, endDay),
+    removeMember: (accountId, workspaceId, userId) =>
+      respondMembers("removeMember", accountId, workspaceId, userId),
+    leaveWorkspace: (accountId, workspaceId) =>
+      respondMembers("leaveWorkspace", accountId, workspaceId),
+    createInvite: (accountId, workspaceId, role, guestAccessEndDay) =>
+      respondMembers("createInvite", accountId, workspaceId, role, guestAccessEndDay),
+    revokeInvite: (accountId, workspaceId, inviteId) =>
+      respondMembers("revokeInvite", accountId, workspaceId, inviteId),
+    copyInviteLink: (accountId, workspaceId) =>
+      respondMembers("copyInviteLink", accountId, workspaceId),
+    dismissInviteLink: (accountId, workspaceId) =>
+      respondMembers("dismissInviteLink", accountId, workspaceId),
+    onMembersChanged: (listener) => {
+      memberListeners.add(listener);
+      return () => memberListeners.delete(listener);
+    },
+    getJoin: options.getJoin ?? (() => Promise.resolve(currentJoin)),
+    pasteInviteCode: (text) => respondJoin("pasteInviteCode", text),
+    retryInvite: () => respondJoin("retryInvite"),
+    joinWorkspace: (accountId) => respondJoin("joinWorkspace", accountId),
+    dismissInvite: () => respondJoin("dismissInvite"),
+    onJoinChanged: (listener) => {
+      joinListeners.add(listener);
+      return () => joinListeners.delete(listener);
+    },
   };
   vi.stubGlobal("zeke", zeke);
 
@@ -124,6 +216,16 @@ export function stubZeke(
     pushWorkspaces(view: WorkspacesViewEncoded) {
       currentWorkspaces = view;
       for (const listener of workspaceListeners) listener(view);
+    },
+    memberCalls,
+    pushMembers(view: MembersViewEncoded) {
+      currentMembers = view;
+      for (const listener of memberListeners) listener(view);
+    },
+    joinCalls,
+    pushJoin(view: JoinViewEncoded) {
+      currentJoin = view;
+      for (const listener of joinListeners) listener(view);
     },
   };
 }

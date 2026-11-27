@@ -1,0 +1,300 @@
+import type { GrantableRole } from "@zeke/shared";
+import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
+import { canCreateInvite, isSingleUseInvite } from "@zeke/shared/workspacePermissions";
+import { type FormEvent, useId, useState } from "react";
+import { formatDay, todayInputValue } from "../lib/days.ts";
+import { roleName } from "../lib/roles.ts";
+import type { Invite, Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "./ui/alert-dialog.tsx";
+import { Button } from "./ui/button.tsx";
+import { Input } from "./ui/input.tsx";
+import { Label } from "./ui/label.tsx";
+import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
+
+/** The order the create form offers roles in: the everyday one first. */
+const inviteRoleOrder: ReadonlyArray<GrantableRole> = ["member", "guest", "admin"];
+
+/** What each kind of link gives, in one line under its choice. */
+const inviteRoleLine: Record<GrantableRole, string> = {
+  member: "Joins as a full member. The link works many times, for anyone who has it.",
+  guest: "Sees only the channels they are invited to. The link works once.",
+  admin: "Can invite, remove and manage people. The link works once.",
+};
+
+/**
+ * The invite links section of the members page, for the owner and admins
+ * (the main process loads the links only for them): create a link, the
+ * link just created shown once, and the live links with Revoke. A refusal
+ * or failure shows as the members notice at the top of the main area.
+ */
+export function InviteLinks({
+  workspace,
+  invites,
+  you,
+  members,
+}: {
+  workspace: WorkspaceMembers;
+  invites: ReadonlyArray<Invite>;
+  you: Member;
+  members: MembersController;
+}) {
+  const titleId = useId();
+  return (
+    <section aria-labelledby={titleId} className="flex flex-col gap-3">
+      <div className="flex flex-col gap-1">
+        <h2 id={titleId} className="font-display text-base/5 font-bold">
+          Invite links
+        </h2>
+        <p className="text-muted-foreground">
+          Anyone with a link can join. Every link stops working {inviteLifetimeDays} days after it
+          is made.
+        </p>
+      </div>
+      {workspace.createdInvite === null ? (
+        <CreateInviteForm workspace={workspace} you={you} members={members} />
+      ) : (
+        <CreatedInvite
+          key={workspace.createdInvite.id}
+          workspace={workspace}
+          created={workspace.createdInvite}
+          members={members}
+        />
+      )}
+      <h3 className="pt-3 font-medium">Live links</h3>
+      {invites.length === 0 ? (
+        <p className="text-muted-foreground">No live links.</p>
+      ) : (
+        <ul aria-label="Live links" className="flex flex-col divide-y">
+          {invites.map((invite) => (
+            <InviteRow key={invite.id} invite={invite} workspace={workspace} members={members} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function CreateInviteForm({
+  workspace,
+  you,
+  members,
+}: {
+  workspace: WorkspaceMembers;
+  you: Member;
+  members: MembersController;
+}) {
+  const choices = inviteRoleOrder.filter((role) => canCreateInvite(you.role, role));
+  const [role, setRole] = useState<GrantableRole>("member");
+  const [endDay, setEndDay] = useState("");
+  const [pending, setPending] = useState(false);
+  const roleLabelId = useId();
+  const endDayId = useId();
+  const chosen = choices.includes(role) ? role : choices[0];
+
+  if (chosen === undefined) {
+    return null;
+  }
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (pending) return;
+    setPending(true);
+    const guestEnd = chosen === "guest" && endDay !== "" ? endDay : null;
+    await members.act(() =>
+      window.zeke.createInvite(workspace.accountId, workspace.workspaceId, chosen, guestEnd),
+    );
+    setPending(false);
+  };
+
+  return (
+    <form
+      aria-label="Create an invite link"
+      onSubmit={(event) => void submit(event)}
+      className="flex flex-col gap-4"
+    >
+      <div className="flex flex-col gap-1.5">
+        <span id={roleLabelId} className="text-[13px]/4 font-medium">
+          Role
+        </span>
+        <RadioGroup
+          aria-labelledby={roleLabelId}
+          value={chosen}
+          onValueChange={(value) => {
+            const next = choices.find((candidate) => candidate === value);
+            if (next !== undefined) setRole(next);
+          }}
+        >
+          {choices.map((choice) => (
+            <label key={choice} className="flex items-start gap-2.5">
+              <RadioGroupItem value={choice} className="mt-[3px]" />
+              <span className="min-w-0">
+                <span className="block">{roleName[choice]}</span>
+                <span className="block text-xs/[18px] text-muted-foreground">
+                  {inviteRoleLine[choice]}
+                </span>
+              </span>
+            </label>
+          ))}
+        </RadioGroup>
+      </div>
+      {chosen === "guest" ? (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={endDayId}>Last day of access (optional)</Label>
+          <Input
+            id={endDayId}
+            type="date"
+            min={todayInputValue()}
+            value={endDay}
+            onValueChange={setEndDay}
+            className="w-44"
+          />
+        </div>
+      ) : null}
+      <div>
+        <Button type="submit" disabled={pending}>
+          Create link
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * The link just created. The server shows it only once, so this is the one
+ * chance to copy it; "Done" forgets it. The main process copies it, so the
+ * window never touches the clipboard.
+ */
+function CreatedInvite({
+  workspace,
+  created,
+  members,
+}: {
+  workspace: WorkspaceMembers;
+  created: NonNullable<WorkspaceMembers["createdInvite"]>;
+  members: MembersController;
+}) {
+  const [copied, setCopied] = useState(false);
+  const linkId = useId();
+  const usage = isSingleUseInvite(created.role) ? "It works once." : "It works many times.";
+
+  return (
+    <div className="flex flex-col gap-3 rounded-md border bg-muted/40 p-4">
+      <Label htmlFor={linkId}>New {roleName[created.role].toLowerCase()} link</Label>
+      <div className="flex gap-2">
+        <Input
+          id={linkId}
+          readOnly
+          value={created.link}
+          spellCheck={false}
+          className="font-mono text-xs"
+          onFocus={(event) => event.currentTarget.select()}
+        />
+        <Button
+          variant="outline"
+          onClick={async () => {
+            const done = await members.act(() =>
+              window.zeke.copyInviteLink(workspace.accountId, workspace.workspaceId),
+            );
+            setCopied(done);
+          }}
+        >
+          Copy link
+        </Button>
+      </div>
+      <p className="text-xs/[18px] text-muted-foreground">
+        {usage} It expires {formatDay(created.expiresAt)}
+        {created.guestAccessEndsAt === null
+          ? "."
+          : `, and the guest's access ends ${formatDay(created.guestAccessEndsAt)}.`}
+      </p>
+      <p className="font-medium">
+        Zeke will not show this link again. Copy it before you close it.
+      </p>
+      <p role="status" className="text-muted-foreground empty:hidden">
+        {copied ? "Link copied." : ""}
+      </p>
+      <div>
+        <Button
+          onClick={() =>
+            members.act(() =>
+              window.zeke.dismissInviteLink(workspace.accountId, workspace.workspaceId),
+            )
+          }
+        >
+          Done
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function InviteRow({
+  invite,
+  workspace,
+  members,
+}: {
+  invite: Invite;
+  workspace: WorkspaceMembers;
+  members: MembersController;
+}) {
+  const role = roleName[invite.role];
+  const expires = formatDay(invite.expiresAt);
+  return (
+    <li className="flex items-center gap-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">{role} link</p>
+        <p className="text-xs/[18px] text-muted-foreground">
+          {invite.createdByName === null
+            ? "Made by someone no longer here"
+            : `Made by ${invite.createdByName}`}
+          {` · Expires ${expires}`}
+          {invite.guestAccessEndsAt === null
+            ? null
+            : ` · Guest access ends ${formatDay(invite.guestAccessEndsAt)}`}
+        </p>
+      </div>
+      <AlertDialog>
+        <AlertDialogTrigger
+          render={
+            <Button
+              variant="ghost"
+              aria-label={`Revoke the ${role.toLowerCase()} link that expires ${expires}`}
+            />
+          }
+        >
+          Revoke
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Revoke this {role.toLowerCase()} link?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Nobody can join with it after this. People who already joined stay.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              action={() =>
+                members.act(() =>
+                  window.zeke.revokeInvite(workspace.accountId, workspace.workspaceId, invite.id),
+                )
+              }
+            >
+              Revoke
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </li>
+  );
+}

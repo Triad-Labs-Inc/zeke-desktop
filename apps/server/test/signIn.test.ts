@@ -1,10 +1,16 @@
 import { assert, describe, it } from "@effect/vitest";
 import { localDatabase, localDatabaseUrl } from "@zeke/db";
-import { CurrentUser, NotSignedIn, SignInUnavailable, desktopLinkScheme } from "@zeke/shared";
+import {
+  CurrentUser,
+  NotSignedIn,
+  SignInUnavailable,
+  desktopLinkScheme,
+  localServerOrigin,
+} from "@zeke/shared";
 import { Effect, Logger, Redacted, Schema } from "effect";
 import { createHash, randomBytes } from "node:crypto";
 import { afterEach, vi } from "vitest";
-import { authFromBetterAuth, localBaseUrl } from "../src/betterAuth.ts";
+import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { desktopCodeCookieName } from "../src/signInPage/signInScript.ts";
 import {
   createSignedInUser,
@@ -183,7 +189,7 @@ describe("POST /api/auth/sign-in/social", () => {
 
         const response = yield* fetch(`/api/auth/sign-in/social?${desktopQuery.toString()}`, {
           method: "POST",
-          headers: { origin: localBaseUrl, "content-type": "application/json" },
+          headers: { origin: localServerOrigin, "content-type": "application/json" },
           body: JSON.stringify({
             provider: "google",
             callbackURL: `/sign-in?${desktopQuery.toString()}`,
@@ -317,7 +323,7 @@ describe("Better Auth routes we do not serve", () => {
         ]) {
           const response = yield* fetch(path, {
             method: "POST",
-            headers: { origin: localBaseUrl, "content-type": "application/json" },
+            headers: { origin: localServerOrigin, "content-type": "application/json" },
             body: JSON.stringify({ email: "a@test.invalid", password: "password1234", name: "A" }),
           });
           assert.strictEqual(response.status, 404, path);

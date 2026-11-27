@@ -1,5 +1,4 @@
 import {
-  type AccountStatus,
   type AccountsView,
   InvalidWorkspaceRequest,
   NotSignedIn,
@@ -13,7 +12,13 @@ import {
 } from "@zeke/shared";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
-import { ServerApi, ServerUnreachable, type WorkspaceCallFailure } from "../ServerApi.ts";
+import {
+  describeFailure,
+  findSession,
+  isUnconfirmed,
+  sessionNotices,
+} from "../accounts/accountSessions.ts";
+import { ServerApi, type WorkspaceCallFailure } from "../ServerApi.ts";
 import { readSelection, SelectionFile, writeSelection } from "./SelectionFile.ts";
 import {
   addCreatedWorkspace,
@@ -24,6 +29,7 @@ import {
   noLists,
   type PutResult,
   refuseSession,
+  removeWorkspace,
   replaceRenamedWorkspace,
   selectedWorkspace,
   type StartedLoad,
@@ -49,12 +55,10 @@ export class WorkspacesListener extends Context.Service<
 
 /** What people read when a workspace action goes wrong. No ids, codes or jargon. */
 export const notices = {
-  unreachable: "Zeke could not reach the server. Check your connection, then try again.",
+  ...sessionNotices,
   notAllowed: "Only the owner of this workspace can rename it.",
   gone: "That workspace no longer exists, or you are no longer in it.",
   invalidName: `A workspace name needs 1 to ${workspaceNameMaxLength} characters, with at least one letter, number or symbol, and no tabs, line breaks or invisible control characters.`,
-  signInAgain: "This account needs you to sign in again. Open Accounts to sign in.",
-  notReady: "Zeke has not confirmed this account with the server yet. Try again in a moment.",
 } as const;
 
 /** The notice for a failed create or rename. */
@@ -76,22 +80,11 @@ const noticeFor = (failure: WorkspaceCallFailure) => {
 
 const toView = ({ id, name, role }: Workspace): WorkspaceView => ({ id, name, role });
 
-/** A failure, for the log: its name or reason. Never a token or a body. */
-const describeFailure = (failure: WorkspaceCallFailure) =>
-  failure instanceof ServerUnreachable ? failure.reason : failure.name;
-
 /** Whether `Accounts` still says the account is signed in with this token. */
 const stillSignedIn = (sessions: ReadonlyArray<SignedInSession>, session: SignedInSession) =>
   sessions.some(
     (candidate) => candidate.accountId === session.accountId && candidate.token === session.token,
   );
-
-/**
- * Whether the server has not confirmed the account yet: it is being
- * checked, or could not be reached. Its token is not used meanwhile.
- */
-const isUnconfirmed = (status: AccountStatus | undefined) =>
-  status === "checking" || status === "unreachable";
 
 /** The implementation of the `Workspaces` service, declared below. */
 const makeWorkspaces = Effect.gen(function* () {
@@ -122,7 +115,14 @@ const makeWorkspaces = Effect.gen(function* () {
     };
   });
 
-  const publish = view.pipe(Effect.flatMap((current) => listener.changed(current)));
+  const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
+
+  const publish = Effect.gen(function* () {
+    yield* listener.changed(yield* view);
+    for (const follower of yield* Ref.get(followers)) {
+      yield* follower;
+    }
+  });
 
   // Every change goes through these, which tell the window.
   const modifyLists = <A>(modify: (state: WorkspaceLists) => readonly [A, WorkspaceLists]) =>
@@ -199,16 +199,11 @@ const makeWorkspaces = Effect.gen(function* () {
    */
   const sessionFor = (accountId: string) =>
     Effect.gen(function* () {
-      const session = (yield* accounts.signedInSessions).find(
-        (candidate) => candidate.accountId === accountId,
-      );
-      if (session !== undefined) {
-        return session;
+      const lookup = yield* findSession(accounts, accountId);
+      if (lookup.found) {
+        return lookup.session;
       }
-      const account = (yield* accounts.view).accounts.find(
-        (candidate) => candidate.id === accountId,
-      );
-      yield* setNotice(isUnconfirmed(account?.status) ? notices.notReady : notices.signInAgain);
+      yield* setNotice(lookup.notice);
       return undefined;
     });
 
@@ -331,6 +326,28 @@ const makeWorkspaces = Effect.gen(function* () {
     yield* runLoads(started);
   });
 
+  const joined = (session: SignedInSession, workspace: Workspace, andSelect: boolean) =>
+    Effect.gen(function* () {
+      yield* putAnswer(session, workspace, addCreatedWorkspace);
+      // Selected even when the list was not changed because the account
+      // moved to another token: the load that starts then brings it.
+      const sessions = yield* accounts.signedInSessions;
+      if (andSelect && sessions.some((candidate) => candidate.accountId === session.accountId)) {
+        yield* remember({ accountId: session.accountId, workspaceId: workspace.id });
+      }
+    });
+
+  const workspaceGone = (session: SignedInSession, workspaceId: string) =>
+    Effect.gen(function* () {
+      const started = yield* withAccounts((state, _accountsView, sessions) =>
+        startLoads(
+          removeWorkspace(state, session, workspaceId),
+          sessions.filter((candidate) => candidate.accountId === session.accountId),
+        ),
+      );
+      yield* runLoads(started);
+    });
+
   // Follow every accounts change from now on, starting with the current accounts.
   yield* accounts.follow(accountsChanged);
   yield* accountsChanged;
@@ -342,6 +359,9 @@ const makeWorkspaces = Effect.gen(function* () {
     rename,
     select,
     showNotice: setNotice,
+    joined,
+    workspaceGone,
+    follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
   });
 });
 
@@ -361,6 +381,26 @@ export class Workspaces extends Context.Service<
     select(accountId: string, workspaceId: string): Effect.Effect<void>;
     /** Shows a problem found outside this service, such as a name that is not valid. */
     showNotice(notice: string): Effect.Effect<void>;
+    /**
+     * Puts a workspace the person just joined with `session` into its
+     * account's list, and with `andSelect`, selects and remembers it, as a
+     * create does. For the `Join` service.
+     */
+    joined(session: SignedInSession, workspace: Workspace, andSelect: boolean): Effect.Effect<void>;
+    /**
+     * Takes a workspace out of `session`'s account's list at once and loads
+     * that list again: the person left it, was removed, or their guest
+     * access ended. The selection then moves on by itself (see
+     * `selectedWorkspace`).
+     */
+    workspaceGone(session: SignedInSession, workspaceId: string): Effect.Effect<void>;
+    /**
+     * Runs `follower` after every change, right after the window is told,
+     * like `Accounts.follow`: for main-process services that follow the
+     * selection, which `Workspaces` must not depend on. It runs inside the
+     * change, so it must not wait for the server; it forks such work.
+     */
+    follow(follower: Effect.Effect<void>): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Workspaces") {
   static readonly layer = Layer.effect(Workspaces, makeWorkspaces);

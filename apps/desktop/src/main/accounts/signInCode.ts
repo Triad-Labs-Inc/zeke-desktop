@@ -77,20 +77,3 @@ export const readSignInLink = (link: string, scheme: string): SignInCodeContents
   }
   return readSignInCode(url.hash.slice(tokenPrefix.length));
 };
-
-/**
- * The code in a command line. On Windows and Linux the operating system
- * starts the app again with the link as one of its arguments.
- */
-export const findSignInLink = (
-  commandLine: ReadonlyArray<string>,
-  scheme: string,
-): SignInCodeContents | undefined => {
-  for (const argument of commandLine) {
-    const code = readSignInLink(argument, scheme);
-    if (code !== undefined) {
-      return code;
-    }
-  }
-  return undefined;
-};

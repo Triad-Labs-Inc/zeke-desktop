@@ -1,13 +1,15 @@
 /**
- * The sign-in page's stylesheet, served as its own file so the page's
- * Content-Security-Policy can forbid inline styles.
+ * The stylesheet of the sign-in page and the invite page, served as its own
+ * file (`pageStylePath` in `pages.ts`) so the pages' Content-Security-Policy
+ * can forbid inline styles. The colours exist here and in the desktop app
+ * only.
  *
  * The colours are the desktop window's, copied from
  * `apps/desktop/src/renderer/theme.css` (light `:root` and `.dark` values).
  * The server does not import from the desktop app, so update both together.
- * The page follows the system appearance.
+ * The pages follow the system appearance.
  */
-export const signInStyles = `:root {
+export const pageStyles = `:root {
   color-scheme: light dark;
   --background: #ffffff;
   --foreground: #37352f;

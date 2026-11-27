@@ -8,6 +8,9 @@ import { authFromBetterAuth, makeBetterAuth } from "./betterAuth.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { databaseBindingName, DatabaseHyperdrive } from "./DatabaseHyperdrive.ts";
 import { handleRequest } from "./handleRequest.ts";
+import { Invites } from "./Invites.ts";
+import { Members } from "./Members.ts";
+import { readPublicOrigin } from "./publicOrigin.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
@@ -56,17 +59,27 @@ const readSignInSecrets = Effect.gen(function* () {
 
 /**
  * The services that need the local Postgres, reached through Hyperdrive:
- * the health check, sign-in and workspaces.
+ * the health check, sign-in, workspaces, members and invites.
+ *
+ * The public origin (`ZEKE_PUBLIC_URL`, see `publicOrigin.ts`) is read here
+ * only, so a stage without a database never binds it.
  */
 const makeLocalDatabaseServices = Effect.gen(function* () {
   const hyperdrive = yield* Cloudflare.Hyperdrive.Connect(DatabaseHyperdrive);
   const database = yield* makeDatabase(hyperdrive.connectionString);
   const secrets = yield* readSignInSecrets;
-  const betterAuth = yield* makeBetterAuth(makeAuthDatabase(hyperdrive.connectionString), secrets);
+  const publicOrigin = yield* readPublicOrigin;
+  const betterAuth = yield* makeBetterAuth(
+    makeAuthDatabase(hyperdrive.connectionString),
+    secrets,
+    publicOrigin,
+  );
   return {
     databaseHealth: DatabaseHealth.fromDatabase(database),
     auth: authFromBetterAuth(betterAuth),
     workspaces: Workspaces.fromDatabase(database),
+    members: Members.fromDatabase(database),
+    invites: Invites.fromDatabase(database, publicOrigin),
   };
 });
 
@@ -79,7 +92,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
   {
     main: import.meta.url,
     // A fixed local address, because Google sign-in needs an exact redirect
-    // URL (see `localBaseUrl` in `betterAuth.ts`). `strictPort` fails
+    // URL (see `publicOrigin.ts`). `strictPort` fails
     // `alchemy dev` when 1337 is taken, in place of quietly moving to the
     // next free port.
     dev: { port: 1337, strictPort: true },
@@ -87,13 +100,16 @@ export default class Server extends Cloudflare.Worker<Server>()(
   Effect.gen(function* () {
     // Without a database the Stack neither declares nor binds the Hyperdrive
     // resource or the sign-in secrets, `/health` reports `database: "none"`,
-    // and every sign-in route answers 503, the workspace routes included.
-    const { databaseHealth, auth, workspaces } = (yield* usesLocalDatabase)
+    // and every sign-in route answers 503, the workspace, member and invite
+    // routes included.
+    const { databaseHealth, auth, workspaces, members, invites } = (yield* usesLocalDatabase)
       ? yield* makeLocalDatabaseServices
       : {
           databaseHealth: DatabaseHealth.none,
           auth: Auth.unavailable,
           workspaces: Workspaces.unavailable,
+          members: Members.unavailable,
+          invites: Invites.unavailable,
         };
 
     return {
@@ -101,6 +117,8 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(DatabaseHealth, databaseHealth),
         Effect.provideService(Auth, auth),
         Effect.provideService(Workspaces, workspaces),
+        Effect.provideService(Members, members),
+        Effect.provideService(Invites, invites),
       ),
     };
   }).pipe(Effect.provide(Cloudflare.Hyperdrive.ConnectBinding)),

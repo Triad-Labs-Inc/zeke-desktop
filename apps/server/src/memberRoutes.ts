@@ -1,0 +1,112 @@
+import type { WorkspaceMemberDetails } from "@zeke/db";
+import {
+  ChangeMemberRequest,
+  InvalidWorkspaceRequest,
+  Member,
+  MemberList,
+  WorkspaceList,
+} from "@zeke/shared";
+import { DateTime, Effect } from "effect";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { Auth } from "./Auth.ts";
+import {
+  decodeJsonBody,
+  privateResponse,
+  requireJsonContentType,
+  toWorkspace,
+} from "./jsonRoutes.ts";
+import { Members } from "./Members.ts";
+import { Workspaces } from "./Workspaces.ts";
+
+/**
+ * The member routes, under `/api/workspaces/<id>`; `workspaceRoutes.ts`
+ * matches the paths. Each checks sign-in, then `Workspaces.memberOf`, then
+ * the body, then the role (inside the write, in `@zeke/db`).
+ *
+ * - `GET members`: everyone in the workspace. Every role may
+ *   (`canSeeMembers`).
+ * - `PATCH members/<userId>` with `{ "role": … }` or `{ "accessEndsAt": … }`:
+ *   answers the changed `Member`.
+ * - `DELETE members/<userId>`: answers the `MemberList` without them.
+ * - `POST leave`: answers the person's `WorkspaceList` without it.
+ *
+ * `DELETE` and `leave` carry no body but still need
+ * `content-type: application/json` (see `jsonRoutes.ts`).
+ */
+
+const encodeMember = HttpServerResponse.schemaJson(Member);
+const encodeMemberList = HttpServerResponse.schemaJson(MemberList);
+const encodeWorkspaceList = HttpServerResponse.schemaJson(WorkspaceList);
+
+const invalidChangeRequest = new InvalidWorkspaceRequest({
+  message:
+    'Send JSON with exactly one change: { "role": "admin" | "member" | "guest" } or { "accessEndsAt": "<ISO date-time>" | null }.',
+});
+
+const toMember = (member: WorkspaceMemberDetails): Member => ({
+  _tag: "Member",
+  userId: member.userId,
+  name: member.name,
+  email: member.email,
+  image: member.image,
+  role: member.role,
+  accessEndsAt: member.accessEndsAt === null ? null : DateTime.fromDateUnsafe(member.accessEndsAt),
+  joinedAt: DateTime.fromDateUnsafe(member.joinedAt),
+});
+
+/** A workspace's members, as a response. */
+const memberListResponse = (members: ReadonlyArray<WorkspaceMemberDetails>) =>
+  encodeMemberList({ _tag: "MemberList", members: members.map(toMember) }, privateResponse);
+
+/** `GET /api/workspaces/<id>/members`. */
+export const listMembers = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
+    const members = yield* (yield* Members).list(member);
+    return yield* memberListResponse(members);
+  });
+
+/** `PATCH /api/workspaces/<id>/members/<userId>`. */
+export const changeMember = (rawWorkspaceId: string, targetUserId: string) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
+    const body = yield* decodeJsonBody(ChangeMemberRequest, invalidChangeRequest);
+    const members = yield* Members;
+    const changed =
+      body.role !== undefined
+        ? yield* members.changeRole(member, targetUserId, body.role)
+        : yield* members.setAccessEnd(
+            member,
+            targetUserId,
+            body.accessEndsAt == null ? null : DateTime.toDate(body.accessEndsAt),
+          );
+    return yield* encodeMember(toMember(changed), privateResponse);
+  });
+
+/** `DELETE /api/workspaces/<id>/members/<userId>`. */
+export const removeMember = (rawWorkspaceId: string, targetUserId: string) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
+    yield* requireJsonContentType;
+    const members = yield* Members;
+    yield* members.remove(member, targetUserId);
+    return yield* memberListResponse(yield* members.list(member));
+  });
+
+/** `POST /api/workspaces/<id>/leave`. */
+export const leave = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    const workspaces = yield* Workspaces;
+    const member = yield* workspaces.memberOf(user, rawWorkspaceId);
+    yield* requireJsonContentType;
+    yield* (yield* Members).leave(member);
+    const remaining = yield* workspaces.list(user);
+    return yield* encodeWorkspaceList(
+      { _tag: "WorkspaceList", workspaces: remaining.map(toWorkspace) },
+      privateResponse,
+    );
+  });

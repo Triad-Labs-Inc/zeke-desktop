@@ -1,0 +1,70 @@
+import { inArray } from "drizzle-orm";
+import { Context, Effect, Redacted } from "effect";
+import { drizzleOf } from "../src/Database.ts";
+import { Database, localDatabaseUrl, makeDatabase } from "../src/index.ts";
+import { users } from "../src/schema.ts";
+import { deleteWorkspacesOfUserForTests } from "../src/testing.ts";
+
+/**
+ * Helpers for this package's tests against the real local Postgres. Start
+ * it and apply the migrations first: `pnpm db:up && pnpm db:migrate`.
+ */
+
+export const timeout = 10_000;
+
+/** The ids of the users {@link insertUser} inserted during one {@link atDatabase}. */
+class InsertedUsers extends Context.Service<InsertedUsers, Array<string>>()(
+  "@zeke/db/test/InsertedUsers",
+) {}
+
+/**
+ * Builds the database at `url` and provides it to `effect`. Every user
+ * `effect` inserts with {@link insertUser} is deleted afterwards, with their
+ * workspaces, also when `effect` fails or an assertion in it throws.
+ */
+export const atDatabase = <A, E>(
+  url: string,
+  effect: Effect.Effect<A, E, Database | InsertedUsers>,
+) =>
+  Effect.gen(function* () {
+    const database = yield* makeDatabase(Effect.succeed(Redacted.make(url)));
+    const insertedUsers: Array<string> = [];
+    const cleanUp = Effect.suspend(() =>
+      insertedUsers.length === 0 ? Effect.void : deleteUsers(...insertedUsers),
+    ).pipe(Effect.orDie);
+    return yield* effect.pipe(
+      Effect.ensuring(cleanUp),
+      Effect.provideService(InsertedUsers, insertedUsers),
+      Effect.provideService(Database, database),
+    );
+    // The connection pool belongs to this scope and closes with it.
+  }).pipe(Effect.scoped);
+
+export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) =>
+  atDatabase(localDatabaseUrl, effect);
+
+/**
+ * Inserts a user straight into `users`, as the foreign keys need one. The
+ * server's tests create users through Better Auth; this package has no
+ * Better Auth. The surrounding {@link atDatabase} deletes the user.
+ */
+export const insertUser = (name: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const id = `test-${crypto.randomUUID()}`;
+    yield* drizzle
+      .insert(users)
+      .values({ id, name, email: `${name.toLowerCase()}-${id}@test.invalid` });
+    (yield* InsertedUsers).push(id);
+    return id;
+  });
+
+/** Deletes test users and every workspace they created or belong to. */
+const deleteUsers = (...userIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    for (const userId of userIds) {
+      yield* deleteWorkspacesOfUserForTests(userId);
+    }
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle.delete(users).where(inArray(users.id, [...userIds]));
+  });

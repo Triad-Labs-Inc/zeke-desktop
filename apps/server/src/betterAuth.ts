@@ -27,15 +27,6 @@ export interface SignInSecrets {
 }
 
 /**
- * The local Worker's origin. `Server.ts` pins `alchemy dev` to port 1337,
- * so Google's redirect address is
- * `http://localhost:1337/api/auth/callback/google`, the one registered with
- * Google. A deployed stage gets its own origin when it gets a database
- * (issue #10).
- */
-export const localBaseUrl = "http://localhost:1337";
-
-/**
  * The Better Auth routes this server serves; every other path under
  * `/api/auth` is a 404. Better Auth registers routes for features we do not
  * use, such as email and password sign-up, and turns some of them off only
@@ -94,13 +85,25 @@ const logBetterAuth = (level: "debug" | "info" | "success" | "warn" | "error", m
 
 /**
  * Builds Better Auth over `database` (from `makeAuthDatabase` in
- * `@zeke/db`). Tests use the result directly to create users and sessions;
- * the server wraps it with {@link authFromBetterAuth}.
+ * `@zeke/db`), at `publicOrigin` (see `publicOrigin.ts`). Tests use the
+ * result directly to create users and sessions; the server wraps it with
+ * {@link authFromBetterAuth}.
+ *
+ * Better Auth derives from `publicOrigin`: Google's redirect address
+ * (`<publicOrigin>/api/auth/callback/google`, which must be registered with
+ * Google), a trusted origin for the `Origin` check (so the sign-in page works
+ * only on that address), and `Secure` cookies with the `__Secure-` prefix
+ * when it is https. The Electron plugin's code cookie keeps its plain name
+ * either way, which is the name the sign-in page reads.
  */
-export const makeBetterAuth = (database: Layer.Layer<AuthDatabase>, secrets: SignInSecrets) =>
+export const makeBetterAuth = (
+  database: Layer.Layer<AuthDatabase>,
+  secrets: SignInSecrets,
+  publicOrigin: string,
+) =>
   BetterAuth({
     basePath: authBasePath,
-    baseURL: localBaseUrl,
+    baseURL: publicOrigin,
     // Our own secret, from Infisical. Passing one also stops Alchemy from
     // creating a random one as a Stack resource.
     secret: secrets.betterAuthSecret,
