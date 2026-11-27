@@ -90,15 +90,16 @@ A pnpm workspace run by Turborepo.
   `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
   accounts, `src/main/workspaces` their workspaces and the remembered
   selection, `src/main/members` the people and invite links of the selected
-  workspace, `src/main/invites` joining with an invite. What they share
+  workspace, `src/main/channels` its channels and the remembered channel,
+  `src/main/invites` joining with an invite. What they share
   sits directly in `src/main`: `ServerApi.ts`, the server calls;
   `appLinks.ts`, which receives the app's links from the operating system,
   and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
   file only this user can read; `appPage.ts`, which page and frame may call
   the main process; and `appWindows.ts`, which reads Electron's real frames
   for that sender check and sends views to the window. See "Sign-in in the
-  desktop app", "Workspaces in the desktop app" and "Members and invites in
-  the desktop app" below.
+  desktop app", "Workspaces in the desktop app", "Members and invites in
+  the desktop app" and "Channels in the desktop app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -447,8 +448,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`
-  and `members`; those of `workspaces` and `invites` reach it through
-  `appWindows.ts`. The rest of the main process code runs in tests with
+  and `members`; those of `workspaces`, `channels` and `invites` reach it
+  through `appWindows.ts`. The rest of the main process code runs in tests with
   fakes, so keep Electron calls there.
 
 ### Workspaces in the desktop app
@@ -509,6 +510,29 @@ pending invite. What all three need from an account's session is in
   the link names.
 - The members notice shows above every page, since it outlives the
   workspace it was about (being removed moves the selection on).
+
+### Channels in the desktop app
+
+`Channels` (`src/main/channels`) follows the selected workspace through
+`Workspaces.follow`, like `Members`, with the same rules: only a
+`signed-in` account's token, actions that name the workspace (and the
+channel) and do nothing once it is off screen, late answers dropped, a
+failed load kept as "unreachable" rather than "no channels", and a 401
+handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
+
+- The channel on screen is computed: the one the person last chose in
+  that workspace while they are still in it, else "general", else the
+  first. The choices sit in `channel-selection.json` beside
+  `workspace-selection.json`, per account and workspace, at most 100. It
+  is written only when the person selects, creates or joins a channel, so
+  an outage at start-up cannot overwrite it.
+- A `ChannelNotFound` takes the channel out of the list at once, the
+  selection moves on, and the notice says so. Leaving does the same
+  without a notice. A `WorkspaceNotFound` is handled as for the members.
+- Nothing is live yet. The list loads again when the workspace is
+  selected, a channel is selected, Browse opens, after every action, and
+  whenever the window gets focus (`useChannels`).
+- The channels notice shows above every page, beside the members notice.
 
 ### Guests
 
@@ -579,6 +603,10 @@ and `ZEKE_SERVER_URL` through a tunnel are for a maintainer to confirm,
 following `docs/operations/two-computer-test.md`.
 
 The channel routes have run only in tests, against the local Postgres.
+The channel screens (the sidebar list, the channel page and its dialogs)
+have run only in jsdom, and `Channels` only with a fake server: the
+screens, the remembered channel file and the whole flow against a real
+server in a real Electron window are for a maintainer to confirm on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

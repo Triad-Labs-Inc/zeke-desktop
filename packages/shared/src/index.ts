@@ -57,6 +57,16 @@ export {
 } from "./DesktopWorkspaces.ts";
 export { JoinStatus, JoinView, type JoinViewEncoded, PendingInviteView } from "./DesktopJoin.ts";
 export {
+  BrowseChannelsView,
+  ChannelPeopleView,
+  ChannelPersonView,
+  ChannelsStatus,
+  ChannelsView,
+  type ChannelsViewEncoded,
+  ChannelView,
+  WorkspaceChannelsView,
+} from "./DesktopChannels.ts";
+export {
   CalendarDate,
   CreatedInviteView,
   InviteView,

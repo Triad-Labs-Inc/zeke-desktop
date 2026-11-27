@@ -1,0 +1,248 @@
+import {
+  canBrowseChannels,
+  canJoinChannel,
+  canLeaveChannel,
+  canRenameChannel,
+} from "@zeke/shared/workspacePermissions";
+import { type ReactNode, useRef, useState } from "react";
+import {
+  type ChannelEntry,
+  type ChannelsController,
+  channelsOf,
+  selectedChannelOf,
+} from "../lib/useChannels.ts";
+import type { MembersController } from "../lib/useMembers.ts";
+import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
+import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { ChannelPeopleButton } from "./channel-people.tsx";
+import { BrowseChannelsButton } from "./channel-browse.tsx";
+import { ChannelLabel, RenameChannelButton } from "./channels.tsx";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "./ui/alert-dialog.tsx";
+import { Button } from "./ui/button.tsx";
+
+/**
+ * The selected channel's page: a header with its name, its people, and
+ * Rename and Leave channel for those who may; then where its messages will
+ * be. Sending messages arrives in a later version, so for now that is a
+ * quiet line.
+ *
+ * Buttons are chosen with `workspacePermissions.ts`, the person's role in
+ * the workspace and the channel's own fields being the inputs; the server
+ * decides, and a refusal comes back as the channels notice. When Rename or
+ * Leave's dialog closes after its button has gone (the person left, or the
+ * channel moved on), the page's heading takes focus.
+ */
+export function ChannelPage({
+  entry,
+  channels,
+  members,
+  pages,
+  notices,
+}: {
+  entry: AccountWorkspace;
+  channels: ChannelsController;
+  members: MembersController;
+  pages: WorkspacePageController;
+  /** The notices to show above the page. */
+  notices: ReactNode;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focusHeading = () => heading.current;
+  const shown = channelsOf(channels, entry);
+  const channel = selectedChannelOf(shown);
+  const actor = {
+    role: entry.workspace.role,
+    isInChannel: channel?.isInChannel ?? false,
+    isCreator: channel?.isCreator ?? false,
+  };
+  const renamable =
+    channel !== undefined && canRenameChannel({ actor, isGeneral: channel.isGeneral })
+      ? channel
+      : undefined;
+  const leavable =
+    channel !== undefined && channel.isInChannel && canLeaveChannel(channel) ? channel : undefined;
+
+  return (
+    <main className="flex min-w-0 flex-1 flex-col bg-background">
+      <header className="flex h-12 shrink-0 items-center gap-1 border-b px-6">
+        <h1
+          ref={heading}
+          tabIndex={-1}
+          className="flex min-w-0 flex-1 items-center gap-1.5 font-display text-base/5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
+          {channel === undefined ? (
+            <span title={entry.workspace.name} className="truncate">
+              {entry.workspace.name}
+            </span>
+          ) : (
+            <ChannelLabel channel={channel} />
+          )}
+        </h1>
+        {channel === undefined ? null : (
+          <ChannelPeopleButton
+            // A new channel on screen (the open one was found to be gone,
+            // say) closes the dialog instead of showing the new channel's
+            // name over people it has not loaded.
+            key={channel.id}
+            entry={entry}
+            channel={channel}
+            channels={channels}
+            members={members}
+          />
+        )}
+        <RenameChannelButton
+          entry={entry}
+          channel={renamable}
+          channels={channels}
+          focusWhenGone={focusHeading}
+        />
+        <LeaveChannelButton
+          entry={entry}
+          channel={leavable}
+          channels={channels}
+          focusWhenGone={focusHeading}
+        />
+      </header>
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-6 text-center">
+        {notices}
+        <ChannelBody entry={entry} channel={channel} channels={channels} pages={pages} />
+      </div>
+    </main>
+  );
+}
+
+function ChannelBody({
+  entry,
+  channel,
+  channels,
+  pages,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry | undefined;
+  channels: ChannelsController;
+  pages: WorkspacePageController;
+}) {
+  const shown = channelsOf(channels, entry);
+  if (shown === undefined || (shown.status === "loading" && shown.channels.length === 0)) {
+    return (
+      <p role="status" className="text-muted-foreground">
+        Loading the channels…
+      </p>
+    );
+  }
+  const couldNotLoad = shown.status === "unreachable" ? <CouldNotLoad channels={channels} /> : null;
+  if (channel !== undefined) {
+    return (
+      <>
+        {couldNotLoad}
+        <p className="max-w-sm text-muted-foreground">
+          No messages yet. Sending messages arrives in a later version.
+        </p>
+      </>
+    );
+  }
+  if (couldNotLoad !== null) {
+    return couldNotLoad;
+  }
+  if (!canBrowseChannels(entry.workspace.role)) {
+    return <p className="text-muted-foreground">You have not been added to any channel yet.</p>;
+  }
+  return (
+    <section className="flex flex-col items-center gap-3">
+      <p className="text-muted-foreground">You are not in any channel yet.</p>
+      <BrowseChannelsButton entry={entry} channels={channels} pages={pages} look="button" />
+    </section>
+  );
+}
+
+function CouldNotLoad({ channels }: { channels: ChannelsController }) {
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-3">
+      <p role="alert">Zeke could not load the channels in this workspace.</p>
+      <Button
+        variant="outline"
+        pendingAnnouncement="Loading"
+        onClick={() => channels.act(() => window.zeke.refreshChannels())}
+      >
+        Try again
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * Leave channel and its confirmation, for a channel the person may leave;
+ * the page passes no `channel` otherwise, as for `RenameChannelButton`.
+ * The question names the channel it was opened for. After leaving, the
+ * selection moves on, usually to "general", which nobody leaves, so the
+ * button goes and focus moves to `focusWhenGone`.
+ */
+function LeaveChannelButton({
+  entry,
+  channel,
+  channels,
+  focusWhenGone,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry | undefined;
+  channels: ChannelsController;
+  focusWhenGone: () => HTMLElement | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const [target, setTarget] = useState<ChannelEntry | undefined>(undefined);
+
+  const changeOpen = (next: boolean) => {
+    if (!next) {
+      setOpen(false);
+      return;
+    }
+    if (channel === undefined) {
+      return;
+    }
+    setTarget(channel);
+    setOpen(true);
+  };
+
+  return (
+    <AlertDialog open={open} onOpenChange={changeOpen}>
+      {channel === undefined ? null : (
+        <AlertDialogTrigger render={<Button variant="ghost" />}>Leave channel</AlertDialogTrigger>
+      )}
+      <AlertDialogContent finalFocus={channel === undefined ? focusWhenGone : "trigger"}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Leave #{target?.name}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {target !== undefined &&
+            canJoinChannel({ role: entry.workspace.role, visibility: target.visibility })
+              ? "You can join it again from Browse channels."
+              : "You will need someone in it to add you back."}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction
+            action={() =>
+              target === undefined
+                ? undefined
+                : channels.act(() =>
+                    window.zeke.leaveChannel(entry.accountId, entry.workspace.id, target.id),
+                  )
+            }
+          >
+            Leave
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}

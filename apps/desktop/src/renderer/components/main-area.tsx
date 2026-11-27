@@ -1,8 +1,10 @@
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
+import type { ChannelsController } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
+import { ChannelPage } from "./channel-page.tsx";
 import { MembersPage } from "./members.tsx";
 import { Notice } from "./notice.tsx";
 import { SignInPanel } from "./sign-in.tsx";
@@ -13,7 +15,7 @@ import { createWorkspaceDescription, CreateWorkspaceForm } from "./workspace-for
  * The main column: a header with the page title, and the page itself:
  *
  * 1. no usable account: sign-in;
- * 2. a workspace selected: its members page, or its (empty, for now) home
+ * 2. a workspace selected: its members page, or its selected channel's
  *    page;
  * 3. no workspace at all, and every list loaded: "Create a workspace", and
  *    "Join with a code";
@@ -28,18 +30,38 @@ export function MainArea({
   accounts,
   workspaces,
   members,
+  channels,
   pages,
   onJoinWithCode,
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
   members: MembersController;
+  channels: ChannelsController;
   pages: WorkspacePageController;
   onJoinWithCode: () => void;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const signedIn = accounts.view !== undefined && hasUsableAccount(accounts.view);
-  const notice = signedIn ? <Notice text={members.notice} /> : null;
+  // Both notices outlive what they are about ("You are no longer in …"),
+  // so they show above every page.
+  const notice = signedIn ? (
+    <>
+      <Notice text={members.notice} />
+      <Notice text={channels.notice} />
+    </>
+  ) : null;
+  if (signedIn && selected !== undefined && pages.page === "channel") {
+    return (
+      <ChannelPage
+        entry={selected}
+        channels={channels}
+        members={members}
+        pages={pages}
+        notices={notice}
+      />
+    );
+  }
   if (signedIn && selected !== undefined && pages.page === "members") {
     return (
       <main className="flex min-w-0 flex-1 flex-col bg-background">
@@ -111,9 +133,6 @@ function Page({
   }
   if (!hasUsableAccount(accounts.view)) {
     return <SignInPanel accounts={accounts} />;
-  }
-  if (findSelectedEntry(workspaces.view) !== undefined) {
-    return <p className="text-muted-foreground">Channels will appear here.</p>;
   }
   if (workspaces.view === undefined) {
     // Without a view, a notice can only mean the main process did not

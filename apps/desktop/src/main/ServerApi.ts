@@ -2,7 +2,17 @@ import {
   AcceptedInvite,
   acceptInvitePath,
   AccountId,
+  AddChannelMemberRequest,
   ChangeMemberRequest,
+  Channel,
+  ChannelList,
+  ChannelMemberList,
+  channelMemberPath,
+  channelMembersPath,
+  ChannelNameTaken,
+  ChannelNotFound,
+  channelPath,
+  CreateChannelRequest,
   CreatedInvite,
   CreateInviteRequest,
   CurrentUser,
@@ -15,14 +25,19 @@ import {
   InviteNotFound,
   InvitePreview,
   invitePreviewPath,
+  joinChannelPath,
+  leaveChannelPath,
   leaveWorkspacePath,
   Member,
   MemberList,
   MemberNotFound,
   NotSignedIn,
+  publicChannelsPath,
+  RenameChannelRequest,
   signOutPath,
   Workspace,
   WorkspaceActionNotAllowed,
+  workspaceChannelsPath,
   workspaceInvitePath,
   workspaceInvitesPath,
   WorkspaceList,
@@ -37,7 +52,8 @@ import type { SignInCodeContents } from "./accounts/signInCode.ts";
 
 /**
  * The server calls the main process makes for accounts, their workspaces,
- * the members and invite links of a workspace, and joining with an invite.
+ * the members, invite links and channels of a workspace, and joining with
+ * an invite.
  * Each carries at most one account's session token, as
  * `Authorization: Bearer`, and no cookies, so several accounts never share
  * anything.
@@ -95,6 +111,12 @@ const decodeAcceptedInvite = Schema.decodeUnknownEffect(AcceptedInvite);
 const encodeChangeMember = Schema.encodeEffect(ChangeMemberRequest);
 const encodeCreateInvite = Schema.encodeEffect(CreateInviteRequest);
 const encodeInviteCode = Schema.encodeEffect(InviteCodeRequest);
+const decodeChannel = Schema.decodeUnknownEffect(Channel);
+const decodeChannelList = Schema.decodeUnknownEffect(ChannelList);
+const decodeChannelMemberList = Schema.decodeUnknownEffect(ChannelMemberList);
+const encodeCreateChannel = Schema.encodeEffect(CreateChannelRequest);
+const encodeRenameChannel = Schema.encodeEffect(RenameChannelRequest);
+const encodeAddChannelMember = Schema.encodeEffect(AddChannelMemberRequest);
 
 /**
  * The server answers 404 for a workspace, a member and an invite link that
@@ -136,6 +158,28 @@ export class RequestNotEncoded extends Schema.TaggedError<
  */
 export type MembersCallFailure =
   WorkspaceCallFailure | MemberNotFound | InviteNotFound | RequestNotEncoded;
+
+/**
+ * The server answers 404 on the channel routes for a workspace, a channel
+ * and a person in it that is not there (for this person), with the
+ * failure's tag in the body. Only the tag is read.
+ */
+const ChannelNotFoundBody = Schema.Struct({
+  _tag: Schema.Literals(["WorkspaceNotFound", "ChannelNotFound", "MemberNotFound"]),
+});
+
+type ChannelNotFoundTag = (typeof ChannelNotFoundBody.Type)["_tag"];
+
+/** The tag of a channel route's 404 body, if it is one of the three. */
+const channelNotFoundTagOf = (body: unknown) =>
+  Option.map(Schema.decodeUnknownOption(ChannelNotFoundBody)(body), ({ _tag: tag }) => tag);
+
+/**
+ * Every way a call on a workspace's channels can fail: a members call's
+ * failures, the channel not being there for this person, and a name that
+ * another channel has.
+ */
+export type ChannelsCallFailure = MembersCallFailure | ChannelNotFound | ChannelNameTaken;
 
 /** Every way previewing an invite code can fail. It needs no sign-in. */
 export type InvitePreviewFailure = InviteNotFound | ServerUnreachable;
@@ -238,6 +282,76 @@ export class ServerApi extends Context.Service<
       inviteId: string,
     ): Effect.Effect<InviteList, MembersCallFailure>;
 
+    /** The channels the token's person is in, from `GET /api/workspaces/<id>/channels`. */
+    listChannels(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<ChannelList, ChannelsCallFailure>;
+
+    /** Every public channel of the workspace, from `GET …/public-channels`. Not for guests. */
+    listPublicChannels(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<ChannelList, ChannelsCallFailure>;
+
+    /** Creates a channel with the token's person in it, at `POST …/channels`. */
+    createChannel(
+      token: string,
+      workspaceId: string,
+      channel: CreateChannelRequest,
+    ): Effect.Effect<Channel, ChannelsCallFailure>;
+
+    /** Renames a channel, at `PATCH …/channels/<channelId>`. */
+    renameChannel(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      name: string,
+    ): Effect.Effect<Channel, ChannelsCallFailure>;
+
+    /**
+     * The token's person joins a public channel, at `POST …/join`; answers
+     * their channels after it.
+     */
+    joinChannel(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+    ): Effect.Effect<ChannelList, ChannelsCallFailure>;
+
+    /**
+     * The token's person leaves a channel, at `POST …/leave`; answers their
+     * channels after it.
+     */
+    leaveChannel(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+    ): Effect.Effect<ChannelList, ChannelsCallFailure>;
+
+    /** The people in a channel, from `GET …/channels/<channelId>/members`. */
+    listChannelMembers(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+    ): Effect.Effect<ChannelMemberList, ChannelsCallFailure>;
+
+    /** Adds a member of the workspace to a channel, at `POST …/members`; answers its people. */
+    addChannelMember(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      userId: string,
+    ): Effect.Effect<ChannelMemberList, ChannelsCallFailure>;
+
+    /** Removes a person from a channel, at `DELETE …/members/<userId>`; answers its people. */
+    removeChannelMember(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      userId: string,
+    ): Effect.Effect<ChannelMemberList, ChannelsCallFailure>;
+
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
 
@@ -307,6 +421,17 @@ const notFoundFailure = (tag: NotFoundTag) => {
   }
   if (tag === "InviteNotFound") {
     return new InviteNotFound({ message: "No such invite." });
+  }
+  return new WorkspaceNotFound({ message: "No such workspace." });
+};
+
+/** The failure for a 404 on a channel route whose body names what was not found. */
+const channelNotFoundFailure = (tag: ChannelNotFoundTag) => {
+  if (tag === "ChannelNotFound") {
+    return new ChannelNotFound({ message: "No such channel." });
+  }
+  if (tag === "MemberNotFound") {
+    return new MemberNotFound({ message: "No such member." });
   }
   return new WorkspaceNotFound({ message: "No such workspace." });
 };
@@ -427,6 +552,35 @@ const makeServerApi = ({
           return yield* notFoundFailure(tag.value);
         }
         return yield* unexpectedAnswer;
+      }
+      if (status !== 200) {
+        return yield* workspaceFailure(status);
+      }
+      return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
+    });
+
+  /**
+   * Sends a channels request and decodes a 200's body with `decode`, like
+   * `sendForMembers`: a 404 is read for its tag, among `notFound`. A 409
+   * means another channel has the name.
+   */
+  const sendForChannels = <A>(
+    path: string,
+    init: RequestOptions,
+    notFound: ReadonlyArray<ChannelNotFoundTag>,
+    decode: (body: unknown) => Effect.Effect<A, unknown>,
+  ): Effect.Effect<A, ChannelsCallFailure> =>
+    Effect.gen(function* () {
+      const { status, body } = yield* send(path, { ...init, readNotFoundBody: true });
+      if (status === 404) {
+        const tag = channelNotFoundTagOf(body);
+        if (Option.isSome(tag) && notFound.includes(tag.value)) {
+          return yield* channelNotFoundFailure(tag.value);
+        }
+        return yield* unexpectedAnswer;
+      }
+      if (status === 409) {
+        return yield* new ChannelNameTaken({ message: "Another channel has this name." });
       }
       if (status !== 200) {
         return yield* workspaceFailure(status);
@@ -639,6 +793,87 @@ const makeServerApi = ({
         bodylessJsonRequest("DELETE", bearer(token)),
         ["WorkspaceNotFound", "InviteNotFound"],
         decodeInviteList,
+      ),
+
+    listChannels: (token, workspaceId) =>
+      sendForChannels(
+        workspaceChannelsPath(workspaceId),
+        { method: "GET", headers: bearer(token) },
+        ["WorkspaceNotFound"],
+        decodeChannelList,
+      ),
+
+    listPublicChannels: (token, workspaceId) =>
+      sendForChannels(
+        publicChannelsPath(workspaceId),
+        { method: "GET", headers: bearer(token) },
+        ["WorkspaceNotFound"],
+        decodeChannelList,
+      ),
+
+    createChannel: (token, workspaceId, channel) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeCreateChannel(channel));
+        return yield* sendForChannels(
+          workspaceChannelsPath(workspaceId),
+          jsonRequest("POST", body, bearer(token)),
+          ["WorkspaceNotFound"],
+          decodeChannel,
+        );
+      }),
+
+    renameChannel: (token, workspaceId, channelId, name) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeRenameChannel({ name }));
+        return yield* sendForChannels(
+          channelPath(workspaceId, channelId),
+          jsonRequest("PATCH", body, bearer(token)),
+          ["WorkspaceNotFound", "ChannelNotFound"],
+          decodeChannel,
+        );
+      }),
+
+    joinChannel: (token, workspaceId, channelId) =>
+      sendForChannels(
+        joinChannelPath(workspaceId, channelId),
+        bodylessJsonRequest("POST", bearer(token)),
+        ["WorkspaceNotFound", "ChannelNotFound"],
+        decodeChannelList,
+      ),
+
+    leaveChannel: (token, workspaceId, channelId) =>
+      sendForChannels(
+        leaveChannelPath(workspaceId, channelId),
+        bodylessJsonRequest("POST", bearer(token)),
+        ["WorkspaceNotFound", "ChannelNotFound"],
+        decodeChannelList,
+      ),
+
+    listChannelMembers: (token, workspaceId, channelId) =>
+      sendForChannels(
+        channelMembersPath(workspaceId, channelId),
+        { method: "GET", headers: bearer(token) },
+        ["WorkspaceNotFound", "ChannelNotFound"],
+        decodeChannelMemberList,
+      ),
+
+    addChannelMember: (token, workspaceId, channelId, userId) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeAddChannelMember({ userId }));
+        return yield* sendForChannels(
+          channelMembersPath(workspaceId, channelId),
+          jsonRequest("POST", body, bearer(token)),
+          ["WorkspaceNotFound", "ChannelNotFound", "MemberNotFound"],
+          decodeChannelMemberList,
+        );
+      }),
+
+    removeChannelMember: (token, workspaceId, channelId, userId) =>
+      sendForChannels(
+        channelMemberPath(workspaceId, channelId, userId),
+        bodylessJsonRequest("DELETE", bearer(token)),
+        ["WorkspaceNotFound", "ChannelNotFound", "MemberNotFound"],
+        decodeChannelMemberList,
       ),
 
     previewInvite: (code) =>

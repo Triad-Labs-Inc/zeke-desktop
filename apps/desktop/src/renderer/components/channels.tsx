@@ -1,0 +1,378 @@
+import type { ChannelVisibility } from "@zeke/shared";
+import { channelNameMaxLength, isChannelName } from "@zeke/shared/channelNames";
+import { LockIcon, PlusIcon } from "lucide-react";
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ChannelEntry, type ChannelsController, toChannelName } from "../lib/useChannels.ts";
+import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
+import { cn } from "../lib/utils.ts";
+import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { Notice } from "./notice.tsx";
+import { Button } from "./ui/button.tsx";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "./ui/dialog.tsx";
+import { Input } from "./ui/input.tsx";
+import { Label } from "./ui/label.tsx";
+import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
+
+/**
+ * What the channel screens share: how a channel's name is drawn, the name
+ * field, and the Create channel and Rename dialogs. Browse channels is in
+ * `channel-browse.tsx`.
+ */
+
+/** `#` for a public channel, a lock for a private one. Decoration; see {@link ChannelLabel}. */
+export function ChannelMark({
+  visibility,
+  className,
+}: {
+  visibility: ChannelVisibility;
+  className?: string;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "flex w-3 shrink-0 justify-center text-muted-foreground [&_svg]:size-3.5",
+        className,
+      )}
+    >
+      {visibility === "private" ? <LockIcon /> : "#"}
+    </span>
+  );
+}
+
+/**
+ * A channel's mark and name, cut short with an ellipsis when long (the
+ * whole name is its `title`). A private channel's accessible name ends
+ * with ", private", since the lock itself is hidden from screen readers.
+ */
+export function ChannelLabel({ channel }: { channel: Pick<ChannelEntry, "name" | "visibility"> }) {
+  return (
+    <>
+      <ChannelMark visibility={channel.visibility} />
+      <span title={channel.name} className="min-w-0 truncate">
+        {channel.name}
+      </span>
+      {channel.visibility === "private" ? <span className="sr-only">, private</span> : null}
+    </>
+  );
+}
+
+const nameHint = "Lowercase letters, numbers, hyphens and underscores.";
+const nameProblem =
+  "A channel name uses only lowercase letters, numbers, hyphens and underscores, and starts with a letter or number.";
+
+/**
+ * The "Channel name" field of the create and rename dialogs. What people
+ * type is turned into a channel name's shape as they type (see
+ * `toChannelName`); `problem` shows under it once they tried to save a
+ * name that still does not fit.
+ */
+function ChannelNameField({
+  value,
+  onChange,
+  showProblem,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  showProblem: boolean;
+}) {
+  const id = useId();
+  const hintId = useId();
+  const problemId = useId();
+  const invalid = showProblem && !isChannelName(value);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={id}>Channel name</Label>
+      <Input
+        id={id}
+        value={value}
+        onValueChange={(text) => onChange(toChannelName(text))}
+        maxLength={channelNameMaxLength}
+        autoComplete="off"
+        spellCheck={false}
+        aria-invalid={invalid ? true : undefined}
+        aria-describedby={invalid ? `${hintId} ${problemId}` : hintId}
+      />
+      <p id={hintId} className="text-xs/[18px] text-muted-foreground">
+        {nameHint}
+      </p>
+      {invalid ? (
+        <p id={problemId} role="alert" className="text-xs/[18px] text-destructive">
+          {nameProblem}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** False once the component is gone, so a late answer does not close a newer dialog. */
+function useMounted() {
+  const mounted = useRef(true);
+  useEffect(() => {
+    // Set again because React's StrictMode runs effects twice in
+    // development, calling the cleanup in between.
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  return mounted;
+}
+
+/** A small icon button in the sidebar's Channels heading, with its tooltip. */
+export function HeadingIconTrigger({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <DialogTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6 shrink-0 text-muted-foreground hover:bg-sidebar-accent [&_svg]:size-3.5"
+                aria-label={label}
+              />
+            }
+          />
+        }
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * The sidebar's "Create channel" button and its dialog: a name, and public
+ * or private, which cannot change later. The sidebar shows it only to
+ * those who may create channels. A taken name keeps the dialog open with
+ * what was typed and shows the problem; on success the new channel is
+ * selected and shown.
+ */
+export function CreateChannelButton({
+  entry,
+  channels,
+  pages,
+}: {
+  entry: AccountWorkspace;
+  channels: ChannelsController;
+  pages: WorkspacePageController;
+}) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [visibility, setVisibility] = useState<ChannelVisibility>("public");
+  const [triedName, setTriedName] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [pending, setPending] = useState(false);
+  const visibilityLabelId = useId();
+  const mounted = useMounted();
+  // Counts the openings, so an answer to a Create from an earlier opening
+  // neither closes nor blocks this one.
+  const openings = useRef(0);
+
+  const changeOpen = (next: boolean) => {
+    if (next) {
+      openings.current += 1;
+      setName("");
+      setVisibility("public");
+      setTriedName(false);
+      setSubmitted(false);
+      setPending(false);
+    }
+    setOpen(next);
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (pending || name === "") {
+      return;
+    }
+    if (!isChannelName(name)) {
+      setTriedName(true);
+      return;
+    }
+    const opening = openings.current;
+    setSubmitted(true);
+    setPending(true);
+    const created = await channels.act(() =>
+      window.zeke.createChannel(entry.accountId, entry.workspace.id, name, visibility),
+    );
+    if (!mounted.current || opening !== openings.current) {
+      return;
+    }
+    setPending(false);
+    if (created) {
+      setOpen(false);
+      pages.show("channel");
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={changeOpen}>
+      <HeadingIconTrigger label="Create channel">
+        <PlusIcon aria-hidden="true" />
+      </HeadingIconTrigger>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Create channel</DialogTitle>
+          <DialogDescription className="wrap-anywhere">
+            A place in {entry.workspace.name} for one topic, team or project.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-4">
+          <ChannelNameField value={name} onChange={setName} showProblem={triedName} />
+          <div className="flex flex-col gap-1.5">
+            <span id={visibilityLabelId} className="text-[13px]/4 font-medium">
+              Who can find it
+            </span>
+            <RadioGroup
+              aria-labelledby={visibilityLabelId}
+              value={visibility}
+              onValueChange={(value) => setVisibility(value === "private" ? "private" : "public")}
+            >
+              <label className="flex items-start gap-2.5">
+                <RadioGroupItem value="public" className="mt-0.5" />
+                <span className="min-w-0">
+                  <span className="block">Public</span>
+                  <span className="block text-xs/[18px] text-muted-foreground">
+                    Anyone in the workspace can find and join it.
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2.5">
+                <RadioGroupItem value="private" className="mt-0.5" />
+                <span className="min-w-0">
+                  <span className="block">Private</span>
+                  <span className="block text-xs/[18px] text-muted-foreground">
+                    Only people added to it can see it.
+                  </span>
+                </span>
+              </label>
+            </RadioGroup>
+            <p className="text-xs/[18px] text-muted-foreground">This cannot be changed later.</p>
+          </div>
+          {submitted ? <Notice text={channels.notice} /> : null}
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
+            <Button type="submit" disabled={name === "" || pending}>
+              Create
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * The channel page's Rename button and its dialog, for those who may
+ * rename the channel; the page passes no `channel` otherwise. It renames
+ * the channel it was opened for even if the selection moves while it is
+ * open, and an open dialog stays open, with its problem, until the person
+ * closes it. Closing it then puts focus on `focusWhenGone` if the button
+ * is no longer there. Render it even without a `channel`, so React keeps
+ * its state.
+ */
+export function RenameChannelButton({
+  entry,
+  channel,
+  channels,
+  focusWhenGone,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry | undefined;
+  channels: ChannelsController;
+  focusWhenGone: () => HTMLElement | null;
+}) {
+  const [open, setOpen] = useState(false);
+  // The channel the dialog was opened for, with its name at that moment.
+  const [target, setTarget] = useState<{ id: string; name: string } | undefined>(undefined);
+  const [name, setName] = useState("");
+  const [triedName, setTriedName] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [pending, setPending] = useState(false);
+  const mounted = useMounted();
+  const openings = useRef(0);
+
+  const changeOpen = (next: boolean) => {
+    if (!next) {
+      setOpen(false);
+      return;
+    }
+    if (channel === undefined) {
+      return;
+    }
+    openings.current += 1;
+    setTarget({ id: channel.id, name: channel.name });
+    setName(channel.name);
+    setTriedName(false);
+    setSubmitted(false);
+    setPending(false);
+    setOpen(true);
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (target === undefined || pending || name === "") {
+      return;
+    }
+    if (!isChannelName(name)) {
+      setTriedName(true);
+      return;
+    }
+    const opening = openings.current;
+    setSubmitted(true);
+    setPending(true);
+    const renamed = await channels.act(() =>
+      window.zeke.renameChannel(entry.accountId, entry.workspace.id, target.id, name),
+    );
+    if (!mounted.current || opening !== openings.current) {
+      return;
+    }
+    setPending(false);
+    if (renamed) {
+      setOpen(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={changeOpen}>
+      {channel === undefined ? null : (
+        <DialogTrigger render={<Button variant="ghost" />}>Rename</DialogTrigger>
+      )}
+      <DialogContent
+        className="sm:max-w-md"
+        finalFocus={channel === undefined ? focusWhenGone : "trigger"}
+      >
+        <DialogHeader>
+          <DialogTitle>Rename channel</DialogTitle>
+          <DialogDescription className="wrap-anywhere">
+            Rename #{target?.name}. Everyone in the channel sees the new name.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-4">
+          <ChannelNameField value={name} onChange={setName} showProblem={triedName} />
+          {submitted ? <Notice text={channels.notice} /> : null}
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
+            <Button type="submit" disabled={name === "" || pending}>
+              Save
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
