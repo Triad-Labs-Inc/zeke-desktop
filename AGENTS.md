@@ -351,8 +351,9 @@ holds its rules, and their reasons, as pure functions.
   every accounts change, so it never waits for the server there. `Accounts`
   does not depend on `Workspaces`.
 - A failed load, or an account the server has not confirmed, is not "no
-  workspaces": the list it had stays. The window offers "Try again" there,
-  never "Create a workspace", and Try again checks the account again first.
+  workspaces": the list it had stays. The main area offers "Try again"
+  there, never "Create a workspace", and Try again checks the account again
+  first.
 - A 401 on a workspace call drops nothing here. It asks `Accounts` to check
   again, the one place that drops a token, and the same token is not loaded
   again by itself, so a server that disagrees with itself cannot loop.
@@ -407,7 +408,8 @@ UI SDK components (button, dialog, tooltip) were proven on 2026-11-26 in the
 built window under its Content Security Policy, in Chromium, in light and
 dark and from the keyboard. A maintainer saw the layout, the dark theme and the
 fonts in the real Electron window on macOS the same day; the dialog and
-tooltip there are still for a maintainer to confirm.
+tooltip there are still for a maintainer to confirm, and so is the radio group
+(`components/ui/radio-group.tsx`), which has run only in jsdom tests.
 
 Sign-in from the desktop app through the browser and two accounts signed in
 at once were proven on macOS on 2026-11-26 with throwaway code. A real Google

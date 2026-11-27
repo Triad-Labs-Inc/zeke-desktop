@@ -206,7 +206,8 @@ export const workspaceMembers = pgTable(
     // The primary key starts with the workspace, so listing one person's
     // workspaces needs its own index.
     index("workspace_members_user_id_idx").on(table.userId),
-    // The same list as `workspaceRoles`; change both together.
+    // The same list as `workspaceRoles` above and `WorkspaceRole` in
+    // `packages/shared/src/Workspaces.ts`; change all three together.
     check(
       "workspace_members_role_check",
       sql`${table.role} in ('owner', 'admin', 'member', 'guest')`,

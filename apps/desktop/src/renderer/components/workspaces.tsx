@@ -41,7 +41,8 @@ interface Controllers {
 export function WorkspaceRailList({ accounts, workspaces }: Controllers) {
   const entries = allWorkspaces(workspaces.view);
   const selected = findSelectedEntry(workspaces.view);
-  // With several accounts, the tooltip also says which account a workspace is reached through.
+  // With several accounts, the tooltip also says which account a workspace
+  // is reached through.
   const showEmail = signedInAccounts(accounts.view).length > 1;
   if (entries.length === 0) {
     return null;
@@ -164,32 +165,43 @@ export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
 }
 
 /**
- * The sidebar's Rename button and its dialog, for the workspace's owner.
- * The dialog renames the workspace it was opened for, even if another one
- * is selected while it is open, for example after a failed Save reloads
- * the list.
+ * The sidebar's Rename button and its dialog. The button shows only for the
+ * owner of the selected workspace; the sidebar passes no `entry` otherwise.
+ * The dialog renames the workspace it was opened for, and its description
+ * names it, even if another one is selected while it is open, for example
+ * after a failed Save reloads the list. An open dialog stays open, with its
+ * problem, until the person closes it, even when the new selection is not
+ * theirs to rename or no workspace is left.
  */
 export function RenameWorkspaceButton({
   entry,
   workspaces,
 }: {
-  entry: AccountWorkspace;
+  entry: AccountWorkspace | undefined;
   workspaces: WorkspacesController;
 }) {
   const [open, setOpen] = useState(false);
-  const [target, setTarget] = useState({
-    accountId: entry.accountId,
-    workspaceId: entry.workspace.id,
-  });
-  const [name, setName] = useState(entry.workspace.name);
+  // The workspace the dialog was opened for, with its name at that moment.
+  const [target, setTarget] = useState<
+    { accountId: string; workspaceId: string; workspaceName: string } | undefined
+  >(undefined);
+  const [name, setName] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [pending, setPending] = useState(false);
 
+  if (!open && entry === undefined) {
+    return null;
+  }
+
   const changeOpen = (next: boolean) => {
-    if (next) {
+    if (next && entry !== undefined) {
       // Each opening is for the workspace on screen, starts from its
       // current name, and shows no old problem.
-      setTarget({ accountId: entry.accountId, workspaceId: entry.workspace.id });
+      setTarget({
+        accountId: entry.accountId,
+        workspaceId: entry.workspace.id,
+        workspaceName: entry.workspace.name,
+      });
       setName(entry.workspace.name);
       setSubmitted(false);
     }
@@ -198,7 +210,7 @@ export function RenameWorkspaceButton({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (name.trim() === "" || pending) {
+    if (target === undefined || name.trim() === "" || pending) {
       return;
     }
     setSubmitted(true);
@@ -214,30 +226,35 @@ export function RenameWorkspaceButton({
 
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <DialogTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-7 shrink-0 hover:bg-sidebar-accent"
-                  aria-label="Rename workspace"
-                />
-              }
-            />
-          }
-        >
-          <PencilIcon aria-hidden="true" />
-        </TooltipTrigger>
-        <TooltipContent side="bottom">Rename</TooltipContent>
-      </Tooltip>
+      {entry === undefined ? null : (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <DialogTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-7 shrink-0 hover:bg-sidebar-accent"
+                    aria-label="Rename workspace"
+                  />
+                }
+              />
+            }
+          >
+            <PencilIcon aria-hidden="true" />
+          </TooltipTrigger>
+          <TooltipContent side="bottom">Rename</TooltipContent>
+        </Tooltip>
+      )}
 
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Rename workspace</DialogTitle>
-          <DialogDescription>Everyone in the workspace sees the new name.</DialogDescription>
+          <DialogDescription className="wrap-anywhere">
+            Rename &ldquo;{target?.workspaceName}&rdquo;. Everyone in the workspace sees the new
+            name.
+          </DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-4">
           <WorkspaceNameField value={name} onChange={setName} />

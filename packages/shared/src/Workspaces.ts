@@ -47,8 +47,9 @@ const allowedNamePattern =
  * A workspace name as people type it. Decoding trims the spaces around it,
  * then requires a length of 1 to {@link workspaceNameMaxLength}, counted as
  * JavaScript string length (see `workspaceNames.ts`), so a name of only
- * spaces is refused, and only the characters `allowedNamePattern` allows. The server decodes every name it receives with this, whatever the
- * desktop app checked first.
+ * spaces is refused, and only the characters `allowedNamePattern` allows.
+ * The server decodes every name it receives with this, whatever the desktop
+ * app checked first.
  */
 export const WorkspaceName = Schema.Trim.check(
   Schema.isMinLength(1),
@@ -59,6 +60,7 @@ export const WorkspaceName = Schema.Trim.check(
 /**
  * A member's role in a workspace. Owners and admins run it, members take
  * part, and guests see only the channels they were invited to.
+ * Also listed in `packages/db/src/schema.ts` (`workspaceRoles`, its CHECK).
  */
 export const WorkspaceRole = Schema.Literals(["owner", "admin", "member", "guest"]);
 

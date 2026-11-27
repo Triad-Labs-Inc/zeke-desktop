@@ -50,7 +50,10 @@ export interface AccountList {
   readonly workspaces: ReadonlyArray<WorkspaceView>;
   /** Whether a load ever succeeded this run. */
   readonly everLoaded: boolean;
-  /** The token of the session this list follows; `undefined` while the account is not `signed-in`. */
+  /**
+   * The token of the session this list follows; `undefined` while the
+   * account is not `signed-in`.
+   */
   readonly session: string | undefined;
   /** The number of the load still out, if any. */
   readonly load: number | undefined;

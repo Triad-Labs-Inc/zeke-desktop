@@ -383,6 +383,8 @@ describe("The rail's create dialog while the account is checked again", () => {
 });
 
 describe("Renaming a workspace", () => {
+  const engineDescription =
+    "Rename \u201cAnalytical Engine\u201d. Everyone in the workspace sees the new name.";
   const owned = {
     ...emptyWorkspaces,
     accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [engine] }],
@@ -468,6 +470,8 @@ describe("Renaming a workspace", () => {
     await within(sidebar).findByRole("heading", { name: "Analytical Engine" });
     await user.click(within(sidebar).getByRole("button", { name: "Rename workspace" }));
     const dialog = await screen.findByRole("dialog", { name: "Rename workspace" });
+    expect(dialog.getAttribute("aria-describedby")).toBeTruthy();
+    expect(within(dialog).getByText(engineDescription)).toBeTruthy();
     const field = within(dialog).getByRole("textbox", { name: "Workspace name" });
     await user.clear(field);
     await user.type(field, "Difference Engine");
@@ -477,12 +481,70 @@ describe("Renaming a workspace", () => {
     expect((await within(dialog).findByRole("alert")).textContent).toBe(gone);
     expect(within(sidebar).getByRole("heading", { name: "Babbage" })).toBeTruthy();
     expect(screen.getByRole("dialog", { name: "Rename workspace" })).toBeTruthy();
+    // The dialog still names the workspace it renames, not the one on screen.
+    expect(within(dialog).getByText(engineDescription)).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(zeke.workspaceCalls).toEqual([
       { name: "renameWorkspace", arguments: [adaAccount.id, engine.id, "Difference Engine"] },
       { name: "renameWorkspace", arguments: [adaAccount.id, engine.id, "Difference Engine"] },
     ]);
   });
+
+  it.each([
+    {
+      moved: "a workspace the person does not own",
+      sidebarText: "notes",
+      reloaded: {
+        ...emptyWorkspaces,
+        accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [notes] }],
+        selected: { accountId: adaAccount.id, workspaceId: notes.id },
+      },
+    },
+    {
+      moved: "no workspace at all",
+      sidebarText: "No workspace yet",
+      reloaded: {
+        ...emptyWorkspaces,
+        accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [] }],
+        selected: null,
+      },
+    },
+  ] satisfies ReadonlyArray<{
+    moved: string;
+    sidebarText: string;
+    reloaded: WorkspacesViewEncoded;
+  }>)(
+    "stays open with its problem when the selection moves to $moved",
+    async ({ sidebarText, reloaded }) => {
+      const gone = "That workspace no longer exists, or you are no longer in it.";
+      const zeke = stubZeke({
+        view: oneAccount,
+        workspaces: owned,
+        answerWorkspaces: { renameWorkspace: { ...reloaded, notice: gone } },
+      });
+      const user = userEvent.setup();
+      render(<App />);
+      const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
+      await user.click(await within(sidebar).findByRole("button", { name: "Rename workspace" }));
+      const dialog = await screen.findByRole("dialog", { name: "Rename workspace" });
+      await user.type(within(dialog).getByRole("textbox", { name: "Workspace name" }), " 2");
+      await user.click(within(dialog).getByRole("button", { name: "Save" }));
+      act(() => zeke.pushWorkspaces({ ...reloaded, notice: gone }));
+
+      expect((await within(dialog).findByRole("alert")).textContent).toBe(gone);
+      expect(within(sidebar).getByText(sidebarText)).toBeTruthy();
+      const stillOpen = screen.getByRole("dialog", { name: "Rename workspace" });
+      expect(within(stillOpen).getByText(engineDescription)).toBeTruthy();
+      const field = within(stillOpen).getByRole("textbox", { name: "Workspace name" });
+      expect(field instanceof HTMLInputElement && field.value).toBe("Analytical Engine 2");
+      // The person is not offered Rename for the new selection.
+      expect(within(sidebar).queryByRole("button", { name: "Rename workspace" })).toBeNull();
+
+      // Once closed, the dialog is gone.
+      await user.click(within(stillOpen).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    },
+  );
 
   it("is not offered for another role", async () => {
     stubZeke({
