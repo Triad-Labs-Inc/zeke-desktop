@@ -1,0 +1,259 @@
+import {
+  canPostInChannel,
+  canReadChannel,
+  type MessagesViewEncoded,
+  SendMessageRequest,
+} from "@zeke/shared";
+import { Effect, Layer, Option, Schema } from "effect";
+import { Messages, MessagesListener } from "../src/main/messages/Messages.ts";
+import { ServerApi } from "../src/main/ServerApi.ts";
+import {
+  type FakeServer,
+  isActiveMember,
+  requestUrl,
+  scheme,
+  settle,
+  type TestUser,
+  type TestWorld,
+} from "./accountsFakes.ts";
+import {
+  type ChannelsWorld,
+  channelsLayer,
+  type FakeChannel,
+  type installChannelRoutes,
+} from "./channelsFakes.ts";
+import type { MembersWorld } from "./membersFakes.ts";
+import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./workspacesFakes.ts";
+
+/**
+ * The message routes on the fake server (`accountsFakes.ts`), on the
+ * channels of `installChannelRoutes`, with the real server's rules and
+ * order (`apps/server/src/messageRoutes.ts`): sign-in, membership, the
+ * channel check (`canReadChannel`), the body or query, then the posting
+ * rule (`canPostInChannel`). Also a stand-in for the messages' window.
+ */
+
+/** A message on the fake server. */
+export interface FakeMessage {
+  readonly id: string;
+  readonly channelId: string;
+  readonly sequence: number;
+  readonly clientMessageId: string;
+  /** `null` when the account that wrote it no longer exists. */
+  readonly author: TestUser | null;
+  readonly text: string;
+  readonly createdAt: string;
+}
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+
+const notFound = (tag: string) => json(404, { _tag: tag, message: "Not found." });
+
+const decodeSend = Schema.decodeUnknownOption(Schema.fromJsonString(SendMessageRequest));
+
+const messageJson = (message: FakeMessage) => ({
+  _tag: "Message",
+  id: message.id,
+  channelId: message.channelId,
+  sequence: message.sequence,
+  clientMessageId: message.clientMessageId,
+  author:
+    message.author === null
+      ? null
+      : { _tag: "Person", userId: message.author.id, name: message.author.name, image: null },
+  text: message.text,
+  createdAt: message.createdAt,
+});
+
+/** A whole number written plainly, as the real server reads a query value. */
+const wholeNumber = (value: string | null) =>
+  value !== null && /^(0|[1-9][0-9]*)$/.test(value) ? Number(value) : undefined;
+
+/**
+ * Adds the message routes to `server`, in front of whatever answers now,
+ * for the channels `routes` holds. Call it after `installChannelRoutes`.
+ */
+export const installMessageRoutes = (
+  server: FakeServer,
+  routes: ReturnType<typeof installChannelRoutes>,
+) => {
+  const messages: Array<FakeMessage> = [];
+
+  const messagesOf = (channelId: string) =>
+    messages.filter((message) => message.channelId === channelId);
+
+  const latestOf = (channelId: string) => messagesOf(channelId).at(-1)?.sequence ?? 0;
+
+  /** Saves a message, as a send does; returns it. */
+  const post = (
+    channel: FakeChannel,
+    author: TestUser | null,
+    text: string,
+    clientMessageId: string = crypto.randomUUID(),
+  ) => {
+    const sequence = latestOf(channel.id) + 1;
+    const message: FakeMessage = {
+      id: crypto.randomUUID(),
+      channelId: channel.id,
+      sequence,
+      clientMessageId,
+      author,
+      text,
+      createdAt: new Date(Date.UTC(2026, 10, 27, 12, 0, sequence)).toISOString(),
+    };
+    messages.push(message);
+    return message;
+  };
+
+  /** Saves `count` messages by `author`, numbered in their text. */
+  const postMany = (channel: FakeChannel, author: TestUser, count: number) => {
+    for (let index = 0; index < count; index += 1) {
+      post(channel, author, `Message ${latestOf(channel.id) + 1}`);
+    }
+  };
+
+  const answering = server.answer;
+  server.answer = async (input, init) => {
+    const url = requestUrl(input);
+    const match = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages$/.exec(url.pathname);
+    if (match === null) {
+      return answering(input, init);
+    }
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    server.requests.push({ method, path: `${url.pathname}${url.search}`, headers, body });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === match[1] && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return notFound("WorkspaceNotFound");
+    const role = workspace.roles.get(user.id) ?? "guest";
+    const channel = routes.channels.find(
+      (candidate) =>
+        candidate.id === decodeURIComponent(match[2] ?? "") &&
+        candidate.workspaceId === workspace.id,
+    );
+    const isInChannel = channel?.members.has(user.id) ?? false;
+    if (
+      channel === undefined ||
+      !canReadChannel({ role, visibility: channel.visibility, isInChannel })
+    ) {
+      return notFound("ChannelNotFound");
+    }
+
+    if (method === "GET") {
+      const names = [...url.searchParams.keys()];
+      const before = wholeNumber(url.searchParams.get("before"));
+      const limit = wholeNumber(url.searchParams.get("limit")) ?? 50;
+      if (
+        names.some((name) => name !== "before" && name !== "limit") ||
+        (url.searchParams.has("before") && before === undefined)
+      ) {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      const older = messagesOf(channel.id).filter(
+        (message) => before === undefined || message.sequence < before,
+      );
+      const page = older.slice(Math.max(0, older.length - limit));
+      return json(200, {
+        _tag: "MessagePage",
+        messages: page.map(messageJson),
+        latestSequence: latestOf(channel.id),
+        hasMore: older.length > page.length,
+      });
+    }
+    if (method !== "POST") return new Response("Not found", { status: 404 });
+    const request =
+      headers["content-type"] === "application/json" ? decodeSend(body) : Option.none();
+    if (Option.isNone(request)) {
+      return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+    }
+    if (!canPostInChannel({ isInChannel })) {
+      return json(403, { _tag: "WorkspaceActionNotAllowed", message: "No." });
+    }
+    const saved =
+      messagesOf(channel.id).find(
+        (message) =>
+          message.author?.id === user.id &&
+          message.clientMessageId === request.value.clientMessageId,
+      ) ?? post(channel, user, request.value.text, request.value.clientMessageId);
+    return json(200, {
+      _tag: "MessageSent",
+      message: messageJson(saved),
+      latestSequence: latestOf(channel.id),
+    });
+  };
+
+  return { messages, post, postMany, messagesOf };
+};
+
+/** Collects every messages view the window would have been sent. */
+export const makeMessagesListener = () => {
+  const views: Array<MessagesViewEncoded> = [];
+  const layer = Layer.succeed(
+    MessagesListener,
+    MessagesListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
+  );
+  return Object.assign(views, { layer });
+};
+
+export interface MessagesWorld {
+  readonly messagesViews: ReturnType<typeof makeMessagesListener>;
+}
+
+export const makeMessagesWorld = (): MessagesWorld => ({
+  messagesViews: makeMessagesListener(),
+});
+
+/**
+ * `Messages` on top of `Channels`, `Members`, `Workspaces` and `Accounts`,
+ * as the app builds them; every service is provided. Links open in the
+ * test world's browser (`world.browser`).
+ */
+export const messagesLayer = (
+  world: TestWorld,
+  workspacesWorld: WorkspacesWorld,
+  membersWorld: MembersWorld,
+  channelsWorld: ChannelsWorld,
+  messagesWorld: MessagesWorld,
+  options: { accounts?: AccountsOptions } = {},
+) => {
+  const server = ServerApi.layer({
+    serverAddress: serverAddressOf(options.accounts),
+    scheme,
+    fetch: world.server.fetch,
+  });
+  return Messages.layer.pipe(
+    Layer.provide([server, world.browser.layer, messagesWorld.messagesViews.layer]),
+    Layer.provideMerge(channelsLayer(world, workspacesWorld, membersWorld, channelsWorld, options)),
+  );
+};
+
+/** Waits until the messages view satisfies `done`, letting background work run. */
+export const waitForMessages = (done: (view: MessagesViewEncoded) => boolean) =>
+  Effect.gen(function* () {
+    const messages = yield* Messages;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const view = yield* messages.view;
+      if (done(view)) return view;
+      yield* settle;
+    }
+    return yield* Effect.die(
+      new Error(
+        `The messages view never reached the expected state: ${JSON.stringify(yield* messages.view)}`,
+      ),
+    );
+  });

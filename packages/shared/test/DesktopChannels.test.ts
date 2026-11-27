@@ -18,6 +18,7 @@ const workspace: NonNullable<ChannelsViewEncoded["workspace"]> = {
     },
   ],
   selectedChannelId: "20000000-0000-4000-8000-000000000001",
+  viewedChannel: null,
   people: {
     channelId: "20000000-0000-4000-8000-000000000001",
     status: "loaded",
@@ -41,6 +42,23 @@ describe("ChannelsView", () => {
   it("crosses IPC unchanged", () => {
     const decoded = Schema.decodeUnknownSync(ChannelsView)(view);
     assert.deepStrictEqual(Schema.encodeSync(ChannelsView)(decoded), view);
+  });
+
+  it("carries a channel viewed without joining", () => {
+    const [general] = workspace.channels;
+    const viewed = {
+      ...general!,
+      id: "20000000-0000-4000-8000-000000000002",
+      name: "lounge",
+      isGeneral: false,
+      isInChannel: false,
+    };
+    const viewing: ChannelsViewEncoded = {
+      ...view,
+      workspace: { ...workspace, selectedChannelId: viewed.id, viewedChannel: viewed },
+    };
+    const decoded = Schema.decodeUnknownSync(ChannelsView)(viewing);
+    assert.deepStrictEqual(Schema.encodeSync(ChannelsView)(decoded), viewing);
   });
 
   it("refuses a visibility or status it does not know", () => {

@@ -1,0 +1,353 @@
+import type { Message, MessagePage } from "@zeke/shared";
+import { DateTime } from "effect";
+import { describe, expect, it } from "vitest";
+import {
+  addMessages,
+  failSend,
+  finishNewestLoad,
+  finishOlderLoad,
+  finishSend,
+  followChannel,
+  forgetChannel,
+  forgetWorkspace,
+  maxUnsentMessages,
+  type MessagesState,
+  messagesForView,
+  noMessages,
+  refuseToken,
+  startNewestLoad,
+  startOlderLoad,
+  startSend,
+} from "../src/main/messages/messageLists.ts";
+
+const general = {
+  accountId: "ada",
+  workspaceId: "00000000-0000-4000-8000-000000000001",
+  channelId: "20000000-0000-4000-8000-000000000001",
+  token: "token-1",
+};
+const design = { ...general, channelId: "20000000-0000-4000-8000-000000000002" };
+
+const uuid = (sequence: number) => `30000000-0000-4000-8000-${String(sequence).padStart(12, "0")}`;
+
+/** A message of `channelId` at `sequence`, by Grace unless `author` says otherwise. */
+const message = (
+  sequence: number,
+  extra: { channelId?: string; author?: string | null; clientMessageId?: string } = {},
+): Message => ({
+  _tag: "Message",
+  id: uuid(sequence),
+  channelId: extra.channelId ?? general.channelId,
+  sequence,
+  clientMessageId: extra.clientMessageId ?? uuid(sequence + 100_000),
+  author:
+    extra.author === null
+      ? null
+      : {
+          _tag: "Person",
+          userId: extra.author ?? "grace",
+          name: extra.author ?? "Grace",
+          image: null,
+        },
+  text: `Message ${sequence}`,
+  createdAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 12, 0, 0) + sequence * 1000),
+});
+
+/** Messages `from` to `to`, both included. */
+const range = (from: number, to: number) =>
+  Array.from({ length: to - from + 1 }, (_, index) => message(from + index));
+
+const page = (
+  messages: ReadonlyArray<Message>,
+  latestSequence: number,
+  hasMore: boolean,
+): MessagePage => ({
+  _tag: "MessagePage",
+  messages,
+  latestSequence,
+  hasMore,
+});
+
+const sequencesOf = (state: MessagesState) =>
+  state.channel?.messages.map((candidate) => candidate.sequence);
+
+/** The state after `general`'s newest page loaded with `loaded`. */
+const loadedWith = (loaded: MessagePage, state: MessagesState = noMessages) => {
+  const [started, loading] = followChannel(state, general);
+  return finishNewestLoad(loading, started?.load ?? 0, { kind: "loaded", page: loaded });
+};
+
+describe("followChannel", () => {
+  it("starts a load for a new channel, none without a token, and none when nothing changed", () => {
+    const [started, loading] = followChannel(noMessages, general);
+    expect(started).toEqual({
+      accountId: "ada",
+      workspaceId: general.workspaceId,
+      channelId: general.channelId,
+      token: "token-1",
+      load: 1,
+    });
+    expect(loading.channel?.status).toBe("loading");
+    const [again, same] = followChannel(loading, general);
+    expect(again).toBeUndefined();
+    expect(same).toBe(loading);
+    const [none, unconfirmed] = followChannel(noMessages, { ...general, token: undefined });
+    expect(none).toBeUndefined();
+    expect(unconfirmed.channel?.status).toBe("unreachable");
+    const [, nothing] = followChannel(noMessages, undefined);
+    expect(nothing).toBe(noMessages);
+  });
+
+  it("drops another channel's messages, and keeps them for the same channel with a new token", () => {
+    const loaded = loadedWith(page(range(1, 3), 3, false));
+    const [, other] = followChannel(loaded, design);
+    expect(sequencesOf(other)).toEqual([]);
+    const [reload, reloading] = followChannel(loaded, { ...general, token: "token-2" });
+    expect(reload?.token).toBe("token-2");
+    expect(sequencesOf(reloading)).toEqual([1, 2, 3]);
+    const [, unconfirmed] = followChannel(loaded, { ...general, token: undefined });
+    expect(unconfirmed.channel?.status).toBe("unreachable");
+    expect(sequencesOf(unconfirmed)).toEqual([1, 2, 3]);
+  });
+
+  it("does not load by itself with a token the server refused", () => {
+    const refused = refuseToken(loadedWith(page(range(1, 3), 3, false)), "token-1");
+    // The token leaves while the account is checked again, then comes back.
+    const [, checking] = followChannel(refused, { ...general, token: undefined });
+    const [load, back] = followChannel(checking, general);
+    expect(load).toBeUndefined();
+    expect(back.channel?.status).toBe("unreachable");
+    // A load the window asks for still runs, and clears the mark once it works.
+    const [asked, asking] = startNewestLoad(back);
+    const loaded = finishNewestLoad(asking, asked?.load ?? 0, {
+      kind: "loaded",
+      page: page(range(1, 3), 3, false),
+    });
+    expect(loaded.refusedToken).toBeUndefined();
+  });
+});
+
+describe("finishNewestLoad", () => {
+  it("keeps the messages it had when a load fails", () => {
+    const loaded = loadedWith(page(range(1, 3), 3, false));
+    const [started, loading] = startNewestLoad(loaded);
+    const failed = finishNewestLoad(loading, started?.load ?? 0, { kind: "failed" });
+    expect(failed.channel?.status).toBe("unreachable");
+    expect(sequencesOf(failed)).toEqual([1, 2, 3]);
+  });
+
+  it("drops a late answer once another channel is on screen", () => {
+    const [started, loading] = followChannel(noMessages, general);
+    const [, other] = followChannel(loading, design);
+    const late = finishNewestLoad(other, started?.load ?? 0, {
+      kind: "loaded",
+      page: page(range(1, 3), 3, false),
+    });
+    expect(late).toBe(other);
+  });
+
+  it("merges a page that overlaps or continues the run, and keeps hasOlder", () => {
+    const loaded = loadedWith(page(range(51, 100), 100, true));
+    const [overlap, overlapping] = startNewestLoad(loaded);
+    const merged = finishNewestLoad(overlapping, overlap?.load ?? 0, {
+      kind: "loaded",
+      page: page(range(61, 110), 110, true),
+    });
+    expect(sequencesOf(merged)).toEqual(range(51, 110).map((candidate) => candidate.sequence));
+    expect(merged.channel?.hasOlder).toBe(true);
+    expect(merged.channel?.latestSequence).toBe(110);
+    const [next, continuing] = startNewestLoad(merged);
+    const continued = finishNewestLoad(continuing, next?.load ?? 0, {
+      kind: "loaded",
+      page: page(range(111, 112), 112, true),
+    });
+    expect(continued.channel?.messages).toHaveLength(62);
+  });
+
+  it("replaces the run when the page leaves a gap after it", () => {
+    const loaded = loadedWith(page(range(1, 3), 3, false));
+    const [started, loading] = startNewestLoad(loaded);
+    const replaced = finishNewestLoad(loading, started?.load ?? 0, {
+      kind: "loaded",
+      page: page(range(71, 120), 120, true),
+    });
+    expect(sequencesOf(replaced)).toEqual(range(71, 120).map((candidate) => candidate.sequence));
+    expect(replaced.channel?.hasOlder).toBe(true);
+  });
+
+  it("knows a channel with no messages", () => {
+    const empty = loadedWith(page([], 0, false));
+    expect(empty.channel?.status).toBe("loaded");
+    expect(sequencesOf(empty)).toEqual([]);
+    expect(empty.channel?.hasOlder).toBe(false);
+  });
+});
+
+describe("older pages", () => {
+  it("prepends the page before the first loaded message, one load at a time", () => {
+    const loaded = loadedWith(page(range(51, 100), 100, true));
+    const [started, loading] = startOlderLoad(loaded);
+    expect(started?.before).toBe(51);
+    expect(loading.channel?.olderStatus).toBe("loading");
+    expect(startOlderLoad(loading)[0]).toBeUndefined();
+    const older = finishOlderLoad(loading, started?.load ?? 0, {
+      kind: "loaded",
+      page: page(range(1, 50), 100, false),
+    });
+    expect(sequencesOf(older)).toEqual(range(1, 100).map((candidate) => candidate.sequence));
+    expect(older.channel?.hasOlder).toBe(false);
+    expect(older.channel?.olderStatus).toBe("idle");
+    expect(startOlderLoad(older)[0]).toBeUndefined();
+  });
+
+  it("keeps everything and says failed when the load fails", () => {
+    const loaded = loadedWith(page(range(51, 100), 100, true));
+    const [started, loading] = startOlderLoad(loaded);
+    const failed = finishOlderLoad(loading, started?.load ?? 0, { kind: "failed" });
+    expect(failed.channel?.olderStatus).toBe("failed");
+    expect(sequencesOf(failed)).toEqual(sequencesOf(loaded));
+    // Try again.
+    expect(startOlderLoad(failed)[0]?.before).toBe(51);
+  });
+
+  it("drops an older page once a newer page replaced the run", () => {
+    const loaded = loadedWith(page(range(51, 100), 100, true));
+    const [older, loadingOlder] = startOlderLoad(loaded);
+    const [newest, loadingNewest] = startNewestLoad(loadingOlder);
+    const replaced = finishNewestLoad(loadingNewest, newest?.load ?? 0, {
+      kind: "loaded",
+      page: page(range(201, 250), 250, true),
+    });
+    const late = finishOlderLoad(replaced, older?.load ?? 0, {
+      kind: "loaded",
+      page: page(range(1, 50), 250, false),
+    });
+    expect(late).toBe(replaced);
+    expect(late.channel?.olderStatus).toBe("idle");
+  });
+});
+
+describe("addMessages", () => {
+  it("keeps the list ascending and free of duplicates, whatever order they come in", () => {
+    const loaded = loadedWith(page(range(3, 5), 5, true));
+    const added = addMessages(loaded, general, [message(7), message(6), message(5), message(6)], 7);
+    expect(sequencesOf(added)).toEqual([3, 4, 5, 6, 7]);
+  });
+
+  it("never lets the latest sequence go backwards", () => {
+    const loaded = loadedWith(page(range(1, 5), 9, false));
+    expect(addMessages(loaded, general, [message(4)], 4).channel?.latestSequence).toBe(9);
+  });
+
+  it("leaves out messages older than the run with a gap, and another channel's", () => {
+    const loaded = loadedWith(page(range(10, 12), 12, true));
+    expect(sequencesOf(addMessages(loaded, general, [message(1)], 12))).toEqual([10, 11, 12]);
+    expect(
+      sequencesOf(addMessages(loaded, design, [message(13, { channelId: design.channelId })], 13)),
+    ).toEqual([10, 11, 12]);
+    expect(
+      sequencesOf(addMessages(loaded, general, [message(13, { channelId: design.channelId })], 13)),
+    ).toEqual([10, 11, 12]);
+  });
+
+  it("marks the person's own messages, and keeps an author that no longer exists", () => {
+    const loaded = loadedWith(
+      page([message(1, { author: "ada" }), message(2, { author: null })], 2, false),
+    );
+    expect(messagesForView(loaded)?.messages).toEqual([
+      {
+        id: uuid(1),
+        sequence: 1,
+        author: { userId: "ada", name: "ada" },
+        isOwn: true,
+        text: "Message 1",
+        sentAt: "2026-11-27T12:00:01.000Z",
+      },
+      {
+        id: uuid(2),
+        sequence: 2,
+        author: null,
+        isOwn: false,
+        text: "Message 2",
+        sentAt: "2026-11-27T12:00:02.000Z",
+      },
+    ]);
+  });
+
+  it("clears an unsent message the server shows saved, even for a channel not on screen", () => {
+    const [send, sending] = startSend(noMessages, design, "Hi", uuid(9));
+    const failed = failSend(sending, design, send?.clientMessageId ?? "", "No network.");
+    // Someone else's message with the same id clears nothing.
+    const others = addMessages(failed, design, [message(1, { clientMessageId: uuid(9) })], 1);
+    expect(others.unsent).toHaveLength(1);
+    const saved = addMessages(
+      failed,
+      design,
+      [message(1, { author: "ada", clientMessageId: uuid(9), channelId: design.channelId })],
+      1,
+    );
+    expect(saved.unsent).toEqual([]);
+  });
+});
+
+describe("unsent messages", () => {
+  it("sends one at a time per channel, and retries a failed text with the same id", () => {
+    const loaded = loadedWith(page([], 0, false));
+    const [first, sending] = startSend(loaded, general, "Hello", uuid(1));
+    expect(first?.clientMessageId).toBe(uuid(1));
+    expect(startSend(sending, general, "Other", uuid(2))[0]).toBeUndefined();
+    // Another channel may send meanwhile.
+    expect(startSend(sending, design, "Other", uuid(2))[0]?.clientMessageId).toBe(uuid(2));
+    const failed = failSend(sending, general, uuid(1), "No network.");
+    expect(messagesForView(failed)?.unsent).toEqual({
+      text: "Hello",
+      status: "failed",
+      problem: "No network.",
+    });
+    const [retry] = startSend(failed, general, "Hello", uuid(3));
+    expect(retry?.clientMessageId).toBe(uuid(1));
+    const [changed, changing] = startSend(failed, general, "Hello!", uuid(3));
+    expect(changed?.clientMessageId).toBe(uuid(3));
+    expect(changing.unsent.filter((entry) => entry.channelId === general.channelId)).toHaveLength(
+      1,
+    );
+  });
+
+  it("forgets a send once saved, and ignores an answer for an id no longer unsent", () => {
+    const [, sending] = startSend(noMessages, general, "Hello", uuid(1));
+    expect(finishSend(sending, general, uuid(1)).unsent).toEqual([]);
+    expect(failSend(finishSend(sending, general, uuid(1)), general, uuid(1), "x").unsent).toEqual(
+      [],
+    );
+  });
+
+  it(`keeps at most ${maxUnsentMessages} channels' unsent messages, dropping the oldest`, () => {
+    let state = noMessages;
+    for (let index = 0; index <= maxUnsentMessages; index += 1) {
+      [, state] = startSend(state, { ...general, channelId: uuid(index) }, "Hi", uuid(index));
+    }
+    expect(state.unsent).toHaveLength(maxUnsentMessages);
+    expect(state.unsent[0]?.channelId).toBe(uuid(maxUnsentMessages));
+    expect(state.unsent.some((entry) => entry.channelId === uuid(0))).toBe(false);
+  });
+
+  it("forgets the unsent messages of a channel or a workspace that is gone", () => {
+    let state = noMessages;
+    [, state] = startSend(state, general, "A", uuid(1));
+    [, state] = startSend(state, design, "B", uuid(2));
+    [, state] = startSend(state, { ...general, workspaceId: "other" }, "C", uuid(3));
+    expect(forgetChannel(state, general).unsent.map((entry) => entry.text)).toEqual(["C", "B"]);
+    expect(
+      forgetWorkspace(state, "ada", general.workspaceId).unsent.map((entry) => entry.text),
+    ).toEqual(["C"]);
+  });
+});
+
+describe("messagesForView", () => {
+  it("carries no token or load numbers, and is null with no channel on screen", () => {
+    const view = messagesForView(loadedWith(page(range(1, 2), 2, false)));
+    expect(JSON.stringify(view)).not.toContain("token-1");
+    expect(view).not.toHaveProperty("load");
+    expect(messagesForView(noMessages)).toBeNull();
+  });
+});

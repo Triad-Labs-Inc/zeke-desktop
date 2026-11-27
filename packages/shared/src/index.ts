@@ -90,6 +90,16 @@ export {
   WorkspaceChannelsView,
 } from "./DesktopChannels.ts";
 export {
+  ChannelMessagesView,
+  MessageAuthorView,
+  MessagesView,
+  type MessagesViewEncoded,
+  MessageView,
+  type MessageViewEncoded,
+  OlderMessagesStatus,
+  UnsentMessageView,
+} from "./DesktopMessages.ts";
+export {
   CalendarDate,
   CreatedInviteView,
   InviteView,

@@ -3,6 +3,7 @@ import type {
   ChannelsViewEncoded,
   JoinViewEncoded,
   MembersViewEncoded,
+  MessagesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron";
@@ -88,6 +89,8 @@ const api: ZekeApi = {
   refreshChannels: () => ipcRenderer.invoke(IpcChannel.refreshChannels),
   selectChannel: (accountId, workspaceId, channelId) =>
     ipcRenderer.invoke(IpcChannel.selectChannel, { accountId, workspaceId, channelId }),
+  viewChannel: (accountId, workspaceId, channelId) =>
+    ipcRenderer.invoke(IpcChannel.viewChannel, { accountId, workspaceId, channelId }),
   createChannel: (accountId, workspaceId, name, visibility) =>
     ipcRenderer.invoke(IpcChannel.createChannel, { accountId, workspaceId, name, visibility }),
   renameChannel: (accountId, workspaceId, channelId, name) =>
@@ -109,6 +112,20 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.channelsChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.channelsChanged, handler);
+    };
+  },
+  getMessages: () => ipcRenderer.invoke(IpcChannel.getMessages),
+  refreshMessages: () => ipcRenderer.invoke(IpcChannel.refreshMessages),
+  loadOlderMessages: (accountId, workspaceId, channelId) =>
+    ipcRenderer.invoke(IpcChannel.loadOlderMessages, { accountId, workspaceId, channelId }),
+  sendMessage: (accountId, workspaceId, channelId, text) =>
+    ipcRenderer.invoke(IpcChannel.sendMessage, { accountId, workspaceId, channelId, text }),
+  openMessageLink: (url) => ipcRenderer.invoke(IpcChannel.openMessageLink, url),
+  onMessagesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: MessagesViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.messagesChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.messagesChanged, handler);
     };
   },
 };

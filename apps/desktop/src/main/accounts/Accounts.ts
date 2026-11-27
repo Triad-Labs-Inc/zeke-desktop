@@ -47,7 +47,10 @@ import type { SignInCodeContents } from "./signInCode.ts";
  * abandoned browser tab does not leave the app waiting forever.
  */
 
-/** Opens an address in the person's default browser. */
+/**
+ * Opens an address in the person's default browser (or mail app, for a
+ * `mailto:` link in a message): the sign-in page, and links in messages.
+ */
 export class SystemBrowser extends Context.Service<
   SystemBrowser,
   { open(url: string): Effect.Effect<void, BrowserNotOpened> }

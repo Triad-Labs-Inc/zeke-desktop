@@ -35,7 +35,7 @@ const adaWorld = () => {
     [grace, "member"],
   ]);
   const design = routes.addChannel(engine, "design", "public", [ada, grace]);
-  return { world, token, engine, design };
+  return { world, routes, token, engine, design };
 };
 
 const withHandlers = <A, E>(
@@ -108,6 +108,28 @@ describe("Channels IPC handlers", () => {
         writes(world).map((request) => request.method),
         ["POST", "PATCH", "DELETE", "POST"],
       );
+    }),
+  );
+
+  it.effect("view a public channel from Browse, and nothing else", () =>
+    Effect.gen(function* () {
+      const { world, engine, routes } = adaWorld();
+      const lounge = routes.addChannel(engine, "lounge", "public", [grace]);
+      const [refused, viewed] = yield* withHandlers(world, (handlers) =>
+        Effect.gen(function* () {
+          const onScreen = { accountId: ada.id, workspaceId: engine };
+          yield* handlers[IpcChannel.browseChannels](onScreen);
+          const bad = yield* handlers[IpcChannel.viewChannel]({ ...onScreen, channelId: 7 });
+          const good = yield* handlers[IpcChannel.viewChannel]({
+            ...onScreen,
+            channelId: lounge.id,
+          });
+          return [bad, good] as const;
+        }),
+      );
+      assert.isNull(refused.workspace?.viewedChannel);
+      assert.strictEqual(viewed.workspace?.viewedChannel?.id, lounge.id);
+      assert.strictEqual(viewed.workspace?.selectedChannelId, lounge.id);
     }),
   );
 

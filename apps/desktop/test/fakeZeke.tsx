@@ -4,6 +4,7 @@ import type {
   HealthReportEncoded,
   JoinViewEncoded,
   MembersViewEncoded,
+  MessagesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 import { vi } from "vitest";
@@ -16,9 +17,10 @@ import type { ZekeApi } from "../src/ipc.ts";
  * Workspace calls do the same with `workspaces`, `answerWorkspaces` and
  * `pushWorkspaces`; members calls with `members`, `answerMembers` and
  * `pushMembers`; channels calls with `channels`, `answerChannels` and
- * `pushChannels`; join calls with `join`, `answerJoin` and `pushJoin`. Each
+ * `pushChannels`; messages calls with `messages`, `answerMessages` and
+ * `pushMessages`; join calls with `join`, `answerJoin` and `pushJoin`. Each
  * call's arguments are recorded in order (`workspaceCalls`, `memberCalls`,
- * `channelCalls`, `joinCalls`), as the window passed them.
+ * `channelCalls`, `messageCalls`, `joinCalls`), as the window passed them.
  */
 
 export const report: HealthReportEncoded = {
@@ -93,6 +95,7 @@ export const emptyChannels: ChannelsViewEncoded = {
 type ChannelsCall =
   | "refreshChannels"
   | "selectChannel"
+  | "viewChannel"
   | "createChannel"
   | "renameChannel"
   | "browseChannels"
@@ -101,6 +104,14 @@ type ChannelsCall =
   | "loadChannelPeople"
   | "addToChannel"
   | "removeFromChannel";
+
+export const emptyMessages: MessagesViewEncoded = {
+  _tag: "MessagesView",
+  channel: null,
+  notice: null,
+};
+
+type MessagesCall = "refreshMessages" | "loadOlderMessages" | "sendMessage" | "openMessageLink";
 
 type JoinCall = "pasteInviteCode" | "retryInvite" | "joinWorkspace" | "dismissInvite";
 
@@ -128,6 +139,9 @@ export function stubZeke(
     channels?: ChannelsViewEncoded;
     /** The channels view each call answers with; defaults to the current one. */
     answerChannels?: Partial<Record<ChannelsCall, ChannelsViewEncoded>>;
+    messages?: MessagesViewEncoded;
+    /** The messages view each call answers with; defaults to the current one. */
+    answerMessages?: Partial<Record<MessagesCall, MessagesViewEncoded>>;
     join?: JoinViewEncoded;
     /** Answers the first ask for the join view; defaults to the current view. */
     getJoin?: ZekeApi["getJoin"];
@@ -164,6 +178,15 @@ export function stubZeke(
     channelCalls.push({ name, arguments: args });
     currentChannels = options.answerChannels?.[name] ?? currentChannels;
     return Promise.resolve(currentChannels);
+  };
+
+  let currentMessages = options.messages ?? emptyMessages;
+  const messageListeners = new Set<(view: MessagesViewEncoded) => void>();
+  const messageCalls: Array<{ name: MessagesCall; arguments: Array<CallArgument> }> = [];
+  const respondMessages = (name: MessagesCall, ...args: Array<CallArgument>) => {
+    messageCalls.push({ name, arguments: args });
+    currentMessages = options.answerMessages?.[name] ?? currentMessages;
+    return Promise.resolve(currentMessages);
   };
 
   let currentJoin = options.join ?? emptyJoin;
@@ -239,6 +262,8 @@ export function stubZeke(
     refreshChannels: () => respondChannels("refreshChannels"),
     selectChannel: (accountId, workspaceId, channelId) =>
       respondChannels("selectChannel", accountId, workspaceId, channelId),
+    viewChannel: (accountId, workspaceId, channelId) =>
+      respondChannels("viewChannel", accountId, workspaceId, channelId),
     createChannel: (accountId, workspaceId, name, visibility) =>
       respondChannels("createChannel", accountId, workspaceId, name, visibility),
     renameChannel: (accountId, workspaceId, channelId, name) =>
@@ -258,6 +283,17 @@ export function stubZeke(
     onChannelsChanged: (listener) => {
       channelListeners.add(listener);
       return () => channelListeners.delete(listener);
+    },
+    getMessages: () => Promise.resolve(currentMessages),
+    refreshMessages: () => respondMessages("refreshMessages"),
+    loadOlderMessages: (accountId, workspaceId, channelId) =>
+      respondMessages("loadOlderMessages", accountId, workspaceId, channelId),
+    sendMessage: (accountId, workspaceId, channelId, text) =>
+      respondMessages("sendMessage", accountId, workspaceId, channelId, text),
+    openMessageLink: (url) => respondMessages("openMessageLink", url),
+    onMessagesChanged: (listener) => {
+      messageListeners.add(listener);
+      return () => messageListeners.delete(listener);
     },
   };
   vi.stubGlobal("zeke", zeke);
@@ -282,6 +318,11 @@ export function stubZeke(
     pushChannels(view: ChannelsViewEncoded) {
       currentChannels = view;
       for (const listener of channelListeners) listener(view);
+    },
+    messageCalls,
+    pushMessages(view: MessagesViewEncoded) {
+      currentMessages = view;
+      for (const listener of messageListeners) listener(view);
     },
     joinCalls,
     pushJoin(view: JoinViewEncoded) {

@@ -50,9 +50,18 @@ export function channelsOf(
     : undefined;
 }
 
-/** The channel on screen, if any. */
+/**
+ * The channel on screen, if any: one of the person's channels, or the
+ * public channel they are viewing without having joined it.
+ */
 export function selectedChannelOf(shown: WorkspaceChannels | undefined): ChannelEntry | undefined {
-  return shown?.channels.find((channel) => channel.id === shown.selectedChannelId);
+  if (shown === undefined) {
+    return undefined;
+  }
+  if (shown.viewedChannel !== null && shown.viewedChannel.id === shown.selectedChannelId) {
+    return shown.viewedChannel;
+  }
+  return shown.channels.find((channel) => channel.id === shown.selectedChannelId);
 }
 
 /**

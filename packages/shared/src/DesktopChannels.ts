@@ -79,11 +79,20 @@ export const WorkspaceChannelsView = Schema.Struct({
   /** The channels the person is in, "general" first, then by name. */
   channels: Schema.Array(ChannelView),
   /**
-   * The channel on screen: the one the person last chose in this
-   * workspace if they are still in it, else "general", else the first,
-   * else `null`.
+   * The channel on screen: `viewedChannel`'s id while there is one, else
+   * the one the person last chose in this workspace if they are still in
+   * it, else "general", else the first, else `null`.
    */
   selectedChannelId: Schema.NullOr(Schema.String),
+  /**
+   * A public channel the person opened from Browse without joining it, or
+   * `null`. While it is set, it is the channel on screen although it is
+   * not in `channels`: the person reads it, and the window offers "Join"
+   * in place of the text box. It is not remembered. It goes away when the
+   * person selects a channel of their own, joins it (it is then in
+   * `channels`), selects another workspace, or it is no longer there.
+   */
+  viewedChannel: Schema.NullOr(ChannelView),
   /** The people of the channel the window last asked about, or `null`. */
   people: Schema.NullOr(ChannelPeopleView),
   /** The public channels, once the window has opened Browse, or `null`. */

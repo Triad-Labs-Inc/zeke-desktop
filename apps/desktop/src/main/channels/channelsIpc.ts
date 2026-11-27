@@ -78,6 +78,9 @@ export const makeChannelsIpcHandlers = Effect.gen(function* () {
     [IpcChannel.selectChannel]: withRequest(decodeChannel, "a channel to select", (request) =>
       channels.select(request.accountId, request.workspaceId, request.channelId),
     ),
+    [IpcChannel.viewChannel]: withRequest(decodeChannel, "a channel to view", (request) =>
+      channels.viewChannel(request.accountId, request.workspaceId, request.channelId),
+    ),
     [IpcChannel.createChannel]: withRequest(decodeCreate, "a new channel", (request) =>
       channels.create(request.accountId, request.workspaceId, request.name, request.visibility),
     ),

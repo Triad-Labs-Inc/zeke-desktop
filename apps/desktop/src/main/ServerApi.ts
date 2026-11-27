@@ -31,9 +31,14 @@ import {
   Member,
   MemberList,
   MemberNotFound,
+  MessagePage,
+  messagesBeforePath,
+  MessageSent,
+  channelMessagesPath,
   NotSignedIn,
   publicChannelsPath,
   RenameChannelRequest,
+  SendMessageRequest,
   signOutPath,
   Workspace,
   WorkspaceActionNotAllowed,
@@ -52,15 +57,16 @@ import type { SignInCodeContents } from "./accounts/signInCode.ts";
 
 /**
  * The server calls the main process makes for accounts, their workspaces,
- * the members, invite links and channels of a workspace, and joining with
- * an invite.
+ * the members, invite links, channels and messages of a workspace, and
+ * joining with an invite.
  * Each carries at most one account's session token, as
  * `Authorization: Bearer`, and no cookies, so several accounts never share
  * anything.
  *
  * It takes `fetch` as a parameter: the app passes the global one, and tests
  * pass a fake server. Error values hold no token, code or response body, so
- * they are safe to log.
+ * they are safe to log. Nothing here logs, and a request body is never put
+ * in an error either: a message's text must never reach a log line.
  */
 
 /** The server did not give a usable answer. The account keeps its token. */
@@ -117,6 +123,9 @@ const decodeChannelMemberList = Schema.decodeUnknownEffect(ChannelMemberList);
 const encodeCreateChannel = Schema.encodeEffect(CreateChannelRequest);
 const encodeRenameChannel = Schema.encodeEffect(RenameChannelRequest);
 const encodeAddChannelMember = Schema.encodeEffect(AddChannelMemberRequest);
+const decodeMessagePage = Schema.decodeUnknownEffect(MessagePage);
+const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
+const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
 
 /**
  * The server answers 404 for a workspace, a member, an invite link or a
@@ -334,6 +343,30 @@ export class ServerApi extends Context.Service<
       userId: string,
     ): Effect.Effect<ChannelMemberList, ChannelsCallFailure>;
 
+    /**
+     * Sends a message, at `POST …/channels/<channelId>/messages`. Sending
+     * the same `clientMessageId` again answers the message already saved.
+     * A person who sees a public channel without being in it gets
+     * `WorkspaceActionNotAllowed`.
+     */
+    sendMessage(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      message: SendMessageRequest,
+    ): Effect.Effect<MessageSent, ChannelsCallFailure>;
+
+    /**
+     * A page of a channel's messages, from `GET …/channels/<channelId>/messages`:
+     * the newest page, or with `before` the page just before that sequence.
+     */
+    listMessagesBefore(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      options: { readonly before?: number; readonly limit?: number },
+    ): Effect.Effect<MessagePage, ChannelsCallFailure>;
+
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
 
@@ -411,7 +444,11 @@ const noSuchChannel = new ChannelNotFound({ message: "No such channel." });
  */
 const nameTaken = new ChannelNameTaken({ message: "Another channel has this name." });
 
-/** A JSON body from a request Schema; see `RequestNotEncoded` for one that does not encode. */
+/**
+ * A JSON body from a request Schema; see `RequestNotEncoded` for one that
+ * does not encode. The Schema's error is dropped, not kept: it can quote the
+ * value, such as a message's text.
+ */
 const encodeBody = <A>(encode: Effect.Effect<A, unknown>) =>
   encode.pipe(
     Effect.map((body) => JSON.stringify(body)),
@@ -826,6 +863,25 @@ const makeServerApi = ({
         bodylessJsonRequest("DELETE", bearer(token)),
         [noSuchWorkspace, noSuchChannel, noSuchMember],
         decodeChannelMemberList,
+      ),
+
+    sendMessage: (token, workspaceId, channelId, message) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeSendMessage(message));
+        return yield* sendReadingNotFound(
+          channelMessagesPath(workspaceId, channelId),
+          jsonRequest("POST", body, bearer(token)),
+          [noSuchWorkspace, noSuchChannel],
+          decodeMessageSent,
+        );
+      }),
+
+    listMessagesBefore: (token, workspaceId, channelId, options) =>
+      sendReadingNotFound(
+        messagesBeforePath(workspaceId, channelId, options),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace, noSuchChannel],
+        decodeMessagePage,
       ),
 
     previewInvite: (code) =>

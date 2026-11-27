@@ -91,6 +91,7 @@ A pnpm workspace run by Turborepo.
   accounts, `src/main/workspaces` their workspaces and the remembered
   selection, `src/main/members` the people and invite links of the selected
   workspace, `src/main/channels` its channels and the remembered channel,
+  `src/main/messages` the messages of the channel on screen,
   `src/main/invites` joining with an invite. What they share
   sits directly in `src/main`: `ServerApi.ts`, the server calls;
   `appLinks.ts`, which receives the app's links from the operating system,
@@ -99,7 +100,8 @@ A pnpm workspace run by Turborepo.
   the main process; and `appWindows.ts`, which reads Electron's real frames
   for that sender check and sends views to the window. See "Sign-in in the
   desktop app", "Workspaces in the desktop app", "Members and invites in
-  the desktop app" and "Channels in the desktop app" below.
+  the desktop app", "Channels in the desktop app" and "Messages in the
+  desktop app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -475,8 +477,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`
-  and `members`; those of `workspaces`, `channels` and `invites` reach it
-  through `appWindows.ts`. The rest of the main process code runs in tests with
+  and `members`; those of `workspaces`, `channels`, `messages` and
+  `invites` reach it through `appWindows.ts`. The rest of the main process code runs in tests with
   fakes, so keep Electron calls there.
 
 ### Workspaces in the desktop app
@@ -547,12 +549,22 @@ channel) and do nothing once it is off screen, late answers dropped, a
 failed load kept as "unreachable" rather than "no channels", and a 401
 handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
 
-- The channel on screen is computed: the one the person last chose in
-  that workspace while they are still in it, else "general", else the
-  first. The choices sit in `channel-selection.json` beside
-  `workspace-selection.json`, per account and workspace, at most 100. It
-  is written only when the person selects, creates or joins a channel, so
-  an outage at start-up cannot overwrite it.
+- The channel on screen is computed: the channel being viewed, else the
+  one the person last chose in that workspace while they are still in
+  it, else "general", else the first. The choices sit in
+  `channel-selection.json` beside `workspace-selection.json`, per account
+  and workspace, at most 100. It is written only when the person selects,
+  creates or joins a channel, so an outage at start-up cannot overwrite
+  it.
+- An owner, admin or member can open a public channel from Browse without
+  joining it (`viewChannel`): `viewedChannel` in the view, on screen but
+  not in the list and never remembered. It ends when the person picks a
+  channel of their own, joins it, switches workspace, or it is gone; a
+  load that shows they joined it elsewhere remembers it as a join would.
+- `Channels.follow` and `onScreen` are for services that follow the
+  channel on screen, as `Workspaces.follow` is; `channelGone` and
+  `workspaceGone` let them report what their calls found gone, so the
+  notice is shown here.
 - A `ChannelNotFound` takes the channel out of the list at once, the
   selection moves on, and the notice says so. Leaving does the same
   without a notice. A `WorkspaceNotFound` is handled as for the members.
@@ -560,6 +572,41 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
   selected, a channel is selected, Browse opens, after every action, and
   whenever the window gets focus (`useChannels`).
 - The channels notice shows above every page, beside the members notice.
+
+### Messages in the desktop app
+
+`Messages` (`src/main/messages`) follows the channel on screen through
+`Channels.follow`, with the channels' rules: only a `signed-in` account's
+token, actions that name the channel and do nothing once it is off
+screen, late answers dropped, a failed load kept as "unreachable", and a
+401 handed to `Accounts`. `messageLists.ts` holds its rules.
+
+- Messages from the server enter the state only through `addMessages`,
+  whatever the source: a page, a send's answer, later the live feed and
+  the SQLite cache. It keeps one ascending run with no gap and no
+  duplicate, keeps `latestSequence` from going back, and clears an unsent
+  message once a message with its `clientMessageId` and author arrives.
+  Feed new sources through it; do not add a second way in.
+- Nothing is live yet. The newest page loads when the channel on screen
+  changes, after a send, and when the window gets focus; a page that does
+  not reach back to the loaded run replaces it. PR 4's catch-up with the
+  `after` route replaces that rule. Another channel starts from nothing.
+- The main process, not the window, makes the `clientMessageId`. A failed
+  send stays as the channel's unsent message, kept in memory per channel
+  (50 at most); sending the same text again reuses its id, so the server
+  saves it once. One send at a time per channel.
+- A token the server answered 401 for is not loaded with again by itself:
+  checking the account makes the token leave and come back, which would
+  otherwise loop. The window's refresh and the person's actions still
+  use it.
+- Links: the window draws a link only when `safeLinkUrl` allows it, and
+  `openLink` asks it again before `SystemBrowser`, the app's one
+  `shell.openExternal`, which allows `http:`, `https:` and `mailto:`.
+- Never log a message's text or a link: log lines are fixed sentences
+  with at most a failure's name, `ServerApi` drops Schema errors, and
+  `test/Messages.test.ts` checks the captured logs.
+- The view's messages are kept encoded as they enter, so a push does not
+  encode thousands of messages again (about 12 ms for 5,000).
 
 ### Guests
 
@@ -636,6 +683,10 @@ screens, the remembered channel file and the whole flow against a real
 server in a real Electron window are for a maintainer to confirm on a Mac.
 
 The message routes have run only in tests, against the local Postgres.
+
+`Messages` has run only with a fake server and fakes for Electron: the
+messages against a real server in a real Electron window, and links
+opening in the system browser, are for a maintainer to confirm on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

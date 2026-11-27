@@ -1,4 +1,5 @@
 import {
+  canBrowseChannels,
   type Channel,
   ChannelNameTaken,
   channelNameRule,
@@ -23,7 +24,10 @@ import {
 } from "./ChannelSelectionFile.ts";
 import {
   addChannel,
+  adoptViewedChannel,
+  type ChannelOnScreen,
   channelNameOf,
+  channelOnScreen,
   channelsForView,
   type ChannelsLoadOutcome,
   type ChannelsState,
@@ -35,7 +39,7 @@ import {
   isOnScreen,
   isTarget,
   noChannels,
-  rememberChannel,
+  rememberChoice,
   removeChannel,
   replaceChannel,
   setChannels,
@@ -44,6 +48,7 @@ import {
   startBrowseLoad,
   startLoad,
   startPeopleLoad,
+  viewChannel as startViewing,
 } from "./channelLists.ts";
 
 /**
@@ -64,6 +69,10 @@ import {
  * workspace leaves the rail (`Workspaces.workspaceGone`), as for the
  * members. When it answers that a channel is not there for them, the
  * channel leaves the list at once and the selection moves on.
+ *
+ * `Messages` follows the channel on screen (`follow` and `onScreen`), and
+ * reports through `channelGone` and `workspaceGone` what its own calls
+ * found gone, so those notices are shown in one place.
  */
 
 /** Hears about every change, to pass it on to the window. */
@@ -137,7 +146,14 @@ const makeChannels = Effect.gen(function* () {
     return { _tag: "ChannelsView", workspace: channelsForView(current), notice: current.notice };
   });
 
-  const publish = view.pipe(Effect.flatMap((current) => listener.changed(current)));
+  const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
+
+  const publish = Effect.gen(function* () {
+    yield* listener.changed(yield* view);
+    for (const follower of yield* Ref.get(followers)) {
+      yield* follower;
+    }
+  });
 
   // Every change goes through these, which tell the window.
   const modifyState = <A>(modify: (current: ChannelsState) => readonly [A, ChannelsState]) =>
@@ -232,6 +248,20 @@ const makeChannels = Effect.gen(function* () {
       yield* loadFailed(load, answer.failure, finished, channelId);
     });
 
+  /**
+   * After a load: when the person is now in the channel they were viewing,
+   * it becomes their remembered choice (see `adoptViewedChannel`). It
+   * tells the window only when something changed.
+   */
+  const adoptViewed = Effect.gen(function* () {
+    const remembered = yield* Ref.modify(state, adoptViewedChannel);
+    if (remembered === undefined) {
+      return;
+    }
+    yield* publish;
+    yield* writeRememberedChannels(selectionFile, remembered);
+  }).pipe(Semaphore.withPermit(writeLock));
+
   const runLoad = (load: StartedChannelsLoad) =>
     runAnyLoad(
       "channels",
@@ -240,7 +270,7 @@ const makeChannels = Effect.gen(function* () {
         .listChannels(load.token, load.workspaceId)
         .pipe(Effect.map((answer) => answer.channels)),
       finishLoad,
-    );
+    ).pipe(Effect.andThen(adoptViewed));
 
   /** Loads the person's channels again, and waits for the answer. */
   const reload = Effect.gen(function* () {
@@ -419,14 +449,14 @@ const makeChannels = Effect.gen(function* () {
 
   /**
    * Remembers `channelId` as the person's choice in the workspace on
-   * screen, shows it, and writes the file. Only a choice, a create or a
-   * join calls this, never a load.
+   * screen, shows it in place of any channel being viewed, and writes the
+   * file. Only a choice, a create or a join calls this, never a load.
    */
   const remember = (accountId: string, workspaceId: string, channelId: string) =>
     Effect.gen(function* () {
       const remembered = yield* modifyState((current) => {
-        const next = rememberChannel(current.remembered, { accountId, workspaceId, channelId });
-        return [next, { ...current, remembered: next }] as const;
+        const next = rememberChoice(current, { accountId, workspaceId, channelId });
+        return [next.remembered, next] as const;
       });
       yield* writeRememberedChannels(selectionFile, remembered);
     }).pipe(Semaphore.withPermit(writeLock));
@@ -454,6 +484,36 @@ const makeChannels = Effect.gen(function* () {
       yield* remember(accountId, workspaceId, channelId);
       // Nothing is live yet, so opening a channel is a good moment to catch up.
       yield* refresh;
+    });
+
+  const viewChannel = (accountId: string, workspaceId: string, channelId: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      if (!isOnScreen(yield* Ref.get(state), accountId, workspaceId)) {
+        yield* Effect.logWarning(
+          "The window asked to view a channel in a workspace that is not on screen; nothing was done.",
+        );
+        return;
+      }
+      // Guests cannot browse, so they are never offered a channel to view.
+      const role = (yield* workspaces.view).accounts
+        .find((list) => list.accountId === accountId)
+        ?.workspaces.find((workspace) => workspace.id === workspaceId)?.role;
+      if (role === undefined || !canBrowseChannels(role)) {
+        yield* Effect.logWarning(
+          "The window asked to view a channel the person's role cannot browse; nothing was done.",
+        );
+        return;
+      }
+      const viewing = yield* modifyState((current) => {
+        const next = startViewing(current, channelId);
+        return next === undefined ? ([false, current] as const) : ([true, next] as const);
+      });
+      if (!viewing) {
+        yield* Effect.logWarning(
+          "The window asked to view a channel that Browse does not offer; nothing was done.",
+        );
+      }
     });
 
   const create = (
@@ -587,8 +647,28 @@ const makeChannels = Effect.gen(function* () {
 
   return Channels.of({
     view,
+    onScreen: Ref.get(state).pipe(Effect.map(channelOnScreen)),
+    follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
+    channelGone: (session, workspaceId, channelId) =>
+      Effect.gen(function* () {
+        if (isTarget(yield* Ref.get(state), workspaceId, session.token)) {
+          yield* channelGone(channelId);
+        }
+      }),
+    workspaceGone: (session, workspaceId) =>
+      Effect.gen(function* () {
+        const current = yield* Ref.get(state);
+        if (isTarget(current, workspaceId, session.token)) {
+          yield* workspaceGone(
+            session,
+            workspaceId,
+            current.target?.workspaceName ?? unnamedWorkspace,
+          );
+        }
+      }),
     refresh,
     select,
+    viewChannel,
     create,
     rename,
     browse,
@@ -605,12 +685,50 @@ export class Channels extends Context.Service<
   {
     readonly view: Effect.Effect<ChannelsView>;
     /**
+     * The channel on screen, with its workspace and the account's token, if
+     * the account is `signed-in`: for services that follow it, such as
+     * `Messages`. `undefined` when no channel is on screen.
+     */
+    readonly onScreen: Effect.Effect<ChannelOnScreen | undefined>;
+    /**
+     * Runs `follower` after every change, right after the window is told,
+     * like `Workspaces.follow`: for main-process services that follow the
+     * channel on screen, which `Channels` must not depend on. It runs inside
+     * the change, so it must not wait for the server; it forks such work.
+     */
+    follow(follower: Effect.Effect<void>): Effect.Effect<void>;
+    /**
+     * The server answered `ChannelNotFound` to a call another service made
+     * with `session` on a channel of the workspace on screen: the channel
+     * leaves the list (or stops being viewed), the selection moves on, and
+     * the notice says so. Nothing happens once another workspace or token
+     * is on screen.
+     */
+    channelGone(
+      session: SignedInSession,
+      workspaceId: string,
+      channelId: string,
+    ): Effect.Effect<void>;
+    /**
+     * The server answered `WorkspaceNotFound` to a call another service made
+     * with `session`: the workspace leaves the rail
+     * (`Workspaces.workspaceGone`), and the notice says "You are no longer
+     * in …". Nothing happens once another workspace or token is on screen.
+     */
+    workspaceGone(session: SignedInSession, workspaceId: string): Effect.Effect<void>;
+    /**
      * Loads the person's channels in the selected workspace again. It shows
      * no notice, since the window calls it whenever it gets focus.
      */
     readonly refresh: Effect.Effect<void>;
     /** Shows a channel the person is in, remembers it, and loads the list again. */
     select(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
+    /**
+     * Shows a public channel from the loaded Browse list that the person is
+     * not in, to read it without joining. Not remembered. Anything else,
+     * or a role that cannot browse, does nothing.
+     */
+    viewChannel(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /** Creates a channel with the person in it, and selects it. */
     create(
       accountId: string,

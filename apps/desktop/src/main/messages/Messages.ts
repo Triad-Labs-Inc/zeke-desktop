@@ -1,0 +1,372 @@
+import {
+  ChannelNotFound,
+  InvalidWorkspaceRequest,
+  messageMaxLength,
+  messagePageSize,
+  type MessagesViewEncoded,
+  NotSignedIn,
+  WorkspaceActionNotAllowed,
+  WorkspaceNotFound,
+} from "@zeke/shared";
+import { safeLinkUrl } from "@zeke/shared/messageLinks";
+import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
+import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
+import { describeFailure, findSession, sessionNotices } from "../accounts/accountSessions.ts";
+import { Channels } from "../channels/Channels.ts";
+import { type ChannelsCallFailure, RequestNotEncoded, ServerApi } from "../ServerApi.ts";
+import {
+  addMessages,
+  type ChannelKey,
+  failSend,
+  finishNewestLoad,
+  finishOlderLoad,
+  finishSend,
+  followChannel,
+  forgetChannel,
+  forgetWorkspace,
+  isOnScreen,
+  isTarget,
+  type MessagesState,
+  messagesForView,
+  noMessages,
+  refuseToken,
+  type StartedMessagesLoad,
+  startNewestLoad,
+  startOlderLoad,
+  startSend,
+} from "./messageLists.ts";
+
+/**
+ * The messages of the channel on screen, as the window may know them. It
+ * follows the channel on screen (`Channels.follow`; see `messageLists.ts`
+ * for which token is used and which answers count), sends what the person
+ * writes, and opens the links in messages.
+ *
+ * Nothing is live yet: the newest messages are loaded again when the
+ * channel on screen changes, right after a send, and when the window asks
+ * (`refresh`, which it does when it gets focus). There is no timer.
+ *
+ * When the server answers that the person is not in the workspace or the
+ * channel, `Channels` takes it away and its notice says so
+ * (`Channels.workspaceGone`, `Channels.channelGone`), as for its own calls.
+ *
+ * A message's text is never logged, here or in `ServerApi`: every log line
+ * is a fixed sentence, with at most a failure's name.
+ */
+
+/** Hears about every change, to pass it on to the window. */
+export class MessagesListener extends Context.Service<
+  MessagesListener,
+  { changed(view: MessagesViewEncoded): Effect.Effect<void> }
+>()("@zeke/desktop/MessagesListener") {}
+
+/** What people read when sending or loading goes wrong. No ids, codes or jargon. */
+export const notices = {
+  ...sessionNotices,
+  joinToPost: "Join this channel to post in it.",
+  invalidText: `A message needs 1 to ${messageMaxLength} characters, and not only spaces.`,
+  notDone: "Zeke could not do that. Try again.",
+  linkNotOpened: "Zeke could not open that link.",
+} as const;
+
+/** Why a send failed, for the unsent message. */
+const problemFor = (failure: ChannelsCallFailure) => {
+  if (failure instanceof NotSignedIn) {
+    return notices.signInAgain;
+  }
+  if (failure instanceof WorkspaceActionNotAllowed) {
+    return notices.joinToPost;
+  }
+  if (failure instanceof InvalidWorkspaceRequest) {
+    return notices.invalidText;
+  }
+  if (failure instanceof RequestNotEncoded) {
+    return notices.notDone;
+  }
+  return notices.unreachable;
+};
+
+const makeMessages = Effect.gen(function* () {
+  const accounts = yield* Accounts;
+  const channels = yield* Channels;
+  const server = yield* ServerApi;
+  const listener = yield* MessagesListener;
+  const browser = yield* SystemBrowser;
+  // Loads started by a change of channel run in the layer's scope.
+  const scope = yield* Effect.scope;
+
+  const state = yield* Ref.make<MessagesState>(noMessages);
+  // Changes of channel run one at a time, so the last applies the newest
+  // channel. Nothing that holds it calls another service's actions.
+  const followLock = yield* Semaphore.make(1);
+
+  // The messages in the view are stored already encoded (see
+  // `messageLists.ts`), so the view is built without encoding thousands of
+  // messages again after every change.
+  const view: Effect.Effect<MessagesViewEncoded> = Ref.get(state).pipe(
+    Effect.map((current) => ({
+      _tag: "MessagesView",
+      channel: messagesForView(current),
+      notice: current.notice,
+    })),
+  );
+
+  const publish = view.pipe(Effect.flatMap((current) => listener.changed(current)));
+
+  // Every change goes through these, which tell the window.
+  const modifyState = <A>(modify: (current: MessagesState) => readonly [A, MessagesState]) =>
+    Ref.modify(state, modify).pipe(Effect.tap(() => publish));
+  const updateState = (update: (current: MessagesState) => MessagesState) =>
+    modifyState((current) => [undefined, update(current)] as const);
+  const setNotice = (notice: string | null) => updateState((current) => ({ ...current, notice }));
+
+  /** Asks `Accounts`, the one place that drops a token, to check the accounts again. */
+  const checkAccountsLater = Effect.forkIn(accounts.checkAccounts, scope).pipe(Effect.asVoid);
+
+  /**
+   * What a failed call on `key`, sent with `token`, says is out of date: a
+   * workspace or channel that is gone for the person is taken away, with
+   * its unsent messages, and a 401 asks for the accounts to be checked
+   * again. Returns whether the failure was one of these.
+   */
+  const repairAfter = (key: ChannelKey, token: string, failure: ChannelsCallFailure) =>
+    Effect.gen(function* () {
+      const session = { accountId: key.accountId, token };
+      if (failure instanceof WorkspaceNotFound) {
+        yield* updateState((current) => forgetWorkspace(current, key.accountId, key.workspaceId));
+        yield* channels.workspaceGone(session, key.workspaceId);
+        return true;
+      }
+      if (failure instanceof ChannelNotFound) {
+        yield* updateState((current) => forgetChannel(current, key));
+        yield* channels.channelGone(session, key.workspaceId, key.channelId);
+        return true;
+      }
+      if (failure instanceof NotSignedIn) {
+        yield* updateState((current) => refuseToken(current, token));
+        yield* checkAccountsLater;
+      }
+      return false;
+    });
+
+  /** Loads the newest page with `load`, and records the answer while it is still the latest. */
+  const runNewestLoad = (load: StartedMessagesLoad): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const answer = yield* server
+        .listMessagesBefore(load.token, load.workspaceId, load.channelId, {
+          limit: messagePageSize,
+        })
+        .pipe(Effect.result);
+      if (Result.isSuccess(answer)) {
+        yield* updateState((current) =>
+          finishNewestLoad(current, load.load, { kind: "loaded", page: answer.success }),
+        );
+        return;
+      }
+      yield* Effect.logWarning(`Loading messages failed: ${describeFailure(answer.failure)}`);
+      const wasLatest = yield* modifyState((current) => {
+        const next = finishNewestLoad(current, load.load, { kind: "failed" });
+        return [next !== current, next] as const;
+      });
+      if (wasLatest) {
+        yield* repairAfter(load, load.token, answer.failure);
+      }
+    });
+
+  /** Loads the newest page again, and waits for the answer. */
+  const reloadNewest = Effect.gen(function* () {
+    const started = yield* modifyState(startNewestLoad);
+    if (started !== undefined) {
+      yield* runNewestLoad(started);
+    }
+  });
+
+  /**
+   * Follows the channel on screen. `Channels` runs it inside each of its
+   * changes, which are many, so it tells the window only when something
+   * changed, and the load it starts runs in the background.
+   */
+  const channelChanged = Effect.gen(function* () {
+    const onScreen = yield* channels.onScreen;
+    const [started, changed] = yield* Ref.modify(state, (current) => {
+      const [load, next] = followChannel(current, onScreen);
+      return [[load, next !== current] as const, next];
+    });
+    if (changed) {
+      yield* publish;
+    }
+    if (started !== undefined) {
+      yield* Effect.forkIn(runNewestLoad(started), scope);
+    }
+  }).pipe(Semaphore.withPermit(followLock));
+
+  /**
+   * Whether `key` is the channel on screen, which the window's actions
+   * name: a click that lands after the channel changed does nothing to the
+   * new one. Logs when it is not.
+   */
+  const onScreenOrLog = (key: ChannelKey, what: string) =>
+    Effect.gen(function* () {
+      if (isOnScreen(yield* Ref.get(state), key)) {
+        return true;
+      }
+      yield* Effect.logWarning(
+        `The window asked to ${what} in a channel that is not on screen; nothing was done.`,
+      );
+      return false;
+    });
+
+  const refresh = Effect.gen(function* () {
+    // The window calls this whenever it gets focus, so it shows no notice.
+    if ((yield* Ref.get(state)).channel?.target.token !== undefined) {
+      yield* reloadNewest;
+    }
+  });
+
+  const loadOlder = (accountId: string, workspaceId: string, channelId: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "load older messages"))) {
+        return;
+      }
+      const started = yield* modifyState(startOlderLoad);
+      if (started === undefined) {
+        return;
+      }
+      const answer = yield* server
+        .listMessagesBefore(started.token, workspaceId, channelId, {
+          before: started.before,
+          limit: messagePageSize,
+        })
+        .pipe(Effect.result);
+      if (Result.isSuccess(answer)) {
+        yield* updateState((current) =>
+          finishOlderLoad(current, started.load, { kind: "loaded", page: answer.success }),
+        );
+        return;
+      }
+      yield* Effect.logWarning(`Loading older messages failed: ${describeFailure(answer.failure)}`);
+      const wasLatest = yield* modifyState((current) => {
+        const next = finishOlderLoad(current, started.load, { kind: "failed" });
+        return [next !== current, next] as const;
+      });
+      if (wasLatest) {
+        yield* repairAfter(started, started.token, answer.failure);
+      }
+    });
+
+  const send = (accountId: string, workspaceId: string, channelId: string, text: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "send a message"))) {
+        return;
+      }
+      // The main process makes the id, never the window: it is what keeps a
+      // retry from posting the message twice.
+      const newClientMessageId = yield* Effect.sync(() => crypto.randomUUID());
+      const started = yield* modifyState((current) =>
+        startSend(current, key, text, newClientMessageId),
+      );
+      if (started === undefined) {
+        yield* Effect.logWarning(
+          "The window sent a message while another was being sent in that channel; nothing was done.",
+        );
+        return;
+      }
+      const { clientMessageId } = started;
+      const lookup = yield* findSession(accounts, accountId);
+      if (!lookup.found) {
+        yield* updateState((current) => failSend(current, key, clientMessageId, lookup.notice));
+        return;
+      }
+      const { token } = lookup.session;
+      const answer = yield* server
+        .sendMessage(token, workspaceId, channelId, { clientMessageId, text })
+        .pipe(Effect.result);
+      if (Result.isSuccess(answer)) {
+        // The newest page is loaded first and holds the message, so it
+        // appears in the list in the same change that clears the text box
+        // (see `addMessages`), even when others posted since the last load.
+        if (isTarget(yield* Ref.get(state), key, token)) {
+          yield* reloadNewest;
+        }
+        yield* updateState((current) =>
+          finishSend(
+            addMessages(current, key, [answer.success.message], answer.success.latestSequence),
+            key,
+            clientMessageId,
+          ),
+        );
+        return;
+      }
+      const failure = answer.failure;
+      yield* Effect.logWarning(`Sending a message failed: ${describeFailure(failure)}`);
+      if (yield* repairAfter(key, token, failure)) {
+        return;
+      }
+      yield* updateState((current) => failSend(current, key, clientMessageId, problemFor(failure)));
+      if (failure instanceof WorkspaceActionNotAllowed) {
+        // The person is not in the channel (any more): the channels view
+        // learns it, and the window offers Join.
+        yield* channels.refresh;
+      }
+    });
+
+  const openLink = (url: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      // The window drew the link only if the rule allowed it, but the window
+      // is not trusted, so the rule is asked again here.
+      const safeUrl = safeLinkUrl(url);
+      if (safeUrl === undefined) {
+        yield* Effect.logWarning(
+          "The window asked to open a link that is not allowed; nothing was opened.",
+        );
+        return;
+      }
+      const opened = yield* browser.open(safeUrl).pipe(Effect.result);
+      if (Result.isFailure(opened)) {
+        yield* Effect.logWarning("Opening a link in the browser failed.");
+        yield* setNotice(notices.linkNotOpened);
+      }
+    });
+
+  // Follow every change of the channel on screen from now on, starting with the current one.
+  yield* channels.follow(channelChanged);
+  yield* channelChanged;
+
+  return Messages.of({ view, refresh, loadOlder, send, openLink });
+});
+
+export class Messages extends Context.Service<
+  Messages,
+  {
+    /** The view as it crosses IPC: the messages are stored already encoded. */
+    readonly view: Effect.Effect<MessagesViewEncoded>;
+    /**
+     * Loads the newest messages of the channel on screen again. It shows no
+     * notice, since the window calls it whenever it gets focus.
+     */
+    readonly refresh: Effect.Effect<void>;
+    /** Loads the page before the first loaded message, if there are older ones. */
+    loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
+    /**
+     * Sends `text` to the channel on screen, as its unsent message until the
+     * server saves it. The same text again after a failure is a retry with
+     * the same `clientMessageId`. A send while one is out in that channel
+     * does nothing.
+     */
+    send(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      text: string,
+    ): Effect.Effect<void>;
+    /** Opens a link from a message in the system browser, if `safeLinkUrl` allows it. */
+    openLink(url: string): Effect.Effect<void>;
+  }
+>()("@zeke/desktop/Messages") {
+  static readonly layer = Layer.effect(Messages, makeMessages);
+}

@@ -3,19 +3,26 @@ import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   addChannel,
+  adoptViewedChannel,
+  channelOnScreen,
   channelsForView,
+  type ChannelsState,
+  finishBrowseLoad,
   finishLoad,
   finishPeopleLoad,
   followSelection,
   maxRememberedChannels,
   noChannels,
   rememberChannel,
+  rememberChoice,
   removeChannel,
+  replaceChannel,
   selectedChannelId,
   setChannels,
   startBrowseLoad,
   startLoad,
   startPeopleLoad,
+  viewChannel,
 } from "../src/main/channels/channelLists.ts";
 
 const engine = {
@@ -271,5 +278,116 @@ describe("channelsForView", () => {
     expect(view?.selectedChannelId).toBe("id-general");
     expect(view?.people?.people.map((member) => member.isYou)).toEqual([true, false]);
     expect(channelsForView(noChannels([]))).toBeNull();
+  });
+});
+
+const lounge = channel("lounge", { isInChannel: false, memberCount: 1 });
+
+/** `state` with Browse loaded with `channels`. */
+const browsing = (state: ChannelsState, channels: ReadonlyArray<Channel>) => {
+  const [started, loading] = startBrowseLoad(state);
+  return finishBrowseLoad(loading, started?.load ?? 0, { kind: "loaded", list: channels });
+};
+
+/** `engine` loaded with general and design, Browse open, and #lounge viewed. */
+const viewingLounge = () => {
+  const state = browsing(loadedWith([channel("general"), channel("design")]), [
+    channel("design"),
+    channel("general"),
+    lounge,
+  ]);
+  const viewing = viewChannel(state, "id-lounge");
+  if (viewing === undefined) throw new Error("#lounge could not be viewed");
+  return viewing;
+};
+
+describe("viewing a channel without joining it", () => {
+  it("shows a public channel from Browse that the person is not in, without remembering it", () => {
+    const state = viewingLounge();
+    expect(selectedChannelId(state)).toBe("id-lounge");
+    expect(state.remembered).toEqual([]);
+    const view = channelsForView(state);
+    expect(view?.selectedChannelId).toBe("id-lounge");
+    expect(view?.viewedChannel).toEqual({
+      id: "id-lounge",
+      name: "lounge",
+      visibility: "public",
+      isGeneral: false,
+      isInChannel: false,
+      isCreator: false,
+      memberCount: 1,
+    });
+    expect(view?.channels.map((candidate) => candidate.name)).toEqual(["general", "design"]);
+    expect(channelOnScreen(state)).toEqual({
+      accountId: "ada",
+      workspaceId: engine.workspaceId,
+      channelId: "id-lounge",
+      token: "token-1",
+    });
+  });
+
+  it("refuses a channel Browse does not offer as one to view", () => {
+    const loaded = loadedWith([channel("general")]);
+    // Browse has not been opened.
+    expect(viewChannel(loaded, "id-lounge")).toBeUndefined();
+    const state = browsing(loaded, [
+      channel("general"),
+      lounge,
+      channel("hidden", { visibility: "private", isInChannel: false }),
+    ]);
+    // One the person is in, a private one, and one Browse does not list.
+    expect(viewChannel(state, "id-general")).toBeUndefined();
+    expect(viewChannel(state, "id-hidden")).toBeUndefined();
+    expect(viewChannel(state, "id-nowhere")).toBeUndefined();
+    expect(viewChannel(state, "id-lounge")).toBeDefined();
+  });
+
+  it("stops when the person chooses one of their channels, or another workspace", () => {
+    const state = viewingLounge();
+    const chosen = rememberChoice(state, {
+      accountId: "ada",
+      workspaceId: engine.workspaceId,
+      channelId: "id-design",
+    });
+    expect(chosen.viewing).toBeNull();
+    expect(selectedChannelId(chosen)).toBe("id-design");
+    const [, other] = followSelection(state, { ...engine, workspaceId: "other" });
+    expect(other.viewing).toBeNull();
+    // The same workspace with a new token keeps it.
+    const [, reloading] = followSelection(state, { ...engine, token: "token-2" });
+    expect(selectedChannelId(reloading)).toBe("id-lounge");
+  });
+
+  it("stops when the channel is found gone, or Browse no longer lists it", () => {
+    const gone = removeChannel(viewingLounge(), "id-lounge");
+    expect(gone.viewing).toBeNull();
+    expect(selectedChannelId(gone)).toBe("id-general");
+    const unlisted = browsing(viewingLounge(), [channel("general")]);
+    expect(unlisted.viewing).toBeNull();
+  });
+
+  it("keeps its fields fresh from Browse and from a rename", () => {
+    const fresh = browsing(viewingLounge(), [{ ...lounge, memberCount: 4 }]);
+    expect(fresh.viewing?.memberCount).toBe(4);
+    const renamed = replaceChannel(fresh, { ...lounge, name: "hall" });
+    expect(channelsForView(renamed)?.viewedChannel?.name).toBe("hall");
+  });
+
+  it("becomes the remembered choice once a load shows the person is in it", () => {
+    const state = viewingLounge();
+    expect(adoptViewedChannel(state)[0]).toBeUndefined();
+    const [started, loading] = startLoad(state);
+    const loaded = finishLoad(loading, started?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general"), channel("design"), channel("lounge")],
+    });
+    // Until it is adopted, the viewed channel stays on screen.
+    expect(selectedChannelId(loaded)).toBe("id-lounge");
+    const [remembered, adopted] = adoptViewedChannel(loaded);
+    expect(remembered).toEqual([
+      { accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-lounge" },
+    ]);
+    expect(adopted.viewing).toBeNull();
+    expect(selectedChannelId(adopted)).toBe("id-lounge");
   });
 });

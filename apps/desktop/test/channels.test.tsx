@@ -79,6 +79,7 @@ const channelsView = (
     status: "loaded",
     channels: [general, design, plans],
     selectedChannelId: selected?.id ?? null,
+    viewedChannel: null,
     people: null,
     browse: null,
     ...extra,
