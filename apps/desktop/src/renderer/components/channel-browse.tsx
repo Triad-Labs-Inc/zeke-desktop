@@ -17,8 +17,9 @@ import {
 
 /**
  * "Browse channels" and its dialog: the workspace's public channels, with
- * Join for those the person is not in and Open for those they are. Opening
- * it loads the list again. Joining or opening a channel shows it. The
+ * View and Join for those the person is not in and Open for those they
+ * are. Opening it loads the list again. Viewing, joining or opening a
+ * channel shows it; viewing shows its messages without joining it. The
  * sidebar shows it as an icon button to those who may browse; the channel
  * page shows it as a plain button when the person is in no channel.
  */
@@ -125,21 +126,38 @@ export function BrowseChannelsButton({
                         Open
                       </Button>
                     ) : (
-                      <Button
-                        variant="outline"
-                        aria-label={`Join #${channel.name}`}
-                        onClick={() =>
-                          openChannel(() =>
-                            window.zeke.joinChannel(
-                              entry.accountId,
-                              entry.workspace.id,
-                              channel.id,
-                            ),
-                          )
-                        }
-                      >
-                        Join
-                      </Button>
+                      <>
+                        <Button
+                          variant="ghost"
+                          aria-label={`View #${channel.name}`}
+                          onClick={() =>
+                            openChannel(() =>
+                              window.zeke.viewChannel(
+                                entry.accountId,
+                                entry.workspace.id,
+                                channel.id,
+                              ),
+                            )
+                          }
+                        >
+                          View
+                        </Button>
+                        <Button
+                          variant="outline"
+                          aria-label={`Join #${channel.name}`}
+                          onClick={() =>
+                            openChannel(() =>
+                              window.zeke.joinChannel(
+                                entry.accountId,
+                                entry.workspace.id,
+                                channel.id,
+                              ),
+                            )
+                          }
+                        >
+                          Join
+                        </Button>
+                      </>
                     )}
                   </li>
                 ))}

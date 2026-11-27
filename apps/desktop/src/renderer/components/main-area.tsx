@@ -1,6 +1,7 @@
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
+import type { MessagesController } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
@@ -31,6 +32,7 @@ export function MainArea({
   workspaces,
   members,
   channels,
+  messages,
   pages,
   onJoinWithCode,
 }: {
@@ -38,17 +40,19 @@ export function MainArea({
   workspaces: WorkspacesController;
   members: MembersController;
   channels: ChannelsController;
+  messages: MessagesController;
   pages: WorkspacePageController;
   onJoinWithCode: () => void;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const signedIn = accounts.view !== undefined && hasUsableAccount(accounts.view);
-  // Both notices outlive what they are about ("You are no longer in …"),
+  // The notices outlive what they are about ("You are no longer in …"),
   // so they show above every page.
   const notice = signedIn ? (
     <>
       <Notice text={members.notice} />
       <Notice text={channels.notice} />
+      <Notice text={messages.notice} />
     </>
   ) : null;
   if (signedIn && selected !== undefined && pages.page === "channel") {
@@ -57,6 +61,7 @@ export function MainArea({
         entry={selected}
         channels={channels}
         members={members}
+        messages={messages}
         pages={pages}
         notices={notice}
       />

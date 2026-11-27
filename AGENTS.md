@@ -608,6 +608,28 @@ screen, late answers dropped, a failed load kept as "unreachable", and a
 - The view's messages are kept encoded as they enter, so a push does not
   encode thousands of messages again (about 12 ms for 5,000).
 
+The window (`components/message-list.tsx`, `message-composer.tsx`,
+`lib/useMessages.ts`, `lib/messageGroups.ts`):
+
+- Message text reaches the screen only through `MessageText`, with the
+  stable `openLink` of `useMessages`. Never as HTML, a class or a style.
+- Every push carries fresh objects, so each row is a `memo` component
+  whose props are the plain values it draws, never the message object; a
+  push that adds one message renders one row (`messageListPerformance`
+  test). Keep it so when adding a field to a row.
+- There is no virtual list: rows set `content-visibility: auto` with an
+  estimated `contain-intrinsic-size`. When older messages arrive above,
+  the list moves `scrollTop` by the added height itself, keyed on the
+  first message's id, and turns Chromium's scroll anchoring off
+  (`overflow-anchor: none`) so the two do not both move it.
+- The text box keeps a failed message's text and offers Try again, which
+  sends the same text; the main process then reuses its send-once id.
+  Changed text is a new message. Drafts are kept per channel in memory.
+- Enter sends, Shift+Enter starts a line, and an Enter that confirms an
+  input method's word (composition, `isComposing`, key code 229) does not
+  send. No `maxLength`: a text over the limit is shown as too long, never
+  cut.
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -687,6 +709,12 @@ The message routes have run only in tests, against the local Postgres.
 `Messages` has run only with a fake server and fakes for Electron: the
 messages against a real server in a real Electron window, and links
 opening in the system browser, are for a maintainer to confirm on a Mac.
+The message screens (the list, the text box and "Join to post") have run
+only in jsdom, and their row markup once in headless Chromium for layout
+timing: scrolling (opening at the bottom, older pages keeping their
+place, no jump while scrolling up through rows not drawn yet),
+`content-visibility`, an input method's Enter and link opening in a real
+Electron window are for a maintainer to confirm on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

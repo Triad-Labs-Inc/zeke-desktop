@@ -1,0 +1,771 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import type {
+  ChannelsViewEncoded,
+  MessagesViewEncoded,
+  WorkspaceRole,
+  WorkspacesViewEncoded,
+} from "@zeke/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/renderer/App.tsx";
+import { formatTime } from "../src/renderer/lib/messageGroups.ts";
+import {
+  adaAccount,
+  emptyChannels,
+  emptyMessages,
+  emptyView,
+  emptyWorkspaces,
+  installDialogShims,
+  stubZeke,
+} from "./fakeZeke.tsx";
+
+installDialogShims();
+
+// Days are this computer's days; fix them, and the clock, so "Today" holds.
+vi.stubEnv("TZ", "UTC");
+const now = new Date("2026-11-25T12:00:00.000Z");
+
+beforeEach(() => {
+  // Only the clock: the timers user-event and React use stay real.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  removeFakeLayout();
+});
+
+const oneAccount = { ...emptyView, accounts: [adaAccount] };
+const engineId = "w-engine";
+
+const workspacesAs = (role: WorkspaceRole): WorkspacesViewEncoded => ({
+  ...emptyWorkspaces,
+  accounts: [
+    {
+      accountId: adaAccount.id,
+      status: "loaded",
+      workspaces: [{ id: engineId, name: "Analytical Engine", role }],
+    },
+  ],
+  selected: { accountId: adaAccount.id, workspaceId: engineId },
+});
+
+type WorkspaceChannels = NonNullable<ChannelsViewEncoded["workspace"]>;
+type ChannelEncoded = WorkspaceChannels["channels"][number];
+type ChannelMessages = NonNullable<MessagesViewEncoded["channel"]>;
+type MessageEncoded = ChannelMessages["messages"][number];
+type Author = MessageEncoded["author"];
+
+const channel = (
+  id: string,
+  name: string,
+  extra: Partial<ChannelEncoded> = {},
+): ChannelEncoded => ({
+  id,
+  name,
+  visibility: "public",
+  isGeneral: name === "general",
+  isInChannel: true,
+  isCreator: false,
+  memberCount: 3,
+  ...extra,
+});
+
+const general = channel("c-general", "general");
+const design = channel("c-design", "design");
+const lounge = channel("c-lounge", "lounge", { isInChannel: false, memberCount: 1 });
+
+const channelsView = (
+  selected: ChannelEncoded = general,
+  extra: Partial<WorkspaceChannels> = {},
+): ChannelsViewEncoded => ({
+  ...emptyChannels,
+  workspace: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    status: "loaded",
+    channels: [general, design],
+    selectedChannelId: selected.id,
+    viewedChannel: null,
+    people: null,
+    browse: null,
+    ...extra,
+  },
+});
+
+/** Reading #lounge without having joined it. */
+const viewingLounge = channelsView(lounge, { viewedChannel: lounge });
+
+const ada: Author = { userId: adaAccount.id, name: "Ada Lovelace" };
+const grace: Author = { userId: "u-grace", name: "Grace Hopper" };
+
+const message = (
+  sequence: number,
+  sentAt: string,
+  author: Author = grace,
+  text = `Message ${sequence}`,
+): MessageEncoded => ({
+  id: `m-${sequence}`,
+  sequence,
+  author,
+  isOwn: author?.userId === adaAccount.id,
+  text,
+  sentAt,
+});
+
+/** `count` messages from Grace, a minute apart, ending an hour ago. */
+const manyMessages = (count: number, firstSequence = 1) =>
+  Array.from({ length: count }, (_, index) =>
+    message(
+      firstSequence + index,
+      new Date(now.getTime() - 3_600_000 - (count - index) * 60_000).toISOString(),
+    ),
+  );
+
+/** The messages view for `forChannel`, loaded, with `extra` over it. */
+const messagesView = (
+  extra: Partial<ChannelMessages> = {},
+  forChannel: ChannelEncoded = general,
+  notice: string | null = null,
+): MessagesViewEncoded => ({
+  ...emptyMessages,
+  channel: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    channelId: forChannel.id,
+    status: "loaded",
+    messages: [],
+    hasOlder: false,
+    olderStatus: "idle",
+    unsent: null,
+    ...extra,
+  },
+  notice,
+});
+
+const main = () => screen.getByRole("main");
+const messageList = (name = "general") =>
+  screen.findByRole("region", { name: `Messages in #${name}` });
+const textBox = (name = "general") =>
+  screen.findByRole<HTMLTextAreaElement>("textbox", { name: `Message #${name}` });
+const sendCalls = (zeke: ReturnType<typeof stubZeke>) =>
+  zeke.messageCalls.filter((call) => call.name === "sendMessage");
+
+/*
+ * jsdom has no layout. The message list's scroller gets a scroll height,
+ * a client height and a scroll position the test controls, clamped as a
+ * browser clamps them.
+ */
+const fakeLayout = { scrollHeight: 1000, clientHeight: 400 };
+const scrollTops = new WeakMap<Element, number>();
+const isScroller = (element: HTMLElement) =>
+  element.tagName === "SECTION" &&
+  (element.getAttribute("aria-label") ?? "").startsWith("Messages in");
+
+function installFakeLayout(scrollHeight = 1000, clientHeight = 400) {
+  fakeLayout.scrollHeight = scrollHeight;
+  fakeLayout.clientHeight = clientHeight;
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return isScroller(this) ? fakeLayout.scrollHeight : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return isScroller(this) ? fakeLayout.clientHeight : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "scrollTop", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return scrollTops.get(this) ?? 0;
+    },
+    set(this: HTMLElement, value: number) {
+      const highest = Math.max(0, fakeLayout.scrollHeight - fakeLayout.clientHeight);
+      scrollTops.set(this, Math.min(Math.max(0, value), highest));
+    },
+  });
+}
+
+function removeFakeLayout() {
+  for (const name of ["scrollHeight", "clientHeight", "scrollTop"]) {
+    Reflect.deleteProperty(HTMLElement.prototype, name);
+  }
+}
+
+/** Scrolls the list to `top`, as the person would. */
+function scrollTo(list: HTMLElement, top: number) {
+  list.scrollTop = top;
+  fireEvent.scroll(list);
+}
+
+describe("The message list", () => {
+  it("shows each author's name, initials and time, and groups one person's messages", async () => {
+    const yesterday = "2026-11-24T10:00:00.000Z";
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({
+        messages: [
+          message(1, yesterday, ada, "First"),
+          message(2, "2026-11-24T10:02:00.000Z", ada, "Grouped with the first"),
+          message(3, "2026-11-25T09:00:00.000Z", grace, "Good morning"),
+          message(4, "2026-11-25T09:01:00.000Z", null, "From someone gone"),
+        ],
+      }),
+    });
+    render(<App />);
+    const list = await messageList();
+    expect(
+      within(list)
+        .getAllByRole("heading", { level: 2 })
+        .map((heading) => heading.textContent),
+    ).toEqual(["Yesterday", "Today"]);
+    const items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(4);
+
+    const [first, grouped, morning, gone] = [items[0]!, items[1]!, items[2]!, items[3]!];
+    expect(first.textContent).toContain("Ada Lovelace");
+    expect(within(first).getByText("AL")).toBeTruthy();
+    expect(within(first).getByText(formatTime(yesterday)).getAttribute("datetime")).toBe(yesterday);
+    // A grouped message has no avatar or visible name, but a screen reader
+    // still reads who wrote it and when.
+    expect(within(grouped).queryByText("AL")).toBeNull();
+    expect(within(grouped).getByText("Ada Lovelace").className).toContain("sr-only");
+    expect(grouped.querySelector("time")?.getAttribute("datetime")).toBe(
+      "2026-11-24T10:02:00.000Z",
+    );
+    expect(grouped.textContent).toContain("Grouped with the first");
+    expect(within(morning).getByText("GH")).toBeTruthy();
+    expect(gone.textContent).toContain("Deleted account");
+    expect(gone.textContent).toContain("From someone gone");
+    // At the very top, with nothing older.
+    expect(list.textContent).toContain("This is the start of #general.");
+  });
+
+  it("shows Markdown, keeps hostile text as text, and opens links through the main process", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({
+        messages: [
+          message(1, "2026-11-25T09:00:00.000Z", grace, "**Bold** <script>alert(1)</script>"),
+          message(
+            2,
+            "2026-11-25T09:01:00.000Z",
+            grace,
+            "Read [the docs](https://example.com/docs)",
+          ),
+        ],
+      }),
+    });
+    render(<App />);
+    const list = await messageList();
+    expect(within(list).getByText("Bold").tagName).toBe("STRONG");
+    expect(list.querySelector("script")).toBeNull();
+    expect(list.textContent).toContain("<script>alert(1)</script>");
+
+    const link = within(list).getByRole("link", { name: "the docs" });
+    // `fireEvent` returns false when the default (following the link) was prevented.
+    expect(fireEvent.click(link)).toBe(false);
+    await waitFor(() =>
+      expect(zeke.messageCalls).toEqual([
+        { name: "openMessageLink", arguments: ["https://example.com/docs"] },
+      ]),
+    );
+    expect(window.location.href).not.toContain("example.com");
+  });
+
+  it("says it is loading while no view about this channel has come", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      // The view is still about #design, the channel shown before.
+      messages: messagesView({ messages: manyMessages(3) }, design),
+    });
+    render(<App />);
+    expect(await screen.findByText("Loading the messages…")).toBeTruthy();
+    expect(screen.queryByText("Message 1")).toBeNull();
+    expect(screen.queryByRole("region", { name: /Messages in/ })).toBeNull();
+  });
+
+  it("offers Try again when nothing could load, and never says there are no messages", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ status: "unreachable" }),
+      answerMessages: { refreshMessages: messagesView() },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const problem = await screen.findByRole("alert");
+    expect(problem.textContent).toBe("Zeke could not load the messages in this channel.");
+    expect(screen.queryByText("No messages yet.")).toBeNull();
+    await user.click(within(main()).getByRole("button", { name: "Try again" }));
+    expect(zeke.messageCalls).toEqual([{ name: "refreshMessages", arguments: [] }]);
+    expect(await screen.findByText("No messages yet.")).toBeTruthy();
+    expect(screen.getByText("Write the first one below.")).toBeTruthy();
+  });
+
+  it("keeps the loaded messages when a reload fails, with Try again under them", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ status: "unreachable", messages: manyMessages(2) }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const list = await messageList();
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(list).getByRole("status").textContent).toBe(
+      "Zeke could not load the messages in this channel.",
+    );
+    await user.click(within(list).getByRole("button", { name: "Try again" }));
+    expect(zeke.messageCalls).toEqual([{ name: "refreshMessages", arguments: [] }]);
+  });
+
+  it("does not invite someone who cannot post to write the first message", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: viewingLounge,
+      messages: messagesView({}, lounge),
+    });
+    render(<App />);
+    expect(await screen.findByText("No messages yet.")).toBeTruthy();
+    expect(screen.queryByText("Write the first one below.")).toBeNull();
+  });
+
+  it("loads the newest messages again when the window gets focus", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ messages: manyMessages(1) }),
+    });
+    render(<App />);
+    await messageList();
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(zeke.messageCalls).toEqual([{ name: "refreshMessages", arguments: [] }]);
+  });
+
+  it("shows the messages notice above the page", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(
+        { messages: manyMessages(1) },
+        general,
+        "Zeke could not open that link.",
+      ),
+    });
+    render(<App />);
+    await messageList();
+    expect(within(main()).getByRole("alert").textContent).toBe("Zeke could not open that link.");
+  });
+});
+
+describe("Scrolling the messages", () => {
+  it("opens at the newest message, and follows new ones only for someone at the bottom", async () => {
+    installFakeLayout(1000, 400);
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ messages: manyMessages(20) }),
+    });
+    render(<App />);
+    const list = await messageList();
+    expect(list.scrollTop).toBe(600);
+
+    // At the bottom: a new message keeps it there.
+    fakeLayout.scrollHeight = 1100;
+    act(() => zeke.pushMessages(messagesView({ messages: manyMessages(21) })));
+    expect(list.scrollTop).toBe(700);
+
+    // Scrolled up to read: a new message moves nothing.
+    scrollTo(list, 400);
+    fakeLayout.scrollHeight = 1200;
+    act(() => zeke.pushMessages(messagesView({ messages: manyMessages(22) })));
+    expect(list.scrollTop).toBe(400);
+  });
+
+  it("goes to the bottom after the person's own send, even when scrolled up", async () => {
+    installFakeLayout(1000, 400);
+    const before = manyMessages(20);
+    const sent = message(21, now.toISOString(), ada, "Mine");
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ messages: before }),
+      answerMessages: { sendMessage: messagesView({ messages: [...before, sent] }) },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const list = await messageList();
+    scrollTo(list, 400);
+    await user.type(await textBox(), "Mine");
+    fakeLayout.scrollHeight = 1100;
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(21));
+    expect(list.scrollTop).toBe(700);
+  });
+
+  it("loads older messages once near the top, and keeps the same message in view when they arrive", async () => {
+    installFakeLayout(1000, 400);
+    const newest = manyMessages(20, 51);
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ messages: newest, hasOlder: true }),
+    });
+    render(<App />);
+    const list = await messageList();
+    expect(zeke.messageCalls).toEqual([]);
+
+    scrollTo(list, 100);
+    const loadOlder = {
+      name: "loadOlderMessages",
+      arguments: [adaAccount.id, engineId, general.id],
+    };
+    expect(zeke.messageCalls).toEqual([loadOlder]);
+    act(() =>
+      zeke.pushMessages(messagesView({ messages: newest, hasOlder: true, olderStatus: "loading" })),
+    );
+    expect(within(list).getByRole("status").textContent).toBe("Loading older messages…");
+    scrollTo(list, 50);
+    expect(zeke.messageCalls).toEqual([loadOlder]);
+
+    // Fifty older messages, 500 pixels tall, arrive above.
+    fakeLayout.scrollHeight = 1500;
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ messages: [...manyMessages(50, 1), ...newest], hasOlder: false }),
+      ),
+    );
+    expect(list.scrollTop).toBe(550);
+    expect(within(list).getAllByRole("listitem")).toHaveLength(70);
+    expect(list.textContent).toContain("This is the start of #general.");
+  });
+
+  it("offers loading older messages as a button, and Try again when it failed", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ messages: manyMessages(3), hasOlder: true }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const list = await messageList();
+    const loadOlder = {
+      name: "loadOlderMessages",
+      arguments: [adaAccount.id, engineId, general.id],
+    };
+    await user.click(within(list).getByRole("button", { name: "Load older messages" }));
+    expect(zeke.messageCalls).toEqual([loadOlder]);
+
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ messages: manyMessages(3), hasOlder: true, olderStatus: "failed" }),
+      ),
+    );
+    expect(within(list).getByRole("alert").textContent).toBe("Zeke could not load older messages.");
+    expect(within(list).queryByRole("button", { name: "Load older messages" })).toBeNull();
+    await user.click(within(list).getByRole("button", { name: "Try again" }));
+    expect(zeke.messageCalls).toEqual([loadOlder, loadOlder]);
+  });
+});
+
+describe("The text box", () => {
+  it("sends with Enter exactly as typed, starts a new line with Shift+Enter, and empties once saved", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const box = await textBox();
+    expect(box.getAttribute("placeholder")).toBe("Message #general");
+    await user.type(box, "  Line one{Shift>}{Enter}{/Shift}Line two ");
+    expect(box.value).toBe("  Line one\nLine two ");
+    expect(sendCalls(zeke)).toEqual([]);
+
+    await user.keyboard("{Enter}");
+    expect(sendCalls(zeke)).toEqual([
+      {
+        name: "sendMessage",
+        arguments: [adaAccount.id, engineId, general.id, "  Line one\nLine two "],
+      },
+    ]);
+    await waitFor(() => expect(box.value).toBe(""));
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("sends with the Send button, which is off while there is nothing to send", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const box = await textBox();
+    const send = within(main()).getByRole("button", { name: "Send" });
+    expect(send.hasAttribute("disabled")).toBe(true);
+    await user.type(box, "   ");
+    await user.keyboard("{Enter}");
+    expect(send.hasAttribute("disabled")).toBe(true);
+    expect(sendCalls(zeke)).toEqual([]);
+
+    await user.clear(box);
+    await user.keyboard("{Enter}");
+    expect(sendCalls(zeke)).toEqual([]);
+
+    await user.type(box, "Hello");
+    await user.click(send);
+    expect(sendCalls(zeke).map((call) => call.arguments.at(-1))).toEqual(["Hello"]);
+    await waitFor(() => expect(box.value).toBe(""));
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("does not send on an Enter that confirms an input method's word", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const box = await textBox();
+    await user.type(box, "こんにちは");
+
+    fireEvent.compositionStart(box);
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.compositionEnd(box);
+    fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+    expect(sendCalls(zeke)).toEqual([]);
+
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(sendCalls(zeke).map((call) => call.arguments.at(-1))).toEqual(["こんにちは"]);
+  });
+
+  it("says when a message is too long, and sends one of exactly 10,000 characters", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const box = await textBox();
+    await user.click(box);
+    await user.paste("a".repeat(10_001));
+    // Nothing is cut: the whole paste is there.
+    expect(box.value).toHaveLength(10_001);
+    const problem = within(main()).getByRole("alert");
+    expect(problem.textContent).toBe("This message is 1 character too long.");
+    expect(box.getAttribute("aria-invalid")).toBe("true");
+    expect(box.getAttribute("aria-describedby")).toBe(problem.id);
+    await user.keyboard("{Enter}");
+    expect(within(main()).getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    expect(sendCalls(zeke)).toEqual([]);
+
+    await user.keyboard("{Backspace}");
+    expect(within(main()).queryByRole("alert")).toBeNull();
+    expect(box.getAttribute("aria-invalid")).toBe("false");
+    expect(main().textContent).toContain("10,000 of 10,000 characters");
+    await user.keyboard("{Enter}");
+    expect(sendCalls(zeke).map((call) => call.arguments.at(-1))).toEqual(["a".repeat(10_000)]);
+  });
+
+  it("keeps a failed message with why, and Try again sends the same text again", async () => {
+    const problem = "Zeke could not reach the server. Try again.";
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+      answerMessages: {
+        sendMessage: messagesView({ unsent: { text: "Lost?", status: "failed", problem } }),
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const box = await textBox();
+    await user.type(box, "Lost?{Enter}");
+    expect(await within(main()).findByText(problem)).toBeTruthy();
+    expect(box.value).toBe("Lost?");
+
+    await user.click(within(main()).getByRole("button", { name: "Try again" }));
+    await user.click(box);
+    await user.keyboard("{Enter}");
+    expect(sendCalls(zeke).map((call) => call.arguments)).toEqual([
+      [adaAccount.id, engineId, general.id, "Lost?"],
+      [adaAccount.id, engineId, general.id, "Lost?"],
+      [adaAccount.id, engineId, general.id, "Lost?"],
+    ]);
+
+    // Changed text is a new message: the old problem no longer applies.
+    await user.type(box, "!");
+    expect(within(main()).queryByText(problem)).toBeNull();
+  });
+
+  it("keeps the text read-only while it is being sent, and empties once saved", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({
+        unsent: { text: "On its way", status: "sending", problem: null },
+      }),
+    });
+    render(<App />);
+    const box = await textBox();
+    await waitFor(() => expect(box.value).toBe("On its way"));
+    expect(box.readOnly).toBe(true);
+    expect(within(main()).getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ messages: [message(1, now.toISOString(), ada, "On its way")] }),
+      ),
+    );
+    expect(box.value).toBe("");
+    expect(box.readOnly).toBe(false);
+  });
+
+  it("shows a failed message again when the channel is opened", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({
+        unsent: { text: "Sent while offline", status: "failed", problem: "Not sent." },
+      }),
+    });
+    render(<App />);
+    const box = await textBox();
+    await waitFor(() => expect(box.value).toBe("Sent while offline"));
+    expect(within(main()).getByText("Not sent.")).toBeTruthy();
+  });
+
+  it("keeps what was typed in each channel while switching between them", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+      answerChannels: { selectChannel: channelsView(design) },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await textBox(), "Half written");
+    const sidebar = screen.getByRole("complementary", { name: "Workspace" });
+    await user.click(within(sidebar).getByRole("button", { name: "design" }));
+    const designBox = await textBox("design");
+    expect(designBox.value).toBe("");
+    await user.type(designBox, "Other");
+    act(() => zeke.pushChannels(channelsView(general)));
+    expect((await textBox()).value).toBe("Half written");
+    act(() => zeke.pushChannels(channelsView(design)));
+    expect((await textBox("design")).value).toBe("Other");
+  });
+
+  it("lets a guest post in a channel they are in", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("guest"),
+      channels: channelsView(),
+      messages: messagesView(),
+    });
+    render(<App />);
+    expect(await textBox()).toBeTruthy();
+  });
+});
+
+describe("Reading a channel without joining it", () => {
+  it("offers Join to post in place of the text box, then the text box once joined", async () => {
+    const joined = { ...lounge, isInChannel: true, memberCount: 2 };
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: viewingLounge,
+      messages: messagesView({ messages: manyMessages(2) }, lounge),
+      answerChannels: {
+        joinChannel: channelsView(joined, { channels: [general, design, joined] }),
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await messageList("lounge");
+    expect(main().textContent).toContain("You are reading #lounge.");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    // The header lets them see who is in it, but not rename or leave it.
+    const header = within(main()).getByRole("banner");
+    expect(within(header).getByRole("button", { name: "1 person" })).toBeTruthy();
+    expect(within(header).queryByRole("button", { name: "Rename" })).toBeNull();
+    expect(within(header).queryByRole("button", { name: "Leave channel" })).toBeNull();
+
+    await user.click(within(main()).getByRole("button", { name: "Join to post" }));
+    expect(zeke.channelCalls).toEqual([
+      { name: "joinChannel", arguments: [adaAccount.id, engineId, lounge.id] },
+    ]);
+    expect(await textBox("lounge")).toBeTruthy();
+    expect(screen.queryByText("You are reading #lounge.")).toBeNull();
+  });
+
+  it("is opened from Browse channels with View", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(general, {
+        browse: { status: "loaded", channels: [design, general, lounge] },
+      }),
+      messages: messagesView(),
+      answerChannels: { viewChannel: viewingLounge },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary", { name: "Workspace" });
+    await user.click(await within(sidebar).findByRole("button", { name: "Browse channels" }));
+    const dialog = await screen.findByRole("dialog", { name: "Browse channels" });
+    expect(within(dialog).getByRole("button", { name: "Join #lounge" })).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "View #design" })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "View #lounge" }));
+    expect(zeke.channelCalls.at(-1)).toEqual({
+      name: "viewChannel",
+      arguments: [adaAccount.id, engineId, lounge.id],
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("heading", { level: 1, name: "lounge" })).toBeTruthy();
+    expect(main().textContent).toContain("You are reading #lounge.");
+  });
+});
