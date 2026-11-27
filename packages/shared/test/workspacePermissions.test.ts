@@ -12,6 +12,8 @@ import {
   canLeaveWorkspace,
   canManageInvites,
   canManageMembers,
+  canPostInChannel,
+  canReadChannel,
   canRemoveFromChannel,
   canRemoveMember,
   canRenameChannel,
@@ -441,5 +443,40 @@ describe("canRemoveFromChannel", () => {
         );
       }
     }
+  });
+});
+
+describe("canReadChannel", () => {
+  // For each visibility, then whether the person is in the channel.
+  const expected: Readonly<
+    Record<ChannelVisibility, Readonly<Record<"inChannel" | "notInChannel", ByRole>>>
+  > = {
+    public: {
+      inChannel: { owner: true, admin: true, member: true, guest: true },
+      notInChannel: { owner: true, admin: true, member: true, guest: false },
+    },
+    private: {
+      inChannel: { owner: true, admin: true, member: true, guest: true },
+      notInChannel: { owner: false, admin: false, member: false, guest: false },
+    },
+  };
+
+  it("lets the people in a channel read it, and anyone but a guest read a public one", () => {
+    for (const visibility of visibilities) {
+      for (const isInChannel of [true, false]) {
+        assert.deepStrictEqual(
+          answers((role) => canReadChannel({ role, visibility, isInChannel })),
+          expected[visibility][isInChannel ? "inChannel" : "notInChannel"],
+          `${visibility}, in it: ${isInChannel}`,
+        );
+      }
+    }
+  });
+});
+
+describe("canPostInChannel", () => {
+  it("lets whoever is in a channel post, and nobody else", () => {
+    assert.isTrue(canPostInChannel({ isInChannel: true }));
+    assert.isFalse(canPostInChannel({ isInChannel: false }));
   });
 });

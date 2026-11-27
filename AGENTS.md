@@ -112,8 +112,8 @@ A pnpm workspace run by Turborepo.
 - `packages/shared`: the event Schemas both apps import, and the permission
   table (`workspacePermissions.ts`) that the server, `@zeke/db` and the
   window share. Files with a lowercase name and no Effect import, such as
-  `workspaceNames.ts` and `channelNames.ts`, are for the window to use
-  without bundling Effect.
+  `workspaceNames.ts`, `channelNames.ts` and `messageText.ts`, are for the
+  window to use without bundling Effect.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection. It exports operations and keeps its tables
@@ -294,7 +294,8 @@ which hands a browser sign-in to the desktop app.
 
 The routes are in `src/workspaceRoutes.ts`, which also matches the member
 routes (`src/memberRoutes.ts`), the invite link routes
-(`src/inviteRoutes.ts`) and the channel routes (`src/channelRoutes.ts`)
+(`src/inviteRoutes.ts`) and the channel routes (`src/channelRoutes.ts`,
+which hands `channels/<channelId>/messages` to `src/messageRoutes.ts`)
 under `/api/workspaces/<id>`. Every route that names a workspace gets its
 member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 
@@ -357,7 +358,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   `WorkspaceNotFound`, which tells the desktop app to drop the workspace.
 - A `ChannelAccess` says whether the person is in the channel
   (`isInChannel`) or only sees it because it is public and they are not a
-  guest. Later features decide reading and posting from it.
+  guest. Reading and posting messages are decided from it (see "Messages
+  on the server").
 - A channel the person may not see is one answer, 404 `ChannelNotFound`
   with the same body (`channelNotFound` in `src/Channels.ts`): one that does
   not exist, an id that is not a UUID, another workspace's channel, and a
@@ -379,6 +381,31 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   their channel rows. A guest whose end date passed keeps them and gets them
   back when the date is extended; a new invite after that starts afresh and
   deletes them.
+
+### Messages on the server
+
+- People in a channel read and post. An owner, admin or member who sees a
+  public channel without being in it reads it and must join to post: 403
+  `WorkspaceActionNotAllowed`. Everyone else gets `ChannelNotFound`. The
+  rules are `canReadChannel` and `canPostInChannel`; every operation in
+  `packages/db/src/messages.ts` takes a `ChannelAccess`.
+- A send runs `lockChannel`: the sender's member row, then the channel
+  row, then it reads and inserts `messages` of that channel. The sequence
+  is the channel's largest plus 1, computed under the channel row's lock,
+  so it starts at 1 with no duplicate or gap. Not a Postgres sequence: one
+  is shared by every channel and a rollback leaves a gap in it.
+- The `clientMessageId` makes a send happen once: the same id, author and
+  channel answers the saved message, and the retry's text is ignored.
+- Text is stored exactly as typed. Its length is counted in UTF-16 code
+  units, as the window counts it, and NUL and lone surrogates are refused
+  (`packages/shared/src/messageText.ts`).
+- The send route is the one body over 4 KiB: 64 KiB, because 10,000 code
+  units written as `\uXXXX` escapes are 60,000 bytes.
+- Never log message text: not in a log line, a span attribute or an error.
+  `apps/server/test/messages.test.ts` checks the captured logs.
+- Messages are only added, and survive their author leaving: there is no
+  foreign key to `channel_members` or `workspace_members`, and the author
+  becomes null only when the account is deleted.
 
 ### Sign-in in the desktop app
 
@@ -607,6 +634,8 @@ The channel screens (the sidebar list, the channel page and its dialogs)
 have run only in jsdom, and `Channels` only with a fake server: the
 screens, the remembered channel file and the whole flow against a real
 server in a real Electron window are for a maintainer to confirm on a Mac.
+
+The message routes have run only in tests, against the local Postgres.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

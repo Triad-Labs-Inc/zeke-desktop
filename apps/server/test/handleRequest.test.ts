@@ -9,6 +9,7 @@ import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
+import { Messages } from "../src/Messages.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 
 /** A signed-in `Auth` that never touches a database. */
@@ -31,6 +32,7 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
       Effect.provideService(Members, Members.unavailable),
       Effect.provideService(Invites, Invites.unavailable),
       Effect.provideService(Channels, Channels.unavailable),
+      Effect.provideService(Messages, Messages.unavailable),
     ),
   );
 

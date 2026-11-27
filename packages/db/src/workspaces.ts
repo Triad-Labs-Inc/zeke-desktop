@@ -234,6 +234,11 @@ export const findWorkspaceMember = (input: {
  * 4. then `channel_members` rows, which are only inserted or deleted for
  *    people whose `workspace_members` row the write locked in step 2.
  *
+ * Sending a message (`messages.ts`) takes steps 2 and 3 for the sender
+ * alone, then reads and inserts `messages` rows of that channel only. Its
+ * insert takes a share lock on the channel row it already holds and on the
+ * author's `users` row, which no write in this package locks.
+ *
  * What a write does after these locks (inserting a new row, or renaming the
  * `workspaces` row) waits on no row that another write holds while it waits
  * for one of these. Inserting a `channel_members` row also takes a share

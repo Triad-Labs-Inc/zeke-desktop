@@ -58,14 +58,15 @@ const notInChannel = new MemberNotFound({
  * that takes a `ChannelAccess`: a channel the person can no longer see is
  * 404 `ChannelNotFound`, and a person no longer in the workspace is 404
  * `WorkspaceNotFound`, which tells the desktop app to drop the workspace.
+ * `Messages.ts` uses them too.
  */
-const channelFailures = {
+export const channelFailures = {
   ...writeFailures,
   NoChannelAccess: () => Effect.fail(channelNotFound),
 };
 
 /** The ways a write to one channel can fail. */
-type ChannelWriteFailure =
+export type ChannelWriteFailure =
   ChannelNotFound | WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable;
 
 /**
@@ -74,8 +75,8 @@ type ChannelWriteFailure =
  * implementation, and tests provide their own.
  *
  * {@link Channels.accessTo} is the channel check on the server: every route
- * that names a channel gets its `ChannelAccess` from it, and later features
- * (messages) reuse it. The rules are in `@zeke/shared/workspacePermissions`,
+ * that names a channel gets its `ChannelAccess` from it, the message routes
+ * included. The rules are in `@zeke/shared/workspacePermissions`,
  * and `@zeke/db` asks them inside each write.
  */
 export class Channels extends Context.Service<

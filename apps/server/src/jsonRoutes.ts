@@ -22,15 +22,16 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
  * failure into its answer.
  */
 
-/** A person's workspaces, members, invites and channels are theirs: no cache may keep them. */
+/** A person's workspaces, members, invites, channels and messages are theirs: no cache may keep them. */
 export const privateResponse = { headers: { "cache-control": "no-store" } };
 
 /**
- * The most body bytes read from a request. Every body is a few short
+ * The most body bytes read from a request, unless its route asks for more
+ * (`decodeJsonBody`'s `maxBodySize`). Almost every body is a few short
  * fields, so a few kilobytes is plenty; a larger body is refused before it
  * is parsed.
  */
-const maxBodySize = ByteSize.kibibytes(4);
+const defaultMaxBodySize = ByteSize.kibibytes(4);
 
 /**
  * Whether the request says its body is JSON. A charset parameter is fine.
@@ -48,11 +49,14 @@ const saysJson = (request: HttpServerRequest.HttpServerRequest) =>
 
 /**
  * Reads a JSON body and decodes it with `schema`. Any failure, a missing
- * JSON content type included, is `invalidRequest`.
+ * JSON content type and a body over `maxBodySize` included, is
+ * `invalidRequest`. Only a route whose body can be long (a message) passes
+ * a larger `maxBodySize` than the 4 KiB default.
  */
 export const decodeJsonBody = <A>(
   schema: Schema.Decoder<A>,
   invalidRequest: InvalidWorkspaceRequest,
+  options: { readonly maxBodySize?: ByteSize.ByteSize } = {},
 ) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -60,7 +64,10 @@ export const decodeJsonBody = <A>(
       return yield* invalidRequest;
     }
     return yield* HttpServerRequest.schemaBodyJson(schema).pipe(
-      Effect.provideService(HttpServerRequest.MaxBodySize, maxBodySize),
+      Effect.provideService(
+        HttpServerRequest.MaxBodySize,
+        options.maxBodySize ?? defaultMaxBodySize,
+      ),
       Effect.mapError(() => invalidRequest),
     );
   });

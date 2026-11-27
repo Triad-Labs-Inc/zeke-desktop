@@ -11,6 +11,7 @@ import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
+import { Messages } from "../src/Messages.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 
 /**
@@ -44,6 +45,7 @@ export interface TestServices {
   readonly members?: Members["Service"];
   readonly invites?: Invites["Service"];
   readonly channels?: Channels["Service"];
+  readonly messages?: Messages["Service"];
 }
 
 /**
@@ -60,6 +62,7 @@ export const makeTestHandler = (auth: Auth["Service"], services: TestServices = 
       Effect.provideService(Members, services.members ?? Members.unavailable),
       Effect.provideService(Invites, services.invites ?? Invites.unavailable),
       Effect.provideService(Channels, services.channels ?? Channels.unavailable),
+      Effect.provideService(Messages, services.messages ?? Messages.unavailable),
     ),
   );
   return (path: string, init?: RequestInit) =>
@@ -73,7 +76,7 @@ export const makeTestFetch = (auth: Auth["Service"], services: TestServices = {}
 };
 
 /**
- * Builds Better Auth, the workspace, member, invite and channel services and a
+ * Builds Better Auth, the workspace, member, invite, channel and message services and a
  * `fetch` to the Worker over them, all on the local database. `database` is
  * for `@zeke/db/testing`.
  */
@@ -86,6 +89,7 @@ export const makeSignInServer = Effect.gen(function* () {
     members: Members.fromDatabase(database),
     invites: Invites.fromDatabase(database, localServerOrigin),
     channels: Channels.fromDatabase(database),
+    messages: Messages.fromDatabase(database),
   };
   return {
     betterAuth,

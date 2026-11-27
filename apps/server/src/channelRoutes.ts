@@ -20,6 +20,7 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
+import { routeMessages } from "./messageRoutes.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
@@ -39,6 +40,8 @@ import { Workspaces } from "./Workspaces.ts";
  * - `POST channels/<channelId>/members` with `{ "userId": … }` and
  *   `DELETE channels/<channelId>/members/<userId>`: answer the
  *   `ChannelMemberList` after the change.
+ * - `GET` and `POST channels/<channelId>/messages`: the message routes, in
+ *   `messageRoutes.ts`.
  *
  * Every route that names a channel checks in this order: sign-in,
  * `Workspaces.memberOf`, `Channels.accessTo`, then the body (or the JSON
@@ -211,6 +214,9 @@ export const routeChannels = (
     return method === "POST"
       ? answerFailures(joinOrLeaveChannel(workspaceId, channelId, item))
       : undefined;
+  }
+  if (item === "messages" && rawUserId === undefined) {
+    return routeMessages(method, workspaceId, channelId);
   }
   if (item === "members") {
     if (rawUserId === undefined) {

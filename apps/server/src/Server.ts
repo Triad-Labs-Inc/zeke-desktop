@@ -11,6 +11,7 @@ import { databaseBindingName, DatabaseHyperdrive } from "./DatabaseHyperdrive.ts
 import { handleRequest } from "./handleRequest.ts";
 import { Invites } from "./Invites.ts";
 import { Members } from "./Members.ts";
+import { Messages } from "./Messages.ts";
 import { readPublicOrigin } from "./publicOrigin.ts";
 import { Workspaces } from "./Workspaces.ts";
 
@@ -60,7 +61,8 @@ const readSignInSecrets = Effect.gen(function* () {
 
 /**
  * The services that need the local Postgres, reached through Hyperdrive:
- * the health check, sign-in, workspaces, members, invites and channels.
+ * the health check, sign-in, workspaces, members, invites, channels and
+ * messages.
  *
  * The public origin (`ZEKE_PUBLIC_URL`, see `publicOrigin.ts`) is read here
  * only, so a stage without a database never binds it.
@@ -82,6 +84,7 @@ const makeLocalDatabaseServices = Effect.gen(function* () {
     members: Members.fromDatabase(database),
     invites: Invites.fromDatabase(database, publicOrigin),
     channels: Channels.fromDatabase(database),
+    messages: Messages.fromDatabase(database),
   };
 });
 
@@ -102,9 +105,9 @@ export default class Server extends Cloudflare.Worker<Server>()(
   Effect.gen(function* () {
     // Without a database the Stack neither declares nor binds the Hyperdrive
     // resource or the sign-in secrets, `/health` reports `database: "none"`,
-    // and every sign-in route answers 503, the workspace, member, invite and
-    // channel routes included.
-    const { databaseHealth, auth, workspaces, members, invites, channels } =
+    // and every sign-in route answers 503, the workspace, member, invite,
+    // channel and message routes included.
+    const { databaseHealth, auth, workspaces, members, invites, channels, messages } =
       (yield* usesLocalDatabase)
         ? yield* makeLocalDatabaseServices
         : {
@@ -114,6 +117,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
             members: Members.unavailable,
             invites: Invites.unavailable,
             channels: Channels.unavailable,
+            messages: Messages.unavailable,
           };
 
     return {
@@ -124,6 +128,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(Members, members),
         Effect.provideService(Invites, invites),
         Effect.provideService(Channels, channels),
+        Effect.provideService(Messages, messages),
       ),
     };
   }).pipe(Effect.provide(Cloudflare.Hyperdrive.ConnectBinding)),

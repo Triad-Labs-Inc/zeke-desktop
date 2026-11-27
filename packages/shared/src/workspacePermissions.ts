@@ -4,9 +4,9 @@ import type { WorkspaceRole } from "./Workspaces.ts";
 
 /**
  * Who may do what in a workspace: the one table of permissions. `@zeke/db`
- * asks these functions in every operation on members, invites and channels
- * (a write inside its transaction), so the server's answer is the rule; the desktop
- * window asks the same functions only to decide which buttons to show.
+ * asks these functions in every operation on members, invites, channels and
+ * messages (a write inside its transaction), so the server's answer is the
+ * rule; the desktop window asks the same functions only to decide which buttons to show.
  *
  * This file imports nothing at runtime (the imports above are types and are
  * erased), so the window can use it without bundling Effect.
@@ -39,6 +39,12 @@ import type { WorkspaceRole } from "./Workspaces.ts";
  *   channel but "general".
  * - Whoever created a channel, and owners and admins who are in it, rename
  *   it and remove people from it.
+ *
+ * Messages:
+ *
+ * - Whoever is in a channel reads and posts in it, guests included.
+ * - An owner, admin or member who sees a public channel without being in it
+ *   reads it, and joins it to post.
  */
 
 /**
@@ -229,6 +235,23 @@ export const canRemoveFromChannel = (input: {
   if (isGeneral && isAlwaysInGeneral(target.role)) return false;
   return runsChannel(actor);
 };
+
+/**
+ * Reading a channel's messages. Today it is the same answer as
+ * {@link canSeeChannel}: whoever is in the channel, and for a public channel
+ * anyone but a guest. It is its own rule so the two can differ later.
+ */
+export const canReadChannel = (input: {
+  readonly role: WorkspaceRole;
+  readonly visibility: ChannelVisibility;
+  readonly isInChannel: boolean;
+}) => input.isInChannel || (input.visibility === "public" && input.role !== "guest");
+
+/**
+ * Posting a message in a channel: whoever is in it, whatever their role.
+ * Someone who only sees a public channel joins it first.
+ */
+export const canPostInChannel = (input: { readonly isInChannel: boolean }) => input.isInChannel;
 
 /**
  * Whether this role may add agents to the workspace: guests may not. It is

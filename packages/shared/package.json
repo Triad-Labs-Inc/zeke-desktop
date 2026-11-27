@@ -8,6 +8,8 @@
     "./channelNames": "./src/channelNames.ts",
     "./desktopInvites": "./src/desktopInvites.ts",
     "./desktopSignIn": "./src/desktopSignIn.ts",
+    "./messageLinks": "./src/messageLinks.ts",
+    "./messageText": "./src/messageText.ts",
     "./serverOrigins": "./src/serverOrigins.ts",
     "./workspaceNames": "./src/workspaceNames.ts",
     "./workspacePermissions": "./src/workspacePermissions.ts"
