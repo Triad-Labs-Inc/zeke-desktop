@@ -7,6 +7,7 @@ import {
   Workspace,
   WorkspaceActionNotAllowed,
   WorkspaceList,
+  workspaceNameMaxLength,
   WorkspaceNotFound,
   workspacesPath,
   WorkspacesUnavailable,
@@ -48,13 +49,13 @@ const encodeWorkspacesUnavailable = HttpServerResponse.schemaJson(WorkspacesUnav
 const privateResponse = { headers: { "cache-control": "no-store" } };
 
 /**
- * The most body bytes read from a request. A name is at most 80 characters,
- * so a few kilobytes is plenty; a larger body is refused before it is parsed.
+ * The most body bytes read from a request. A name is short, so a few
+ * kilobytes is plenty; a larger body is refused before it is parsed.
  */
 const maxBodySize = ByteSize.kibibytes(4);
 
 const invalidRequest = new InvalidWorkspaceRequest({
-  message: 'Send JSON like { "name": "…" } with a name of 1 to 80 characters.',
+  message: `Send JSON like { "name": "…" } with a name of 1 to ${workspaceNameMaxLength} characters and no control characters.`,
 });
 
 /** Whether a request path belongs to the workspace routes. */

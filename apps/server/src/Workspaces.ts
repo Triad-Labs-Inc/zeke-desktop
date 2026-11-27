@@ -8,13 +8,8 @@ import {
   type WorkspaceMember,
   type WorkspaceOfMember,
 } from "@zeke/db";
-import {
-  WorkspaceActionNotAllowed,
-  WorkspaceId,
-  WorkspaceNotFound,
-  WorkspacesUnavailable,
-} from "@zeke/shared";
-import { Context, Duration, Effect, Schema } from "effect";
+import { WorkspaceActionNotAllowed, WorkspaceNotFound, WorkspacesUnavailable } from "@zeke/shared";
+import { Context, Duration, Effect } from "effect";
 import type { SignedInUser } from "./Auth.ts";
 
 /**
@@ -28,15 +23,13 @@ export const workspaceNotFound = new WorkspaceNotFound({
   message: "This workspace does not exist, or you are not a member of it.",
 });
 
-export const workspaceActionNotAllowed = new WorkspaceActionNotAllowed({
+const workspaceActionNotAllowed = new WorkspaceActionNotAllowed({
   message: "Your role in this workspace does not allow this.",
 });
 
-export const workspacesUnavailable = new WorkspacesUnavailable({
+const workspacesUnavailable = new WorkspacesUnavailable({
   message: "Workspaces are not available on this server right now.",
 });
-
-const isWorkspaceId = Schema.is(WorkspaceId);
 
 /** Logs why a workspace query failed, and reports workspaces as unavailable. */
 const logFailure = (failure: string) =>
@@ -81,10 +74,10 @@ export class Workspaces extends Context.Service<
     /**
      * Checks that the person is a member of the workspace `rawWorkspaceId`
      * names, the id exactly as the request path gave it, and returns their
-     * membership. Fails with `WorkspaceNotFound` when the id is not a
-     * workspace id (it is then never sent to Postgres), when the workspace
-     * does not exist, and when the person is not a member: the three answers
-     * are the same.
+     * membership. Fails with `WorkspaceNotFound` when the id is not shaped
+     * like a uuid (`findWorkspaceMember` then never sends it to Postgres),
+     * when the workspace does not exist, and when the person is not a
+     * member: the three answers are the same.
      */
     readonly memberOf: (
       user: SignedInUser,
@@ -131,14 +124,12 @@ export class Workspaces extends Context.Service<
         run(createWorkspace({ name, userId: user.id })).pipe(Effect.catchTags(databaseFailures)),
 
       memberOf: (user, rawWorkspaceId) =>
-        isWorkspaceId(rawWorkspaceId)
-          ? run(findWorkspaceMember({ workspaceId: rawWorkspaceId, userId: user.id })).pipe(
-              Effect.catchTags({
-                ...databaseFailures,
-                NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
-              }),
-            )
-          : Effect.fail(workspaceNotFound),
+        run(findWorkspaceMember({ workspaceId: rawWorkspaceId, userId: user.id })).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
+          }),
+        ),
 
       rename: (member, name) =>
         run(renameWorkspace(member, name)).pipe(

@@ -14,8 +14,8 @@ import {
   renameWorkspace,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
-import { users, workspaceMembers, workspaces, type WorkspaceRole } from "../src/schema.ts";
-import { deleteWorkspacesOfUserForTests } from "../src/testing.ts";
+import { users, workspaceMembers, workspaces } from "../src/schema.ts";
+import { addWorkspaceMemberForTests, deleteWorkspacesOfUserForTests } from "../src/testing.ts";
 
 /**
  * These tests use the real local Postgres, so they fail when it is down. Start
@@ -62,13 +62,6 @@ const deleteUsers = (...userIds: ReadonlyArray<string>) =>
     yield* drizzle.delete(users).where(inArray(users.id, [...userIds]));
   });
 
-/** Adds a member row straight into the private table. */
-const insertMember = (workspaceId: string, userId: string, role: WorkspaceRole) =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    yield* drizzle.insert(workspaceMembers).values({ workspaceId, userId, role });
-  });
-
 /** The stored name of a workspace, read straight from the table. */
 const storedName = (workspaceId: string) =>
   Effect.gen(function* () {
@@ -78,6 +71,17 @@ const storedName = (workspaceId: string) =>
       .from(workspaces)
       .where(eq(workspaces.id, workspaceId));
     return rows[0]?.name;
+  });
+
+/** When a workspace was last updated, read straight from the table. */
+const storedUpdatedAt = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ updatedAt: workspaces.updatedAt })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId));
+    return rows[0]?.updatedAt;
   });
 
 describe("createWorkspace", () => {
@@ -186,7 +190,7 @@ describe("listWorkspacesOf", () => {
           const first = yield* createWorkspace({ name: "First", userId: ada });
           const second = yield* createWorkspace({ name: "Second", userId: ada });
           const graces = yield* createWorkspace({ name: "Grace's", userId: grace });
-          yield* insertMember(graces.id, ada, "guest");
+          yield* addWorkspaceMemberForTests({ workspaceId: graces.id, userId: ada, role: "guest" });
 
           assert.deepStrictEqual(yield* listWorkspacesOf(ada), [
             { id: first.id, name: "First", role: "owner" },
@@ -254,16 +258,22 @@ describe("findWorkspaceMember", () => {
 
 describe("renameWorkspace", () => {
   it.live(
-    "renames for the owner",
+    "renames for the owner, and moves updated_at forward",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
           const ada = yield* insertUser("Ada");
           const created = yield* createWorkspace({ name: "Old", userId: ada });
+          const before = yield* storedUpdatedAt(created.id);
+          // `created_at` and `updated_at` have microseconds; the rename's
+          // stamp has milliseconds. Let at least one pass.
+          yield* Effect.sleep("10 millis");
           const member = yield* findWorkspaceMember({ workspaceId: created.id, userId: ada });
           const renamed = yield* renameWorkspace(member, "New");
           assert.deepStrictEqual(renamed, { id: created.id, name: "New", role: "owner" });
           assert.strictEqual(yield* storedName(created.id), "New");
+          const after = yield* storedUpdatedAt(created.id);
+          assert.isAbove(after?.getTime() ?? 0, before?.getTime() ?? Number.POSITIVE_INFINITY);
           yield* deleteUsers(ada);
         }),
       ),
@@ -281,7 +291,7 @@ describe("renameWorkspace", () => {
           for (const role of ["admin", "member", "guest"] as const) {
             const other = yield* insertUser(role);
             others.push(other);
-            yield* insertMember(created.id, other, role);
+            yield* addWorkspaceMemberForTests({ workspaceId: created.id, userId: other, role });
             const member = yield* findWorkspaceMember({ workspaceId: created.id, userId: other });
             assert.strictEqual(member.role, role);
             const error = yield* Effect.flip(renameWorkspace(member, "Taken over"));
@@ -349,7 +359,9 @@ describe("the workspace tables", () => {
         Effect.gen(function* () {
           const ada = yield* insertUser("Ada");
           const created = yield* createWorkspace({ name: "Once", userId: ada });
-          const exit = yield* Effect.exit(insertMember(created.id, ada, "member"));
+          const exit = yield* Effect.exit(
+            addWorkspaceMemberForTests({ workspaceId: created.id, userId: ada, role: "member" }),
+          );
           assert.isTrue(Exit.isFailure(exit));
           yield* deleteUsers(ada);
         }),
@@ -365,7 +377,11 @@ describe("the workspace tables", () => {
           const ada = yield* insertUser("Ada");
           const grace = yield* insertUser("Grace");
           const created = yield* createWorkspace({ name: "Team", userId: ada });
-          yield* insertMember(created.id, grace, "admin");
+          yield* addWorkspaceMemberForTests({
+            workspaceId: created.id,
+            userId: grace,
+            role: "admin",
+          });
 
           const drizzle = drizzleOf(yield* Database);
           yield* drizzle.delete(users).where(eq(users.id, ada));

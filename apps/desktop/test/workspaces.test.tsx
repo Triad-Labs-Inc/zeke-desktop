@@ -45,7 +45,7 @@ const twoAccountsWorkspaces: WorkspacesViewEncoded = {
 
 /** Each account's list with `status` and no workspaces. */
 const listsOf = (
-  statuses: ReadonlyArray<"loading" | "loaded" | "unreachable">,
+  statuses: ReadonlyArray<WorkspacesViewEncoded["accounts"][number]["status"]>,
 ): WorkspacesViewEncoded => ({
   ...emptyWorkspaces,
   accounts: statuses.map((status, index) => ({
@@ -170,16 +170,44 @@ describe("The main area", () => {
     expect(zeke.workspaceCalls).toEqual([{ name: "refreshWorkspaces", arguments: [] }]);
   });
 
-  it("checks the accounts again too when one could not be reached", async () => {
+  it("says why, never the create screen, when an empty list's account is not confirmed", async () => {
+    // Ada's list loaded empty earlier; then her account could not be checked.
     const zeke = stubZeke({
       view: { ...emptyView, accounts: [{ ...adaAccount, status: "unreachable" }] },
-      workspaces: listsOf(["unreachable"]),
+      workspaces: listsOf(["unconfirmed"]),
+      answerWorkspaces: { refreshWorkspaces: listsOf(["loaded"]) },
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Try again" }));
-    expect(zeke.calls).toEqual([{ name: "checkAccounts" }]);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Zeke could not confirm your account with the server, so it cannot show or create workspaces yet.",
+    );
+    expect(screen.queryByRole("heading", { name: "Create a workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create" })).toBeNull();
+    // The main process decides to check the account again; the window only asks.
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(zeke.calls).toEqual([]);
     expect(zeke.workspaceCalls).toEqual([{ name: "refreshWorkspaces", arguments: [] }]);
+    act(() => zeke.push(oneAccount));
+    expect(await screen.findByRole("heading", { name: "Create a workspace" })).toBeTruthy();
+  });
+
+  it("offers Try again when the main process did not answer the first ask", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const zeke = stubZeke({
+      view: oneAccount,
+      getWorkspaces: () => Promise.reject(new Error("No handler")),
+      answerWorkspaces: { refreshWorkspaces: listsOf(["loaded"]) },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Zeke could not load your workspaces.",
+    );
+    expect(screen.queryByText("Loading your workspaces…")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(zeke.workspaceCalls).toEqual([{ name: "refreshWorkspaces", arguments: [] }]);
+    expect(await screen.findByRole("heading", { name: "Create a workspace" })).toBeTruthy();
   });
 
   it("does not paint a slow first answer over a newer pushed view", async () => {

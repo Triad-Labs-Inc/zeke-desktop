@@ -1,5 +1,5 @@
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
-import { selectedWorkspace } from "../lib/workspaces.ts";
+import { findSelectedEntry } from "../lib/workspaces.ts";
 import { RenameWorkspaceButton } from "./workspaces.tsx";
 
 /**
@@ -7,7 +7,7 @@ import { RenameWorkspaceButton } from "./workspaces.tsx";
  * its owner. Channels come later, below it.
  */
 export function Sidebar({ workspaces }: { workspaces: WorkspacesController }) {
-  const selected = selectedWorkspace(workspaces.view);
+  const selected = findSelectedEntry(workspaces.view);
   return (
     <aside
       aria-label="Workspace"

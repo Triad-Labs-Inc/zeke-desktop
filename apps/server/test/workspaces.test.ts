@@ -216,7 +216,7 @@ describe("the workspace isolation rule", () => {
 
 describe("workspace request bodies", () => {
   it.live(
-    "trim the name, and refuse empty, blank and too long names",
+    "trim the name, and refuse empty, blank and too long names, and control characters",
     () =>
       Effect.gen(function* () {
         const { betterAuth, database, fetch } = yield* makeSignInServer;
@@ -242,7 +242,9 @@ describe("workspace request bodies", () => {
         );
         assert.strictEqual((yield* expectJson(accepted, 200, Workspace)).name, longest);
 
-        for (const name of ["", "   ", `${longest}a`]) {
+        // A control character inside the name is refused with 400, never
+        // passed on to Postgres, which cannot store NUL and would fail with 503.
+        for (const name of ["", "   ", `${longest}a`, "a\u0000b", "Analytical\nEngines"]) {
           for (const [method, path] of [
             ["POST", workspacesPath],
             ["PATCH", workspacePath(adas.id)],

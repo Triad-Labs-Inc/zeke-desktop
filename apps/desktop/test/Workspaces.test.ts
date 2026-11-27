@@ -11,6 +11,7 @@ import {
   makeWorld,
   requestUrl,
   sealForTest,
+  settle,
   type TestWorld,
   waitForView,
 } from "./accountsFakes.ts";
@@ -23,6 +24,16 @@ import {
 } from "./workspacesFakes.ts";
 
 type Services = Workspaces | Accounts;
+
+/**
+ * Gives answers released by a test, and the work they start, time to
+ * arrive, for checks that something did not happen.
+ */
+const letBackgroundWorkRun = Effect.gen(function* () {
+  for (let round = 0; round < 5; round += 1) {
+    yield* settle;
+  }
+});
 
 const noneLoading = (view: WorkspacesView) =>
   view.accounts.every((account) => account.status !== "loading");
@@ -94,29 +105,32 @@ const failWorkspaceRoutes = (world: TestWorld, status: number, tokens?: Readonly
 };
 
 /**
- * Holds the first `count` GET requests to `path` that carry `token` until
- * `release` is called.
+ * Lets the fake server act on the first `method` request to the workspace
+ * routes at once, then holds its answer back until `release` is called, as
+ * a slow network would after the server has already acted.
  */
-const holdRequestsOf = (
-  world: TestWorld,
-  path: string,
-  token: string,
-  count = Number.POSITIVE_INFINITY,
-) => {
+const holdAnswer = (world: TestWorld, method: "POST" | "PATCH") => {
   const answering = world.server.answer;
   const release = Promise.withResolvers<void>();
   let held = 0;
   world.server.answer = async (input, init) => {
-    const isGet = requestUrl(input).pathname === path && init?.method === "GET";
-    const bearer = new Headers(init?.headers).get("authorization");
-    if (isGet && bearer === `Bearer ${token}` && held < count) {
+    const response = await answering(input, init);
+    if (
+      held === 0 &&
+      init?.method === method &&
+      requestUrl(input).pathname.startsWith("/api/workspaces")
+    ) {
       held += 1;
       await release.promise;
     }
-    return answering(input, init);
+    return response;
   };
   return { release: () => release.resolve(), held: () => held };
 };
+
+/** The newest session token the fake server issued for `user`. */
+const newestToken = (world: TestWorld, user: typeof ada) =>
+  [...world.server.sessions].filter(([, owner]) => owner === user).at(-1)?.[0] ?? "";
 
 /** Starts a sign-in and finishes it as `user`, the way the browser would. */
 const signIn = (world: TestWorld, accounts: Accounts["Service"], user: typeof ada) =>
@@ -201,8 +215,8 @@ describe("Which token is used", () => {
       world.server.mode = "down";
       const view = yield* run(world, makeWorkspacesWorld(), (workspaces) => workspaces.view);
       assert.deepStrictEqual(view.accounts, [
-        { accountId: ada.id, status: "unreachable", workspaces: [] },
-        { accountId: grace.id, status: "unreachable", workspaces: [] },
+        { accountId: ada.id, status: "unconfirmed", workspaces: [] },
+        { accountId: grace.id, status: "unconfirmed", workspaces: [] },
       ]);
       assert.deepStrictEqual(workspaceBearers(world), []);
     }),
@@ -244,13 +258,13 @@ describe("Following the accounts", () => {
         Effect.gen(function* () {
           const loadsBefore = workspaceBearers(world).length;
           // Both checks of this round fail; later ones get through.
-          const checks = holdRequests(world, "/api/me", 2);
+          const checks = holdRequests(world, "/api/me", { count: 2 });
           const checking = yield* Effect.forkChild(accounts.checkAccounts);
           yield* waitForView((view) => view.accounts.every((a) => a.status === "checking"));
           const whileChecking = yield* workspaces.view;
           assert.deepStrictEqual(whileChecking.accounts[0], {
             accountId: ada.id,
-            status: "loaded",
+            status: "unconfirmed",
             workspaces: [{ id: engine, name: "Analytical Engine", role: "owner" }],
           });
           assert.deepStrictEqual(whileChecking.selected, {
@@ -268,6 +282,54 @@ describe("Following the accounts", () => {
           // Once confirmed again, the lists are loaded again.
           yield* accounts.checkAccounts;
           yield* waitForWorkspaces(() => workspaceBearers(world).length === loadsBefore + 2);
+        }),
+      );
+    }),
+  );
+});
+
+describe("Accounts changes that finish out of order", () => {
+  it.effect("the last change to run applies the newest accounts, not its own snapshot", () =>
+    Effect.gen(function* () {
+      const { world } = signedInWorld();
+      yield* run(world, makeWorkspacesWorld(), (workspaces, accounts) =>
+        Effect.gen(function* () {
+          // A check round whose change is held while it tells the window,
+          // and whose checks do not answer yet.
+          const checks = holdRequests(world, "/api/me");
+          const gate = Promise.withResolvers<void>();
+          let paused = false;
+          world.listener.pauseWhen = (view) => {
+            if (paused || !view.accounts.every((account) => account.status === "checking")) {
+              return undefined;
+            }
+            paused = true;
+            return gate.promise;
+          };
+          const checking = yield* Effect.forkChild(accounts.checkAccounts);
+          yield* waitForView(() => paused);
+
+          // Grace signs out meanwhile; that change finishes first.
+          yield* accounts.signOut(grace.id);
+          assert.deepStrictEqual(
+            (yield* workspaces.view).accounts.map((account) => account.accountId),
+            [ada.id],
+          );
+
+          // The held change, made while Grace was still here, finishes last.
+          gate.resolve();
+          yield* letBackgroundWorkRun;
+          assert.deepStrictEqual(
+            (yield* workspaces.view).accounts.map((account) => account.accountId),
+            [ada.id],
+          );
+
+          checks.release();
+          yield* Fiber.join(checking);
+          assert.deepStrictEqual(
+            (yield* workspaces.view).accounts.map((account) => account.accountId),
+            [ada.id],
+          );
         }),
       );
     }),
@@ -339,7 +401,7 @@ describe("A failure is not 'no workspaces'", () => {
           assert.include(world.file.contents ?? "", sealForTest(adaToken));
           // The refused token is not loaded again by itself.
           const adaLoads = workspaceBearers(world).filter((b) => b === `Bearer ${adaToken}`).length;
-          yield* waitForWorkspaces(() => true);
+          yield* letBackgroundWorkRun;
           assert.strictEqual(
             workspaceBearers(world).filter((b) => b === `Bearer ${adaToken}`).length,
             adaLoads,
@@ -375,7 +437,7 @@ describe("Late answers", () => {
   it.effect("an answer for an account that signed out meanwhile changes nothing", () =>
     Effect.gen(function* () {
       const { world, adaToken } = signedInWorld();
-      const adaList = holdRequestsOf(world, "/api/workspaces", adaToken);
+      const adaList = holdRequests(world, "/api/workspaces", { token: adaToken });
       const view = yield* Effect.gen(function* () {
         const accounts = yield* Accounts;
         const workspaces = yield* Workspaces;
@@ -386,8 +448,7 @@ describe("Late answers", () => {
         assert.strictEqual(published, 1);
         adaList.release();
         // Let the late answer arrive.
-        yield* waitForWorkspaces(() => true);
-        yield* waitForWorkspaces(() => true);
+        yield* letBackgroundWorkRun;
         return yield* workspaces.view;
       }).pipe(Effect.provide(workspacesLayer(world, makeWorkspacesWorld())));
       assert.deepStrictEqual(
@@ -400,7 +461,7 @@ describe("Late answers", () => {
   it.effect("of two loads of the same account, the later one's answer stands", () =>
     Effect.gen(function* () {
       const { world, adaToken } = signedInWorld();
-      const firstLoad = holdRequestsOf(world, "/api/workspaces", adaToken, 1);
+      const firstLoad = holdRequests(world, "/api/workspaces", { count: 1, token: adaToken });
       const view = yield* Effect.gen(function* () {
         const workspaces = yield* Workspaces;
         yield* waitForWorkspaces(() => firstLoad.held() === 1);
@@ -413,8 +474,7 @@ describe("Late answers", () => {
         engine.name = "Older";
         const published = (yield* workspaces.view).accounts;
         firstLoad.release();
-        yield* waitForWorkspaces(() => true);
-        yield* waitForWorkspaces(() => true);
+        yield* letBackgroundWorkRun;
         assert.deepStrictEqual((yield* workspaces.view).accounts, published);
         return yield* workspaces.view;
       }).pipe(Effect.provide(workspacesLayer(world, makeWorkspacesWorld())));
@@ -548,6 +608,110 @@ describe("Create and rename", () => {
     }),
   );
 
+  it.effect(
+    "a rename answered 404 after the token was replaced reloads nothing with the old one",
+    () =>
+      Effect.gen(function* () {
+        const { world, graceToken, compilers } = signedInWorld();
+        yield* run(world, makeWorkspacesWorld(), (workspaces, accounts) =>
+          Effect.gen(function* () {
+            // Grace was removed from Compilers on the server.
+            world.server.workspaces[1]?.roles.delete(grace.id);
+            const answer = holdAnswer(world, "PATCH");
+            const renaming = yield* Effect.forkChild(
+              workspaces.rename(grace.id, compilers, "Compilers 2"),
+            );
+            yield* waitForWorkspaces(() => answer.held() === 1);
+
+            // Grace signs in again meanwhile, with a new token, whose list loads.
+            yield* signIn(world, accounts, grace);
+            const newToken = newestToken(world, grace);
+            assert.notStrictEqual(newToken, graceToken);
+            yield* waitForWorkspaces(
+              (view) => workspaceBearers(world).includes(`Bearer ${newToken}`) && noneLoading(view),
+            );
+            const loadsBefore = workspaceBearers(world).length;
+
+            answer.release();
+            yield* Fiber.join(renaming);
+            yield* letBackgroundWorkRun;
+            const view = yield* workspaces.view;
+            assert.strictEqual(view.notice, notices.gone);
+            // Nothing was sent with the token Accounts has forgotten.
+            assert.notInclude(workspaceBearers(world).slice(loadsBefore), `Bearer ${graceToken}`);
+            assert.deepStrictEqual(view.accounts[1], {
+              accountId: grace.id,
+              status: "loaded",
+              workspaces: [],
+            });
+          }),
+        );
+      }),
+  );
+
+  it.effect("a create answered after the account signed out is not shown or remembered", () =>
+    Effect.gen(function* () {
+      const { world, compilers } = signedInWorld();
+      const workspacesWorld = makeWorkspacesWorld();
+      const view = yield* run(world, workspacesWorld, (workspaces, accounts) =>
+        Effect.gen(function* () {
+          const answer = holdAnswer(world, "POST");
+          const creating = yield* Effect.forkChild(workspaces.create(ada.id, "Babbage"));
+          yield* waitForWorkspaces(() => answer.held() === 1);
+          yield* accounts.signOut(ada.id);
+          answer.release();
+          yield* Fiber.join(creating);
+          yield* letBackgroundWorkRun;
+          return yield* workspaces.view;
+        }),
+      );
+      assert.deepStrictEqual(
+        view.accounts.map((account) => account.accountId),
+        [grace.id],
+      );
+      assert.deepStrictEqual(view.selected, { accountId: grace.id, workspaceId: compilers });
+      assert.strictEqual(workspacesWorld.selection.writes, 0);
+    }),
+  );
+
+  it.effect("a create answered after the token was replaced is left to the new token's load", () =>
+    Effect.gen(function* () {
+      const { world, adaToken } = signedInWorld();
+      const workspacesWorld = makeWorkspacesWorld();
+      const view = yield* run(world, workspacesWorld, (workspaces, accounts) =>
+        Effect.gen(function* () {
+          const answer = holdAnswer(world, "POST");
+          const creating = yield* Effect.forkChild(workspaces.create(ada.id, "Babbage"));
+          yield* waitForWorkspaces(() => answer.held() === 1);
+
+          // Ada signs in again meanwhile; the new token's load already
+          // sees the workspace the server created.
+          yield* signIn(world, accounts, ada);
+          const newToken = newestToken(world, ada);
+          yield* waitForWorkspaces(
+            (current) =>
+              workspaceBearers(world).includes(`Bearer ${newToken}`) && noneLoading(current),
+          );
+          const loadsBefore = workspaceBearers(world).length;
+
+          answer.release();
+          yield* Fiber.join(creating);
+          yield* letBackgroundWorkRun;
+          assert.notInclude(workspaceBearers(world).slice(loadsBefore), `Bearer ${adaToken}`);
+          return yield* workspaces.view;
+        }),
+      );
+      assert.deepStrictEqual(
+        view.accounts[0]?.workspaces.map((workspace) => workspace.name),
+        ["Analytical Engine", "Babbage"],
+      );
+      assert.isNull(view.notice);
+      // The answer came for a token the account no longer holds, so it is
+      // not taken as the person's choice.
+      assert.strictEqual(workspacesWorld.selection.writes, 0);
+    }),
+  );
+
   it.effect("sends nothing for an account that is not signed in", () =>
     Effect.gen(function* () {
       const { world, adaToken } = signedInWorld();
@@ -576,7 +740,7 @@ describe("The selection", () => {
       assert.strictEqual(selection.writes, 1);
 
       // The next run: Grace's check is slow, Ada's list arrives first.
-      const graceCheck = holdRequestsOf(world, "/api/me", graceToken, 1);
+      const graceCheck = holdRequests(world, "/api/me", { count: 1, token: graceToken });
       const view = yield* Effect.gen(function* () {
         yield* waitForView(() => graceCheck.held() === 1);
         yield* waitForWorkspaces((current) =>
@@ -672,6 +836,9 @@ describe("The selection", () => {
   );
 });
 
+const checkCount = (world: TestWorld) =>
+  world.server.requests.filter((request) => request.path === "/api/me").length;
+
 describe("Refresh", () => {
   it.effect("loads every signed-in account's list again, each with its own token", () =>
     Effect.gen(function* () {
@@ -679,8 +846,11 @@ describe("Refresh", () => {
       yield* run(world, makeWorkspacesWorld(), (workspaces) =>
         Effect.gen(function* () {
           const before = workspaceBearers(world).length;
+          const checksBefore = checkCount(world);
           world.server.addWorkspace("Notes", [[ada, "member"]]);
           yield* workspaces.refresh;
+          // Both accounts were confirmed, so neither was checked again.
+          assert.strictEqual(checkCount(world), checksBefore);
           assert.sameMembers(workspaceBearers(world).slice(before), [
             `Bearer ${adaToken}`,
             `Bearer ${graceToken}`,
@@ -689,6 +859,37 @@ describe("Refresh", () => {
             (yield* workspaces.view).accounts[0]?.workspaces.map((workspace) => workspace.name),
             ["Analytical Engine", "Notes"],
           );
+        }),
+      );
+    }),
+  );
+
+  it.effect("checks an account the server has not confirmed, then loads, before it returns", () =>
+    Effect.gen(function* () {
+      const { world, engine } = signedInWorld();
+      world.server.mode = "down";
+      yield* run(world, makeWorkspacesWorld(), (workspaces, accounts) =>
+        Effect.gen(function* () {
+          assert.deepStrictEqual(
+            (yield* workspaces.view).accounts.map((account) => account.status),
+            ["unconfirmed", "unconfirmed"],
+          );
+          world.server.mode = "up";
+          const checksBefore = checkCount(world);
+          yield* workspaces.refresh;
+          assert.strictEqual(checkCount(world), checksBefore + 2);
+          assert.deepStrictEqual(
+            (yield* accounts.view).accounts.map((account) => account.status),
+            ["signed-in", "signed-in"],
+          );
+          const view = yield* workspaces.view;
+          assert.deepStrictEqual(
+            view.accounts.map((account) => account.status),
+            ["loaded", "loaded"],
+          );
+          assert.deepStrictEqual(view.accounts[0]?.workspaces, [
+            { id: engine, name: "Analytical Engine", role: "owner" },
+          ]);
         }),
       );
     }),

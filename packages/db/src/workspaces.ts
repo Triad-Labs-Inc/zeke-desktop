@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, sql } from "drizzle-orm";
+import { and, asc, eq, exists } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database, DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
 import { type WorkspaceRole, workspaceMembers, workspaces } from "./schema.ts";
@@ -201,28 +201,32 @@ export const renameWorkspace = (
       return yield* new WorkspaceRoleNotAllowed();
     }
     const drizzle = drizzleOf(yield* Database);
-    const [workspace] = yield* drizzle
-      .update(workspaces)
-      .set({ name, updatedAt: sql`now()` })
-      .where(
-        and(
-          eq(workspaces.id, member.workspaceId),
-          exists(
-            drizzle
-              .select({ userId: workspaceMembers.userId })
-              .from(workspaceMembers)
-              .where(
-                and(
-                  eq(workspaceMembers.workspaceId, member.workspaceId),
-                  eq(workspaceMembers.userId, member.userId),
-                  eq(workspaceMembers.role, "owner"),
+    const [workspace] = yield* (
+      drizzle
+        .update(workspaces)
+        // `updated_at` is stamped by the column's `$onUpdate`, with this
+        // process's clock.
+        .set({ name })
+        .where(
+          and(
+            eq(workspaces.id, member.workspaceId),
+            exists(
+              drizzle
+                .select({ userId: workspaceMembers.userId })
+                .from(workspaceMembers)
+                .where(
+                  and(
+                    eq(workspaceMembers.workspaceId, member.workspaceId),
+                    eq(workspaceMembers.userId, member.userId),
+                    eq(workspaceMembers.role, "owner"),
+                  ),
                 ),
-              ),
+            ),
           ),
-        ),
-      )
-      .returning({ id: workspaces.id, name: workspaces.name })
-      .pipe(Effect.mapError(toDatabaseError));
+        )
+        .returning({ id: workspaces.id, name: workspaces.name })
+        .pipe(Effect.mapError(toDatabaseError))
+    );
     if (workspace === undefined) {
       return yield* new NotAWorkspaceMember();
     }

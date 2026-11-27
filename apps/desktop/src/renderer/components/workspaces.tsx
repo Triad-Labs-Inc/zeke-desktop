@@ -1,18 +1,16 @@
 import { PencilIcon, PlusIcon } from "lucide-react";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useState } from "react";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
 import {
   type AccountWorkspace,
   allWorkspaces,
+  findSelectedEntry,
   initialOf,
-  selectedWorkspace,
   signedInAccounts,
 } from "../lib/workspaces.ts";
-import { workspaceNameMaxLength } from "@zeke/shared/workspaceNames";
-import { Notice } from "./sign-in.tsx";
-import { CreateWorkspaceForm } from "./workspace-form.tsx";
+import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   Dialog,
@@ -24,9 +22,12 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "./ui/dialog.tsx";
-import { Input } from "./ui/input.tsx";
-import { Label } from "./ui/label.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
+import {
+  CreateWorkspaceForm,
+  createWorkspaceDescription,
+  WorkspaceNameField,
+} from "./workspace-form.tsx";
 
 interface Controllers {
   accounts: AccountsController;
@@ -40,7 +41,7 @@ interface Controllers {
  */
 export function WorkspaceRailList({ accounts, workspaces }: Controllers) {
   const entries = allWorkspaces(workspaces.view);
-  const selected = selectedWorkspace(workspaces.view);
+  const selected = findSelectedEntry(workspaces.view);
   // With several accounts, the tooltip also says which account a workspace is reached through.
   const showEmail = signedInAccounts(accounts.view).length > 1;
   if (entries.length === 0) {
@@ -145,9 +146,7 @@ export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Create a workspace</DialogTitle>
-          <DialogDescription>
-            A place for your team and its agents. You can rename it later.
-          </DialogDescription>
+          <DialogDescription>{createWorkspaceDescription}</DialogDescription>
         </DialogHeader>
         <CreateWorkspaceForm
           accounts={accounts}
@@ -171,7 +170,6 @@ export function RenameWorkspaceButton({
   const [name, setName] = useState(entry.workspace.name);
   const [submitted, setSubmitted] = useState(false);
   const [pending, setPending] = useState(false);
-  const nameId = useId();
 
   const changeOpen = (next: boolean) => {
     if (next) {
@@ -226,16 +224,7 @@ export function RenameWorkspaceButton({
           <DialogDescription>Everyone in the workspace sees the new name.</DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor={nameId}>Workspace name</Label>
-            <Input
-              id={nameId}
-              value={name}
-              onValueChange={(value) => setName(value)}
-              maxLength={workspaceNameMaxLength}
-              autoComplete="off"
-            />
-          </div>
+          <WorkspaceNameField value={name} onChange={setName} />
           {submitted ? <Notice text={workspaces.notice} /> : null}
           <DialogFooter>
             <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>

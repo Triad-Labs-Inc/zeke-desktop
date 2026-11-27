@@ -43,6 +43,26 @@ describe("WorkspaceName", () => {
     }),
   );
 
+  it.effect("refuses a control character inside the name", () =>
+    Effect.gen(function* () {
+      for (const name of [
+        "a\u0000b",
+        "a\nb",
+        "a\r\nb",
+        "a\tb",
+        "a\u001fb",
+        "a\u007fb",
+        "a\u009fb",
+      ]) {
+        yield* fails(decodeName(name));
+      }
+      // Around the name, tabs and line breaks are spaces, and trimmed away.
+      assert.strictEqual(yield* decodeName("\tAcme\n"), "Acme");
+      // Printable characters just past the control ranges are fine.
+      assert.strictEqual(yield* decodeName("a\u00a0b é 😀"), "a\u00a0b é 😀");
+    }),
+  );
+
   it.effect("is trimmed inside a request body", () =>
     Effect.gen(function* () {
       // As the server gets it: JSON of unknown shape.

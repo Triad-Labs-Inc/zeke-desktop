@@ -198,13 +198,14 @@ export class Accounts extends Context.Service<
      */
     readonly signedInSessions: Effect.Effect<ReadonlyArray<SignedInSession>>;
     /**
-     * Calls `follower` after every change, right after the window is told,
-     * with the same view. For main-process services that follow the
-     * accounts, such as the workspaces, which `Accounts` must not depend
-     * on. `follower` runs inside the change, so it must not wait for the
+     * Runs `follower` after every change, right after the window is told.
+     * For main-process services that follow the accounts, such as the
+     * workspaces, which `Accounts` must not depend on. Changes can finish
+     * in any order, so `follower` reads `view` and `signedInSessions`
+     * itself. It runs inside the change, so it must not wait for the
      * server; it forks such work instead.
      */
-    follow(follower: (view: AccountsView) => Effect.Effect<void>): Effect.Effect<void>;
+    follow(follower: Effect.Effect<void>): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Accounts") {
   static readonly layer = (settings: AccountsSettings) =>
@@ -226,9 +227,7 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
       notice: null,
     });
     const checks = yield* Ref.make<AccountChecks>(noChecks);
-    const followers = yield* Ref.make<ReadonlyArray<(view: AccountsView) => Effect.Effect<void>>>(
-      [],
-    );
+    const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
     // Starting, cancelling, finishing and expiring a sign-in run one at a time.
     const signInLock = yield* Semaphore.make(1);
 
@@ -255,7 +254,7 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
       const current = yield* view;
       yield* listener.changed(current);
       for (const follower of yield* Ref.get(followers)) {
-        yield* follower(current);
+        yield* follower;
       }
     });
 

@@ -1,8 +1,6 @@
 import type { AccountsViewEncoded } from "@zeke/shared";
-import { useCallback, useEffect, useRef, useState } from "react";
-
-/** Shown when the main process does not answer at all. */
-const noAnswer = "Zeke could not do that. Try again.";
+import { useCallback } from "react";
+import { useMainProcessView } from "./useMainProcessView.ts";
 
 export interface AccountsController {
   /** The main process's latest view; `undefined` until it first answers. */
@@ -16,57 +14,23 @@ export interface AccountsController {
   readonly act: (call: () => Promise<AccountsViewEncoded>) => Promise<void>;
 }
 
+const getAccounts = () => window.zeke.getAccounts();
+const onAccountsChanged = (listener: (view: AccountsViewEncoded) => void) =>
+  window.zeke.onAccountsChanged(listener);
+
 /**
- * The accounts and sign-in state from the main process. It asks once, then
- * follows the views the main process pushes, so a sign-in that finishes in
- * the browser shows up without polling. The window never sees a token.
- *
- * A pushed view is always the newest. An answer to a call was made when the
- * call finished in the main process, so it is shown only if no push arrived
- * while the call was running; otherwise a slow answer could paint an older
- * view over a newer push.
+ * The accounts and sign-in state from the main process (see
+ * `useMainProcessView`). The window never sees a token.
  */
 export function useAccounts(): AccountsController {
-  const [view, setView] = useState<AccountsViewEncoded>();
-  const [failed, setFailed] = useState(false);
-  const pushCount = useRef(0);
-
-  useEffect(() => {
-    let active = true;
-    const stop = window.zeke.onAccountsChanged((next) => {
-      pushCount.current += 1;
-      setView(next);
-      setFailed(false);
-    });
-    const pushesBefore = pushCount.current;
-    window.zeke.getAccounts().then(
-      (first) => {
-        if (active && pushCount.current === pushesBefore) setView(first);
-      },
-      (error: unknown) => {
-        console.error("Could not get the accounts", error);
-        if (active) setFailed(true);
-      },
-    );
-    return () => {
-      active = false;
-      stop();
-    };
-  }, []);
-
-  const act = useCallback(async (call: () => Promise<AccountsViewEncoded>) => {
-    const pushesBefore = pushCount.current;
-    try {
-      const next = await call();
-      if (pushCount.current === pushesBefore) setView(next);
-      setFailed(false);
-    } catch (error) {
-      console.error("An account action failed", error);
-      setFailed(true);
-    }
-  }, []);
-
-  return { view, notice: failed ? noAnswer : (view?.notice ?? null), act };
+  const { view, notice, act } = useMainProcessView("accounts", getAccounts, onAccountsChanged);
+  const actOnAccounts = useCallback(
+    async (call: () => Promise<AccountsViewEncoded>) => {
+      await act(call);
+    },
+    [act],
+  );
+  return { view, notice, act: actOnAccounts };
 }
 
 /** Whether any account can be used now: it has a sign-in the app holds. */

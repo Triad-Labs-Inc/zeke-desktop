@@ -20,12 +20,16 @@ export type WorkspaceId = typeof WorkspaceId.Type;
 /**
  * A workspace name as people type it. Decoding trims the spaces around it,
  * then requires 1 to {@link workspaceNameMaxLength} characters, so a name of
- * only spaces is refused. The server decodes every name it receives with
- * this, whatever the desktop app checked first.
+ * only spaces is refused. A control character (Unicode category Cc, such as
+ * NUL, a tab or a line break) is refused anywhere in the name: Postgres
+ * cannot store NUL, and the others have no place in a one-line name. The
+ * server decodes every name it receives with this, whatever the desktop app
+ * checked first.
  */
 export const WorkspaceName = Schema.Trim.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(workspaceNameMaxLength),
+  Schema.isPattern(/^\P{Cc}*$/u),
 );
 
 /**

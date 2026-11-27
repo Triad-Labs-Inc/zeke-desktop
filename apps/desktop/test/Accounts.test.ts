@@ -448,7 +448,7 @@ describe("Answers that arrive late", () => {
   it.effect("an older check's profile does not overwrite a newer one", () =>
     Effect.gen(function* () {
       const { world, adaToken } = signedInWorld();
-      const firstCheck = holdRequests(world, "/api/me", 1);
+      const firstCheck = holdRequests(world, "/api/me", { count: 1 });
       const view = yield* Effect.gen(function* () {
         const accounts = yield* Accounts;
         yield* waitForView(() => firstCheck.held() === 1);
@@ -467,7 +467,7 @@ describe("Answers that arrive late", () => {
     Effect.gen(function* () {
       for (const how of ["answer", "fail"] as const) {
         const { world, adaToken } = signedInWorld();
-        const check = holdRequests(world, "/api/me", 1);
+        const check = holdRequests(world, "/api/me", { count: 1 });
         const view = yield* Effect.gen(function* () {
           const accounts = yield* Accounts;
           yield* waitForView(() => check.held() === 1);
@@ -487,7 +487,7 @@ describe("Answers that arrive late", () => {
     Effect.gen(function* () {
       const { world } = signedInWorld();
       // The check at start-up hangs, then fails; a second check answers.
-      const firstCheck = holdRequests(world, "/api/me", 1);
+      const firstCheck = holdRequests(world, "/api/me", { count: 1 });
       const view = yield* Effect.gen(function* () {
         const accounts = yield* Accounts;
         yield* waitForView(() => firstCheck.held() === 1);
@@ -507,7 +507,7 @@ describe("Answers that arrive late", () => {
   it.effect("an older 401 after a newer 503 for the same token signs the account out", () =>
     Effect.gen(function* () {
       const { world, adaToken } = signedInWorld();
-      const firstCheck = holdRequests(world, "/api/me", 1);
+      const firstCheck = holdRequests(world, "/api/me", { count: 1 });
       const view = yield* Effect.gen(function* () {
         const accounts = yield* Accounts;
         yield* waitForView(() => firstCheck.held() === 1);
@@ -583,7 +583,7 @@ describe("A token that answers for someone else", () => {
           { ...ada, encryptedToken: sealForTest(graceToken) },
         ],
       });
-      const firstFour = holdRequests(world, "/api/me", 4);
+      const firstFour = holdRequests(world, "/api/me", { count: 4 });
       const view = yield* Effect.gen(function* () {
         const accounts = yield* Accounts;
         yield* waitForView(() => firstFour.held() === 4);
@@ -653,7 +653,7 @@ describe("Signing out", () => {
   it.effect("removes the account when a 401 drops its token while the sign-out waits", () =>
     Effect.gen(function* () {
       const { world, adaToken } = signedInWorld();
-      const check = holdRequests(world, "/api/me", 1);
+      const check = holdRequests(world, "/api/me", { count: 1 });
       const signOutRequests = holdRequests(world, "/api/auth/sign-out");
       const view = yield* Effect.gen(function* () {
         const accounts = yield* Accounts;

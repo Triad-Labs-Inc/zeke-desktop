@@ -1,8 +1,6 @@
 import type { WorkspacesViewEncoded } from "@zeke/shared";
-import { useCallback, useEffect, useRef, useState } from "react";
-
-/** Shown when the main process does not answer at all. */
-const noAnswer = "Zeke could not do that. Try again.";
+import { useCallback } from "react";
+import { useMainProcessView } from "./useMainProcessView.ts";
 
 export interface WorkspacesController {
   /** The main process's latest view; `undefined` until it first answers. */
@@ -18,53 +16,23 @@ export interface WorkspacesController {
   readonly act: (call: () => Promise<WorkspacesViewEncoded>) => Promise<boolean>;
 }
 
-/**
- * The workspaces from the main process, like `useAccounts`: it asks once,
- * then follows the views the main process pushes. A slow answer to a call
- * is shown only if no push arrived while the call was running, so it never
- * paints an older view over a newer push.
- */
+const getWorkspaces = () => window.zeke.getWorkspaces();
+const onWorkspacesChanged = (listener: (view: WorkspacesViewEncoded) => void) =>
+  window.zeke.onWorkspacesChanged(listener);
+
+/** The workspaces from the main process (see `useMainProcessView`). */
 export function useWorkspaces(): WorkspacesController {
-  const [view, setView] = useState<WorkspacesViewEncoded>();
-  const [failed, setFailed] = useState(false);
-  const pushCount = useRef(0);
-
-  useEffect(() => {
-    let active = true;
-    const stop = window.zeke.onWorkspacesChanged((next) => {
-      pushCount.current += 1;
-      setView(next);
-      setFailed(false);
-    });
-    const pushesBefore = pushCount.current;
-    window.zeke.getWorkspaces().then(
-      (first) => {
-        if (active && pushCount.current === pushesBefore) setView(first);
-      },
-      (error: unknown) => {
-        console.error("Could not get the workspaces", error);
-        if (active) setFailed(true);
-      },
-    );
-    return () => {
-      active = false;
-      stop();
-    };
-  }, []);
-
-  const act = useCallback(async (call: () => Promise<WorkspacesViewEncoded>) => {
-    const pushesBefore = pushCount.current;
-    try {
-      const next = await call();
-      if (pushCount.current === pushesBefore) setView(next);
-      setFailed(false);
-      return next.notice === null;
-    } catch (error) {
-      console.error("A workspace action failed", error);
-      setFailed(true);
-      return false;
-    }
-  }, []);
-
-  return { view, notice: failed ? noAnswer : (view?.notice ?? null), act };
+  const { view, notice, act } = useMainProcessView(
+    "workspaces",
+    getWorkspaces,
+    onWorkspacesChanged,
+  );
+  const actOnWorkspaces = useCallback(
+    async (call: () => Promise<WorkspacesViewEncoded>) => {
+      const next = await act(call);
+      return next !== undefined && next.notice === null;
+    },
+    [act],
+  );
+  return { view, notice, act: actOnWorkspaces };
 }

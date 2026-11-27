@@ -362,14 +362,28 @@ export const makeFakeBrowser = () => {
   return Object.assign(browser, { layer });
 };
 
-/** Collects every view the window would have been sent. */
+/**
+ * Collects every view the window would have been sent. A test can set
+ * `pauseWhen` to hold one change in the middle of telling the window,
+ * until the returned promise settles, so another change can overtake it.
+ */
 export const makeFakeListener = () => {
   const views: Array<AccountsView> = [];
+  const listener = Object.assign(views, {
+    pauseWhen: undefined as ((view: AccountsView) => Promise<void> | undefined) | undefined,
+  });
   const layer = Layer.succeed(
     AccountsListener,
-    AccountsListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
+    AccountsListener.of({
+      changed: (view) =>
+        Effect.suspend(() => {
+          views.push(view);
+          const pause = listener.pauseWhen?.(view);
+          return pause === undefined ? Effect.void : Effect.promise(() => pause);
+        }),
+    }),
   );
-  return Object.assign(views, { layer });
+  return Object.assign(listener, { layer });
 };
 
 export interface TestWorld {
@@ -412,15 +426,25 @@ export const accountsLayer = (
  * Holds the requests `fetch` sends to `path` until `release` is called;
  * each then gets the fake server's answer, or fails like a network error
  * when `release("fail")` is used. Only the first `count` such requests are
- * held (all of them by default). It works whenever it is called, because
- * the fake server's `fetch` always goes through `server.answer`.
+ * held (all of them by default), and with `token` only those that carry
+ * it. It works whenever it is called, because the fake server's `fetch`
+ * always goes through `server.answer`.
  */
-export const holdRequests = (world: TestWorld, path: string, count = Number.POSITIVE_INFINITY) => {
+export const holdRequests = (
+  world: TestWorld,
+  path: string,
+  { count = Number.POSITIVE_INFINITY, token }: { count?: number; token?: string } = {},
+) => {
   const answering = world.server.answer;
   const release = Promise.withResolvers<"answer" | "fail">();
   let held = 0;
   world.server.answer = async (input, init) => {
-    if (requestUrl(input).pathname !== path || held >= count) {
+    const bearer = new Headers(init?.headers).get("authorization");
+    if (
+      requestUrl(input).pathname !== path ||
+      held >= count ||
+      (token !== undefined && bearer !== `Bearer ${token}`)
+    ) {
       return answering(input, init);
     }
     held += 1;

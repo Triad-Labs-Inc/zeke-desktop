@@ -1,21 +1,10 @@
 import { maxPastedCodeLength } from "@zeke/shared/desktopSignIn";
 import { type FormEvent, useId, useState } from "react";
 import type { AccountsController } from "../lib/useAccounts.ts";
+import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
-
-/** A problem, as one plain sentence. Screen readers announce it. */
-export function Notice({ text }: { text: string | null }) {
-  if (text === null) {
-    return null;
-  }
-  return (
-    <p role="alert" className="text-destructive">
-      {text}
-    </p>
-  );
-}
 
 /**
  * Said when the app cannot keep sign-ins between runs: no keychain it can

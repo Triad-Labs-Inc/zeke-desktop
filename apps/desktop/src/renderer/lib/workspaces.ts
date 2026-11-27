@@ -27,7 +27,7 @@ export function allWorkspaces(view: WorkspacesViewEncoded | undefined): Array<Ac
 }
 
 /** The workspace on screen, if any. */
-export function selectedWorkspace(
+export function findSelectedEntry(
   view: WorkspacesViewEncoded | undefined,
 ): AccountWorkspace | undefined {
   const selected = view?.selected;

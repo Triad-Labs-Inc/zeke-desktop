@@ -1,7 +1,8 @@
 import type { AccountsViewEncoded } from "@zeke/shared";
 import { UsersIcon } from "lucide-react";
 import type { AccountsController } from "../lib/useAccounts.ts";
-import { Notice, NotRememberedNote, PendingSignIn } from "./sign-in.tsx";
+import { Notice } from "./notice.tsx";
+import { NotRememberedNote, PendingSignIn } from "./sign-in.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   Dialog,

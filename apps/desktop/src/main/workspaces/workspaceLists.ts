@@ -5,6 +5,7 @@ import type {
   WorkspaceSelection,
   WorkspaceView,
 } from "@zeke/shared";
+import type { SignedInSession } from "../accounts/Accounts.ts";
 
 /**
  * What the app knows about each account's workspaces this run. Plain values
@@ -16,7 +17,13 @@ import type {
  * - A list is loaded only with the token of an account whose status is
  *   `signed-in`: the server confirmed this run that the token answers for
  *   that person, so the list is theirs. While the account is `checking` or
- *   `unreachable`, it keeps the list it has, and no load is sent.
+ *   `unreachable`, it keeps the list it has, the window sees it as
+ *   `unconfirmed`, and no load is sent.
+ * - An entry's `session` is the account's signed-in token as last followed
+ *   (see `followAccounts`). A load starts, and a create or rename answer
+ *   applies, only for that token: an answer from a token the account no
+ *   longer holds changes nothing, because the load that followed the change
+ *   already covers it.
  * - Only the latest load of an account counts: an answer applies while the
  *   account's `load` is still that load's number. A new session, an account
  *   leaving `signed-in`, a sign-out or a removal moves `load` on or deletes
@@ -52,11 +59,6 @@ export interface WorkspaceLists {
 
 export const noLists: WorkspaceLists = { byAccount: new Map(), lastLoad: 0 };
 
-export interface Session {
-  readonly accountId: string;
-  readonly token: string;
-}
-
 export interface StartedLoad {
   readonly accountId: string;
   readonly token: string;
@@ -75,10 +77,6 @@ const withEntry = (lists: WorkspaceLists, accountId: string, entry: AccountList)
   byAccount: new Map(lists.byAccount).set(accountId, entry),
 });
 
-/** Whether load number `load` is still the one the account waits for. */
-export const isLatestLoad = (lists: WorkspaceLists, accountId: string, load: number) =>
-  lists.byAccount.get(accountId)?.load === load;
-
 /**
  * Brings the lists in line with the accounts. Returns the loads to start:
  * one for each account that became `signed-in`, or got a new token, since
@@ -87,7 +85,7 @@ export const isLatestLoad = (lists: WorkspaceLists, accountId: string, load: num
 export const followAccounts = (
   lists: WorkspaceLists,
   accounts: ReadonlyArray<{ readonly id: string; readonly status: AccountStatus }>,
-  sessions: ReadonlyArray<Session>,
+  sessions: ReadonlyArray<SignedInSession>,
 ): readonly [ReadonlyArray<StartedLoad>, WorkspaceLists] => {
   const byAccount = new Map<string, AccountList>();
   let lastLoad = lists.lastLoad;
@@ -153,19 +151,21 @@ export const followAccounts = (
 };
 
 /**
- * Starts a new load for each of `sessions` whose account has a list, even
- * one already loaded or refused: the person asked to try again, or an
- * action found the list out of date.
+ * Starts a new load for each of `sessions` whose account's list follows
+ * that token, even a list already loaded or refused: the person asked to
+ * try again, or an action found the list out of date. A session whose
+ * account signed out, left `signed-in` or moved to another token is
+ * skipped: the load that followed that change covers it.
  */
 export const startLoads = (
   lists: WorkspaceLists,
-  sessions: ReadonlyArray<Session>,
+  sessions: ReadonlyArray<SignedInSession>,
 ): readonly [ReadonlyArray<StartedLoad>, WorkspaceLists] => {
   let next = lists;
   const started: Array<StartedLoad> = [];
   for (const session of sessions) {
     const known = next.byAccount.get(session.accountId);
-    if (known === undefined) {
+    if (known === undefined || known.session !== session.token) {
       continue;
     }
     const load = next.lastLoad + 1;
@@ -232,37 +232,58 @@ export const refuseSession = (
   });
 };
 
+/** What {@link putWorkspace} did. */
+export interface PutResult {
+  /** Whether the workspace went into the list. */
+  readonly applied: boolean;
+  /** The load that replaces one still out, for the caller to start. */
+  readonly started: ReadonlyArray<StartedLoad>;
+}
+
 /**
- * Puts a workspace the server just created or renamed into the account's
- * list: replaces the one with its id, or adds it at the end (the list is
- * oldest first). A load still out may have been answered before the change,
- * so it is replaced by a new one, which the caller starts.
+ * Puts a workspace the server just created or renamed, answering a request
+ * sent with `token`, into the account's list: replaces the one with its id,
+ * or adds it at the end (the list is oldest first). A load still out may
+ * have been answered before the change, so it is replaced by a new one.
+ *
+ * Nothing changes when the account's list no longer follows `token`: the
+ * account signed out, left `signed-in` or moved to another token meanwhile.
  */
 export const putWorkspace = (
   lists: WorkspaceLists,
-  accountId: string,
+  session: SignedInSession,
   workspace: WorkspaceView,
-): readonly [ReadonlyArray<StartedLoad>, WorkspaceLists] => {
-  const known = lists.byAccount.get(accountId);
-  if (known === undefined) {
-    return [[], lists];
+): readonly [PutResult, WorkspaceLists] => {
+  const known = lists.byAccount.get(session.accountId);
+  if (known === undefined || known.session !== session.token) {
+    return [{ applied: false, started: [] }, lists];
   }
   const exists = known.workspaces.some((candidate) => candidate.id === workspace.id);
   const workspaces = exists
     ? known.workspaces.map((candidate) => (candidate.id === workspace.id ? workspace : candidate))
     : [...known.workspaces, workspace];
-  const next = withEntry(lists, accountId, { ...known, workspaces });
-  if (known.load === undefined || known.session === undefined) {
-    return [[], next];
+  const next = withEntry(lists, session.accountId, { ...known, workspaces });
+  if (known.load === undefined) {
+    return [{ applied: true, started: [] }, next];
   }
-  return startLoads(next, [{ accountId, token: known.session }]);
+  const [started, reloading] = startLoads(next, [session]);
+  return [{ applied: true, started }, reloading];
 };
+
+/**
+ * The status the window sees. A list whose account is not `signed-in` now
+ * is `unconfirmed`, whatever its last load said, so the window offers
+ * "Try again" in place of "Create a workspace". A list that never loaded
+ * stays `loading` while its account is checked at start-up.
+ */
+const viewStatus = (list: AccountList): WorkspaceListStatus =>
+  list.session === undefined && list.status !== "loading" ? "unconfirmed" : list.status;
 
 /** The lists as the window sees them: no tokens, no load numbers. */
 export const listsForView = (lists: WorkspaceLists): ReadonlyArray<AccountWorkspaces> =>
   [...lists.byAccount].map(([accountId, list]) => ({
     accountId,
-    status: list.status,
+    status: viewStatus(list),
     workspaces: list.workspaces,
   }));
 

@@ -99,7 +99,7 @@ describe("Workspace IPC handlers", () => {
       const answers = yield* withHandlers(world, (handlers) =>
         Effect.gen(function* () {
           const results = [];
-          for (const name of ["", "   ", "x".repeat(81)]) {
+          for (const name of ["", "   ", "x".repeat(81), "Babbage\tEngines", "a\u0000b"]) {
             results.push(yield* handlers[IpcChannel.createWorkspace]({ accountId: ada.id, name }));
             results.push(
               yield* handlers[IpcChannel.renameWorkspace]({

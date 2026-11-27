@@ -10,8 +10,17 @@ import { WorkspaceRole } from "./Workspaces.ts";
  * - `loaded`: the list below is what the server last answered.
  * - `unreachable`: the last load failed. The list below is the one loaded
  *   before, if any; it is not "no workspaces".
+ * - `unconfirmed`: the server has not confirmed the account right now (it
+ *   is being checked again, or the check failed), so nothing is loaded or
+ *   created with its token. The list below is the one loaded before, if
+ *   any.
  */
-export const WorkspaceListStatus = Schema.Literals(["loading", "loaded", "unreachable"]);
+export const WorkspaceListStatus = Schema.Literals([
+  "loading",
+  "loaded",
+  "unreachable",
+  "unconfirmed",
+]);
 
 export type WorkspaceListStatus = typeof WorkspaceListStatus.Type;
 

@@ -83,8 +83,9 @@ A pnpm workspace run by Turborepo.
   window, `src/runner` the runner. `src/ipc.ts` names the IPC channels and the
   `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
   accounts, `src/main/workspaces` their workspaces and the remembered
-  selection. See "Sign-in in the desktop app" and "Workspaces in the desktop
-  app" below.
+  selection. `src/main/accounts/ServerApi.ts` holds every server call the
+  main process makes, workspaces included. See "Sign-in in the desktop app"
+  and "Workspaces in the desktop app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -101,12 +102,8 @@ A pnpm workspace run by Turborepo.
   private, so the checks of design decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
   `makeAuthDatabase`. The server imports it; the desktop app never does,
-  because it talks to the server.
-  `findWorkspaceMember` in `src/workspaces.ts` is the only way to get a
-  `WorkspaceMember`. An operation that touches a workspace's data takes a
-  `WorkspaceMember`, never a bare workspace id. `@zeke/db/testing` holds
-  helpers that only tests may import, such as deleting a test user's
-  workspaces; a lint rule keeps it out of `apps/server/src`.
+  because it talks to the server. `@zeke/db/testing` holds helpers only
+  tests may import; a lint rule keeps it out of `apps/server/src`.
   Cloudflare resources such as Hyperdrive stay in the server and the Stack.
 
 Workspace packages export TypeScript source, not builds. Whatever bundles
@@ -141,11 +138,11 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
 ## Non-negotiable design decisions
 
 1. **Workspace isolation is ours.** Every stored row carries its workspace, and
-   one access layer, `packages/db`, enforces it: its `findWorkspaceMember` is
-   the one membership check, and the server calls it through
-   `Workspaces.memberOf`. Resolve the workspace, the member and the role from
-   our rows and the session, whatever a WebSocket event or model output
-   claims.
+   one access layer, `packages/db`, enforces it: an operation on a
+   workspace's data takes the `WorkspaceMember` that only
+   `findWorkspaceMember` builds, never a bare workspace id. Resolve the
+   workspace, the member and the role from our rows and the session, whatever
+   a WebSocket event or model output claims.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -267,22 +264,18 @@ which hands a browser sign-in to the desktop app.
 
 ### Workspaces on the server
 
-`src/workspaceRoutes.ts` serves `/api/workspaces` (list, create) and
-`/api/workspaces/<id>` (rename). It asks the `Workspaces` service in
-`src/Workspaces.ts`, whose `memberOf` is the check every route that names a
-workspace reuses.
+The routes are in `src/workspaceRoutes.ts`. Every route that names a
+workspace gets its member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 
 - "Does not exist" and "not a member" are one answer: 404
   `WorkspaceNotFound` with the same body, also for an id that is not a UUID.
-  Never tell them apart.
-- Checks run in this order: sign-in, then membership, then the body, then
-  the role. A person who is not a member gets 404 even with an invalid body.
+  Never tell them apart. Checks run in this order: sign-in, then membership,
+  then the body, then the role, so a person who is not a member gets 404
+  even with an invalid body.
 - Creating and renaming need `content-type: application/json`. A browser
   cookie also signs a request in, and a page on another site cannot send
   that content type without a CORS preflight, which the server never grants.
 - Success is 200, not 201: the desktop app reads a body only from a 200.
-- Shipped code writes only the `owner` role today. Tests add other roles
-  through `@zeke/db/testing`.
 
 ### Sign-in in the desktop app
 
@@ -344,22 +337,21 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
 
 The window shows the workspaces of every signed-in account together, in the
 rail. `Workspaces` in `src/main/workspaces` keeps them; `workspaceLists.ts`
-holds its rules as pure functions.
+holds its rules, and their reasons, as pure functions.
 
-- A list is loaded with its account's own token, and only while the account
-  is `signed-in`: the server confirmed this run that the token answers for
-  that person. A token that is `checking`, `unreachable` or answered for
-  someone else could show another person's workspaces under this account.
+- A workspace call carries the token of an account that is `signed-in`, and
+  no other: the server confirmed this run that the token answers for that
+  person. A token that is `checking`, `unreachable` or answered for someone
+  else could show another person's workspaces under this account.
 - `Workspaces` follows the accounts through `Accounts.follow`, called inside
   every accounts change, so it never waits for the server there. `Accounts`
   does not depend on `Workspaces`.
-- A failed load is not "no workspaces": it keeps the list it had and shows
-  the account as `unreachable`. The window offers "Try again" there, never
-  "Create a workspace".
+- A failed load, or an account the server has not confirmed, is not "no
+  workspaces": the list it had stays. The window offers "Try again" there,
+  never "Create a workspace", and Try again checks the account again first.
 - A 401 on a workspace call drops nothing here. It asks `Accounts` to check
   again, the one place that drops a token, and the same token is not loaded
   again by itself, so a server that disagrees with itself cannot loop.
-- Only the latest load of an account counts, as with `accountChecks.ts`.
 - The selection is a pair of account and workspace, since one workspace can
   later be reachable from two accounts. What the view reports is computed
   from the lists and the remembered pair. `workspace-selection.json` in the
