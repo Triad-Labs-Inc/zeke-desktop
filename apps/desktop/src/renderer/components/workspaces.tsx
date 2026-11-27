@@ -1,5 +1,5 @@
 import { PencilIcon, PlusIcon } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 import { type AccountsController, hasUsableAccount, signedInAccounts } from "../lib/useAccounts.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
@@ -124,11 +124,20 @@ function WorkspaceSquare({
  */
 export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
   const [open, setOpen] = useState(false);
+  // Counts the openings. Each opening gets a new form, so an answer to a
+  // form from an earlier opening neither closes nor blocks this one.
+  const [opening, setOpening] = useState(0);
   if (!open && !hasUsableAccount(accounts.view)) {
     return null;
   }
+  const changeOpen = (next: boolean) => {
+    if (next) {
+      setOpening((count) => count + 1);
+    }
+    setOpen(next);
+  };
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -155,6 +164,7 @@ export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
           <DialogDescription>{createWorkspaceDescription}</DialogDescription>
         </DialogHeader>
         <CreateWorkspaceForm
+          key={opening}
           accounts={accounts}
           workspaces={workspaces}
           onCreated={() => setOpen(false)}
@@ -171,14 +181,17 @@ export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
  * names it, even if another one is selected while it is open, for example
  * after a failed Save reloads the list. An open dialog stays open, with its
  * problem, until the person closes it, even when the new selection is not
- * theirs to rename or no workspace is left.
+ * theirs to rename or no workspace is left. Closing it then puts focus on
+ * `focusWhenGone`, since the Rename button is no longer there.
  */
 export function RenameWorkspaceButton({
   entry,
   workspaces,
+  focusWhenGone,
 }: {
   entry: AccountWorkspace | undefined;
   workspaces: WorkspacesController;
+  focusWhenGone: () => HTMLElement | null;
 }) {
   const [open, setOpen] = useState(false);
   // The workspace the dialog was opened for, with its name at that moment.
@@ -188,24 +201,35 @@ export function RenameWorkspaceButton({
   const [name, setName] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [pending, setPending] = useState(false);
+  // Counts the openings, so an answer to a Save from an earlier opening
+  // neither closes nor blocks this one.
+  const openings = useRef(0);
 
   if (!open && entry === undefined) {
     return null;
   }
 
   const changeOpen = (next: boolean) => {
-    if (next && entry !== undefined) {
-      // Each opening is for the workspace on screen, starts from its
-      // current name, and shows no old problem.
-      setTarget({
-        accountId: entry.accountId,
-        workspaceId: entry.workspace.id,
-        workspaceName: entry.workspace.name,
-      });
-      setName(entry.workspace.name);
-      setSubmitted(false);
+    if (!next) {
+      setOpen(false);
+      return;
     }
-    setOpen(next);
+    // The dialog opens only for a workspace on screen.
+    if (entry === undefined) {
+      return;
+    }
+    // Each opening is for the workspace on screen, starts from its current
+    // name, and shows no old problem and no earlier Save.
+    openings.current += 1;
+    setTarget({
+      accountId: entry.accountId,
+      workspaceId: entry.workspace.id,
+      workspaceName: entry.workspace.name,
+    });
+    setName(entry.workspace.name);
+    setSubmitted(false);
+    setPending(false);
+    setOpen(true);
   };
 
   const submit = async (event: FormEvent) => {
@@ -213,11 +237,15 @@ export function RenameWorkspaceButton({
     if (target === undefined || name.trim() === "" || pending) {
       return;
     }
+    const opening = openings.current;
     setSubmitted(true);
     setPending(true);
     const renamed = await workspaces.act(() =>
       window.zeke.renameWorkspace(target.accountId, target.workspaceId, name),
     );
+    if (opening !== openings.current) {
+      return;
+    }
     setPending(false);
     if (renamed) {
       setOpen(false);
@@ -248,7 +276,10 @@ export function RenameWorkspaceButton({
         </Tooltip>
       )}
 
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className="sm:max-w-md"
+        finalFocus={entry === undefined ? focusWhenGone : "trigger"}
+      >
         <DialogHeader>
           <DialogTitle>Rename workspace</DialogTitle>
           <DialogDescription className="wrap-anywhere">

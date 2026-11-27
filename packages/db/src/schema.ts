@@ -154,7 +154,9 @@ export const authRelations = defineRelationsPart(authTables, (r) => ({
 
 /**
  * The roles a member can have in a workspace. The `workspace_members` CHECK
- * constraint allows exactly these.
+ * constraint allows exactly these, and `WorkspaceRole` in
+ * `packages/shared/src/Workspaces.ts` lists the same; change all three
+ * together.
  */
 export const workspaceRoles = ["owner", "admin", "member", "guest"] as const;
 

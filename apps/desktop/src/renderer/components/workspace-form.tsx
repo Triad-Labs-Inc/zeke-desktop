@@ -1,5 +1,5 @@
 import { workspaceNameMaxLength } from "@zeke/shared/workspaceNames";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { type AccountsController, hasUsableAccount, signedInAccounts } from "../lib/useAccounts.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
@@ -77,6 +77,15 @@ export function CreateWorkspaceForm({
   const [submitted, setSubmitted] = useState(false);
   const [pending, setPending] = useState(false);
   const accountLabelId = useId();
+  // False once the form is gone, for example when its dialog was closed,
+  // so a late answer does not close a dialog opened after it.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const reason = noAccountReason(accounts);
 
   // A choice whose account has meanwhile signed out falls back to the default.
@@ -93,6 +102,9 @@ export function CreateWorkspaceForm({
     setSubmitted(true);
     setPending(true);
     const created = await workspaces.act(() => window.zeke.createWorkspace(accountId, name));
+    if (!mounted.current) {
+      return;
+    }
     setPending(false);
     if (created) {
       setName("");

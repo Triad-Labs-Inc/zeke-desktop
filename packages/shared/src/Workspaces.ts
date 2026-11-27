@@ -60,7 +60,8 @@ export const WorkspaceName = Schema.Trim.check(
 /**
  * A member's role in a workspace. Owners and admins run it, members take
  * part, and guests see only the channels they were invited to.
- * Also listed in `packages/db/src/schema.ts` (`workspaceRoles`, its CHECK).
+ * The same list as `workspaceRoles` and the `workspace_members` CHECK in
+ * `packages/db/src/schema.ts`; change all three together.
  */
 export const WorkspaceRole = Schema.Literals(["owner", "admin", "member", "guest"]);
 

@@ -351,9 +351,9 @@ holds its rules, and their reasons, as pure functions.
   every accounts change, so it never waits for the server there. `Accounts`
   does not depend on `Workspaces`.
 - A failed load, or an account the server has not confirmed, is not "no
-  workspaces": the list it had stays. The main area offers "Try again"
-  there, never "Create a workspace", and Try again checks the account again
-  first.
+  workspaces": the list it had stays. When no workspace is known, the main
+  area then offers "Try again", never the "Create a workspace" screen. Try
+  again first checks again any account the server has not confirmed.
 - A 401 on a workspace call drops nothing here. It asks `Accounts` to check
   again, the one place that drops a token, and the same token is not loaded
   again by itself, so a server that disagrees with itself cannot loop.
