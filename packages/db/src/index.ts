@@ -17,13 +17,13 @@
 // The channel check is `findChannelAccess` in `channels.ts`, built on a
 // `WorkspaceMember`, and it is the only way to get a `ChannelAccess`, whose
 // class is not exported either. An operation on one channel's data (its
-// people now, its messages later) takes a `ChannelAccess`, never a bare
-// channel id.
+// people in `channels.ts`, its messages in `messages.ts`) takes a
+// `ChannelAccess`, never a bare channel id.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
-// invites or channels asks: a write inside its transaction, against the
-// role it just locked.
+// invites, channels or messages asks: a write inside its transaction,
+// against the role it just locked.
 //
 // `@zeke/db/testing` (`testing.ts`) is a separate entry for tests only.
 //
@@ -61,6 +61,14 @@ export {
   type WorkspaceInviteDetails,
   WorkspaceInviteNotFound,
 } from "./invites.ts";
+export {
+  type ChannelMessage,
+  type ChannelMessagePage,
+  listMessagesAfter,
+  listMessagesBefore,
+  sendMessage,
+  type SentMessage,
+} from "./messages.ts";
 export {
   changeMemberRole,
   leaveWorkspace,

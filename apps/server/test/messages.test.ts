@@ -1,0 +1,762 @@
+import { assert, describe, it } from "@effect/vitest";
+import { localDatabase, localDatabaseUrl } from "@zeke/db";
+import {
+  Channel,
+  ChannelList,
+  channelMessagesPath,
+  ChannelNotFound,
+  InvalidWorkspaceRequest,
+  joinChannelPath,
+  MessagePage,
+  messagesAfterPath,
+  messagesBeforePath,
+  MessageSent,
+  NotSignedIn,
+  SignInUnavailable,
+  Workspace,
+  WorkspaceActionNotAllowed,
+  workspaceChannelsPath,
+  WorkspaceNotFound,
+  workspacesPath,
+  WorkspacesUnavailable,
+} from "@zeke/shared";
+import { Effect, Logger } from "effect";
+import * as HttpEffect from "effect/http/HttpEffect";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { afterEach, vi } from "vitest";
+import { Auth } from "../src/Auth.ts";
+import { authFromBetterAuth } from "../src/betterAuth.ts";
+import { Channels } from "../src/Channels.ts";
+import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { handleRequest } from "../src/handleRequest.ts";
+import { Invites } from "../src/Invites.ts";
+import { Members } from "../src/Members.ts";
+import { Messages } from "../src/Messages.ts";
+import { Workspaces } from "../src/Workspaces.ts";
+import {
+  makeSignInServer,
+  makeTestDatabase,
+  makeTestFetch,
+  type TestSession,
+} from "./testBetterAuth.ts";
+import {
+  bearer,
+  bodyText,
+  expectJson,
+  jsonHeaders,
+  jsonRequest,
+  type Team,
+  timeout,
+  withTeam,
+} from "./testRoutes.ts";
+
+/**
+ * The message routes against the real local Postgres, with real Better
+ * Auth sessions (see `testRoutes.ts`). The team: Ada owns it, Grace is an
+ * admin, Linus a member, Mary a guest, and Eve is outside it.
+ */
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** The id of the team's "general" channel, which Linus is in. */
+const generalOf = (team: Team) =>
+  Effect.gen(function* () {
+    const response = yield* team.fetch(workspaceChannelsPath(team.workspaceId), {
+      headers: bearer(team.linus.token),
+    });
+    const list = yield* expectJson(response, 200, ChannelList);
+    return list.channels[0]?.id ?? "";
+  });
+
+/** `POST /api/workspaces/<team>/channels` as `session`, answering the new channel. */
+const createChannel = (
+  team: Team,
+  session: TestSession,
+  name: string,
+  visibility: "public" | "private",
+) =>
+  Effect.gen(function* () {
+    const response = yield* team.fetch(
+      workspaceChannelsPath(team.workspaceId),
+      jsonRequest("POST", session.token, { name, visibility }),
+    );
+    return yield* expectJson(response, 200, Channel);
+  });
+
+/** Sends `text` as `session`, with a new client id unless one is given. */
+const send = (
+  team: Team,
+  session: TestSession,
+  channelId: string,
+  text: string,
+  clientMessageId: string = crypto.randomUUID(),
+) =>
+  team.fetch(
+    channelMessagesPath(team.workspaceId, channelId),
+    jsonRequest("POST", session.token, { clientMessageId, text }),
+  );
+
+/** A `GET` of `path` as `session`. */
+const read = (team: Team, session: TestSession, path: string) =>
+  team.fetch(path, { headers: bearer(session.token) });
+
+const sequencesOf = (page: MessagePage) => page.messages.map((message) => message.sequence);
+
+/** A send body written by hand, to control exactly how it is encoded. */
+const rawSendBody = (textJson: string, padding = "") =>
+  `{"clientMessageId":"${crypto.randomUUID()}","text":"${textJson}"}${padding}`;
+
+describe("the message routes", () => {
+  it.live(
+    "send, answer a retry with the same message, and read the newest page",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const clientMessageId = crypto.randomUUID();
+          const text = "  **Hello**, team 👋\n";
+          const first = yield* expectJson(
+            yield* send(team, team.linus, generalId, text, clientMessageId),
+            200,
+            MessageSent,
+          );
+          assert.strictEqual(first.latestSequence, 1);
+          assert.deepStrictEqual(
+            { ...first.message, id: "", createdAt: null },
+            {
+              _tag: "Message",
+              id: "",
+              channelId: generalId,
+              sequence: 1,
+              clientMessageId,
+              author: { _tag: "Person", userId: team.linus.user.id, name: "Linus", image: null },
+              text,
+              createdAt: null,
+            },
+          );
+
+          yield* expectJson(yield* send(team, team.ada, generalId, "Welcome"), 200, MessageSent);
+          const retry = yield* expectJson(
+            yield* send(team, team.linus, generalId, "a different text", clientMessageId),
+            200,
+            MessageSent,
+          );
+          assert.deepStrictEqual(retry.message, first.message);
+          assert.strictEqual(retry.latestSequence, 2);
+
+          const page = yield* expectJson(
+            yield* read(team, team.grace, messagesBeforePath(team.workspaceId, generalId)),
+            200,
+            MessagePage,
+          );
+          assert.deepStrictEqual(
+            page.messages.map((message) => [message.sequence, message.author?.name, message.text]),
+            [
+              [1, "Linus", text],
+              [2, "Ada", "Welcome"],
+            ],
+          );
+          assert.strictEqual(page.latestSequence, 2);
+          assert.isFalse(page.hasMore);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "page back with before and catch up with after until hasMore is false",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          for (let index = 1; index <= 7; index += 1) {
+            yield* expectJson(
+              yield* send(team, team.linus, generalId, `message ${index}`),
+              200,
+              MessageSent,
+            );
+          }
+
+          const caughtUp: Array<number> = [];
+          let after = 0;
+          let hasMore = true;
+          let requests = 0;
+          while (hasMore) {
+            const page = yield* expectJson(
+              yield* read(
+                team,
+                team.linus,
+                messagesAfterPath(team.workspaceId, generalId, { after, limit: 3 }),
+              ),
+              200,
+              MessagePage,
+            );
+            caughtUp.push(...sequencesOf(page));
+            assert.strictEqual(page.latestSequence, 7);
+            after = page.messages.at(-1)?.sequence ?? after;
+            hasMore = page.hasMore;
+            requests += 1;
+          }
+          assert.deepStrictEqual(caughtUp, [1, 2, 3, 4, 5, 6, 7]);
+          assert.strictEqual(requests, 3);
+
+          const newest = yield* expectJson(
+            yield* read(
+              team,
+              team.linus,
+              messagesBeforePath(team.workspaceId, generalId, { limit: 3 }),
+            ),
+            200,
+            MessagePage,
+          );
+          assert.deepStrictEqual(sequencesOf(newest), [5, 6, 7]);
+          assert.isTrue(newest.hasMore);
+          const older = yield* expectJson(
+            yield* read(
+              team,
+              team.linus,
+              messagesBeforePath(team.workspaceId, generalId, { before: 5, limit: 4 }),
+            ),
+            200,
+            MessagePage,
+          );
+          assert.deepStrictEqual(sequencesOf(older), [1, 2, 3, 4]);
+          assert.isFalse(older.hasMore);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "let a member who only sees a public channel read it, and answer 403 to their post until they join",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const news = yield* createChannel(team, team.linus, "news", "public");
+          yield* expectJson(yield* send(team, team.linus, news.id, "news"), 200, MessageSent);
+
+          const page = yield* expectJson(
+            yield* read(team, team.grace, messagesBeforePath(team.workspaceId, news.id)),
+            200,
+            MessagePage,
+          );
+          assert.deepStrictEqual(sequencesOf(page), [1]);
+          const refused = yield* expectJson(
+            yield* send(team, team.grace, news.id, "hi"),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          assert.strictEqual(refused.message, "Join this channel before you post in it.");
+
+          yield* team.fetch(joinChannelPath(team.workspaceId, news.id), {
+            method: "POST",
+            headers: jsonHeaders(team.grace.token),
+          });
+          const sent = yield* expectJson(
+            yield* send(team, team.grace, news.id, "joined"),
+            200,
+            MessageSent,
+          );
+          assert.strictEqual(sent.message.sequence, 2);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the order of the checks", () => {
+  it.live(
+    "answers a non-member 404 WorkspaceNotFound, whatever the body or query",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const first = yield* read(
+            team,
+            team.eve,
+            messagesBeforePath(team.workspaceId, generalId),
+          );
+          const notFoundBody = yield* bodyText(first.clone());
+          yield* expectJson(first, 404, WorkspaceNotFound);
+          const path = channelMessagesPath(team.workspaceId, generalId);
+          const requests: ReadonlyArray<readonly [string, RequestInit]> = [
+            [
+              path,
+              jsonRequest("POST", team.eve.token, {
+                clientMessageId: crypto.randomUUID(),
+                text: "hi",
+              }),
+            ],
+            [path, jsonRequest("POST", team.eve.token, { text: "" })],
+            [path, { method: "POST", headers: bearer(team.eve.token), body: "not json" }],
+            [`${path}?limit=0`, { headers: bearer(team.eve.token) }],
+            [`${path}?before=1&after=1`, { headers: bearer(team.eve.token) }],
+          ];
+          for (const [requestPath, init] of requests) {
+            const response = yield* team.fetch(requestPath, init);
+            assert.strictEqual(response.status, 404, requestPath);
+            assert.strictEqual(yield* bodyText(response), notFoundBody, requestPath);
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "answers a channel the person cannot see with one 404, before the body or query",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const secret = yield* createChannel(team, team.linus, "secret", "private");
+          const news = yield* createChannel(team, team.linus, "news", "public");
+          const evesWorkspace = yield* expectJson(
+            yield* team.fetch(
+              workspacesPath,
+              jsonRequest("POST", team.eve.token, { name: "Eve's" }),
+            ),
+            200,
+            Workspace,
+          );
+          const evesChannel = yield* expectJson(
+            yield* team.fetch(
+              workspaceChannelsPath(evesWorkspace.id),
+              jsonRequest("POST", team.eve.token, { name: "eves", visibility: "public" }),
+            ),
+            200,
+            Channel,
+          );
+
+          const first = yield* read(
+            team,
+            team.ada,
+            messagesBeforePath(team.workspaceId, secret.id),
+          );
+          const notFoundBody = yield* bodyText(first.clone());
+          yield* expectJson(first, 404, ChannelNotFound);
+
+          const invisible: ReadonlyArray<readonly [TestSession, string]> = [
+            [team.ada, secret.id],
+            [team.grace, secret.id],
+            [team.mary, secret.id],
+            [team.mary, news.id],
+            [team.ada, crypto.randomUUID()],
+            [team.ada, "not-a-uuid"],
+            [team.ada, evesChannel.id],
+          ];
+          for (const [session, channelId] of invisible) {
+            const path = channelMessagesPath(team.workspaceId, channelId);
+            const requests: ReadonlyArray<readonly [string, RequestInit]> = [
+              [path, { headers: bearer(session.token) }],
+              [`${path}?after=0`, { headers: bearer(session.token) }],
+              [`${path}?limit=1000`, { headers: bearer(session.token) }],
+              [
+                path,
+                jsonRequest("POST", session.token, {
+                  clientMessageId: crypto.randomUUID(),
+                  text: "hi",
+                }),
+              ],
+              [path, jsonRequest("POST", session.token, { nonsense: true })],
+              [path, { method: "POST", headers: bearer(session.token), body: "text=hi" }],
+            ];
+            for (const [requestPath, init] of requests) {
+              const response = yield* team.fetch(requestPath, init);
+              assert.strictEqual(response.status, 404, `${init.method ?? "GET"} ${requestPath}`);
+              assert.strictEqual(yield* bodyText(response), notFoundBody, requestPath);
+            }
+          }
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("sending a message", () => {
+  it.live(
+    "refuses an invalid body with 400 and one message stating the rule, and saves nothing",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const path = channelMessagesPath(team.workspaceId, generalId);
+          const clientMessageId = crypto.randomUUID();
+          const invalidBodies: ReadonlyArray<unknown> = [
+            { clientMessageId, text: "x".repeat(10_001) },
+            { clientMessageId, text: "😀".repeat(5_000) + "x" },
+            { clientMessageId, text: "" },
+            { clientMessageId, text: " \n\t " },
+            { clientMessageId, text: "a\u0000b" },
+            // JSON.stringify writes a lone surrogate as the escape \ud800.
+            { clientMessageId, text: "a\ud800b" },
+            { clientMessageId: "not-a-uuid", text: "hi" },
+            { clientMessageId: 42, text: "hi" },
+            { text: "hi" },
+            { clientMessageId },
+            "hi",
+            null,
+          ];
+          for (const body of invalidBodies) {
+            const refused = yield* expectJson(
+              yield* team.fetch(path, jsonRequest("POST", team.linus.token, body)),
+              400,
+              InvalidWorkspaceRequest,
+            );
+            assert.include(refused.message, "1 to 10,000 characters");
+          }
+          const notJson = yield* team.fetch(path, {
+            method: "POST",
+            headers: jsonHeaders(team.linus.token),
+            body: "{not json",
+          });
+          yield* expectJson(notJson, 400, InvalidWorkspaceRequest);
+
+          const page = yield* expectJson(
+            yield* read(team, team.linus, messagesBeforePath(team.workspaceId, generalId)),
+            200,
+            MessagePage,
+          );
+          assert.deepStrictEqual(page, {
+            _tag: "MessagePage",
+            messages: [],
+            latestSequence: 0,
+            hasMore: false,
+          });
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "takes the longest message however it is encoded, and refuses a larger body before parsing it",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const path = channelMessagesPath(team.workspaceId, generalId);
+          const post = (body: string) =>
+            team.fetch(path, { method: "POST", headers: jsonHeaders(team.linus.token), body });
+
+          // 5,000 emoji: 10,000 code units, 20,000 bytes of UTF-8.
+          const emoji = yield* expectJson(
+            yield* post(rawSendBody("😀".repeat(5_000))),
+            200,
+            MessageSent,
+          );
+          assert.strictEqual(emoji.message.text, "😀".repeat(5_000));
+          // 10,000 characters each written as a six-byte escape: over 60,000 bytes.
+          const escapedBody = rawSendBody("\\u00e9".repeat(10_000));
+          assert.isAbove(new TextEncoder().encode(escapedBody).length, 60_000);
+          const escaped = yield* expectJson(yield* post(escapedBody), 200, MessageSent);
+          assert.strictEqual(escaped.message.text, "é".repeat(10_000));
+
+          // A valid message padded with JSON whitespace past 64 KiB: refused
+          // for its size alone, since the same padding under it is fine.
+          const underLimit = rawSendBody("hi", " ".repeat(60 * 1024));
+          yield* expectJson(yield* post(underLimit), 200, MessageSent);
+          const padded = rawSendBody("hi", " ".repeat(64 * 1024));
+          yield* expectJson(yield* post(padded), 400, InvalidWorkspaceRequest);
+          // Every other route keeps the 4 KiB limit.
+          const bigChannelBody = `{"name":"big","visibility":"public"}${" ".repeat(4 * 1024)}`;
+          yield* expectJson(
+            yield* team.fetch(workspaceChannelsPath(team.workspaceId), {
+              method: "POST",
+              headers: jsonHeaders(team.linus.token),
+              body: bigChannelBody,
+            }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+
+          const page = yield* expectJson(
+            yield* read(team, team.linus, messagesBeforePath(team.workspaceId, generalId)),
+            200,
+            MessagePage,
+          );
+          assert.deepStrictEqual(sequencesOf(page), [1, 2, 3]);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "needs the JSON content type, with a bearer token or a cookie",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const path = channelMessagesPath(team.workspaceId, generalId);
+          const body = JSON.stringify({ clientMessageId: crypto.randomUUID(), text: "hi" });
+          for (const headers of [bearer(team.linus.token), { cookie: team.linus.cookie }]) {
+            for (const contentType of [
+              undefined,
+              "text/plain",
+              "application/x-www-form-urlencoded",
+            ]) {
+              const response = yield* team.fetch(path, {
+                method: "POST",
+                headers:
+                  contentType === undefined ? headers : { ...headers, "content-type": contentType },
+                body,
+              });
+              yield* expectJson(response, 400, InvalidWorkspaceRequest);
+            }
+          }
+          const page = yield* expectJson(
+            yield* read(team, team.linus, messagesBeforePath(team.workspaceId, generalId)),
+            200,
+            MessagePage,
+          );
+          assert.deepStrictEqual(page.messages, []);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("reading messages", () => {
+  it.live(
+    "refuses a query outside the rules with 400, and holds the limit at 1 to 100",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          yield* expectJson(yield* send(team, team.linus, generalId, "one"), 200, MessageSent);
+          const path = channelMessagesPath(team.workspaceId, generalId);
+          const invalidQueries = [
+            "limit=0",
+            "limit=101",
+            "limit=-1",
+            "limit=1.5",
+            "limit=abc",
+            "limit=",
+            "limit=01",
+            "limit=1e2",
+            "limit=%2B5",
+            "before=0",
+            "before=-1",
+            "before=abc",
+            "before=",
+            "after=-1",
+            "after=1.0",
+            "after=9007199254740993",
+            "before=2&after=1",
+            "limit=5&limit=5",
+            "after=1&after=2",
+            "cursor=1",
+            "before=2&sort=asc",
+          ];
+          const first = yield* read(team, team.linus, `${path}?${invalidQueries[0]}`);
+          const invalidBody = yield* bodyText(first.clone());
+          const refused = yield* expectJson(first, 400, InvalidWorkspaceRequest);
+          assert.include(refused.message, "limit=<1 to 100>");
+          for (const query of invalidQueries) {
+            const response = yield* read(team, team.linus, `${path}?${query}`);
+            assert.strictEqual(response.status, 400, query);
+            assert.strictEqual(yield* bodyText(response), invalidBody, query);
+          }
+
+          for (const query of [
+            "limit=1",
+            "limit=100",
+            "after=0",
+            "before=1",
+            "before=9007199254740991",
+            "after=5&limit=100",
+          ]) {
+            yield* expectJson(yield* read(team, team.linus, `${path}?${query}`), 200, MessagePage);
+          }
+          // The default page holds up to 50.
+          for (let index = 2; index <= 51; index += 1) {
+            yield* expectJson(
+              yield* send(team, team.linus, generalId, `${index}`),
+              200,
+              MessageSent,
+            );
+          }
+          const newest = yield* expectJson(yield* read(team, team.linus, path), 200, MessagePage);
+          assert.strictEqual(newest.messages.length, 50);
+          assert.strictEqual(newest.messages[0]?.sequence, 2);
+          assert.isTrue(newest.hasMore);
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** A signed-in `Auth` that never touches a database. */
+const fakeSignedInAuth = Auth.of({
+  signInAvailable: true,
+  handleAuthRequest: Effect.succeed(HttpServerResponse.text("Better Auth")),
+  currentUser: Effect.succeed({ id: "user-1", name: "Ada", email: "ada@example.com" }),
+});
+
+/** A request to every message route, with valid bodies. */
+const everyRoute = (workspaceId: string, channelId: string, headers: Record<string, string>) => {
+  const path = channelMessagesPath(workspaceId, channelId);
+  return [
+    [path, { headers }],
+    [messagesAfterPath(workspaceId, channelId, { after: 0 }), { headers }],
+    [
+      path,
+      {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ clientMessageId: crypto.randomUUID(), text: "hi" }),
+      },
+    ],
+  ] as const;
+};
+
+describe("the message routes on a server without a database", () => {
+  it.effect("answer 503: SignInUnavailable first, then WorkspacesUnavailable", () =>
+    Effect.gen(function* () {
+      for (const [path, init] of everyRoute(crypto.randomUUID(), crypto.randomUUID(), {})) {
+        yield* expectJson(
+          yield* makeTestFetch(Auth.unavailable)(path, init),
+          503,
+          SignInUnavailable,
+        );
+        yield* expectJson(
+          yield* makeTestFetch(fakeSignedInAuth)(path, init),
+          503,
+          WorkspacesUnavailable,
+        );
+      }
+    }),
+  );
+
+  it.live(
+    "answer 401 without credentials",
+    () =>
+      Effect.gen(function* () {
+        const { fetch } = yield* makeSignInServer;
+        for (const [path, init] of everyRoute(crypto.randomUUID(), crypto.randomUUID(), {})) {
+          yield* expectJson(yield* fetch(path, init), 401, NotSignedIn);
+        }
+      }),
+    timeout,
+  );
+});
+
+describe("paths and methods the message routes do not serve", () => {
+  it.effect("answer 404, signed in or not", () =>
+    Effect.gen(function* () {
+      const path = channelMessagesPath(crypto.randomUUID(), crypto.randomUUID());
+      const unserved: ReadonlyArray<readonly [string, string]> = [
+        ["PATCH", path],
+        ["DELETE", path],
+        ["PUT", path],
+        ["GET", `${path}/1`],
+        ["POST", `${path}/extra`],
+        ["GET", `${path}/`],
+      ];
+      for (const auth of [fakeSignedInAuth, Auth.unavailable]) {
+        const fetch = makeTestFetch(auth);
+        for (const [method, unservedPath] of unserved) {
+          const response = yield* fetch(unservedPath, {
+            method,
+            headers: { "content-type": "application/json" },
+            ...(method === "GET" ? {} : { body: "{}" }),
+          });
+          assert.strictEqual(response.status, 404, `${method} ${unservedPath}`);
+        }
+      }
+    }),
+  );
+});
+
+/** A valid send body with `text`. */
+const body = (text: string) => ({ clientMessageId: crypto.randomUUID(), text });
+
+describe("the text of a message", () => {
+  it.live(
+    "is never logged, when a send succeeds, is refused or fails",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const secretText = "zq-distinctive-message-text-7f3a";
+          const consoleLines: Array<string> = [];
+          for (const method of ["error", "warn", "info", "log", "debug"] as const) {
+            vi.spyOn(console, method).mockImplementation((...args: Array<unknown>) => {
+              consoleLines.push(args.map((arg) => String(arg)).join(" "));
+            });
+          }
+          const logLines: Array<string> = [];
+          const collectLogs = Logger.make((options) => {
+            logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
+          });
+
+          // Port 1 on this machine refuses connections.
+          const closedPortUrl = localDatabaseUrl.replace(`:${localDatabase.port}/`, ":1/");
+          const failingMessages = Messages.fromDatabase(yield* makeTestDatabase(closedPortUrl));
+          /** The whole Worker handler, every log it writes collected. */
+          const fetchWith = (messages: Messages["Service"]) => {
+            const handler = HttpEffect.toWebHandler(
+              handleRequest.pipe(
+                Effect.provideService(DatabaseHealth, DatabaseHealth.none),
+                Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
+                Effect.provideService(Workspaces, team.workspaces),
+                Effect.provideService(Members, Members.unavailable),
+                Effect.provideService(Invites, Invites.unavailable),
+                Effect.provideService(Channels, team.channels),
+                Effect.provideService(Messages, messages),
+                Effect.provide(Logger.layer([collectLogs])),
+              ),
+            );
+            return (path: string, init: RequestInit) =>
+              Effect.promise(() =>
+                handler(new Request(new URL(path, "http://localhost:1337"), init)),
+              );
+          };
+          const working = fetchWith(team.messages);
+          const failing = fetchWith(failingMessages);
+
+          const generalId = yield* generalOf(team);
+          const path = channelMessagesPath(team.workspaceId, generalId);
+
+          yield* expectJson(
+            yield* working(path, jsonRequest("POST", team.linus.token, body(secretText))),
+            200,
+            MessageSent,
+          );
+          const page = yield* working(path, { headers: bearer(team.linus.token) });
+          assert.include(yield* bodyText(page), secretText);
+          for (const refusedText of [`${secretText}\u0000`, secretText.repeat(1_000)]) {
+            yield* expectJson(
+              yield* working(path, jsonRequest("POST", team.linus.token, body(refusedText))),
+              400,
+              InvalidWorkspaceRequest,
+            );
+          }
+          yield* expectJson(
+            yield* working(path, {
+              method: "POST",
+              headers: jsonHeaders(team.linus.token),
+              body: rawSendBody(secretText, " ".repeat(64 * 1024)),
+            }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          // Mary, a guest, is not in general.
+          yield* expectJson(
+            yield* working(path, jsonRequest("POST", team.mary.token, body(secretText))),
+            404,
+            ChannelNotFound,
+          );
+          yield* expectJson(
+            yield* failing(path, jsonRequest("POST", team.linus.token, body(secretText))),
+            503,
+            WorkspacesUnavailable,
+          );
+
+          const everything = [...logLines, ...consoleLines].join("\n");
+          assert.include(everything, "A workspace query failed: connection failed");
+          assert.notInclude(everything, secretText);
+          assert.notInclude(everything, "zq-distinctive");
+        }),
+      ),
+    timeout,
+  );
+});

@@ -35,6 +35,8 @@ describe("@zeke/db exports", () => {
       "listChannelMembers",
       "listChannelsOf",
       "listLiveWorkspaceInvites",
+      "listMessagesAfter",
+      "listMessagesBefore",
       "listPublicChannels",
       "listWorkspaceMembers",
       "listWorkspacesOf",
@@ -47,6 +49,7 @@ describe("@zeke/db exports", () => {
       "renameChannel",
       "renameWorkspace",
       "revokeWorkspaceInvite",
+      "sendMessage",
       "setGuestAccessEnd",
     ]);
   });

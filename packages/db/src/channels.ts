@@ -46,11 +46,11 @@ import {
  * The channel check lives here, in {@link findChannelAccess}: it is the only
  * way to get a {@link ChannelAccess}, as `findWorkspaceMember` is the only
  * way to get a `WorkspaceMember`. The rule for every later feature: an
- * operation on one channel's data (its messages, when they arrive) takes a
- * `ChannelAccess`, never a bare channel id. Holding one proves the person is
- * an active member of the workspace and may see the channel, and says
- * whether they are in it (`isInChannel`) or only see it because it is
- * public and they are not a guest.
+ * operation on one channel's data (its people here, its messages in
+ * `messages.ts`) takes a `ChannelAccess`, never a bare channel id. Holding
+ * one proves the person is an active member of the workspace and may see
+ * the channel, and says whether they are in it (`isInChannel`) or only see
+ * it because it is public and they are not a guest.
  *
  * Every refusal to see a channel is the one error {@link NoChannelAccess}:
  * a channel that does not exist, an id that is not a uuid, a channel of
@@ -342,9 +342,14 @@ export const findChannelAccess = (
  *    channel after `access` was read.
  *
  * It returns the actor with their role as it is now, the channel, the
- * locked member rows and who of them is in the channel.
+ * locked member rows and who of them is in the channel. `messages.ts` uses
+ * it too; `index.ts` does not export it.
  */
-const lockChannel = (tx: Transaction, access: ChannelAccess, otherUserIds: ReadonlyArray<string>) =>
+export const lockChannel = (
+  tx: Transaction,
+  access: ChannelAccess,
+  otherUserIds: ReadonlyArray<string>,
+) =>
   Effect.gen(function* () {
     const memberRows = yield* lockMemberRows(tx, access.workspaceId, [
       access.userId,

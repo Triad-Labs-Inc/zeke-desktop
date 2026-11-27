@@ -6,6 +6,7 @@ import type {
   HealthReportEncoded,
   JoinViewEncoded,
   MembersViewEncoded,
+  MessagesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 
@@ -49,6 +50,7 @@ export const IpcChannel = {
   getChannels: "channels:get",
   refreshChannels: "channels:refresh",
   selectChannel: "channels:select",
+  viewChannel: "channels:view",
   createChannel: "channels:create",
   renameChannel: "channels:rename",
   browseChannels: "channels:browse",
@@ -59,6 +61,14 @@ export const IpcChannel = {
   removeFromChannel: "channels:remove-person",
   /** Main to window: the channels, the selected channel or the notice changed. */
   channelsChanged: "channels:changed",
+  getMessages: "messages:get",
+  refreshMessages: "messages:refresh",
+  loadOlderMessages: "messages:load-older",
+  sendMessage: "messages:send",
+  retryUnsentMessage: "messages:retry-unsent",
+  openMessageLink: "messages:open-link",
+  /** Main to window: the messages of the channel on screen, or the notice, changed. */
+  messagesChanged: "messages:changed",
 } as const;
 
 /**
@@ -124,6 +134,7 @@ export const channelsChannels = [
   IpcChannel.getChannels,
   IpcChannel.refreshChannels,
   IpcChannel.selectChannel,
+  IpcChannel.viewChannel,
   IpcChannel.createChannel,
   IpcChannel.renameChannel,
   IpcChannel.browseChannels,
@@ -136,20 +147,34 @@ export const channelsChannels = [
 
 export type ChannelsChannel = (typeof channelsChannels)[number];
 
+/** The channels the window invokes for the messages of the channel on screen, like `accountsChannels`. */
+export const messagesChannels = [
+  IpcChannel.getMessages,
+  IpcChannel.refreshMessages,
+  IpcChannel.loadOlderMessages,
+  IpcChannel.sendMessage,
+  IpcChannel.retryUnsentMessage,
+  IpcChannel.openMessageLink,
+] as const;
+
+export type MessagesChannel = (typeof messagesChannels)[number];
+
 /**
  * What the preload script exposes to the window as `window.zeke`. Account
  * calls answer with the whole `AccountsView`, workspace calls with the
  * whole `WorkspacesView`, members calls with the whole `MembersView`,
- * channels calls with the whole `ChannelsView` and join calls with the
- * whole `JoinView`. None ever holds a token, and none
- * holds an invite code except the `MembersView`'s one link just created.
- * Problems arrive in the view's `notice`.
+ * channels calls with the whole `ChannelsView`, messages calls with the
+ * whole `MessagesView` and join calls with the whole `JoinView`. None ever
+ * holds a token, and none holds an invite code except the `MembersView`'s
+ * one link just created. Problems arrive in the view's `notice`.
  *
  * Every members call that changes something names the workspace it acts
  * on, as the view's `workspace.accountId` and `workspace.workspaceId`; it
  * does nothing unless that workspace is still the one on screen, so a
  * click that lands after the selection changed cannot act on another.
- * Channels calls do the same, and also name the channel they act on.
+ * Channels calls do the same, and also name the channel they act on, and
+ * so do messages calls: a message typed in one channel is never sent to
+ * another.
  */
 export interface ZekeApi {
   getHealthReport(): Promise<HealthReportEncoded>;
@@ -272,6 +297,17 @@ export interface ZekeApi {
   ): Promise<ChannelsViewEncoded>;
   /** Loads the workspace's public channels into `workspace.browse`. */
   browseChannels(accountId: string, workspaceId: string): Promise<ChannelsViewEncoded>;
+  /**
+   * Shows a public channel from `workspace.browse` that the person is not
+   * in, to read it without joining: it becomes `workspace.viewedChannel`
+   * and `workspace.selectedChannelId`. It is not remembered. Joining it
+   * (`joinChannel`) makes it one of the person's channels.
+   */
+  viewChannel(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+  ): Promise<ChannelsViewEncoded>;
   /** Joins a public channel and selects it. */
   joinChannel(
     accountId: string,
@@ -304,4 +340,56 @@ export interface ZekeApi {
   ): Promise<ChannelsViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onChannelsChanged(listener: (view: ChannelsViewEncoded) => void): () => void;
+
+  /**
+   * The messages of the channel on screen (the channels view's
+   * `selectedChannelId`). They load by themselves when that channel
+   * changes.
+   */
+  getMessages(): Promise<MessagesViewEncoded>;
+  /**
+   * Loads the newest messages of the channel on screen again; the window
+   * calls it when it gets focus, since nothing is live yet. Shows no
+   * notice.
+   */
+  refreshMessages(): Promise<MessagesViewEncoded>;
+  /** Loads the page of messages before the first one loaded; see `channel.olderStatus`. */
+  loadOlderMessages(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * Sends `text` (Markdown, 1 to `messageMaxLength` characters, not only
+   * spaces; see `messageText.ts`) to the channel on screen as a new
+   * message. While it is out, and after it failed, it is `channel.unsent`.
+   * It is always a new message, even with a failed message's text: only
+   * `retryUnsentMessage` sends that again (see `messageLists.ts`). A send
+   * while one is out in this channel does nothing.
+   */
+  sendMessage(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    text: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * Try again: sends the channel's failed `channel.unsent` again. It
+   * carries no text, so it can only ever resend that message, with the id
+   * that makes the server save it at most once. It does nothing when there
+   * is none, such as when a load has just shown the message saved.
+   */
+  retryUnsentMessage(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * Opens a link from a message in the system browser, after the main
+   * process checks it again with `safeLinkUrl`. The window never navigates
+   * itself.
+   */
+  openMessageLink(url: string): Promise<MessagesViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onMessagesChanged(listener: (view: MessagesViewEncoded) => void): () => void;
 }

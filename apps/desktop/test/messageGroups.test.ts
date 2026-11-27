@@ -1,0 +1,118 @@
+import type { MessageViewEncoded } from "@zeke/shared";
+import { describe, expect, it } from "vitest";
+import { dayLabel, formatTime, layoutMessages } from "../src/renderer/lib/messageGroups.ts";
+
+// A time zone eight hours behind UTC in November, so a day in UTC and a
+// day here differ. Node reads TZ again whenever it is set.
+process.env.TZ = "America/Los_Angeles";
+
+/** Wednesday 25 November 2026, noon in Los Angeles. */
+const now = new Date("2026-11-25T20:00:00.000Z");
+
+const ada = { userId: "u-ada", name: "Ada Lovelace" };
+const grace = { userId: "u-grace", name: "Grace Hopper" };
+
+let sequence = 0;
+const message = (
+  sentAt: string,
+  author: MessageViewEncoded["author"] = ada,
+): MessageViewEncoded => {
+  sequence += 1;
+  return {
+    id: `m-${sequence}`,
+    sequence,
+    author,
+    isOwn: false,
+    text: `Message ${sequence}`,
+    sentAt,
+  };
+};
+
+/** What `layoutMessages` says about each message, as [starts a group, day label]. */
+const shape = (messages: MessageViewEncoded[]) =>
+  layoutMessages(messages, now).map((row) => [row.startsGroup, row.dayLabel]);
+
+describe("dayLabel", () => {
+  it("says Today and Yesterday by this computer's days, not UTC's", () => {
+    // 23:30 on Tuesday in Los Angeles, already Wednesday in UTC.
+    expect(dayLabel(new Date("2026-11-25T07:30:00.000Z"), now)).toBe("Yesterday");
+    // 00:30 on Wednesday in Los Angeles.
+    expect(dayLabel(new Date("2026-11-25T08:30:00.000Z"), now)).toBe("Today");
+  });
+
+  it("writes an older day in the window's English, with the year only when it is not this year", () => {
+    expect(dayLabel(new Date("2026-11-23T20:00:00.000Z"), now)).toBe("Monday 23 November");
+    expect(dayLabel(new Date("2025-11-23T20:00:00.000Z"), now)).toBe("Sunday, 23 November 2025");
+  });
+
+  it("knows yesterday across the start of a month and a year", () => {
+    const newYear = new Date("2027-01-01T20:00:00.000Z");
+    expect(dayLabel(new Date("2026-12-31T20:00:00.000Z"), newYear)).toBe("Yesterday");
+  });
+});
+
+describe("formatTime", () => {
+  it("writes hours and minutes in this computer's time zone, in the window's English", () => {
+    expect(formatTime("2026-11-25T17:41:00.000Z")).toBe("9:41");
+    expect(formatTime("2026-11-26T01:05:00.000Z")).toBe("17:05");
+  });
+});
+
+describe("layoutMessages", () => {
+  it("groups one person's messages until more than five minutes pass", () => {
+    expect(
+      shape([
+        message("2026-11-25T17:00:00.000Z"),
+        message("2026-11-25T17:04:00.000Z"),
+        // Exactly five minutes after the one before: still the same group.
+        message("2026-11-25T17:09:00.000Z"),
+        // Five minutes and a second: a new group.
+        message("2026-11-25T17:14:01.000Z"),
+      ]),
+    ).toEqual([
+      [true, "Today"],
+      [false, null],
+      [false, null],
+      [true, null],
+    ]);
+  });
+
+  it("starts a group when the author changes, and never groups deleted accounts", () => {
+    expect(
+      shape([
+        message("2026-11-25T17:00:00.000Z", ada),
+        message("2026-11-25T17:01:00.000Z", grace),
+        message("2026-11-25T17:02:00.000Z", null),
+        message("2026-11-25T17:03:00.000Z", null),
+        message("2026-11-25T17:04:00.000Z", grace),
+      ]),
+    ).toEqual([
+      [true, "Today"],
+      [true, null],
+      [true, null],
+      [true, null],
+      [true, null],
+    ]);
+  });
+
+  it("puts a day above the first message of each local day, which starts a group", () => {
+    expect(
+      shape([
+        message("2026-11-23T20:00:00.000Z"),
+        // 23:58 and 00:01 in Los Angeles: three minutes apart, two days.
+        message("2026-11-25T07:58:00.000Z"),
+        message("2026-11-25T08:01:00.000Z"),
+        message("2026-11-25T08:02:00.000Z"),
+      ]),
+    ).toEqual([
+      [true, "Monday 23 November"],
+      [true, "Yesterday"],
+      [true, "Today"],
+      [false, null],
+    ]);
+  });
+
+  it("lays out nothing for no messages", () => {
+    expect(layoutMessages([], now)).toEqual([]);
+  });
+});

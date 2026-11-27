@@ -10,7 +10,8 @@ import {
   peopleCount,
 } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
-import { initialOf, type AccountWorkspace } from "../lib/workspaces.ts";
+import { initialOf } from "../lib/initials.ts";
+import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import {
   AlertDialog,

@@ -1,0 +1,630 @@
+import { assert, describe, it } from "@effect/vitest";
+import { and, eq, sql } from "drizzle-orm";
+import { Cause, Effect, Exit } from "effect";
+import { drizzleOf } from "../src/Database.ts";
+import {
+  addChannelMember,
+  createChannel,
+  createWorkspace,
+  Database,
+  DatabaseError,
+  findChannelAccess,
+  findWorkspaceMember,
+  joinChannel,
+  leaveChannel,
+  leaveWorkspace,
+  listChannelsOf,
+  listMessagesAfter,
+  listMessagesBefore,
+  NoChannelAccess,
+  NotAWorkspaceMember,
+  removeChannelMember,
+  removeWorkspaceMember,
+  sendMessage,
+  WorkspaceRoleNotAllowed,
+} from "../src/index.ts";
+import { messages, users, type WorkspaceRole, workspaceMembers } from "../src/schema.ts";
+import { addWorkspaceMemberForTests } from "../src/testing.ts";
+import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+
+/**
+ * Sending and reading messages against the real local Postgres. Like the
+ * channel operations, a send re-reads the rows it depends on, so these
+ * tests also hand it a stale `ChannelAccess` and expect the current rows to
+ * win. The concurrency tests fire many sends at once: the pool gives each
+ * transaction its own connection, so they really meet in Postgres.
+ */
+
+/**
+ * A workspace owned by a new user, with an admin, two members and a guest.
+ * Returns everyone's user id and helpers.
+ */
+const makeTeam = Effect.gen(function* () {
+  const owner = yield* insertUser("Owner");
+  const workspace = yield* createWorkspace({ name: "Team", userId: owner });
+  const add = (name: string, role: WorkspaceRole, accessEndsAt?: Date) =>
+    Effect.gen(function* () {
+      const userId = yield* insertUser(name);
+      yield* addWorkspaceMemberForTests({
+        workspaceId: workspace.id,
+        userId,
+        role,
+        ...(accessEndsAt === undefined ? {} : { accessEndsAt }),
+      });
+      return userId;
+    });
+  const admin = yield* add("Admin", "admin");
+  const member = yield* add("Member", "member");
+  const otherMember = yield* add("OtherMember", "member");
+  const guest = yield* add("Guest", "guest", new Date(Date.now() + 60 * 60_000));
+  const memberOf = (userId: string) => findWorkspaceMember({ workspaceId: workspace.id, userId });
+  const accessOf = (userId: string, channelId: string) =>
+    Effect.flatMap(memberOf(userId), (workspaceMember) =>
+      findChannelAccess(workspaceMember, channelId),
+    );
+  /** Creates a channel as `userId` and returns its id. */
+  const channel = (userId: string, name: string, visibility: "public" | "private") =>
+    Effect.gen(function* () {
+      const created = yield* createChannel(yield* memberOf(userId), { name, visibility });
+      return created.id;
+    });
+  /** Sends `text` as `userId`, with a new client id unless one is given. */
+  const send = (
+    userId: string,
+    channelId: string,
+    text: string,
+    clientMessageId: string = crypto.randomUUID(),
+  ) =>
+    Effect.flatMap(accessOf(userId, channelId), (access) =>
+      sendMessage(access, { clientMessageId, text }),
+    );
+  /** Every message of the channel, as `userId` reads it, from the start. */
+  const readAll = (userId: string, channelId: string) =>
+    Effect.flatMap(accessOf(userId, channelId), (access) =>
+      listMessagesAfter(access, { after: 0, limit: 100 }),
+    );
+  const generalId = (yield* listChannelsOf(yield* memberOf(owner)))[0]?.id ?? "";
+  return {
+    workspaceId: workspace.id,
+    owner,
+    admin,
+    member,
+    otherMember,
+    guest,
+    generalId,
+    add,
+    memberOf,
+    accessOf,
+    channel,
+    send,
+    readAll,
+  };
+});
+
+/** How many message rows the channel has, read straight from the table. */
+const storedCount = (channelId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({ count: sql<number>`count(*)::int` })
+      .from(messages)
+      .where(eq(messages.channelId, channelId));
+    return row?.count ?? 0;
+  });
+
+/** Sets a guest's end date straight in the table, as if it passed meanwhile. */
+const expireGuest = (workspaceId: string, userId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(workspaceMembers)
+      .set({ accessEndsAt: new Date(Date.now() - 60_000) })
+      .where(
+        and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)),
+      );
+  });
+
+/** Asserts that `effect` dies (a defect, not a failure). */
+const expectDefect = <A, E, R>(effect: Effect.Effect<A, E, R>, label: string) =>
+  Effect.gen(function* () {
+    const exit = yield* Effect.exit(effect);
+    assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause), label);
+  });
+
+const sequencesOf = (page: { readonly messages: ReadonlyArray<{ readonly sequence: number }> }) =>
+  page.messages.map((message) => message.sequence);
+
+describe("sendMessage", () => {
+  it.live(
+    "numbers messages 1, 2, 3 in each channel, and answers the saved message",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const clientMessageId = crypto.randomUUID();
+          const first = yield* team.send(team.member, team.generalId, "hello", clientMessageId);
+          assert.strictEqual(first.latestSequence, 1);
+          assert.deepStrictEqual(
+            { ...first.message, id: "", createdAt: null },
+            {
+              id: "",
+              channelId: team.generalId,
+              sequence: 1,
+              clientMessageId,
+              author: { userId: team.member, name: "Member", image: null },
+              text: "hello",
+              createdAt: null,
+            },
+          );
+          assert.instanceOf(first.message.createdAt, Date);
+
+          const second = yield* team.send(team.owner, team.generalId, "second");
+          const third = yield* team.send(team.member, team.generalId, "third");
+          assert.deepStrictEqual(
+            [second.message.sequence, third.message.sequence, third.latestSequence],
+            [2, 3, 3],
+          );
+
+          // Another channel starts at 1 again.
+          const news = yield* team.channel(team.member, "news", "public");
+          const elsewhere = yield* team.send(team.member, news, "news");
+          assert.strictEqual(elsewhere.message.sequence, 1);
+          assert.strictEqual(elsewhere.latestSequence, 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "stores the text byte for byte",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const texts = [
+            "  leading and trailing spaces  ",
+            "\n\nblank lines around\n\n",
+            "# Title\n\n**bold**, _italic_, `code`\n\n```ts\nconst x = 1;\n```\n\n> quote\n- item",
+            "👋🏽 café 中文 ‍ zero width joiner",
+            "x".repeat(10_000),
+            "😀".repeat(5_000),
+          ];
+          for (const text of texts) {
+            const sent = yield* team.send(team.member, team.generalId, text);
+            assert.strictEqual(sent.message.text, text);
+          }
+          const page = yield* team.readAll(team.member, team.generalId);
+          assert.deepStrictEqual(
+            page.messages.map((message) => message.text),
+            texts,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "gives 100 messages from 5 people sent at once exactly the sequences 1 to 100",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const senders = [team.owner, team.admin, team.member, team.otherMember];
+          const fifth = yield* team.add("Fifth", "member");
+          senders.push(fifth);
+          const accesses = yield* Effect.forEach(senders, (userId) =>
+            team.accessOf(userId, team.generalId),
+          );
+          const sends = accesses.flatMap((access) =>
+            Array.from({ length: 20 }, (_, index) =>
+              sendMessage(access, {
+                clientMessageId: crypto.randomUUID(),
+                text: `${access.userId} ${index}`,
+              }),
+            ),
+          );
+          const sent = yield* Effect.all(sends, { concurrency: "unbounded" });
+
+          const expected = Array.from({ length: 100 }, (_, index) => index + 1);
+          assert.deepStrictEqual(
+            sent.map((result) => result.message.sequence).toSorted((a, b) => a - b),
+            expected,
+          );
+          const page = yield* team.readAll(team.owner, team.generalId);
+          assert.deepStrictEqual(sequencesOf(page), expected);
+          assert.strictEqual(page.latestSequence, 100);
+          assert.isFalse(page.hasMore);
+          // Each person's 20 messages are all there. Their order is whichever
+          // send took the channel's lock first, since all 20 left at once.
+          for (const userId of senders) {
+            const own = page.messages.filter((message) => message.author?.userId === userId);
+            assert.deepStrictEqual(
+              own.map((message) => message.text).toSorted(),
+              Array.from({ length: 20 }, (_, index) => `${userId} ${index}`).toSorted(),
+            );
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "leaves no gap after a send that was refused or rolled back",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* team.send(team.member, team.generalId, "one");
+          // Refused before writing: the other member is not in this public channel.
+          const news = yield* team.channel(team.member, "news", "public");
+          yield* team.send(team.member, news, "one");
+          const refused = yield* Effect.flip(team.send(team.otherMember, news, "not in it"));
+          assert.instanceOf(refused, WorkspaceRoleNotAllowed);
+          // Rolled back after its sequence was read: Postgres refuses NUL,
+          // which the server never lets through.
+          const failed = yield* Effect.flip(team.send(team.member, team.generalId, "a\u0000b"));
+          assert.instanceOf(failed, DatabaseError);
+
+          const two = yield* team.send(team.member, team.generalId, "two");
+          assert.strictEqual(two.message.sequence, 2);
+          const newsTwo = yield* team.send(team.member, news, "two");
+          assert.strictEqual(newsTwo.message.sequence, 2);
+          assert.deepStrictEqual(
+            sequencesOf(yield* team.readAll(team.owner, team.generalId)),
+            [1, 2],
+          );
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("sending the same clientMessageId again", () => {
+  it.live(
+    "answers the saved message, ignores the retry's text, and saves nothing new",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const clientMessageId = crypto.randomUUID();
+          const first = yield* team.send(team.member, team.generalId, "first", clientMessageId);
+          yield* team.send(team.owner, team.generalId, "someone else");
+          const retry = yield* team.send(
+            team.member,
+            team.generalId,
+            "a different text",
+            clientMessageId,
+          );
+          assert.deepStrictEqual(retry.message, first.message);
+          assert.strictEqual(retry.message.text, "first");
+          // The retry still reports the channel's latest sequence now.
+          assert.strictEqual(retry.latestSequence, 2);
+          assert.strictEqual(yield* storedCount(team.generalId), 2);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "saves one message when the same send is fired 10 times at once",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const access = yield* team.accessOf(team.member, team.generalId);
+          const clientMessageId = crypto.randomUUID();
+          const results = yield* Effect.all(
+            Array.from({ length: 10 }, () =>
+              sendMessage(access, { clientMessageId, text: "once" }),
+            ),
+            { concurrency: "unbounded" },
+          );
+          assert.strictEqual(yield* storedCount(team.generalId), 1);
+          for (const result of results) {
+            assert.strictEqual(result.message.id, results[0]?.message.id);
+            assert.strictEqual(result.message.sequence, 1);
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "is a different message from another author or in another channel",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const news = yield* team.channel(team.member, "news", "public");
+          const clientMessageId = crypto.randomUUID();
+          const mine = yield* team.send(team.member, team.generalId, "mine", clientMessageId);
+          const theirs = yield* team.send(team.owner, team.generalId, "theirs", clientMessageId);
+          const elsewhere = yield* team.send(team.member, news, "elsewhere", clientMessageId);
+          assert.notStrictEqual(theirs.message.id, mine.message.id);
+          assert.strictEqual(theirs.message.sequence, 2);
+          assert.strictEqual(theirs.message.text, "theirs");
+          assert.notStrictEqual(elsewhere.message.id, mine.message.id);
+          assert.strictEqual(elsewhere.message.text, "elsewhere");
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("who may post and read", () => {
+  it.live(
+    "lets everyone in a channel post and read, an added guest included",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const secret = yield* team.channel(team.member, "secret", "private");
+          const creator = yield* team.accessOf(team.member, secret);
+          yield* addChannelMember(creator, team.owner);
+          yield* addChannelMember(creator, team.admin);
+          yield* addChannelMember(yield* team.accessOf(team.admin, secret), team.guest);
+          for (const userId of [team.owner, team.admin, team.member, team.guest]) {
+            yield* team.send(userId, secret, `from ${userId}`);
+          }
+          for (const userId of [team.owner, team.admin, team.member, team.guest]) {
+            const page = yield* team.readAll(userId, secret);
+            assert.deepStrictEqual(sequencesOf(page), [1, 2, 3, 4]);
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "lets a member who only sees a public channel read it, and post once they join",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const news = yield* team.channel(team.member, "news", "public");
+          yield* team.send(team.member, news, "news");
+          const onlySees = yield* team.accessOf(team.otherMember, news);
+          assert.isFalse(onlySees.isInChannel);
+          const page = yield* listMessagesBefore(onlySees, { before: undefined, limit: 50 });
+          assert.deepStrictEqual(sequencesOf(page), [1]);
+          const refused = yield* Effect.flip(
+            sendMessage(onlySees, { clientMessageId: crypto.randomUUID(), text: "hi" }),
+          );
+          assert.instanceOf(refused, WorkspaceRoleNotAllowed);
+
+          yield* joinChannel(onlySees);
+          // The access read before joining is enough: the send reads the rows again.
+          const sent = yield* sendMessage(onlySees, {
+            clientMessageId: crypto.randomUUID(),
+            text: "joined",
+          });
+          assert.strictEqual(sent.message.sequence, 2);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "refuses someone removed from a private channel, an expired guest and someone removed from the workspace",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const secret = yield* team.channel(team.member, "secret", "private");
+          const creator = yield* team.accessOf(team.member, secret);
+          yield* addChannelMember(creator, team.otherMember);
+          yield* addChannelMember(creator, team.admin);
+          yield* addChannelMember(yield* team.accessOf(team.admin, secret), team.guest);
+          const send = (access: Effect.Success<ReturnType<typeof team.accessOf>>) =>
+            sendMessage(access, { clientMessageId: crypto.randomUUID(), text: "late" });
+
+          // Each access is read while it still works, then the rows change.
+          const removedFromChannel = yield* team.accessOf(team.otherMember, secret);
+          yield* removeChannelMember(creator, team.otherMember);
+          assert.instanceOf(yield* Effect.flip(send(removedFromChannel)), NoChannelAccess);
+
+          const expiring = yield* team.accessOf(team.guest, secret);
+          yield* expireGuest(team.workspaceId, team.guest);
+          assert.instanceOf(yield* Effect.flip(send(expiring)), NotAWorkspaceMember);
+
+          const removedFromWorkspace = yield* team.accessOf(team.admin, secret);
+          yield* removeWorkspaceMember(yield* team.memberOf(team.owner), team.admin);
+          assert.instanceOf(yield* Effect.flip(send(removedFromWorkspace)), NotAWorkspaceMember);
+
+          assert.strictEqual(yield* storedCount(secret), 0);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("messages of people who left", () => {
+  it.live(
+    "stay, with their name, and lose only the author when the account is deleted",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const news = yield* team.channel(team.owner, "news", "public");
+          yield* joinChannel(yield* team.accessOf(team.member, news));
+          yield* joinChannel(yield* team.accessOf(team.otherMember, news));
+          const leaver = yield* team.add("Leaver", "member");
+          yield* joinChannel(yield* team.accessOf(leaver, news));
+          const deleted = yield* team.add("Deleted", "member");
+          yield* joinChannel(yield* team.accessOf(deleted, news));
+
+          yield* team.send(team.member, news, "left the channel");
+          yield* team.send(team.otherMember, news, "was removed");
+          yield* team.send(leaver, news, "left the workspace");
+          yield* team.send(deleted, news, "account deleted");
+
+          yield* leaveChannel(yield* team.accessOf(team.member, news));
+          yield* removeWorkspaceMember(yield* team.memberOf(team.owner), team.otherMember);
+          yield* leaveWorkspace(yield* team.memberOf(leaver));
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle.delete(users).where(eq(users.id, deleted));
+
+          const page = yield* team.readAll(team.owner, news);
+          assert.deepStrictEqual(
+            page.messages.map((message) => [message.text, message.author?.name ?? null]),
+            [
+              ["left the channel", "Member"],
+              ["was removed", "OtherMember"],
+              ["left the workspace", "Leaver"],
+              ["account deleted", null],
+            ],
+          );
+          assert.isNull(page.messages[3]?.author);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("listMessagesBefore and listMessagesAfter", () => {
+  it.live(
+    "page through a channel in ascending order, with hasMore right at each end",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const access = yield* team.accessOf(team.member, team.generalId);
+          const before = (value: number | undefined, limit: number) =>
+            listMessagesBefore(access, { before: value, limit });
+          const after = (value: number, limit: number) =>
+            listMessagesAfter(access, { after: value, limit });
+
+          // An empty channel.
+          for (const page of [yield* before(undefined, 3), yield* after(0, 3)]) {
+            assert.deepStrictEqual(page, { messages: [], latestSequence: 0, hasMore: false });
+          }
+
+          for (let index = 1; index <= 7; index += 1) {
+            yield* team.send(team.member, team.generalId, `message ${index}`);
+          }
+          // The label, the read, the sequences it answers and its hasMore.
+          const pages: ReadonlyArray<
+            readonly [string, ReturnType<typeof before>, ReadonlyArray<number>, boolean]
+          > = [
+            ["newest", before(undefined, 3), [5, 6, 7], true],
+            ["before 5", before(5, 3), [2, 3, 4], true],
+            ["before 2", before(2, 3), [1], false],
+            ["before 1", before(1, 3), [], false],
+            ["before 4, exactly the rest", before(4, 3), [1, 2, 3], false],
+            ["newest, all of it", before(undefined, 7), [1, 2, 3, 4, 5, 6, 7], false],
+            ["before past the end", before(100, 2), [6, 7], true],
+            ["after 0", after(0, 3), [1, 2, 3], true],
+            ["after 3", after(3, 3), [4, 5, 6], true],
+            ["after 6", after(6, 3), [7], false],
+            ["after 4, exactly the rest", after(4, 3), [5, 6, 7], false],
+            ["after 7", after(7, 3), [], false],
+          ];
+          for (const [label, read, sequences, hasMore] of pages) {
+            const page = yield* read;
+            assert.deepStrictEqual(sequencesOf(page), sequences, label);
+            assert.strictEqual(page.hasMore, hasMore, label);
+            assert.strictEqual(page.latestSequence, 7, label);
+          }
+          const [first] = (yield* after(0, 1)).messages;
+          assert.strictEqual(first?.text, "message 1");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "hold the page bound themselves",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const access = yield* team.accessOf(team.member, team.generalId);
+          for (const limit of [0, -1, 101, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+            yield* expectDefect(
+              listMessagesBefore(access, { before: undefined, limit }),
+              `${limit}`,
+            );
+            yield* expectDefect(listMessagesAfter(access, { after: 0, limit }), `${limit}`);
+          }
+          yield* expectDefect(listMessagesBefore(access, { before: 1.5, limit: 10 }), "before");
+          yield* expectDefect(listMessagesAfter(access, { after: Number.NaN, limit: 10 }), "after");
+          yield* expectDefect(
+            sendMessage(access, { clientMessageId: "not-a-uuid", text: "hi" }),
+            "clientMessageId",
+          );
+          yield* listMessagesBefore(access, { before: undefined, limit: 100 });
+          yield* listMessagesAfter(access, { after: 0, limit: 1 });
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("another workspace", () => {
+  it.live(
+    "can neither read nor write this workspace's messages",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* team.send(team.member, team.generalId, "ours");
+          const grace = yield* insertUser("Grace");
+          const graces = yield* createWorkspace({ name: "Grace's", userId: grace });
+          const graceMember = yield* findWorkspaceMember({ workspaceId: graces.id, userId: grace });
+          // No ChannelAccess to our channel can be had from her workspace.
+          assert.instanceOf(
+            yield* Effect.flip(findChannelAccess(graceMember, team.generalId)),
+            NoChannelAccess,
+          );
+          // Her own general has its own numbers and none of our messages.
+          const gracesGeneral = (yield* listChannelsOf(graceMember))[0]?.id ?? "";
+          const gracesAccess = yield* findChannelAccess(graceMember, gracesGeneral);
+          const hers = yield* sendMessage(gracesAccess, {
+            clientMessageId: crypto.randomUUID(),
+            text: "hers",
+          });
+          assert.strictEqual(hers.message.sequence, 1);
+          const page = yield* listMessagesAfter(gracesAccess, { after: 0, limit: 100 });
+          assert.deepStrictEqual(
+            page.messages.map((message) => message.text),
+            ["hers"],
+          );
+          const ours = yield* team.readAll(team.member, team.generalId);
+          assert.deepStrictEqual(
+            ours.messages.map((message) => message.text),
+            ["ours"],
+          );
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the messages table", () => {
+  it.live(
+    "refuses a sequence below 1, a repeated sequence and a channel of another workspace",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* team.send(team.member, team.generalId, "one");
+          const grace = yield* insertUser("Grace");
+          const graces = yield* createWorkspace({ name: "Grace's", userId: grace });
+          const drizzle = drizzleOf(yield* Database);
+          const insert = (workspaceId: string, sequence: number) =>
+            sql`insert into messages (workspace_id, channel_id, sequence, author_user_id, client_message_id, text) values (${workspaceId}, ${team.generalId}, ${sequence}, ${team.member}, ${crypto.randomUUID()}, 'x')`;
+          const attempts = [
+            [insert(team.workspaceId, 0), "messages_sequence_check"],
+            [insert(team.workspaceId, 1), "messages_channel_id_sequence_key"],
+            [insert(graces.id, 2), "messages_channel_fkey"],
+          ] as const;
+          for (const [statement, constraint] of attempts) {
+            const exit = yield* Effect.exit(drizzle.execute(statement));
+            assert.isTrue(Exit.isFailure(exit), constraint);
+            assert.include(String(exit), constraint);
+          }
+        }),
+      ),
+    timeout,
+  );
+});

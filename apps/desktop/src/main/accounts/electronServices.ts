@@ -89,9 +89,11 @@ export const electronAccountFile = (filePath: string) =>
   );
 
 /**
- * Opens the server's sign-in page in the default browser. Only `http:` and
- * `https:` addresses are opened; `Accounts` builds them from the server
- * address, never from the window or a link.
+ * Opens an address with the system: the server's sign-in page, and links
+ * in messages. Only `http:`, `https:` and `mailto:` addresses are opened.
+ * `Accounts` builds the sign-in address from the server address, never
+ * from the window or a link; `Messages` opens only what `safeLinkUrl`
+ * allows. This is the app's one call to `shell.openExternal`.
  */
 export const electronSystemBrowser = Layer.succeed(
   SystemBrowser,
@@ -100,8 +102,8 @@ export const electronSystemBrowser = Layer.succeed(
       Effect.tryPromise({
         try: async () => {
           const { protocol } = new URL(url);
-          if (protocol !== "https:" && protocol !== "http:") {
-            throw new Error("Only web addresses open in the browser.");
+          if (protocol !== "https:" && protocol !== "http:" && protocol !== "mailto:") {
+            throw new Error("Only web and mail addresses open with the system.");
           }
           await shell.openExternal(url, { activate: true });
         },

@@ -1,0 +1,50 @@
+/**
+ * The rules for the text of a message, and how the sentences about it
+ * write a number of characters, in a file that imports nothing, so the
+ * desktop window can check a draft as people type it without bundling
+ * Effect. `Messages.ts` builds the `MessageText` Schema from the same
+ * function, and the server decodes every message it receives with that
+ * Schema.
+ *
+ * A message is Markdown, stored exactly as typed: nothing is trimmed or
+ * normalised, on either side. A text is refused only when:
+ *
+ * - it is empty or only whitespace (`String.prototype.trim` decides what
+ *   whitespace is);
+ * - it is longer than {@link messageMaxLength}, counted as JavaScript string
+ *   length: UTF-16 code units, so an emoji counts as two or more. The
+ *   window's counter counts the same way, so it never lets through a text
+ *   the server refuses for its length;
+ * - Postgres could not store it unchanged: a NUL character (U+0000), which a
+ *   Postgres `text` cannot hold, or a string that is not well-formed UTF-16
+ *   (a lone surrogate), which has no UTF-8 form. Either would otherwise
+ *   fail the insert or be altered on the way in.
+ */
+
+/** The longest message, in UTF-16 code units. */
+export const messageMaxLength = 10_000;
+
+/** Why a text cannot be sent: see the top of this file. */
+export type MessageTextProblem = "empty" | "too-long" | "not-storable";
+
+/** What is wrong with `text` as a message, or `undefined` when it can be sent. */
+export const messageTextProblem = (text: string): MessageTextProblem | undefined => {
+  if (text.includes("\u0000") || !text.isWellFormed()) {
+    return "not-storable";
+  }
+  if (text.trim().length === 0) {
+    return "empty";
+  }
+  if (text.length > messageMaxLength) {
+    return "too-long";
+  }
+  return undefined;
+};
+
+/**
+ * A number of characters as the English sentences about messages write it,
+ * with a comma between thousands: "10,000". It does not follow the
+ * computer's locale, because the sentence around it is English.
+ */
+export const formatCharacterCount = (count: number) =>
+  String(count).replace(/\B(?=(\d{3})+$)/g, ",");

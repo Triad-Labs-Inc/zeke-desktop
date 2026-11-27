@@ -20,6 +20,8 @@ import {
   type FakeServer,
   type FakeWorkspace,
   isActiveMember,
+  json,
+  notFound,
   requestUrl,
   scheme,
   settle,
@@ -58,13 +60,6 @@ export interface FakeInvite {
 /** The origin of the fake server's invite links. */
 export const inviteOrigin = "https://zeke.test";
 
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
-
-const notFound = (tag: string) => json(404, { _tag: tag, message: "Not found." });
 const notAllowed = () => json(403, { _tag: "WorkspaceActionNotAllowed", message: "No." });
 const badRequest = () => json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
 

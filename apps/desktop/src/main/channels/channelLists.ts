@@ -26,14 +26,24 @@ import type {
  *   which may predate it (`setChannels`, `removeChannel`).
  * - A failed load keeps the list it had and only changes the status: a
  *   failure is not "no channels".
- * - The channel on screen is computed, never stored: the one the person last
- *   chose in this workspace while they are still in it, else "general", else
- *   the first, else none (`selectedChannelId`). So a channel that leaves the
- *   list moves the selection on by itself.
+ * - The channel on screen is computed, never stored: the channel being
+ *   viewed, if any, else the one the person last chose in this workspace
+ *   while they are still in it, else "general", else the first, else none
+ *   (`selectedChannelId`). So a channel that leaves the list moves the
+ *   selection on by itself.
+ * - A channel being viewed (`viewedChannel`) is a public channel the person opened
+ *   from Browse without joining it, so they can read it. It is the channel
+ *   on screen although it is not in the list, and it is never remembered.
+ *   It goes when the person chooses, creates or joins a channel
+ *   (`rememberChoice`), when another workspace is selected, when it is found
+ *   gone (`removeChannel`, or a Browse list without it), and when a load
+ *   shows the person is now in it: then it is in the list, and
+ *   `adoptViewedChannel` remembers it, as a join would.
  * - The choices are remembered per account and workspace, the most recent
  *   first, at most {@link maxRememberedChannels} of them. `Channels` writes
- *   them only when the person chooses, creates or joins a channel, never
- *   after a load, so an outage at start-up cannot overwrite them.
+ *   them only when the person chooses, creates or joins a channel, or a load
+ *   shows they joined the channel they were viewing, so an outage at
+ *   start-up cannot overwrite them.
  */
 
 /**
@@ -93,6 +103,8 @@ export interface ChannelsState {
   readonly lastLoad: number;
   readonly people: ChannelPeople | null;
   readonly browse: PublicChannels | null;
+  /** A public channel the person opened from Browse without joining it, or `null`. */
+  readonly viewedChannel: Channel | null;
   /** Every workspace's remembered choice, the most recent first. */
   readonly remembered: ReadonlyArray<RememberedChannel>;
   readonly notice: string | null;
@@ -107,6 +119,7 @@ export const noChannels = (remembered: ReadonlyArray<RememberedChannel>): Channe
   lastLoad: 0,
   people: null,
   browse: null,
+  viewedChannel: null,
   remembered: remembered.slice(0, maxRememberedChannels),
   notice: null,
 });
@@ -270,12 +283,18 @@ export const finishBrowseLoad = (
   if (browse === null || browse.load !== load) {
     return state;
   }
+  if (outcome.kind === "failed") {
+    return { ...state, browse: { ...browse, status: "unreachable", load: undefined } };
+  }
   return {
     ...state,
-    browse:
-      outcome.kind === "loaded"
-        ? { status: "loaded", channels: outcome.list, load: undefined }
-        : { ...browse, status: "unreachable", load: undefined },
+    browse: { status: "loaded", channels: outcome.list, load: undefined },
+    // Browse lists every public channel, so a channel being viewed that it
+    // no longer lists was deleted or made private: it stops being viewed.
+    viewedChannel:
+      state.viewedChannel === null
+        ? null
+        : (outcome.list.find((channel) => channel.id === state.viewedChannel?.id) ?? null),
   };
 };
 
@@ -315,6 +334,7 @@ export const setChannels = (
   status: "loaded",
   channels,
   load: undefined,
+  viewedChannel: freshViewedChannel(state.viewedChannel, channels),
   browse:
     state.browse === null
       ? null
@@ -325,6 +345,10 @@ export const setChannels = (
           ),
         },
 });
+
+/** The channel being viewed, with its fields from `channels` when they list it. */
+const freshViewedChannel = (viewed: Channel | null, channels: ReadonlyArray<Channel>) =>
+  viewed === null ? null : (channels.find((channel) => channel.id === viewed.id) ?? viewed);
 
 /** Adds a channel just created to the list, in the list's order. */
 export const addChannel = (state: ChannelsState, channel: Channel): ChannelsState => ({
@@ -341,6 +365,7 @@ export const replaceChannel = (state: ChannelsState, channel: Channel): Channels
   channels: state.channels
     .map((candidate) => (candidate.id === channel.id ? channel : candidate))
     .toSorted(inListOrder),
+  viewedChannel: freshViewedChannel(state.viewedChannel, [channel]),
   browse:
     state.browse === null
       ? null
@@ -366,6 +391,7 @@ export const removeChannel = (state: ChannelsState, channelId: string): Channels
   // unreachable.
   load: state.status === "loaded" ? undefined : state.load,
   people: state.people?.channelId === channelId ? null : state.people,
+  viewedChannel: state.viewedChannel?.id === channelId ? null : state.viewedChannel,
   browse:
     state.browse === null
       ? null
@@ -403,10 +429,13 @@ const rememberedFor = (state: ChannelsState) =>
   )?.channelId;
 
 /**
- * The channel on screen: the remembered one if the person is still in it,
- * else "general", else the first, else `null`.
+ * The channel on screen: the one being viewed, else the remembered one if
+ * the person is still in it, else "general", else the first, else `null`.
  */
 export const selectedChannelId = (state: ChannelsState): string | null => {
+  if (state.viewedChannel !== null) {
+    return state.viewedChannel.id;
+  }
   const remembered = rememberedFor(state);
   const chosen =
     state.channels.find((channel) => channel.id === remembered) ??
@@ -423,7 +452,8 @@ export const isListed = (state: ChannelsState, channelId: string) =>
 export const channelNameOf = (state: ChannelsState, channelId: string) =>
   (
     state.channels.find((channel) => channel.id === channelId) ??
-    state.browse?.channels.find((channel) => channel.id === channelId)
+    state.browse?.channels.find((channel) => channel.id === channelId) ??
+    (state.viewedChannel?.id === channelId ? state.viewedChannel : undefined)
   )?.name;
 
 /**
@@ -440,6 +470,91 @@ export const rememberChannel = (
       (entry) => entry.accountId !== choice.accountId || entry.workspaceId !== choice.workspaceId,
     ),
   ].slice(0, maxRememberedChannels);
+
+/**
+ * The state with `choice` remembered as the person's choice in its
+ * workspace, and no channel viewed any more: what choosing, creating or
+ * joining a channel does.
+ */
+export const rememberChoice = (state: ChannelsState, choice: RememberedChannel): ChannelsState => ({
+  ...state,
+  remembered: rememberChannel(state.remembered, choice),
+  viewedChannel: null,
+});
+
+/**
+ * Starts viewing `channelId`, a public channel the loaded Browse list shows
+ * and the person is not in. Returns `undefined` for any other channel: the
+ * window asked for something it does not offer.
+ */
+export const startViewingChannel = (
+  state: ChannelsState,
+  channelId: string,
+): ChannelsState | undefined => {
+  const channel = state.browse?.channels.find((candidate) => candidate.id === channelId);
+  if (
+    state.target === undefined ||
+    channel === undefined ||
+    channel.visibility !== "public" ||
+    channel.isInChannel ||
+    isListed(state, channelId)
+  ) {
+    return undefined;
+  }
+  return { ...state, viewedChannel: channel };
+};
+
+/**
+ * When a load shows the person is now in the channel being viewed (they
+ * joined it elsewhere), it stops being viewed and becomes their remembered
+ * choice, as a join would make it, so it stays on screen. Returns the
+ * remembered choices to write, or `undefined` when nothing changed.
+ */
+export const adoptViewedChannel = (
+  state: ChannelsState,
+): readonly [ReadonlyArray<RememberedChannel> | undefined, ChannelsState] => {
+  const { target, viewedChannel } = state;
+  if (target === undefined || viewedChannel === null || !isListed(state, viewedChannel.id)) {
+    return [undefined, state];
+  }
+  const next = rememberChoice(state, {
+    accountId: target.accountId,
+    workspaceId: target.workspaceId,
+    channelId: viewedChannel.id,
+  });
+  return [next.remembered, next];
+};
+
+/** One channel, reached through one account. */
+export interface ChannelKey {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly channelId: string;
+}
+
+/**
+ * The channel on screen, with the token to read it with. `Messages` keeps
+ * it as the channel its messages are for.
+ */
+export interface ChannelOnScreen extends ChannelKey {
+  /** The account's signed-in token; `undefined` while the account is not `signed-in`. */
+  readonly token: string | undefined;
+}
+
+/** The channel on screen, or `undefined` when no workspace or no channel is. */
+export const channelOnScreen = (state: ChannelsState): ChannelOnScreen | undefined => {
+  const { target } = state;
+  const channelId = selectedChannelId(state);
+  if (target === undefined || channelId === null) {
+    return undefined;
+  }
+  return {
+    accountId: target.accountId,
+    workspaceId: target.workspaceId,
+    channelId,
+    token: target.token,
+  };
+};
 
 const toChannelView = ({ _tag, ...fields }: Channel): ChannelView => fields;
 
@@ -458,6 +573,7 @@ export const channelsForView = (state: ChannelsState): WorkspaceChannelsView | n
     status: state.status,
     channels: state.channels.map(toChannelView),
     selectedChannelId: selectedChannelId(state),
+    viewedChannel: state.viewedChannel === null ? null : toChannelView(state.viewedChannel),
     people:
       people === null
         ? null

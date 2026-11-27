@@ -153,11 +153,15 @@ interface RecordedRequest {
   readonly body: string | undefined;
 }
 
-const json = (status: number, body: unknown) =>
+/** A JSON answer from the fake server. */
+export const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json" },
   });
+
+/** A 404 answer with the error `tag`, as the server's "not found" errors are. */
+export const notFound = (tag: string) => json(404, { _tag: tag, message: "Not found." });
 
 /** What a code holds, as the link and paste readers hand it to `Accounts`. */
 export const contentsOf = (code: string): SignInCodeContents => {

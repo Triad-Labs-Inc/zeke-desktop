@@ -2,6 +2,7 @@ import {
   canBrowseChannels,
   canJoinChannel,
   canLeaveChannel,
+  canPostInChannel,
   canRenameChannel,
 } from "@zeke/shared/workspacePermissions";
 import { type ReactNode, useRef, useState } from "react";
@@ -13,11 +14,14 @@ import {
   type WorkspaceChannels,
 } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
+import type { MessagesController } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import { ChannelLabel, RenameChannelButton } from "./channels.tsx";
+import { MessageComposer } from "./message-composer.tsx";
+import { MessagePane } from "./message-list.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -33,9 +37,12 @@ import { Button } from "./ui/button.tsx";
 
 /**
  * The selected channel's page: a header with its name, its people, and
- * Rename and Leave channel for those who may; then where its messages will
- * be. Sending messages arrives in a later version, so for now that is a
- * quiet line.
+ * Rename and Leave channel for those who may; then its messages
+ * (`message-list.tsx`) and, for someone in the channel, the text box
+ * (`message-composer.tsx`). Someone reading a public channel they have not
+ * joined gets "Join to post" in place of the text box. Everything on the
+ * page that holds state about one channel is keyed with `channelKey`, so
+ * each channel starts afresh.
  *
  * Buttons are chosen with `workspacePermissions.ts`, the person's role in
  * the workspace and the channel's own fields being the inputs; the server
@@ -47,12 +54,14 @@ export function ChannelPage({
   entry,
   channels,
   members,
+  messages,
   pages,
   notices,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
   members: MembersController;
+  messages: MessagesController;
   pages: WorkspacePageController;
   /** The notices to show above the page. */
   notices: ReactNode;
@@ -94,7 +103,7 @@ export function ChannelPage({
             // A new channel on screen (the open one was found to be gone,
             // say) closes the dialog instead of showing the new channel's
             // name over people it has not loaded.
-            key={channel.id}
+            key={`people ${channelKey(entry, channel)}`}
             entry={entry}
             channel={channel}
             channels={channels}
@@ -114,31 +123,61 @@ export function ChannelPage({
           focusWhenGone={focusHeading}
         />
       </header>
-      <div className="flex flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-6 text-center">
-        {notices}
-        <ChannelBody
-          entry={entry}
-          shown={shown}
-          channel={channel}
-          channels={channels}
-          pages={pages}
-        />
-      </div>
+      {channel === undefined ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-6 text-center">
+          {notices}
+          <NoChannel entry={entry} shown={shown} channels={channels} pages={pages} />
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">
+            {notices}
+            {shown?.status === "unreachable" ? <CouldNotLoad channels={channels} /> : null}
+          </div>
+          <MessagePane
+            key={`messages ${channelKey(entry, channel)}`}
+            entry={entry}
+            channel={channel}
+            messages={messages}
+            canPost={canPostInChannel(channel)}
+          />
+          {canPostInChannel(channel) ? (
+            <MessageComposer
+              key={`text box ${channelKey(entry, channel)}`}
+              entry={entry}
+              channel={channel}
+              messages={messages}
+            />
+          ) : (
+            <ReadingBar entry={entry} channel={channel} channels={channels} />
+          )}
+        </>
+      )}
     </main>
   );
 }
 
-function ChannelBody({
+/**
+ * The key for the parts of the page that hold state about one channel.
+ * The same workspace can be on screen through two accounts, with the same
+ * channel ids, so the key names the account and the workspace as well:
+ * otherwise switching accounts would keep the text box, and Enter would
+ * post what was typed as one person as the other.
+ */
+function channelKey(entry: AccountWorkspace, channel: ChannelEntry) {
+  return `${entry.accountId} ${entry.workspace.id} ${channel.id}`;
+}
+
+/** The page when no channel is on screen: loading, a failure, or none to show. */
+function NoChannel({
   entry,
   shown,
-  channel,
   channels,
   pages,
 }: {
   entry: AccountWorkspace;
   /** The channels view, when it is about `entry` (see `channelsOf`). */
   shown: WorkspaceChannels | undefined;
-  channel: ChannelEntry | undefined;
   channels: ChannelsController;
   pages: WorkspacePageController;
 }) {
@@ -149,19 +188,8 @@ function ChannelBody({
       </p>
     );
   }
-  const couldNotLoad = shown.status === "unreachable" ? <CouldNotLoad channels={channels} /> : null;
-  if (channel !== undefined) {
-    return (
-      <>
-        {couldNotLoad}
-        <p className="max-w-sm text-muted-foreground">
-          No messages yet. Sending messages arrives in a later version.
-        </p>
-      </>
-    );
-  }
-  if (couldNotLoad !== null) {
-    return couldNotLoad;
+  if (shown.status === "unreachable") {
+    return <CouldNotLoad channels={channels} />;
   }
   if (!canBrowseChannels(entry.workspace.role)) {
     return <p className="text-muted-foreground">You have not been added to any channel yet.</p>;
@@ -171,6 +199,42 @@ function ChannelBody({
       <p className="text-muted-foreground">You are not in any channel yet.</p>
       <BrowseChannelsButton entry={entry} channels={channels} pages={pages} look="button" />
     </section>
+  );
+}
+
+/**
+ * In place of the text box, for a public channel the person reads without
+ * having joined it: "Join to post", when they may join. Once they join,
+ * the channel is theirs and the text box replaces this.
+ */
+function ReadingBar({
+  entry,
+  channel,
+  channels,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry;
+  channels: ChannelsController;
+}) {
+  return (
+    <div className="shrink-0 px-6 pb-5">
+      <div className="flex min-h-[46px] flex-wrap items-center gap-3 rounded-lg border bg-muted/40 py-[7px] pr-[7px] pl-3.5">
+        <p className="min-w-0 flex-1 text-muted-foreground">
+          You are reading <span className="wrap-anywhere">#{channel.name}</span>.
+        </p>
+        {canJoinChannel({ role: entry.workspace.role, visibility: channel.visibility }) ? (
+          <Button
+            onClick={() =>
+              channels.act(() =>
+                window.zeke.joinChannel(entry.accountId, entry.workspace.id, channel.id),
+              )
+            }
+          >
+            Join to post
+          </Button>
+        ) : null}
+      </div>
+    </div>
   );
 }
 

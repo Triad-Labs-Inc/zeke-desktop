@@ -4,7 +4,15 @@
  * of that day, so a guest's end date reads back as the day picked.
  */
 
-const dayFormat = new Intl.DateTimeFormat("en-GB", {
+/**
+ * The locale of every date and time the window writes. The window's words
+ * are English, so its dates are written in English too, whatever the
+ * computer's locale: otherwise a French computer would show "lundi 23
+ * novembre" next to "Today". Only the time zone is the computer's.
+ */
+export const windowLocale = "en-GB";
+
+const dayFormat = new Intl.DateTimeFormat(windowLocale, {
   day: "numeric",
   month: "short",
   year: "numeric",

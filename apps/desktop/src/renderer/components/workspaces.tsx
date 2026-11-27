@@ -3,13 +3,9 @@ import { type FormEvent, useRef, useState } from "react";
 import { type AccountsController, hasUsableAccount, signedInAccounts } from "../lib/useAccounts.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
+import { initialOf } from "../lib/initials.ts";
 import { cn } from "../lib/utils.ts";
-import {
-  type AccountWorkspace,
-  allWorkspaces,
-  findSelectedEntry,
-  initialOf,
-} from "../lib/workspaces.ts";
+import { type AccountWorkspace, allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 import {

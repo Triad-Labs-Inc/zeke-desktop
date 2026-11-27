@@ -91,6 +91,7 @@ A pnpm workspace run by Turborepo.
   accounts, `src/main/workspaces` their workspaces and the remembered
   selection, `src/main/members` the people and invite links of the selected
   workspace, `src/main/channels` its channels and the remembered channel,
+  `src/main/messages` the messages of the channel on screen,
   `src/main/invites` joining with an invite. What they share
   sits directly in `src/main`: `ServerApi.ts`, the server calls;
   `appLinks.ts`, which receives the app's links from the operating system,
@@ -99,7 +100,8 @@ A pnpm workspace run by Turborepo.
   the main process; and `appWindows.ts`, which reads Electron's real frames
   for that sender check and sends views to the window. See "Sign-in in the
   desktop app", "Workspaces in the desktop app", "Members and invites in
-  the desktop app" and "Channels in the desktop app" below.
+  the desktop app", "Channels in the desktop app" and "Messages in the
+  desktop app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -112,8 +114,8 @@ A pnpm workspace run by Turborepo.
 - `packages/shared`: the event Schemas both apps import, and the permission
   table (`workspacePermissions.ts`) that the server, `@zeke/db` and the
   window share. Files with a lowercase name and no Effect import, such as
-  `workspaceNames.ts` and `channelNames.ts`, are for the window to use
-  without bundling Effect.
+  `workspaceNames.ts`, `channelNames.ts` and `messageText.ts`, are for the
+  window to use without bundling Effect.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection. It exports operations and keeps its tables
@@ -294,7 +296,8 @@ which hands a browser sign-in to the desktop app.
 
 The routes are in `src/workspaceRoutes.ts`, which also matches the member
 routes (`src/memberRoutes.ts`), the invite link routes
-(`src/inviteRoutes.ts`) and the channel routes (`src/channelRoutes.ts`)
+(`src/inviteRoutes.ts`) and the channel routes (`src/channelRoutes.ts`,
+which hands `channels/<channelId>/messages` to `src/messageRoutes.ts`)
 under `/api/workspaces/<id>`. Every route that names a workspace gets its
 member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 
@@ -357,7 +360,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   `WorkspaceNotFound`, which tells the desktop app to drop the workspace.
 - A `ChannelAccess` says whether the person is in the channel
   (`isInChannel`) or only sees it because it is public and they are not a
-  guest. Later features decide reading and posting from it.
+  guest. Reading and posting messages are decided from it (see "Messages
+  on the server").
 - A channel the person may not see is one answer, 404 `ChannelNotFound`
   with the same body (`channelNotFound` in `src/Channels.ts`): one that does
   not exist, an id that is not a UUID, another workspace's channel, and a
@@ -379,6 +383,22 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   their channel rows. A guest whose end date passed keeps them and gets them
   back when the date is extended; a new invite after that starts afresh and
   deletes them.
+
+### Messages on the server
+
+- Reading and posting are decided from the `ChannelAccess` by
+  `canReadChannel` and `canPostInChannel`: someone who sees a public
+  channel without being in it reads it, and a post gets 403
+  `WorkspaceActionNotAllowed`. Every operation in
+  `packages/db/src/messages.ts` takes a `ChannelAccess`.
+- A send locks the sender's member row, then the channel row, and gives
+  out the next sequence under that lock, in the insert's transaction
+  (`sendMessage` in `packages/db/src/messages.ts` says why). The
+  `clientMessageId` makes a send happen once.
+- Length counts UTF-16 code units, as the window does (`messageText.ts`).
+- The send route takes a 64 KiB body, every other route 4 KiB (`messageRoutes.ts`).
+- Never log message text; `apps/server/test/messages.test.ts` checks the
+  captured logs.
 
 ### Sign-in in the desktop app
 
@@ -448,9 +468,9 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`
-  and `members`; those of `workspaces`, `channels` and `invites` reach it
-  through `appWindows.ts`. The rest of the main process code runs in tests with
-  fakes, so keep Electron calls there.
+  and `members`; those of `workspaces`, `channels`, `messages` and
+  `invites` reach it through `appWindows.ts`. The rest of the main process
+  code runs in tests with fakes, so keep Electron calls there.
 
 ### Workspaces in the desktop app
 
@@ -520,12 +540,22 @@ channel) and do nothing once it is off screen, late answers dropped, a
 failed load kept as "unreachable" rather than "no channels", and a 401
 handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
 
-- The channel on screen is computed: the one the person last chose in
-  that workspace while they are still in it, else "general", else the
-  first. The choices sit in `channel-selection.json` beside
-  `workspace-selection.json`, per account and workspace, at most 100. It
-  is written only when the person selects, creates or joins a channel, so
-  an outage at start-up cannot overwrite it.
+- The channel on screen is computed: the channel being viewed, else the
+  one the person last chose in that workspace while they are still in
+  it, else "general", else the first. The choices sit in
+  `channel-selection.json` beside `workspace-selection.json`, per account
+  and workspace, at most 100. It is written only when the person selects,
+  creates or joins a channel, so an outage at start-up cannot overwrite
+  it.
+- An owner, admin or member can open a public channel from Browse without
+  joining it (`viewChannel`): `viewedChannel` in the view, on screen but
+  not in the list and never remembered. It ends when the person picks a
+  channel of their own, joins it, switches workspace, or it is gone; a
+  load that shows they joined it elsewhere remembers it as a join would.
+- `Channels.follow` and `onScreen` are for services that follow the
+  channel on screen, as `Workspaces.follow` is; `channelGone` and
+  `workspaceGone` let them report what their calls found gone, so the
+  notice is shown here.
 - A `ChannelNotFound` takes the channel out of the list at once, the
   selection moves on, and the notice says so. Leaving does the same
   without a notice. A `WorkspaceNotFound` is handled as for the members.
@@ -533,6 +563,30 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
   selected, a channel is selected, Browse opens, after every action, and
   whenever the window gets focus (`useChannels`).
 - The channels notice shows above every page, beside the members notice.
+
+### Messages in the desktop app
+
+`Messages` (`src/main/messages`) follows the channel on screen through
+`Channels.follow`, with the channels' rules: only a `signed-in` account's
+token, actions that name the channel, late answers dropped, a failed load
+kept as "unreachable", and a 401 handed to `Accounts`. The traps, each
+explained in the file named:
+
+- Messages from the server enter the state only through `addMessages`;
+  feed a new source through it (`messageLists.ts`).
+- Nothing is live yet: the newest page loads when the channel on screen
+  changes, after a send, and when the window gets focus (`Messages.ts`).
+- From send until saved or failed, the main process owns a message's text
+  and makes its `clientMessageId`. Try again, `retryUnsentMessage`, is the
+  only way to send a failed message again with its id; every send of text
+  is a new message (`messageLists.ts`, `composerText.ts`).
+- A link opens only if `safeLinkUrl` allows it, asked in the window and
+  again in the main process (`messageLinks.ts`).
+- Never log a message's text or a link; `test/Messages.test.ts` checks
+  the captured logs.
+- Message text reaches the page only through `MessageText`, never as
+  HTML; rows are `memo` components of plain values, with no virtual list
+  (`message-list.tsx`).
 
 ### Guests
 
@@ -607,6 +661,17 @@ The channel screens (the sidebar list, the channel page and its dialogs)
 have run only in jsdom, and `Channels` only with a fake server: the
 screens, the remembered channel file and the whole flow against a real
 server in a real Electron window are for a maintainer to confirm on a Mac.
+
+The message routes have run only in tests, against the local Postgres.
+
+`Messages` has run only with a fake server and fakes for Electron: the
+messages against a real server in a real Electron window, and links
+opening in the system browser, are for a maintainer to confirm on a Mac.
+The message screens (the list, the text box and "Join to post") have run
+only in jsdom: scrolling (opening at the bottom, older pages keeping their
+place, no jump while scrolling up through rows not drawn yet),
+`content-visibility`, an input method's Enter and link opening in a real
+Electron window are for a maintainer to confirm on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

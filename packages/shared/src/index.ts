@@ -26,6 +26,26 @@ export {
   generalChannelName,
   isChannelName,
 } from "./channelNames.ts";
+export {
+  ClientMessageId,
+  channelMessagesPath,
+  Message,
+  MessageAuthor,
+  MessagePage,
+  messagePageMaxLimit,
+  messagePageSize,
+  messagesAfterPath,
+  messagesBeforePath,
+  MessageSent,
+  MessageText,
+  SendMessageRequest,
+} from "./Messages.ts";
+export {
+  formatCharacterCount,
+  messageMaxLength,
+  messageTextProblem,
+  type MessageTextProblem,
+} from "./messageText.ts";
 export { CurrentUser, currentUserPath, NotSignedIn, SignInUnavailable } from "./CurrentUser.ts";
 export {
   AccountId,
@@ -67,6 +87,17 @@ export {
   ChannelView,
   WorkspaceChannelsView,
 } from "./DesktopChannels.ts";
+export {
+  ChannelMessagesView,
+  type ChannelMessagesViewEncoded,
+  MessagesView,
+  MessagesStatus,
+  type MessagesViewEncoded,
+  MessageView,
+  type MessageViewEncoded,
+  OlderMessagesStatus,
+  UnsentMessageView,
+} from "./DesktopMessages.ts";
 export {
   CalendarDate,
   CreatedInviteView,
@@ -125,6 +156,8 @@ export {
   canLeaveWorkspace,
   canManageInvites,
   canManageMembers,
+  canPostInChannel,
+  canReadChannel,
   canRemoveFromChannel,
   canRemoveMember,
   canRenameChannel,

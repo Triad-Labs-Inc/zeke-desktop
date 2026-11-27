@@ -3,6 +3,7 @@ import { useAccounts } from "../lib/useAccounts.ts";
 import { useChannels } from "../lib/useChannels.ts";
 import { useJoin } from "../lib/useJoin.ts";
 import { useMembers } from "../lib/useMembers.ts";
+import { useMessages } from "../lib/useMessages.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
 import { useWorkspaces } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
@@ -21,6 +22,7 @@ export function AppShell() {
   const workspaces = useWorkspaces();
   const members = useMembers();
   const channels = useChannels();
+  const messages = useMessages();
   const join = useJoin();
   const pages = useWorkspacePage(findSelectedEntry(workspaces.view));
   const [pastingInvite, setPastingInvite] = useState(false);
@@ -39,6 +41,7 @@ export function AppShell() {
         workspaces={workspaces}
         members={members}
         channels={channels}
+        messages={messages}
         pages={pages}
         onJoinWithCode={pasteInvite}
       />

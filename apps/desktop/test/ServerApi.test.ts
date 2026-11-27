@@ -1,12 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import { NotSignedIn } from "@zeke/shared";
-import { DateTime, Effect, Fiber } from "effect";
+import { DateTime, Effect, Fiber, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import { codeChallengeFor, makeSignInSecrets } from "../src/main/accounts/pkce.ts";
 import { RequestNotEncoded, ServerApi } from "../src/main/ServerApi.ts";
 import { ada, grace, makeFakeServer, scheme, serverAddress } from "./accountsFakes.ts";
 import { installChannelRoutes } from "./channelsFakes.ts";
 import { installMemberRoutes } from "./membersFakes.ts";
+import { installMessageRoutes } from "./messagesFakes.ts";
 
 /**
  * The app makes the code exchange itself, in place of driving the Electron
@@ -849,6 +850,167 @@ describe("ServerApi channel calls", () => {
       );
       assert.instanceOf(failure, RequestNotEncoded);
       assert.deepStrictEqual(server.requests, []);
+    }),
+  );
+});
+
+/** Ada owns a workspace with #design, where Grace wrote three messages. */
+const messagesServer = () => {
+  const { server, routes, token, id, design } = channelsServer();
+  const messageRoutes = installMessageRoutes(server, routes);
+  messageRoutes.postMany(design, grace, 3);
+  return { server, token, id, design };
+};
+
+const clientMessageId = "7b6a5948-3726-4154-8a3b-2c1d0e9f8a7b";
+
+describe("ServerApi message calls", () => {
+  it.effect("send and list with one bearer token, JSON for the send, and the shared paths", () =>
+    Effect.gen(function* () {
+      const { server, token, id, design } = messagesServer();
+      const [newest, sent, older] = yield* withFetch(server.fetch, (api) =>
+        Effect.all([
+          api.listMessagesBefore(token, id, design.id, {}),
+          api.sendMessage(token, id, design.id, { clientMessageId, text: "Hi *all*" }),
+          api.listMessagesBefore(token, id, design.id, { before: 3, limit: 1 }),
+        ]),
+      );
+      assert.deepStrictEqual(
+        newest.messages.map((message) => message.sequence),
+        [1, 2, 3],
+      );
+      assert.isFalse(newest.hasMore);
+      assert.strictEqual(sent.message.sequence, 4);
+      assert.strictEqual(sent.message.text, "Hi *all*");
+      assert.strictEqual(sent.latestSequence, 4);
+      assert.deepStrictEqual(
+        older.messages.map((message) => message.sequence),
+        [2],
+      );
+      assert.isTrue(older.hasMore);
+
+      const path = `/api/workspaces/${id}/channels/${design.id}/messages`;
+      assert.deepStrictEqual(
+        server.requests.map((request) => [request.method, request.path]),
+        [
+          ["GET", path],
+          ["POST", path],
+          ["GET", `${path}?before=3&limit=1`],
+        ],
+      );
+      for (const request of server.requests) {
+        assert.strictEqual(request.headers["authorization"], `Bearer ${token}`);
+        assert.strictEqual(request.headers["origin"], "zeke-desktop-dev:/");
+        assert.isUndefined(request.headers["cookie"]);
+        assert.strictEqual(
+          request.headers["content-type"],
+          request.method === "GET" ? undefined : "application/json",
+        );
+      }
+      assert.strictEqual(
+        server.requests[1]?.body,
+        JSON.stringify({ clientMessageId, text: "Hi *all*" }),
+      );
+    }),
+  );
+
+  it.effect("tell a channel from a workspace that is not there, and map every status", () =>
+    Effect.gen(function* () {
+      const { server, token, id } = messagesServer();
+      const missing = "00000000-0000-4000-8000-00000000ffff";
+      const notFound = yield* withFetch(server.fetch, (api) =>
+        Effect.all([
+          api.listMessagesBefore(token, missing, missing, {}).pipe(Effect.flip),
+          api.sendMessage(token, id, missing, { clientMessageId, text: "Hi" }).pipe(Effect.flip),
+        ]),
+      );
+      assert.deepStrictEqual(
+        notFound.map((failure) => failure.name),
+        ["WorkspaceNotFound", "ChannelNotFound"],
+      );
+      for (const [status, expected] of [
+        [401, { _tag: "NotSignedIn" }],
+        [403, { _tag: "WorkspaceActionNotAllowed" }],
+        [400, { _tag: "InvalidWorkspaceRequest" }],
+        [503, { _tag: "ServerUnreachable", reason: "unavailable" }],
+        [500, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
+      ] as const) {
+        const failures = yield* withFetch(answering(status), (api) =>
+          Effect.all([
+            api.listMessagesBefore("token", workspaceId, workspaceId, {}).pipe(Effect.flip),
+            api
+              .sendMessage("token", workspaceId, workspaceId, { clientMessageId, text: "Hi" })
+              .pipe(Effect.flip),
+          ]),
+        );
+        for (const failure of failures) {
+          assert.deepInclude(failure, expected);
+        }
+      }
+    }),
+  );
+
+  it.effect("send nothing for a text the request Schema refuses", () =>
+    Effect.gen(function* () {
+      const { server, token, id, design } = messagesServer();
+      const failure = yield* withFetch(server.fetch, (api) =>
+        api.sendMessage(token, id, design.id, { clientMessageId, text: "   " }).pipe(Effect.flip),
+      );
+      assert.instanceOf(failure, RequestNotEncoded);
+      assert.deepStrictEqual(server.requests, []);
+    }),
+  );
+
+  it.effect("never log a message's text, or put it in a failure", () =>
+    Effect.gen(function* () {
+      const { server, token, id, design } = messagesServer();
+      const secret = "zq-distinctive-text-55120";
+      const logLines: Array<string> = [];
+      const collectLogs = Logger.make((options) => {
+        logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
+      });
+      // A 200 whose body does not decode quotes the text back.
+      const garbled: typeof globalThis.fetch = async () =>
+        new Response(JSON.stringify({ _tag: "MessageSent", message: { text: secret } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      const failures = yield* Effect.gen(function* () {
+        yield* withFetch(server.fetch, (api) =>
+          api.sendMessage(token, id, design.id, { clientMessageId, text: `Hi ${secret}` }),
+        );
+        return yield* Effect.all([
+          withFetch(garbled, (api) =>
+            api
+              .sendMessage(token, id, design.id, { clientMessageId, text: `Hi ${secret}` })
+              .pipe(Effect.flip),
+          ),
+          withFetch(server.fetch, (api) =>
+            api
+              .sendMessage(token, id, design.id, {
+                clientMessageId,
+                text: `${secret}${"x".repeat(10_001)}`,
+              })
+              .pipe(Effect.flip),
+          ),
+          withFetch(answering(400), (api) =>
+            api
+              .sendMessage(token, id, design.id, { clientMessageId, text: `Hi ${secret}` })
+              .pipe(Effect.flip),
+          ),
+        ]);
+      }).pipe(Effect.provide(Logger.layer([collectLogs])));
+      assert.deepStrictEqual(
+        failures.map((failure) => failure.name),
+        ["ServerUnreachable", "RequestNotEncoded", "InvalidWorkspaceRequest"],
+      );
+      for (const failure of failures) {
+        assert.notInclude(JSON.stringify(failure), secret);
+        assert.notInclude(String(failure), secret);
+      }
+      for (const line of logLines) {
+        assert.notInclude(line, secret);
+      }
     }),
   );
 });

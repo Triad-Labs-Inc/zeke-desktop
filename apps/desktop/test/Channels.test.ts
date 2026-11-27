@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { ChannelsView, WorkspacesView } from "@zeke/shared";
-import { Effect, Fiber } from "effect";
+import { Effect, Fiber, Ref } from "effect";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Channels, notices } from "../src/main/channels/Channels.ts";
 import type { Members } from "../src/main/members/Members.ts";
@@ -742,6 +742,171 @@ describe("Channel actions", () => {
       assert.strictEqual(view.notice, notices.signInAgain);
       assert.strictEqual(view.workspace?.workspaceId, engine);
       assert.deepStrictEqual(namesOf(view), ["general", "design"]);
+    }),
+  );
+});
+
+describe("Viewing a channel without joining it", () => {
+  it.effect("shows a public channel from Browse, unremembered, until the person joins it", () =>
+    Effect.gen(function* () {
+      const { world, engine, routes } = adaWorld();
+      const lounge = routes.addChannel(engine, "lounge", "public", [grace], grace);
+      const channelsWorld = makeChannelsWorld();
+      const [viewed, writesWhileViewing, writesBeforeJoin, joined] = yield* run(
+        world,
+        (channels) =>
+          Effect.gen(function* () {
+            yield* channels.browse(ada.id, engine);
+            yield* channels.viewChannel(ada.id, engine, lounge.id);
+            const viewing = yield* channels.view;
+            const sent = world.server.requests.filter((request) => request.method !== "GET");
+            const written = channelsWorld.selection.writes;
+            yield* channels.join(ada.id, engine, lounge.id);
+            return [viewing, sent, written, yield* channels.view] as const;
+          }),
+        channelsWorld,
+      );
+      assert.strictEqual(viewed.workspace?.selectedChannelId, lounge.id);
+      assert.strictEqual(viewed.workspace?.viewedChannel?.name, "lounge");
+      assert.isFalse(viewed.workspace?.viewedChannel?.isInChannel);
+      assert.deepStrictEqual(namesOf(viewed), ["general", "design"]);
+      // Viewing sends nothing and remembers nothing.
+      assert.deepStrictEqual(writesWhileViewing, []);
+      assert.strictEqual(writesBeforeJoin, 0);
+      assert.isNull(joined.workspace?.viewedChannel);
+      assert.deepStrictEqual(namesOf(joined), ["general", "design", "lounge"]);
+      assert.strictEqual(selectedNameOf(joined), "lounge");
+      assert.strictEqual(channelsWorld.selection.writes, 1);
+    }),
+  );
+
+  it.effect("stops viewing when the person selects one of their channels", () =>
+    Effect.gen(function* () {
+      const { world, engine, routes, design } = adaWorld();
+      const lounge = routes.addChannel(engine, "lounge", "public", [grace], grace);
+      const view = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          yield* channels.browse(ada.id, engine);
+          yield* channels.viewChannel(ada.id, engine, lounge.id);
+          yield* channels.select(ada.id, engine, design.id);
+          return yield* channels.view;
+        }),
+      );
+      assert.isNull(view.workspace?.viewedChannel);
+      assert.strictEqual(selectedNameOf(view), "design");
+    }),
+  );
+
+  it.effect("remembers it when a load shows the person joined it elsewhere", () =>
+    Effect.gen(function* () {
+      const { world, engine, routes } = adaWorld();
+      const lounge = routes.addChannel(engine, "lounge", "public", [grace], grace);
+      const channelsWorld = makeChannelsWorld();
+      const view = yield* run(
+        world,
+        (channels) =>
+          Effect.gen(function* () {
+            yield* channels.browse(ada.id, engine);
+            yield* channels.viewChannel(ada.id, engine, lounge.id);
+            // Ada joins #lounge on another computer.
+            lounge.members.add(ada.id);
+            yield* channels.refresh;
+            return yield* channels.view;
+          }),
+        channelsWorld,
+      );
+      assert.isNull(view.workspace?.viewedChannel);
+      assert.strictEqual(selectedNameOf(view), "lounge");
+      assert.deepStrictEqual(JSON.parse(channelsWorld.selection.contents ?? ""), {
+        version: 1,
+        selected: [{ accountId: ada.id, workspaceId: engine, channelId: lounge.id }],
+      });
+    }),
+  );
+
+  it.effect("does nothing for a channel Browse does not offer", () =>
+    Effect.gen(function* () {
+      const { world, engine, compilers, routes, design, secret } = adaWorld();
+      const lounge = routes.addChannel(engine, "lounge", "public", [grace], grace);
+      const view = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          // Browse is not open yet.
+          yield* channels.viewChannel(ada.id, engine, lounge.id);
+          yield* channels.browse(ada.id, engine);
+          // One Ada is in, a private one, and another workspace.
+          yield* channels.viewChannel(ada.id, engine, design.id);
+          yield* channels.viewChannel(ada.id, engine, secret.id);
+          yield* channels.viewChannel(ada.id, compilers, lounge.id);
+          return yield* channels.view;
+        }),
+      );
+      assert.isNull(view.workspace?.viewedChannel);
+    }),
+  );
+
+  it.effect("takes a viewed channel away when another service finds it gone", () =>
+    Effect.gen(function* () {
+      const { world, engine, routes, adaToken } = adaWorld();
+      const lounge = routes.addChannel(engine, "lounge", "public", [grace], grace);
+      const view = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          yield* channels.browse(ada.id, engine);
+          yield* channels.viewChannel(ada.id, engine, lounge.id);
+          // A token that is not the one on screen changes nothing.
+          yield* channels.channelGone({ accountId: ada.id, token: "old" }, engine, lounge.id);
+          assert.strictEqual((yield* channels.view).workspace?.selectedChannelId, lounge.id);
+          yield* channels.channelGone({ accountId: ada.id, token: adaToken }, engine, lounge.id);
+          return yield* channels.view;
+        }),
+      );
+      assert.isNull(view.workspace?.viewedChannel);
+      assert.strictEqual(selectedNameOf(view), "general");
+      assert.strictEqual(view.notice, notices.channelGone("lounge"));
+    }),
+  );
+});
+
+describe("Following the channel on screen", () => {
+  it.effect("runs followers after every change, and tells them the channel and the token", () =>
+    Effect.gen(function* () {
+      const { world, engine, adaToken, design } = adaWorld();
+      const seen = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          const onScreen = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
+          yield* channels.follow(
+            channels.onScreen.pipe(
+              Effect.flatMap((channel) =>
+                Ref.update(onScreen, (list) => [...list, channel?.channelId]),
+              ),
+            ),
+          );
+          yield* channels.select(ada.id, engine, design.id);
+          return { list: yield* Ref.get(onScreen), now: yield* channels.onScreen };
+        }),
+      );
+      assert.include(seen.list, design.id);
+      assert.deepStrictEqual(seen.now, {
+        accountId: ada.id,
+        workspaceId: engine,
+        channelId: design.id,
+        token: adaToken,
+      });
+    }),
+  );
+
+  it.effect("reports the workspace gone for another service, with the notice", () =>
+    Effect.gen(function* () {
+      const { world, engine, adaToken } = adaWorld();
+      const view = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          world.server.workspaces
+            .find((workspace) => workspace.id === engine)
+            ?.roles.delete(ada.id);
+          yield* channels.workspaceGone({ accountId: ada.id, token: adaToken }, engine);
+          return yield* waitForChannels((current) => current.workspace?.workspaceId !== engine);
+        }),
+      );
+      assert.strictEqual(view.notice, notices.noLongerIn("Analytical Engine"));
     }),
   );
 });

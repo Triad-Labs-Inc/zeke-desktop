@@ -79,6 +79,7 @@ const channelsView = (
     status: "loaded",
     channels: [general, design, plans],
     selectedChannelId: selected?.id ?? null,
+    viewedChannel: null,
     people: null,
     browse: null,
     ...extra,
@@ -164,9 +165,8 @@ describe("The sidebar's channels", () => {
       { name: "selectChannel", arguments: [adaAccount.id, engineId, design.id] },
     ]);
     expect(await screen.findByRole("heading", { level: 1, name: "design" })).toBeTruthy();
-    expect(
-      screen.getByText("No messages yet. Sending messages arrives in a later version."),
-    ).toBeTruthy();
+    // No messages view about #design has come yet.
+    expect(screen.getByText("Loading the messages…")).toBeTruthy();
     expect(
       within(channelList()).getByRole("button", { name: "design" }).getAttribute("aria-current"),
     ).toBe("page");

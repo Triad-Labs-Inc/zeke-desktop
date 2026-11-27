@@ -3,6 +3,7 @@ import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   foreignKey,
@@ -157,7 +158,7 @@ export const authRelations = defineRelationsPart(authTables, (r) => ({
 
 // Our own tables. They answer which workspaces a person belongs to and what
 // they may do there. The operations on them live in `workspaces.ts`,
-// `members.ts`, `invites.ts` and `channels.ts`.
+// `members.ts`, `invites.ts`, `channels.ts` and `messages.ts`.
 
 /**
  * The roles a member can have in a workspace. The `workspace_members` CHECK
@@ -384,5 +385,66 @@ export const channelMembers = pgTable(
     // The channels of one person in one workspace. It also serves the
     // foreign key above when a member row is deleted.
     index("channel_members_workspace_id_user_id_idx").on(table.workspaceId, table.userId),
+  ],
+);
+
+/**
+ * The messages of a channel. Rows are only ever added: no operation edits
+ * or deletes a message, so there is no `updated_at`. Deleting the channel
+ * (through its workspace) deletes its messages.
+ *
+ * `sequence` is the message's place in its channel, 1, 2, 3 with no gaps:
+ * `sendMessage` in `messages.ts` says how it is given out, and why it is
+ * not a Postgres sequence.
+ *
+ * `author_user_id` is set to null when that user is deleted, and there is
+ * deliberately no foreign key to `channel_members` or `workspace_members`:
+ * a message stays when its author leaves the channel or the workspace,
+ * still showing their name from `users`. The shape is one nullable author
+ * column per kind of author: agents will add a nullable `author_agent_id`
+ * beside it, with a CHECK that exactly one of the two is set.
+ *
+ * `client_message_id` is the id the desktop app gave the message before
+ * sending it. The unique index on it, per channel and author, makes a
+ * retry of the same send find the saved message in place of adding a
+ * second one. An author deleted later becomes null, and nulls never
+ * conflict, so their old ids stop counting, which is harmless.
+ *
+ * `text` is the Markdown exactly as typed; the server checks its length
+ * and that Postgres can store it unchanged (`messageText.ts` in
+ * `@zeke/shared`). `created_at` is Postgres' clock.
+ */
+export const messages = pgTable(
+  "messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    sequence: bigint("sequence", { mode: "number" }).notNull(),
+    authorUserId: text("author_user_id").references(() => users.id, { onDelete: "set null" }),
+    clientMessageId: uuid("client_message_id").notNull(),
+    text: text("text").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // Like `channel_members`: the channel and the row always belong to the
+    // same workspace.
+    foreignKey({
+      name: "messages_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    // One message per place in a channel. It also serves every page read,
+    // the latest sequence and the foreign key above when a channel is
+    // deleted.
+    unique("messages_channel_id_sequence_key").on(table.channelId, table.sequence),
+    uniqueIndex("messages_channel_id_author_user_id_client_message_id_idx").on(
+      table.channelId,
+      table.authorUserId,
+      table.clientMessageId,
+    ),
+    // Serves the foreign key to `users` when a user is deleted.
+    index("messages_author_user_id_idx").on(table.authorUserId),
+    check("messages_sequence_check", sql`${table.sequence} >= 1`),
   ],
 );
