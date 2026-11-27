@@ -377,7 +377,7 @@ describe("Create channel", () => {
     await user.type(within(dialog).getByRole("textbox", { name: "Channel name" }), "-ideas!");
     await user.click(within(dialog).getByRole("button", { name: "Create" }));
     expect(within(dialog).getByRole("alert").textContent).toBe(
-      "A channel name uses only lowercase letters, numbers, hyphens and underscores, and starts with a letter or number.",
+      "A channel name needs 1 to 80 lowercase letters, numbers, hyphens or underscores, and starts with a letter or number.",
     );
     expect(zeke.channelCalls).toEqual([]);
   });
@@ -551,6 +551,36 @@ describe("A channel's people", () => {
       name: "addToChannel",
       arguments: [adaAccount.id, engineId, design.id, "u-linus"],
     });
+  });
+
+  it("loads the workspace's members again when an add is refused", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("owner"),
+      channels: withPeople(design),
+      members: membersView,
+      answerChannels: {
+        addToChannel: channelsView(
+          design,
+          { people: { channelId: design.id, status: "loaded", people } },
+          "That person is no longer in this workspace, or not in this channel.",
+        ),
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "3 people" }));
+    const dialog = await screen.findByRole("dialog", { name: "People in #design" });
+    await user.click(within(dialog).getByRole("combobox", { name: "Person to add" }));
+    await user.click(await screen.findByRole("option", { name: "Mary Somerville · Admin" }));
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    // Once when the dialog opened, and again after the refusal.
+    await waitFor(() =>
+      expect(zeke.memberCalls).toEqual([
+        { name: "refreshMembers", arguments: [] },
+        { name: "refreshMembers", arguments: [] },
+      ]),
+    );
   });
 
   it("offers a member no guests to add", async () => {

@@ -10,6 +10,7 @@ import {
   grace,
   holdRequests,
   makeWorld,
+  requestUrl,
   sealForTest,
   type TestUser,
   type TestWorld,
@@ -99,6 +100,27 @@ const run = <A, E>(
 /** The requests sent to `path` with `method`. */
 const requestsTo = (world: TestWorld, method: string, path: string) =>
   world.server.requests.filter((request) => request.method === method && request.path === path);
+
+/**
+ * Holds the first answer to `path`, worked out when the request arrives,
+ * until released: an answer that is already old when it lands, unlike
+ * `holdRequests`, which asks the server only once released.
+ */
+const holdAnswer = (world: TestWorld, path: string) => {
+  const answering = world.server.answer;
+  const release = Promise.withResolvers<void>();
+  let held = 0;
+  world.server.answer = async (input, init) => {
+    if (requestUrl(input).pathname !== path || held >= 1) {
+      return answering(input, init);
+    }
+    held += 1;
+    const response = await answering(input, init);
+    await release.promise;
+    return response;
+  };
+  return { release: () => release.resolve(), held: () => held };
+};
 
 const namesOf = (view: ChannelsView) => view.workspace?.channels.map((channel) => channel.name);
 
@@ -532,6 +554,130 @@ describe("Channel actions", () => {
         }),
       );
       assert.strictEqual(view.notice, notices.unreachable);
+    }),
+  );
+
+  it.effect("loads the people again when a removal is refused because they are gone", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = adaWorld();
+      const view = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          yield* channels.loadPeople(ada.id, engine, design.id);
+          // Someone else removes Grace from #design meanwhile.
+          design.members.delete(grace.id);
+          yield* channels.removePerson(ada.id, engine, design.id, grace.id);
+          return yield* channels.view;
+        }),
+      );
+      assert.strictEqual(view.notice, notices.personGone);
+      assert.deepStrictEqual(peopleOf(view), [["Ada", "owner", true]]);
+    }),
+  );
+
+  it.effect("does not let an older list answer bring back a channel just left", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = adaWorld();
+      const [left, after] = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          yield* channels.select(ada.id, engine, design.id);
+          // A refresh is answered while Ada is still in #design, but the
+          // answer lands only after she left.
+          const held = holdAnswer(world, `/api/workspaces/${engine}/channels`);
+          const refreshing = yield* Effect.forkChild(channels.refresh);
+          yield* waitForChannels(() => held.held() === 1);
+          yield* channels.leave(ada.id, engine, design.id);
+          const leftView = yield* channels.view;
+          held.release();
+          yield* Fiber.join(refreshing);
+          return [leftView, yield* channels.view] as const;
+        }),
+      );
+      assert.deepStrictEqual(namesOf(left), ["general"]);
+      assert.deepStrictEqual(namesOf(after), ["general"]);
+      assert.strictEqual(selectedNameOf(after), "general");
+    }),
+  );
+
+  it.effect("drops an action's answer that arrives after the person switched workspace", () =>
+    Effect.gen(function* () {
+      const { world, engine, compilers, design } = adaWorld();
+      const [before, after] = yield* run(world, (channels, workspaces) =>
+        Effect.gen(function* () {
+          const renaming = holdRequests(world, `/api/workspaces/${engine}/channels/${design.id}`);
+          // "general" cannot be left, so this one is refused.
+          const general = (yield* channels.view).workspace?.channels.find(
+            (channel) => channel.isGeneral,
+          );
+          const leaving = holdRequests(
+            world,
+            `/api/workspaces/${engine}/channels/${general?.id}/leave`,
+          );
+          const rename = yield* Effect.forkChild(channels.rename(ada.id, engine, design.id, "art"));
+          const leave = yield* Effect.forkChild(channels.leave(ada.id, engine, general?.id ?? ""));
+          yield* waitForChannels(() => renaming.held() === 1 && leaving.held() === 1);
+          yield* workspaces.select(ada.id, compilers);
+          const switched = yield* waitForChannels(
+            (current) => current.workspace?.workspaceId === compilers && channelsSettled(current),
+          );
+          renaming.release();
+          leaving.release();
+          yield* Fiber.join(rename);
+          yield* Fiber.join(leave);
+          return [switched, yield* channels.view] as const;
+        }),
+      );
+      assert.deepStrictEqual(after, before);
+      assert.isNull(after.notice);
+    }),
+  );
+
+  it.effect("drops a late people answer for a channel the dialog moved away from", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = adaWorld();
+      const view = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          const held = holdRequests(
+            world,
+            `/api/workspaces/${engine}/channels/${design.id}/members`,
+          );
+          const loading = yield* Effect.forkChild(channels.loadPeople(ada.id, engine, design.id));
+          yield* waitForChannels(() => held.held() === 1);
+          const general = (yield* channels.view).workspace?.channels.find(
+            (channel) => channel.isGeneral,
+          );
+          yield* channels.loadPeople(ada.id, engine, general?.id ?? "");
+          held.release();
+          yield* Fiber.join(loading);
+          return [general?.id, yield* channels.view] as const;
+        }),
+      );
+      const [generalId, after] = view;
+      assert.strictEqual(after.workspace?.people?.channelId, generalId);
+      // Everyone but the guest is in "general".
+      assert.deepStrictEqual(peopleOf(after), [
+        ["Ada", "owner", true],
+        ["Grace", "member", false],
+      ]);
+    }),
+  );
+
+  it.effect("a 401 asks the accounts to be checked again and drops nothing here", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = adaWorld();
+      const view = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          const checksBefore = requestsTo(world, "GET", "/api/me").length;
+          const answering = world.server.answer;
+          world.server.answer = async (input, init) =>
+            init?.method === "PATCH" ? new Response("{}", { status: 401 }) : answering(input, init);
+          yield* channels.rename(ada.id, engine, design.id, "art");
+          yield* waitForView(() => requestsTo(world, "GET", "/api/me").length > checksBefore);
+          return yield* channels.view;
+        }),
+      );
+      assert.strictEqual(view.notice, notices.signInAgain);
+      assert.strictEqual(view.workspace?.workspaceId, engine);
+      assert.deepStrictEqual(namesOf(view), ["general", "design"]);
     }),
   );
 });

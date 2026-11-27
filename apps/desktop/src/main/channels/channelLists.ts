@@ -21,7 +21,9 @@ import type {
  *   load still out, and an answer applies only while it is still that
  *   number. Selecting another workspace starts afresh, so a late answer
  *   changes nothing. An action's answer applies only while the target is
- *   still the workspace and token it was sent with (`isTarget`).
+ *   still the workspace and token it was sent with (`isTarget`). An answer
+ *   that changes the person's channels forgets the list's load still out,
+ *   which may predate it (`setChannels`, `removeChannel`).
  * - A failed load keeps the list it had and only changes the status: a
  *   failure is not "no channels".
  * - The channel on screen is computed, never stored: the one the person last
@@ -83,7 +85,7 @@ export interface ChannelsState {
   /** `undefined` when no workspace is selected. */
   readonly target: ChannelsTarget | undefined;
   readonly status: ChannelsStatus;
-  /** The channels the person is in, "general" first, then by name. */
+  /** The channels the person is in, "general" first, then by name (see `inListOrder`). */
   readonly channels: ReadonlyArray<Channel>;
   /** The number of the channel list's load still out, if any. */
   readonly load: number | undefined;
@@ -277,28 +279,41 @@ export const finishBrowseLoad = (
   };
 };
 
-/** The server's order: "general" first, then by name. */
+/**
+ * "general" first, then by name: close to the server's order, which sorts
+ * names with Postgres' collation and may place `-` and `_` differently.
+ * It only places a channel just created or renamed until the next load,
+ * which `create` and `rename` start at once, puts the server's own order
+ * in place.
+ */
 const inListOrder = (left: Channel, right: Channel) => {
   if (left.isGeneral !== right.isGeneral) {
     return left.isGeneral ? -1 : 1;
   }
-  if (left.name === right.name) {
-    return 0;
-  }
-  return left.name < right.name ? -1 : 1;
+  return left.name.localeCompare(right.name);
 };
 
 /**
  * Puts the person's channels from a join or leave answer in place, and
  * updates the public channels they appear in, so Browse shows Open for a
  * channel just joined.
+ *
+ * It also forgets the channel list's load still out, if any. That load was
+ * sent before this answer arrived, so its answer can be older than the
+ * join or leave: applied after it, a channel just left would come back, or
+ * one just joined would vanish. `finishLoad` applies only the answer of
+ * the load whose number is recorded in `load`, so with none recorded it
+ * drops that answer. A load started after this one gets a new number and
+ * counts as usual.
  */
 export const setChannels = (
   state: ChannelsState,
   channels: ReadonlyArray<Channel>,
 ): ChannelsState => ({
   ...state,
+  status: "loaded",
   channels,
+  load: undefined,
   browse:
     state.browse === null
       ? null
@@ -343,6 +358,11 @@ export const replaceChannel = (state: ChannelsState, channel: Channel): Channels
 export const removeChannel = (state: ChannelsState, channelId: string): ChannelsState => ({
   ...state,
   channels: state.channels.filter((channel) => channel.id !== channelId),
+  // The load still out is forgotten, as in `setChannels`, so an answer
+  // sent before the channel went cannot bring it back. The workspace's
+  // first load is kept: until it answers there is no list to bring the
+  // channel back into, and forgetting it would leave the list loading.
+  load: state.status === "loading" ? state.load : undefined,
   people: state.people?.channelId === channelId ? null : state.people,
   browse:
     state.browse === null

@@ -9,7 +9,7 @@ import {
   channelsOf,
   peopleCount,
 } from "../lib/useChannels.ts";
-import type { Member, MembersController } from "../lib/useMembers.ts";
+import type { MembersController } from "../lib/useMembers.ts";
 import { initialOf, type AccountWorkspace } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import {
@@ -182,6 +182,7 @@ function ChannelPeople({
           ))}
         </ul>
       )}
+      {/* Whoever may add anyone may add a member: this asks whether they may add anyone at all. */}
       {canAddToChannel({ actor, targetRole: "member" }) ? (
         <AddPeople
           entry={entry}
@@ -268,7 +269,7 @@ function AddPeople({
       : undefined;
   const actor = { role: entry.workspace.role, isInChannel: channel.isInChannel };
   const candidates = (shown?.members ?? []).filter(
-    (member: Member) =>
+    (member) =>
       !member.accessEnded &&
       !inChannel.some((person) => person.userId === member.userId) &&
       canAddToChannel({ actor, targetRole: member.role }),
@@ -323,7 +324,13 @@ function AddPeople({
                 choice.userId,
               ),
             );
-            if (added) setChosen(null);
+            if (added) {
+              setChosen(null);
+            } else {
+              // A refusal can mean the list of people to add is out of date
+              // (the person left the workspace, or their role changed).
+              void members.act(() => window.zeke.refreshMembers());
+            }
           }}
         >
           Add

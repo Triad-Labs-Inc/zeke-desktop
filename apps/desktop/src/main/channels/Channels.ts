@@ -1,7 +1,7 @@
 import {
   type Channel,
-  channelNameMaxLength,
   ChannelNameTaken,
+  channelNameRule,
   ChannelNotFound,
   type ChannelsView,
   type ChannelVisibility,
@@ -77,7 +77,7 @@ export const notices = {
   ...sessionNotices,
   notAllowed: "Your role in this workspace does not allow that.",
   nameTaken: "Another channel in this workspace already has this name.",
-  invalidName: `A channel name needs 1 to ${channelNameMaxLength} lowercase letters, numbers, hyphens or underscores, and starts with a letter or number.`,
+  invalidName: channelNameRule,
   personGone: "That person is no longer in this workspace, or not in this channel.",
   notDone: "Zeke could not do that. Try again.",
   channelGone: (channelName: string | undefined) =>
@@ -250,6 +250,24 @@ const makeChannels = Effect.gen(function* () {
     }
   });
 
+  /** Loads `channelId`'s people again, and waits for the answer. */
+  const reloadPeople = (channelId: string) =>
+    Effect.gen(function* () {
+      const started = yield* modifyState((current) => startPeopleLoad(current, channelId));
+      if (started === undefined) {
+        return;
+      }
+      yield* runAnyLoad(
+        "channel people",
+        started,
+        server
+          .listChannelMembers(started.token, started.workspaceId, channelId)
+          .pipe(Effect.map((answer) => answer.members)),
+        finishPeopleLoad,
+        channelId,
+      );
+    });
+
   /**
    * Follows the selection. `Workspaces` runs it inside each of its
    * changes, so the load it starts runs in the background.
@@ -329,8 +347,14 @@ const makeChannels = Effect.gen(function* () {
         yield* checkAccountsLater;
       }
       if (failure instanceof WorkspaceActionNotAllowed || failure instanceof MemberNotFound) {
-        // The list, or the person's own role, was out of date.
+        // Something on screen was out of date: the person's own role, their
+        // channels, or the people of the channel the action named, who may
+        // have been removed from it or left the workspace meanwhile.
+        // Loading both again keeps a retry from failing the same way.
         yield* reload;
+        if (channelId !== undefined && current.people?.channelId === channelId) {
+          yield* reloadPeople(channelId);
+        }
       }
       yield* setNotice(noticeFor(failure, badRequest));
     });
@@ -512,19 +536,7 @@ const makeChannels = Effect.gen(function* () {
       if (session === undefined) {
         return;
       }
-      const started = yield* modifyState((current) => startPeopleLoad(current, channelId));
-      if (started === undefined) {
-        return;
-      }
-      yield* runAnyLoad(
-        "channel people",
-        started,
-        server
-          .listChannelMembers(started.token, started.workspaceId, channelId)
-          .pipe(Effect.map((answer) => answer.members)),
-        finishPeopleLoad,
-        channelId,
-      );
+      yield* reloadPeople(channelId);
     });
 
   const addPerson = (accountId: string, workspaceId: string, channelId: string, userId: string) =>

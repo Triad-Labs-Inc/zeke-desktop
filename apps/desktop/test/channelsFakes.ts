@@ -124,7 +124,7 @@ export const installChannelRoutes = (server: FakeServer) => {
     memberCount: [...channel.members].filter((member) => isActiveMember(workspace, member)).length,
   });
 
-  /** "general" first, then by name, as the server orders them. */
+  /** "general" first, then by name, as `inListOrder` in `channelLists.ts` orders them. */
   const inOrder = (left: FakeChannel, right: FakeChannel) =>
     Number(right.isGeneral) - Number(left.isGeneral) || left.name.localeCompare(right.name);
 

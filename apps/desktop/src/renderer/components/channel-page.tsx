@@ -10,6 +10,7 @@ import {
   type ChannelsController,
   channelsOf,
   selectedChannelOf,
+  type WorkspaceChannels,
 } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
@@ -115,7 +116,13 @@ export function ChannelPage({
       </header>
       <div className="flex flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-6 text-center">
         {notices}
-        <ChannelBody entry={entry} channel={channel} channels={channels} pages={pages} />
+        <ChannelBody
+          entry={entry}
+          shown={shown}
+          channel={channel}
+          channels={channels}
+          pages={pages}
+        />
       </div>
     </main>
   );
@@ -123,16 +130,18 @@ export function ChannelPage({
 
 function ChannelBody({
   entry,
+  shown,
   channel,
   channels,
   pages,
 }: {
   entry: AccountWorkspace;
+  /** The channels view, when it is about `entry` (see `channelsOf`). */
+  shown: WorkspaceChannels | undefined;
   channel: ChannelEntry | undefined;
   channels: ChannelsController;
   pages: WorkspacePageController;
 }) {
-  const shown = channelsOf(channels, entry);
   if (shown === undefined || (shown.status === "loading" && shown.channels.length === 0)) {
     return (
       <p role="status" className="text-muted-foreground">

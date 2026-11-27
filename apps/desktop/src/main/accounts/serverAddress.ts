@@ -41,8 +41,8 @@ export interface ServerChoice {
    */
   readonly problem: string | undefined;
   /**
-   * Where this run keeps `accounts.json` and `workspace-selection.json`,
-   * relative to the app's user-data folder. The build's own server keeps
+   * Where this run keeps `accounts.json`, `workspace-selection.json` and
+   * `channel-selection.json`, relative to the app's user-data folder. The build's own server keeps
    * them in that folder itself (`""`), where they always were. Any other
    * server gets `servers/<hash>`, its own folder: see
    * {@link storageFolderFor}. A run with no server keeps the build's own

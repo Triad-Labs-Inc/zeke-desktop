@@ -14,6 +14,7 @@ import {
   selectedChannelId,
   setChannels,
   startBrowseLoad,
+  startLoad,
   startPeopleLoad,
 } from "../src/main/channels/channelLists.ts";
 
@@ -171,7 +172,7 @@ describe("rememberChannel", () => {
 });
 
 describe("the lists", () => {
-  it("adds a created channel in the server's order: general first, then by name", () => {
+  it("adds a created channel in the list's order: general first, then by name", () => {
     const state = addChannel(loadedWith([channel("general"), channel("zoo")]), channel("art"));
     expect(state.channels.map((candidate) => candidate.name)).toEqual(["general", "art", "zoo"]);
   });
@@ -189,6 +190,43 @@ describe("the lists", () => {
     const joined = setChannels(withBrowse, [channel("general"), channel("lounge")]);
     expect(joined.browse?.channels[0]?.isInChannel).toBe(true);
     expect(joined.browse?.channels[0]?.memberCount).toBe(2);
+  });
+
+  it("drops a list load that started before a join or leave answer", () => {
+    const state = loadedWith([channel("general"), channel("design")]);
+    // A refresh is out when the leave's answer arrives.
+    const [refresh, refreshing] = startLoad(state);
+    const left = setChannels(refreshing, [channel("general")]);
+    const late = finishLoad(left, refresh?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general"), channel("design")],
+    });
+    expect(late.channels.map((candidate) => candidate.name)).toEqual(["general"]);
+    // A load started afterwards still counts.
+    const [next, loading] = startLoad(late);
+    const loaded = finishLoad(loading, next?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general"), channel("lounge")],
+    });
+    expect(loaded.channels.map((candidate) => candidate.name)).toEqual(["general", "lounge"]);
+  });
+
+  it("drops a list load that started before a channel was found gone, unless it is the first", () => {
+    const state = loadedWith([channel("general"), channel("plans")]);
+    const [refresh, refreshing] = startLoad(state);
+    const gone = removeChannel(refreshing, "id-plans");
+    const late = finishLoad(gone, refresh?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general"), channel("plans")],
+    });
+    expect(late.channels.map((candidate) => candidate.name)).toEqual(["general"]);
+
+    const [first, loading] = followSelection(noChannels([]), engine);
+    const firstAnswer = finishLoad(removeChannel(loading, "id-plans"), first?.load ?? 0, {
+      kind: "loaded",
+      list: [channel("general")],
+    });
+    expect(firstAnswer.status).toBe("loaded");
   });
 
   it("forgets another channel's people when a new channel's load starts, and counts them", () => {

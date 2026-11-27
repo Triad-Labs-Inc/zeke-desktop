@@ -429,8 +429,9 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   place. An installed build ignores it and has no server until issue #10.
   `serverAddress.ts` is the one place that decides. The address never comes
   from the window, a link or pasted text.
-- `accounts.json` and `workspace-selection.json` are kept per server, so a
-  token only ever goes to the server that issued it: every saved token is
+- `accounts.json`, `workspace-selection.json` and `channel-selection.json`
+  are kept per server, so a token only ever goes to the server that issued
+  it: every saved token is
   checked at start-up, and another server's 401 would drop it. The build's
   own server keeps them in the user-data folder; any other origin gets
   `servers/<hash>` there (`serverAddress.ts`). A run with no server sends

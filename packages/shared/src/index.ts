@@ -22,6 +22,7 @@ export {
 export {
   channelNameMaxLength,
   channelNamePattern,
+  channelNameRule,
   generalChannelName,
   isChannelName,
 } from "./channelNames.ts";

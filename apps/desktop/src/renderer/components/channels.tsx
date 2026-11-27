@@ -1,5 +1,5 @@
 import type { ChannelVisibility } from "@zeke/shared";
-import { channelNameMaxLength, isChannelName } from "@zeke/shared/channelNames";
+import { channelNameMaxLength, channelNameRule, isChannelName } from "@zeke/shared/channelNames";
 import { LockIcon, PlusIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { type ChannelEntry, type ChannelsController, toChannelName } from "../lib/useChannels.ts";
@@ -68,8 +68,6 @@ export function ChannelLabel({ channel }: { channel: Pick<ChannelEntry, "name" |
 }
 
 const nameHint = "Lowercase letters, numbers, hyphens and underscores.";
-const nameProblem =
-  "A channel name uses only lowercase letters, numbers, hyphens and underscores, and starts with a letter or number.";
 
 /**
  * The "Channel name" field of the create and rename dialogs. What people
@@ -108,7 +106,7 @@ function ChannelNameField({
       </p>
       {invalid ? (
         <p id={problemId} role="alert" className="text-xs/[18px] text-destructive">
-          {nameProblem}
+          {channelNameRule}
         </p>
       ) : null}
     </div>

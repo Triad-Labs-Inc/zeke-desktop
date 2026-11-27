@@ -21,6 +21,12 @@ export const channelNameMaxLength = 80;
  */
 export const channelNamePattern = /^[a-z0-9][a-z0-9_-]*$/;
 
+/**
+ * The rule in one sentence, for people: the window shows it under the name
+ * field, and the main process as its notice when the server refuses a name.
+ */
+export const channelNameRule = `A channel name needs 1 to ${channelNameMaxLength} lowercase letters, numbers, hyphens or underscores, and starts with a letter or number.`;
+
 /** Whether `name` is a valid channel name, exactly as the server checks it. */
 export const isChannelName = (name: string) =>
   name.length >= 1 && name.length <= channelNameMaxLength && channelNamePattern.test(name);
