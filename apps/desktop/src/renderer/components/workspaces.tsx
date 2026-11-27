@@ -127,10 +127,10 @@ export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
   if (!open && !hasUsableAccount(accounts.view)) {
     return null;
   }
-  // A closed dialog's content is removed from the page, so each opening
-  // starts with a fresh form. The form ignores an answer that arrives after
-  // it was removed, so a Create from an earlier opening neither closes nor
-  // blocks this one.
+  // A closed dialog's content is removed from the page at once (it has no
+  // exit animation), so each opening starts with a fresh form. The form
+  // ignores an answer that arrives after it was removed, so a Create from
+  // an earlier opening neither closes nor blocks this one.
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <Tooltip>
@@ -177,6 +177,9 @@ export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
  * problem, until the person closes it, even when the new selection is not
  * theirs to rename or no workspace is left. Closing it then puts focus on
  * `focusWhenGone`, since the Rename button is no longer there.
+ *
+ * Render it even when there is no `entry`, so React keeps its state and an
+ * open dialog survives a change of selection.
  */
 export function RenameWorkspaceButton({
   entry,
