@@ -51,15 +51,25 @@ const encodedQueryCharacter = /%(3f|26|23)/i;
 
 /**
  * Whether the typed `mailto:` text splits into an address and a query in
- * only one way: no `#`, at most one `?`, and no encoded `?`, `&` or `#`
- * in the address. A mail program that splits the text differently from
- * the URL parser could otherwise find an `attach` parameter the parameter
- * check never saw, as in `mailto:a@b.example#?attach=x`,
- * `mailto:a@b.example?subject=x?attach=y` or `mailto:a%3Fattach=x@b.example`.
+ * only one way: no `#`, at most one `?`, no `&` and no encoded `?`, `&`
+ * or `#` in the address, and no `;` in the query. A mail program that
+ * splits the text differently from the URL parser could otherwise find an
+ * `attach` parameter the parameter check never saw, as in
+ * `mailto:a@b.example#?attach=x`, `mailto:a@b.example?subject=x?attach=y`,
+ * `mailto:a%3Fattach=x@b.example`, `mailto:a@b.example&attach=x` or
+ * `mailto:a@b.example?subject=x;attach=y` (some programs split parameters
+ * on `;` as well as on `&`).
  */
 const isPlainMailto = (text: string) => {
   const [address = "", ...queries] = text.split("?");
-  return !text.includes("#") && queries.length <= 1 && !encodedQueryCharacter.test(address);
+  const query = queries[0] ?? "";
+  return (
+    !text.includes("#") &&
+    queries.length <= 1 &&
+    !address.includes("&") &&
+    !encodedQueryCharacter.test(address) &&
+    !query.includes(";")
+  );
 };
 
 /**

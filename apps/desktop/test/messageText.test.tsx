@@ -100,8 +100,11 @@ function expectNothingDangerous(container: HTMLElement) {
     ),
   ).toEqual([]);
 
-  const hrefs = [...container.querySelectorAll("a")].map((link) => link.getAttribute("href"));
+  const links = [...container.querySelectorAll("a")];
+  const hrefs = links.map((link) => link.getAttribute("href"));
   expect(hrefs.map((href) => safeLinkUrl(href ?? ""))).toEqual(hrefs);
+  // The title shows the address a link opens, whatever its label says.
+  expect(links.map((link) => link.getAttribute("title"))).toEqual(hrefs);
 }
 
 describe("MessageText safety", () => {
@@ -155,6 +158,25 @@ describe("MessageText", () => {
     expect(link.getAttribute("href")).toBe("https://zeke.example/page");
     expect(link.getAttribute("rel")).toBe("noreferrer noopener");
     expect(link.hasAttribute("target")).toBe(false);
+  });
+
+  it("shows every link's real address as its title, also behind a label that looks like another", () => {
+    const { container } = render(
+      <MessageText
+        text={
+          "[https://accounts.google.com](https://evil.example/login) and https://zeke.example/a b **[x](mailto:a@b.example)**"
+        }
+        onOpenLink={ignoreLink}
+      />,
+    );
+    const links = [...container.querySelectorAll("a")];
+    expect(links).toHaveLength(3);
+    for (const link of links) {
+      expect(link.getAttribute("title")).toBe(link.getAttribute("href"));
+    }
+    expect(screen.getByRole("link", { name: "https://accounts.google.com" }).title).toBe(
+      "https://evil.example/login",
+    );
   });
 
   it("hands a clicked link to onOpenLink and prevents the click's default", () => {

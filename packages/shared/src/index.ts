@@ -91,6 +91,7 @@ export {
   ChannelMessagesView,
   type ChannelMessagesViewEncoded,
   MessagesView,
+  MessagesStatus,
   type MessagesViewEncoded,
   MessageView,
   type MessageViewEncoded,

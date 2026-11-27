@@ -60,9 +60,9 @@ export const messagesAfterPath = (
   });
 
 /** A message id: a UUID the server gives each message it saves. */
-export const MessageId = Schema.String.check(Schema.isUUID());
+const MessageId = Schema.String.check(Schema.isUUID());
 
-export type MessageId = typeof MessageId.Type;
+type MessageId = typeof MessageId.Type;
 
 /**
  * The id the desktop app gives a message before sending it: a random UUID.
@@ -79,7 +79,7 @@ export type ClientMessageId = typeof ClientMessageId.Type;
  * message one more than the one before, with no gaps. Postgres gives it out
  * when it saves the message.
  */
-export const MessageSequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+const MessageSequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
 /** A channel's latest sequence: 0 when it has no message yet. */
 const LatestSequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));

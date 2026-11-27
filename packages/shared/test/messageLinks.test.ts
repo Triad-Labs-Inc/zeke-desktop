@@ -50,11 +50,19 @@ describe("safeLinkUrl", () => {
       "mailto:a%3fattach=x@zeke.example",
       "mailto:a%26attach=x@zeke.example",
       "mailto:a%23attach=x@zeke.example",
+      // A "&" in the address, which a mail program may read as the start
+      // of a parameter.
+      "mailto:a@zeke.example&attach=/etc/passwd",
+      "mailto:a@zeke.example&attach=/etc/passwd?subject=Hi",
+      // A ";" in the query, which some mail programs split parameters on.
+      "mailto:a@zeke.example?subject=x;attach=y",
+      "mailto:a@zeke.example?subject=x&body=y;attach=z",
     ]) {
       assert.isUndefined(safeLinkUrl(text), text);
     }
     // Encoded characters in the query are text in the subject or body.
     assert.isDefined(safeLinkUrl("mailto:a@zeke.example?subject=Why%3F%20Q%26A"));
+    assert.isDefined(safeLinkUrl("mailto:a@b.example?subject=Hi&body=There"));
   });
 
   it("returns a look-alike host in its plain ASCII form", () => {

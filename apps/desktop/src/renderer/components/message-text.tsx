@@ -7,8 +7,11 @@ import { type MessageInline, parseMessage } from "../lib/messageMarkdown.ts";
  * as typed. The text comes from other people, so it reaches the DOM only as
  * React text: no HTML string, no style or class name taken from it.
  *
- * A link is a real `<a href>`, so assistive technology knows it and the
- * address shows on hover, but the window never follows it: a click or a
+ * A link is a real `<a href>`, so assistive technology knows it, but the
+ * window never follows it. Electron draws no status bar for a hovered
+ * link, so the address it opens is also its `title`: the label of
+ * `[https://accounts.google.com](https://evil.example)` could otherwise
+ * hide where it leads until it is clicked. A click or a
  * middle click calls `onOpenLink` with the URL, which the link rule
  * (`safeLinkUrl`) has already accepted, and the main process decides
  * whether to open it in the system browser.
@@ -65,12 +68,15 @@ function renderInlines(pieces: MessageInline[], onOpenLink: (url: string) => voi
         return <strong key={index}>{renderInlines(piece.children, onOpenLink)}</strong>;
       case "italic":
         return <em key={index}>{renderInlines(piece.children, onOpenLink)}</em>;
+      case "link":
+        return (
+          <MessageLink key={index} url={piece.url} onOpenLink={onOpenLink}>
+            {renderInlines(piece.children, onOpenLink)}
+          </MessageLink>
+        );
     }
-    return (
-      <MessageLink key={index} url={piece.url} onOpenLink={onOpenLink}>
-        {renderInlines(piece.children, onOpenLink)}
-      </MessageLink>
-    );
+    // A new kind of piece fails to compile here until it has a case above.
+    return piece satisfies never;
   });
 }
 
@@ -95,6 +101,7 @@ function MessageLink({
   return (
     <a
       href={url}
+      title={url}
       rel="noreferrer noopener"
       className="text-primary underline underline-offset-2"
       onClick={open}

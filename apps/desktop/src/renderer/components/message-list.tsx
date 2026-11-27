@@ -1,7 +1,8 @@
+import type { ChannelMessagesViewEncoded } from "@zeke/shared";
 import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { formatTime, initials, layoutMessages } from "../lib/messageGroups.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
-import { type MessagesController, type MessagesOnScreen, messagesOf } from "../lib/useMessages.ts";
+import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { MessageText } from "./message-text.tsx";
@@ -150,7 +151,7 @@ function MessageList({
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
-  view: MessagesOnScreen;
+  view: ChannelMessagesViewEncoded;
   messages: MessagesController;
 }) {
   const scroller = useRef<HTMLElement>(null);
@@ -277,7 +278,7 @@ function OlderMessages({
   channel,
   onLoad,
 }: {
-  view: MessagesOnScreen;
+  view: ChannelMessagesViewEncoded;
   channel: ChannelEntry;
   onLoad: () => Promise<unknown>;
 }) {

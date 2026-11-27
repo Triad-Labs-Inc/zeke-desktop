@@ -236,12 +236,9 @@ const makeMessages = Effect.gen(function* () {
       return false;
     });
 
-  const refresh = Effect.gen(function* () {
-    // The window calls this whenever it gets focus, so it shows no notice.
-    if ((yield* Ref.get(state)).channel?.target.token !== undefined) {
-      yield* reloadNewest;
-    }
-  });
+  // The window calls this whenever it gets focus, so it shows no notice.
+  // `startNewestLoad` does nothing when there is no channel or no token.
+  const refresh = reloadNewest;
 
   const loadOlder = (accountId: string, workspaceId: string, channelId: string) =>
     Effect.gen(function* () {
@@ -399,8 +396,9 @@ export class Messages extends Context.Service<
     loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
      * Sends `text` to the channel on screen, as its unsent message until the
-     * server saves it. The same text again after a failure reuses its
-     * `clientMessageId`. A send while one is out in that channel does
+     * server saves it. Try again is `retryUnsent`; the same text sent
+     * here after a failure also reuses its `clientMessageId`, a second
+     * line of defence. A send while one is out in that channel does
      * nothing.
      */
     send(

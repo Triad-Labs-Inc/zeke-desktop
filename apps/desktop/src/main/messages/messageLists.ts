@@ -1,8 +1,8 @@
 import {
   type ChannelMessagesViewEncoded,
-  type ChannelsStatus,
   type Message,
   type MessagePage,
+  type MessagesStatus,
   MessageView,
   type MessageViewEncoded,
   type OlderMessagesStatus,
@@ -59,7 +59,7 @@ import type { ChannelKey, ChannelOnScreen } from "../channels/channelLists.ts";
 export interface ChannelMessages {
   /** The channel the messages are for, and the token they are loaded with. */
   readonly target: ChannelOnScreen;
-  readonly status: ChannelsStatus;
+  readonly status: MessagesStatus;
   /**
    * The loaded messages, oldest first, with no gap, each already as the
    * window gets it: built once when it enters, so telling the window after
@@ -150,7 +150,7 @@ export interface StartedMessagesLoad extends ChannelKey {
 }
 
 /** A load of the page before sequence `before`, to run with `token`. */
-export interface StartedOlderLoad extends StartedMessagesLoad {
+interface StartedOlderLoad extends StartedMessagesLoad {
   readonly before: number;
 }
 
@@ -227,7 +227,7 @@ export const followChannel = (
 };
 
 /** What a load's answer was: the page, or a failure. */
-export type MessagesLoadOutcome =
+type MessagesLoadOutcome =
   { readonly kind: "loaded"; readonly page: MessagePage } | { readonly kind: "failed" };
 
 /** Records the answer of the newest page's load number `load`, if it is still the latest. */
@@ -475,8 +475,9 @@ export interface StartedSend extends ChannelKey {
 /**
  * Makes `text` the unsent message of `key`, being sent, and returns the
  * send to run; `undefined` while a send of `key` is out already. A failed
- * message with the same text is a retry and keeps its id; any other text is
- * a new message with `newClientMessageId`, and the failed one is forgotten.
+ * message with the same text keeps its id, a second line of defence behind
+ * {@link startRetry}; any other text is a new message with
+ * `newClientMessageId`, and the failed one is forgotten.
  */
 export const startSend = (
   state: MessagesState,
@@ -545,7 +546,7 @@ export interface SavedSend extends ChannelKey {
  *   would replace the list (see {@link addMessages}). Run `load`, which
  *   holds it, then {@link finishSavedSendAfterLoad}.
  */
-export type SavedSendStep =
+type SavedSendStep =
   | { readonly kind: "shown"; readonly reload: StartedMessagesLoad | undefined }
   | { readonly kind: "loadFirst"; readonly load: StartedMessagesLoad };
 

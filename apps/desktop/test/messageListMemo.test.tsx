@@ -6,8 +6,10 @@ import { App } from "../src/renderer/App.tsx";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { adaAccount, emptyChannels, emptyMessages, emptyView, stubZeke } from "./fakeZeke.tsx";
 
-// The real functions, watched: every message row formats its time once
-// each time it renders, so the calls count the rows that rendered.
+// Checks that the memoised message list renders again only the rows that
+// changed. It counts rows by watching the real `formatTime`, so it relies
+// on a message row formatting its time exactly once per render: if that
+// changes, change how this test counts.
 vi.mock("../src/renderer/lib/messageGroups.ts", async (importOriginal) => {
   const original = await importOriginal<typeof import("../src/renderer/lib/messageGroups.ts")>();
   return { ...original, formatTime: vi.fn<typeof original.formatTime>(original.formatTime) };

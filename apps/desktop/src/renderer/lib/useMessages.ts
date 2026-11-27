@@ -1,12 +1,8 @@
-import type { MessagesViewEncoded } from "@zeke/shared";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ChannelMessagesViewEncoded, MessagesViewEncoded } from "@zeke/shared";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { ChannelEntry } from "./useChannels.ts";
 import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
-
-/** The messages view's part about the channel on screen. */
-export type MessagesOnScreen = NonNullable<MessagesViewEncoded["channel"]>;
-export type MessageEntry = MessagesOnScreen["messages"][number];
 
 /** The messages of the channel on screen. */
 export interface MessagesController extends MainProcessView<MessagesViewEncoded> {
@@ -18,12 +14,20 @@ export interface MessagesController extends MainProcessView<MessagesViewEncoded>
   readonly openLink: (url: string) => void;
   /**
    * What the person typed in a channel and has not sent, kept for as long
-   * as the app runs. Only the text box reads and writes it.
+   * as the app runs, for the 50 channels typed in most recently. Only the
+   * text box reads and writes it.
    */
   readonly draftOf: (entry: AccountWorkspace, channel: ChannelEntry) => string;
   /** Keeps `text` as the channel's draft; an empty text clears it. */
   readonly setDraft: (entry: AccountWorkspace, channel: ChannelEntry, text: string) => void;
 }
+
+/**
+ * How many channels' drafts are kept; the oldest is dropped first. Like
+ * the main process's unsent messages, this bounds the memory however many
+ * channels someone types in.
+ */
+const maxDrafts = 50;
 
 const getMessages = () => window.zeke.getMessages();
 const onMessagesChanged = (listener: (view: MessagesViewEncoded) => void) =>
@@ -38,7 +42,9 @@ const onMessagesChanged = (listener: (view: MessagesViewEncoded) => void) =>
 export function useMessages(): MessagesController {
   const messages = useMainProcessView("messages", getMessages, onMessagesChanged);
   const { act } = messages;
-  const [drafts] = useState(() => new Map<string, string>());
+  // A ref, not state: a draft changes on every key press and must never
+  // render the page again; only the text box reads it.
+  const drafts = useRef(new Map<string, string>());
   useEffect(() => {
     const refresh = () => {
       void act(() => window.zeke.refreshMessages());
@@ -55,16 +61,25 @@ export function useMessages(): MessagesController {
   const draftFunctions = useMemo(
     () => ({
       draftOf: (entry: AccountWorkspace, channel: ChannelEntry) =>
-        drafts.get(draftKey(entry, channel)) ?? "",
+        drafts.current.get(draftKey(entry, channel)) ?? "",
       setDraft: (entry: AccountWorkspace, channel: ChannelEntry, text: string) => {
+        const key = draftKey(entry, channel);
+        // Deleting first moves a changed draft to the end, so the Map's
+        // order is oldest change first.
+        drafts.current.delete(key);
         if (text === "") {
-          drafts.delete(draftKey(entry, channel));
-        } else {
-          drafts.set(draftKey(entry, channel), text);
+          return;
+        }
+        drafts.current.set(key, text);
+        for (const oldest of drafts.current.keys()) {
+          if (drafts.current.size <= maxDrafts) {
+            break;
+          }
+          drafts.current.delete(oldest);
         }
       },
     }),
-    [drafts],
+    [],
   );
   return { ...messages, openLink, ...draftFunctions };
 }
@@ -78,7 +93,7 @@ export function messagesOf(
   messages: MessagesController,
   entry: AccountWorkspace,
   channel: ChannelEntry,
-): MessagesOnScreen | undefined {
+): ChannelMessagesViewEncoded | undefined {
   const current = messages.view?.channel;
   return current !== null &&
     current !== undefined &&

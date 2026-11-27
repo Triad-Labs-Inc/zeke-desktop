@@ -35,7 +35,7 @@ import { type NotAWorkspaceMember, uuidShape, WorkspaceRoleNotAllowed } from "./
  */
 
 /** Who wrote a message, with the name and picture their account has now. */
-export interface MessageAuthorDetails {
+interface MessageAuthorDetails {
   readonly userId: string;
   readonly name: string;
   readonly image: string | null;
@@ -249,6 +249,9 @@ export const sendMessage = (
       Effect.gen(function* () {
         const { actor } = yield* lockChannel(tx, access, []);
         if (!canPostInChannel({ isInChannel: actor.isInChannel })) {
+          // The tag every refused channel action uses. Here it means "not in
+          // the channel", which the server answers as "Join this channel
+          // before you post in it."
           return yield* new WorkspaceRoleNotAllowed();
         }
         const [saved] = yield* selectMessages(

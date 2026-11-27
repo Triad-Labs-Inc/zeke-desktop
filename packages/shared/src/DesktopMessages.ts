@@ -1,5 +1,4 @@
 import { Schema } from "effect";
-import { ChannelsStatus } from "./DesktopChannels.ts";
 
 /**
  * What the desktop window may know about the messages of the channel on
@@ -44,6 +43,19 @@ export type MessageView = typeof MessageView.Type;
 export type MessageViewEncoded = typeof MessageView.Encoded;
 
 /**
+ * Where the newest messages of the channel on screen stand, with the same
+ * meaning as the channels' lists.
+ *
+ * - `loading`: before the first answer.
+ * - `loaded`: the last load worked.
+ * - `unreachable`: the last load failed, or the account is not confirmed
+ *   with the server right now; the messages loaded before stay.
+ */
+export const MessagesStatus = Schema.Literals(["loading", "loaded", "unreachable"]);
+
+export type MessagesStatus = typeof MessagesStatus.Type;
+
+/**
  * Where loading older messages stands.
  *
  * - `idle`: no load is out, and the last one, if any, worked.
@@ -60,10 +72,10 @@ export type OlderMessagesStatus = typeof OlderMessagesStatus.Type;
  * - `sending`: the main process is sending it. Another send in this
  *   channel does nothing until it is answered.
  * - `failed`: it was not sent, for the reason in `problem`. The window
- *   keeps `text` in the text box and offers "Try again", which sends the
- *   same text again: the main process then reuses the message's id, so a
- *   message the server did save, whose answer was lost, is not posted
- *   twice.
+ *   keeps `text` in the text box and offers "Try again", its own request
+ *   (`retryUnsentMessage`) that carries no text: the main process sends
+ *   the text it holds again with the same `clientMessageId`, so a message
+ *   the server did save, whose answer was lost, is not posted twice.
  */
 export const UnsentMessageView = Schema.Struct({
   text: Schema.String,
@@ -81,13 +93,10 @@ export const ChannelMessagesView = Schema.Struct({
   workspaceId: Schema.String,
   channelId: Schema.String,
   /**
-   * Where the newest messages stand, with the same meaning as the
-   * channels' lists: `loading` before the first answer, `loaded`, or
-   * `unreachable` when the last load failed or the account is not
-   * confirmed with the server right now. Then `messages` is what was
-   * loaded before, never "no messages".
+   * Where the newest messages stand. While `unreachable`, `messages` is
+   * what was loaded before, never "no messages".
    */
-  status: ChannelsStatus,
+  status: MessagesStatus,
   /**
    * The loaded messages, oldest first, with no gap: from the oldest loaded
    * to the newest loaded. Nothing is live yet, so a message someone else
