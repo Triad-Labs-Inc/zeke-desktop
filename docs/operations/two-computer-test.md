@@ -62,10 +62,68 @@ address is random and changes every time the tunnel starts.
 When you stop, stop `alchemy dev` and the tunnel, and start `alchemy dev`
 again without `ZEKE_PUBLIC_URL` to go back to `localhost`.
 
+## The desktop app on either computer
+
+A development run of the desktop app talks to `http://localhost:1337` unless
+it is started with `ZEKE_SERVER_URL`. While the tunnel is in use, start it
+with the tunnel's address on both computers, the one that runs the server
+included, because the server signs people in only on that address:
+
+```sh
+ZEKE_SERVER_URL=https://<tunnel host> pnpm --filter @zeke/desktop dev
+```
+
+`ZEKE_SERVER_URL` follows the same rule as `ZEKE_PUBLIC_URL`: an origin
+only, with no path and no trailing slash. A value that breaks the rule is
+not replaced by `localhost`: the app then talks to no server, and its
+sign-in screen says why. An installed build ignores the setting.
+
 ## On the second computer
 
-TODO (desktop app): how to point a development build of the desktop app at
-the tunnel with `ZEKE_SERVER_URL`, sign in, and accept an invite link.
+1. Clone the repository and install, with Node 24.11 or newer and the pnpm
+   version in `package.json`:
+
+   ```sh
+   git clone <repository address>
+   cd zeke-desktop
+   pnpm install
+   ```
+
+   This computer needs no database, no Cloudflare or Infisical sign-in and
+   no tunnel.
+
+2. Start the desktop app with the tunnel's address, as above:
+
+   ```sh
+   ZEKE_SERVER_URL=https://<tunnel host> pnpm --filter @zeke/desktop dev
+   ```
+
+3. Sign in. The browser opens `https://<tunnel host>/sign-in`; sign in with
+   Google there. The page then opens the app, or shows a code to paste into
+   it.
+
+4. On the first computer, create an invite link in the workspace's members
+   panel and send it to this computer (a chat message is fine; the link is
+   the invite, so treat it like a password until it is used or expires).
+
+5. Accept the invite, one of two ways:
+
+   - Open the link in the browser. The invite page says which workspace it
+     is for and offers to open the app. A link copied from a development
+     app already carries `?desktop_build=development`, so the page opens
+     the development app.
+   - Or copy the whole link, or just the code after `#`, into the app's
+     "Join with a code".
+
+   The app shows the workspace and the role, and asks which signed-in
+   account joins. If no account is signed in yet, sign in first; the invite
+   waits. After joining, the workspace appears in the rail, selected.
+
+How the link reaches the app differs per system. macOS hands it to the
+running app. Windows starts a second copy with the link, which passes it on.
+A development run on Linux has no desktop entry for the `zeke-desktop-dev`
+scheme, so the browser may not open the app at all: paste the link into
+"Join with a code" (and the sign-in code into the sign-in screen) instead.
 
 ## If something does not work
 
@@ -75,5 +133,10 @@ the tunnel with `ZEKE_SERVER_URL`, sign in, and accept an invite link.
   an address other than `ZEKE_PUBLIC_URL`.
 - An invite link starts with `http://localhost:1337`: the server was started
   without `ZEKE_PUBLIC_URL`. A link keeps the address it was made with; paste
-  its code (everything after `#`) into the app, or make a new link after
+  it into the app's "Join with a code" (the app reads only the code after
+  `#`, and asks its own server about it), or make a new link after
   restarting.
+- The app says it is not talking to any server: `ZEKE_SERVER_URL` is not an
+  origin. Quit, fix it, and start the app again.
+- The app opens a sign-in page on `localhost` while the tunnel is in use:
+  it was started without `ZEKE_SERVER_URL`.

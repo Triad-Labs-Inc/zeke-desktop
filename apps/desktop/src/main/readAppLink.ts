@@ -1,0 +1,46 @@
+import { readSignInLink, type SignInCodeContents } from "./accounts/signInCode.ts";
+import { readInviteLink } from "./members/inviteCode.ts";
+
+/**
+ * The two kinds of link the operating system hands the app, for
+ * `appLinks.ts`, as plain functions that tests can call:
+ *
+ * - `<scheme>://auth/callback#token=<code>`, from the sign-in page;
+ * - `<scheme>://invite#code=<code>`, from the invite page.
+ *
+ * Anything else is not ours and is ignored.
+ */
+export type AppLink =
+  | { readonly kind: "sign-in"; readonly code: SignInCodeContents }
+  | { readonly kind: "invite"; readonly code: string };
+
+/** What a link for `scheme` carries, or `undefined` when it is not one of ours. */
+export const readAppLink = (link: string, scheme: string): AppLink | undefined => {
+  const signInCode = readSignInLink(link, scheme);
+  if (signInCode !== undefined) {
+    return { kind: "sign-in", code: signInCode };
+  }
+  const inviteCode = readInviteLink(link, scheme);
+  if (inviteCode !== undefined) {
+    return { kind: "invite", code: inviteCode };
+  }
+  return undefined;
+};
+
+/**
+ * The first of our links in a command line. On Windows and Linux the
+ * operating system starts the app again with the link as one of its
+ * arguments.
+ */
+export const findAppLink = (
+  commandLine: ReadonlyArray<string>,
+  scheme: string,
+): AppLink | undefined => {
+  for (const argument of commandLine) {
+    const link = readAppLink(argument, scheme);
+    if (link !== undefined) {
+      return link;
+    }
+  }
+  return undefined;
+};

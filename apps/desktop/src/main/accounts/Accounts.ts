@@ -37,7 +37,7 @@ import type { SignInCodeContents } from "./signInCode.ts";
  *    challenge and the state in its address.
  * 2. After Google, the page sends the browser to
  *    `<scheme>://auth/callback#token=<code>`. The operating system hands
- *    the link to the app (`signInLinks.ts`), or the person pastes the code
+ *    the link to the app (`appLinks.ts`), or the person pastes the code
  *    the page shows. Both reach `completeSignIn`.
  * 3. `completeSignIn` checks the code belongs to the pending sign-in and
  *    exchanges it with the verifier for a session of the app's own.
@@ -66,8 +66,14 @@ export class AccountsListener extends Context.Service<
 
 export interface AccountsSettings {
   readonly build: DesktopBuild;
-  /** From `serverAddress.ts`; `undefined` when this build has no server. */
+  /** From `serverAddress.ts`; `undefined` when this run has no server. */
   readonly serverAddress: string | undefined;
+  /**
+   * From `serverAddress.ts`: why this run has no server, when the person
+   * gave an address that is not valid. It is the first notice, and the one
+   * a sign-in gets in place of `notices.noServer`.
+   */
+  readonly serverProblem?: string | undefined;
   /** How long a sign-in waits for its code. */
   readonly pendingSignInLifetime: Duration.Input;
 }
@@ -212,7 +218,12 @@ export class Accounts extends Context.Service<
     Layer.effect(Accounts, makeAccounts(settings));
 }
 
-const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsSettings) =>
+const makeAccounts = ({
+  build,
+  serverAddress,
+  serverProblem,
+  pendingSignInLifetime,
+}: AccountsSettings) =>
   Effect.gen(function* () {
     const store = yield* AccountStore;
     const server = yield* ServerApi;
@@ -224,7 +235,7 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
     const flow = yield* Ref.make<SignInFlow>({
       signIn: idle,
       finishedState: undefined,
-      notice: null,
+      notice: serverProblem ?? null,
     });
     const checks = yield* Ref.make<AccountChecks>(noChecks);
     const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
@@ -324,7 +335,7 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
 
     const startSignIn = Effect.gen(function* () {
       if (serverAddress === undefined) {
-        return yield* setNotice(notices.noServer);
+        return yield* setNotice(serverProblem ?? notices.noServer);
       }
       const secrets = yield* Effect.sync(makeSignInSecrets);
       const now = yield* Clock.currentTimeMillis;

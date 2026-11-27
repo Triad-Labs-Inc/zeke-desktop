@@ -1,4 +1,9 @@
-import type { AccountsViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
+import type {
+  AccountsViewEncoded,
+  JoinViewEncoded,
+  MembersViewEncoded,
+  WorkspacesViewEncoded,
+} from "@zeke/shared";
 import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron";
 import { IpcChannel, type ZekeApi } from "../ipc.ts";
 
@@ -34,6 +39,48 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.workspacesChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.workspacesChanged, handler);
+    };
+  },
+  getMembers: () => ipcRenderer.invoke(IpcChannel.getMembers),
+  refreshMembers: () => ipcRenderer.invoke(IpcChannel.refreshMembers),
+  changeMemberRole: (accountId, workspaceId, userId, role) =>
+    ipcRenderer.invoke(IpcChannel.changeMemberRole, { accountId, workspaceId, userId, role }),
+  setGuestAccessEnd: (accountId, workspaceId, userId, endDay) =>
+    ipcRenderer.invoke(IpcChannel.setGuestAccessEnd, { accountId, workspaceId, userId, endDay }),
+  removeMember: (accountId, workspaceId, userId) =>
+    ipcRenderer.invoke(IpcChannel.removeMember, { accountId, workspaceId, userId }),
+  leaveWorkspace: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.leaveWorkspace, { accountId, workspaceId }),
+  createInvite: (accountId, workspaceId, role, guestAccessEndDay) =>
+    ipcRenderer.invoke(IpcChannel.createInvite, {
+      accountId,
+      workspaceId,
+      role,
+      guestAccessEndDay,
+    }),
+  revokeInvite: (accountId, workspaceId, inviteId) =>
+    ipcRenderer.invoke(IpcChannel.revokeInvite, { accountId, workspaceId, inviteId }),
+  copyInviteLink: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.copyInviteLink, { accountId, workspaceId }),
+  dismissInviteLink: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.dismissInviteLink, { accountId, workspaceId }),
+  onMembersChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: MembersViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.membersChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.membersChanged, handler);
+    };
+  },
+  getJoin: () => ipcRenderer.invoke(IpcChannel.getJoin),
+  pasteInviteCode: (text) => ipcRenderer.invoke(IpcChannel.pasteInviteCode, text),
+  retryInvite: () => ipcRenderer.invoke(IpcChannel.retryInvite),
+  joinWorkspace: (accountId) => ipcRenderer.invoke(IpcChannel.joinWorkspace, accountId),
+  dismissInvite: () => ipcRenderer.invoke(IpcChannel.dismissInvite),
+  onJoinChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: JoinViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.joinChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.joinChanged, handler);
     };
   },
 };

@@ -24,6 +24,7 @@ import {
   noLists,
   type PutResult,
   refuseSession,
+  removeWorkspace,
   replaceRenamedWorkspace,
   selectedWorkspace,
   type StartedLoad,
@@ -122,7 +123,14 @@ const makeWorkspaces = Effect.gen(function* () {
     };
   });
 
-  const publish = view.pipe(Effect.flatMap((current) => listener.changed(current)));
+  const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
+
+  const publish = Effect.gen(function* () {
+    yield* listener.changed(yield* view);
+    for (const follower of yield* Ref.get(followers)) {
+      yield* follower;
+    }
+  });
 
   // Every change goes through these, which tell the window.
   const modifyLists = <A>(modify: (state: WorkspaceLists) => readonly [A, WorkspaceLists]) =>
@@ -331,6 +339,28 @@ const makeWorkspaces = Effect.gen(function* () {
     yield* runLoads(started);
   });
 
+  const joined = (session: SignedInSession, workspace: Workspace, andSelect: boolean) =>
+    Effect.gen(function* () {
+      yield* putAnswer(session, workspace, addCreatedWorkspace);
+      // Selected even when the list was not changed because the account
+      // moved to another token: the load that starts then brings it.
+      const sessions = yield* accounts.signedInSessions;
+      if (andSelect && sessions.some((candidate) => candidate.accountId === session.accountId)) {
+        yield* remember({ accountId: session.accountId, workspaceId: workspace.id });
+      }
+    });
+
+  const workspaceGone = (session: SignedInSession, workspaceId: string) =>
+    Effect.gen(function* () {
+      const started = yield* withAccounts((state, _accountsView, sessions) =>
+        startLoads(
+          removeWorkspace(state, session, workspaceId),
+          sessions.filter((candidate) => candidate.accountId === session.accountId),
+        ),
+      );
+      yield* runLoads(started);
+    });
+
   // Follow every accounts change from now on, starting with the current accounts.
   yield* accounts.follow(accountsChanged);
   yield* accountsChanged;
@@ -342,6 +372,9 @@ const makeWorkspaces = Effect.gen(function* () {
     rename,
     select,
     showNotice: setNotice,
+    joined,
+    workspaceGone,
+    follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
   });
 });
 
@@ -361,6 +394,26 @@ export class Workspaces extends Context.Service<
     select(accountId: string, workspaceId: string): Effect.Effect<void>;
     /** Shows a problem found outside this service, such as a name that is not valid. */
     showNotice(notice: string): Effect.Effect<void>;
+    /**
+     * Puts a workspace the person just joined with `session` into its
+     * account's list, and with `andSelect`, selects and remembers it, as a
+     * create does. For the members and invites services.
+     */
+    joined(session: SignedInSession, workspace: Workspace, andSelect: boolean): Effect.Effect<void>;
+    /**
+     * Takes a workspace out of `session`'s account's list at once and loads
+     * that list again: the person left it, was removed, or their guest
+     * access ended. The selection then moves on by itself (see
+     * `selectedWorkspace`).
+     */
+    workspaceGone(session: SignedInSession, workspaceId: string): Effect.Effect<void>;
+    /**
+     * Runs `follower` after every change, right after the window is told,
+     * like `Accounts.follow`: for main-process services that follow the
+     * selection, which `Workspaces` must not depend on. It runs inside the
+     * change, so it must not wait for the server; it forks such work.
+     */
+    follow(follower: Effect.Effect<void>): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Workspaces") {
   static readonly layer = Layer.effect(Workspaces, makeWorkspaces);

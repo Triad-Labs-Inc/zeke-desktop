@@ -330,6 +330,27 @@ export const replaceRenamedWorkspace = (
   );
 
 /**
+ * Takes a workspace out of the account's list at once, because the server
+ * said the person left it or is no longer in it. The caller loads the list
+ * again too. Nothing changes when the account's list no longer follows the
+ * session's token: the load that followed that change covers it.
+ */
+export const removeWorkspace = (
+  lists: WorkspaceLists,
+  session: SignedInSession,
+  workspaceId: string,
+): WorkspaceLists => {
+  const known = lists.byAccount.get(session.accountId);
+  if (known === undefined || known.session !== session.token) {
+    return lists;
+  }
+  return withEntry(lists, session.accountId, {
+    ...known,
+    workspaces: known.workspaces.filter((workspace) => workspace.id !== workspaceId),
+  });
+};
+
+/**
  * The status the window sees. A list whose account is not `signed-in` now
  * is `unconfirmed`, whatever its last load said, so the window offers
  * "Try again" in place of "Create a workspace". A list that never loaded

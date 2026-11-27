@@ -7,6 +7,7 @@
     ".": "./src/index.ts",
     "./desktopInvites": "./src/desktopInvites.ts",
     "./desktopSignIn": "./src/desktopSignIn.ts",
+    "./serverOrigins": "./src/serverOrigins.ts",
     "./workspaceNames": "./src/workspaceNames.ts",
     "./workspacePermissions": "./src/workspacePermissions.ts"
   },

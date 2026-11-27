@@ -1,10 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import { NotSignedIn } from "@zeke/shared";
-import { Effect, Fiber } from "effect";
+import { DateTime, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { codeChallengeFor, makeSignInSecrets } from "../src/main/accounts/pkce.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { ada, grace, makeFakeServer, scheme, serverAddress } from "./accountsFakes.ts";
+import { installMemberRoutes } from "./membersFakes.ts";
 
 /**
  * The app makes the code exchange itself, in place of driving the Electron
@@ -342,6 +343,289 @@ describe("ServerApi with a body that stalls", () => {
       }).pipe(Effect.provide(ServerApi.layer({ serverAddress, scheme, fetch })));
       assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "timeout" });
       assert.isTrue(requestSignal?.aborted);
+    }),
+  );
+});
+
+const linus = { id: "linusUserId0000000000000000000l", name: "Linus", email: "linus@test.invalid" };
+
+/** Ada owns a workspace that Grace is a member of, with member and invite routes. */
+const membersServer = () => {
+  const server = makeFakeServer();
+  const routes = installMemberRoutes(server);
+  const token = server.addSession(ada);
+  const id = server.addWorkspace("Analytical Engine", [
+    [ada, "owner"],
+    [grace, "member"],
+    [linus, "guest"],
+  ]);
+  return { server, routes, token, id };
+};
+
+describe("ServerApi member calls", () => {
+  it.effect("send each request with one bearer token, JSON where it changes something", () =>
+    Effect.gen(function* () {
+      const { server, token, id } = membersServer();
+      const endsAt = DateTime.makeUnsafe("2099-01-01T23:59:59.999Z");
+      yield* withFetch(server.fetch, (api) =>
+        Effect.gen(function* () {
+          const list = yield* api.listMembers(token, id);
+          assert.deepStrictEqual(
+            list.members.map((member) => [member.userId, member.role]),
+            [
+              [ada.id, "owner"],
+              [grace.id, "member"],
+              [linus.id, "guest"],
+            ],
+          );
+          const changed = yield* api.changeMemberRole(token, id, grace.id, "admin");
+          assert.strictEqual(changed.role, "admin");
+          const dated = yield* api.setGuestAccessEnd(token, id, linus.id, endsAt);
+          assert.deepStrictEqual(dated.accessEndsAt, endsAt);
+          const cleared = yield* api.setGuestAccessEnd(token, id, linus.id, null);
+          assert.isNull(cleared.accessEndsAt);
+          const afterRemove = yield* api.removeMember(token, id, linus.id);
+          assert.strictEqual(afterRemove.members.length, 2);
+        }),
+      );
+
+      const [list, role, date, clear, remove] = server.requests;
+      assert.deepStrictEqual(
+        server.requests.map((request) => [request.method, request.path]),
+        [
+          ["GET", `/api/workspaces/${id}/members`],
+          ["PATCH", `/api/workspaces/${id}/members/${grace.id}`],
+          ["PATCH", `/api/workspaces/${id}/members/${linus.id}`],
+          ["PATCH", `/api/workspaces/${id}/members/${linus.id}`],
+          ["DELETE", `/api/workspaces/${id}/members/${linus.id}`],
+        ],
+      );
+      assert.isUndefined(list?.headers["content-type"]);
+      for (const request of [list, role, date, clear, remove]) {
+        assert.strictEqual(request?.headers["authorization"], `Bearer ${token}`);
+        assert.strictEqual(request?.headers["origin"], "zeke-desktop-dev:/");
+        assert.isUndefined(request?.headers["cookie"]);
+      }
+      for (const request of [role, date, clear, remove]) {
+        assert.strictEqual(request?.headers["content-type"], "application/json");
+      }
+      // Exactly one key in each change.
+      assert.strictEqual(role?.body, '{"role":"admin"}');
+      assert.strictEqual(date?.body, '{"accessEndsAt":"2099-01-01T23:59:59.999Z"}');
+      assert.strictEqual(clear?.body, '{"accessEndsAt":null}');
+      assert.isUndefined(remove?.body);
+    }),
+  );
+
+  it.effect("leave with JSON and no body, and decode the workspaces left", () =>
+    Effect.gen(function* () {
+      const { server, id } = membersServer();
+      const graceToken = server.addSession(grace);
+      const left = yield* withFetch(server.fetch, (api) => api.leaveWorkspace(graceToken, id));
+      assert.deepStrictEqual(left, { _tag: "WorkspaceList", workspaces: [] });
+      const request = server.requests[0];
+      assert.strictEqual(request?.method, "POST");
+      assert.strictEqual(request?.path, `/api/workspaces/${id}/leave`);
+      assert.strictEqual(request?.headers["content-type"], "application/json");
+      assert.isUndefined(request?.body);
+    }),
+  );
+
+  it.effect("tell which thing a 404 did not find, from its tag", () =>
+    Effect.gen(function* () {
+      const { server, token, id } = membersServer();
+      const failures = yield* withFetch(server.fetch, (api) =>
+        Effect.all([
+          api.listMembers(token, "00000000-0000-4000-8000-00000000ffff").pipe(Effect.flip),
+          api.removeMember(token, id, "nobody").pipe(Effect.flip),
+          api.revokeInvite(token, id, "10000000-0000-4000-8000-00000000ffff").pipe(Effect.flip),
+        ]),
+      );
+      assert.deepStrictEqual(
+        failures.map((failure) => failure.name),
+        ["WorkspaceNotFound", "MemberNotFound", "InviteNotFound"],
+      );
+    }),
+  );
+
+  it.effect("count a 404 without a known tag as an unexpected answer", () =>
+    Effect.gen(function* () {
+      const failures = yield* withFetch(answering(404, { error: "no route" }), (api) =>
+        Effect.all([
+          api.listMembers("token", workspaceId).pipe(Effect.flip),
+          api.leaveWorkspace("token", workspaceId).pipe(Effect.flip),
+          // A route that cannot answer MemberNotFound.
+          api.listInvites("token", workspaceId).pipe(Effect.flip),
+        ]),
+      );
+      for (const failure of failures) {
+        assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+      }
+      const memberNotFoundOnInvites = yield* withFetch(
+        answering(404, { _tag: "MemberNotFound" }),
+        (api) => api.listInvites("token", workspaceId).pipe(Effect.flip),
+      );
+      assert.deepInclude(memberNotFoundOnInvites, {
+        _tag: "ServerUnreachable",
+        reason: "unexpected-answer",
+      });
+    }),
+  );
+
+  it.effect.each([
+    [401, { _tag: "NotSignedIn" }],
+    [403, { _tag: "WorkspaceActionNotAllowed" }],
+    [400, { _tag: "InvalidWorkspaceRequest" }],
+    [503, { _tag: "ServerUnreachable", reason: "unavailable" }],
+    [500, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
+  ] as const)("map a %d to its failure, for every member and invite call", ([status, expected]) =>
+    Effect.gen(function* () {
+      const failures = yield* withFetch(answering(status), (api) =>
+        Effect.all([
+          api.listMembers("token", workspaceId).pipe(Effect.flip),
+          api.changeMemberRole("token", workspaceId, ada.id, "member").pipe(Effect.flip),
+          api.setGuestAccessEnd("token", workspaceId, ada.id, null).pipe(Effect.flip),
+          api.removeMember("token", workspaceId, ada.id).pipe(Effect.flip),
+          api.leaveWorkspace("token", workspaceId).pipe(Effect.flip),
+          api.listInvites("token", workspaceId).pipe(Effect.flip),
+          api
+            .createInvite("token", workspaceId, { role: "member", guestAccessEndsAt: null })
+            .pipe(Effect.flip),
+          api.revokeInvite("token", workspaceId, workspaceId).pipe(Effect.flip),
+        ]),
+      );
+      for (const failure of failures) {
+        assert.deepInclude(failure, expected);
+      }
+    }),
+  );
+});
+
+describe("ServerApi invite calls", () => {
+  it.effect("list, create and revoke links, with JSON where it changes something", () =>
+    Effect.gen(function* () {
+      const { server, token, id } = membersServer();
+      const endsAt = DateTime.makeUnsafe("2099-01-01T23:59:59.999Z");
+      const { created, guest, revoked } = yield* withFetch(server.fetch, (api) =>
+        Effect.gen(function* () {
+          const memberLink = yield* api.createInvite(token, id, {
+            role: "member",
+            guestAccessEndsAt: null,
+          });
+          const guestLink = yield* api.createInvite(token, id, {
+            role: "guest",
+            guestAccessEndsAt: endsAt,
+          });
+          const listed = yield* api.listInvites(token, id);
+          assert.strictEqual(listed.invites.length, 2);
+          return {
+            created: memberLink,
+            guest: guestLink,
+            revoked: yield* api.revokeInvite(token, id, memberLink.id),
+          };
+        }),
+      );
+      assert.strictEqual(created.link, "https://zeke.test/invite#invite-code-1");
+      assert.deepStrictEqual(guest.guestAccessEndsAt, endsAt);
+      assert.deepStrictEqual(
+        revoked.invites.map((invite) => invite.id),
+        [guest.id],
+      );
+      const [member, guestRequest, list, revoke] = server.requests;
+      assert.strictEqual(member?.body, '{"role":"member"}');
+      assert.strictEqual(
+        guestRequest?.body,
+        '{"role":"guest","guestAccessEndsAt":"2099-01-01T23:59:59.999Z"}',
+      );
+      assert.strictEqual(list?.method, "GET");
+      assert.strictEqual(list?.path, `/api/workspaces/${id}/invites`);
+      assert.strictEqual(revoke?.method, "DELETE");
+      assert.strictEqual(revoke?.path, `/api/workspaces/${id}/invites/${created.id}`);
+      assert.strictEqual(revoke?.headers["content-type"], "application/json");
+      assert.isUndefined(revoke?.body);
+    }),
+  );
+
+  it.effect("refuse an end date on a link that is not for a guest, without a request", () =>
+    Effect.gen(function* () {
+      const { server, token, id } = membersServer();
+      const failure = yield* withFetch(server.fetch, (api) =>
+        api
+          .createInvite(token, id, {
+            role: "member",
+            guestAccessEndsAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+          })
+          .pipe(Effect.flip),
+      );
+      assert.deepInclude(failure, { _tag: "InvalidWorkspaceRequest" });
+      assert.strictEqual(server.requests.length, 0);
+    }),
+  );
+
+  it.effect("preview without a token, and accept with one", () =>
+    Effect.gen(function* () {
+      const { server, routes, id } = membersServer();
+      const invite = routes.addInvite(id, ada, "guest");
+      const graceToken = server.addSession(grace);
+      const newcomer = {
+        id: "newUserId00000000000000000000n",
+        name: "New",
+        email: "new@test.invalid",
+      };
+      const newcomerToken = server.addSession(newcomer);
+      const lateToken = server.addSession({ ...newcomer, id: "lateUserId0000000000000000000l" });
+      const { preview, member, joined, spent } = yield* withFetch(server.fetch, (api) =>
+        Effect.gen(function* () {
+          const previewAnswer = yield* api.previewInvite(invite.code);
+          // Someone already in the workspace does not spend the link.
+          const memberAnswer = yield* api.acceptInvite(graceToken, invite.code);
+          const joinedAnswer = yield* api.acceptInvite(newcomerToken, invite.code);
+          return {
+            preview: previewAnswer,
+            member: memberAnswer,
+            joined: joinedAnswer,
+            // A guest link is spent by its first use.
+            spent: yield* api.acceptInvite(lateToken, invite.code).pipe(Effect.flip),
+          };
+        }),
+      );
+      assert.deepStrictEqual(preview, {
+        _tag: "InvitePreview",
+        workspaceName: "Analytical Engine",
+        role: "guest",
+      });
+      assert.isTrue(member.alreadyMember);
+      assert.isFalse(joined.alreadyMember);
+      assert.strictEqual(joined.workspace.role, "guest");
+      assert.deepInclude(spent, { _tag: "InviteNotFound" });
+
+      const [previewRequest, acceptRequest] = server.requests;
+      assert.strictEqual(previewRequest?.method, "POST");
+      assert.strictEqual(previewRequest?.path, "/api/invites/preview");
+      assert.isUndefined(previewRequest?.headers["authorization"]);
+      assert.strictEqual(previewRequest?.headers["content-type"], "application/json");
+      assert.strictEqual(previewRequest?.body, JSON.stringify({ code: invite.code }));
+      assert.strictEqual(acceptRequest?.path, "/api/invites/accept");
+      assert.strictEqual(acceptRequest?.headers["authorization"], `Bearer ${graceToken}`);
+      assert.strictEqual(acceptRequest?.body, JSON.stringify({ code: invite.code }));
+    }),
+  );
+
+  it.effect.each([
+    [404, "InviteNotFound", "InviteNotFound"],
+    [400, "InviteNotFound", "InviteNotFound"],
+    [401, "ServerUnreachable", "NotSignedIn"],
+    [503, "ServerUnreachable", "ServerUnreachable"],
+  ] as const)("map a %d from the invite code routes", ([status, previewTag, acceptTag]) =>
+    Effect.gen(function* () {
+      const [preview, accept] = yield* withFetch(answering(status), (api) =>
+        Effect.all([
+          api.previewInvite("code").pipe(Effect.flip),
+          api.acceptInvite("token", "code").pipe(Effect.flip),
+        ]),
+      );
+      assert.deepInclude(preview, { _tag: previewTag });
+      assert.deepInclude(accept, { _tag: acceptTag });
     }),
   );
 });

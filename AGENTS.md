@@ -85,12 +85,16 @@ A pnpm workspace run by Turborepo.
   window, `src/runner` the runner. `src/ipc.ts` names the IPC channels and the
   `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
   accounts, `src/main/workspaces` their workspaces and the remembered
-  selection. What both use sits directly in `src/main`: `ServerApi.ts`, the
-  server calls; `privateFile.ts`, which writes a file only this user can
-  read; `appPage.ts`, which page and frame may call the main process; and
-  `appWindows.ts`, which reads Electron's real frames for that sender check
-  and sends views to the window. See "Sign-in in the desktop app" and
-  "Workspaces in the desktop app" below.
+  selection, `src/main/members` the people and invite links of the selected
+  workspace (`Members.ts`) and joining with an invite (`Join.ts`). What they
+  share sits directly in `src/main`: `ServerApi.ts`, the server calls;
+  `appLinks.ts`, which receives the app's links from the operating system,
+  and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
+  file only this user can read; `appPage.ts`, which page and frame may call
+  the main process; and `appWindows.ts`, which reads Electron's real frames
+  for that sender check and sends views to the window. See "Sign-in in the
+  desktop app", "Workspaces in the desktop app" and "Members and invites in
+  the desktop app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -360,9 +364,14 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   `safeStorage`, and keeps verifiers forever. `pkce.ts` and `ServerApi.ts`
   send the same request, and `test/ServerApi.test.ts` pins it.
 - A development run (`dev` and `start`) uses the scheme `zeke-desktop-dev` and
-  the server `http://localhost:1337`. An installed build has no server until
-  issue #10; `serverAddress.ts` is the one place that decides. The address
-  never comes from the window or a link.
+  the server `http://localhost:1337`, or the origin in `ZEKE_SERVER_URL`
+  when it is set (for a tunnel; see `docs/operations/two-computer-test.md`).
+  It must pass the server's own rule for `ZEKE_PUBLIC_URL`
+  (`packages/shared/src/serverOrigins.ts`); a value that does not leaves the
+  app with no server and a notice saying why, never with `localhost` in its
+  place. An installed build ignores it and has no server until issue #10.
+  `serverAddress.ts` is the one place that decides. The address never comes
+  from the window, a link or pasted text.
 - Link listeners are registered before `app.whenReady()`, because macOS can
   deliver `open-url` during start-up, and `safeStorage` works only after it,
   so early codes wait. The window opens before the saved accounts load,
@@ -371,10 +380,14 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   command line, which is why the app holds the single-instance lock. A
   development run on Linux may not get the link at all (no desktop entry is
   installed); the pasted code is the way in there.
-- In `src/main/accounts`, only `electronServices.ts` and `signInLinks.ts`
-  import `electron`; elsewhere in `src/main`, only `index.ts` and
-  `appWindows.ts` do. The rest of the main process code runs in tests with
-  fakes, so keep Electron calls in those four.
+- `appLinks.ts` receives sign-in links and invite links
+  (`<scheme>://invite#code=<code>`) alike, with the same early
+  registration, waiting and single-instance handling.
+- Only these import `electron`: `index.ts`, `appWindows.ts` and
+  `appLinks.ts` in `src/main`, and the `electronServices.ts` of
+  `accounts`, `workspaces` (through `appWindows.ts`) and `members`. The rest
+  of the main process code runs in tests with fakes, so keep Electron calls
+  there.
 
 ### Workspaces in the desktop app
 
@@ -404,6 +417,40 @@ holds its rules, and their reasons, as pure functions.
 - In `src/main/workspaces`, only `electronServices.ts` reaches Electron,
   through `sendToAppWindows` in `src/main/appWindows.ts`; the selection file
   needs only Node. The rest runs in tests with fakes.
+
+### Members and invites in the desktop app
+
+`Members` (`src/main/members`) follows the selected workspace through
+`Workspaces.follow`, as `Workspaces` follows `Accounts`; `memberLists.ts`
+holds its rules as pure functions. `Join` holds the one pending invite.
+
+- The server decides who may do what. The window asks
+  `workspacePermissions.ts` only to choose buttons; a refusal comes back as
+  a notice. The invite links are loaded only when the person's role, read
+  from the members answer, may see them.
+- Every members call from the window names the workspace it is for, and
+  does nothing unless that workspace is still on screen: user ids are the
+  same in every workspace, so a late click must not act on another one.
+- A `WorkspaceNotFound` on any members call means the person was removed
+  or their guest access ended: `Workspaces.workspaceGone` takes it out of
+  the rail at once and reloads that account's list, and the notice says so.
+  Leaving does the same without a notice.
+- The full invite link exists only in the server's answer to the create.
+  It is kept in memory to show once, until dismissed or another workspace
+  is selected, and copied by the main process (`Clipboard`). A development
+  build adds `?desktop_build=development` before the fragment so the invite
+  page opens the development app.
+- A guest end date crosses IPC as a calendar day (`CalendarDate`); the main
+  process turns it into the end of that day in the computer's time zone.
+- The pending invite lives in memory only, survives a sign-in, and is
+  replaced by a newer one. Its code never crosses IPC. A pasted link is read
+  only for its code (`inviteCode.ts`); the app asks its own server about it,
+  whatever server the link names. Answers carry the invite's number, so a
+  late one never brings back a dismissed or replaced invite; a join that
+  finishes after Dismiss still puts the workspace in the rail, unselected.
+- Locks: `Members` holds its follow lock only while it reads the selection
+  and updates its own state, never while it calls `Workspaces`, whose
+  changes run the follower and would wait for it.
 
 ### Guests
 
@@ -462,6 +509,11 @@ on a Mac.
 The workspaces window has run only in jsdom, not in a real Electron window:
 the rail, the dialogs and the remembered selection file are for a maintainer
 to confirm on a Mac.
+
+The members panel, invite links and joining in the desktop app have run only
+in tests with a fake server and fakes for Electron: the invite link opening
+the app, the clipboard and `ZEKE_SERVER_URL` through a tunnel are for a
+maintainer to confirm, following `docs/operations/two-computer-test.md`.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

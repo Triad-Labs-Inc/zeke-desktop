@@ -1,4 +1,11 @@
-import type { AccountsViewEncoded, HealthReportEncoded, WorkspacesViewEncoded } from "@zeke/shared";
+import type {
+  AccountsViewEncoded,
+  GrantableRole,
+  HealthReportEncoded,
+  JoinViewEncoded,
+  MembersViewEncoded,
+  WorkspacesViewEncoded,
+} from "@zeke/shared";
 
 /** IPC channel names shared by the main process and the preload script. */
 export const IpcChannel = {
@@ -18,6 +25,25 @@ export const IpcChannel = {
   selectWorkspace: "workspaces:select",
   /** Main to window: the workspaces, the selection or the notice changed. */
   workspacesChanged: "workspaces:changed",
+  getMembers: "members:get",
+  refreshMembers: "members:refresh",
+  changeMemberRole: "members:change-role",
+  setGuestAccessEnd: "members:set-guest-access-end",
+  removeMember: "members:remove",
+  leaveWorkspace: "members:leave",
+  createInvite: "members:create-invite",
+  revokeInvite: "members:revoke-invite",
+  copyInviteLink: "members:copy-invite-link",
+  dismissInviteLink: "members:dismiss-invite-link",
+  /** Main to window: the members, the invite links or the notice changed. */
+  membersChanged: "members:changed",
+  getJoin: "join:get",
+  pasteInviteCode: "join:paste-invite-code",
+  retryInvite: "join:retry",
+  joinWorkspace: "join:join",
+  dismissInvite: "join:dismiss",
+  /** Main to window: the pending invite or the notice changed. */
+  joinChanged: "join:changed",
 } as const;
 
 /**
@@ -48,11 +74,44 @@ export const workspacesChannels = [
 
 export type WorkspacesChannel = (typeof workspacesChannels)[number];
 
+/** The channels the window invokes for members and invite links, like `accountsChannels`. */
+export const membersChannels = [
+  IpcChannel.getMembers,
+  IpcChannel.refreshMembers,
+  IpcChannel.changeMemberRole,
+  IpcChannel.setGuestAccessEnd,
+  IpcChannel.removeMember,
+  IpcChannel.leaveWorkspace,
+  IpcChannel.createInvite,
+  IpcChannel.revokeInvite,
+  IpcChannel.copyInviteLink,
+  IpcChannel.dismissInviteLink,
+] as const;
+
+export type MembersChannel = (typeof membersChannels)[number];
+
+/** The channels the window invokes for joining with an invite, like `accountsChannels`. */
+export const joinChannels = [
+  IpcChannel.getJoin,
+  IpcChannel.pasteInviteCode,
+  IpcChannel.retryInvite,
+  IpcChannel.joinWorkspace,
+  IpcChannel.dismissInvite,
+] as const;
+
+export type JoinChannel = (typeof joinChannels)[number];
+
 /**
  * What the preload script exposes to the window as `window.zeke`. Account
- * calls answer with the whole `AccountsView`, and workspace calls with the
- * whole `WorkspacesView`; neither ever holds a token. Problems arrive in
- * the view's `notice`.
+ * calls answer with the whole `AccountsView`, workspace calls with the
+ * whole `WorkspacesView`, members calls with the whole `MembersView` and
+ * join calls with the whole `JoinView`; none ever holds a token or an
+ * invite code. Problems arrive in the view's `notice`.
+ *
+ * Every members call that changes something names the workspace it acts
+ * on, as the view's `workspace.accountId` and `workspace.workspaceId`; it
+ * does nothing unless that workspace is still the one on screen, so a
+ * click that lands after the selection changed cannot act on another.
  */
 export interface ZekeApi {
   getHealthReport(): Promise<HealthReportEncoded>;
@@ -81,4 +140,68 @@ export interface ZekeApi {
   selectWorkspace(accountId: string, workspaceId: string): Promise<WorkspacesViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onWorkspacesChanged(listener: (view: WorkspacesViewEncoded) => void): () => void;
+
+  /** The people and invite links of the selected workspace. */
+  getMembers(): Promise<MembersViewEncoded>;
+  /** Loads the selected workspace's people and invite links again. */
+  refreshMembers(): Promise<MembersViewEncoded>;
+  /** Gives a person another role. Never `owner`. */
+  changeMemberRole(
+    accountId: string,
+    workspaceId: string,
+    userId: string,
+    role: GrantableRole,
+  ): Promise<MembersViewEncoded>;
+  /**
+   * Sets the day a guest's access ends, as `YYYY-MM-DD` from a date picker,
+   * or clears it with `null`. Access ends at the end of that day in this
+   * computer's time zone (see `CalendarDate`).
+   */
+  setGuestAccessEnd(
+    accountId: string,
+    workspaceId: string,
+    userId: string,
+    endDay: string | null,
+  ): Promise<MembersViewEncoded>;
+  removeMember(accountId: string, workspaceId: string, userId: string): Promise<MembersViewEncoded>;
+  /** The person leaves the workspace; it leaves the rail and the selection moves on. */
+  leaveWorkspace(accountId: string, workspaceId: string): Promise<MembersViewEncoded>;
+  /**
+   * Creates an invite link that gives `role`. `guestAccessEndDay` is for a
+   * guest link only (`YYYY-MM-DD`, as for `setGuestAccessEnd`); pass `null`
+   * otherwise. The new link shows once, in `workspace.createdInvite`.
+   */
+  createInvite(
+    accountId: string,
+    workspaceId: string,
+    role: GrantableRole,
+    guestAccessEndDay: string | null,
+  ): Promise<MembersViewEncoded>;
+  revokeInvite(
+    accountId: string,
+    workspaceId: string,
+    inviteId: string,
+  ): Promise<MembersViewEncoded>;
+  /** Copies the link just created to the clipboard; the window never handles the text. */
+  copyInviteLink(accountId: string, workspaceId: string): Promise<MembersViewEncoded>;
+  /** Forgets the link just created. */
+  dismissInviteLink(accountId: string, workspaceId: string): Promise<MembersViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onMembersChanged(listener: (view: MembersViewEncoded) => void): () => void;
+
+  /** The invite being joined, if any. */
+  getJoin(): Promise<JoinViewEncoded>;
+  /**
+   * Makes the invite in pasted text the pending one: the bare code, the
+   * shared link or the app link. Only the code is used, never an address.
+   */
+  pasteInviteCode(text: string): Promise<JoinViewEncoded>;
+  /** Asks the server again about an invite it could not be asked about. */
+  retryInvite(): Promise<JoinViewEncoded>;
+  /** Joins the pending invite's workspace with a signed-in account, and selects it. */
+  joinWorkspace(accountId: string): Promise<JoinViewEncoded>;
+  /** Forgets the pending invite. */
+  dismissInvite(): Promise<JoinViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onJoinChanged(listener: (view: JoinViewEncoded) => void): () => void;
 }

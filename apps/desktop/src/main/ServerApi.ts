@@ -1,24 +1,43 @@
 import {
+  AcceptedInvite,
+  acceptInvitePath,
   AccountId,
+  ChangeMemberRequest,
+  CreatedInvite,
+  CreateInviteRequest,
   CurrentUser,
   currentUserPath,
   desktopCodeExchangePath,
+  type GrantableRole,
   InvalidWorkspaceRequest,
+  InviteList,
+  InviteNotFound,
+  InvitePreview,
+  invitePreviewPath,
+  leaveWorkspacePath,
+  Member,
+  MemberList,
+  MemberNotFound,
   NotSignedIn,
   signOutPath,
   Workspace,
   WorkspaceActionNotAllowed,
+  workspaceInvitePath,
+  workspaceInvitesPath,
   WorkspaceList,
+  workspaceMemberPath,
+  workspaceMembersPath,
   WorkspaceNotFound,
   workspacePath,
   workspacesPath,
 } from "@zeke/shared";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, type DateTime, Effect, Layer, Option, Schema } from "effect";
 import type { SignInCodeContents } from "./accounts/signInCode.ts";
 
 /**
- * The server calls the main process makes for accounts and their
- * workspaces. Each carries at most one account's session token, as
+ * The server calls the main process makes for accounts, their workspaces,
+ * the members and invite links of a workspace, and joining with an invite.
+ * Each carries at most one account's session token, as
  * `Authorization: Bearer`, and no cookies, so several accounts never share
  * anything.
  *
@@ -66,6 +85,29 @@ const decodeNewSession = Schema.decodeUnknownEffect(NewSessionAnswer);
 const decodeCurrentUser = Schema.decodeUnknownEffect(CurrentUser);
 const decodeWorkspaceList = Schema.decodeUnknownEffect(WorkspaceList);
 const decodeWorkspace = Schema.decodeUnknownEffect(Workspace);
+const decodeMember = Schema.decodeUnknownEffect(Member);
+const decodeMemberList = Schema.decodeUnknownEffect(MemberList);
+const decodeInviteList = Schema.decodeUnknownEffect(InviteList);
+const decodeCreatedInvite = Schema.decodeUnknownEffect(CreatedInvite);
+const decodeInvitePreview = Schema.decodeUnknownEffect(InvitePreview);
+const decodeAcceptedInvite = Schema.decodeUnknownEffect(AcceptedInvite);
+const encodeChangeMember = Schema.encodeEffect(ChangeMemberRequest);
+const encodeCreateInvite = Schema.encodeEffect(CreateInviteRequest);
+
+/**
+ * The server answers 404 for a workspace, a member and an invite link that
+ * is not there (for this person), with the failure's tag in the body. Only
+ * the tag is read.
+ */
+const NotFoundBody = Schema.Struct({
+  _tag: Schema.Literals(["WorkspaceNotFound", "MemberNotFound", "InviteNotFound"]),
+});
+
+type NotFoundTag = (typeof NotFoundBody.Type)["_tag"];
+
+/** The tag of a 404's body, if it is one of the three. */
+const notFoundTagOf = (body: unknown) =>
+  Option.map(Schema.decodeUnknownOption(NotFoundBody)(body), ({ _tag: tag }) => tag);
 
 /** Every way a workspace call can fail. None of them holds a token or a body. */
 export type WorkspaceCallFailure =
@@ -74,6 +116,24 @@ export type WorkspaceCallFailure =
   | WorkspaceActionNotAllowed
   | InvalidWorkspaceRequest
   | ServerUnreachable;
+
+/**
+ * Every way a call on a workspace's members or invite links can fail: a
+ * workspace call's failures, and the person or link not being there.
+ */
+export type MembersCallFailure = WorkspaceCallFailure | MemberNotFound | InviteNotFound;
+
+/** Every way previewing an invite code can fail. It needs no sign-in. */
+export type InvitePreviewFailure = InviteNotFound | ServerUnreachable;
+
+/** Every way accepting an invite can fail. */
+export type AcceptInviteFailure = NotSignedIn | InviteNotFound | ServerUnreachable;
+
+/** A new invite link: its role, and for a guest link, when the guest's access ends. */
+export interface NewInvite {
+  readonly role: GrantableRole;
+  readonly guestAccessEndsAt: DateTime.Utc | null;
+}
 
 /** How long one request may take before the server counts as unreachable. */
 const requestTimeout = "15 seconds";
@@ -108,6 +168,67 @@ export class ServerApi extends Context.Service<
       workspaceId: string,
       name: string,
     ): Effect.Effect<Workspace, WorkspaceCallFailure>;
+
+    /** Everyone in the workspace, from `GET /api/workspaces/<id>/members`. */
+    listMembers(token: string, workspaceId: string): Effect.Effect<MemberList, MembersCallFailure>;
+
+    /** Changes a person's role, at `PATCH …/members/<userId>` with `{ "role": … }`. */
+    changeMemberRole(
+      token: string,
+      workspaceId: string,
+      userId: string,
+      role: GrantableRole,
+    ): Effect.Effect<Member, MembersCallFailure>;
+
+    /**
+     * Sets, or with `null` clears, when a guest's access ends, at
+     * `PATCH …/members/<userId>` with `{ "accessEndsAt": … }`.
+     */
+    setGuestAccessEnd(
+      token: string,
+      workspaceId: string,
+      userId: string,
+      accessEndsAt: DateTime.Utc | null,
+    ): Effect.Effect<Member, MembersCallFailure>;
+
+    /** Removes a person, at `DELETE …/members/<userId>`; answers the list without them. */
+    removeMember(
+      token: string,
+      workspaceId: string,
+      userId: string,
+    ): Effect.Effect<MemberList, MembersCallFailure>;
+
+    /**
+     * The token's person leaves the workspace, at `POST …/leave`; answers
+     * their workspaces without it.
+     */
+    leaveWorkspace(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<WorkspaceList, MembersCallFailure>;
+
+    /** The live invite links, from `GET /api/workspaces/<id>/invites`. */
+    listInvites(token: string, workspaceId: string): Effect.Effect<InviteList, MembersCallFailure>;
+
+    /** Creates an invite link, at `POST …/invites`; the answer holds the whole link. */
+    createInvite(
+      token: string,
+      workspaceId: string,
+      invite: NewInvite,
+    ): Effect.Effect<CreatedInvite, MembersCallFailure>;
+
+    /** Revokes an invite link, at `DELETE …/invites/<id>`; answers the live links left. */
+    revokeInvite(
+      token: string,
+      workspaceId: string,
+      inviteId: string,
+    ): Effect.Effect<InviteList, MembersCallFailure>;
+
+    /** What an invite code is for, from `POST /api/invites/preview`. No token. */
+    previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
+
+    /** The token's person joins with an invite code, at `POST /api/invites/accept`. */
+    acceptInvite(token: string, code: string): Effect.Effect<AcceptedInvite, AcceptInviteFailure>;
   }
 >()("@zeke/desktop/ServerApi") {
   /**
@@ -126,9 +247,14 @@ export interface ServerApiOptions {
 }
 
 interface RequestOptions {
-  readonly method: "GET" | "POST" | "PATCH";
+  readonly method: "GET" | "POST" | "PATCH" | "DELETE";
   readonly headers: Record<string, string>;
   readonly body?: string;
+  /**
+   * Whether a 404's body is read too, to tell which thing was not found.
+   * Only the member and invite routes need it.
+   */
+  readonly readNotFoundBody?: boolean;
 }
 
 /**
@@ -145,7 +271,48 @@ const jsonRequest = (
   body,
 });
 
+/**
+ * A request without a body that still says `content-type: application/json`.
+ * The server requires it on every route that changes something, the
+ * body-less `DELETE` and leave routes included: it is its CSRF rule.
+ */
+const bodylessJsonRequest = (
+  method: "POST" | "DELETE",
+  headers: Record<string, string>,
+): RequestOptions => ({
+  method,
+  headers: { "content-type": "application/json", ...headers },
+});
+
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+
+/**
+ * One path segment for an id the server routes on. The ids are UUIDs or
+ * Better Auth user ids already; escaping keeps anything else inside one
+ * segment.
+ */
+const segment = (id: string) => encodeURIComponent(id);
+
+/** The failure for a 404 whose body names what was not found. */
+const notFoundFailure = (tag: NotFoundTag) => {
+  if (tag === "MemberNotFound") {
+    return new MemberNotFound({ message: "No such member." });
+  }
+  if (tag === "InviteNotFound") {
+    return new InviteNotFound({ message: "No such invite." });
+  }
+  return new WorkspaceNotFound({ message: "No such workspace." });
+};
+
+/** A JSON body from a request Schema; one that does not encode is a bad request. */
+const encodeBody = <A>(encode: Effect.Effect<A, unknown>) =>
+  encode.pipe(
+    Effect.map((body) => JSON.stringify(body)),
+    Effect.mapError(() => new InvalidWorkspaceRequest({ message: "Not a valid request." })),
+  );
+
+const memberPath = (workspaceId: string, userId: string) =>
+  workspaceMemberPath(segment(workspaceId), userId);
 
 /**
  * The failure a workspace route's status stands for, after a 200 was ruled
@@ -200,7 +367,9 @@ const makeServerApi = ({
             redirect: "error",
             signal,
           });
-          if (response.status !== 200) {
+          const readBody =
+            response.status === 200 || (response.status === 404 && init.readNotFoundBody === true);
+          if (!readBody) {
             // Not read, so let it go.
             response.body?.cancel().catch(() => {});
             return { status: response.status, body: undefined };
@@ -232,6 +401,75 @@ const makeServerApi = ({
         return yield* workspaceFailure(status);
       }
       return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
+    });
+
+  /**
+   * Sends a members or invites request and decodes a 200's body with
+   * `decode`. A 404 is read for its tag, among `notFound`; a 404 without
+   * one of those (a proxy's page, say) is an unexpected answer, so the app
+   * never forgets a workspace because of it.
+   */
+  const sendForMembers = <A>(
+    path: string,
+    init: RequestOptions,
+    notFound: ReadonlyArray<NotFoundTag>,
+    decode: (body: unknown) => Effect.Effect<A, unknown>,
+  ): Effect.Effect<A, MembersCallFailure> =>
+    Effect.gen(function* () {
+      const { status, body } = yield* send(path, { ...init, readNotFoundBody: true });
+      if (status === 404) {
+        const tag = notFoundTagOf(body);
+        if (Option.isSome(tag) && notFound.includes(tag.value)) {
+          return yield* notFoundFailure(tag.value);
+        }
+        return yield* unexpectedAnswer;
+      }
+      if (status !== 200) {
+        return yield* workspaceFailure(status);
+      }
+      return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
+    });
+
+  /**
+   * Sends an invite code request. A 404 is the server's one answer for a
+   * code that is unknown, expired, revoked or used up; a 400 means the code
+   * was not even a code, which the invite page treats the same.
+   */
+  const sendForInviteCode = <A>(
+    path: string,
+    init: RequestOptions,
+    decode: (body: unknown) => Effect.Effect<A, unknown>,
+  ) =>
+    Effect.gen(function* () {
+      const { status, body } = yield* send(path, init);
+      if (status === 200) {
+        return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
+      }
+      if (status === 404 || status === 400) {
+        return yield* new InviteNotFound({ message: "No such invite." });
+      }
+      if (status === 401) {
+        return yield* new NotSignedIn({ message: "Sign in to continue." });
+      }
+      return yield* new ServerUnreachable({
+        reason: status === 503 ? "unavailable" : "unexpected-answer",
+      });
+    });
+
+  const changeMember = (
+    token: string,
+    workspaceId: string,
+    userId: string,
+    change: ChangeMemberRequest,
+  ) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeChangeMember(change));
+      return yield* sendForMembers(
+        memberPath(workspaceId, userId),
+        jsonRequest("PATCH", body, bearer(token)),
+        ["WorkspaceNotFound", "MemberNotFound"],
+        decodeMember,
+      );
     });
 
   return ServerApi.of({
@@ -325,6 +563,88 @@ const makeServerApi = ({
         workspacePath(encodeURIComponent(workspaceId)),
         jsonRequest("PATCH", JSON.stringify({ name }), bearer(token)),
         decodeWorkspace,
+      ),
+
+    listMembers: (token, workspaceId) =>
+      sendForMembers(
+        workspaceMembersPath(segment(workspaceId)),
+        { method: "GET", headers: bearer(token) },
+        ["WorkspaceNotFound"],
+        decodeMemberList,
+      ),
+
+    // Exactly one key in each body: the server refuses a change of both.
+    changeMemberRole: (token, workspaceId, userId, role) =>
+      changeMember(token, workspaceId, userId, { role }),
+
+    setGuestAccessEnd: (token, workspaceId, userId, accessEndsAt) =>
+      changeMember(token, workspaceId, userId, { accessEndsAt }),
+
+    removeMember: (token, workspaceId, userId) =>
+      sendForMembers(
+        memberPath(workspaceId, userId),
+        bodylessJsonRequest("DELETE", bearer(token)),
+        ["WorkspaceNotFound", "MemberNotFound"],
+        decodeMemberList,
+      ),
+
+    leaveWorkspace: (token, workspaceId) =>
+      sendForMembers(
+        leaveWorkspacePath(segment(workspaceId)),
+        bodylessJsonRequest("POST", bearer(token)),
+        ["WorkspaceNotFound"],
+        decodeWorkspaceList,
+      ),
+
+    listInvites: (token, workspaceId) =>
+      sendForMembers(
+        workspaceInvitesPath(segment(workspaceId)),
+        { method: "GET", headers: bearer(token) },
+        ["WorkspaceNotFound"],
+        decodeInviteList,
+      ),
+
+    createInvite: (token, workspaceId, invite) =>
+      Effect.gen(function* () {
+        // The end date's key is left out of a link that has none.
+        const body = yield* encodeBody(
+          encodeCreateInvite(
+            invite.guestAccessEndsAt === null
+              ? { role: invite.role }
+              : { role: invite.role, guestAccessEndsAt: invite.guestAccessEndsAt },
+          ),
+        );
+        return yield* sendForMembers(
+          workspaceInvitesPath(segment(workspaceId)),
+          jsonRequest("POST", body, bearer(token)),
+          ["WorkspaceNotFound"],
+          decodeCreatedInvite,
+        );
+      }),
+
+    revokeInvite: (token, workspaceId, inviteId) =>
+      sendForMembers(
+        workspaceInvitePath(segment(workspaceId), segment(inviteId)),
+        bodylessJsonRequest("DELETE", bearer(token)),
+        ["WorkspaceNotFound", "InviteNotFound"],
+        decodeInviteList,
+      ),
+
+    previewInvite: (code) =>
+      sendForInviteCode(
+        invitePreviewPath,
+        jsonRequest("POST", JSON.stringify({ code })),
+        decodeInvitePreview,
+      ).pipe(
+        // The preview needs no sign-in, so a 401 from it makes no sense.
+        Effect.catchTag("NotSignedIn", () => Effect.fail(unexpectedAnswer)),
+      ),
+
+    acceptInvite: (token, code) =>
+      sendForInviteCode(
+        acceptInvitePath,
+        jsonRequest("POST", JSON.stringify({ code }), bearer(token)),
+        decodeAcceptedInvite,
       ),
   });
 };

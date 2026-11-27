@@ -17,8 +17,8 @@ import { writePrivateFile } from "../privateFile.ts";
 
 /**
  * The Electron and Node implementations of the accounts services. This
- * module and `signInLinks.ts` are the only accounts modules that import
- * `electron`; tests provide their own services instead. `safeStorage`
+ * is the only accounts module that imports `electron` (the links are in
+ * `src/main/appLinks.ts`); tests provide their own services instead. `safeStorage`
  * works only once the app is ready, so these layers are built after
  * `app.whenReady()`.
  */

@@ -1,3 +1,4 @@
+import { localServerOrigin, serverOriginProblem } from "@zeke/shared";
 import { Config, Schema } from "effect";
 
 /**
@@ -17,41 +18,19 @@ import { Config, Schema } from "effect";
  * `alchemy dev` to port 1337, and `http://localhost:1337` is the address
  * registered with Google.
  */
-export const localBaseUrl = "http://localhost:1337";
+export const localBaseUrl = localServerOrigin;
 
 /** The name of the setting that overrides {@link localBaseUrl}. */
 export const publicUrlConfigName = "ZEKE_PUBLIC_URL";
 
 /**
  * What is wrong with `value` as a public origin, as a sentence for the
- * person starting the server, or `undefined` when it is fine.
- *
- * Only an origin is accepted: `https://<host>[:port]`, or `http://` for
- * `localhost` and `127.0.0.1` only, with no path, query, fragment or
- * credentials. Better Auth sets `Secure` cookies exactly when the origin is
- * https, and a browser drops those over plain http, so plain http works only
- * on this machine.
+ * person starting the server, or `undefined` when it is fine. The rule is
+ * shared with the desktop app's `ZEKE_SERVER_URL`; see `serverOrigins.ts`
+ * in `@zeke/shared`.
  */
-export const publicOriginProblem = (value: string): string | undefined => {
-  const advice = `${publicUrlConfigName} must be an origin like https://example.trycloudflare.com or ${localBaseUrl}`;
-  if (!URL.canParse(value)) {
-    return `${advice}, not an address that cannot be read.`;
-  }
-  const url = new URL(value);
-  const isLocalHost = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLocalHost)) {
-    return `${advice}: https, or http only for localhost.`;
-  }
-  if (url.username !== "" || url.password !== "") {
-    return `${advice}, without a user name or password.`;
-  }
-  // `URL` turns `https://host` into `https://host/`, so the origin is the
-  // value exactly when it has no path, query or fragment at all.
-  if (url.origin !== value) {
-    return `${advice}, without a path, query, fragment or trailing slash.`;
-  }
-  return undefined;
-};
+export const publicOriginProblem = (value: string): string | undefined =>
+  serverOriginProblem(publicUrlConfigName, value);
 
 /** A string that {@link publicOriginProblem} finds nothing wrong with. */
 export const PublicOrigin = Schema.String.check(

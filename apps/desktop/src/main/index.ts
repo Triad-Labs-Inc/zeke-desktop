@@ -3,7 +3,13 @@ import { app, BrowserWindow, ipcMain, utilityProcess } from "electron";
 import { Effect, Layer } from "effect";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { accountsChannels, IpcChannel, workspacesChannels } from "../ipc.ts";
+import {
+  accountsChannels,
+  IpcChannel,
+  joinChannels,
+  membersChannels,
+  workspacesChannels,
+} from "../ipc.ts";
 import { Accounts, defaultPendingSignInLifetime } from "./accounts/Accounts.ts";
 import { type AccountsIpcHandlers, makeAccountsIpcHandlers } from "./accounts/accountsIpc.ts";
 import { AccountStore } from "./accounts/AccountStore.ts";
@@ -13,11 +19,20 @@ import {
   electronSystemBrowser,
   electronTokenCipher,
 } from "./accounts/electronServices.ts";
-import { serverAddressFor } from "./accounts/serverAddress.ts";
-import { claimSignInLinks, type SignInLinks } from "./accounts/signInLinks.ts";
+import { type ServerChoice, serverAddressFor } from "./accounts/serverAddress.ts";
+import { type AppLinks, claimAppLinks } from "./appLinks.ts";
 import { isAppSender } from "./appPage.ts";
 import { ipcSenderOf } from "./appWindows.ts";
 import { makeHealthReport } from "./healthReport.ts";
+import {
+  electronClipboard,
+  electronJoinListener,
+  electronMembersListener,
+} from "./members/electronServices.ts";
+import { Join } from "./members/Join.ts";
+import { type JoinIpcHandlers, makeJoinIpcHandlers } from "./members/joinIpc.ts";
+import { Members } from "./members/Members.ts";
+import { makeMembersIpcHandlers, type MembersIpcHandlers } from "./members/membersIpc.ts";
 import { ServerApi } from "./ServerApi.ts";
 import { electronWorkspacesListener } from "./workspaces/electronServices.ts";
 import { nodeSelectionFile } from "./workspaces/SelectionFile.ts";
@@ -71,12 +86,12 @@ const startRunner = Effect.sync(() =>
 );
 
 /**
- * Sign-in, accounts and workspaces, over Electron, the file system and the
- * server. The workspaces follow the accounts (`Accounts.follow`), so they
- * are built on top of them.
+ * Sign-in, accounts, workspaces, members and invites, over Electron, the
+ * file system and the server. The workspaces follow the accounts
+ * (`Accounts.follow`), and the members follow the selected workspace
+ * (`Workspaces.follow`), so each is built on top of the one it follows.
  */
-const servicesLayer = (build: DesktopBuild) => {
-  const serverAddress = serverAddressFor(build);
+const servicesLayer = (build: DesktopBuild, { address: serverAddress, problem }: ServerChoice) => {
   const userData = app.getPath("userData");
   const server = ServerApi.layer({
     serverAddress,
@@ -86,6 +101,7 @@ const servicesLayer = (build: DesktopBuild) => {
   const accounts = Accounts.layer({
     build,
     serverAddress,
+    serverProblem: problem,
     pendingSignInLifetime: defaultPendingSignInLifetime,
   }).pipe(
     Layer.provide([
@@ -107,7 +123,13 @@ const servicesLayer = (build: DesktopBuild) => {
       electronWorkspacesListener(appPageUrl()),
     ]),
   );
-  return workspaces.pipe(Layer.provideMerge(accounts));
+  const members = Members.layer({ build }).pipe(
+    Layer.provide([server, electronMembersListener(appPageUrl()), electronClipboard]),
+  );
+  const join = Join.layer.pipe(Layer.provide([server, electronJoinListener(appPageUrl())]));
+  return Layer.mergeAll(members, join).pipe(
+    Layer.provideMerge(workspaces.pipe(Layer.provideMerge(accounts))),
+  );
 };
 
 /**
@@ -131,7 +153,7 @@ const answerWindowCalls = <Channel extends string>(
 };
 
 /** Everything that runs once the app is ready. */
-const runApp = (build: DesktopBuild, signInLinks: SignInLinks) =>
+const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLinks) =>
   Effect.gen(function* () {
     // The window comes first: building the accounts decrypts the saved
     // tokens, which on macOS can wait for a Keychain prompt. Until they are
@@ -139,10 +161,14 @@ const runApp = (build: DesktopBuild, signInLinks: SignInLinks) =>
     // accounts yet).
     const accountsHandlers = Promise.withResolvers<AccountsIpcHandlers>();
     const workspacesHandlers = Promise.withResolvers<WorkspacesIpcHandlers>();
+    const membersHandlers = Promise.withResolvers<MembersIpcHandlers>();
+    const joinHandlers = Promise.withResolvers<JoinIpcHandlers>();
 
     ipcMain.handle(IpcChannel.getHealthReport, () => Effect.runPromise(makeHealthReport));
     answerWindowCalls(accountsChannels, accountsHandlers.promise);
     answerWindowCalls(workspacesChannels, workspacesHandlers.promise);
+    answerWindowCalls(membersChannels, membersHandlers.promise);
+    answerWindowCalls(joinChannels, joinHandlers.promise);
 
     yield* startRunner;
     yield* createWindow;
@@ -156,15 +182,21 @@ const runApp = (build: DesktopBuild, signInLinks: SignInLinks) =>
     return yield* Effect.gen(function* () {
       accountsHandlers.resolve(yield* makeAccountsIpcHandlers);
       workspacesHandlers.resolve(yield* makeWorkspacesIpcHandlers);
+      membersHandlers.resolve(yield* makeMembersIpcHandlers);
+      joinHandlers.resolve(yield* makeJoinIpcHandlers);
       // Electron calls this outside this Effect; it runs with its services.
-      const runFork = Effect.runForkWith(yield* Effect.context<Accounts>());
+      const runFork = Effect.runForkWith(yield* Effect.context<Accounts | Join>());
       const accounts = yield* Accounts;
-      // Codes that arrived earlier wait in `signInLinks` until now.
-      signInLinks.deliverTo((code) => runFork(accounts.completeSignIn(code)));
+      const join = yield* Join;
+      // Links that arrived earlier wait in `appLinks` until now.
+      appLinks.deliverTo({
+        signIn: (code) => runFork(accounts.completeSignIn(code)),
+        invite: (code) => runFork(join.receive(code)),
+      });
 
       // Keep the services, and the fibers they started, alive until the app quits.
       return yield* Effect.never;
-    }).pipe(Effect.provide(servicesLayer(build)));
+    }).pipe(Effect.provide(servicesLayer(build, serverChoice)));
   });
 
 const main = Effect.gen(function* () {
@@ -174,10 +206,16 @@ const main = Effect.gen(function* () {
   // links away from an installed copy of the app on the same computer.
   const build: DesktopBuild = app.isPackaged ? "installed" : "development";
 
-  // Before the app is ready: macOS may deliver the sign-in link while the
-  // app is still starting.
-  const signInLinks = claimSignInLinks(desktopLinkScheme[build]);
-  if (!signInLinks.isOnlyCopy) {
+  // The server is decided once, from the environment the app started with.
+  const serverChoice = serverAddressFor(build, process.env);
+  if (serverChoice.problem !== undefined) {
+    yield* Effect.logWarning(serverChoice.problem);
+  }
+
+  // Before the app is ready: macOS may deliver a sign-in or invite link
+  // while the app is still starting.
+  const appLinks = claimAppLinks(desktopLinkScheme[build]);
+  if (!appLinks.isOnlyCopy) {
     // Another copy runs; it receives the link through `second-instance`.
     return yield* Effect.sync(() => app.quit());
   }
@@ -190,7 +228,7 @@ const main = Effect.gen(function* () {
 
   yield* Effect.promise(() => app.whenReady());
 
-  return yield* runApp(build, signInLinks);
+  return yield* runApp(build, serverChoice, appLinks);
 });
 
 Effect.runFork(

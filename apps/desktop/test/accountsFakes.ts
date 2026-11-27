@@ -183,7 +183,17 @@ export interface FakeWorkspace {
   readonly id: string;
   name: string;
   readonly roles: Map<string, WorkspaceRole>;
+  /** Each member's profile, for the members routes (`membersFakes.ts`). */
+  readonly people: Map<string, TestUser>;
+  /** When a guest's access ends, as an ISO string, for guests that have one. */
+  readonly accessEndsAt: Map<string, string>;
 }
+
+/** Whether `userId` can reach the workspace now: a member, and not a guest whose access ended. */
+export const isActiveMember = (workspace: FakeWorkspace, userId: string) => {
+  const endsAt = workspace.accessEndsAt.get(userId);
+  return workspace.roles.has(userId) && (endsAt === undefined || Date.parse(endsAt) > Date.now());
+};
 
 /**
  * A fake Zeke server behind `fetch`, with the behaviour of the real one's
@@ -210,6 +220,8 @@ export const makeFakeServer = () => {
         id,
         name,
         roles: new Map(members.map(([user, role]) => [user.id, role])),
+        people: new Map(members.map(([user]) => [user.id, user])),
+        accessEndsAt: new Map(),
       });
       return id;
     },
@@ -305,7 +317,7 @@ export const makeFakeServer = () => {
       return json(200, {
         _tag: "WorkspaceList",
         workspaces: workspaces
-          .filter((workspace) => workspace.roles.has(user.id))
+          .filter((workspace) => isActiveMember(workspace, user.id))
           .map((workspace) => workspaceOf(workspace, user)),
       });
     }
@@ -317,7 +329,8 @@ export const makeFakeServer = () => {
       return json(200, created === undefined ? {} : workspaceOf(created, user));
     }
     const workspace = workspaces.find(
-      (candidate) => pathname === `/api/workspaces/${candidate.id}` && candidate.roles.has(user.id),
+      (candidate) =>
+        pathname === `/api/workspaces/${candidate.id}` && isActiveMember(candidate, user.id),
     );
     if (init?.method === "PATCH") {
       if (workspace === undefined) return json(404, { _tag: "WorkspaceNotFound" });
@@ -405,12 +418,17 @@ export const makeWorld = (options: { file?: MemoryFile; available?: boolean } = 
 /** The `Accounts` service over a test world, as the app builds it. */
 export const accountsLayer = (
   world: TestWorld,
-  options: { serverAddress?: string | undefined; lifetime?: Duration.Input } = {},
+  options: {
+    serverAddress?: string | undefined;
+    serverProblem?: string;
+    lifetime?: Duration.Input;
+  } = {},
 ) => {
   const address = "serverAddress" in options ? options.serverAddress : serverAddress;
   return Accounts.layer({
     build: "development",
     serverAddress: address,
+    serverProblem: options.serverProblem,
     pendingSignInLifetime: options.lifetime ?? "10 minutes",
   }).pipe(
     Layer.provide([

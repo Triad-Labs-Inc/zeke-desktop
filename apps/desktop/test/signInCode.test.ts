@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findSignInLink, readSignInCode, readSignInLink } from "../src/main/accounts/signInCode.ts";
+import { readSignInCode, readSignInLink } from "../src/main/accounts/signInCode.ts";
 import { makeCode, scheme } from "./accountsFakes.ts";
 
 const code = makeCode("abcdefghijklmnopqrstuvwxyz012345", "state-from-an-app");
@@ -36,17 +36,6 @@ describe("readSignInLink", () => {
     ["not a link", "hello"],
   ])("ignores %s", (_name, candidate) => {
     expect(readSignInLink(candidate, scheme)).toBeUndefined();
-  });
-});
-
-describe("findSignInLink", () => {
-  it("finds the link among the arguments a second launch gets", () => {
-    const argv = ["/Applications/Zeke", "--flag", "/path/to/app", link];
-    expect(findSignInLink(argv, scheme)).toEqual(contents);
-  });
-
-  it("finds nothing in an ordinary launch", () => {
-    expect(findSignInLink(["/Applications/Zeke", "."], scheme)).toBeUndefined();
   });
 });
 

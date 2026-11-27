@@ -265,6 +265,28 @@ describe("Sign-in through the browser", () => {
     }),
   );
 
+  it.effect("says why there is no server when the address given was not valid", () =>
+    Effect.gen(function* () {
+      const world = makeWorld();
+      const problem = "ZEKE_SERVER_URL must be an origin. Zeke is not talking to any server.";
+      const { atStart, afterSignIn } = yield* run(
+        world,
+        (accounts) =>
+          Effect.gen(function* () {
+            const first = yield* accounts.view;
+            yield* accounts.startSignIn;
+            return { atStart: first, afterSignIn: yield* accounts.view };
+          }),
+        { serverAddress: undefined, serverProblem: problem },
+      );
+      assert.strictEqual(atStart.server, "none");
+      assert.strictEqual(atStart.notice, problem);
+      assert.strictEqual(afterSignIn.notice, problem);
+      assert.deepStrictEqual(world.browser.opened, []);
+      assert.deepStrictEqual(world.server.requests, []);
+    }),
+  );
+
   it.effect("a sign-in whose time ran out during a failed exchange stops waiting at once", () =>
     Effect.gen(function* () {
       const world = makeWorld();

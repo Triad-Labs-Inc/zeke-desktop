@@ -1,21 +1,61 @@
-import type { DesktopBuild } from "@zeke/shared";
+import { type DesktopBuild, localServerOrigin, serverOriginProblem } from "@zeke/shared";
 
 /**
  * The one place that decides which Zeke server the app talks to. It is
- * never taken from the window or from a link.
+ * never taken from the window, from a link or from pasted text.
  *
  * - A development run (`pnpm --filter @zeke/desktop dev` or `start`) uses
  *   the local Worker from `pnpm alchemy dev`. It must be `localhost`, not
  *   `127.0.0.1`: `http://localhost:1337` is the address registered with
  *   Google, and the browser keeps the sign-in cookies per host name.
+ * - A development run started with {@link serverAddressSetting} uses that
+ *   address instead, such as a Cloudflare Tunnel's, to test with two
+ *   computers (see `docs/operations/two-computer-test.md`). It must pass
+ *   the same rule as the server's `ZEKE_PUBLIC_URL` (`serverOrigins.ts`).
+ *   A value that does not is not replaced by `localhost`: the app then
+ *   talks to no server and says why, so nobody signs in to a server they
+ *   did not mean.
  * - An installed build has no server before launch: no deployed stage has
  *   a database until issue #10. Set its address here then; until that,
- *   the app says it has no server to sign in to.
+ *   the app says it has no server to sign in to. It ignores the setting.
  */
-const developmentServerAddress = "http://localhost:1337";
-
 const installedServerAddress: string | undefined = undefined;
 
-/** The server's origin for this build, or `undefined` when there is none. */
-export const serverAddressFor = (build: DesktopBuild): string | undefined =>
-  build === "development" ? developmentServerAddress : installedServerAddress;
+/** The environment variable that points a development run at another server. */
+export const serverAddressSetting = "ZEKE_SERVER_URL";
+
+/** Which server this run talks to. */
+export interface ServerChoice {
+  /** The server's origin, or `undefined` when the app talks to none. */
+  readonly address: string | undefined;
+  /**
+   * Why there is no server, as a sentence for people, when the setting was
+   * given but is not valid; `undefined` otherwise.
+   */
+  readonly problem: string | undefined;
+}
+
+/**
+ * The server for this build, from the environment the app started with.
+ * An empty setting counts as not set, as shells use it to unset a value.
+ */
+export const serverAddressFor = (
+  build: DesktopBuild,
+  environment: Readonly<Record<string, string | undefined>>,
+): ServerChoice => {
+  if (build === "installed") {
+    return { address: installedServerAddress, problem: undefined };
+  }
+  const setting = environment[serverAddressSetting];
+  if (setting === undefined || setting === "") {
+    return { address: localServerOrigin, problem: undefined };
+  }
+  const problem = serverOriginProblem(serverAddressSetting, setting);
+  if (problem !== undefined) {
+    return {
+      address: undefined,
+      problem: `${problem} Zeke is not talking to any server. Quit, fix ${serverAddressSetting}, and start Zeke again.`,
+    };
+  }
+  return { address: setting, problem: undefined };
+};
