@@ -82,7 +82,13 @@ A pnpm workspace run by Turborepo.
   the main process, `src/preload` the bridge to the window, `src/renderer` the
   window, `src/runner` the runner. `src/ipc.ts` names the IPC channels and the
   `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
-  accounts. See "Sign-in in the desktop app" below.
+  accounts, `src/main/workspaces` their workspaces and the remembered
+  selection. What both use sits directly in `src/main`: `ServerApi.ts`, the
+  server calls; `privateFile.ts`, which writes a file only this user can
+  read; `appPage.ts`, which page and frame may call the main process; and
+  `appWindows.ts`, which reads Electron's real frames for that sender check
+  and sends views to the window. See "Sign-in in the desktop app" and
+  "Workspaces in the desktop app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -99,7 +105,8 @@ A pnpm workspace run by Turborepo.
   private, so the checks of design decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
   `makeAuthDatabase`. The server imports it; the desktop app never does,
-  because it talks to the server.
+  because it talks to the server. `@zeke/db/testing` holds helpers only
+  tests may import; a lint rule keeps it out of `apps/server/src`.
   Cloudflare resources such as Hyperdrive stay in the server and the Stack.
 
 Workspace packages export TypeScript source, not builds. Whatever bundles
@@ -134,9 +141,11 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
 ## Non-negotiable design decisions
 
 1. **Workspace isolation is ours.** Every stored row carries its workspace, and
-   one access layer, `packages/db`, enforces it. Resolve the workspace, the
-   member and the role from our rows and the session, whatever a WebSocket
-   event or model output claims.
+   one access layer, `packages/db`, enforces it: an operation on a
+   workspace's data takes the `WorkspaceMember` that only
+   `findWorkspaceMember` builds, never a bare workspace id. Resolve the
+   workspace, the member and the role from our rows and the session, whatever
+   a WebSocket event or model output claims.
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -256,6 +265,21 @@ which hands a browser sign-in to the desktop app.
   test code only (`apps/server/test/testBetterAuth.ts`). Shipped code has no
   sign-in path besides Google, not even behind a development flag.
 
+### Workspaces on the server
+
+The routes are in `src/workspaceRoutes.ts`. Every route that names a
+workspace gets its member from `Workspaces.memberOf` in `src/Workspaces.ts`.
+
+- "Does not exist" and "not a member" are one answer: 404
+  `WorkspaceNotFound` with the same body, also for an id that is not a UUID.
+  Never tell them apart. Checks run in this order: sign-in, then membership,
+  then the body, then the role, so a person who is not a member gets 404
+  even with an invalid body.
+- Creating and renaming need `content-type: application/json`. A browser
+  cookie also signs a request in, and a page on another site cannot send
+  that content type without a CORS preflight, which the server never grants.
+- Success is 200, not 201: the desktop app reads a body only from a 200.
+
 ### Sign-in in the desktop app
 
 The main process starts a sign-in, opens the server's sign-in page in the
@@ -308,9 +332,39 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   command line, which is why the app holds the single-instance lock. A
   development run on Linux may not get the link at all (no desktop entry is
   installed); the pasted code is the way in there.
-- Only `electronServices.ts` and `signInLinks.ts` import `electron`. The
-  rest of the accounts code runs in tests with fakes, so keep Electron calls
-  in those two.
+- In `src/main/accounts`, only `electronServices.ts` and `signInLinks.ts`
+  import `electron`; elsewhere in `src/main`, only `index.ts` and
+  `appWindows.ts` do. The rest of the main process code runs in tests with
+  fakes, so keep Electron calls in those four.
+
+### Workspaces in the desktop app
+
+The window shows the workspaces of every signed-in account together, in the
+rail. `Workspaces` in `src/main/workspaces` keeps them; `workspaceLists.ts`
+holds its rules, and their reasons, as pure functions.
+
+- A workspace call carries the token of an account that is `signed-in`, and
+  no other: the server confirmed this run that the token answers for that
+  person. A token that is `checking`, `unreachable` or answered for someone
+  else could show another person's workspaces under this account.
+- `Workspaces` follows the accounts through `Accounts.follow`, called inside
+  every accounts change, so it never waits for the server there. `Accounts`
+  does not depend on `Workspaces`.
+- A failed load, or an account the server has not confirmed, is not "no
+  workspaces": the list it had stays. When no workspace is known, the main
+  area then offers "Try again", never the "Create a workspace" screen. Try
+  again first checks again any account the server has not confirmed.
+- A 401 on a workspace call drops nothing here. It asks `Accounts` to check
+  again, the one place that drops a token, and the same token is not loaded
+  again by itself, so a server that disagrees with itself cannot loop.
+- The selection is a pair of account and workspace, since one workspace can
+  later be reachable from two accounts. What the view reports is computed
+  from the lists and the remembered pair. `workspace-selection.json` in the
+  user-data folder is written only when the person selects or creates, so an
+  outage at start-up cannot overwrite the remembered choice.
+- In `src/main/workspaces`, only `electronServices.ts` reaches Electron,
+  through `sendToAppWindows` in `src/main/appWindows.ts`; the selection file
+  needs only Node. The rest runs in tests with fakes.
 
 ### Guests
 
@@ -354,7 +408,8 @@ UI SDK components (button, dialog, tooltip) were proven on 2026-11-26 in the
 built window under its Content Security Policy, in Chromium, in light and
 dark and from the keyboard. A maintainer saw the layout, the dark theme and the
 fonts in the real Electron window on macOS the same day; the dialog and
-tooltip there are still for a maintainer to confirm.
+tooltip there are still for a maintainer to confirm, and so is the radio group
+(`components/ui/radio-group.tsx`), which has run only in jsdom tests.
 
 Sign-in from the desktop app through the browser and two accounts signed in
 at once were proven on macOS on 2026-11-26 with throwaway code. A real Google
@@ -363,6 +418,10 @@ day. The desktop code in the repository has run against the local server with
 hand-made sessions, but not yet in a real Electron window: the link back to
 the app, `safeStorage` and the window itself are for a maintainer to confirm
 on a Mac.
+
+The workspaces window has run only in jsdom, not in a real Electron window:
+the rail, the dialogs and the remembered selection file are for a maintainer
+to confirm on a Mac.
 
 ## Working agreements
 

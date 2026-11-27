@@ -1,0 +1,144 @@
+import {
+  createWorkspace,
+  Database,
+  type DatabaseError,
+  findWorkspaceMember,
+  listWorkspacesOf,
+  renameWorkspace,
+  type WorkspaceMember,
+  type WorkspaceOfMember,
+} from "@zeke/db";
+import { WorkspaceActionNotAllowed, WorkspaceNotFound, WorkspacesUnavailable } from "@zeke/shared";
+import { Context, Duration, Effect } from "effect";
+import type { SignedInUser } from "./Auth.ts";
+
+/**
+ * A slow database is reported as unavailable after this timeout, the same
+ * way `DatabaseHealth` reports one.
+ */
+const queryTimeout = Duration.seconds(10);
+
+/** The one answer for "no such workspace" and "not your workspace". */
+export const workspaceNotFound = new WorkspaceNotFound({
+  message: "This workspace does not exist, or you are not a member of it.",
+});
+
+const workspaceActionNotAllowed = new WorkspaceActionNotAllowed({
+  message: "Your role in this workspace does not allow this.",
+});
+
+const workspacesUnavailable = new WorkspacesUnavailable({
+  message: "Workspaces are not available on this server right now.",
+});
+
+/** Logs why a workspace query failed, and reports workspaces as unavailable. */
+const logFailure = (failure: string) =>
+  Effect.logWarning(`A workspace query failed: ${failure}`).pipe(
+    Effect.andThen(Effect.fail(workspacesUnavailable)),
+  );
+
+/**
+ * Handlers for `Effect.catchTags` that turn a failed or slow query into
+ * `WorkspacesUnavailable`. The log gets only a category, never the error
+ * itself, which carries the SQL text and the driver's error.
+ */
+const databaseFailures = {
+  DatabaseError: (error: DatabaseError) => logFailure(`${error.reason} failed`),
+  TimeoutError: () => logFailure("timed out"),
+};
+
+/**
+ * Workspaces for the signed-in person. The routes in `workspaceRoutes.ts`
+ * use this service; `Server.ts` picks the implementation, and tests provide
+ * their own.
+ *
+ * {@link Workspaces.memberOf} is the isolation rule on the server: every
+ * route that names a workspace gets its `WorkspaceMember` from it, and later
+ * features reuse it. The workspace, the member and the role always come from
+ * our rows and the session, never from the request body.
+ */
+export class Workspaces extends Context.Service<
+  Workspaces,
+  {
+    /** The person's workspaces, each with their own role, oldest first. */
+    readonly list: (
+      user: SignedInUser,
+    ) => Effect.Effect<ReadonlyArray<WorkspaceOfMember>, WorkspacesUnavailable>;
+
+    /** Creates a workspace with the person as its owner. */
+    readonly create: (
+      user: SignedInUser,
+      name: string,
+    ) => Effect.Effect<WorkspaceOfMember, WorkspacesUnavailable>;
+
+    /**
+     * Checks that the person is a member of the workspace `rawWorkspaceId`
+     * names, the id exactly as the request path gave it, and returns their
+     * membership. Fails with `WorkspaceNotFound` when the id is not shaped
+     * like a uuid (`findWorkspaceMember` then never sends it to Postgres),
+     * when the workspace does not exist, and when the person is not a
+     * member: the three answers are the same.
+     */
+    readonly memberOf: (
+      user: SignedInUser,
+      rawWorkspaceId: string,
+    ) => Effect.Effect<WorkspaceMember, WorkspaceNotFound | WorkspacesUnavailable>;
+
+    /**
+     * Renames the member's workspace. Fails with `WorkspaceActionNotAllowed`
+     * unless the member is its owner.
+     */
+    readonly rename: (
+      member: WorkspaceMember,
+      name: string,
+    ) => Effect.Effect<
+      WorkspaceOfMember,
+      WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable
+    >;
+  }
+>()("@zeke/server/Workspaces") {
+  /**
+   * For a server without a database: a deployed stage before launch. Sign-in
+   * answers 503 there before any workspace route gets this far; if one ever
+   * did, it answers 503 too.
+   */
+  static readonly unavailable = Workspaces.of({
+    list: () => Effect.fail(workspacesUnavailable),
+    create: () => Effect.fail(workspacesUnavailable),
+    memberOf: () => Effect.fail(workspacesUnavailable),
+    rename: () => Effect.fail(workspacesUnavailable),
+  });
+
+  /**
+   * For a server with a database. A failed or slow query becomes
+   * `WorkspacesUnavailable` (see `databaseFailures`).
+   */
+  static readonly fromDatabase = (database: Database["Service"]) => {
+    const run = <A, E>(query: Effect.Effect<A, E, Database>) =>
+      query.pipe(Effect.provideService(Database, database), Effect.timeout(queryTimeout));
+
+    return Workspaces.of({
+      list: (user) => run(listWorkspacesOf(user.id)).pipe(Effect.catchTags(databaseFailures)),
+
+      create: (user, name) =>
+        run(createWorkspace({ name, userId: user.id })).pipe(Effect.catchTags(databaseFailures)),
+
+      memberOf: (user, rawWorkspaceId) =>
+        run(findWorkspaceMember({ workspaceId: rawWorkspaceId, userId: user.id })).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
+          }),
+        ),
+
+      rename: (member, name) =>
+        run(renameWorkspace(member, name)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
+            NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
+          }),
+        ),
+    });
+  };
+}

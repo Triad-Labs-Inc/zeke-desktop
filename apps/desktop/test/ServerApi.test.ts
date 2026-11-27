@@ -3,8 +3,8 @@ import { NotSignedIn } from "@zeke/shared";
 import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { codeChallengeFor, makeSignInSecrets } from "../src/main/accounts/pkce.ts";
-import { ServerApi } from "../src/main/accounts/ServerApi.ts";
-import { ada, makeFakeServer, scheme, serverAddress } from "./accountsFakes.ts";
+import { ServerApi } from "../src/main/ServerApi.ts";
+import { ada, grace, makeFakeServer, scheme, serverAddress } from "./accountsFakes.ts";
 
 /**
  * The app makes the code exchange itself, in place of driving the Electron
@@ -150,6 +150,144 @@ describe("ServerApi.currentUser and signOut", () => {
       );
       assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "no-server" });
       assert.strictEqual(server.requests.length, 0);
+    }),
+  );
+});
+
+/** A `fetch` that answers every request with `status` and `body`. */
+const answering =
+  (status: number, body: unknown = {}): typeof globalThis.fetch =>
+  async () =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+const withFetch = <A, E>(
+  fetch: typeof globalThis.fetch,
+  use: (api: ServerApi["Service"]) => Effect.Effect<A, E>,
+) =>
+  Effect.gen(function* () {
+    const api = yield* ServerApi;
+    return yield* use(api);
+  }).pipe(Effect.provide(ServerApi.layer({ serverAddress, scheme, fetch })));
+
+const workspaceId = "00000000-0000-4000-8000-000000000001";
+
+describe("ServerApi workspace calls", () => {
+  it.effect("list with one bearer token, no cookie, no redirects, and decode the list", () =>
+    Effect.gen(function* () {
+      const server = makeFakeServer();
+      const token = server.addSession(ada);
+      server.addWorkspace("Analytical Engine", [[ada, "owner"]]);
+      server.addWorkspace("Compilers", [[grace, "owner"]]);
+      let init: RequestInit | undefined;
+      const fetch: typeof globalThis.fetch = (input, requestInit) => {
+        init = requestInit;
+        return server.fetch(input, requestInit);
+      };
+      const list = yield* withFetch(fetch, (api) => api.listWorkspaces(token));
+      assert.deepStrictEqual(list, {
+        _tag: "WorkspaceList",
+        workspaces: [
+          { _tag: "Workspace", id: workspaceId, name: "Analytical Engine", role: "owner" },
+        ],
+      });
+      const request = server.requests[0];
+      assert.strictEqual(request?.method, "GET");
+      assert.strictEqual(request?.path, "/api/workspaces");
+      assert.deepStrictEqual(request?.headers, {
+        accept: "application/json",
+        authorization: `Bearer ${token}`,
+        origin: "zeke-desktop-dev:/",
+      });
+      assert.isUndefined(request?.body);
+      assert.strictEqual(init?.credentials, "omit");
+      assert.strictEqual(init?.redirect, "error");
+    }),
+  );
+
+  it.effect("create and rename send the name as JSON, and decode the workspace", () =>
+    Effect.gen(function* () {
+      const server = makeFakeServer();
+      const token = server.addSession(ada);
+      const created = yield* withFetch(server.fetch, (api) =>
+        api.createWorkspace(token, "Babbage"),
+      );
+      assert.deepStrictEqual(created, {
+        _tag: "Workspace",
+        id: workspaceId,
+        name: "Babbage",
+        role: "owner",
+      });
+      const renamed = yield* withFetch(server.fetch, (api) =>
+        api.renameWorkspace(token, workspaceId, "Difference Engine"),
+      );
+      assert.strictEqual(renamed.name, "Difference Engine");
+
+      const [create, rename] = server.requests;
+      assert.strictEqual(create?.method, "POST");
+      assert.strictEqual(create?.path, "/api/workspaces");
+      assert.strictEqual(rename?.method, "PATCH");
+      assert.strictEqual(rename?.path, `/api/workspaces/${workspaceId}`);
+      for (const request of [create, rename]) {
+        assert.strictEqual(request?.headers["content-type"], "application/json");
+        assert.strictEqual(request?.headers["authorization"], `Bearer ${token}`);
+        assert.strictEqual(request?.headers["origin"], "zeke-desktop-dev:/");
+        assert.isUndefined(request?.headers["cookie"]);
+      }
+      assert.strictEqual(create?.body, '{"name":"Babbage"}');
+      assert.strictEqual(rename?.body, '{"name":"Difference Engine"}');
+    }),
+  );
+
+  it.effect.each([
+    [401, { _tag: "NotSignedIn" }],
+    [403, { _tag: "WorkspaceActionNotAllowed" }],
+    [404, { _tag: "WorkspaceNotFound" }],
+    [400, { _tag: "InvalidWorkspaceRequest" }],
+    [503, { _tag: "ServerUnreachable", reason: "unavailable" }],
+    [500, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
+    [201, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
+    [302, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
+  ] as const)("map a %d to its failure, for every workspace call", ([status, expected]) =>
+    Effect.gen(function* () {
+      const fetch = answering(status, {
+        _tag: "Workspace",
+        id: workspaceId,
+        name: "x",
+        role: "owner",
+      });
+      const failures = yield* withFetch(fetch, (api) =>
+        Effect.all([
+          api.listWorkspaces("token").pipe(Effect.flip),
+          api.createWorkspace("token", "Babbage").pipe(Effect.flip),
+          api.renameWorkspace("token", workspaceId, "Babbage").pipe(Effect.flip),
+        ]),
+      );
+      for (const failure of failures) {
+        assert.deepInclude(failure, expected);
+        // Safe to log: no token, no body.
+        assert.notInclude(JSON.stringify(failure), "token");
+      }
+    }),
+  );
+
+  it.effect("count a 200 whose body does not decode as an unexpected answer", () =>
+    Effect.gen(function* () {
+      const fetch = answering(200, {
+        _tag: "Workspace",
+        id: "not-a-uuid",
+        name: "x",
+        role: "owner",
+      });
+      const failures = yield* withFetch(fetch, (api) =>
+        Effect.all([
+          api.listWorkspaces("token").pipe(Effect.flip),
+          api.createWorkspace("token", "Babbage").pipe(Effect.flip),
+          api.renameWorkspace("token", workspaceId, "Babbage").pipe(Effect.flip),
+        ]),
+      );
+      for (const failure of failures) {
+        assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+      }
     }),
   );
 });

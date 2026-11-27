@@ -3,25 +3,29 @@ import { app, BrowserWindow, ipcMain, utilityProcess } from "electron";
 import { Effect, Layer } from "effect";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { accountsChannels, IpcChannel } from "../ipc.ts";
+import { accountsChannels, IpcChannel, workspacesChannels } from "../ipc.ts";
 import { Accounts, defaultPendingSignInLifetime } from "./accounts/Accounts.ts";
-import {
-  type AccountsIpcHandlers,
-  isAppSender,
-  makeAccountsIpcHandlers,
-} from "./accounts/accountsIpc.ts";
+import { type AccountsIpcHandlers, makeAccountsIpcHandlers } from "./accounts/accountsIpc.ts";
 import { AccountStore } from "./accounts/AccountStore.ts";
 import {
   electronAccountFile,
   electronAccountsListener,
   electronSystemBrowser,
   electronTokenCipher,
-  ipcSenderOf,
 } from "./accounts/electronServices.ts";
 import { serverAddressFor } from "./accounts/serverAddress.ts";
-import { ServerApi } from "./accounts/ServerApi.ts";
 import { claimSignInLinks, type SignInLinks } from "./accounts/signInLinks.ts";
+import { isAppSender } from "./appPage.ts";
+import { ipcSenderOf } from "./appWindows.ts";
 import { makeHealthReport } from "./healthReport.ts";
+import { ServerApi } from "./ServerApi.ts";
+import { electronWorkspacesListener } from "./workspaces/electronServices.ts";
+import { nodeSelectionFile } from "./workspaces/SelectionFile.ts";
+import { Workspaces } from "./workspaces/Workspaces.ts";
+import {
+  makeWorkspacesIpcHandlers,
+  type WorkspacesIpcHandlers,
+} from "./workspaces/workspacesIpc.ts";
 
 const APP_ID = "so.zeke.desktop";
 
@@ -66,10 +70,20 @@ const startRunner = Effect.sync(() =>
   }),
 );
 
-/** Sign-in and accounts, over Electron, the file system and the server. */
-const accountsLayer = (build: DesktopBuild) => {
+/**
+ * Sign-in, accounts and workspaces, over Electron, the file system and the
+ * server. The workspaces follow the accounts (`Accounts.follow`), so they
+ * are built on top of them.
+ */
+const servicesLayer = (build: DesktopBuild) => {
   const serverAddress = serverAddressFor(build);
-  return Accounts.layer({
+  const userData = app.getPath("userData");
+  const server = ServerApi.layer({
+    serverAddress,
+    scheme: desktopLinkScheme[build],
+    fetch: globalThis.fetch,
+  });
+  const accounts = Accounts.layer({
     build,
     serverAddress,
     pendingSignInLifetime: defaultPendingSignInLifetime,
@@ -78,14 +92,42 @@ const accountsLayer = (build: DesktopBuild) => {
       AccountStore.layer.pipe(
         Layer.provide([
           electronTokenCipher,
-          electronAccountFile(path.join(app.getPath("userData"), "accounts.json")),
+          electronAccountFile(path.join(userData, "accounts.json")),
         ]),
       ),
-      ServerApi.layer({ serverAddress, scheme: desktopLinkScheme[build], fetch: globalThis.fetch }),
+      server,
       electronSystemBrowser,
       electronAccountsListener(appPageUrl()),
     ]),
   );
+  const workspaces = Workspaces.layer.pipe(
+    Layer.provide([
+      server,
+      nodeSelectionFile(path.join(userData, "workspace-selection.json")),
+      electronWorkspacesListener(appPageUrl()),
+    ]),
+  );
+  return workspaces.pipe(Layer.provideMerge(accounts));
+};
+
+/**
+ * Answers the window's calls on `channels` with `handlers`, once they are
+ * ready, and only for our own page in our own window's main frame; see
+ * `isAppSender`.
+ */
+const answerWindowCalls = <Channel extends string>(
+  channels: ReadonlyArray<Channel>,
+  handlers: Promise<Record<Channel, (input: unknown) => Effect.Effect<unknown>>>,
+) => {
+  for (const channel of channels) {
+    ipcMain.handle(channel, async (event, input: unknown) => {
+      if (!isAppSender(ipcSenderOf(event), appPageUrl())) {
+        throw new Error("These calls are answered only for the app's window.");
+      }
+      const ready = await handlers;
+      return Effect.runPromise(ready[channel](input));
+    });
+  }
 };
 
 /** Everything that runs once the app is ready. */
@@ -93,21 +135,14 @@ const runApp = (build: DesktopBuild, signInLinks: SignInLinks) =>
   Effect.gen(function* () {
     // The window comes first: building the accounts decrypts the saved
     // tokens, which on macOS can wait for a Keychain prompt. Until they are
-    // ready, the window's account calls wait (it shows no accounts yet).
+    // ready, the window's account and workspace calls wait (it shows no
+    // accounts yet).
     const accountsHandlers = Promise.withResolvers<AccountsIpcHandlers>();
+    const workspacesHandlers = Promise.withResolvers<WorkspacesIpcHandlers>();
 
     ipcMain.handle(IpcChannel.getHealthReport, () => Effect.runPromise(makeHealthReport));
-    for (const channel of accountsChannels) {
-      ipcMain.handle(channel, async (event, input: unknown) => {
-        // Account actions only for our own page in our own window's main
-        // frame; see `isAppSender`.
-        if (!isAppSender(ipcSenderOf(event), appPageUrl())) {
-          throw new Error("Account calls are answered only for the app's window.");
-        }
-        const handlers = await accountsHandlers.promise;
-        return Effect.runPromise(handlers[channel](input));
-      });
-    }
+    answerWindowCalls(accountsChannels, accountsHandlers.promise);
+    answerWindowCalls(workspacesChannels, workspacesHandlers.promise);
 
     yield* startRunner;
     yield* createWindow;
@@ -120,6 +155,7 @@ const runApp = (build: DesktopBuild, signInLinks: SignInLinks) =>
 
     return yield* Effect.gen(function* () {
       accountsHandlers.resolve(yield* makeAccountsIpcHandlers);
+      workspacesHandlers.resolve(yield* makeWorkspacesIpcHandlers);
       // Electron calls this outside this Effect; it runs with its services.
       const runFork = Effect.runForkWith(yield* Effect.context<Accounts>());
       const accounts = yield* Accounts;
@@ -128,7 +164,7 @@ const runApp = (build: DesktopBuild, signInLinks: SignInLinks) =>
 
       // Keep the services, and the fibers they started, alive until the app quits.
       return yield* Effect.never;
-    }).pipe(Effect.provide(accountsLayer(build)));
+    }).pipe(Effect.provide(servicesLayer(build)));
   });
 
 const main = Effect.gen(function* () {

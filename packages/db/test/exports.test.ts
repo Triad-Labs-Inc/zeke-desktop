@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as publicApi from "../src/index.ts";
+import * as testingApi from "../src/testing.ts";
 
 describe("@zeke/db exports", () => {
   // Tables, the Drizzle clients and the `pg` pool stay inside the package
@@ -9,11 +10,26 @@ describe("@zeke/db exports", () => {
     assert.deepStrictEqual(Object.keys(publicApi).toSorted(), [
       "Database",
       "DatabaseError",
+      "NotAWorkspaceMember",
+      "WorkspaceRoleNotAllowed",
       "checkDatabase",
+      "createWorkspace",
+      "findWorkspaceMember",
+      "listWorkspacesOf",
       "localDatabase",
       "localDatabaseUrl",
       "makeAuthDatabase",
       "makeDatabase",
+      "renameWorkspace",
+    ]);
+  });
+
+  // `@zeke/db/testing` writes what no shipped operation writes. Keep it to
+  // the few helpers tests need.
+  it("exports exactly the intended test helpers from @zeke/db/testing", () => {
+    assert.deepStrictEqual(Object.keys(testingApi).toSorted(), [
+      "addWorkspaceMemberForTests",
+      "deleteWorkspacesOfUserForTests",
     ]);
   });
 });

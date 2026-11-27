@@ -24,20 +24,17 @@ describe("AppShell", () => {
     expect(await screen.findByRole("button", { name: "Sign in with Google" })).toBeTruthy();
   });
 
-  it("shows an honest empty state once an account is signed in", async () => {
+  it("waits quietly for the workspaces once an account is signed in", async () => {
     stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
     render(<App />);
 
-    // "Nothing here yet" also shows before the accounts arrive, so first
-    // wait for the account itself.
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Accounts" }));
     const dialog = await screen.findByRole("dialog", { name: "Accounts" });
     expect(await within(dialog).findByText("ada@test.invalid")).toBeTruthy();
     await user.keyboard("{Escape}");
 
-    expect(screen.getByText("Nothing here yet")).toBeTruthy();
-    expect(screen.getByText("Workspaces come next.")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("Loading your workspaces…");
     expect(screen.queryByRole("button", { name: "Sign in with Google" })).toBeNull();
   });
 

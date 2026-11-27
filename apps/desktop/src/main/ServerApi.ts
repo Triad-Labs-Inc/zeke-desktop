@@ -3,16 +3,24 @@ import {
   CurrentUser,
   currentUserPath,
   desktopCodeExchangePath,
+  InvalidWorkspaceRequest,
   NotSignedIn,
   signOutPath,
+  Workspace,
+  WorkspaceActionNotAllowed,
+  WorkspaceList,
+  WorkspaceNotFound,
+  workspacePath,
+  workspacesPath,
 } from "@zeke/shared";
 import { Context, Effect, Layer, Schema } from "effect";
-import type { SignInCodeContents } from "./signInCode.ts";
+import type { SignInCodeContents } from "./accounts/signInCode.ts";
 
 /**
- * The three server calls the main process makes for accounts. Each carries
- * at most one account's session token, as `Authorization: Bearer`, and no
- * cookies, so several accounts never share anything.
+ * The server calls the main process makes for accounts and their
+ * workspaces. Each carries at most one account's session token, as
+ * `Authorization: Bearer`, and no cookies, so several accounts never share
+ * anything.
  *
  * It takes `fetch` as a parameter: the app passes the global one, and tests
  * pass a fake server. Error values hold no token, code or response body, so
@@ -56,6 +64,16 @@ const NewSessionAnswer = Schema.Struct({
 
 const decodeNewSession = Schema.decodeUnknownEffect(NewSessionAnswer);
 const decodeCurrentUser = Schema.decodeUnknownEffect(CurrentUser);
+const decodeWorkspaceList = Schema.decodeUnknownEffect(WorkspaceList);
+const decodeWorkspace = Schema.decodeUnknownEffect(Workspace);
+
+/** Every way a workspace call can fail. None of them holds a token or a body. */
+export type WorkspaceCallFailure =
+  | NotSignedIn
+  | WorkspaceNotFound
+  | WorkspaceActionNotAllowed
+  | InvalidWorkspaceRequest
+  | ServerUnreachable;
 
 /** How long one request may take before the server counts as unreachable. */
 const requestTimeout = "15 seconds";
@@ -77,6 +95,19 @@ export class ServerApi extends Context.Service<
 
     /** Ends the token's session on the server. Other sessions stay valid. */
     signOut(token: string): Effect.Effect<void, ServerUnreachable>;
+
+    /** The token's person's workspaces, from `GET /api/workspaces`. */
+    listWorkspaces(token: string): Effect.Effect<WorkspaceList, WorkspaceCallFailure>;
+
+    /** Creates a workspace owned by the token's person, at `POST /api/workspaces`. */
+    createWorkspace(token: string, name: string): Effect.Effect<Workspace, WorkspaceCallFailure>;
+
+    /** Renames a workspace, at `PATCH /api/workspaces/<id>`. Owners only. */
+    renameWorkspace(
+      token: string,
+      workspaceId: string,
+      name: string,
+    ): Effect.Effect<Workspace, WorkspaceCallFailure>;
   }
 >()("@zeke/desktop/ServerApi") {
   /**
@@ -95,19 +126,49 @@ export interface ServerApiOptions {
 }
 
 interface RequestOptions {
-  readonly method: "GET" | "POST";
+  readonly method: "GET" | "POST" | "PATCH";
   readonly headers: Record<string, string>;
   readonly body?: string;
 }
 
-/** Better Auth's POST routes expect a JSON body, even an empty one. */
-const jsonPost = (body: string, headers: Record<string, string> = {}): RequestOptions => ({
-  method: "POST",
+/**
+ * A request with a JSON body. Better Auth's POST routes expect one, even an
+ * empty one, and the workspace routes refuse any other content type.
+ */
+const jsonRequest = (
+  method: "POST" | "PATCH",
+  body: string,
+  headers: Record<string, string> = {},
+): RequestOptions => ({
+  method,
   headers: { "content-type": "application/json", ...headers },
   body,
 });
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+
+/**
+ * The failure a workspace route's status stands for, after a 200 was ruled
+ * out. Only 401 says the token is dead; every other failure says nothing
+ * about it. The server's messages are not read: the window has its own
+ * sentences, and a body is read only from a 200.
+ */
+const workspaceFailure = (status: number): WorkspaceCallFailure => {
+  switch (status) {
+    case 401:
+      return new NotSignedIn({ message: "Sign in to continue." });
+    case 403:
+      return new WorkspaceActionNotAllowed({ message: "Not allowed." });
+    case 404:
+      return new WorkspaceNotFound({ message: "No such workspace." });
+    case 400:
+      return new InvalidWorkspaceRequest({ message: "Not a valid request." });
+    case 503:
+      return new ServerUnreachable({ reason: "unavailable" });
+    default:
+      return new ServerUnreachable({ reason: "unexpected-answer" });
+  }
+};
 
 const makeServerApi = ({
   serverAddress,
@@ -159,6 +220,20 @@ const makeServerApi = ({
 
   const unexpectedAnswer = new ServerUnreachable({ reason: "unexpected-answer" });
 
+  /** Sends a workspace request and decodes a 200's body with `decode`. */
+  const sendForWorkspaces = <A>(
+    path: string,
+    init: RequestOptions,
+    decode: (body: unknown) => Effect.Effect<A, unknown>,
+  ) =>
+    Effect.gen(function* () {
+      const { status, body } = yield* send(path, init);
+      if (status !== 200) {
+        return yield* workspaceFailure(status);
+      }
+      return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
+    });
+
   return ServerApi.of({
     exchangeCode: (code, codeVerifier) =>
       Effect.gen(function* () {
@@ -167,7 +242,8 @@ const makeServerApi = ({
         // the verifier.
         const { status, body } = yield* send(
           desktopCodeExchangePath,
-          jsonPost(
+          jsonRequest(
+            "POST",
             JSON.stringify({
               token: code.identifier,
               state: code.state,
@@ -212,7 +288,7 @@ const makeServerApi = ({
       }),
 
     signOut: (token) =>
-      send(signOutPath, jsonPost("{}", bearer(token))).pipe(
+      send(signOutPath, jsonRequest("POST", "{}", bearer(token))).pipe(
         Effect.flatMap(({ status }) => {
           // 401: the session had already ended, which is what we wanted.
           // Known limit: Better Auth answers 200 even when deleting the
@@ -226,6 +302,29 @@ const makeServerApi = ({
             new ServerUnreachable({ reason: status === 503 ? "unavailable" : "unexpected-answer" }),
           );
         }),
+      ),
+
+    listWorkspaces: (token) =>
+      sendForWorkspaces(
+        workspacesPath,
+        { method: "GET", headers: bearer(token) },
+        decodeWorkspaceList,
+      ),
+
+    createWorkspace: (token, name) =>
+      sendForWorkspaces(
+        workspacesPath,
+        jsonRequest("POST", JSON.stringify({ name }), bearer(token)),
+        decodeWorkspace,
+      ),
+
+    renameWorkspace: (token, workspaceId, name) =>
+      sendForWorkspaces(
+        // The id is a UUID already; escaping keeps anything else inside one
+        // path segment.
+        workspacePath(encodeURIComponent(workspaceId)),
+        jsonRequest("PATCH", JSON.stringify({ name }), bearer(token)),
+        decodeWorkspace,
       ),
   });
 };

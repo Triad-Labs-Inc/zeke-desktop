@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writePrivateFile } from "../src/main/accounts/privateFile.ts";
+import { writePrivateFile } from "../src/main/privateFile.ts";
 
 // A known temporary name, so a test can put a file there first.
 vi.mock("node:crypto", async (importOriginal) => ({

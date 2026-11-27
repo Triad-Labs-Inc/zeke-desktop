@@ -1,5 +1,10 @@
-import { type AccountsView, desktopLinkScheme } from "@zeke/shared";
-import { type Duration, Effect, Layer, Schema } from "effect";
+import {
+  type AccountsView,
+  desktopLinkScheme,
+  WorkspaceName,
+  type WorkspaceRole,
+} from "@zeke/shared";
+import { type Duration, Effect, Layer, Option, Schema } from "effect";
 import { Buffer } from "node:buffer";
 import {
   Accounts,
@@ -15,7 +20,7 @@ import {
   TokenCipherFailed,
 } from "../src/main/accounts/AccountStore.ts";
 import { codeChallengeFor } from "../src/main/accounts/pkce.ts";
-import { ServerApi } from "../src/main/accounts/ServerApi.ts";
+import { ServerApi } from "../src/main/ServerApi.ts";
 import { readSignInCode, type SignInCodeContents } from "../src/main/accounts/signInCode.ts";
 
 /**
@@ -170,20 +175,44 @@ const ExchangeRequest = Schema.fromJsonString(
   Schema.Struct({ token: Schema.String, state: Schema.String, code_verifier: Schema.String }),
 );
 
+/** The body of a workspace create or rename. */
+const WorkspaceNameRequest = Schema.fromJsonString(Schema.Struct({ name: WorkspaceName }));
+
+/** A workspace on the fake server, with each member's role. */
+export interface FakeWorkspace {
+  readonly id: string;
+  name: string;
+  readonly roles: Map<string, WorkspaceRole>;
+}
+
 /**
  * A fake Zeke server behind `fetch`, with the behaviour of the real one's
  * routes: the Electron plugin's code exchange (one use, state and PKCE
- * checked), `GET /api/me` and `POST /api/auth/sign-out`.
+ * checked), `GET /api/me`, `POST /api/auth/sign-out`, and the workspace
+ * routes (list, create, rename by the owner).
  */
 export const makeFakeServer = () => {
   const codes = new Map<string, { state: string; codeChallenge: string; user: TestUser }>();
   const sessions = new Map<string, TestUser>();
   const requests: Array<RecordedRequest> = [];
+  const workspaces: Array<FakeWorkspace> = [];
   let tokenCount = 0;
   const server = {
     codes,
     sessions,
     requests,
+    workspaces,
+
+    /** Adds a workspace with `members`' roles; returns its id. */
+    addWorkspace(name: string, members: ReadonlyArray<readonly [TestUser, WorkspaceRole]>) {
+      const id = `00000000-0000-4000-8000-${String(workspaces.length + 1).padStart(12, "0")}`;
+      workspaces.push({
+        id,
+        name,
+        roles: new Map(members.map(([user, role]) => [user.id, role])),
+      });
+      return id;
+    },
     /** `unavailable`: answers 503. `down`: the request fails. */
     mode: "up" as "up" | "unavailable" | "down",
 
@@ -246,6 +275,60 @@ export const makeFakeServer = () => {
       if (bearer !== undefined) sessions.delete(bearer);
       return json(200, { success: true });
     }
+    if (url.pathname.startsWith("/api/workspaces")) {
+      const user = bearer === undefined ? undefined : sessions.get(bearer);
+      if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+      return answerWorkspaces(url.pathname, init, user, body, headers);
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  const workspaceOf = (workspace: FakeWorkspace, user: TestUser) => ({
+    _tag: "Workspace",
+    id: workspace.id,
+    name: workspace.name,
+    role: workspace.roles.get(user.id),
+  });
+
+  const answerWorkspaces = (
+    pathname: string,
+    init: RequestInit | undefined,
+    user: TestUser,
+    body: string | undefined,
+    headers: Record<string, string>,
+  ) => {
+    const name = () =>
+      headers["content-type"] === "application/json"
+        ? Schema.decodeUnknownOption(WorkspaceNameRequest)(body)
+        : Option.none();
+    if (pathname === "/api/workspaces" && init?.method === "GET") {
+      return json(200, {
+        _tag: "WorkspaceList",
+        workspaces: workspaces
+          .filter((workspace) => workspace.roles.has(user.id))
+          .map((workspace) => workspaceOf(workspace, user)),
+      });
+    }
+    if (pathname === "/api/workspaces" && init?.method === "POST") {
+      const request = name();
+      if (Option.isNone(request)) return json(400, { _tag: "InvalidWorkspaceRequest" });
+      const id = server.addWorkspace(request.value.name, [[user, "owner"]]);
+      const created = workspaces.find((workspace) => workspace.id === id);
+      return json(200, created === undefined ? {} : workspaceOf(created, user));
+    }
+    const workspace = workspaces.find(
+      (candidate) => pathname === `/api/workspaces/${candidate.id}` && candidate.roles.has(user.id),
+    );
+    if (init?.method === "PATCH") {
+      if (workspace === undefined) return json(404, { _tag: "WorkspaceNotFound" });
+      const request = name();
+      if (Option.isNone(request)) return json(400, { _tag: "InvalidWorkspaceRequest" });
+      if (workspace.roles.get(user.id) !== "owner") {
+        return json(403, { _tag: "WorkspaceActionNotAllowed" });
+      }
+      workspace.name = request.value.name;
+      return json(200, workspaceOf(workspace, user));
+    }
     return new Response("Not found", { status: 404 });
   };
 
@@ -279,14 +362,28 @@ export const makeFakeBrowser = () => {
   return Object.assign(browser, { layer });
 };
 
-/** Collects every view the window would have been sent. */
+/**
+ * Collects every view the window would have been sent. A test can set
+ * `pauseWhen` to hold one change in the middle of telling the window,
+ * until the returned promise settles, so another change can overtake it.
+ */
 export const makeFakeListener = () => {
   const views: Array<AccountsView> = [];
+  const listener = Object.assign(views, {
+    pauseWhen: undefined as ((view: AccountsView) => Promise<void> | undefined) | undefined,
+  });
   const layer = Layer.succeed(
     AccountsListener,
-    AccountsListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
+    AccountsListener.of({
+      changed: (view) =>
+        Effect.suspend(() => {
+          views.push(view);
+          const pause = listener.pauseWhen?.(view);
+          return pause === undefined ? Effect.void : Effect.promise(() => pause);
+        }),
+    }),
   );
-  return Object.assign(views, { layer });
+  return Object.assign(listener, { layer });
 };
 
 export interface TestWorld {
@@ -323,6 +420,44 @@ export const accountsLayer = (
       world.listener.layer,
     ]),
   );
+};
+
+/**
+ * Holds the requests `fetch` sends to `path` until `release` is called;
+ * each then gets the fake server's answer, or fails like a network error
+ * when `release("fail")` is used. Only the first `count` such requests are
+ * held (all of them by default), and with `token` only those that carry
+ * it. It works whenever it is called, because the fake server's `fetch`
+ * always goes through `server.answer`.
+ */
+export const holdRequests = (
+  world: TestWorld,
+  path: string,
+  { count = Number.POSITIVE_INFINITY, token }: { count?: number; token?: string } = {},
+) => {
+  const answering = world.server.answer;
+  const release = Promise.withResolvers<"answer" | "fail">();
+  let held = 0;
+  world.server.answer = async (input, init) => {
+    const bearer = new Headers(init?.headers).get("authorization");
+    if (
+      requestUrl(input).pathname !== path ||
+      held >= count ||
+      (token !== undefined && bearer !== `Bearer ${token}`)
+    ) {
+      return answering(input, init);
+    }
+    held += 1;
+    const how = await release.promise;
+    if (how === "fail") {
+      throw new TypeError("fetch failed");
+    }
+    return answering(input, init);
+  };
+  return {
+    release: (how: "answer" | "fail" = "answer") => release.resolve(how),
+    held: () => held,
+  };
 };
 
 /** Lets the fake server's promises and forked fibers run. */

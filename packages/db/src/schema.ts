@@ -1,5 +1,14 @@
-import { defineRelationsPart } from "drizzle-orm";
-import { boolean, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { defineRelationsPart, sql } from "drizzle-orm";
+import {
+  boolean,
+  check,
+  index,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uuid,
+} from "drizzle-orm/pg-core";
 
 /**
  * One row per service. `checkDatabase` (behind `GET /health`) only reads
@@ -139,3 +148,71 @@ export const authRelations = defineRelationsPart(authTables, (r) => ({
     user: r.one.users({ from: r.accounts.userId, to: r.users.id }),
   },
 }));
+
+// Our own tables. They answer which workspaces a person belongs to and what
+// they may do there. Every operation on them lives in `workspaces.ts`.
+
+/**
+ * The roles a member can have in a workspace. The `workspace_members` CHECK
+ * constraint allows exactly these, and `WorkspaceRole` in
+ * `packages/shared/src/Workspaces.ts` lists the same; change all three
+ * together.
+ */
+export const workspaceRoles = ["owner", "admin", "member", "guest"] as const;
+
+export type WorkspaceRole = (typeof workspaceRoles)[number];
+
+/**
+ * A team's space, like a Slack workspace. Every other row we store will
+ * belong to one.
+ *
+ * `created_by` is only a record of who made it. It is set to null when that
+ * person's user is deleted, so deleting a user never deletes a team's
+ * workspace. Who may do what is answered by `workspace_members`, never by
+ * this column.
+ */
+export const workspaces = pgTable("workspaces", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
+
+/**
+ * Who belongs to a workspace, and with which role. The primary key allows one
+ * row per person per workspace. Deleting the workspace or the user deletes
+ * the row.
+ */
+export const workspaceMembers = pgTable(
+  "workspace_members",
+  {
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role", { enum: workspaceRoles }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.userId] }),
+    // The primary key starts with the workspace, so listing one person's
+    // workspaces needs its own index.
+    index("workspace_members_user_id_idx").on(table.userId),
+    // The same list as `workspaceRoles` above and `WorkspaceRole` in
+    // `packages/shared/src/Workspaces.ts`; change all three together.
+    check(
+      "workspace_members_role_check",
+      sql`${table.role} in ('owner', 'admin', 'member', 'guest')`,
+    ),
+  ],
+);

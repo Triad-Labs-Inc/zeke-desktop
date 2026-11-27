@@ -23,7 +23,7 @@
     "plugins": [
       {
         "name": "@effect/language-service",
-        "allowedUnstableApis": ["@effect/vitest", "effect/http"]
+        "allowedUnstableApis": ["@effect/vitest", "effect/http", "effect/ByteSize"]
       }
     ]
   }

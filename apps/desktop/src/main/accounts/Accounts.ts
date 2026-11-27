@@ -21,7 +21,7 @@ import {
 } from "./accountChecks.ts";
 import { AccountStore, type Persisted, type StoredAccount } from "./AccountStore.ts";
 import { makeSignInSecrets, type SignInSecrets } from "./pkce.ts";
-import { ServerApi, type ServerUnreachable, SignInCodeRejected } from "./ServerApi.ts";
+import { ServerApi, type ServerUnreachable, SignInCodeRejected } from "../ServerApi.ts";
 import type { SignInCodeContents } from "./signInCode.ts";
 
 /**
@@ -167,6 +167,16 @@ export const afterFailedExchange = (
 
 type AccountWithToken = StoredAccount & { readonly token: string };
 
+/**
+ * An account the server confirmed this run, with its token. Only for other
+ * main-process services, such as the workspaces; it never reaches the
+ * window.
+ */
+export interface SignedInSession {
+  readonly accountId: string;
+  readonly token: string;
+}
+
 export class Accounts extends Context.Service<
   Accounts,
   {
@@ -181,6 +191,21 @@ export class Accounts extends Context.Service<
     signOut(accountId: string): Effect.Effect<void>;
     /** Shows a problem found outside this service, such as a bad paste. */
     showNotice(notice: string): Effect.Effect<void>;
+    /**
+     * Every account whose status is `signed-in`, with its token, in the
+     * accounts' order. A token that is still being checked, could not be
+     * checked, or answered for someone else is left out.
+     */
+    readonly signedInSessions: Effect.Effect<ReadonlyArray<SignedInSession>>;
+    /**
+     * Runs `follower` after every change, right after the window is told.
+     * For main-process services that follow the accounts, such as the
+     * workspaces, which `Accounts` must not depend on. Changes can finish
+     * in any order, so `follower` reads `view` and `signedInSessions`
+     * itself. It runs inside the change, so it must not wait for the
+     * server; it forks such work instead.
+     */
+    follow(follower: Effect.Effect<void>): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Accounts") {
   static readonly layer = (settings: AccountsSettings) =>
@@ -202,6 +227,7 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
       notice: null,
     });
     const checks = yield* Ref.make<AccountChecks>(noChecks);
+    const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
     // Starting, cancelling, finishing and expiring a sign-in run one at a time.
     const signInLock = yield* Semaphore.make(1);
 
@@ -224,7 +250,24 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
       };
     });
 
-    const publish = view.pipe(Effect.flatMap((current) => listener.changed(current)));
+    const publish = Effect.gen(function* () {
+      const current = yield* view;
+      yield* listener.changed(current);
+      for (const follower of yield* Ref.get(followers)) {
+        yield* follower;
+      }
+    });
+
+    const signedInSessions = Effect.gen(function* () {
+      const known = yield* Ref.get(checks);
+      const accounts = yield* store.accounts;
+      return accounts.flatMap((account): ReadonlyArray<SignedInSession> =>
+        account.token !== undefined &&
+        statusOf(known, account.token, serverAddress !== undefined) === "signed-in"
+          ? [{ accountId: account.id, token: account.token }]
+          : [],
+      );
+    });
 
     // Every change to the sign-in or to the checks goes through these, which
     // tell the window. (`modify…` returns a value, `update…` does not.) A
@@ -446,5 +489,7 @@ const makeAccounts = ({ build, serverAddress, pendingSignInLifetime }: AccountsS
       checkAccounts,
       signOut,
       showNotice: setNotice,
+      signedInSessions,
+      follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
     });
   });
