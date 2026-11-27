@@ -1,21 +1,28 @@
 import type { AccountsController } from "../lib/useAccounts.ts";
+import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { AccountsButton } from "./accounts.tsx";
 import { AppStatus } from "./app-status.tsx";
+import { JoinWithCodeRailButton } from "./join.tsx";
 import { CreateWorkspaceButton, WorkspaceRailList } from "./workspaces.tsx";
 
 /**
  * The narrow column on the far left: the Zeke mark on top, then the
- * workspaces and the button that creates one, and Accounts and App status
+ * workspaces, the buttons that create one and join one with a code, and
+ * Accounts and App status
  * at the bottom. A long list of workspaces scrolls; the bottom buttons stay
  * put.
  */
 export function Rail({
   accounts,
   workspaces,
+  pages,
+  onJoinWithCode,
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
+  pages: WorkspacePageController;
+  onJoinWithCode: () => void;
 }) {
   return (
     <aside
@@ -28,8 +35,11 @@ export function Rail({
       >
         Z
       </div>
-      <WorkspaceRailList accounts={accounts} workspaces={workspaces} />
-      <CreateWorkspaceButton accounts={accounts} workspaces={workspaces} />
+      <WorkspaceRailList accounts={accounts} workspaces={workspaces} pages={pages} />
+      <div className="flex flex-col items-center gap-1">
+        <CreateWorkspaceButton accounts={accounts} workspaces={workspaces} />
+        <JoinWithCodeRailButton accounts={accounts} onOpen={onJoinWithCode} />
+      </div>
       <div className="flex-1" />
       <AccountsButton accounts={accounts} />
       <AppStatus />

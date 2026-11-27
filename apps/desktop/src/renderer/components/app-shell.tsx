@@ -1,18 +1,51 @@
+import { useState } from "react";
 import { useAccounts } from "../lib/useAccounts.ts";
+import { useJoin } from "../lib/useJoin.ts";
+import { useMembers } from "../lib/useMembers.ts";
+import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
 import { useWorkspaces } from "../lib/useWorkspaces.ts";
+import { findSelectedEntry } from "../lib/workspaces.ts";
+import { JoinDialog } from "./join.tsx";
 import { MainArea } from "./main-area.tsx";
 import { Rail } from "./rail.tsx";
 import { Sidebar } from "./sidebar.tsx";
 
-/** The window's frame: rail, sidebar and main area side by side, filling the window. */
+/**
+ * The window's frame: rail, sidebar and main area side by side, filling the
+ * window, and the join dialog over them, which an invite link can open at
+ * any time.
+ */
 export function AppShell() {
   const accounts = useAccounts();
   const workspaces = useWorkspaces();
+  const members = useMembers();
+  const join = useJoin();
+  const pages = useWorkspacePage(findSelectedEntry(workspaces.view));
+  const [pastingInvite, setPastingInvite] = useState(false);
+  const pasteInvite = () => setPastingInvite(true);
   return (
     <div className="flex h-screen overflow-hidden">
-      <Rail accounts={accounts} workspaces={workspaces} />
-      <Sidebar workspaces={workspaces} />
-      <MainArea accounts={accounts} workspaces={workspaces} />
+      <Rail
+        accounts={accounts}
+        workspaces={workspaces}
+        pages={pages}
+        onJoinWithCode={pasteInvite}
+      />
+      <Sidebar workspaces={workspaces} pages={pages} />
+      <MainArea
+        accounts={accounts}
+        workspaces={workspaces}
+        members={members}
+        pages={pages}
+        onJoinWithCode={pasteInvite}
+      />
+      <JoinDialog
+        accounts={accounts}
+        workspaces={workspaces}
+        join={join}
+        pasting={pastingInvite}
+        onPastingChange={setPastingInvite}
+      />
     </div>
   );
 }

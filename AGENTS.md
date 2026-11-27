@@ -234,7 +234,10 @@ UI SDK traps:
 - Fonts are bundled, and `assetsInlineLimit` is 0, because the policy blocks
   remote fonts and `data:` fonts.
 - In jsdom tests, dialogs need the two small shims in `installDialogShims()`
-  in `test/fakeZeke.tsx`.
+  in `test/fakeZeke.tsx`. The select's list works there with the same shims.
+- An alert dialog's confirming button (`AlertDialogAction`) takes the call
+  as its `action`: the dialog stays open, the button pending, until the
+  returned Promise settles.
 
 ### Sign-in on the server
 
@@ -448,6 +451,12 @@ holds its rules as pure functions. `Join` holds the one pending invite.
   whatever server the link names. Answers carry the invite's number, so a
   late one never brings back a dismissed or replaced invite; a join that
   finishes after Dismiss still puts the workspace in the rail, unselected.
+- In the window, the page shown (home or Members) is remembered with the
+  workspace it was chosen for (`useWorkspacePage.ts`), so any change of
+  selection, leaving included, falls back to the home page by itself. The
+  members page draws a view only when it is about the workspace on screen,
+  and the members notice shows above every page, since it outlives its
+  workspace.
 - Locks: `Members` holds its follow lock only while it reads the selection
   and updates its own state, never while it calls `Workspaces`, whose
   changes run the follower and would wait for it.
@@ -495,8 +504,9 @@ UI SDK components (button, dialog, tooltip) were proven on 2026-11-26 in the
 built window under its Content Security Policy, in Chromium, in light and
 dark and from the keyboard. A maintainer saw the layout, the dark theme and the
 fonts in the real Electron window on macOS the same day; the dialog and
-tooltip there are still for a maintainer to confirm, and so is the radio group
-(`components/ui/radio-group.tsx`), which has run only in jsdom tests.
+tooltip there are still for a maintainer to confirm, and so are the radio
+group, the select and the alert dialog (`components/ui/radio-group.tsx`,
+`select.tsx`, `alert-dialog.tsx`), which have run only in jsdom tests.
 
 Sign-in from the desktop app through the browser and two accounts signed in
 at once were proven on macOS on 2026-11-26 with throwaway code. A real Google
@@ -511,9 +521,11 @@ the rail, the dialogs and the remembered selection file are for a maintainer
 to confirm on a Mac.
 
 The members panel, invite links and joining in the desktop app have run only
-in tests with a fake server and fakes for Electron: the invite link opening
-the app, the clipboard and `ZEKE_SERVER_URL` through a tunnel are for a
-maintainer to confirm, following `docs/operations/two-computer-test.md`.
+in tests with a fake server and fakes for Electron, and their screens (the
+members page, the invite links section and the join dialog) only in jsdom:
+the screens in a real window, the invite link opening the app, the clipboard
+and `ZEKE_SERVER_URL` through a tunnel are for a maintainer to confirm,
+following `docs/operations/two-computer-test.md`.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

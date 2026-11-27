@@ -1,15 +1,24 @@
+import { UsersRoundIcon } from "lucide-react";
 import { useRef } from "react";
+import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
+import { cn } from "../lib/utils.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { RenameWorkspaceButton } from "./workspaces.tsx";
 
 /**
  * The workspace's sidebar: the selected workspace's name, with Rename for
- * its owner. Channels come later, below it. When Rename's dialog closes
- * after its button has gone, the sidebar itself takes focus; see
- * `RenameWorkspaceButton` for the rest.
+ * its owner, and its pages: Members for now, channels later. When Rename's
+ * dialog closes after its button has gone, the sidebar itself takes focus;
+ * see `RenameWorkspaceButton` for the rest.
  */
-export function Sidebar({ workspaces }: { workspaces: WorkspacesController }) {
+export function Sidebar({
+  workspaces,
+  pages,
+}: {
+  workspaces: WorkspacesController;
+  pages: WorkspacePageController;
+}) {
   const selected = findSelectedEntry(workspaces.view);
   const ownedSelection = selected?.workspace.role === "owner" ? selected : undefined;
   const sidebar = useRef<HTMLElement>(null);
@@ -18,7 +27,7 @@ export function Sidebar({ workspaces }: { workspaces: WorkspacesController }) {
       ref={sidebar}
       aria-label="Workspace"
       tabIndex={-1}
-      className="flex w-[264px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar px-2 py-3.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+      className="flex w-[264px] shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar px-2 py-3.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
     >
       <div className="flex items-center gap-1 px-2">
         {selected === undefined ? (
@@ -37,6 +46,28 @@ export function Sidebar({ workspaces }: { workspaces: WorkspacesController }) {
           focusWhenGone={() => sidebar.current}
         />
       </div>
+      {selected === undefined ? null : (
+        <nav aria-label="Workspace pages">
+          <ul className="flex flex-col gap-0.5">
+            <li>
+              <button
+                type="button"
+                aria-current={pages.page === "members" ? "page" : undefined}
+                onClick={() => pages.show("members")}
+                className={cn(
+                  "flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-sidebar-foreground hover:bg-sidebar-accent",
+                  "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                  "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium",
+                  "[&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
+                )}
+              >
+                <UsersRoundIcon aria-hidden="true" />
+                Members
+              </button>
+            </li>
+          </ul>
+        </nav>
+      )}
     </aside>
   );
 }

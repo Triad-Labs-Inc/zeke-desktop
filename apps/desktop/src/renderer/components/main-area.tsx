@@ -1,6 +1,10 @@
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
+import type { MembersController } from "../lib/useMembers.ts";
+import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
+import { MembersPage } from "./members.tsx";
+import { Notice } from "./notice.tsx";
 import { SignInPanel } from "./sign-in.tsx";
 import { Button } from "./ui/button.tsx";
 import { createWorkspaceDescription, CreateWorkspaceForm } from "./workspace-form.tsx";
@@ -9,8 +13,10 @@ import { createWorkspaceDescription, CreateWorkspaceForm } from "./workspace-for
  * The main column: a header with the page title, and the page itself:
  *
  * 1. no usable account: sign-in;
- * 2. a workspace selected: its (empty, for now) page;
- * 3. no workspace at all, and every list loaded: "Create a workspace";
+ * 2. a workspace selected: its members page, or its (empty, for now) home
+ *    page;
+ * 3. no workspace at all, and every list loaded: "Create a workspace", and
+ *    "Join with a code";
  * 4. lists still loading: a quiet line saying so;
  * 5. no workspace known, and a list whose account the server has not
  *    confirmed: why, and "Try again";
@@ -21,25 +27,50 @@ import { createWorkspaceDescription, CreateWorkspaceForm } from "./workspace-for
 export function MainArea({
   accounts,
   workspaces,
+  members,
+  pages,
+  onJoinWithCode,
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
+  members: MembersController;
+  pages: WorkspacePageController;
+  onJoinWithCode: () => void;
 }) {
   const selected = findSelectedEntry(workspaces.view);
+  const signedIn = accounts.view !== undefined && hasUsableAccount(accounts.view);
+  const notice = signedIn ? <Notice text={members.notice} /> : null;
+  if (signedIn && selected !== undefined && pages.page === "members") {
+    return (
+      <main className="flex min-w-0 flex-1 flex-col bg-background">
+        <Header title="Members" />
+        <div className="flex-1 overflow-y-auto px-6 py-6">
+          <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
+            {notice}
+            <MembersPage entry={selected} members={members} />
+          </div>
+        </div>
+      </main>
+    );
+  }
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
-      <header className="flex h-12 shrink-0 items-center border-b px-6">
-        <h1
-          title={selected?.workspace.name}
-          className="truncate font-display text-base/5 font-bold"
-        >
-          {selected?.workspace.name ?? "Zeke"}
-        </h1>
-      </header>
-      <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-        <Page accounts={accounts} workspaces={workspaces} />
+      <Header title={selected?.workspace.name ?? "Zeke"} />
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+        {notice}
+        <Page accounts={accounts} workspaces={workspaces} onJoinWithCode={onJoinWithCode} />
       </div>
     </main>
+  );
+}
+
+function Header({ title }: { title: string }) {
+  return (
+    <header className="flex h-12 shrink-0 items-center border-b px-6">
+      <h1 title={title} className="truncate font-display text-base/5 font-bold">
+        {title}
+      </h1>
+    </header>
   );
 }
 
@@ -68,9 +99,11 @@ const couldNotLoad = "Zeke could not load your workspaces.";
 function Page({
   accounts,
   workspaces,
+  onJoinWithCode,
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
+  onJoinWithCode: () => void;
 }) {
   if (accounts.view === undefined) {
     // The first answer is on its way; nothing to say yet.
@@ -104,6 +137,12 @@ function Page({
         </h2>
         <p className="text-muted-foreground">{createWorkspaceDescription}</p>
         <CreateWorkspaceForm accounts={accounts} workspaces={workspaces} />
+        <p className="border-t pt-4 text-muted-foreground">
+          Have an invite?{" "}
+          <Button variant="link" className="h-auto p-0 text-[14px]/[22px]" onClick={onJoinWithCode}>
+            Join with a code
+          </Button>
+        </p>
       </section>
     );
   }

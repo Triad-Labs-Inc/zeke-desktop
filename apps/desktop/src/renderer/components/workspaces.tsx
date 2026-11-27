@@ -1,6 +1,7 @@
 import { PencilIcon, PlusIcon } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
 import { type AccountsController, hasUsableAccount, signedInAccounts } from "../lib/useAccounts.ts";
+import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
 import {
@@ -35,10 +36,14 @@ interface Controllers {
 
 /**
  * The rail's workspaces: every signed-in account's together, one square
- * each with the name's first letter. Clicking one shows it. The list
- * scrolls inside the rail when it is long.
+ * each with the name's first letter. Clicking one shows its home page. The
+ * list scrolls inside the rail when it is long.
  */
-export function WorkspaceRailList({ accounts, workspaces }: Controllers) {
+export function WorkspaceRailList({
+  accounts,
+  workspaces,
+  pages,
+}: Controllers & { pages: WorkspacePageController }) {
   const entries = allWorkspaces(workspaces.view);
   const selected = findSelectedEntry(workspaces.view);
   // With several accounts, the tooltip also says which account a workspace
@@ -64,6 +69,7 @@ export function WorkspaceRailList({ accounts, workspaces }: Controllers) {
                   : undefined
               }
               workspaces={workspaces}
+              pages={pages}
             />
           </li>
         ))}
@@ -77,11 +83,13 @@ function WorkspaceSquare({
   selected,
   email,
   workspaces,
+  pages,
 }: {
   entry: AccountWorkspace;
   selected: boolean;
   email: string | undefined;
   workspaces: WorkspacesController;
+  pages: WorkspacePageController;
 }) {
   const { accountId, workspace } = entry;
   return (
@@ -99,9 +107,11 @@ function WorkspaceSquare({
                 ? "bg-sidebar-primary text-sidebar-primary-foreground ring-2 ring-sidebar-primary ring-offset-2 ring-offset-sidebar hover:bg-sidebar-primary hover:text-sidebar-primary-foreground"
                 : "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent/70",
             )}
-            onClick={() =>
-              workspaces.act(() => window.zeke.selectWorkspace(accountId, workspace.id))
-            }
+            onClick={() => {
+              // Clicking the workspace on screen goes back to its home page.
+              pages.show("home");
+              return workspaces.act(() => window.zeke.selectWorkspace(accountId, workspace.id));
+            }}
           />
         }
       >
