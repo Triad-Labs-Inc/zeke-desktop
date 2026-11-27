@@ -1,8 +1,7 @@
-import type { AccountsViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
+import type { WorkspacesViewEncoded } from "@zeke/shared";
 
 /** A workspace as the window's view lists it. */
 export type ListedWorkspace = WorkspacesViewEncoded["accounts"][number]["workspaces"][number];
-export type Account = AccountsViewEncoded["accounts"][number];
 
 /** A workspace with the account it is reached through. */
 export interface AccountWorkspace {
@@ -39,9 +38,4 @@ export function findSelectedEntry(
     (entry) =>
       entry.accountId === selected.accountId && entry.workspace.id === selected.workspaceId,
   );
-}
-
-/** The accounts that can create a workspace now: the server confirmed them. */
-export function signedInAccounts(view: AccountsViewEncoded | undefined): Array<Account> {
-  return (view?.accounts ?? []).filter((account) => account.status === "signed-in");
 }

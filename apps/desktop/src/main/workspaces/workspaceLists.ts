@@ -22,8 +22,9 @@ import type { SignedInSession } from "../accounts/Accounts.ts";
  * - An entry's `session` is the account's signed-in token as last followed
  *   (see `followAccounts`). A load starts, and a create or rename answer
  *   applies, only for that token: an answer from a token the account no
- *   longer holds changes nothing, because the load that followed the change
- *   already covers it.
+ *   longer holds is not put into the list. The load that followed the
+ *   change may have been answered before the server acted, so `Workspaces`
+ *   then loads the list again with the account's current token.
  * - Only the latest load of an account counts: an answer applies while the
  *   account's `load` is still that load's number. A new session, an account
  *   leaving `signed-in`, a sign-out or a removal moves `load` on or deletes
@@ -41,7 +42,7 @@ import type { SignedInSession } from "../accounts/Accounts.ts";
  * A list's status as stored. `unconfirmed` is not one: the window's status
  * is computed from this and the account (see `viewStatus`).
  */
-export type StoredListStatus = Exclude<WorkspaceListStatus, "unconfirmed">;
+type StoredListStatus = Exclude<WorkspaceListStatus, "unconfirmed">;
 
 export interface AccountList {
   readonly status: StoredListStatus;
@@ -73,7 +74,7 @@ export interface StartedLoad {
 }
 
 /** What a load's answer was. `refused`: the server answered 401. */
-export type LoadOutcome =
+type LoadOutcome =
   | { readonly kind: "loaded"; readonly workspaces: ReadonlyArray<WorkspaceView> }
   | { readonly kind: "failed" }
   | { readonly kind: "refused" };
@@ -269,7 +270,7 @@ export interface PutResult {
  * token: the account signed out, left `signed-in` or moved to another token
  * meanwhile.
  */
-const putAnswer = (
+const putIntoList = (
   lists: WorkspaceLists,
   session: SignedInSession,
   change: (workspaces: ReadonlyArray<WorkspaceView>) => ReadonlyArray<WorkspaceView> | undefined,
@@ -306,7 +307,7 @@ export const addCreatedWorkspace = (
   session: SignedInSession,
   workspace: WorkspaceView,
 ) =>
-  putAnswer(lists, session, (workspaces) =>
+  putIntoList(lists, session, (workspaces) =>
     isIn(workspaces, workspace) ? replaceById(workspaces, workspace) : [...workspaces, workspace],
   );
 
@@ -321,7 +322,7 @@ export const replaceRenamedWorkspace = (
   session: SignedInSession,
   workspace: WorkspaceView,
 ) =>
-  putAnswer(lists, session, (workspaces) =>
+  putIntoList(lists, session, (workspaces) =>
     isIn(workspaces, workspace) ? replaceById(workspaces, workspace) : undefined,
   );
 

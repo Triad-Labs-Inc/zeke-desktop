@@ -145,9 +145,6 @@ const jsonRequest = (
   body,
 });
 
-const jsonPost = (body: string, headers: Record<string, string> = {}) =>
-  jsonRequest("POST", body, headers);
-
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 
 /**
@@ -245,7 +242,8 @@ const makeServerApi = ({
         // the verifier.
         const { status, body } = yield* send(
           desktopCodeExchangePath,
-          jsonPost(
+          jsonRequest(
+            "POST",
             JSON.stringify({
               token: code.identifier,
               state: code.state,
@@ -290,7 +288,7 @@ const makeServerApi = ({
       }),
 
     signOut: (token) =>
-      send(signOutPath, jsonPost("{}", bearer(token))).pipe(
+      send(signOutPath, jsonRequest("POST", "{}", bearer(token))).pipe(
         Effect.flatMap(({ status }) => {
           // 401: the session had already ended, which is what we wanted.
           // Known limit: Better Auth answers 200 even when deleting the

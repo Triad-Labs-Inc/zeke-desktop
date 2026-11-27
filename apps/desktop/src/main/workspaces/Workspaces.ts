@@ -246,6 +246,11 @@ const makeWorkspaces = Effect.gen(function* () {
    * and starts the load that replaces one still out. Returns whether it was
    * put: not when the account signed out, left `signed-in` or moved to
    * another token meanwhile, nor when `put` found nothing to change.
+   *
+   * When the account moved to another token, the answer is not put, but the
+   * newer token's load may have been answered before the server acted, so
+   * the list is loaded again with the account's current session, if it has
+   * one.
    */
   const putAnswer = (
     session: SignedInSession,
@@ -253,9 +258,15 @@ const makeWorkspaces = Effect.gen(function* () {
     put: typeof addCreatedWorkspace,
   ) =>
     Effect.gen(function* () {
-      const notPut: PutResult = { applied: false, started: [] };
-      const { applied, started } = yield* withAccounts((state, _accountsView, sessions) =>
-        stillSignedIn(sessions, session) ? put(state, session, toView(workspace)) : [notPut, state],
+      const { applied, started } = yield* withAccounts(
+        (state, _accountsView, sessions): readonly [PutResult, WorkspaceLists] => {
+          if (stillSignedIn(sessions, session)) {
+            return put(state, session, toView(workspace));
+          }
+          const current = sessions.filter((candidate) => candidate.accountId === session.accountId);
+          const [reloads, next] = startLoads(state, current);
+          return [{ applied: false, started: reloads }, next];
+        },
       );
       yield* Effect.forkIn(runLoads(started), scope);
       return applied;

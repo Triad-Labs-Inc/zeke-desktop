@@ -84,10 +84,11 @@ A pnpm workspace run by Turborepo.
   `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
   accounts, `src/main/workspaces` their workspaces and the remembered
   selection. What both use sits directly in `src/main`: `ServerApi.ts`, the
-  server calls; `appPage.ts`, which page and frame may call the main process;
-  and `appWindows.ts`, the Electron side of that and of sending to the
-  window. See "Sign-in in the desktop app" and "Workspaces in the desktop
-  app" below.
+  server calls; `privateFile.ts`, which writes a file only this user can
+  read; `appPage.ts`, which page and frame may call the main process; and
+  `appWindows.ts`, which reads Electron's real frames for that sender check
+  and sends views to the window. See "Sign-in in the desktop app" and
+  "Workspaces in the desktop app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -360,9 +361,9 @@ holds its rules, and their reasons, as pure functions.
   from the lists and the remembered pair. `workspace-selection.json` in the
   user-data folder is written only when the person selects or creates, so an
   outage at start-up cannot overwrite the remembered choice.
-- `electron` stays out of `src/main/workspaces`: the push to the window goes
-  through `sendToAppWindows` in `src/main/appWindows.ts`, and the selection
-  file needs only Node.
+- In `src/main/workspaces`, only `electronServices.ts` reaches Electron,
+  through `sendToAppWindows` in `src/main/appWindows.ts`; the selection file
+  needs only Node. The rest runs in tests with fakes.
 
 ### Guests
 

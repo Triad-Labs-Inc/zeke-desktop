@@ -1,8 +1,8 @@
 import { workspaceNameMaxLength } from "@zeke/shared/workspaceNames";
 import { type FormEvent, useId, useState } from "react";
-import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
+import { type AccountsController, hasUsableAccount, signedInAccounts } from "../lib/useAccounts.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
-import { findSelectedEntry, signedInAccounts } from "../lib/workspaces.ts";
+import { findSelectedEntry } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";

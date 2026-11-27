@@ -33,7 +33,7 @@ const decodeRename = Schema.decodeUnknownOption(
 const decodeSelect = Schema.decodeUnknownOption(
   Schema.Struct({ accountId: AccountId, workspaceId: WorkspaceId }),
 );
-// Trims the spaces around the name, then checks its length.
+// Trims the spaces around the name, then checks its length and its characters.
 const decodeName = Schema.decodeUnknownOption(WorkspaceName);
 
 const refused = (what: string) =>

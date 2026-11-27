@@ -674,41 +674,58 @@ describe("Create and rename", () => {
     }),
   );
 
-  it.effect("a create answered after the token was replaced is left to the new token's load", () =>
+  it.effect("a create answered after the token was replaced shows once the list loads again", () =>
     Effect.gen(function* () {
-      const { world, adaToken } = signedInWorld();
-      const workspacesWorld = makeWorkspacesWorld();
-      const view = yield* run(world, workspacesWorld, (workspaces, accounts) =>
-        Effect.gen(function* () {
-          const answer = holdAnswer(world, "POST");
-          const creating = yield* Effect.forkChild(workspaces.create(ada.id, "Babbage"));
-          yield* waitForWorkspaces(() => answer.held() === 1);
+      // The server creates the workspace either before the new token's load
+      // is answered, so that load sees it, or only after.
+      for (const order of ["created before the new load", "created after the new load"]) {
+        const { world, adaToken } = signedInWorld();
+        const workspacesWorld = makeWorkspacesWorld();
+        const view = yield* run(world, workspacesWorld, (workspaces, accounts) =>
+          Effect.gen(function* () {
+            const answer =
+              order === "created before the new load"
+                ? holdAnswer(world, "POST")
+                : holdRequests(world, "/api/workspaces", { count: 1, token: adaToken });
+            const creating = yield* Effect.forkChild(workspaces.create(ada.id, "Babbage"));
+            yield* waitForWorkspaces(() => answer.held() === 1);
 
-          // Ada signs in again meanwhile; the new token's load already
-          // sees the workspace the server created.
-          yield* signIn(world, accounts, ada);
-          const newToken = newestToken(world, ada);
-          yield* waitForWorkspaces(
-            (current) =>
-              workspaceBearers(world).includes(`Bearer ${newToken}`) && noneLoading(current),
-          );
-          const loadsBefore = workspaceBearers(world).length;
+            // Ada signs in again meanwhile, and the new token's list loads.
+            yield* signIn(world, accounts, ada);
+            const newToken = newestToken(world, ada);
+            yield* waitForWorkspaces(
+              (current) =>
+                workspaceBearers(world).includes(`Bearer ${newToken}`) && noneLoading(current),
+            );
+            const loadsBefore = workspaceBearers(world).length;
 
-          answer.release();
-          yield* Fiber.join(creating);
-          yield* letBackgroundWorkRun;
-          assert.notInclude(workspaceBearers(world).slice(loadsBefore), `Bearer ${adaToken}`);
-          return yield* workspaces.view;
-        }),
-      );
-      assert.deepStrictEqual(
-        view.accounts[0]?.workspaces.map((workspace) => workspace.name),
-        ["Analytical Engine", "Babbage"],
-      );
-      assert.isNull(view.notice);
-      // The answer came for a token the account no longer holds, so it is
-      // not taken as the person's choice.
-      assert.strictEqual(workspacesWorld.selection.writes, 0);
+            if (order === "created after the new load") {
+              // The server accepted the old token before the new sign-in
+              // ended its session, and creates the workspace only now.
+              world.server.sessions.set(adaToken, ada);
+            }
+            answer.release();
+            yield* Fiber.join(creating);
+            yield* letBackgroundWorkRun;
+            // Nothing was sent with the token Accounts has forgotten.
+            assert.notInclude(
+              workspaceBearers(world).slice(loadsBefore),
+              `Bearer ${adaToken}`,
+              order,
+            );
+            return yield* workspaces.view;
+          }),
+        );
+        assert.deepStrictEqual(
+          view.accounts[0]?.workspaces.map((workspace) => workspace.name),
+          ["Analytical Engine", "Babbage"],
+          order,
+        );
+        assert.isNull(view.notice, order);
+        // The answer came for a token the account no longer holds, so it is
+        // not taken as the person's choice.
+        assert.strictEqual(workspacesWorld.selection.writes, 0, order);
+      }
     }),
   );
 

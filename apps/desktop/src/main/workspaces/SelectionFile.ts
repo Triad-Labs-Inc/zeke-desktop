@@ -1,7 +1,7 @@
 import { AccountId, WorkspaceId, type WorkspaceSelection } from "@zeke/shared";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { readFile } from "node:fs/promises";
-import { writePrivateFile } from "../accounts/privateFile.ts";
+import { writePrivateFile } from "../privateFile.ts";
 
 /**
  * The small file that remembers which workspace the person chose, so the

@@ -8,7 +8,7 @@ import { open, rename, rm } from "node:fs/promises";
  *
  * The temporary file has a new random name and is created exclusively
  * (`wx`): a file or symbolic link already at that path makes the write
- * fail, so the token file can neither inherit an older file's looser mode
+ * fail, so the file can neither inherit an older file's looser mode
  * nor be written through a link to somewhere else. Mode 0600 applies
  * because the file is new.
  */

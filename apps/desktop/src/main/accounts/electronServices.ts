@@ -13,7 +13,7 @@ import {
   TokenCipher,
   TokenCipherFailed,
 } from "./AccountStore.ts";
-import { writePrivateFile } from "./privateFile.ts";
+import { writePrivateFile } from "../privateFile.ts";
 
 /**
  * The Electron and Node implementations of the accounts services. This

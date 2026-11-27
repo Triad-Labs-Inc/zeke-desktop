@@ -13,8 +13,8 @@ import { Context, Duration, Effect } from "effect";
 import type { SignedInUser } from "./Auth.ts";
 
 /**
- * A slow database is reported as unavailable rather than holding the request
- * open, as `DatabaseHealth` does.
+ * A slow database is reported as unavailable after this timeout, the same
+ * way `DatabaseHealth` reports one.
  */
 const queryTimeout = Duration.seconds(10);
 

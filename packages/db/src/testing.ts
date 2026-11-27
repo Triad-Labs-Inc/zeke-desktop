@@ -1,5 +1,6 @@
 // For tests only: `@zeke/db/testing`. Never import this from `apps/server/src`
-// or `apps/desktop`; a lint rule refuses it in the server's source.
+// or `apps/desktop`; a lint rule refuses it in the server's source, and the
+// desktop app is covered because it cannot depend on `@zeke/db` at all.
 //
 // These functions write what no shipped operation writes yet: they delete
 // workspaces and add members with any role. Tests use them to set up cases

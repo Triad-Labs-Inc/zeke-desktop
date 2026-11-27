@@ -1,6 +1,6 @@
 import { PencilIcon, PlusIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
-import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
+import { type AccountsController, hasUsableAccount, signedInAccounts } from "../lib/useAccounts.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
 import {
@@ -8,7 +8,6 @@ import {
   allWorkspaces,
   findSelectedEntry,
   initialOf,
-  signedInAccounts,
 } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
@@ -164,7 +163,12 @@ export function CreateWorkspaceButton({ accounts, workspaces }: Controllers) {
   );
 }
 
-/** The sidebar's Rename button and its dialog, for the workspace's owner. */
+/**
+ * The sidebar's Rename button and its dialog, for the workspace's owner.
+ * The dialog renames the workspace it was opened for, even if another one
+ * is selected while it is open, for example after a failed Save reloads
+ * the list.
+ */
 export function RenameWorkspaceButton({
   entry,
   workspaces,
@@ -173,13 +177,19 @@ export function RenameWorkspaceButton({
   workspaces: WorkspacesController;
 }) {
   const [open, setOpen] = useState(false);
+  const [target, setTarget] = useState({
+    accountId: entry.accountId,
+    workspaceId: entry.workspace.id,
+  });
   const [name, setName] = useState(entry.workspace.name);
   const [submitted, setSubmitted] = useState(false);
   const [pending, setPending] = useState(false);
 
   const changeOpen = (next: boolean) => {
     if (next) {
-      // Each opening starts from the current name, with no old problem shown.
+      // Each opening is for the workspace on screen, starts from its
+      // current name, and shows no old problem.
+      setTarget({ accountId: entry.accountId, workspaceId: entry.workspace.id });
       setName(entry.workspace.name);
       setSubmitted(false);
     }
@@ -194,7 +204,7 @@ export function RenameWorkspaceButton({
     setSubmitted(true);
     setPending(true);
     const renamed = await workspaces.act(() =>
-      window.zeke.renameWorkspace(entry.accountId, entry.workspace.id, name),
+      window.zeke.renameWorkspace(target.accountId, target.workspaceId, name),
     );
     setPending(false);
     if (renamed) {
