@@ -13,6 +13,7 @@ import {
   NotAWorkspaceMember,
   removeWorkspaceMember,
   setGuestAccessEnd,
+  type WorkspaceMember,
   WorkspaceMemberNotFound,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
@@ -368,6 +369,44 @@ describe("the member operations across workspaces", () => {
           );
           assert.strictEqual((yield* storedRow(team.workspaceId, team.member))?.role, "member");
           assert.strictEqual((yield* storedRow(team.workspaceId, team.admin))?.role, "admin");
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** Every change to another person, by `actor` to `target`. */
+const everyChange = (actor: WorkspaceMember, target: string) => [
+  changeMemberRole(actor, target, "guest"),
+  setGuestAccessEnd(actor, target, null),
+  removeWorkspaceMember(actor, target),
+];
+
+describe("a target user id Postgres cannot hold", () => {
+  it.live(
+    "matches nobody, like an unknown id, without failing the query",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          for (const target of ["\u0000", "a\u0000b", `${team.member}\u0000`]) {
+            for (const userId of [team.member, team.guest]) {
+              for (const change of everyChange(yield* team.memberOf(userId), target)) {
+                assert.instanceOf(yield* Effect.flip(change), WorkspaceRoleNotAllowed);
+              }
+            }
+            for (const change of everyChange(yield* team.memberOf(team.owner), target)) {
+              assert.instanceOf(yield* Effect.flip(change), WorkspaceMemberNotFound);
+            }
+          }
+
+          // An acting person removed meanwhile is still refused first.
+          const staleAdmin = yield* team.memberOf(team.admin);
+          yield* removeWorkspaceMember(yield* team.memberOf(team.owner), team.admin);
+          for (const change of everyChange(staleAdmin, "a\u0000b")) {
+            assert.instanceOf(yield* Effect.flip(change), NotAWorkspaceMember);
+          }
+          assert.strictEqual((yield* storedRow(team.workspaceId, team.member))?.role, "member");
         }),
       ),
     timeout,

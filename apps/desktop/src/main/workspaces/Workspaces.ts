@@ -384,7 +384,7 @@ export class Workspaces extends Context.Service<
     /**
      * Puts a workspace the person just joined with `session` into its
      * account's list, and with `andSelect`, selects and remembers it, as a
-     * create does. For the members and invites services.
+     * create does. For the `Join` service.
      */
     joined(session: SignedInSession, workspace: Workspace, andSelect: boolean): Effect.Effect<void>;
     /**

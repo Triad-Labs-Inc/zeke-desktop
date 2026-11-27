@@ -219,8 +219,13 @@ describe("previewing and accepting an invite", () => {
             });
 
           const revoked = yield* newLink("member");
+          // The invite id is read percent-decoded: every character escaped still names it.
+          const escapedId = revoked.id.replaceAll(
+            /./g,
+            (character) => `%${character.charCodeAt(0).toString(16).padStart(2, "0")}`,
+          );
           const revokedResponse = yield* team.fetch(
-            workspaceInvitePath(team.workspaceId, revoked.id),
+            `${workspaceInvitesPath(team.workspaceId)}/${escapedId}`,
             { method: "DELETE", headers: jsonHeaders(team.grace.token) },
           );
           assert.deepStrictEqual((yield* expectJson(revokedResponse, 200, InviteList)).invites, []);

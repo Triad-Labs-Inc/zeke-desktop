@@ -11,8 +11,9 @@ import { Config, Schema } from "effect";
  * `@zeke/shared` (`http://localhost:1337`, on the port `Server.ts` pins),
  * the address registered with Google and the default public origin. To
  * reach it from another computer through a tunnel, start it with
- * `ZEKE_PUBLIC_URL` set to the tunnel's address (see `docs/operations/two-computer-test.md`). Only
- * the Worker with a database reads it, so a deployed stage needs nothing.
+ * `ZEKE_PUBLIC_URL` set to the tunnel's address (see
+ * `docs/operations/two-computer-test.md`). Only the Worker with a database
+ * reads it, so a deployed stage needs nothing.
  */
 
 /** The name of the setting that overrides `localServerOrigin`. */

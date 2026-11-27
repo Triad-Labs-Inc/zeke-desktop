@@ -65,7 +65,7 @@ const invalidCodeRequest = new InvalidWorkspaceRequest({
 });
 
 /** The fields of an invite, as the `Invite` Schema's values. */
-const inviteFields = (invite: WorkspaceInviteDetails) => ({
+const toInviteFields = (invite: WorkspaceInviteDetails) => ({
   id: invite.id,
   role: invite.role,
   createdAt: DateTime.fromDateUnsafe(invite.createdAt),
@@ -77,7 +77,7 @@ const inviteFields = (invite: WorkspaceInviteDetails) => ({
 
 const toInvite = (invite: WorkspaceInviteDetails): Invite => ({
   _tag: "Invite",
-  ...inviteFields(invite),
+  ...toInviteFields(invite),
 });
 
 const inviteListResponse = (invites: ReadonlyArray<WorkspaceInviteDetails>) =>
@@ -103,7 +103,7 @@ export const createInvite = (rawWorkspaceId: string) =>
         body.guestAccessEndsAt == null ? null : DateTime.toDate(body.guestAccessEndsAt),
     });
     return yield* encodeCreatedInvite(
-      { _tag: "CreatedInvite", ...inviteFields(invite), link },
+      { _tag: "CreatedInvite", ...toInviteFields(invite), link },
       privateResponse,
     );
   });

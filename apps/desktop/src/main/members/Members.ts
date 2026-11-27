@@ -24,10 +24,12 @@ import {
   finishLoad,
   followSelection,
   isOnScreen,
+  isPickableEndDay,
   isTarget,
   type MembersState,
   membersForView,
   noMembers,
+  pickableEndYears,
   replaceMember,
   shareableInviteLink,
   type StartedMembersLoad,
@@ -76,6 +78,7 @@ export const notices = {
   memberGone: "That person is no longer in this workspace.",
   inviteGone: "That invite link is no longer valid.",
   dateHasPassed: "Pick an end date that has not passed yet.",
+  dateOutOfRange: `Pick an end date between the years ${pickableEndYears.first} and ${pickableEndYears.last}.`,
   notDone: "Zeke could not do that. Try again.",
   notCopied: "Zeke could not copy the link. Select it and copy it yourself.",
   noLongerIn: (workspaceName: string) => `You are no longer in ${workspaceName}.`,
@@ -343,13 +346,17 @@ const makeMembers = ({ build }: MembersSettings) =>
         );
 
     /**
-     * The end of the picked day, or `undefined` after saying it has passed.
-     * The server checks again with its own clock.
+     * The end of the picked day, or `undefined` after saying it is out of
+     * range or has passed. The server checks again with its own clock.
      */
     const accessEnd = (day: CalendarDate | null) =>
       Effect.gen(function* () {
         if (day === null) {
           return null;
+        }
+        if (!isPickableEndDay(day)) {
+          yield* setNotice(notices.dateOutOfRange);
+          return undefined;
         }
         const endsAt = endOfLocalDay(day);
         if (DateTime.toEpochMillis(endsAt) <= (yield* Clock.currentTimeMillis)) {

@@ -220,9 +220,24 @@ export const shareableInviteLink = (link: string, build: DesktopBuild) => {
 };
 
 /**
+ * The years a guest's end day may fall in. Outside them `endOfLocalDay`
+ * goes wrong: `new Date(year, …)` reads years 0 to 99 as 1900 to 1999, and
+ * the end of a day in 9999 west of UTC is already in UTC year 10000, which
+ * the shared date Schema refuses.
+ */
+export const pickableEndYears = { first: 1000, last: 9998 } as const;
+
+/** Whether `day` falls in {@link pickableEndYears}. */
+export const isPickableEndDay = (day: CalendarDate) => {
+  const year = Number(day.slice(0, 4));
+  return year >= pickableEndYears.first && year <= pickableEndYears.last;
+};
+
+/**
  * The instant a guest's access ends for a day the window picked: the end
  * of that day (23:59:59.999) in this computer's local time zone. See
- * `CalendarDate` in `@zeke/shared`.
+ * `CalendarDate` in `@zeke/shared`. Only for a day {@link isPickableEndDay}
+ * accepts.
  */
 export const endOfLocalDay = (day: CalendarDate): DateTime.Utc => {
   const [year = 0, month = 0, date = 0] = day.split("-").map(Number);

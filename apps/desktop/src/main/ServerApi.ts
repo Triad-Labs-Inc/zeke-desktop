@@ -10,6 +10,7 @@ import {
   desktopCodeExchangePath,
   type GrantableRole,
   InvalidWorkspaceRequest,
+  InviteCodeRequest,
   InviteList,
   InviteNotFound,
   InvitePreview,
@@ -93,6 +94,7 @@ const decodeInvitePreview = Schema.decodeUnknownEffect(InvitePreview);
 const decodeAcceptedInvite = Schema.decodeUnknownEffect(AcceptedInvite);
 const encodeChangeMember = Schema.encodeEffect(ChangeMemberRequest);
 const encodeCreateInvite = Schema.encodeEffect(CreateInviteRequest);
+const encodeInviteCode = Schema.encodeEffect(InviteCodeRequest);
 
 /**
  * The server answers 404 for a workspace, a member and an invite link that
@@ -439,11 +441,20 @@ const makeServerApi = ({
    */
   const sendForInviteCode = <A>(
     path: string,
-    init: RequestOptions,
+    code: string,
+    headers: Record<string, string>,
     decode: (body: unknown) => Effect.Effect<A, unknown>,
   ) =>
     Effect.gen(function* () {
-      const { status, body } = yield* send(path, init);
+      // A code that does not encode is not a code, which the server would
+      // answer with a 400, so it fails the same way without being sent.
+      const requestBody = yield* encodeInviteCode({ code }).pipe(
+        Effect.mapError(() => new InviteNotFound({ message: "No such invite." })),
+      );
+      const { status, body } = yield* send(
+        path,
+        jsonRequest("POST", JSON.stringify(requestBody), headers),
+      );
       if (status === 200) {
         return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
       }
@@ -631,20 +642,12 @@ const makeServerApi = ({
       ),
 
     previewInvite: (code) =>
-      sendForInviteCode(
-        invitePreviewPath,
-        jsonRequest("POST", JSON.stringify({ code })),
-        decodeInvitePreview,
-      ).pipe(
+      sendForInviteCode(invitePreviewPath, code, {}, decodeInvitePreview).pipe(
         // The preview needs no sign-in, so a 401 from it makes no sense.
         Effect.catchTag("NotSignedIn", () => Effect.fail(unexpectedAnswer)),
       ),
 
     acceptInvite: (token, code) =>
-      sendForInviteCode(
-        acceptInvitePath,
-        jsonRequest("POST", JSON.stringify({ code }), bearer(token)),
-        decodeAcceptedInvite,
-      ),
+      sendForInviteCode(acceptInvitePath, code, bearer(token), decodeAcceptedInvite),
   });
 };

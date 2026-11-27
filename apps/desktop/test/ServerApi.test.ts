@@ -614,6 +614,22 @@ describe("ServerApi invite calls", () => {
     }),
   );
 
+  it.effect("answer a code that does not encode as not found, without a request", () =>
+    Effect.gen(function* () {
+      const { server } = membersServer();
+      const failures = yield* withFetch(server.fetch, (api) =>
+        Effect.all([
+          api.previewInvite(" code ").pipe(Effect.flip),
+          api.acceptInvite("token", "").pipe(Effect.flip),
+        ]),
+      );
+      for (const failure of failures) {
+        assert.deepInclude(failure, { _tag: "InviteNotFound" });
+      }
+      assert.strictEqual(server.requests.length, 0);
+    }),
+  );
+
   it.effect.each([
     [404, "InviteNotFound", "InviteNotFound"],
     [400, "InviteNotFound", "InviteNotFound"],

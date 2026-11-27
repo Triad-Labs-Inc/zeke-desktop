@@ -54,7 +54,7 @@ const toMember = (member: WorkspaceMemberDetails): Member => ({
   joinedAt: DateTime.fromDateUnsafe(member.joinedAt),
 });
 
-/** The members of `member`'s workspace, as a response. */
+/** A workspace's members, as a response. */
 const memberListResponse = (members: ReadonlyArray<WorkspaceMemberDetails>) =>
   encodeMemberList({ _tag: "MemberList", members: members.map(toMember) }, privateResponse);
 

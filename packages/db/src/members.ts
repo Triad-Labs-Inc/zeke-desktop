@@ -7,6 +7,7 @@ import {
   canSetGuestAccessEnd,
 } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, sql } from "drizzle-orm";
+import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -69,13 +70,18 @@ const memberDetailsColumns = {
   joinedAt: workspaceMembers.createdAt,
 };
 
+/** Member rows with their person's details, on the database or inside a transaction. */
+const selectMemberDetails = (db: EffectPgDatabase | Transaction) =>
+  db
+    .select(memberDetailsColumns)
+    .from(workspaceMembers)
+    .innerJoin(users, eq(users.id, workspaceMembers.userId))
+    .$dynamic();
+
 /** One person's details, read inside a write after it changed them. */
 const readMemberDetails = (tx: Transaction, workspaceId: string, userId: string) =>
   Effect.gen(function* () {
-    const [row] = yield* tx
-      .select(memberDetailsColumns)
-      .from(workspaceMembers)
-      .innerJoin(users, eq(users.id, workspaceMembers.userId))
+    const [row] = yield* selectMemberDetails(tx)
       .where(
         and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)),
       )
@@ -138,10 +144,7 @@ export const listWorkspaceMembers = (
     }
     const drizzle = drizzleOf(yield* Database);
     return yield* (
-      drizzle
-        .select(memberDetailsColumns)
-        .from(workspaceMembers)
-        .innerJoin(users, eq(users.id, workspaceMembers.userId))
+      selectMemberDetails(drizzle)
         .where(eq(workspaceMembers.workspaceId, member.workspaceId))
         // The user id breaks ties between people who joined in the same instant.
         .orderBy(roleOrder, asc(workspaceMembers.createdAt), asc(workspaceMembers.userId))

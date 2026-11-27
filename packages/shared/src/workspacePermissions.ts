@@ -127,7 +127,7 @@ export const canSetGuestAccessEnd = (input: {
 export const canLeaveWorkspace = (role: WorkspaceRole) => role !== "owner";
 
 /**
- * Whether this role may add agents to the workspace. Guests may not. There
- * are no agents yet; this records the rule for when agents arrive.
+ * Whether this role may add agents to the workspace: guests may not. It is
+ * recorded ahead of use on purpose, before agents exist.
  */
 export const canAddAgents = (role: WorkspaceRole) => role !== "guest";

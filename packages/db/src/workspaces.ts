@@ -213,13 +213,22 @@ export const findWorkspaceMember = (input: {
  * write to the same rows waits, so what this reads stays true until the
  * transaction commits. A person with no row is simply missing from the
  * result. See the lock order above.
+ *
+ * A user id with a NUL character matches nobody and is left out without
+ * being sent: Postgres text cannot hold NUL and would fail the whole
+ * statement, which would read as a database outage. Such an id can arrive
+ * in a request path, as `%00`.
  */
 export const lockMemberRows = (
   tx: Transaction,
   workspaceId: string,
   userIds: ReadonlyArray<string>,
-) =>
-  tx
+) => {
+  const storableUserIds = userIds.filter((userId) => !userId.includes("\u0000"));
+  if (storableUserIds.length === 0) {
+    return Effect.succeed([]);
+  }
+  return tx
     .select({
       userId: workspaceMembers.userId,
       role: workspaceMembers.role,
@@ -227,11 +236,15 @@ export const lockMemberRows = (
     })
     .from(workspaceMembers)
     .where(
-      and(eq(workspaceMembers.workspaceId, workspaceId), inArray(workspaceMembers.userId, userIds)),
+      and(
+        eq(workspaceMembers.workspaceId, workspaceId),
+        inArray(workspaceMembers.userId, storableUserIds),
+      ),
     )
     .orderBy(asc(workspaceMembers.userId))
     .for("update")
     .pipe(Effect.mapError(toDatabaseError));
+};
 
 /**
  * The re-check every write starts with. `member` was read earlier in the

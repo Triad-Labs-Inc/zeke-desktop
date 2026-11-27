@@ -5,6 +5,7 @@ import {
   endOfLocalDay,
   finishLoad,
   followSelection,
+  isPickableEndDay,
   membersForView,
   noMembers,
   shareableInviteLink,
@@ -114,6 +115,22 @@ describe("shareableInviteLink", () => {
 
   it("is unchanged from an installed build", () => {
     expect(shareableInviteLink(link, "installed")).toBe(link);
+  });
+});
+
+describe("isPickableEndDay", () => {
+  it("accepts the years 1000 through 9998 and nothing beyond", () => {
+    expect(isPickableEndDay("1000-01-01")).toBe(true);
+    expect(isPickableEndDay("9998-12-31")).toBe(true);
+    expect(isPickableEndDay("0999-12-31")).toBe(false);
+    expect(isPickableEndDay("0050-06-01")).toBe(false);
+    expect(isPickableEndDay("9999-01-01")).toBe(false);
+  });
+
+  it("keeps every accepted day in the year it names", () => {
+    for (const day of ["1000-01-01", "9998-12-31"] as const) {
+      expect(DateTime.toDate(endOfLocalDay(day)).getFullYear()).toBe(Number(day.slice(0, 4)));
+    }
   });
 });
 

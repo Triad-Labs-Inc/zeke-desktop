@@ -84,7 +84,11 @@ export class Members extends Context.Service<
     ) => Effect.Effect<void, WorkspaceNotFound | WorkspaceActionNotAllowed | WorkspacesUnavailable>;
   }
 >()("@zeke/server/Members") {
-  /** For a server without a database. Every call answers 503. */
+  /**
+   * For a server without a database. Every call answers 503 with the
+   * workspaces' answer: every member route asks `Workspaces.memberOf` first,
+   * which already answers that on such a server.
+   */
   static readonly unavailable = Members.of({
     list: () => Effect.fail(workspacesUnavailable),
     changeRole: () => Effect.fail(workspacesUnavailable),

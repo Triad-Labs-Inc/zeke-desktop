@@ -17,9 +17,11 @@ import {
   workspaceInvitePath,
   workspaceInvitesPath,
 } from "@zeke/shared";
-import { DateTime, Effect } from "effect";
+import { DateTime, Effect, Logger } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../src/Auth.ts";
+import { authFromBetterAuth } from "../src/betterAuth.ts";
+import { Members } from "../src/Members.ts";
 import { makeSignInServer, makeTestFetch, type TestSession } from "./testBetterAuth.ts";
 import {
   bearer,
@@ -248,6 +250,56 @@ describe("the user id in a member path", () => {
             404,
             MemberNotFound,
           );
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** A role change, an end date change and a removal, as `token`. */
+const everyChange = (token: string): ReadonlyArray<RequestInit> => [
+  jsonRequest("PATCH", token, { role: "guest" }),
+  jsonRequest("PATCH", token, { accessEndsAt: null }),
+  { method: "DELETE", headers: jsonHeaders(token) },
+];
+
+describe("a user id with a NUL character in a member path", () => {
+  it.live(
+    "matches no one: 403 for a member or guest, 404 for the owner, and no failed query",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const logLines: Array<string> = [];
+          const collectLogs = Logger.make((options) => {
+            logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
+          });
+          const withLogs = Effect.provide(Logger.layer([collectLogs]));
+          const members = Members.of({
+            list: (member) => team.members.list(member).pipe(withLogs),
+            changeRole: (member, userId, role) =>
+              team.members.changeRole(member, userId, role).pipe(withLogs),
+            setAccessEnd: (member, userId, endsAt) =>
+              team.members.setAccessEnd(member, userId, endsAt).pipe(withLogs),
+            remove: (member, userId) => team.members.remove(member, userId).pipe(withLogs),
+            leave: (member) => team.members.leave(member).pipe(withLogs),
+          });
+          const fetch = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+            workspaces: team.workspaces,
+            members,
+          });
+
+          for (const segment of ["%00", "a%00b"]) {
+            const path = `${workspaceMembersPath(team.workspaceId)}/${segment}`;
+            for (const session of [team.linus, team.mary]) {
+              for (const init of everyChange(session.token)) {
+                yield* expectJson(yield* fetch(path, init), 403, WorkspaceActionNotAllowed);
+              }
+            }
+            for (const init of everyChange(team.ada.token)) {
+              yield* expectJson(yield* fetch(path, init), 404, MemberNotFound);
+            }
+          }
+          assert.deepStrictEqual(logLines, []);
         }),
       ),
     timeout,

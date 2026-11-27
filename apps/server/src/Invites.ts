@@ -39,7 +39,11 @@ export const inviteNotFound = new InviteNotFound({
   message: deadInviteSentence,
 });
 
-/** The answer of every invite call on a server without a database. */
+/**
+ * The answer of every invite call on a server without a database. Only the
+ * preview, which needs no sign-in and names no workspace, shows it: the
+ * other routes stop earlier, at sign-in or at `Workspaces.memberOf`.
+ */
 const invitesUnavailable = new WorkspacesUnavailable({
   message: "Invites are not available on this server right now.",
 });

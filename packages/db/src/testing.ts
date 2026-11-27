@@ -50,7 +50,8 @@ export const addWorkspaceMemberForTests = (input: {
 
 /**
  * Moves the expiry of every invite link of a workspace into the past. For
- * tests only: links expire on their own after seven days.
+ * tests only: links expire on their own `inviteLifetimeDays` after they
+ * are created.
  */
 export const expireWorkspaceInvitesForTests = (
   workspaceId: string,

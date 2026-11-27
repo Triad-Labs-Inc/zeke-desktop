@@ -430,8 +430,8 @@ holds its rules, and their reasons, as pure functions.
 - The selection is a pair of account and workspace, since one workspace can
   later be reachable from two accounts. What the view reports is computed
   from the lists and the remembered pair. `workspace-selection.json` is
-  written only when the person selects or creates, so an outage at start-up
-  cannot overwrite the remembered choice.
+  written only when the person selects, creates or joins, so an outage at
+  start-up cannot overwrite the remembered choice.
 - In `src/main/workspaces`, only `electronServices.ts` reaches Electron,
   through `sendToAppWindows` in `src/main/appWindows.ts`; the selection file
   needs only Node. The rest runs in tests with fakes.

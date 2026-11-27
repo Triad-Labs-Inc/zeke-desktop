@@ -105,8 +105,9 @@ export type JoinChannel = (typeof joinChannels)[number];
  * What the preload script exposes to the window as `window.zeke`. Account
  * calls answer with the whole `AccountsView`, workspace calls with the
  * whole `WorkspacesView`, members calls with the whole `MembersView` and
- * join calls with the whole `JoinView`; none ever holds a token or an
- * invite code. Problems arrive in the view's `notice`.
+ * join calls with the whole `JoinView`. None ever holds a token, and none
+ * holds an invite code except the `MembersView`'s one link just created.
+ * Problems arrive in the view's `notice`.
  *
  * Every members call that changes something names the workspace it acts
  * on, as the view's `workspace.accountId` and `workspace.workspaceId`; it

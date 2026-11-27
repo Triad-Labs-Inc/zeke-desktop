@@ -258,6 +258,25 @@ describe("Changing people", () => {
     }),
   );
 
+  it.effect("refuses a day outside the pickable years without asking the server", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      for (const day of ["9999-12-31", "0099-06-01"]) {
+        const view = yield* run(world, (members) =>
+          Effect.gen(function* () {
+            yield* members.setGuestAccessEnd(ada.id, engine, linus.id, day);
+            return yield* members.view;
+          }),
+        );
+        assert.strictEqual(view.notice, notices.dateOutOfRange, day);
+      }
+      assert.deepStrictEqual(
+        requestsTo(world, "PATCH", `/api/workspaces/${engine}/members/${linus.id}`),
+        [],
+      );
+    }),
+  );
+
   it.effect("says a date has passed when the server's clock says so", () =>
     Effect.gen(function* () {
       const { world, engine } = adaWorld();

@@ -78,9 +78,10 @@ const renameWorkspace = (rawWorkspaceId: string) =>
   });
 
 /**
- * A path segment as the client meant it: user ids are written with
- * `encodeURIComponent`. A segment that is not valid percent-encoding stays
- * as it is; it then matches no one.
+ * A path segment as the client meant it: member user ids and invite ids are
+ * written with `encodeURIComponent` (`workspaceMemberPath` and
+ * `workspaceInvitePath`). A segment that is not valid percent-encoding stays
+ * as it is; it then matches nothing.
  */
 const decodeSegment = (segment: string) => {
   try {
@@ -125,7 +126,8 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
       if (method === "POST") return answerFailures(createInvite(workspaceId));
       return undefined;
     }
-    return method === "DELETE" ? answerFailures(revokeInvite(workspaceId, item)) : undefined;
+    const inviteId = decodeSegment(item);
+    return method === "DELETE" ? answerFailures(revokeInvite(workspaceId, inviteId)) : undefined;
   }
   return undefined;
 };
