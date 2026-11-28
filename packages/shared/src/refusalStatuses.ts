@@ -3,7 +3,8 @@
  * (the error classes are beside the routes' Schemas). The server's
  * `routeFailures` takes each refusal's status from here, and the desktop
  * app counts an answer as a refusal only with this status and this tag
- * together, so the two cannot drift apart.
+ * together: the statuses are written once, here, and both sides read
+ * them.
  */
 export const refusalStatuses = {
   InvalidWorkspaceRequest: 400,

@@ -347,10 +347,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   grants.
 - Success is 200, not 201: the desktop app reads a success's body only
   from a 200. A refusal (400, 403, 404, 409) must carry its tagged JSON
-  body (`routeFailures` in `src/jsonRoutes.ts`, with the statuses of
-  `refusalStatuses` in `packages/shared`), or the app takes it for a
-  proxy's page, an unexpected answer (`failureFor` in the desktop
-  `ServerApi.ts`).
+  body (`routeFailures`, statuses in `refusalStatuses`): without it the
+  desktop app treats the answer as a proxy's page.
 
 ### Invites and roles on the server
 
@@ -782,9 +780,10 @@ account with an explicit state). The traps that cross files:
 ### Live delivery in the desktop app
 
 `Live` (`src/main/live`) holds one WebSocket per confirmed account (see
-the first trap) per workspace in the rail; each file's header says its part. It follows
-`Workspaces` and `Channels` and calls `Channels`, `Members`, `Messages`
-and `Workspaces`; none of them depends on it. The traps:
+the first trap) per workspace in the rail; each file's header says its
+part. It follows `Workspaces` and `Channels` and calls `Channels`,
+`Members`, `Messages` and `Workspaces`; none of them depends on it. The
+traps:
 
 - An account checked again after the server confirmed it this run keeps
   its connections until the check answers (`Accounts.liveSessions`,
@@ -897,11 +896,13 @@ Each file's header has the details; the traps:
   for a passing reason, not tried again for a minute); busy, locked, a
   full disk or an input/output error skips the call and keeps the file
   (logged at most once a minute). A cache folder it cannot both list and
-  search (no permission) skips every call the same way, checked before
-  anything touches the folder (`checkCacheFolder`): the cache is off for
-  the run, nothing is deleted or reduced, and each queue there stays
-  unread, so nothing sends; a file in the folder's place counts as no
-  folder. SQLite may roll a transaction back by
+  search (no permission) skips every call the same way while it stays
+  so, checked before anything touches the folder (`checkCacheFolder`):
+  nothing is deleted or reduced, and each queue there stays unread, so
+  nothing sends. Every call checks again, so the cache comes back once
+  the folder can be used; only start-up's clean-up is not run again
+  that run. A file in the folder's place counts as no folder. SQLite
+  may roll a transaction back by
   itself on such errors, so `inTransaction` rolls back only one still
   open and always rethrows the first error: a failed `ROLLBACK` reads as
   SQLITE_ERROR, which would throw the file away. A page of messages read

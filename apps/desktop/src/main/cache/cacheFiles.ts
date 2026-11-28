@@ -87,6 +87,9 @@ import path from "node:path";
  *   it in recovery or in a sweep: it only renames the account's file to a
  *   kept name (checking the layout before writing anything) and builds a
  *   new one. Only signing out or Remove deletes it.
+ *
+ * A folder that cannot be listed and searched: start-up and every call
+ * leave every file as it is ({@link checkCacheFolder}).
  */
 
 /** The folder inside the storage folder that holds the cache files. */
@@ -232,8 +235,10 @@ const isNoFolder = (error: unknown) =>
  * list (mode 0000), `existsSync` says no for files that are there, so
  * without it a call would miss an older queue and start a new file, or
  * `prepareCacheFile` would set the mode back and send a newer message
- * first. So the cache is off for the run instead: the caller skips the
- * call, and the queue stays unread.
+ * first. So the cache is off while the folder stays so instead: the
+ * caller skips the call, and the queue stays unread. Every call checks
+ * again, so the cache comes back once the folder can be used; only
+ * start-up's clean-up (`keepOnlyAccounts`) is not run again that run.
  */
 export const checkCacheFolder = (folder: string) => {
   let isFolder: boolean;

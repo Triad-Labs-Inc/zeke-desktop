@@ -60,7 +60,10 @@ const run = <A, E>(
     return yield* use(yield* Join, yield* Workspaces, yield* Accounts);
   }).pipe(Effect.provide(joinLayer(world, makeWorkspacesWorld(), { accounts })));
 
-/** Answers `path` with `status` (a 404 with the server's tag, any other an empty JSON body), and every other request as usual. */
+/**
+ * Answers `path` with `status` (a 404 with the server's tag, any other an
+ * empty JSON body), and every other request as usual.
+ */
 const answerWith = (world: TestWorld, path: string, status: number) => {
   const answering = world.server.answer;
   world.server.answer = async (input, init) =>

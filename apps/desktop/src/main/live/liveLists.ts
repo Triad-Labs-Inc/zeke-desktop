@@ -41,8 +41,8 @@ import type { SignedInSession } from "../accounts/Accounts.ts";
  *   used again by itself (`refusedTokens`): `Accounts`, the one place that
  *   drops a token, checks it again, and if the server confirms it the
  *   connection would otherwise reconnect, be refused again, and loop when
- *   the server disagrees with itself. Only the
- *   window's refresh (when it gets focus) uses it again.
+ *   the server disagrees with itself. Only the window's refresh (when it
+ *   gets focus) uses it again.
  * - Presence is what the room said last: the latest `Hello` snapshot,
  *   which replaces everything known (the room sends one when the socket
  *   opens and again after every passed check, so a lost change is put

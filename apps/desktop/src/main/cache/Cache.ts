@@ -471,6 +471,9 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       }
       // A folder that cannot be listed and searched: no call touches it,
       // so the queue stays unread and nothing sends (`checkCacheFolder`).
+      // It is checked on every call, so a folder that stops being usable
+      // mid-run turns the cache off too, and one that becomes usable
+      // again turns it back on.
       const usable = attempt(() => checkCacheFolder(folder));
       if (!usable.ok) {
         problems.passing = usable.error;
@@ -1304,8 +1307,9 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           // A folder that is there but cannot be listed and searched (no
           // permission) may hold files: nothing is deleted, and every call
           // on an account's file is skipped while it stays so (`connect`),
-          // so the cache is off for the run, each queue there stays unread
-          // and nothing sends.
+          // so each queue there stays unread and nothing sends. Calls use
+          // the folder again once it can be used, but this clean-up is not
+          // run again that run.
           const listed = attempt(() => {
             checkCacheFolder(folder);
             return accountFileNamesIn(folder);
@@ -1473,9 +1477,10 @@ export class Cache extends Context.Service<
     /**
      * Whether the account's file may hold unsent messages this run has
      * not read yet (it was busy, the cache folder cannot be listed and
-     * searched, or its account is forgotten and not cleared): its queue in memory is not the whole queue. Sending waits
-     * meanwhile, so the older messages go first, and the window does not
-     * say there is nothing unsent.
+     * searched, or its account is forgotten and not cleared): its queue
+     * in memory is not the whole queue. Sending waits meanwhile, so the
+     * older messages go first, and the window does not say there is
+     * nothing unsent.
      *
      * Only the account's own file counts. A kept file that is busy while
      * its queue is carried over (`QueueKeeper.settle`) does not stop

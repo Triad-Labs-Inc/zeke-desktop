@@ -240,8 +240,8 @@ export const MessagesView = Schema.TaggedStruct("MessagesView", {
   /**
    * The accounts whose unsent messages could not be read from this
    * computer yet (their file was busy, or the cache folder could not be
-   * read): the counts above may miss some of
-   * theirs, so a warning before signing out cannot say there are none.
+   * read): the counts above may miss some of theirs, so a warning before
+   * signing out cannot say there are none.
    */
   uncheckedAccounts: Schema.Array(Schema.String),
   /**

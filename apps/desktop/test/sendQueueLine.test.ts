@@ -108,6 +108,14 @@ describe("the line about the send queue", () => {
     });
   });
 
+  it("says messages wait, without promising they send, while Zeke can neither read nor save them", () => {
+    const view = { ...channelView([row("a", "Hi")], "reading"), savedOnComputer: false };
+    expect(sendQueueLine(view, [])).toEqual({
+      kind: "not-saved",
+      text: "Zeke cannot read or save unsent messages on this computer right now, so messages wait until it can. Keep Zeke open.",
+    });
+  });
+
   it("counts what signing out or leaving would delete, and words the warning", () => {
     const counts = [count("general", 1, 1), count("design", 2), count("x", 4, 0, "grace")];
     expect(unsentCountOf(counts, "ada")).toBe(4);
