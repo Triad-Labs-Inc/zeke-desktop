@@ -168,7 +168,7 @@ describe("The join dialog", () => {
   });
 
   it("says why when the app talks to no server, and offers no retry", async () => {
-    const problem = "This copy of Zeke has no server to sign in to yet.";
+    const problem = "This copy of Zeke has no server to sign in to.";
     stubZeke({
       view: oneAccount,
       workspaces: engineSelected,

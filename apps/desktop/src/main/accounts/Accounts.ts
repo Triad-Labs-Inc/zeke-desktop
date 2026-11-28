@@ -106,7 +106,7 @@ export const defaultPendingSignInLifetime = Duration.minutes(10);
 
 /** What people read when something goes wrong. No token, code or detail. */
 export const notices = {
-  noServer: "This copy of Zeke has no server to sign in to yet.",
+  noServer: "This copy of Zeke has no server to sign in to.",
   browserNotOpened: "Zeke could not open your browser. Try again.",
   notWaiting: "Zeke was not waiting for a sign-in. Choose Sign in with Google to start again.",
   expired: "The sign-in took too long. Choose Sign in with Google to start again.",

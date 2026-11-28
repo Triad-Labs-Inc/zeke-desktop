@@ -116,7 +116,7 @@ describe("Sign-in in the main area", () => {
     render(<App />);
     const button = await screen.findByRole("button", { name: "Sign in with Google" });
     expect(button.hasAttribute("disabled") || button.hasAttribute("data-disabled")).toBe(true);
-    expect(screen.getByText("This copy of Zeke has no server to sign in to yet.")).toBeTruthy();
+    expect(screen.getByText("This copy of Zeke has no server to sign in to.")).toBeTruthy();
     expect(screen.getByText(/cannot keep your sign-ins safely/)).toBeTruthy();
   });
 

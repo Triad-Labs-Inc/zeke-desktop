@@ -13,12 +13,13 @@ import { type AppLink, findAppLink, readAppLink } from "./readAppLink.ts";
  *
  * How a link arrives differs per system:
  *
- * - macOS sends `open-url` to the running app. macOS only lets an app claim
- *   schemes in its `Info.plist`, which a packaged build gets from its
- *   packager settings. A development run registers the running Electron
- *   bundle for `zeke-desktop-dev` (proven on macOS); if the link still
- *   does not arrive, the sign-in page shows a code to paste, and the
- *   invite page shows the invite code.
+ * - macOS sends `open-url` to the running app, also to one the link has
+ *   just started. macOS only lets an app claim schemes in its `Info.plist`,
+ *   which an installed build gets from `protocols` in `electron-builder.ts`.
+ *   A development run registers the running Electron bundle for
+ *   `zeke-desktop-dev` (proven on macOS); if the link still does not
+ *   arrive, the sign-in page shows a code to paste, and the invite page
+ *   shows the invite code.
  * - Windows and Linux start a second copy of the app with the link as an
  *   argument. The single-instance lock makes that copy quit, and this copy
  *   gets its command line through `second-instance`. When the app was not
