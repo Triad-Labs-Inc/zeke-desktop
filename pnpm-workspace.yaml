@@ -7,3 +7,6 @@ allowBuilds:
   # Cloudflare's local Workers runtime, used by `alchemy dev`. Its script
   # checks the platform binary and fetches it from npm if it is missing.
   workerd: true
+  # Pulled in by electron-builder for Windows Squirrel installers. Its script
+  # only copies a Windows 7-Zip executable; the macOS build never uses it.
+  electron-winstaller: false

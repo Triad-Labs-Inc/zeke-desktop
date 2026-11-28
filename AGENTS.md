@@ -126,13 +126,17 @@ A pnpm workspace run by Turborepo.
   `appLinks.ts`, which receives the app's links from the operating system,
   and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
   file only this user can read; `appPage.ts`, which page and frame may call
-  the main process; and `appWindows.ts`, which reads Electron's real frames
-  for that sender check and sends views to the window. See "Sign-in in the
+  the main process; `appWindows.ts`, which reads Electron's real frames
+  for that sender check and sends views to the window; `appIdentity.ts`,
+  the bundle id and the installed app's name; and `appMenu.ts`, the
+  installed app's menu. See "Sign-in in the
   desktop app", "Workspaces in the desktop app", "Members and invites in
   the desktop app", "Channels in the desktop app", "Messages in the
   desktop app", "Sending offline in the desktop app", "Live delivery in
-  the desktop app" and "The local cache in the desktop app" below. `scripts/` holds the Electron check and the
-  cache benchmark (see Commands).
+  the desktop app" and "The local cache in the desktop app" below. `scripts/` holds the Electron check, the
+  cache benchmark and the packaged app's checks (see Commands).
+  `electron-builder.ts` packages the macOS app, with `build/` (its icon
+  and entitlements); see `docs/operations/packaged-app.md`.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below. The messages
@@ -178,8 +182,12 @@ A pnpm workspace run by Turborepo.
   Cloudflare resources such as Hyperdrive stay in the server and the Stack.
 
 Workspace packages export TypeScript source, not builds. Whatever bundles
-them must include them: see `bundledWorkspacePackages` in
-`apps/desktop/electron.vite.config.ts`.
+them must include them: the desktop main process and preload bundle every
+dependency (`externalizeDeps: false` in
+`apps/desktop/electron.vite.config.ts`), so the packaged app ships `out/`
+and no `node_modules`, and the desktop app's dependencies are all
+`devDependencies`, since electron-builder would copy any `dependencies`
+into the app.
 
 ## Commands
 
@@ -220,6 +228,10 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   one channel of a million messages in one run (`--messages`,
   `--channels`, `--huge`). Not in CI; run it after changing a cache
   statement.
+- `pnpm --filter @zeke/desktop dist`: on a Mac, build the ad-hoc signed
+  DMGs, one per chip, in `apps/desktop/dist/` (`dist:dir`: the apps only).
+  Not run on every push; the Packaged app workflow runs it when started
+  by hand. See `docs/operations/packaged-app.md`.
 
 ## Non-negotiable design decisions
 
@@ -737,8 +749,9 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   It must pass the server's own rule for `ZEKE_PUBLIC_URL`
   (`packages/shared/src/serverOrigins.ts`); a value that does not leaves the
   app with no server and a notice saying why, never with `localhost` in its
-  place. An installed build ignores it and has no server yet: point it at
-  `productionServerOrigin` once production answers.
+  place. An installed build ignores it: it talks to
+  `productionServerOrigin` and nothing else, so it cannot be pointed
+  elsewhere at all.
   `serverAddress.ts` is the one place that decides. The address never comes
   from the window, a link or pasted text.
 - `accounts.json`, `workspace-selection.json`, `channel-selection.json`
@@ -747,6 +760,10 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   would drop it. The build's own server keeps them in the user-data folder;
   any other origin gets `servers/<hash>` there (`serverAddress.ts`). A run
   with no server sends no token anywhere.
+- Never put `productName` in `apps/desktop/package.json`: it names the
+  data folder and Keychain item, so a development run would share the
+  installed app's (`installedAppName` in `src/main/appIdentity.ts` says
+  why).
 - Link listeners are registered before `app.whenReady()`, because macOS can
   deliver `open-url` during start-up, and `safeStorage` works only after it,
   so early codes wait. The window opens before the saved accounts load,
@@ -761,8 +778,9 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`
   and `members`; those of `workspaces`, `channels`, `messages`, `live` and
-  `invites` reach it through `appWindows.ts`. The rest of the main process
-  code runs in tests with fakes, so keep Electron calls there.
+  `invites` reach it through `appWindows.ts`; `appMenu.ts` imports only its
+  types. The rest of the main process code runs in tests with fakes, so
+  keep Electron calls there.
 
 ### Workspaces in the desktop app
 
@@ -1321,6 +1339,17 @@ New message, Message beside a person, the conversation page with Add
 people and Hide, and history lines) only in jsdom: the screens, presence
 dots and the whole flow against a real server in a real Electron window
 are for a maintainer to confirm on a Mac.
+
+The packaged macOS app was built by the Packaged app workflow on an Apple
+silicon macOS runner (2026-11-28): both DMGs, the contents check
+(`scripts/packaged-app-check.ts`) on both apps, and, for the arm64 app,
+the ad-hoc signature, starting with the asar fuses on, its lock in its own
+folder, macOS handing it `zeke-desktop://` links, and such a link reaching
+the running app's code. The Intel app has not been started.
+Opening a downloaded build past Gatekeeper, a link that starts the app
+cold, the Keychain prompt and the menu are for a maintainer to confirm on
+a Mac, and so is a real sign-in from the installed app against production
+(`docs/operations/production-deploy.md`).
 
 CI proves, inside the real Electron 45 binary on Linux, that the local
 cache's own tests pass under Electron's Node, that `node:sqlite` loads in

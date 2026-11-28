@@ -1,5 +1,10 @@
+import { serverOriginProblem } from "@zeke/shared";
 import { describe, expect, it } from "vitest";
-import { serverAddressFor, storageFolderFor } from "../src/main/accounts/serverAddress.ts";
+import {
+  installedServerAddress,
+  serverAddressFor,
+  storageFolderFor,
+} from "../src/main/accounts/serverAddress.ts";
 
 const tunnel = "https://zeke-test.trycloudflare.com";
 
@@ -36,14 +41,29 @@ describe("serverAddressFor", () => {
     expect(choice.problem).toContain("Zeke is not talking to any server.");
   });
 
-  it("ignores ZEKE_SERVER_URL in an installed build", () => {
-    for (const value of [tunnel, "not an address"]) {
-      expect(serverAddressFor("installed", { ZEKE_SERVER_URL: value })).toEqual({
-        address: undefined,
-        problem: undefined,
-        storageFolder: "",
-      });
+  it("talks to production in an installed build, whatever the environment says", () => {
+    const production = {
+      address: "https://work.zeke.so",
+      problem: undefined,
+      storageFolder: "",
+    };
+    expect(serverAddressFor("installed", {})).toEqual(production);
+    for (const value of [
+      "",
+      tunnel,
+      "http://localhost:1337",
+      "not an address",
+      "https://work.zeke.so.attacker.example",
+    ]) {
+      expect(serverAddressFor("installed", { ZEKE_SERVER_URL: value })).toEqual(production);
     }
+    expect(
+      serverAddressFor("installed", { ZEKE_SERVER_URL: tunnel, ZEKE_PUBLIC_URL: tunnel }),
+    ).toEqual(production);
+  });
+
+  it("has a production address that passes the rule for a server's address", () => {
+    expect(serverOriginProblem("installedServerAddress", installedServerAddress)).toBeUndefined();
   });
 });
 

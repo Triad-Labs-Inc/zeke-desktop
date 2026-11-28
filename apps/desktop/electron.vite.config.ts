@@ -4,10 +4,6 @@ import { defineConfig } from "electron-vite";
 import { resolve } from "node:path";
 import type { Plugin } from "vite";
 
-// Workspace packages ship TypeScript source, so they are bundled rather than
-// left as runtime imports like other dependencies.
-const bundledWorkspacePackages = ["@zeke/shared"];
-
 // ui-sdk adds a small <style> element at runtime, hence 'unsafe-inline' for
 // styles only. Scripts stay 'self'.
 const contentSecurityPolicy =
@@ -32,10 +28,14 @@ function contentSecurityPolicyForBuild(): Plugin {
   };
 }
 
+// The main process, the runner and the preload bundle every dependency
+// (`externalizeDeps: false`); only Node's built-ins and `electron` stay
+// imports. So the packaged app holds `out/` and no `node_modules`, and
+// workspace packages, which ship TypeScript source, are compiled in.
 export default defineConfig({
   main: {
     build: {
-      externalizeDeps: { exclude: bundledWorkspacePackages },
+      externalizeDeps: false,
       rolldownOptions: {
         input: {
           index: resolve(import.meta.dirname, "src/main/index.ts"),
@@ -46,7 +46,7 @@ export default defineConfig({
   },
   preload: {
     build: {
-      externalizeDeps: { exclude: bundledWorkspacePackages },
+      externalizeDeps: false,
       rolldownOptions: {
         // A sandboxed preload script must be CommonJS.
         output: { format: "cjs", entryFileNames: "[name].cjs" },

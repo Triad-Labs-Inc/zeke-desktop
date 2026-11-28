@@ -44,7 +44,7 @@ export function SignInPanel({ accounts }: { accounts: AccountsController }) {
         <>
           <p className="text-muted-foreground">
             {view?.server === "none"
-              ? "This copy of Zeke has no server to sign in to yet."
+              ? "This copy of Zeke has no server to sign in to."
               : "Zeke opens your browser so you can sign in with Google."}
           </p>
           <Notice text={accounts.notice} />

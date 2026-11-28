@@ -278,10 +278,10 @@ also waits for one approval.
    name.
 3. A desktop development run against production:
    `ZEKE_SERVER_URL=https://work.zeke.so pnpm --filter @zeke/desktop dev`,
-   sign in, create a workspace, send a message. (An installed build does not
-   talk to production until `installedServerAddress` in
-   `apps/desktop/src/main/accounts/serverAddress.ts` is set to
-   `productionServerOrigin`.)
+   sign in, create a workspace, send a message. (An installed build talks only to production:
+   `installedServerAddress` in
+   `apps/desktop/src/main/accounts/serverAddress.ts` is
+   `productionServerOrigin`. See `packaged-app.md`.)
 
 ## 9. Roll back, and restore
 

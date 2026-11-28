@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Placeholder app icon: the letter Z on a rounded square, as the window's
+       rail draws a workspace. Apple's grid: an 824 square inset 100 from the
+       1024 canvas. Colours: the sidebar primary tokens in theme.css.
+       The letter is Manrope Bold, drawn as a path so no font is needed. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#37352f"/>
+  <path fill="#ffffff" d="M355.5 712V702.7L552.6 374.7H369.4V312H668.5V321.4L472.5 648.9H663.9V712Z"/>
+</svg>

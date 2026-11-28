@@ -1,5 +1,5 @@
 import { type DesktopBuild, desktopLinkScheme } from "@zeke/shared";
-import { app, BrowserWindow, ipcMain, utilityProcess } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, utilityProcess } from "electron";
 import { Effect, Layer } from "effect";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -23,7 +23,9 @@ import {
   electronTokenCipher,
 } from "./accounts/electronServices.ts";
 import { type ServerChoice, serverAddressFor } from "./accounts/serverAddress.ts";
+import { appId } from "./appIdentity.ts";
 import { type AppLinks, claimAppLinks } from "./appLinks.ts";
+import { installedAppMenu } from "./appMenu.ts";
 import { Cache } from "./cache/Cache.ts";
 import { cacheFolderName } from "./cache/cacheFiles.ts";
 import { nodeChannelSelectionFile } from "./channels/ChannelSelectionFile.ts";
@@ -54,8 +56,6 @@ import {
   makeWorkspacesIpcHandlers,
   type WorkspacesIpcHandlers,
 } from "./workspaces/workspacesIpc.ts";
-
-const APP_ID = "so.zeke.desktop";
 
 const rendererFile = path.join(import.meta.dirname, "../renderer/index.html");
 
@@ -218,6 +218,10 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(liveChannels, liveHandlers.promise);
     answerWindowCalls(joinChannels, joinHandlers.promise);
 
+    if (build === "installed" && process.platform === "darwin") {
+      Menu.setApplicationMenu(Menu.buildFromTemplate(installedAppMenu));
+    }
+
     yield* startRunner;
     yield* createWindow;
 
@@ -251,7 +255,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
   });
 
 const main = Effect.gen(function* () {
-  app.setAppUserModelId(APP_ID);
+  app.setAppUserModelId(appId);
 
   // A development run has its own link scheme, so it never takes sign-in
   // links away from an installed copy of the app on the same computer.

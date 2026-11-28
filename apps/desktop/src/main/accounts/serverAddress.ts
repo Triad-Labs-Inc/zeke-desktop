@@ -1,4 +1,9 @@
-import { type DesktopBuild, localServerOrigin, serverOriginProblem } from "@zeke/shared";
+import {
+  type DesktopBuild,
+  localServerOrigin,
+  productionServerOrigin,
+  serverOriginProblem,
+} from "@zeke/shared";
 import { createHash } from "node:crypto";
 
 /**
@@ -16,11 +21,10 @@ import { createHash } from "node:crypto";
  *   A value that does not is not replaced by `localhost`: the app then
  *   talks to no server and says why, so nobody signs in to a server they
  *   did not mean.
- * - An installed build has no server yet. Once the production server
- *   answers, set its address here to `productionServerOrigin` from
- *   `@zeke/shared` (see `docs/operations/production-deploy.md`); until
- *   then, the app says it has no server to sign in to. It ignores the
- *   setting.
+ * - An installed build talks to production, {@link installedServerAddress},
+ *   and to nothing else: it ignores the setting and every other outside
+ *   input, so a packaged app cannot be pointed at another server, by
+ *   accident or on purpose. Test another server with a development run.
  *
  * It also decides where the run keeps its saved sign-ins and remembered
  * selection ({@link ServerChoice.storageFolder}), so a session token is
@@ -28,7 +32,7 @@ import { createHash } from "node:crypto";
  * checked against this run's server at start-up, and another server would
  * answer 401, which drops the account.
  */
-const installedServerAddress: string | undefined = undefined;
+export const installedServerAddress = productionServerOrigin;
 
 /** The environment variable that points a development run at another server. */
 export const serverAddressSetting = "ZEKE_SERVER_URL";
@@ -84,9 +88,7 @@ export const serverAddressFor = (
   environment: Readonly<Record<string, string | undefined>>,
 ): ServerChoice => {
   if (build === "installed") {
-    return installedServerAddress === undefined
-      ? { address: undefined, problem: undefined, storageFolder: "" }
-      : choose(build, installedServerAddress);
+    return choose(build, installedServerAddress);
   }
   const setting = environment[serverAddressSetting];
   if (setting === undefined || setting === "") {

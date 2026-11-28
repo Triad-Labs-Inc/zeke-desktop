@@ -1,0 +1,54 @@
+name: Packaged app
+
+# Builds the unsigned macOS DMGs and checks the packaged app; see
+# docs/operations/packaged-app.md. Started by hand only: GitHub bills a
+# macOS runner's minutes at a multiple of a Linux runner's.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    # Apple silicon, so the arm64 app can be started.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads the pnpm version from `packageManager` in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Builds the JavaScript, then one ad-hoc signed DMG per chip.
+      - run: pnpm --filter @zeke/desktop dist
+
+      - name: Check both apps' contents
+        working-directory: apps/desktop
+        run: node scripts/packaged-app-check.ts dist/mac-arm64/Zeke.app dist/mac/Zeke.app
+
+      - name: Start the arm64 app and send it a link
+        run: apps/desktop/scripts/packaged-app-launch-check.sh apps/desktop/dist/mac-arm64/Zeke.app
+
+      - name: Sizes
+        working-directory: apps/desktop/dist
+        run: |
+          set -euo pipefail
+          ls -lh ./*.dmg
+          du -sh mac-arm64/Zeke.app mac/Zeke.app
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zeke-macos-dmgs
+          path: apps/desktop/dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7
