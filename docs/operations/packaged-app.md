@@ -11,9 +11,8 @@ Nothing outside the app can change that, `ZEKE_SERVER_URL` included. To
 use another server, run the app from the repository instead (see
 `two-computer-test.md`).
 
-So the installed app can sign in only once production is deployed and
-answers at that address (`production-deploy.md`). Until then the app
-opens, but the sign-in page it opens in the browser does not load.
+Production is deployed as `production-deploy.md` describes; the installed
+app signs in there.
 
 ## Build on a Mac
 

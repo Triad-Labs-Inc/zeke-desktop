@@ -1348,10 +1348,8 @@ folder, macOS handing it `zeke-desktop://` links, and such a link reaching
 the running app's code. The Intel app has not been started.
 Opening a downloaded build past Gatekeeper, a link that starts the app
 cold, the Keychain prompt and the menu are for a maintainer to confirm on
-a Mac. The installed app can sign in only once production is deployed
-and answers at `https://work.zeke.so`
-(`docs/operations/production-deploy.md`); until then it opens, but the
-sign-in page it opens in the browser does not load.
+a Mac, and so is a real sign-in from the installed app against production
+(`docs/operations/production-deploy.md`).
 
 CI proves, inside the real Electron 45 binary on Linux, that the local
 cache's own tests pass under Electron's Node, that `node:sqlite` loads in
