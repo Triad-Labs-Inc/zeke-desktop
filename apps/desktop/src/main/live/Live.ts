@@ -59,7 +59,8 @@ import { makeOwnSignals } from "./ownSignals.ts";
  * - `liveConnection.ts` runs one connection's life: open, read, heartbeat,
  *   check, and what to do after it ends;
  * - `ownSignals.ts` sends what the person does: typing, away and back,
- *   and the channel they view (following `Channels.follow`).
+ *   and the channel they view (following `Channels.follow`), the last two
+ *   again after every passed check.
  *
  * What the rooms say is acted on through the other services, none of
  * which depends on this one:
@@ -486,8 +487,9 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         }),
       heard: (notice) => handleNotice(running, notice),
       // A notice lost while the socket stays open leaves no other trace,
-      // so each passed check loads again what any notice could change.
-      checked: reloadAll(running),
+      // so each passed check loads again what any notice could change; and
+      // the room may have dropped a state message, so it hears them again.
+      checked: Effect.andThen(ownSignals.reassert(running.key), reloadAll(running)),
       refused: refuse(running),
       stillWanted: stillWanted(running),
     });

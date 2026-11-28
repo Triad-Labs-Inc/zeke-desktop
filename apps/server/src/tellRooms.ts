@@ -107,13 +107,18 @@ export const tellNotesChanged = (
     }),
   );
 
-/** A channel was renamed: everyone in it, and the person who renamed it, reload their channels. */
+/**
+ * A channel was renamed: everyone in it, the person who renamed it, and,
+ * for a public channel, the non-guests viewing it without having joined,
+ * reload their channels.
+ */
 export const tellChannelRenamed = (access: ChannelAccess) =>
   Effect.gen(function* () {
     yield* (yield* Rooms).tell(access.workspaceId, {
       kind: "ChannelsChanged",
       userIds: [access.userId],
       inChannel: access.channelId,
+      isPublic: access.visibility === "public",
     });
   });
 

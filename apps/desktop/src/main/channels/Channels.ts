@@ -63,7 +63,8 @@ import {
  * channel is selected, when Browse opens, after every action, when the
  * window asks (`refresh`, which it does when it gets focus), and when
  * `Live` says the room reported a change or a live connection opened
- * (`refresh`, `refreshPeopleQuietly`).
+ * (`refresh`, `refreshPeopleQuietly`). While a channel is being viewed,
+ * `refresh` loads the public channels too, the list its name comes from.
  *
  * When the server answers that the person is not in the workspace, the
  * workspace leaves the rail (`Workspaces.workspaceGone`), as for the
@@ -280,6 +281,26 @@ const makeChannels = Effect.gen(function* () {
     }
   });
 
+  /**
+   * Loads the public channels again, and waits for the answer. It is the
+   * one list that carries the fields of a channel being viewed, which is
+   * not in the person's own list.
+   */
+  const reloadPublic = Effect.gen(function* () {
+    const started = yield* modifyState(startBrowseLoad);
+    if (started === undefined) {
+      return;
+    }
+    yield* runAnyLoad(
+      "public channels",
+      started,
+      server
+        .listPublicChannels(started.token, started.workspaceId)
+        .pipe(Effect.map((answer) => answer.channels)),
+      finishBrowseLoad,
+    );
+  });
+
   /** Loads `channelId`'s people again, and waits for the answer. */
   const reloadPeople = (channelId: string) =>
     Effect.gen(function* () {
@@ -465,10 +486,15 @@ const makeChannels = Effect.gen(function* () {
     // The window calls this whenever it gets focus, so it shows no notice
     // and leaves the one on screen alone: an account that cannot be used
     // right now is shown elsewhere already.
-    const { target } = yield* Ref.get(state);
-    if (target?.token !== undefined) {
-      yield* reload;
+    const { target, viewedChannel } = yield* Ref.get(state);
+    if (target?.token === undefined) {
+      return;
     }
+    // A channel being viewed is renamed, or made private, outside the
+    // person's own list, so the public channels load again too.
+    yield* viewedChannel === null
+      ? reload
+      : Effect.all([reload, reloadPublic], { concurrency: "unbounded", discard: true });
   });
 
   const refreshPeopleQuietly = Effect.gen(function* () {
@@ -562,20 +588,8 @@ const makeChannels = Effect.gen(function* () {
       if (session === undefined) {
         return;
       }
-      const started = yield* modifyState(startBrowseLoad);
-      if (started === undefined) {
-        return;
-      }
-      const loadPublic = runAnyLoad(
-        "public channels",
-        started,
-        server
-          .listPublicChannels(started.token, started.workspaceId)
-          .pipe(Effect.map((answer) => answer.channels)),
-        finishBrowseLoad,
-      );
       // The person's own list too, so Join and Open agree with it.
-      yield* Effect.all([loadPublic, reload], { concurrency: "unbounded", discard: true });
+      yield* Effect.all([reloadPublic, reload], { concurrency: "unbounded", discard: true });
     });
 
   const join = (accountId: string, workspaceId: string, channelId: string) =>

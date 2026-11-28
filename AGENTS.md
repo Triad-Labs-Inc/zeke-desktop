@@ -432,9 +432,12 @@ touching either side.
 - Those reads race each other, so every note and every read after a
   write carries `readAtMicros`, the read's time by Postgres' clock in
   microseconds (milliseconds would make near reads look equal): the room
-  keeps the newest note per person and remembers a removal for a while,
-  and a tie goes to the removal. Anything new that hands the room a note
-  must carry its `readAtMicros` through.
+  keeps the newest note per person, and for someone it holds no note for
+  it remembers for a while the newest read it saw (a removal, a write's
+  read while they had no connection, their last connection's note when
+  it closed), refusing a connect with a note read at or before it; a tie
+  counts as stale. Anything new that hands the room a note must carry its
+  `readAtMicros` through.
 - A write's read is the only judge of who lost access: someone it finds
   with a note gets the note, even after a removal (they were invited back
   meanwhile). Notes and removals travel in one `NotesRefreshed`, so their
@@ -480,7 +483,10 @@ touching either side.
   takes at most one of each kind per connection per
   `liveStateChangeIntervalSeconds` and ignores the rest
   (`clientMessages.ts`); the app sends them as state, re-sent once the
-  interval has passed (`ownSignals.ts`), so the room ends up right.
+  interval has passed, and again after every passed `live/check`, since a
+  network stall can bunch two so the room drops the second
+  (`ownSignals.ts`). Do not re-send them on a timer of their own: each
+  wakes a hibernating room.
 
 ### Sign-in in the desktop app
 
@@ -634,6 +640,9 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
   not in the list and never remembered. It ends when the person picks a
   channel of their own, joins it, switches workspace, or it is gone; a
   load that shows they joined it elsewhere remembers it as a join would.
+  Its name comes only from the public channels list, so `refresh` loads
+  that list too while a channel is being viewed; the room sends
+  `ChannelsChanged` to non-guests viewing a renamed public channel.
 - `Channels.follow` and `onScreen` are for services that follow the
   channel on screen, as `Workspaces.follow` is; `channelGone` and
   `workspaceGone` let them report what their calls found gone, so the

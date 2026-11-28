@@ -474,7 +474,26 @@ describe("every write tells the workspace's room", () => {
           );
           assert.strictEqual(renamed.status, 200);
           assert.deepStrictEqual(takeTold(team), [
-            { kind: "ChannelsChanged", userIds: [team.ada.user.id], inChannel: secret.id },
+            {
+              kind: "ChannelsChanged",
+              userIds: [team.ada.user.id],
+              inChannel: secret.id,
+              isPublic: false,
+            },
+          ]);
+          // A public channel's rename also reaches those viewing it without having joined.
+          const renamedPublic = yield* team.fetch(
+            channelPath(team.workspaceId, news.id),
+            jsonRequest("PATCH", team.ada.token, { name: "headlines" }),
+          );
+          assert.strictEqual(renamedPublic.status, 200);
+          assert.deepStrictEqual(takeTold(team), [
+            {
+              kind: "ChannelsChanged",
+              userIds: [team.ada.user.id],
+              inChannel: news.id,
+              isPublic: true,
+            },
           ]);
         }),
       ),

@@ -936,6 +936,37 @@ describe("What the app tells the room", () => {
     }),
   );
 
+  it.effect("says its presence and the channel it views again after every passed check", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine, lounge } = adaWorld();
+      const [before, after] = yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          yield* channels.browse(ada.id, engine);
+          yield* channels.viewChannel(ada.id, engine, lounge.id);
+          // Away after five minutes; the first check comes at nine.
+          yield* advance(539_000);
+          const first = clientMessagesOn(room.openSockets(engine)[0]);
+          yield* advance(1000);
+          // The room may have dropped either, arriving too soon after the
+          // one before: they go out again, though nothing changed.
+          yield* waitUntil(
+            "said again",
+            () => clientMessagesOn(room.openSockets(engine)[0]).length >= first.length + 2,
+          );
+          yield* settleALot;
+          return [first, clientMessagesOn(room.openSockets(engine)[0])] as const;
+        }),
+      );
+      assert.deepStrictEqual(before, [{ _tag: "Viewing", channelId: lounge.id }, { _tag: "Away" }]);
+      assert.deepStrictEqual(after, [
+        ...before,
+        { _tag: "Away" },
+        { _tag: "Viewing", channelId: lounge.id },
+      ]);
+    }),
+  );
+
   it.effect("says typing at most every three seconds, and stopped once", () =>
     Effect.gen(function* () {
       const { world, liveWorld, room, engine, general, plans } = adaWorld();

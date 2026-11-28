@@ -21,6 +21,14 @@ import type { LiveSocketConnection } from "./LiveSocket.ts";
  * one when it differs from what it last heard, at most once per
  * `stateChangeGapMillis`.
  *
+ * The room drops a state message that arrives within its interval of the
+ * one before, and a network stall can bunch two sent far enough apart. So
+ * after every passed check the current state goes out again on that
+ * socket (`reassert`), paced the same way: what the room holds is wrong
+ * for at most a check interval. Only then, never on a timer of its own,
+ * so a room that hibernates is not woken more often than the check wakes
+ * it anyway.
+ *
  * Nothing here is stored or logged: it lives as long as the sockets do.
  */
 
@@ -62,17 +70,17 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
   Effect.gen(function* () {
     /** The open sockets, by connection key. */
     const sockets = yield* Ref.make<ReadonlyMap<string, LiveSocketConnection>>(new Map());
-    /** The channel each open socket last told the room it views. */
+    /**
+     * The channel each open socket last told the room it views. A socket
+     * missing here (and in `awaySent`) is to hear its state whatever it is.
+     */
     const viewingSent = yield* Ref.make<ReadonlyMap<string, string | null>>(new Map());
     /** Where this app last said the person is typing, and when it last said `true`. */
     const typingOut = yield* Ref.make<{
       readonly key: ChannelKey | undefined;
       readonly lastTrueAt: number;
     }>({ key: undefined, lastTrueAt: Number.NEGATIVE_INFINITY });
-    /**
-     * Whether each open socket last told the room the person is away. A
-     * socket missing here said nothing, which the room counts as active.
-     */
+    /** Whether each open socket last told the room the person is away. */
     const awaySent = yield* Ref.make<ReadonlyMap<string, boolean>>(new Map());
     /** When each kind of state last went out on each socket, by `stateSlot`. */
     const stateSentAt = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
@@ -125,7 +133,7 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
       for (const [key, socket] of yield* Ref.get(sockets)) {
         const channelId = wanted?.key === key ? wanted.channelId : null;
         if (
-          ((yield* Ref.get(viewingSent)).get(key) ?? null) !== channelId &&
+          (yield* Ref.get(viewingSent)).get(key) !== channelId &&
           (yield* mayChangeState("viewing", key, syncViewing))
         ) {
           yield* sendOn(socket, { _tag: "Viewing", channelId });
@@ -139,7 +147,7 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
       const isAway = yield* Ref.get(away);
       for (const [key, socket] of yield* Ref.get(sockets)) {
         if (
-          ((yield* Ref.get(awaySent)).get(key) ?? false) !== isAway &&
+          (yield* Ref.get(awaySent)).get(key) !== isAway &&
           (yield* mayChangeState("presence", key, syncPresence))
         ) {
           yield* sendOn(socket, isAway ? { _tag: "Away" } : { _tag: "Active" });
@@ -170,7 +178,14 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
     const opened = (key: string, socket: LiveSocketConnection) =>
       Effect.gen(function* () {
         yield* Effect.acquireRelease(
-          Ref.update(sockets, (current) => new Map(current).set(key, socket)),
+          Effect.all(
+            [
+              Ref.update(sockets, (current) => new Map(current).set(key, socket)),
+              Ref.update(awaySent, (current) => new Map(current).set(key, false)),
+              Ref.update(viewingSent, (current) => new Map(current).set(key, null)),
+            ],
+            { discard: true },
+          ),
           () =>
             Effect.all(
               [
@@ -192,6 +207,19 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
               { discard: true },
             ),
         );
+        yield* syncPresence;
+        yield* syncViewing;
+      });
+
+    /**
+     * A check of the connection `key` passed: its socket hears the current
+     * presence and channel viewed again, even if it said them already (see
+     * the top of this file).
+     */
+    const reassert = (key: string) =>
+      Effect.gen(function* () {
+        yield* Ref.update(awaySent, (current) => withoutKey(current, key));
+        yield* Ref.update(viewingSent, (current) => withoutKey(current, key));
         yield* syncPresence;
         yield* syncViewing;
       });
@@ -267,6 +295,7 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
 
     return {
       opened,
+      reassert,
       reportUse,
       reportTyping,
       channelOnScreenChanged,

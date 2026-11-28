@@ -83,6 +83,12 @@ const members: Record<string, RoomMember> = {
   quinn: { userId: "quinn", role: "guest", accessEndsAt: null, channelIds: [], readAtMicros },
 };
 
+/**
+ * `name`'s note as the Worker reads it again for a reconnect at `now`:
+ * after the notes above, as a fresh read always is.
+ */
+const reread = (name: string): RoomMember => ({ ...members[name]!, readAtMicros: now * 1000 });
+
 /** `name`'s connection, opened at `now` with session `<name>-session`. */
 const connectionOf = (name: string, overrides: Partial<RoomConnection> = {}): RoomConnection => ({
   connectionId: `${name}-1`,
@@ -190,7 +196,7 @@ describe("connecting", () => {
     const state = fullRoom();
     const reconnected = connect(
       disconnect(state, "mary-1", now).state,
-      { connection: connectionOf("mary"), member: members.mary! },
+      { connection: connectionOf("mary"), member: reread("mary") },
       now,
     );
     const hello = reconnected.deliveries[0]?.notice;
@@ -203,6 +209,38 @@ describe("connecting", () => {
     }
     // Everyone but a guest who shares nothing with Mary hears she is back.
     assert.deepStrictEqual(recipients(reconnected, "Presence"), ["ada-1", "grace-1", "linus-1"]);
+  });
+
+  it("closes at once, telling nothing, a connect past a deadline since the Worker checked it", () => {
+    const state = fullRoom();
+    // Mary's guest access ended between the Worker's check and the upgrade.
+    const accessOver = connect(
+      state,
+      {
+        connection: connectionOf("mary", { connectionId: "mary-2" }),
+        member: { ...reread("mary"), accessEndsAt: now },
+      },
+      now,
+    );
+    assert.deepStrictEqual(accessOver.closings, [
+      { connectionId: "mary-2", code: liveCloseCodes.accessEnded, reason: "access ended" },
+    ]);
+    assert.deepStrictEqual(accessOver.deliveries, []);
+    assert.strictEqual(accessOver.state, state);
+    // Ada's session expired meanwhile.
+    const sessionOver = connect(
+      state,
+      {
+        connection: connectionOf("ada", { connectionId: "ada-2", sessionExpiresAt: now }),
+        member: reread("ada"),
+      },
+      now,
+    );
+    assert.deepStrictEqual(sessionOver.closings, [
+      { connectionId: "ada-2", code: liveCloseCodes.sessionEnded, reason: "session ended" },
+    ]);
+    assert.deepStrictEqual(sessionOver.deliveries, []);
+    assert.strictEqual(sessionOver.state, state);
   });
 });
 
@@ -367,7 +405,7 @@ describe("presence", () => {
     // A guest connecting now hears nothing of Linus either: the same picture.
     const later = connect(
       disconnect(left.state, "mary-1", now).state,
-      { connection: connectionOf("mary", { connectionId: "mary-2" }), member: members.mary! },
+      { connection: connectionOf("mary", { connectionId: "mary-2" }), member: reread("mary") },
       now,
     );
     const hello = later.deliveries[0]?.notice;
@@ -491,7 +529,13 @@ describe("commands from the Worker", () => {
     assert.isUndefined(nextAlarmAt(forgotten, now));
     const connected = connect(
       forgotten,
-      { connection: connectionOf("ada"), member: members.ada! },
+      {
+        connection: connectionOf("ada", {
+          connectedAt: now + checkDeadline,
+          checkedAt: now + checkDeadline,
+        }),
+        member: members.ada!,
+      },
       now + checkDeadline,
     );
     assert.deepStrictEqual(connected.closings, []);
@@ -530,10 +574,36 @@ describe("commands from the Worker", () => {
   it("tells everyone in a renamed channel, and the person who renamed it", () => {
     const outcome = applyCommand(
       fullRoom(),
-      { kind: "ChannelsChanged", userIds: ["quinn"], inChannel: secret },
+      { kind: "ChannelsChanged", userIds: ["quinn"], inChannel: secret, isPublic: false },
       now,
     );
     assert.deepStrictEqual(recipients(outcome, "ChannelsChanged"), ["ada-1", "grace-1", "quinn-1"]);
+  });
+
+  it("tells non-guests viewing a renamed public channel, not a guest viewing it", () => {
+    let state = fullRoom();
+    for (const name of ["grace", "mary"]) {
+      state = receive(
+        state,
+        {
+          connectionId: `${name}-1`,
+          message: { _tag: "Viewing", channelId: news },
+          typingAllowed: false,
+        },
+        now,
+      ).state;
+    }
+    const renamed = (isPublic: boolean) =>
+      recipients(
+        applyCommand(
+          state,
+          { kind: "ChannelsChanged", userIds: [], inChannel: news, isPublic },
+          now,
+        ),
+        "ChannelsChanged",
+      );
+    assert.deepStrictEqual(renamed(true), ["ada-1", "grace-1"]);
+    assert.deepStrictEqual(renamed(false), ["ada-1"]);
   });
 });
 
@@ -883,7 +953,8 @@ describe("notes arriving out of order", () => {
     assert.deepStrictEqual(outcome.closings, []);
     assert.isTrue(outcome.state.connections.has("linus-2"));
     assert.strictEqual(outcome.state.members.get("linus"), noteAfterRejoin);
-    assert.strictEqual(outcome.state.removals.size, 0);
+    // No removal: only the read time of his old connection's note, from its close.
+    assert.strictEqual(outcome.state.staleNotes.get("linus")?.readAtMicros, readAtMicros);
     // A connect his app read before that still gets in.
     const another = connect(
       outcome.state,
@@ -926,13 +997,16 @@ describe("notes arriving out of order", () => {
     assert.isTrue(fresh.state.connections.has("linus-3"));
   });
 
-  it("closes every connection when the removal's read failed, and remembers nothing", () => {
+  it("closes every connection when the removal's read failed, remembering only their note's read", () => {
     const outcome = applyCommand(fullRoom(), { kind: "AccessEnded", userIds: ["linus"] }, now);
     assert.deepStrictEqual(
       outcome.closings.map((closing) => closing.connectionId),
       ["linus-1"],
     );
-    assert.strictEqual(outcome.state.removals.size, 0);
+    assert.deepStrictEqual(
+      [...outcome.state.staleNotes.values()],
+      [{ userId: "linus", readAtMicros, forgetAt: now + checkDeadline }],
+    );
   });
 
   it("forgets a removal after the check deadline, by the alarm", () => {
@@ -940,8 +1014,81 @@ describe("notes arriving out of order", () => {
     assert.strictEqual(nextAlarmAt(removed, now), now + checkDeadline);
     assert.strictEqual(expireAt(removed, now + checkDeadline - 1).state, removed);
     const forgotten = expireAt(removed, now + checkDeadline).state;
-    assert.strictEqual(forgotten.removals.size, 0);
+    assert.strictEqual(forgotten.staleNotes.size, 0);
     assert.isUndefined(nextAlarmAt(forgotten, now));
+  });
+
+  it("refuses an upgrade delayed past the last close when a write's newer note came meanwhile", () => {
+    // Mary's app read her note for a new upgrade, still in #guests...
+    const upgradeNote = { ...members.mary!, readAtMicros: readAtMicros + 100 };
+    // ...her last socket closed...
+    const closed = disconnect(fullRoom(), "mary-1", now).state;
+    // ...and a write removed her from #guests while she had no connection.
+    const removedFromGuests = {
+      ...members.mary!,
+      channelIds: [],
+      readAtMicros: readAtMicros + 200,
+    };
+    const written = applyCommand(closed, refreshed(removedFromGuests), now).state;
+    assert.isFalse(written.members.has("mary"));
+    // The delayed upgrade arrives: closed at once, hearing nothing.
+    const late = connect(
+      written,
+      { connection: connectionOf("mary", { connectionId: "mary-2" }), member: upgradeNote },
+      now,
+    );
+    assert.deepStrictEqual(late.closings, [
+      { connectionId: "mary-2", code: liveCloseCodes.checkAgain, reason: "check again" },
+    ]);
+    assert.deepStrictEqual(late.deliveries, []);
+    assert.strictEqual(late.state, written);
+    // The app reconnects with a fresh read, which gets in and shares nothing with Linus.
+    const fresh = connect(
+      written,
+      {
+        connection: connectionOf("mary", { connectionId: "mary-3" }),
+        member: { ...removedFromGuests, readAtMicros: readAtMicros + 300 },
+      },
+      now,
+    );
+    assert.deepStrictEqual(fresh.closings, []);
+    assert.deepStrictEqual(typing(fresh.state, "linus", guests).deliveries, []);
+    // Without the write, the same delayed upgrade is newer than her closed note, and gets in.
+    const plain = connect(
+      closed,
+      { connection: connectionOf("mary", { connectionId: "mary-2" }), member: upgradeNote },
+      now,
+    );
+    assert.deepStrictEqual(plain.closings, []);
+  });
+
+  it("refuses an upgrade read before the newer note the last connection held when it closed", () => {
+    // A write removed Mary from #guests while she was connected...
+    const removedFromGuests = {
+      ...members.mary!,
+      channelIds: [],
+      readAtMicros: readAtMicros + 200,
+    };
+    const written = applyCommand(fullRoom(), refreshed(removedFromGuests), now).state;
+    // ...her last socket closed...
+    const closed = disconnect(written, "mary-1", now).state;
+    assert.strictEqual(closed.staleNotes.get("mary")?.readAtMicros, readAtMicros + 200);
+    // ...and an upgrade read before the write arrives.
+    const late = connect(
+      closed,
+      {
+        connection: connectionOf("mary", { connectionId: "mary-2" }),
+        member: { ...members.mary!, readAtMicros: readAtMicros + 100 },
+      },
+      now,
+    );
+    assert.deepStrictEqual(
+      late.closings.map((closing) => closing.code),
+      [liveCloseCodes.checkAgain],
+    );
+    assert.deepStrictEqual(late.deliveries, []);
+    // The read time is forgotten at the check deadline.
+    assert.strictEqual(expireAt(closed, now + checkDeadline).state.staleNotes.has("mary"), false);
   });
 });
 
@@ -1051,10 +1198,10 @@ describe("connections per person", () => {
 const stored = (entries: ReadonlyArray<readonly [string, unknown]>) => new Map(entries);
 
 describe("waking from hibernation", () => {
-  it("rebuilds the state from the attachments and the stored notes and removals", () => {
+  it("rebuilds the state from the attachments and the stored notes and stale-notes times", () => {
     const ada = connectionOf("ada");
     const grace = connectionOf("grace");
-    const removal = { userId: "linus", readAtMicros, forgetAt: now + checkDeadline };
+    const stale = { userId: "linus", readAtMicros, forgetAt: now + checkDeadline };
     const ended = { sessionId: "ada-laptop", forgetAt: now + checkDeadline };
     const rebuilt = rebuildRoom(
       [ada, undefined, grace, connectionOf("quinn")],
@@ -1066,8 +1213,8 @@ describe("waking from hibernation", () => {
         // Unreadable, or under another person's key: deleted.
         ["member:linus", { userId: "linus", role: "boss" }],
         ["member:someone", members.grace],
-        ["removed:linus", removal],
-        ["removed:broken", "not a removal"],
+        ["stale-notes:linus", stale],
+        ["stale-notes:broken", "not a time"],
         ["session-ended:ada-laptop", ended],
         ["session-ended:other", ended],
       ]),
@@ -1075,7 +1222,7 @@ describe("waking from hibernation", () => {
     assert.deepStrictEqual([...rebuilt.state.connections.keys()], ["ada-1", "grace-1"]);
     assert.deepStrictEqual(rebuilt.state.members.get("ada"), members.ada);
     assert.deepStrictEqual([...rebuilt.state.members.keys()].toSorted(), ["ada", "grace"]);
-    assert.deepStrictEqual(rebuilt.state.removals.get("linus"), removal);
+    assert.deepStrictEqual(rebuilt.state.staleNotes.get("linus"), stale);
     assert.deepStrictEqual([...rebuilt.state.endedSessions.values()], [ended]);
     // The unreadable attachment, and Quinn, whose note is missing.
     assert.deepStrictEqual(rebuilt.socketsToClose, [1, 3]);
@@ -1083,8 +1230,8 @@ describe("waking from hibernation", () => {
       "member:linus",
       "member:mary",
       "member:someone",
-      "removed:broken",
       "session-ended:other",
+      "stale-notes:broken",
     ]);
   });
 
@@ -1170,6 +1317,8 @@ describe("what survives hibernation", () => {
       (current) => applyCommand(current, refreshed(newer("grace", [general])), now).state,
       (current) => applyCommand(current, accessEndedAt(["linus"], readAtMicros + 1000), now).state,
       (current) => disconnect(current, "quinn-1", now).state,
+      // A write's newer note for Quinn, who has no connection now.
+      (current) => applyCommand(current, refreshed(newer("quinn", [general])), now).state,
       (current) =>
         applyCommand(current, { kind: "SessionEnded", sessionId: "mary-session" }, now).state,
       (current) => expireAt(current, now + checkDeadline - 1).state,

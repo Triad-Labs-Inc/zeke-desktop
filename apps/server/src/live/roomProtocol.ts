@@ -67,19 +67,21 @@ export const RoomConnection = Schema.Struct({
 export type RoomConnection = typeof RoomConnection.Type;
 
 /**
- * Someone whose access ended, remembered for a while (see `roomRouting.ts`):
- * a note read at or before `readAtMicros` (Postgres' clock, epoch
- * microseconds) is about access they no longer have. The room forgets it
- * at `forgetAt` (the room's clock, epoch milliseconds). Stored under
- * {@link removalKey}.
+ * The newest read of someone's note the room has seen while it holds no
+ * note for them, remembered for a while (see `roomRouting.ts`): the read
+ * that found their access ended, a write's read of their note that came
+ * when they had no connection, or the note of their last connection when
+ * it closed. A note read at or before `readAtMicros` (Postgres' clock,
+ * epoch microseconds) is stale. The room forgets it at `forgetAt` (the
+ * room's clock, epoch milliseconds). Stored under {@link staleNotesKey}.
  */
-export const RoomRemoval = Schema.Struct({
+export const RoomStaleNotes = Schema.Struct({
   userId: Schema.String,
   readAtMicros: Schema.Int,
   forgetAt: Schema.Finite,
 });
 
-export type RoomRemoval = typeof RoomRemoval.Type;
+export type RoomStaleNotes = typeof RoomStaleNotes.Type;
 
 /**
  * A session that signed out, remembered for a while (see `roomRouting.ts`):
@@ -99,9 +101,9 @@ export type RoomEndedSession = typeof RoomEndedSession.Type;
 export const memberKey = (userId: string) => `member:${userId}`;
 export const memberKeyPrefix = "member:";
 
-/** Where a person's removal is stored in the room. */
-export const removalKey = (userId: string) => `removed:${userId}`;
-export const removalKeyPrefix = "removed:";
+/** Where the read time before which a person's notes are stale is stored in the room. */
+export const staleNotesKey = (userId: string) => `stale-notes:${userId}`;
+export const staleNotesKeyPrefix = "stale-notes:";
 
 /** Where a session that signed out is stored in the room. */
 export const endedSessionKey = (sessionId: string) => `session-ended:${sessionId}`;
@@ -124,7 +126,7 @@ export const encodeConnectRequest = Schema.encodeSync(Schema.fromJsonString(Room
 
 export const decodeStoredMember = Schema.decodeUnknownOption(RoomMember);
 
-export const decodeStoredRemoval = Schema.decodeUnknownOption(RoomRemoval);
+export const decodeStoredStaleNotes = Schema.decodeUnknownOption(RoomStaleNotes);
 
 export const decodeStoredEndedSession = Schema.decodeUnknownOption(RoomEndedSession);
 
@@ -147,7 +149,8 @@ export interface RoomNotesRead {
  * - `ChannelMessage`: a message was saved; `sequence` is the channel's
  *   latest, `isPublic` from the sender's `ChannelAccess`.
  * - `ChannelsChanged`: tell `userIds`, and everyone in `inChannel` (a
- *   renamed channel), that their channel list changed.
+ *   renamed channel), that their channel list changed; when it is public,
+ *   also the non-guests viewing it.
  * - `NotesRefreshed`: some people's channels, role or membership changed.
  *   `read` is the Worker's read of their notes after the write, or `null`
  *   when that read failed. The room keeps the newer notes, closes the
@@ -173,6 +176,11 @@ export type RoomCommand =
       readonly kind: "ChannelsChanged";
       readonly userIds: ReadonlyArray<string>;
       readonly inChannel: string | null;
+      /**
+       * Whether `inChannel` is public, from the actor's `ChannelAccess`:
+       * then non-guests viewing it without having joined hear it too.
+       */
+      readonly isPublic: boolean;
     }
   | {
       readonly kind: "NotesRefreshed";
