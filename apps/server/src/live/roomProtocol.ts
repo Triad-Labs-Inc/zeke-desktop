@@ -156,7 +156,8 @@ export interface RoomNotesRead {
  *   when that read failed. The room keeps the newer notes, closes the
  *   connections of whoever `read` found with no note, and tells
  *   `channelsChangedFor`, and everyone in `inChannel` (someone joined or
- *   left it), that their channel list changed, and everyone that the
+ *   left it, or was added or removed; when it is public, also the
+ *   non-guests viewing it), that their channel list changed, and everyone that the
  *   members changed when `membersChanged`. One command for all of it, so
  *   no order of arrival can mix up a person's note and their removal.
  * - `AccessEnded`: these people left or were removed, and the Worker could
@@ -187,6 +188,12 @@ export type RoomCommand =
       readonly read: RoomNotesRead | null;
       readonly channelsChangedFor: ReadonlyArray<string>;
       readonly inChannel: string | null;
+      /**
+       * Whether `inChannel` is public, from the actor's `ChannelAccess`:
+       * then non-guests viewing it without having joined hear it too,
+       * since their app shows its people.
+       */
+      readonly isPublic: boolean;
       readonly membersChanged: boolean;
     }
   | { readonly kind: "AccessEnded"; readonly userIds: ReadonlyArray<string> }

@@ -63,7 +63,7 @@ const refreshNotes = (
   userIds: ReadonlyArray<string>,
   options: {
     readonly membersChanged: boolean;
-    readonly inChannel: string | null;
+    readonly inChannel: ChannelAccess | null;
     readonly onFailedRead: "reload" | "close";
   },
 ) =>
@@ -79,7 +79,8 @@ const refreshNotes = (
       kind: "NotesRefreshed",
       read: Option.getOrNull(read),
       channelsChangedFor: userIds,
-      inChannel: options.inChannel,
+      inChannel: options.inChannel?.channelId ?? null,
+      isPublic: options.inChannel?.visibility === "public",
       membersChanged: options.membersChanged,
     });
   });
@@ -88,15 +89,17 @@ const refreshNotes = (
  * The channels or the role of `userIds` changed in the workspace `scope`
  * belongs to: hand the room their notes, read after the write, and tell
  * them their channel list changed. With `inChannel`, everyone in that
- * channel hears it too (someone joined or left it, so its people list
- * changed). With `membersChanged`, tell everyone the members changed too.
+ * channel hears it too (someone joined, left, was added or was removed, so
+ * its people list changed), and, for a public channel, so do the
+ * non-guests viewing it without having joined, whose app shows its people.
+ * With `membersChanged`, tell everyone the members changed too.
  * Anyone of `userIds` the read finds with no note has their connections
  * closed.
  */
 export const tellNotesChanged = (
   scope: WorkspaceMember | ChannelAccess,
   userIds: ReadonlyArray<string>,
-  options: { readonly membersChanged: boolean; readonly inChannel?: string },
+  options: { readonly membersChanged: boolean; readonly inChannel?: ChannelAccess },
 ) =>
   inBackground(
     refreshNotes(scope, userIds, {

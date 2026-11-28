@@ -843,6 +843,34 @@ describe("What the room says", () => {
     }),
   );
 
+  it.effect(
+    "loads the people of a public channel viewed without joining when the channels changed",
+    () =>
+      Effect.gen(function* () {
+        const { world, liveWorld, room, engine, lounge } = adaWorld();
+        const peoplePath = `/api/workspaces/${engine}/channels/${lounge.id}/members`;
+        const loads = () =>
+          world.server.requests.filter(
+            (request) => request.method === "GET" && request.path === peoplePath,
+          ).length;
+        const [before, after] = yield* run(world, liveWorld, () =>
+          Effect.gen(function* () {
+            const channels = yield* Channels;
+            yield* channels.browse(ada.id, engine);
+            yield* channels.viewChannel(ada.id, engine, lounge.id);
+            yield* channels.loadPeople(ada.id, engine, lounge.id);
+            yield* settleALot;
+            const first = loads();
+            room.openSockets(engine)[0]?.notify({ _tag: "ChannelsChanged" });
+            yield* waitUntil("reloaded", () => loads() > first);
+            yield* settleALot;
+            return [first, loads()] as const;
+          }),
+        );
+        assert.strictEqual(after - before, 1);
+      }),
+  );
+
   it.effect("loads the members, and the workspaces, when the members changed", () =>
     Effect.gen(function* () {
       const { world, liveWorld, room, engine } = adaWorld();

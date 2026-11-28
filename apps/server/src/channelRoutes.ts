@@ -144,7 +144,7 @@ const joinOrLeaveChannel = (
     yield* action === "join" ? channels.join(access) : channels.leave(access);
     yield* tellNotesChanged(access, [access.userId], {
       membersChanged: false,
-      inChannel: access.channelId,
+      inChannel: access,
     });
     return yield* channelListResponse(yield* channels.list(member));
   });
@@ -165,7 +165,7 @@ const addChannelMember = (rawWorkspaceId: string, rawChannelId: string) =>
     yield* channels.addMember(access, body.userId);
     yield* tellNotesChanged(access, [body.userId], {
       membersChanged: false,
-      inChannel: access.channelId,
+      inChannel: access,
     });
     return yield* channelMemberListResponse(yield* channels.listMembers(access));
   });
@@ -179,7 +179,7 @@ const removeChannelMember = (rawWorkspaceId: string, rawChannelId: string, userI
     yield* channels.removeMember(access, userId);
     yield* tellNotesChanged(access, [userId], {
       membersChanged: false,
-      inChannel: access.channelId,
+      inChannel: access,
     });
     return yield* channelMemberListResponse(yield* channels.listMembers(access));
   });

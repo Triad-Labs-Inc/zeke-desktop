@@ -245,6 +245,12 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             return HttpServerResponse.text("Bad request", { status: 400 });
           }
           const { note, sessionId, sessionExpiresAt } = connectRequest.value;
+          // Silent connections go first, so a person's apps that went to
+          // sleep make room before a live one is closed (see `connect`).
+          yield* sweep;
+          const [response, socket] = yield* Cloudflare.upgrade();
+          // Read only now, after the waits above: a guest end date or a
+          // session expiry that passed during them refuses the connection.
           const now = yield* Clock.currentTimeMillis;
           const connection: RoomConnection = {
             connectionId: crypto.randomUUID(),
@@ -256,10 +262,6 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             viewing: null,
             presence: "online",
           };
-          // Silent connections go first, so a person's apps that went to
-          // sleep make room before a live one is closed (see `connect`).
-          yield* sweep;
-          const [response, socket] = yield* Cloudflare.upgrade();
           sockets.set(connection.connectionId, socket);
           yield* applyOutcome(connect(state, { connection, member: note }, now));
           return response;

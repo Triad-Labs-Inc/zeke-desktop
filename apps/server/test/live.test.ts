@@ -139,6 +139,7 @@ const ended = (userId: string, readAtMicros: number): RoomCommand => ({
   read: { readAtMicros, notes: [], withoutNote: [userId] },
   channelsChangedFor: [userId],
   inChannel: null,
+  isPublic: false,
   membersChanged: true,
 });
 
@@ -421,6 +422,7 @@ describe("every write tells the workspace's room", () => {
             },
             channelsChangedFor: [team.ada.user.id],
             inChannel: null,
+            isPublic: false,
             membersChanged: false,
           });
 
@@ -435,6 +437,8 @@ describe("every write tells the workspace's room", () => {
           assert.strictEqual(added.length, 1);
           // Everyone in #secret hears it too: its people changed.
           assert.strictEqual(added[0]?.kind === "NotesRefreshed" && added[0].inChannel, secret.id);
+          // A private channel's people reach no one viewing it from outside.
+          assert.strictEqual(added[0]?.kind === "NotesRefreshed" && added[0].isPublic, false);
           const removeMary = yield* team.fetch(
             channelMemberPath(team.workspaceId, secret.id, team.mary.user.id),
             { method: "DELETE", headers: jsonHeaders(team.ada.token) },
@@ -465,6 +469,8 @@ describe("every write tells the workspace's room", () => {
               [...expected].toSorted(),
             );
             assert.strictEqual(told[0]?.kind === "NotesRefreshed" && told[0].inChannel, news.id);
+            // A public channel's people also reach those viewing it without having joined.
+            assert.strictEqual(told[0]?.kind === "NotesRefreshed" && told[0].isPublic, true);
           }
 
           // A rename tells everyone in the channel, and the person who renamed it.
@@ -531,6 +537,7 @@ describe("every write tells the workspace's room", () => {
             },
             channelsChangedFor: [team.mary.user.id],
             inChannel: null,
+            isPublic: false,
             membersChanged: true,
           });
 
@@ -593,6 +600,7 @@ describe("every write tells the workspace's room", () => {
               },
               channelsChangedFor: [team.eve.user.id],
               inChannel: null,
+              isPublic: false,
               membersChanged: true,
             },
           ]);
@@ -832,6 +840,7 @@ describe("the work after a write", () => {
                 read: null,
                 channelsChangedFor: [team.mary.user.id],
                 inChannel: null,
+                isPublic: false,
                 membersChanged: true,
               },
             ],

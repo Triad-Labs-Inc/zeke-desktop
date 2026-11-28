@@ -155,6 +155,7 @@ const accessEndedAt = (userIds: ReadonlyArray<string>, at: number): RoomCommand 
   read: { readAtMicros: at, notes: [], withoutNote: userIds },
   channelsChangedFor: userIds,
   inChannel: null,
+  isPublic: false,
   membersChanged: true,
 });
 
@@ -555,6 +556,7 @@ describe("commands from the Worker", () => {
         read: { readAtMicros: now * 1000, notes: [maryInGeneral, stranger], withoutNote: [] },
         channelsChangedFor: ["mary"],
         inChannel: null,
+        isPublic: false,
         membersChanged: true,
       },
       now,
@@ -828,6 +830,7 @@ const refreshed = (note: RoomMember): RoomCommand => ({
   read: { readAtMicros: note.readAtMicros, notes: [note], withoutNote: [] },
   channelsChangedFor: [note.userId],
   inChannel: null,
+  isPublic: false,
   membersChanged: false,
 });
 const checkWith = (note: RoomMember) => ({
@@ -946,6 +949,7 @@ describe("notes arriving out of order", () => {
         read: { readAtMicros: readAfterRejoin, notes: [noteAfterRejoin], withoutNote: [] },
         channelsChangedFor: ["linus"],
         inChannel: null,
+        isPublic: false,
         membersChanged: true,
       },
       now,
@@ -1106,11 +1110,57 @@ describe("a channel's people changing", () => {
         },
         channelsChangedFor: ["grace"],
         inChannel: secret,
+        isPublic: false,
         membersChanged: false,
       },
       now,
     );
     assert.deepStrictEqual(recipients(outcome, "ChannelsChanged"), ["ada-1", "grace-1"]);
+  });
+
+  it("tells non-guests viewing a public channel whose people changed, not a guest viewing it", () => {
+    let state = fullRoom();
+    for (const name of ["grace", "mary"]) {
+      state = receive(
+        state,
+        {
+          connectionId: `${name}-1`,
+          message: { _tag: "Viewing", channelId: news },
+          typingAllowed: false,
+        },
+        now,
+      ).state;
+    }
+    // Linus joins #news: he and Ada, in it, reload; so does Grace, viewing it.
+    const joined = (isPublic: boolean) =>
+      recipients(
+        applyCommand(
+          state,
+          {
+            kind: "NotesRefreshed",
+            read: {
+              readAtMicros: now * 1000,
+              notes: [
+                {
+                  ...members.linus!,
+                  channelIds: [general, guests, news],
+                  readAtMicros: now * 1000,
+                },
+              ],
+              withoutNote: [],
+            },
+            channelsChangedFor: ["linus"],
+            inChannel: news,
+            isPublic,
+            membersChanged: false,
+          },
+          now,
+        ),
+        "ChannelsChanged",
+      );
+    assert.deepStrictEqual(joined(true), ["ada-1", "grace-1", "linus-1"]);
+    // A private channel never reaches anyone outside it.
+    assert.deepStrictEqual(joined(false), ["ada-1", "linus-1"]);
   });
 });
 

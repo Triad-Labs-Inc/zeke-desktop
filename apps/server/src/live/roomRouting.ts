@@ -102,9 +102,9 @@ export type {
  *   channel, so a client can never make the room speak about a channel it
  *   is not in.
  * - `ChannelsChanged`: connections of the people the Worker names, and of
- *   the people in the channel it names (renamed, or someone joined or
- *   left it); for a renamed public channel also of non-guests viewing it,
- *   whose app shows its name.
+ *   the people in the channel it names (renamed, or someone joined, left,
+ *   was added or was removed); for a public channel also of non-guests
+ *   viewing it, whose app shows its name and its people.
  * - `MembersChanged`: every connection.
  * - `Presence` and the presence in `Hello`: a non-guest hears about
  *   everyone, a guest only about people who share a channel with them (and
@@ -723,7 +723,8 @@ const channelMessage = (
 /**
  * `ChannelsChanged` for `userIds`, and for everyone in `inChannel` when it
  * is not `null`; when `inChannel` is public (`isPublic`), also for
- * non-guests viewing it without having joined, whose app shows its name.
+ * non-guests viewing it without having joined, whose app shows its name
+ * and its people.
  */
 const channelsChangedFor = (
   state: RoomState,
@@ -814,7 +815,13 @@ const notesRefreshed = (
       ...presenceChanges(state, after, now, [...replaced, ...usersOf(state, closings)]),
       // In the channel as the newer notes say: someone who just left it
       // is named in `channelsChangedFor`.
-      ...channelsChangedFor(after, now, command.channelsChangedFor, command.inChannel, false),
+      ...channelsChangedFor(
+        after,
+        now,
+        command.channelsChangedFor,
+        command.inChannel,
+        command.isPublic,
+      ),
       ...(command.membersChanged
         ? deliverTo(after, now, { _tag: "MembersChanged" }, () => true)
         : []),
