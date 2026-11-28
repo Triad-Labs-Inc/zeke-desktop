@@ -21,7 +21,7 @@ import {
 } from "@zeke/shared/unsentMessages";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { isGone, type UnsentMessage, type UnsentProblem } from "../cache/unsentMessages.ts";
-import type { UnlistedOnScreen } from "../channels/Channels.ts";
+import type { ListOnScreen } from "../channels/Channels.ts";
 import { type SendMessageFailure, ServerUnreachable } from "../ServerApi.ts";
 
 /**
@@ -431,17 +431,24 @@ export const unsentCountsOf = (queue: ReadonlyArray<UnsentMessage>): ReadonlyArr
 
 /**
  * Whether `entry` is a message refused in a conversation out of the list
- * on screen (`unlisted`, from `Channels.unlistedOnScreen`): no channel on screen shows it, so "Messages not
- * sent" does, with Try again and Delete. A waiting one is left out: it is
- * sent by itself, which brings its conversation back.
+ * on screen (`list`, from `Channels.listOnScreen`), in practice hidden: no
+ * channel on screen shows it, so "Messages not sent" does, with Try again
+ * and Delete. Decided from the list on screen alone, which the cache
+ * holds offline too. Only a conversation's (its kept name says so,
+ * `isRememberedConversation`): a channel out of the list whose messages
+ * are not gone is a public one the person may still view, where they
+ * show, with Join (`not-in-channel`, see `withChannelList`). A waiting
+ * one is left out: it is sent by itself, which brings its conversation
+ * back.
  */
-export const isNotSentOutOfList = (entry: UnsentMessage, unlisted: UnlistedOnScreen | undefined) =>
-  unlisted !== undefined &&
+export const isNotSentOutOfList = (entry: UnsentMessage, list: ListOnScreen | undefined) =>
+  list !== undefined &&
   entry.status === "not-sent" &&
   !isGone(entry) &&
-  entry.accountId === unlisted.accountId &&
-  entry.workspaceId === unlisted.workspaceId &&
-  unlisted.channelIds.includes(entry.channelId);
+  isRememberedConversation(entry.channelName) &&
+  entry.accountId === list.accountId &&
+  entry.workspaceId === list.workspaceId &&
+  !list.channelIds.includes(entry.channelId);
 
 /**
  * The messages of the accounts `shown` names that no channel on screen
@@ -453,13 +460,13 @@ export const isNotSentOutOfList = (entry: UnsentMessage, unlisted: UnlistedOnScr
 export const goneRowsOf = (
   queue: ReadonlyArray<UnsentMessage>,
   shown: ReadonlySet<string>,
-  unlisted: UnlistedOnScreen | undefined,
+  list: ListOnScreen | undefined,
 ): ReadonlyArray<GoneUnsentView> =>
   queue.flatMap((entry) => {
     if (!shown.has(entry.accountId)) {
       return [];
     }
-    const outOfList = isNotSentOutOfList(entry, unlisted);
+    const outOfList = isNotSentOutOfList(entry, list);
     if (!outOfList && !isGone(entry)) {
       return [];
     }

@@ -187,8 +187,9 @@ const makeMessages = Effect.gen(function* () {
   const unreadTries = new Map<string, number>();
   const unreadTimers = yield* FiberMap.make<string>();
   // - one lock around choosing a channel's next message and marking it as
-  //   being sent, and around Delete of a waiting one, so Delete never
-  //   takes a message a send is starting for (`drainChannel`, `deleteUnsent`).
+  //   being sent, and around every Delete, so Delete never takes a
+  //   message a send is starting for (`drainChannel`, `deleteUnsent`,
+  //   `deleteGone`).
   const sendStartLock = yield* Semaphore.make(1);
   // - what is known of the tokens refused with a 401, per token
   //   (`TokenDoubts`: when sending goes on by itself again).
@@ -243,7 +244,7 @@ const makeMessages = Effect.gen(function* () {
       _tag: "MessagesView",
       channel,
       unsentCounts: unsentCountsOf(unsent),
-      goneUnsent: goneRowsOf(unsent, shown, yield* channels.unlistedOnScreen),
+      goneUnsent: goneRowsOf(unsent, shown, yield* channels.listOnScreen),
       uncheckedAccounts,
       notice: current.notice,
     };
@@ -547,8 +548,8 @@ const makeMessages = Effect.gen(function* () {
       return listed;
     });
 
-  /** The conversations out of the list that the window was last told of (see `channelChanged`). */
-  let lastUnlistedKey = "";
+  /** The list on screen the window was last told of (see `channelChanged`). */
+  let lastListKey = "";
 
   /**
    * Follows the channel on screen. `Channels` runs it inside each of its
@@ -569,15 +570,14 @@ const makeMessages = Effect.gen(function* () {
       return [[load, next !== current] as const, next];
     });
     // "Messages not sent" shows the refused messages of the conversations
-    // out of the list, so a change of those is news for the window too.
-    const unlisted = yield* channels.unlistedOnScreen;
-    const unlistedKey =
-      unlisted === undefined
-        ? ""
-        : JSON.stringify([unlisted.accountId, unlisted.workspaceId, unlisted.channelIds]);
-    const unlistedChanged = unlistedKey !== lastUnlistedKey;
-    lastUnlistedKey = unlistedKey;
-    if (changed || unlistedChanged) {
+    // out of the list on screen, so a change of the list is news for the
+    // window too.
+    const list = yield* channels.listOnScreen;
+    const listKey =
+      list === undefined ? "" : JSON.stringify([list.accountId, list.workspaceId, list.channelIds]);
+    const listChanged = listKey !== lastListKey;
+    lastListKey = listKey;
+    if (changed || listChanged) {
       yield* publish;
     }
     if (started !== undefined) {
@@ -1263,12 +1263,12 @@ const makeMessages = Effect.gen(function* () {
       const key = { accountId, workspaceId, channelId };
       // From its channel on screen, or from "Messages not sent" for a
       // conversation out of the list (`isNotSentOutOfList`).
-      const unlistedNow = yield* channels.unlistedOnScreen;
+      const list = yield* channels.listOnScreen;
       const outOfList = (yield* cache.unsentMessages(accountId)).find(
         (candidate) =>
           candidate.clientMessageId === clientMessageId &&
           isSameChannel(candidate, key) &&
-          isNotSentOutOfList(candidate, unlistedNow),
+          isNotSentOutOfList(candidate, list),
       );
       const entry =
         outOfList ?? (yield* queuedOnScreen(key, clientMessageId, "send a message again"));
@@ -1330,23 +1330,28 @@ const makeMessages = Effect.gen(function* () {
         return;
       }
       const asked = new Set(clientMessageIds);
-      const unlisted = yield* channels.unlistedOnScreen;
-      const deletable = (yield* cache.unsentMessages(accountId))
-        .filter(
-          (entry) =>
-            asked.has(entry.clientMessageId) &&
-            (isGone(entry) || isNotSentOutOfList(entry, unlisted)),
-        )
-        .map((entry) => entry.clientMessageId);
-      if (deletable.length < asked.size) {
-        // Usually sent again with Try again, or deleted, just before.
-        yield* Effect.logInfo(
-          'The window asked to delete messages that "Messages not sent" does not list; those were left alone.',
-        );
-      }
-      if (deletable.length > 0) {
-        yield* cache.deleteUnsent(accountId, deletable);
-      }
+      // Read, checked and deleted under the lock a send's start takes, so
+      // a message Try again just sent on is no longer `not-sent` here, and
+      // no send starts for one in between (`drainChannel`).
+      yield* Effect.gen(function* () {
+        const list = yield* channels.listOnScreen;
+        const deletable = (yield* cache.unsentMessages(accountId))
+          .filter(
+            (entry) =>
+              asked.has(entry.clientMessageId) &&
+              (isGone(entry) || isNotSentOutOfList(entry, list)),
+          )
+          .map((entry) => entry.clientMessageId);
+        if (deletable.length < asked.size) {
+          // Usually sent again with Try again, or deleted, just before.
+          yield* Effect.logInfo(
+            'The window asked to delete messages that "Messages not sent" does not list; those were left alone.',
+          );
+        }
+        if (deletable.length > 0) {
+          yield* cache.deleteUnsent(accountId, deletable);
+        }
+      }).pipe(Semaphore.withPermit(sendStartLock));
     });
 
   const openLink = (url: string) =>

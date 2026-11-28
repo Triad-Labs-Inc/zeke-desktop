@@ -51,13 +51,15 @@ const inBackground = (work: Effect.Effect<void, never, Rooms | RoutingNotes | Wo
  * The first entry of a conversation was saved: it is now in the routing
  * note of everyone who can reach it (`isRoutedTo` in `@zeke/db`), and in
  * their lists. Their notes are read again, with who they are, and all of
- * them are told their channels changed, in one `NotesRefreshed`; then the
- * room hears the message again. A notice may arrive twice by design (the
- * app compares sequences), and the second one matters: someone with the
- * empty conversation already on screen, whose note did not name it when
- * the first notice arrived, would otherwise miss the message, since
- * reloading the list does not read the messages of a selection that did
- * not change.
+ * them are told their channels changed, in one `NotesRefreshed` that also
+ * carries the message (`thenMessage`), which the room routes by the newer
+ * notes. A notice may arrive twice by design (the app compares
+ * sequences), and the second one matters: someone with the empty
+ * conversation already on screen, whose note did not name it when the
+ * first notice arrived, would otherwise miss the message, since reloading
+ * the list does not read the messages of a selection that did not change.
+ * It rides in the same command because two calls to the room can arrive
+ * in either order, and one before the notes would miss them too.
  *
  * If the read fails (logged by the service), the conversation's people
  * (`peopleIds`, from its people key: the sender sees them all already)
@@ -71,30 +73,17 @@ const tellFirstEntry = (
 ) =>
   inBackground(
     Effect.gen(function* () {
-      const rooms = yield* Rooms;
       const read = yield* (yield* RoutingNotes).forChannel(access).pipe(Effect.option);
-      if (Option.isNone(read)) {
-        yield* rooms.tell(access.workspaceId, {
-          kind: "ChannelsChanged",
-          userIds: peopleIds,
-          inChannel: null,
-          isPublic: false,
-        });
-        return;
-      }
-      yield* rooms.tell(access.workspaceId, {
+      yield* (yield* Rooms).tell(access.workspaceId, {
         kind: "NotesRefreshed",
-        read: read.value,
-        channelsChangedFor: read.value.notes.map((note) => note.userId),
+        read: Option.getOrNull(read),
+        channelsChangedFor: Option.isSome(read)
+          ? read.value.notes.map((note) => note.userId)
+          : peopleIds,
         inChannel: null,
         isPublic: false,
         membersChanged: false,
-      });
-      yield* rooms.tell(access.workspaceId, {
-        kind: "ChannelMessage",
-        channelId: access.channelId,
-        sequence,
-        isPublic: false,
+        thenMessage: { channelId: access.channelId, sequence, isPublic: false },
       });
     }),
   );
@@ -148,6 +137,7 @@ const refreshNotes = (
       inChannel: options.inChannel?.channelId ?? null,
       isPublic: options.inChannel?.visibility === "public",
       membersChanged: options.membersChanged,
+      thenMessage: null,
     });
   });
 

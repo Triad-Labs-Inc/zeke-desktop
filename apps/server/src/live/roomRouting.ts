@@ -792,7 +792,8 @@ const endedAccessClosings = (
  * `liveCheckDeadlineSeconds` from now (see the top of this file), so a
  * connect that read its note before it is refused. With no read (the
  * Worker's read failed), the held notes stay until the next check, and
- * only the reload notices go out.
+ * only the reload notices go out. A `thenMessage` is routed last, by the
+ * notes the room holds after all of that.
  */
 const notesRefreshed = (
   state: RoomState,
@@ -841,6 +842,10 @@ const notesRefreshed = (
       ...(command.membersChanged
         ? deliverTo(after, now, { _tag: "MembersChanged" }, () => true)
         : []),
+      ...(command.thenMessage === null
+        ? []
+        : channelMessage(after, { kind: "ChannelMessage", ...command.thenMessage }, now)
+            .deliveries),
     ],
     closings,
   };

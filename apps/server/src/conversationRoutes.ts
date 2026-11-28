@@ -38,8 +38,8 @@ import {
  * conversations arrive with their channels (`GET channels`). These are the
  * few that only a conversation has:
  *
- * - `GET conversation-candidates`: the people the person may start a
- *   one-to-one with (`ConversationCandidateList`).
+ * - `GET conversation-candidates`: the people for the person's people
+ *   picker (`ConversationCandidateList`).
  * - `POST conversations/find` with `{ "userIds": […] }`: the conversation
  *   of the person and those people, or `null` (`FoundConversation`).
  * - `POST conversations` with `{ "userIds": […] }`: starts it, or opens the

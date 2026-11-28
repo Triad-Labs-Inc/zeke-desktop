@@ -476,10 +476,11 @@ conversation functions in `workspacePermissions.ts`. The traps:
   anyone, and a note rides in the live upgrade's header. So a start
   refreshes only the opener's note, and a send that saves a
   conversation's first entry hands the room everyone's note and tells
-  them all to reload their list, then tells the message again for an app
-  that had it on screen before its note named it; if those notes cannot
-  be read, the people of its key are told to reload all the same
-  (`tellMessageSent`).
+  them all to reload their list, and, in the same room command
+  (`thenMessage`), the message again for an app that had it on screen
+  before its note named it: two calls to the room can arrive in either
+  order. If those notes cannot be read, the people of its key are told
+  to reload all the same (`tellMessageSent`).
 - `GET channels` and `channel-sequences` also answer
   `unlistedConversationIds`, reachable but out of the list, and only
   those with an entry, the routing note's bound (in practice: hidden;
@@ -488,9 +489,10 @@ conversation functions in `workspacePermissions.ts`. The traps:
   on another computer for a conversation hidden while still empty is
   therefore marked gone there and waits in "Messages not sent"; opening
   the conversation again brings it back with Try again.
-- The people picker (`listConversationCandidates`) adds everyone the
-  asker shares a reachable conversation with an entry with, of any size,
-  since that conversation opens whatever the rules say now.
+- The people picker (`listConversationCandidates`) adds everyone of a
+  conversation the asker can reach that has an entry or that the asker
+  created, of any size, since that conversation opens whatever the rules
+  say now. An empty one someone else started adds nobody.
 - A write locks the member rows of the whole set first, then (adding
   people) the original's row: the lock order next to `lockMemberRows`.
 - A one-to-one whose other person left refuses new messages with its own
@@ -765,10 +767,13 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
   (`ConversationHidden`, which carries no list), unless a list was put in
   place or a newer entry moved it while the hide was out (`hidesOut` in
   `channelLists.ts`): that answer can be older than what is on screen.
-  Either way it loads the list again, numbered like any load. Its unsent
-  messages keep waiting (it is unlisted, not gone) and sending one brings
-  it back; one refused there shows in "Messages not sent" with Try again
-  and Delete while the conversation is out of the list on screen
+  Either way it loads the list again, numbered like any load. With an
+  entry, its unsent messages keep waiting (it is unlisted, not gone) and
+  sending one brings it back; hidden while still empty, it is in neither
+  list, so its waiting messages are marked gone and show in "Messages not
+  sent". One refused there shows in "Messages not sent" with Try again
+  and Delete while the conversation is out of the list on screen, decided
+  from that list alone, so also offline from the cache
   (`isNotSentOutOfList` in `sendQueue.ts`).
 - The window shows the two apart: every list of channels in it goes
   through `ordinaryChannels` (`renderer/lib/conversations.ts`), and words

@@ -1620,4 +1620,59 @@ describe("Conversations in the cache", () => {
       assert.deepStrictEqual(rows, []);
     }),
   );
+
+  it.effect(
+    "shows a refused message of a hidden conversation in Messages not sent after a restart offline, with Delete",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, routes, messageRoutes } = cachedWorld();
+        const withGrace = routes.addConversation(engine, [grace, ada], grace).conversation;
+        messageRoutes.post(withGrace, grace, "Hi Ada");
+        const workspace = world.server.workspaces.find((candidate) => candidate.id === engine);
+        if (workspace === undefined) throw new Error("No workspace");
+        yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            const channels = yield* Channels;
+            yield* channels.select(ada.id, engine, withGrace.id);
+            yield* waitForMessages(
+              (view) =>
+                view.channel?.channelId === withGrace.id && view.channel.status === "loaded",
+            );
+            // Grace left: the server refuses the message.
+            workspace.roles.delete(grace.id);
+            yield* (yield* Messages).send(ada.id, engine, withGrace.id, "Are you there?");
+            yield* waitForMessages((view) => view.channel?.unsent[0]?.status === "not-sent");
+            yield* channels.hideConversation(ada.id, engine, withGrace.id);
+            yield* waitForCache(
+              (yield* Cache).channels(ada.id, engine),
+              (cached) => !cached.some((channel) => channel.id === withGrace.id),
+            );
+          }),
+        );
+        // The app quit; it starts again with the server out of reach.
+        world.server.mode = "down";
+        const [shown, afterDelete, queue] = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* waitForChannels((view) => view.workspace?.status === "unreachable");
+            const messages = yield* Messages;
+            const view = yield* waitForMessages((current) => current.goneUnsent.length === 1);
+            yield* messages.deleteGone(ada.id, [view.goneUnsent[0]?.clientMessageId ?? ""]);
+            return [
+              view,
+              yield* waitForMessages((current) => current.goneUnsent.length === 0),
+              yield* (yield* Cache).unsentMessages(ada.id),
+            ] as const;
+          }),
+        );
+        assert.deepStrictEqual(
+          shown.goneUnsent.map((row) => [row.text, row.channelName, row.canTryAgain]),
+          [["Are you there?", "@Grace", true]],
+        );
+        assert.deepStrictEqual(afterDelete.unsentCounts, []);
+        assert.deepStrictEqual(queue, []);
+      }),
+  );
 });

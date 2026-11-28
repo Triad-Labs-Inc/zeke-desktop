@@ -310,17 +310,20 @@ describe("the counts and rows the window gets", () => {
   });
 
   it("lists the refused messages of a conversation out of the list on screen, with Try again", () => {
+    const ofConversation = { channelName: "@Grace" };
     const hidden = [
-      unsent(6, "hidden", notSent("person-left")),
+      unsent(6, "hidden", { ...ofConversation, ...notSent("person-left") }),
       // Waiting: it sends by itself, which brings its conversation back.
-      unsent(7, "hidden"),
-      unsent(8, "hidden", notSent("gone")),
+      unsent(7, "hidden", ofConversation),
+      unsent(8, "hidden", { ...ofConversation, ...notSent("gone") }),
       // Not sent in a channel of the list: its channel shows it.
       unsent(9, "general", notSent("invalid")),
+      // Refused in a public channel out of the list: it shows there, with Join.
+      unsent(10, "news", notSent("not-in-channel")),
     ];
-    const unlisted = { accountId: "ada", workspaceId: "engine", channelIds: ["hidden"] };
+    const list = { accountId: "ada", workspaceId: "engine", channelIds: ["general"] };
     expect(
-      goneRowsOf(hidden, new Set(["ada"]), unlisted).map((row) => [
+      goneRowsOf(hidden, new Set(["ada"]), list).map((row) => [
         row.clientMessageId,
         row.problem,
         row.canTryAgain,
@@ -329,13 +332,16 @@ describe("the counts and rows the window gets", () => {
       ["id-hidden-6", problemSentences["person-left"], true],
       ["id-hidden-8", null, false],
     ]);
-    // Only for the workspace on screen, and the accounts shown.
+    // Only for the workspace on screen, with its list known, and the accounts shown.
     expect(
-      goneRowsOf(hidden, new Set(["ada"]), { ...unlisted, workspaceId: "other" }).map(
+      goneRowsOf(hidden, new Set(["ada"]), { ...list, workspaceId: "other" }).map(
         (row) => row.clientMessageId,
       ),
     ).toEqual(["id-hidden-8"]);
-    expect(goneRowsOf(hidden, new Set(["grace"]), unlisted)).toEqual([]);
+    expect(
+      goneRowsOf(hidden, new Set(["ada"]), undefined).map((row) => row.clientMessageId),
+    ).toEqual(["id-hidden-8"]);
+    expect(goneRowsOf(hidden, new Set(["grace"]), list)).toEqual([]);
   });
 
   it("counts what a 404 makes gone: every message there that is not gone yet", () => {

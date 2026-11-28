@@ -173,6 +173,7 @@ const accessEndedAt = (userIds: ReadonlyArray<string>, at: number): RoomCommand 
   inChannel: null,
   isPublic: false,
   membersChanged: true,
+  thenMessage: null,
 });
 
 const typing = (state: RoomState, from: string, channelId: string, at = now) =>
@@ -574,6 +575,7 @@ describe("commands from the Worker", () => {
         inChannel: null,
         isPublic: false,
         membersChanged: true,
+        thenMessage: null,
       },
       now,
     );
@@ -848,6 +850,7 @@ const refreshed = (note: RoomMember): RoomCommand => ({
   inChannel: null,
   isPublic: false,
   membersChanged: false,
+  thenMessage: null,
 });
 const checkWith = (note: RoomMember) => ({
   note,
@@ -967,6 +970,7 @@ describe("notes arriving out of order", () => {
         inChannel: null,
         isPublic: false,
         membersChanged: true,
+        thenMessage: null,
       },
       now,
     );
@@ -1128,6 +1132,7 @@ describe("a channel's people changing", () => {
         inChannel: secret,
         isPublic: false,
         membersChanged: false,
+        thenMessage: null,
       },
       now,
     );
@@ -1169,6 +1174,7 @@ describe("a channel's people changing", () => {
             inChannel: news,
             isPublic,
             membersChanged: false,
+            thenMessage: null,
           },
           now,
         ),
@@ -1313,11 +1319,73 @@ describe("a conversation", () => {
         inChannel: null,
         isPublic: false,
         membersChanged: false,
+        thenMessage: null,
       },
       now,
     );
     assert.deepStrictEqual(presenceSeenBy(withNewConversation, "mary-1"), []);
     assert.deepStrictEqual(recipients(withNewConversation, "ChannelsChanged"), ["mary-1"]);
+  });
+
+  it("routes a first entry carried with the notes to someone whose held note did not name it", () => {
+    const adaAndLinus = "00000000-0000-4000-8000-000000000006";
+    const state = fullRoom();
+    // Told alone with the notes still held, the message misses Linus.
+    assert.notInclude(
+      recipients(applyCommand(state, message(adaAndLinus, false), now), "ChannelMessage"),
+      "linus-1",
+    );
+    const firstEntry = applyCommand(
+      state,
+      {
+        kind: "NotesRefreshed",
+        read: {
+          readAtMicros: now * 1000,
+          notes: [
+            { ...reread("ada"), conversationIds: [adaAndMary, adaAndLinus] },
+            { ...reread("linus"), conversationIds: [adaAndLinus] },
+          ],
+          withoutNote: [],
+        },
+        channelsChangedFor: ["ada", "linus"],
+        inChannel: null,
+        isPublic: false,
+        membersChanged: false,
+        thenMessage: { channelId: adaAndLinus, sequence: 1, isPublic: false },
+      },
+      now,
+    );
+    assert.deepStrictEqual(recipients(firstEntry, "ChannelMessage"), ["ada-1", "linus-1"]);
+    assert.deepStrictEqual(
+      firstEntry.deliveries.filter((delivery) => delivery.connectionId === "linus-1"),
+      [
+        { connectionId: "linus-1", notice: { _tag: "ChannelsChanged" } },
+        {
+          connectionId: "linus-1",
+          notice: { _tag: "ChannelMessage", channelId: adaAndLinus, sequence: 1 },
+        },
+      ],
+    );
+  });
+
+  it("routes a first entry by the held notes, and asks its people to reload, when the read failed", () => {
+    const state = fullRoom();
+    const firstEntry = applyCommand(
+      state,
+      {
+        kind: "NotesRefreshed",
+        read: null,
+        channelsChangedFor: ["ada", "mary"],
+        inChannel: null,
+        isPublic: false,
+        membersChanged: false,
+        thenMessage: { channelId: adaAndMary, sequence: 1, isPublic: false },
+      },
+      now,
+    );
+    assert.strictEqual(firstEntry.state, state);
+    assert.deepStrictEqual(recipients(firstEntry, "ChannelsChanged"), ["ada-1", "mary-1"]);
+    assert.deepStrictEqual(recipients(firstEntry, "ChannelMessage"), ["ada-1", "mary-1"]);
   });
 
   it("reads a note stored before conversations existed as one with none", () => {

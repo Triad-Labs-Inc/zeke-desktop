@@ -692,7 +692,7 @@ describe("an existing conversation", () => {
   );
 
   it.live(
-    "puts the people the asker shares a conversation with an entry with in the picker, any size",
+    "puts the people of a conversation the asker can reach in the picker when it has an entry or the asker created it, any size",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -702,15 +702,25 @@ describe("an existing conversation", () => {
               const people = yield* listConversationCandidates(yield* team.memberOf(userId));
               return people.map((person) => person.userId).toSorted();
             });
-          // An empty one-to-one, and an empty group, count for nothing.
-          yield* team.start(team.member, [team.guest]);
+          const pair = yield* team.start(team.member, [team.guest]);
           const group = yield* team.start(team.owner, [team.guest, team.member]);
+          yield* hideConversation(yield* team.accessOf(team.member, pair));
           yield* removeChannelMember(
             yield* team.accessOf(team.owner, team.guestsChannel),
             team.guest,
           );
-          assert.notInclude(yield* candidatesOf(team.member), team.guest);
-          assert.notInclude(yield* candidatesOf(team.owner), team.guest);
+          // An empty one-to-one, and an empty group, count for the person
+          // who started them, hidden or not: each opens again for them.
+          assert.include(yield* candidatesOf(team.member), team.guest);
+          assert.include(yield* candidatesOf(team.owner), team.guest);
+          const reopenedPair = yield* startConversation(yield* team.memberOf(team.member), [
+            team.guest,
+          ]);
+          assert.deepStrictEqual(
+            [reopenedPair.conversation.id, reopenedPair.created],
+            [pair, false],
+          );
+          // An empty one someone else started counts for nothing.
           assert.deepStrictEqual(yield* candidatesOf(team.guest), []);
           // A group with an entry, hidden by everyone, counts for each of
           // its people, so it can be assembled again.
@@ -733,8 +743,8 @@ describe("an existing conversation", () => {
           assert.notInclude(yield* candidatesOf(team.admin), team.guest);
           assert.notInclude(yield* candidatesOf(team.otherMember), team.guest);
           // Someone who left is never a candidate, conversation or not.
-          const pair = yield* team.start(team.member, [team.otherMember]);
-          yield* team.send(team.member, pair, "bye");
+          const goodbye = yield* team.start(team.member, [team.otherMember]);
+          yield* team.send(team.member, goodbye, "bye");
           yield* leaveWorkspace(yield* team.memberOf(team.otherMember));
           assert.notInclude(yield* candidatesOf(team.member), team.otherMember);
         }),

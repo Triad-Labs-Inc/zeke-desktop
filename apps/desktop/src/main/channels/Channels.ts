@@ -1127,9 +1127,11 @@ const makeChannels = Effect.gen(function* () {
         );
         return;
       }
-      // Its unsent messages need no care here: the server lists it as
-      // unlisted from now on, so they keep waiting and are sent by
-      // themselves, which brings it back (see `withChannelList`).
+      // Its unsent messages need no care here (see `withChannelList`).
+      // With an entry, the server lists it as unlisted from now on, so
+      // they keep waiting and are sent by themselves, which brings it
+      // back. Hidden while still empty, it is in neither list, so the next
+      // load marks them gone, and they wait in "Messages not sent".
       // Nothing the window shows: no need to tell it.
       yield* Ref.update(state, (latest) => startHide(latest, channelId));
       yield* act(
@@ -1175,14 +1177,16 @@ const makeChannels = Effect.gen(function* () {
   return Channels.of({
     view,
     onScreen: Ref.get(state).pipe(Effect.map(channelOnScreen)),
-    unlistedOnScreen: Ref.get(state).pipe(
+    listOnScreen: Ref.get(state).pipe(
       Effect.map((current) =>
-        current.target === undefined
+        // Every list the server answers holds the person's notes: an
+        // empty one is not known yet.
+        current.target === undefined || current.channels.length === 0
           ? undefined
           : {
               accountId: current.target.accountId,
               workspaceId: current.target.workspaceId,
-              channelIds: current.unlistedConversationIds,
+              channelIds: current.channels.map((channel) => channel.id),
             },
       ),
     ),
@@ -1246,8 +1250,8 @@ const makeChannels = Effect.gen(function* () {
   });
 });
 
-/** What `Channels.unlistedOnScreen` answers: a workspace on screen, and its unlisted conversations. */
-export interface UnlistedOnScreen {
+/** What `Channels.listOnScreen` answers: a workspace on screen, and the channels of its list. */
+export interface ListOnScreen {
   readonly accountId: string;
   readonly workspaceId: string;
   readonly channelIds: ReadonlyArray<string>;
@@ -1264,13 +1268,13 @@ export class Channels extends Context.Service<
      */
     readonly onScreen: Effect.Effect<ChannelOnScreen | undefined>;
     /**
-     * The conversations of the workspace on screen that the person can
-     * reach but that are out of their list (in practice hidden), as the
-     * server last answered (`ChannelList`); `undefined` when no workspace
-     * is on screen. For `Messages`, whose "Messages not sent" shows their
-     * refused messages, which no channel on screen can.
+     * The channels and conversations of the list on screen, as the server
+     * last answered or the cache kept it; `undefined` when no workspace is
+     * on screen or its list is not known yet. For `Messages`, whose
+     * "Messages not sent" shows the refused messages of a conversation out
+     * of it, which no channel on screen can.
      */
-    readonly unlistedOnScreen: Effect.Effect<UnlistedOnScreen | undefined>;
+    readonly listOnScreen: Effect.Effect<ListOnScreen | undefined>;
     /**
      * The names of the workspace on screen and of its channel `key`, as the
      * lists know them; `undefined` when `key` is not in the workspace on

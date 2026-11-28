@@ -50,7 +50,7 @@ export const conversationPeoplePath = (workspaceId: string, channelId: string) =
 export const hideConversationPath = (workspaceId: string, channelId: string) =>
   `${conversationPath(workspaceId, channelId)}/hide`;
 
-/** `GET` the people the signed-in person may start a one-to-one with: {@link ConversationCandidateList}. */
+/** `GET` the people for the signed-in person's people picker: {@link ConversationCandidateList}. */
 export const conversationCandidatesPath = (workspaceId: string) =>
   `${workspacePath(workspaceId)}/conversation-candidates`;
 
@@ -143,7 +143,10 @@ export const FoundConversation = Schema.TaggedStruct("FoundConversation", {
 
 export type FoundConversation = typeof FoundConversation.Type;
 
-/** Someone the signed-in person may start a one-to-one with. `role` is their workspace role. */
+/**
+ * Someone for the signed-in person's people picker (see
+ * {@link ConversationCandidateList}). `role` is their workspace role.
+ */
 export const ConversationCandidate = Schema.TaggedStruct("ConversationCandidate", {
   userId: Schema.String,
   name: Schema.String,
@@ -156,11 +159,13 @@ export type ConversationCandidate = typeof ConversationCandidate.Type;
 
 /**
  * `GET …/conversation-candidates`, by name: the active members, but the
- * signed-in person, they may message. A guest gets only the people who
- * share a channel with them; anyone else gets every non-guest and the
- * guests who share a channel with them; and everyone gets the people they
- * share a conversation with that has an entry, of any size, which opens
- * whatever the rule says now.
+ * signed-in person, for the people picker. The people they may start a
+ * one-to-one with (a guest gets only the people who share a channel with
+ * them; anyone else gets every non-guest and the guests who share a
+ * channel with them), plus the people of the conversations they can
+ * already open (any size, with an entry or started by them), which open
+ * whatever the rule says now. Someone of the second kind may be pickable
+ * only as part of that conversation's set.
  */
 export const ConversationCandidateList = Schema.TaggedStruct("ConversationCandidateList", {
   people: Schema.Array(ConversationCandidate),

@@ -98,7 +98,7 @@ export class Conversations extends Context.Service<
       listedIds: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyArray<string>, WorkspacesUnavailable>;
 
-    /** The people the member may start a one-to-one with. */
+    /** The people for the member's people picker (`listConversationCandidates`). */
     readonly candidates: (
       member: WorkspaceMember,
     ) => Effect.Effect<ReadonlyArray<ConversationCandidateDetails>, WorkspacesUnavailable>;

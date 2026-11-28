@@ -6,7 +6,7 @@ import {
   type MessagesViewEncoded,
   type WorkspacesView,
 } from "@zeke/shared";
-import { Effect, Fiber, Logger } from "effect";
+import { Effect, Fiber, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
@@ -66,10 +66,10 @@ type Services = Messages | Channels | Members | Workspaces | Accounts | Cache;
  * Ada, signed in here, owns the Analytical Engine, with Grace and Alan as
  * members and Linus as a guest in no channel. Grace started a one-to-one
  * with Ada and wrote in it; the group of Ada, Grace and Alan was started
- * by Alan and has a message.
+ * by Alan and has a message. The cache is `cache`, none by default.
  */
-const adaWorld = () => {
-  const world = makeWorld();
+const adaWorld = (cache: Layer.Layer<Cache> = Cache.disabled) => {
+  const world = makeWorld({ cache });
   installMemberRoutes(world.server);
   const routes = installChannelRoutes(world.server);
   const messageRoutes = installMessageRoutes(world.server, routes);
@@ -94,6 +94,41 @@ const adaWorld = () => {
   const group = routes.addConversation(engine, [alan, ada, grace], alan).conversation;
   messageRoutes.post(group, alan, "Hello, both");
   return { world, routes, messageRoutes, engine, workspace, general, design, withGrace, group };
+};
+
+/**
+ * No cache, as by default, but a Delete's `deleteUnsent` waits, once
+ * `hold` was called, until `release` is: a Delete caught between its
+ * check and its deletion.
+ */
+const cacheWithHeldDelete = () => {
+  const gate = Promise.withResolvers<void>();
+  const held = { armed: false, waiting: false };
+  const layer = Layer.effect(
+    Cache,
+    Effect.gen(function* () {
+      const inner = yield* Cache;
+      return Cache.of({
+        ...inner,
+        deleteUnsent: (accountId, clientMessageIds) =>
+          Effect.gen(function* () {
+            if (held.armed) {
+              held.waiting = true;
+              yield* Effect.promise(() => gate.promise);
+            }
+            yield* inner.deleteUnsent(accountId, clientMessageIds);
+          }),
+      });
+    }),
+  ).pipe(Layer.provide(Cache.disabled));
+  return {
+    layer,
+    hold: () => {
+      held.armed = true;
+    },
+    waiting: () => held.waiting,
+    release: () => gate.resolve(),
+  };
 };
 
 const noneLoading = (view: WorkspacesView) =>
@@ -992,6 +1027,56 @@ describe("Messages in a conversation", () => {
         );
         assert.deepStrictEqual(afterRetry.unsentCounts, []);
         assert.include(titlesOf(back), "Grace");
+      }),
+  );
+
+  it.effect(
+    "never sends a message deleted in Messages not sent while Try again starts sending it",
+    () =>
+      Effect.gen(function* () {
+        const heldDelete = cacheWithHeldDelete();
+        const { world, engine, withGrace, workspace, messageRoutes } = adaWorld(heldDelete.layer);
+        const queue = yield* run(
+          world,
+          Effect.gen(function* () {
+            const channels = yield* Channels;
+            const messages = yield* Messages;
+            yield* open(engine, withGrace.id);
+            workspace.roles.delete(grace.id);
+            yield* messages.send(ada.id, engine, withGrace.id, "Hello?");
+            yield* waitForMessages((current) => current.channel?.unsent[0]?.status === "not-sent");
+            withGrace.hiddenAfter.set(ada.id, 1);
+            yield* channels.refresh;
+            const shown = yield* waitForMessages((current) => current.goneUnsent.length === 1);
+            const clientMessageId = shown.goneUnsent[0]?.clientMessageId ?? "";
+            workspace.roles.set(grace.id, "member");
+            // Delete has checked the message and is about to delete it…
+            heldDelete.hold();
+            const deleting = yield* Effect.forkChild(
+              messages.deleteGone(ada.id, [clientMessageId]),
+            );
+            for (let tries = 0; tries < 200 && !heldDelete.waiting(); tries += 1) {
+              yield* settle;
+            }
+            assert.isTrue(heldDelete.waiting(), "Delete never reached its deletion.");
+            // …when Try again sends it on: its send must not start.
+            yield* messages.retryUnsent(ada.id, engine, withGrace.id, clientMessageId);
+            for (let round = 0; round < 20; round += 1) {
+              yield* settle;
+            }
+            heldDelete.release();
+            yield* Fiber.join(deleting);
+            for (let round = 0; round < 20; round += 1) {
+              yield* settle;
+            }
+            return yield* (yield* Cache).unsentMessages(ada.id);
+          }),
+        );
+        assert.deepStrictEqual(queue, []);
+        assert.notInclude(
+          messageRoutes.messagesOf(withGrace.id).map((message) => message.text),
+          "Hello?",
+        );
       }),
   );
 

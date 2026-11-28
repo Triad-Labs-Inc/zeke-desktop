@@ -230,7 +230,7 @@ describe("the conversation routes", () => {
           assert.isNull(sent.message.event);
           assert.deepStrictEqual(
             takeTold(team).map((command) => command.kind),
-            ["ChannelMessage", "NotesRefreshed", "ChannelMessage"],
+            ["ChannelMessage", "NotesRefreshed"],
           );
           yield* expectJson(yield* send(team, team.linus, pair, "hi"), 200, MessageSent);
           const members = yield* expectJson(
@@ -620,12 +620,16 @@ describe("the first entry of a conversation", () => {
             isPublic: false,
           });
           const refreshed = firstTold[1];
-          assert.strictEqual(firstTold.length, 3);
+          assert.strictEqual(firstTold.length, 2);
           assert.strictEqual(refreshed?.kind, "NotesRefreshed");
-          // Told again once the notes name it, for an app that had the
-          // empty conversation on screen before its note did.
-          assert.deepStrictEqual(firstTold[2], firstTold[0]);
           if (refreshed?.kind === "NotesRefreshed") {
+            // Told again with the notes that name it, for an app that had
+            // the empty conversation on screen before its note did.
+            assert.deepStrictEqual(refreshed.thenMessage, {
+              channelId: pair,
+              sequence: 1,
+              isPublic: false,
+            });
             // Grace never opened it: her note did not name it until now.
             const everyone = [team.ada.user.id, team.grace.user.id].toSorted();
             assert.deepStrictEqual([...refreshed.channelsChangedFor].toSorted(), everyone);
@@ -643,7 +647,7 @@ describe("the first entry of a conversation", () => {
           yield* expectJson(yield* first(), 200, MessageSent);
           assert.deepStrictEqual(
             takeTold(team).map((command) => command.kind),
-            ["ChannelMessage", "NotesRefreshed", "ChannelMessage"],
+            ["ChannelMessage", "NotesRefreshed"],
           );
           // A later entry refreshes no note.
           yield* expectJson(yield* send(team, team.grace, pair, "hi"), 200, MessageSent);
@@ -713,14 +717,20 @@ describe("the first entry of a conversation, when the notes cannot be read", () 
           });
           assert.strictEqual(told.length, 2);
           const reload = told[1];
-          assert.strictEqual(reload?.kind, "ChannelsChanged");
-          if (reload?.kind === "ChannelsChanged") {
+          assert.strictEqual(reload?.kind, "NotesRefreshed");
+          if (reload?.kind === "NotesRefreshed") {
+            assert.isNull(reload.read);
             assert.deepStrictEqual(
-              [...reload.userIds].toSorted(),
+              [...reload.channelsChangedFor].toSorted(),
               [team.ada.user.id, team.grace.user.id, team.linus.user.id].toSorted(),
             );
             assert.isNull(reload.inChannel);
             assert.isFalse(reload.isPublic);
+            assert.deepStrictEqual(reload.thenMessage, {
+              channelId: trio,
+              sequence: 1,
+              isPublic: false,
+            });
           }
         }),
       ),

@@ -6,7 +6,7 @@ import {
   conversationPeopleLimit,
   type PersonForConversation,
 } from "@zeke/shared/workspacePermissions";
-import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, type SQL, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
@@ -120,7 +120,7 @@ export interface PeopleAddedToConversation extends StartedConversation {
   } | null;
 }
 
-/** Someone the asker may start a one-to-one with. */
+/** Someone for the asker's people picker ({@link listConversationCandidates}). */
 export interface ConversationCandidateDetails {
   readonly userId: string;
   readonly name: string;
@@ -987,16 +987,18 @@ export const hideConversation = (
   }).pipe(Effect.withSpan("hideConversation"));
 
 /**
- * The active members, but the asker, whom the asker may message, by name:
- * for the people picker. That is everyone `canConverse` allows as a pair
- * with the asker (a guest gets only the people who share a channel with
- * them; anyone else gets every non-guest and the guests who share a
- * channel with them), and everyone the asker shares a conversation with
- * that they can reach and that has an entry, of any size: such a
- * conversation opens whatever the rule says now ({@link startConversation}),
- * so a hidden group with a guest who no longer shares a channel can be
- * found again by naming its people. Empty for an asker who is no longer an
- * active member. This is a read, so it trusts `member` from this request.
+ * The active members, but the asker, for the people picker, by name:
+ * everyone `canConverse` allows as a pair with the asker (a guest gets
+ * only the people who share a channel with them; anyone else gets every
+ * non-guest and the guests who share a channel with them), and everyone
+ * of a conversation the asker can reach that has an entry or that the
+ * asker created, of any size. Such a conversation opens whatever the rule
+ * says now ({@link startConversation}), so a hidden group with a guest
+ * who no longer shares a channel can be found again by naming its people;
+ * someone found only that way may be pickable only as part of that set.
+ * An empty conversation someone else started adds nobody. Empty for an
+ * asker who is no longer an active member. This is a read, so it trusts
+ * `member` from this request.
  */
 export const listConversationCandidates = (
   member: WorkspaceMember,
@@ -1039,10 +1041,13 @@ export const listConversationCandidates = (
         ofUser.push(row.channelId);
       }
     }
-    // Everyone named by a conversation with an entry that the asker can
-    // reach, any size: such a conversation opens whatever the rule says
-    // now, and so does a larger set built from its people again. An empty
-    // one is left out, so this read stays as bounded as the routing note.
+    // Everyone named by a conversation the asker can reach, any size, with
+    // an entry or created by the asker: such a conversation opens whatever
+    // the rule says now, and so does a larger set built from its people
+    // again. One the asker created tells them nothing new. An empty one
+    // someone else started is left out: anyone may start one naming
+    // anyone, so this read grows only with what has an entry and what the
+    // asker started.
     const sharesConversation = new Set(
       (yield* drizzle
         .select({ peopleKey: channels.peopleKey })
@@ -1059,7 +1064,7 @@ export const listConversationCandidates = (
             eq(channelMembers.workspaceId, member.workspaceId),
             eq(channelMembers.userId, member.userId),
             eq(channels.kind, "conversation"),
-            hasEntry,
+            or(hasEntry, eq(channels.createdBy, member.userId)),
           ),
         )
         .pipe(Effect.mapError(toDatabaseError))).flatMap((row) =>

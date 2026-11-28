@@ -171,6 +171,8 @@ export interface RoomNotesRead {
  *   non-guests viewing it), that their channel list changed, and everyone that the
  *   members changed when `membersChanged`. One command for all of it, so
  *   no order of arrival can mix up a person's note and their removal.
+ *   With `thenMessage`, the room then routes that message as a
+ *   `ChannelMessage`, by the notes it now holds.
  * - `AccessEnded`: these people left or were removed, and the Worker could
  *   not read their notes again to know when: close all their connections
  *   and tell everyone else the members changed.
@@ -206,6 +208,17 @@ export type RoomCommand =
        */
       readonly isPublic: boolean;
       readonly membersChanged: boolean;
+      /**
+       * A message saved in a channel, to route once the notes are
+       * applied, or `null`. A conversation's first entry is routed to its
+       * other people only by the newer notes (see `tellRooms.ts`); in the
+       * same command, the message can never arrive before them.
+       */
+      readonly thenMessage: {
+        readonly channelId: string;
+        readonly sequence: number;
+        readonly isPublic: boolean;
+      } | null;
     }
   | { readonly kind: "AccessEnded"; readonly userIds: ReadonlyArray<string> }
   | { readonly kind: "SessionEnded"; readonly sessionId: string };

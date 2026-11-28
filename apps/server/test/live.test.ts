@@ -152,6 +152,7 @@ const ended = (userId: string, readAtMicros: number): RoomCommand => ({
   inChannel: null,
   isPublic: false,
   membersChanged: true,
+  thenMessage: null,
 });
 
 describe("the live routes on a server without a database", () => {
@@ -436,6 +437,7 @@ describe("every write tells the workspace's room", () => {
             inChannel: null,
             isPublic: false,
             membersChanged: false,
+            thenMessage: null,
           });
 
           // Ada adds Mary, the guest, to #secret; then removes her.
@@ -552,6 +554,7 @@ describe("every write tells the workspace's room", () => {
             inChannel: null,
             isPublic: false,
             membersChanged: true,
+            thenMessage: null,
           });
 
           const removed = yield* team.fetch(
@@ -616,6 +619,7 @@ describe("every write tells the workspace's room", () => {
               inChannel: null,
               isPublic: false,
               membersChanged: true,
+              thenMessage: null,
             },
           ]);
           // Accepting again changes nothing and tells nothing.
@@ -861,6 +865,7 @@ describe("the work after a write", () => {
                 inChannel: null,
                 isPublic: false,
                 membersChanged: true,
+                thenMessage: null,
               },
             ],
           );
