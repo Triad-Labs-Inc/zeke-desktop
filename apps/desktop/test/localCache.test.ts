@@ -32,7 +32,12 @@ import {
   type TestWorld,
   waitForView,
 } from "./accountsFakes.ts";
-import { countCachedRows, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import {
+  cachedMessages,
+  countCachedRows,
+  makeCacheFolder,
+  removeCacheFolders,
+} from "./cacheFakes.ts";
 import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
 import { liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
 import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
@@ -635,12 +640,15 @@ describe("Cleaning up the cache", () => {
           yield* (yield* Messages).refresh;
           yield* waitForChannels((view) => view.workspace?.selectedChannelId === general.id);
           const removed = {
-            plans: yield* cache.newestMessages(keyOf(plans.id), 50),
-            design: yield* cache.newestMessages(keyOf(design.id), 50),
-            general: yield* cache.newestMessages(keyOf(general.id), 50),
+            plans: cachedMessages(yield* cache.newestMessages(keyOf(plans.id), 50)),
+            design: cachedMessages(yield* cache.newestMessages(keyOf(design.id), 50)),
+            general: cachedMessages(yield* cache.newestMessages(keyOf(general.id), 50)),
           };
           yield* channels.leave(ada.id, engine, design.id);
-          return [removed, yield* cache.newestMessages(keyOf(design.id), 50)] as const;
+          return [
+            removed,
+            cachedMessages(yield* cache.newestMessages(keyOf(design.id), 50)),
+          ] as const;
         }),
       );
       assert.deepStrictEqual(afterRemoval.plans, []);
@@ -666,9 +674,11 @@ describe("Cleaning up the cache", () => {
           return {
             workspaces: (yield* cache.workspaces(ada.id)).map((workspace) => workspace.name),
             channels: yield* cache.channels(ada.id, engine),
-            messages: yield* cache.newestMessages(
-              { accountId: ada.id, workspaceId: engine, channelId: general.id },
-              50,
+            messages: cachedMessages(
+              yield* cache.newestMessages(
+                { accountId: ada.id, workspaceId: engine, channelId: general.id },
+                50,
+              ),
             ),
           };
         }),
@@ -703,9 +713,11 @@ describe("Cleaning up the cache", () => {
           return [
             yield* workspaces.view,
             (yield* cache.workspaces(ada.id)).map((workspace) => workspace.id),
-            yield* cache.newestMessages(
-              { accountId: ada.id, workspaceId: engine, channelId: general.id },
-              50,
+            cachedMessages(
+              yield* cache.newestMessages(
+                { accountId: ada.id, workspaceId: engine, channelId: general.id },
+                50,
+              ),
             ),
           ] as const;
         }),
@@ -739,7 +751,7 @@ describe("Answers that say something is gone", () => {
           return [
             listed,
             yield* cachedChannelNames(compilers),
-            yield* (yield* Cache).newestMessages(secretKey, 50),
+            cachedMessages(yield* (yield* Cache).newestMessages(secretKey, 50)),
           ] as const;
         }),
       );
@@ -1028,7 +1040,7 @@ describe("Answers that say something is gone", () => {
           const messages = yield* Messages;
           const held = holdRequests(world, messagesPath(engine, general.id));
           const sending = yield* Effect.forkChild(
-            messages.send(ada.id, engine, general.id, "Sent while switching"),
+            messages.send(ada.id, engine, general.id, "Sent while switching", null),
           );
           yield* waitForMessages(() => held.held() === 1);
           yield* (yield* Channels).select(ada.id, engine, design.id);
@@ -1037,7 +1049,7 @@ describe("Answers that say something is gone", () => {
           messageRoutes.post(general, grace, "Meanwhile");
           held.release();
           yield* Fiber.join(sending);
-          return yield* (yield* Cache).newestMessages(generalKey, 50);
+          return cachedMessages(yield* (yield* Cache).newestMessages(generalKey, 50));
         }),
       );
       // The answer alone (sequence 4) would have left a gap after 2.
@@ -1076,8 +1088,8 @@ describe("Offline sending with the cache", () => {
           world.server.mode = "down";
           const messages = yield* Messages;
           const key = (yield* messages.view).channel;
-          yield* messages.send(ada.id, key?.workspaceId ?? "", general.id, "Written offline");
-          yield* messages.send(ada.id, key?.workspaceId ?? "", general.id, "And this too");
+          yield* messages.send(ada.id, key?.workspaceId ?? "", general.id, "Written offline", null);
+          yield* messages.send(ada.id, key?.workspaceId ?? "", general.id, "And this too", null);
           yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
         }),
       );
@@ -1113,7 +1125,7 @@ describe("Offline sending with the cache", () => {
           Effect.gen(function* () {
             yield* loadedFromServer;
             world.server.mode = "down";
-            yield* (yield* Messages).send(ada.id, engine, general.id, "Written offline");
+            yield* (yield* Messages).send(ada.id, engine, general.id, "Written offline", null);
             yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
           }),
         );
@@ -1165,6 +1177,7 @@ describe("Offline sending with the cache", () => {
               problem: null,
               workspaceName: "Analytical Engine",
               channelName: "general",
+              reply: null,
             },
           ],
           undefined,
@@ -1181,7 +1194,7 @@ describe("Offline sending with the cache", () => {
             yield* waitForView((view) => view.accounts[0]?.status === "signed-in");
             yield* waitForChannels((view) => view.workspace?.status === "loaded");
             yield* waitForMessages((view) => view.channel?.channelId === general.id);
-            yield* (yield* Messages).send(ada.id, engine, general.id, "Newer");
+            yield* (yield* Messages).send(ada.id, engine, general.id, "Newer", null);
             const busyView = yield* waitForMessages((view) => view.uncheckedAccounts.length > 0);
             yield* settleMany;
             const sent = messageRoutes.messagesOf(general.id).length;
@@ -1222,7 +1235,7 @@ describe("Offline sending with the cache", () => {
             }
             return response;
           };
-          yield* (yield* Messages).send(ada.id, engine, general.id, "Saved, unheard");
+          yield* (yield* Messages).send(ada.id, engine, general.id, "Saved, unheard", null);
           yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
         }),
       );
@@ -1261,7 +1274,7 @@ describe("Offline sending with the cache", () => {
             yield* loadedFromServer;
             world.server.mode = "down";
             const messages = yield* Messages;
-            yield* messages.send(ada.id, engine, general.id, "Before the 401");
+            yield* messages.send(ada.id, engine, general.id, "Before the 401", null);
             yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
             // The session ended on the server meanwhile.
             world.server.sessions.delete(token);
@@ -1320,7 +1333,7 @@ describe("Offline sending with the cache", () => {
           Effect.gen(function* () {
             yield* loadedFromServer;
             world.server.mode = "down";
-            yield* (yield* Messages).send(ada.id, engine, general.id, "Written on Linux");
+            yield* (yield* Messages).send(ada.id, engine, general.id, "Written on Linux", null);
             yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
           }),
         );
@@ -1359,7 +1372,7 @@ describe("Offline sending with the cache", () => {
           yield* loadedFromServer;
           yield* openChannel(engine, design.id);
           answerSendsWith(world.server, 403);
-          yield* (yield* Messages).send(ada.id, engine, design.id, "Refused");
+          yield* (yield* Messages).send(ada.id, engine, design.id, "Refused", null);
           yield* waitForMessages((current) => current.unsentCounts[0]?.notSent === 1);
           yield* (yield* Channels).leave(ada.id, engine, design.id);
           return yield* waitForMessages((current) => current.unsentCounts.length === 0);
@@ -1386,6 +1399,7 @@ const older = (engine: string, generalId: string) => ({
   problem: null,
   workspaceName: "Analytical Engine",
   channelName: "general",
+  reply: null,
 });
 
 /**
@@ -1404,7 +1418,7 @@ const sendWithFolderAt = (
       world,
       Effect.gen(function* () {
         yield* loadedFromServer;
-        yield* (yield* Messages).send(ada.id, engine, general.id, "Newer");
+        yield* (yield* Messages).send(ada.id, engine, general.id, "Newer", null);
         yield* settleMany;
         yield* TestClock.adjust("2 minutes");
         yield* settleMany;
@@ -1428,7 +1442,7 @@ describe("A cache folder Zeke cannot list or search, or that is a file", () => {
         world,
         Effect.gen(function* () {
           yield* loadedFromServer;
-          yield* (yield* Messages).send(ada.id, engine, general.id, "Sent without a cache");
+          yield* (yield* Messages).send(ada.id, engine, general.id, "Sent without a cache", null);
           yield* waitForMessages((view) => view.unsentCounts.length === 0);
         }),
       );
@@ -1509,7 +1523,7 @@ describe("Logging with the cache", () => {
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
             3,
           );
-          yield* messages.send(ada.id, engine, general.id, `Ada wrote ${secret}`);
+          yield* messages.send(ada.id, engine, general.id, `Ada wrote ${secret}`, null);
           return yield* waitForMessages((view) => view.channel?.messages.length === 4);
         }),
       ).pipe(Effect.provide(Logger.layer([collectLogs])));
@@ -1609,9 +1623,11 @@ describe("Conversations in the cache", () => {
           );
           return [
             kept.map((channel) => channel.id),
-            yield* cache.newestMessages(
-              { accountId: ada.id, workspaceId: engine, channelId: withGrace.id },
-              10,
+            cachedMessages(
+              yield* cache.newestMessages(
+                { accountId: ada.id, workspaceId: engine, channelId: withGrace.id },
+                10,
+              ),
             ),
           ] as const;
         }),
@@ -1642,7 +1658,7 @@ describe("Conversations in the cache", () => {
             );
             // Grace left: the server refuses the message.
             workspace.roles.delete(grace.id);
-            yield* (yield* Messages).send(ada.id, engine, withGrace.id, "Are you there?");
+            yield* (yield* Messages).send(ada.id, engine, withGrace.id, "Are you there?", null);
             yield* waitForMessages((view) => view.channel?.unsent[0]?.status === "not-sent");
             yield* channels.hideConversation(ada.id, engine, withGrace.id);
             yield* waitForCache(

@@ -60,6 +60,7 @@ const unsent = (n: number): UnsentMessage => ({
   problem: null,
   workspaceName: "",
   channelName: "",
+  reply: null,
 });
 
 /** Writes a kept file of Ada's, named for `time`, holding `queue`. */

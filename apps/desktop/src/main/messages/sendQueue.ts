@@ -4,12 +4,14 @@ import {
   formatCharacterCount,
   InvalidWorkspaceRequest,
   messageMaxLength,
+  MessageNotFound,
   NotSignedIn,
   type SendQueueStatus,
   type QueueFullView,
   type GoneUnsentView,
   type UnsentCount,
   type UnsentMessageView,
+  type UnsentRepliesCount,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
@@ -193,7 +195,9 @@ export type SendFailureOutcome =
  * Every `ServerApi.sendMessage` failure, classified: the one place that
  * decides, by the failure alone. A one-to-one whose other person left has
  * its own refusal (`ConversationPersonGone`); a `WorkspaceActionNotAllowed`
- * is a channel the person must join to post in.
+ * is a channel the person must join to post in; a reply whose parent the
+ * server does not find has its own (`MessageNotFound`), which says
+ * nothing of the channel or the workspace.
  */
 export const classifySendFailure = (failure: SendMessageFailure): SendFailureOutcome => {
   if (failure instanceof ServerUnreachable) {
@@ -211,6 +215,9 @@ export const classifySendFailure = (failure: SendMessageFailure): SendFailureOut
   }
   if (failure instanceof ConversationPersonGone) {
     return { kind: "refused", problem: "person-left", gone: undefined };
+  }
+  if (failure instanceof MessageNotFound) {
+    return { kind: "refused", problem: "thread-gone", gone: undefined };
   }
   if (failure instanceof InvalidWorkspaceRequest) {
     return { kind: "refused", problem: "invalid", gone: undefined };
@@ -292,6 +299,7 @@ export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
   "was-gone": "You were not in this channel when Zeke tried to send it.",
   "not-done": "Zeke could not send it.",
   "person-left": "This person is no longer in the workspace.",
+  "thread-gone": "The message this replies to is not in this channel.",
 };
 
 /** Why `entry` was not sent, on its row: as `problemSentences`, in a conversation's words. */
@@ -344,12 +352,24 @@ export const canDeleteUnsent = (
   entry.status === "not-sent" ||
   (failed.has(entry.clientMessageId) && !sending.has(entry.clientMessageId));
 
+/** A queued reply's thread as the window gets it; `null` for a message of the channel. */
+const replyView = (entry: UnsentMessage) =>
+  entry.reply === null
+    ? null
+    : {
+        parentMessageId: entry.reply.parentMessageId,
+        parentExcerpt: entry.reply.parentExcerpt,
+        alsoInChannel: entry.reply.alsoInChannel,
+      };
+
 /**
- * The rows of the channel `key`'s unsent messages, in the order written,
- * as the window gets them. A gone message is left out: it shows only in
- * "Messages not sent" ({@link goneRowsOf}), even while its channel is on
- * screen again only to be viewed. `failed` holds the ids of the messages
- * a try of which failed this run ({@link canDeleteUnsent}).
+ * The rows of the channel `key`'s unsent messages, replies included, in
+ * the order written, as the window gets them. A gone message is left out:
+ * it shows only in "Messages not sent" ({@link goneRowsOf}), even while
+ * its channel is on screen again only to be viewed. `failed` holds the
+ * ids of the messages a try of which failed this run
+ * ({@link canDeleteUnsent}). `messagesForView` splits them between the
+ * main list ({@link showsInMainList}) and the threads.
  */
 export const unsentRowsFor = (
   queue: ReadonlyArray<UnsentMessage>,
@@ -372,7 +392,33 @@ export const unsentRowsFor = (
       problem: entry.status === "not-sent" ? problemSentenceFor(entry) : null,
       canDelete: canDeleteUnsent(entry, sending, failed),
       authorName,
+      reply: replyView(entry),
     }));
+
+/** Whether an unsent message's row shows in the main list: all but the plain replies. */
+export const showsInMainList = (row: UnsentMessageView) =>
+  row.reply === null || row.reply.alsoInChannel;
+
+/** How many unsent replies each thread of `rows` holds, in the order of its first one. */
+export const unsentRepliesCountsOf = (
+  rows: ReadonlyArray<UnsentMessageView>,
+): ReadonlyArray<UnsentRepliesCount> => {
+  const counts = new Map<string, { parentMessageId: string; waiting: number; notSent: number }>();
+  for (const row of rows) {
+    if (row.reply === null) {
+      continue;
+    }
+    const { parentMessageId } = row.reply;
+    const count = counts.get(parentMessageId) ?? { parentMessageId, waiting: 0, notSent: 0 };
+    if (row.status === "not-sent") {
+      count.notSent += 1;
+    } else {
+      count.waiting += 1;
+    }
+    counts.set(parentMessageId, count);
+  }
+  return [...counts.values()];
+};
 
 /**
  * Whether the account of the channel on screen can send now (see
@@ -481,6 +527,7 @@ export const goneRowsOf = (
         text: entry.text,
         problem: outOfList ? problemSentenceFor(entry) : null,
         canTryAgain: outOfList,
+        reply: replyView(entry),
       },
     ];
   });

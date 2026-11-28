@@ -20,6 +20,7 @@ const row = (
   problem: status === "not-sent" ? "Zeke could not send it." : null,
   canDelete: status === "not-sent",
   authorName: "Ada Lovelace",
+  reply: null,
 });
 
 const channelView = (
@@ -34,6 +35,8 @@ const channelView = (
   hasOlder: false,
   olderStatus: "idle",
   unsent,
+  unsentReplies: [],
+  thread: null,
   sendQueueStatus,
   queueFull: null,
   savedOnComputer: true,

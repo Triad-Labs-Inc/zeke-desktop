@@ -11,6 +11,7 @@ import type {
   MembersViewEncoded,
   MessageSendAnswerEncoded,
   MessagesViewEncoded,
+  SendReplyRequest,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 
@@ -73,6 +74,9 @@ export const IpcChannel = {
   refreshMessages: "messages:refresh",
   loadOlderMessages: "messages:load-older",
   sendMessage: "messages:send",
+  openThread: "messages:open-thread",
+  closeThread: "messages:close-thread",
+  loadOlderReplies: "messages:load-older-replies",
   retryUnsentMessage: "messages:retry-unsent",
   deleteUnsentMessage: "messages:delete-unsent",
   deleteGoneUnsent: "messages:delete-gone",
@@ -173,6 +177,9 @@ export const messagesChannels = [
   IpcChannel.refreshMessages,
   IpcChannel.loadOlderMessages,
   IpcChannel.sendMessage,
+  IpcChannel.openThread,
+  IpcChannel.closeThread,
+  IpcChannel.loadOlderReplies,
   IpcChannel.retryUnsentMessage,
   IpcChannel.deleteUnsentMessage,
   IpcChannel.deleteGoneUnsent,
@@ -436,14 +443,43 @@ export interface ZekeApi {
    * own, answers at once with what became of it (`queued`, or why not) and
    * the view, and sends it when the server can be reached. It is always a
    * new message, even with the text of one not sent: only
-   * `retryUnsentMessage` sends that again.
+   * `retryUnsentMessage` sends that again. With `reply`, it is a reply in
+   * the thread open in the panel (`channel.thread`), and nothing is queued
+   * once that thread is no longer the one open (`not-on-screen`).
    */
   sendMessage(
     accountId: string,
     workspaceId: string,
     channelId: string,
     text: string,
+    reply?: SendReplyRequest,
   ): Promise<MessageSendAnswerEncoded>;
+  /**
+   * Opens the thread of `parentMessageId` (a message of `channel.messages`
+   * with neither `event` nor `reply`, or the `reply.parentMessageId` of a
+   * reply) in the panel beside the main list: it becomes `channel.thread`,
+   * in place of any other, shows what this computer holds of it at once,
+   * and loads its newest replies.
+   */
+  openThread(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    parentMessageId: string,
+  ): Promise<MessagesViewEncoded>;
+  /** Closes the thread panel (`channel.thread` becomes `null`). */
+  closeThread(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+  ): Promise<MessagesViewEncoded>;
+  /** Loads the replies before the first one loaded of the open thread; see `thread.olderStatus`. */
+  loadOlderReplies(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    parentMessageId: string,
+  ): Promise<MessagesViewEncoded>;
   /**
    * Try again: sends the not-sent message `clientMessageId` of `channel.unsent`,
    * or of `goneUnsent` where it says `canTryAgain`, again. It carries no
@@ -504,15 +540,18 @@ export interface ZekeApi {
   /**
    * The person is typing in the channel on screen (`typing: true`, on
    * every change of the text box while it holds text), or stopped (the box
-   * emptied, or the message was sent). The main process decides how often
-   * the room hears it. Nothing typed crosses here. It answers nothing: a
-   * change arrives through `onLiveChanged`.
+   * emptied, or the message was sent). With `parentMessageId`, in the text
+   * box of that thread's panel, not the channel's: others see it in that
+   * thread only. The main process decides how often the room hears it.
+   * Nothing typed crosses here. It answers nothing: a change arrives
+   * through `onLiveChanged`.
    */
   reportTyping(
     accountId: string,
     workspaceId: string,
     channelId: string,
     typing: boolean,
+    parentMessageId?: string,
   ): Promise<void>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onLiveChanged(listener: (view: LiveViewEncoded) => void): () => void;

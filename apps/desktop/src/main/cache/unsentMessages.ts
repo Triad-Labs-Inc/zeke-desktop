@@ -41,11 +41,14 @@ export type UnsentStatus = "waiting" | "not-sent";
  *   the app does not expect, or the app could not build the request.
  * - `person-left`: 403 in a conversation: a one-to-one whose other person
  *   is no longer in the workspace takes no new message.
+ * - `thread-gone`: 404 `MessageNotFound` to a reply: the server finds no
+ *   message of that channel to reply to. Only that reply is refused; the
+ *   channel is not gone.
  *
  * An older app reads a problem it does not know as `not-done`.
  */
 export type UnsentProblem =
-  "not-in-channel" | "invalid" | "gone" | "was-gone" | "not-done" | "person-left";
+  "not-in-channel" | "invalid" | "gone" | "was-gone" | "not-done" | "person-left" | "thread-gone";
 
 export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "not-in-channel",
@@ -54,7 +57,22 @@ export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "was-gone",
   "not-done",
   "person-left",
+  "thread-gone",
 ];
+
+/**
+ * What makes a queued message a reply: the thread it was written in, the
+ * start of the parent's text then (`parentExcerpt`, for the window to
+ * show a queued reply in the main list; empty when the parent was not on
+ * this computer), and whether it is to show in the main list too
+ * ("Also send to"). Kept on the disk with the message, so it survives a
+ * restart.
+ */
+export interface UnsentReply {
+  readonly parentMessageId: string;
+  readonly parentExcerpt: string;
+  readonly alsoInChannel: boolean;
+}
 
 /** One message of the queue, of the account `accountId`. */
 export interface UnsentMessage extends ChannelKey {
@@ -71,6 +89,8 @@ export interface UnsentMessage extends ChannelKey {
    */
   readonly workspaceName: string;
   readonly channelName: string;
+  /** `null` for a message of the channel; for a reply, its thread. */
+  readonly reply: UnsentReply | null;
 }
 
 /** Whether `entry` is in `workspaceId`, or in the channel `channelId` of it. */

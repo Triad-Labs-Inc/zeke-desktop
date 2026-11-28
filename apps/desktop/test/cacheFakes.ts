@@ -1,8 +1,10 @@
+import type { Message } from "@zeke/shared";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { cacheFileName, keptFileName } from "../src/main/cache/cacheFiles.ts";
+import type { MessageStretch } from "../src/main/cache/messageRuns.ts";
 
 /**
  * Temporary folders for tests that run the real local cache (`Cache.ts`)
@@ -41,3 +43,53 @@ export const countCachedRows = (folder: string, accountId: string, table: string
  */
 export const keptFileOf = (accountId: string, time = 0, n = 0) =>
   keptFileName(cacheFileName(accountId), time, n);
+
+/**
+ * `messages` as a stretch that holds every message from the first to the
+ * last, replies included, as a feed page holds them: what a list of
+ * messages with no gap was before runs had spans.
+ */
+export const stretchOf = (messages: ReadonlyArray<Message>): MessageStretch => {
+  const sequences = messages.map((entry) => entry.sequence);
+  return {
+    span:
+      sequences.length === 0
+        ? { first: 1, last: 0 }
+        : { first: Math.min(...sequences), last: Math.max(...sequences) },
+    holdsReplies: true,
+    messages,
+  };
+};
+
+/** The messages of a page the cache read, none for no page. */
+export const cachedMessages = (stretch: MessageStretch | undefined) => stretch?.messages ?? [];
+
+/**
+ * Takes the cache file at `filePath` back to layout 4, as an app before
+ * threads left it: no run spans, no thread columns, no queued replies.
+ */
+export const toLayout4 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      DROP INDEX messages_main_list_idx;
+      DROP INDEX messages_thread_idx;
+      ALTER TABLE channels DROP COLUMN run_first;
+      ALTER TABLE channels DROP COLUMN run_last;
+      ALTER TABLE messages DROP COLUMN parent_message_id;
+      ALTER TABLE messages DROP COLUMN parent_sequence;
+      ALTER TABLE messages DROP COLUMN parent_excerpt;
+      ALTER TABLE messages DROP COLUMN also_in_channel;
+      ALTER TABLE messages DROP COLUMN reply_count;
+      ALTER TABLE messages DROP COLUMN last_reply_at;
+      ALTER TABLE messages DROP COLUMN last_reply_sequence;
+      ALTER TABLE messages DROP COLUMN thread_known_from;
+      ALTER TABLE unsent_messages DROP COLUMN parent_message_id;
+      ALTER TABLE unsent_messages DROP COLUMN parent_excerpt;
+      ALTER TABLE unsent_messages DROP COLUMN also_in_channel;
+      PRAGMA user_version = 4;
+    `);
+  } finally {
+    database.close();
+  }
+};

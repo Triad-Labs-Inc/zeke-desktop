@@ -1,8 +1,26 @@
-import { ChannelView, ConversationView, Message, MessageEvent, WorkspaceView } from "@zeke/shared";
-import { DateTime, Schema } from "effect";
+import { ChannelView, ConversationView, WorkspaceView } from "@zeke/shared";
+import { Schema } from "effect";
 import { randomUUID } from "node:crypto";
-import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
-import { joinRun, spanOfStretch } from "./messageRuns.ts";
+import { DatabaseSync } from "node:sqlite";
+import { makeMessageRows } from "./cacheMessages.ts";
+import { cacheLayoutVersion, migrations } from "./cacheMigrations.ts";
+import {
+  CacheFileUnusable,
+  inTransaction,
+  jsonColumn,
+  numberOf,
+  type Row,
+  textOf,
+  unusableOnFailure,
+} from "./cacheSql.ts";
+import {
+  joinRun,
+  type MessageStretch,
+  messagesInSpan,
+  runAfter,
+  type SequenceSpan,
+  type ThreadStretch,
+} from "./messageRuns.ts";
 import { type UnsentMessage, unsentProblems } from "./unsentMessages.ts";
 
 /**
@@ -16,19 +34,25 @@ import { type UnsentMessage, unsentProblems } from "./unsentMessages.ts";
  * What the file holds is what the server last answered this account: its
  * workspaces, the channels it is in in each (its conversations among them:
  * a row whose `conversation` column holds the conversation's people), one
- * run of messages per channel (see `messageRuns.ts`, a history line with
- * its `event`), and the names of the messages' authors. No token ever
- * enters it.
+ * run of messages per channel (see `messageRuns.ts`; a history line with
+ * its `event`, a reply with its thread, a parent with its thread's
+ * summary), and the names of the messages' authors. No token ever enters
+ * it. The tables, layout by layout, are in `cacheMigrations.ts`; the
+ * statements on message rows in `cacheMessages.ts`.
  *
- * Runs: each channel row names its current run (`run_id`, a random id),
- * and every message row belongs to one run. Reads go through the channel's
- * current run only, so messages of two runs can never be read as one. A
- * new stretch that leaves a gap after the run starts a new run; leaving a
+ * Runs: each channel row names its current run (`run_id`, a random id)
+ * and its span (`run_first`, `run_last`), and every message row belongs to
+ * one run. Reads go through the channel's current run only, so messages
+ * of two runs can never be read as one, and only inside its span. A new
+ * stretch that `joinRun` says replaces the run starts a new run; leaving a
  * channel or a workspace takes its rows away. Either way the old run's id
  * goes to `dropped_runs` at once, in the same small transaction, and its
  * messages are deleted later, a chunk at a time (`deleteDroppedChunk`),
  * so no single statement deletes thousands of rows while the main process
- * waits.
+ * waits. The rows of a stretch must lie inside the span it claims, and
+ * only those are written; nothing else checks a run's rows (its main list
+ * has gaps, its plain replies being left out of reads), so a row deleted
+ * behind the cache's back reads as missing, as from any copy.
  *
  * Keep every statement small and indexed: the main process waits while
  * one runs. `scripts/cache-benchmark.ts` measures them on a large file;
@@ -39,141 +63,6 @@ import { type UnsentMessage, unsentProblems } from "./unsentMessages.ts";
  * parameters only, so a message's text cannot reach a log through a
  * SQLite error message.
  */
-
-/**
- * The layout of the tables, kept in SQLite's `user_version`. Raise it with
- * every change to the tables, and add the step that brings the layout
- * before it up to date to {@link migrations}.
- */
-export const cacheLayoutVersion = 4;
-
-/**
- * The step from each layout to the next: `migrations[n]` turns layout `n`
- * into `n + 1`, and `migrations[0]` builds the first layout in an empty
- * file. They run in order, each in its own transaction, so a file of any
- * older layout is brought up to date without losing what a step keeps.
- *
- * The tables of the first step are copies of what the server said, so a
- * later step may simply drop and rebuild them (the next catch-up fills
- * them again).
- *
- * `unsent_messages` (the second step) is different: it holds the messages
- * the person wrote that the server has not saved yet, which only this
- * computer has. A later step must migrate it, keeping every row, never
- * drop it; and no recovery path deletes a file whose queue can be read:
- * `keepUnusableCacheFile` in `cacheFiles.ts` moves such a file aside,
- * and `Cache.ts` carries its queue over into the new file with
- * {@link readUnsentFrom}, which reads that one table of a file of any
- * layout from 2 up to this one, whatever else in it is damaged. So a step
- * that changes the table must teach {@link readUnsentFrom} to read the
- * layouts before it too (see {@link unsentQueueQueryFor}).
- */
-const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
-  (database) => {
-    // `position` keeps the server's order of each list.
-    database.exec(`
-      CREATE TABLE workspaces (
-        workspace_id TEXT PRIMARY KEY,
-        position INTEGER NOT NULL,
-        name TEXT NOT NULL,
-        role TEXT NOT NULL
-      ) STRICT;
-
-      CREATE TABLE channels (
-        channel_id TEXT PRIMARY KEY,
-        workspace_id TEXT NOT NULL,
-        position INTEGER NOT NULL,
-        name TEXT NOT NULL,
-        visibility TEXT NOT NULL,
-        is_general INTEGER NOT NULL,
-        is_in_channel INTEGER NOT NULL,
-        is_creator INTEGER NOT NULL,
-        member_count INTEGER NOT NULL,
-        run_id TEXT NOT NULL UNIQUE
-      ) STRICT;
-      CREATE INDEX channels_workspace_id_idx ON channels (workspace_id, position);
-
-      CREATE TABLE messages (
-        run_id TEXT NOT NULL,
-        sequence INTEGER NOT NULL,
-        message_id TEXT NOT NULL,
-        client_message_id TEXT NOT NULL,
-        author_id TEXT,
-        text TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        PRIMARY KEY (run_id, sequence)
-      ) STRICT;
-      -- Finds the authors no message names any more, after a clean-up.
-      CREATE INDEX messages_author_id_idx ON messages (author_id);
-
-      CREATE TABLE authors (
-        user_id TEXT PRIMARY KEY,
-        name TEXT NOT NULL
-      ) STRICT;
-
-      -- Runs no channel names any more, whose messages are being deleted.
-      CREATE TABLE dropped_runs (
-        run_id TEXT PRIMARY KEY
-      ) STRICT;
-    `);
-  },
-  (database) => {
-    // The send queue (`unsentMessages.ts`). `position` is the rowid: each
-    // new row gets one more than the largest, so the order of the rows is
-    // the order the messages were written. Not tied to `channels`: a
-    // message stays queued when its channel leaves the cached list.
-    database.exec(`
-      CREATE TABLE unsent_messages (
-        position INTEGER PRIMARY KEY,
-        client_message_id TEXT NOT NULL UNIQUE,
-        workspace_id TEXT NOT NULL,
-        channel_id TEXT NOT NULL,
-        text TEXT NOT NULL,
-        status TEXT NOT NULL,
-        problem TEXT
-      ) STRICT;
-      -- Deletes a channel's or a workspace's unsent messages when the person leaves it.
-      CREATE INDEX unsent_messages_channel_idx ON unsent_messages (workspace_id, channel_id);
-    `);
-  },
-  (database) => {
-    // The names of a queued message's workspace and channel when it was
-    // written, to name them once they are gone ("Messages not sent").
-    // Rows from layout 2 keep empty names.
-    database.exec(`
-      ALTER TABLE unsent_messages ADD COLUMN workspace_name TEXT NOT NULL DEFAULT '';
-      ALTER TABLE unsent_messages ADD COLUMN channel_name TEXT NOT NULL DEFAULT '';
-    `);
-  },
-  (database) => {
-    // Conversations (direct messages) are channel rows: `conversation`
-    // holds a conversation's people and newest entry as the JSON of
-    // `ConversationView`, and is NULL for a channel. A history line keeps
-    // what it says in `event`, the JSON of `MessageEvent`, NULL for a
-    // written message. Rows from layout 3 are channels and written
-    // messages (an app of that layout kept no conversation), so NULL is
-    // right for every one of them. The send queue is not touched.
-    database.exec(`
-      ALTER TABLE channels ADD COLUMN conversation TEXT;
-      ALTER TABLE messages ADD COLUMN event TEXT;
-    `);
-  },
-];
-
-/**
- * Why a file cannot be used as it is, from this module's own checks. It
- * carries no value from the file.
- */
-export class CacheFileUnusable extends Error {
-  readonly reason:
-    "newer-layout" | "unknown-layout" | "missing-step" | "unexpected-value" | "gap-in-run";
-
-  constructor(reason: CacheFileUnusable["reason"]) {
-    super(`The cache file cannot be used (${reason}).`);
-    this.name = "CacheFileUnusable";
-    this.reason = reason;
-  }
-}
 
 /**
  * What a failure means for the file:
@@ -244,135 +133,41 @@ export const attempt = <A>(work: () => A): Attempt<A> => {
   }
 };
 
-/** A row as `node:sqlite` returns it. */
-type Row = Record<string, SQLOutputValue>;
-
-/**
- * `decode`, throwing {@link CacheFileUnusable} in place of the decoder's
- * error, which would quote the value from the file.
- */
-const unusableOnFailure =
-  <A>(decode: (input: unknown) => A) =>
-  (input: unknown): A => {
-    try {
-      return decode(input);
-    } catch {
-      throw new CacheFileUnusable("unexpected-value");
-    }
-  };
-
 const decodeWorkspaces = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(WorkspaceView)));
 const decodeChannels = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(ChannelView)));
-const decodeMessages = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(Message)));
 const encodeConversation = Schema.encodeSync(ConversationView);
-const encodeEvent = Schema.encodeSync(MessageEvent);
-
-/**
- * A JSON column's value as it was written: `null` stays `null`, and text
- * that is not JSON makes the file unusable (the error would quote it). The
- * decoder of the row checks its shape.
- */
-const jsonColumn = (value: SQLOutputValue | undefined): unknown => {
-  if (value === null) {
-    return null;
-  }
-  if (typeof value !== "string") {
-    throw new CacheFileUnusable("unexpected-value");
-  }
-  try {
-    return JSON.parse(value);
-  } catch {
-    throw new CacheFileUnusable("unexpected-value");
-  }
-};
-
-/**
- * Runs `work` in one transaction: all of it is written, or none. Always
- * throws the error that stopped it.
- *
- * After some failures (a full disk, an input/output error, out of memory)
- * SQLite rolls the transaction back by itself. A `ROLLBACK` then fails
- * with "no transaction is active", SQLITE_ERROR, which would replace the
- * real error and make a full disk look like a damaged file, which is
- * deleted (see {@link classifyCacheFailure}). So it rolls back only a
- * transaction that is still open, and a failed rollback is not reported
- * in place of the error.
- *
- * A rollback that fails leaves the transaction open, and the next
- * `BEGIN IMMEDIATE` would fail with SQLITE_ERROR ("cannot start a
- * transaction within a transaction"), which reads as a damaged file and
- * gets it deleted. So the connection is closed then: closing ends the
- * transaction without writing it, and `Cache.ts` opens the file again at
- * the next call (see `CacheDatabase.isOpen`). Exported for its test.
- */
-export const inTransaction = <A>(database: DatabaseSync, work: () => A): A => {
-  database.exec("BEGIN IMMEDIATE");
-  try {
-    const result = work();
-    database.exec("COMMIT");
-    return result;
-  } catch (error) {
-    if (database.isTransaction) {
-      try {
-        database.exec("ROLLBACK");
-      } catch {
-        try {
-          database.close();
-        } catch {
-          // Nothing more can be done here; `error` says what went wrong.
-        }
-      }
-    }
-    throw error;
-  }
-};
-
-const numberOf = (value: SQLOutputValue | undefined) => {
-  if (typeof value !== "number") {
-    throw new CacheFileUnusable("unexpected-value");
-  }
-  return value;
-};
-
-const textOf = (value: SQLOutputValue | undefined) => {
-  if (typeof value !== "string") {
-    throw new CacheFileUnusable("unexpected-value");
-  }
-  return value;
-};
-
-/** Rows of a messages read, newest first, as messages oldest first. */
-const toMessages = (channelId: string, rows: ReadonlyArray<Row>) =>
-  decodeMessages(
-    rows.toReversed().map((row) => ({
-      _tag: "Message",
-      id: row["message_id"],
-      channelId,
-      sequence: row["sequence"],
-      clientMessageId: row["client_message_id"],
-      author:
-        row["author_id"] === null || row["author_name"] === null
-          ? null
-          : // The picture is not kept: the window draws initials.
-            { _tag: "Person", userId: row["author_id"], name: row["author_name"], image: null },
-      text: row["text"],
-      createdAt: row["created_at"],
-      event: jsonColumn(row["event"]),
-    })),
-  );
 
 /**
  * The query that reads the queue of a file of layout `version` (2 or
  * more), in the order written. Layout 2 has no names; they read as empty.
+ * Before layout 5 no message is a reply.
  */
-const unsentQueueQueryFor = (version: number) =>
-  version < 3
-    ? `SELECT client_message_id, workspace_id, channel_id, text, status, problem,
-         '' AS workspace_name, '' AS channel_name
-       FROM unsent_messages ORDER BY position`
-    : `SELECT client_message_id, workspace_id, channel_id, text, status, problem,
-         workspace_name, channel_name
-       FROM unsent_messages ORDER BY position`;
+const unsentQueueQueryFor = (version: number) => {
+  const names =
+    version < 3 ? "'' AS workspace_name, '' AS channel_name" : "workspace_name, channel_name";
+  const reply =
+    version < 5
+      ? "NULL AS parent_message_id, '' AS parent_excerpt, 0 AS also_in_channel"
+      : "parent_message_id, parent_excerpt, also_in_channel";
+  return `SELECT client_message_id, workspace_id, channel_id, text, status, problem, ${names},
+      ${reply}
+    FROM unsent_messages ORDER BY position`;
+};
+
+/**
+ * A queued message's thread from its row: `null` for a message of the
+ * channel, or for a row whose thread is not as this app writes it.
+ */
+const unsentReplyOf = (row: Row): UnsentMessage["reply"] => {
+  const parentMessageId = row["parent_message_id"];
+  const parentExcerpt = row["parent_excerpt"];
+  const alsoInChannel = row["also_in_channel"];
+  return typeof parentMessageId === "string" &&
+    typeof parentExcerpt === "string" &&
+    (alsoInChannel === 0 || alsoInChannel === 1)
+    ? { parentMessageId, parentExcerpt, alsoInChannel: alsoInChannel === 1 }
+    : null;
+};
 
 /**
  * Rows of the queue as unsent messages of `accountId`. A row that is not
@@ -399,7 +194,9 @@ const toUnsentMessages = (
       typeof workspaceId !== "string" ||
       typeof channelId !== "string" ||
       typeof text !== "string" ||
-      (status !== "waiting" && status !== "not-sent")
+      (status !== "waiting" && status !== "not-sent") ||
+      // A reply whose thread does not read back could go out as a message of the channel.
+      (row["parent_message_id"] !== null && unsentReplyOf(row) === null)
     ) {
       return [];
     }
@@ -417,6 +214,7 @@ const toUnsentMessages = (
         problem: status === "not-sent" ? (knownProblem ?? "not-done") : null,
         workspaceName: typeof workspaceName === "string" ? workspaceName : "",
         channelName: typeof channelName === "string" ? channelName : "",
+        reply: unsentReplyOf(row),
       },
     ];
   });
@@ -507,8 +305,7 @@ const migrate = (database: DatabaseSync) => {
  * `kept-run` is a stretch that would have replaced the run, refused
  * because the caller asked to keep it (see `keepRun`).
  */
-export type SaveOutcome =
-  "merged" | "replaced" | "ignored" | "kept-run" | "no-channel" | "not-a-stretch";
+export type SaveOutcome = "merged" | "replaced" | "ignored" | "kept-run" | "no-channel";
 
 /**
  * How many messages {@link CacheDatabase.deleteDroppedChunk} deletes at a
@@ -637,7 +434,8 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       "SELECT channel_id AS id, run_id AS runId FROM channels WHERE workspace_id = ?",
     ),
     runOf: database.prepare(
-      "SELECT run_id AS runId FROM channels WHERE channel_id = ? AND workspace_id = ?",
+      `SELECT run_id AS runId, run_first AS first, run_last AS last
+       FROM channels WHERE channel_id = ? AND workspace_id = ?`,
     ),
     deleteChannelsOf: database.prepare("DELETE FROM channels WHERE workspace_id = ?"),
     deleteChannel: database.prepare(
@@ -657,38 +455,10 @@ const makeCacheDatabase = (database: DatabaseSync) => {
          conversation = excluded.conversation
        WHERE channels.workspace_id = excluded.workspace_id`,
     ),
-    setRun: database.prepare("UPDATE channels SET run_id = ? WHERE channel_id = ?"),
-
-    // The two ends of a run, each one step down the primary key's index.
-    // One `min()` and `max()` together would walk the whole run.
-    runFirst: database.prepare(
-      "SELECT sequence FROM messages WHERE run_id = ? ORDER BY sequence ASC LIMIT 1",
-    ),
-    runLast: database.prepare(
-      "SELECT sequence FROM messages WHERE run_id = ? ORDER BY sequence DESC LIMIT 1",
-    ),
-    newestMessages: database.prepare(
-      `SELECT m.sequence, m.message_id, m.client_message_id, m.author_id, a.name AS author_name,
-         m.text, m.created_at, m.event
-       FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id
-       WHERE m.run_id = ? ORDER BY m.sequence DESC LIMIT ?`,
-    ),
-    messagesBefore: database.prepare(
-      `SELECT m.sequence, m.message_id, m.client_message_id, m.author_id, a.name AS author_name,
-         m.text, m.created_at, m.event
-       FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id
-       WHERE m.run_id = ? AND m.sequence < ? ORDER BY m.sequence DESC LIMIT ?`,
-    ),
-    insertMessage: database.prepare(
-      `INSERT OR IGNORE INTO messages
-         (run_id, sequence, message_id, client_message_id, author_id, text, created_at, event)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    setRun: database.prepare(
+      "UPDATE channels SET run_id = ?, run_first = ?, run_last = ? WHERE channel_id = ?",
     ),
 
-    saveAuthor: database.prepare(
-      `INSERT INTO authors (user_id, name) VALUES (?, ?)
-       ON CONFLICT (user_id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name`,
-    ),
     pruneAuthors: database.prepare(
       `DELETE FROM authors
        WHERE NOT EXISTS (SELECT 1 FROM messages WHERE messages.author_id = authors.user_id)`,
@@ -712,8 +482,8 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     saveUnsent: database.prepare(
       `INSERT INTO unsent_messages
          (client_message_id, workspace_id, channel_id, text, status, problem,
-          workspace_name, channel_name)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          workspace_name, channel_name, parent_message_id, parent_excerpt, also_in_channel)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (client_message_id) DO UPDATE SET
          status = excluded.status, problem = excluded.problem`,
     ),
@@ -740,56 +510,30 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       message.problem,
       message.workspaceName,
       message.channelName,
+      message.reply?.parentMessageId ?? null,
+      message.reply?.parentExcerpt ?? "",
+      message.reply?.alsoInChannel === true ? 1 : 0,
     );
   };
 
-  /** The channel's current run, when the channel is in the workspace's cached list. */
-  const runOf = (workspaceId: string, channelId: string) => {
-    const row = statements.runOf.get(channelId, workspaceId);
-    return row === undefined ? undefined : textOf(row["runId"]);
-  };
-
-  /** The first and last sequence of a run, or `undefined` while it is empty. */
-  const spanOfRun = (runId: string) => {
-    const first = statements.runFirst.get(runId);
-    const last = statements.runLast.get(runId);
-    return first === undefined || last === undefined
-      ? undefined
-      : { first: numberOf(first["sequence"]), last: numberOf(last["sequence"]) };
-  };
+  const rows = makeMessageRows(database);
 
   /**
-   * `messages`, a page of a run read oldest first, after checking it has no
-   * hole: every write keeps a run free of gaps (see `messageRuns.ts`), and
-   * the window shows a page as one stretch and catches up only after its
-   * newest message, so a hole would never be filled. Only a file changed
-   * by another hand, or damaged, has one: it is thrown away and built
-   * again like any unusable file. When the page was read before a
-   * sequence (`before`) and the run reaches that far, the page must end
-   * just before it. Names no value, so none can reach a log.
+   * The channel's current run and its span (`undefined` while it is
+   * empty), when the channel is in the workspace's cached list.
    */
-  const continuousPage = (
-    messages: ReadonlyArray<Message>,
-    runId: string,
-    before?: number,
-  ): ReadonlyArray<Message> => {
-    const first = messages[0]?.sequence;
-    if (first === undefined) {
-      return messages;
+  const runOf = (
+    workspaceId: string,
+    channelId: string,
+  ): { readonly runId: string; readonly span: SequenceSpan | undefined } | undefined => {
+    const row = statements.runOf.get(channelId, workspaceId);
+    if (row === undefined) {
+      return undefined;
     }
-    for (const [index, message] of messages.entries()) {
-      if (message.sequence !== first + index) {
-        throw new CacheFileUnusable("gap-in-run");
-      }
-    }
-    const newest = first + messages.length - 1;
-    if (before !== undefined && newest !== before - 1) {
-      const last = statements.runLast.get(runId);
-      if (last !== undefined && numberOf(last["sequence"]) >= before) {
-        throw new CacheFileUnusable("gap-in-run");
-      }
-    }
-    return messages;
+    const runId = textOf(row["runId"]);
+    return row["first"] === null || row["last"] === null
+      ? { runId, span: undefined }
+      : { runId, span: { first: numberOf(row["first"]), last: numberOf(row["last"]) } };
   };
 
   /** Deletes a workspace's channels and its row, and drops their runs. Inside a transaction. */
@@ -940,97 +684,102 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       inTransaction(database, () => deleteChannelsNotIn(workspaceId, new Set(channelIds))),
 
     /** The newest `limit` cached messages of the channel, oldest first. */
+    /**
+     * The newest `limit` cached main-list messages of the channel, as a
+     * stretch read without replies (see `messageRuns.ts`); `undefined`
+     * when none are cached.
+     */
     newestMessages: (workspaceId: string, channelId: string, limit: number) => {
-      const runId = runOf(workspaceId, channelId);
-      return runId === undefined
-        ? []
-        : continuousPage(toMessages(channelId, statements.newestMessages.all(runId, limit)), runId);
+      const run = runOf(workspaceId, channelId);
+      return run === undefined ? undefined : rows.newestPage(channelId, run.runId, run.span, limit);
     },
 
     /**
-     * The `limit` cached messages just before sequence `before`, oldest
-     * first. They are part of the channel's one run, so they have no gap
-     * among them, nor between them and `before` when the run reaches it
-     * (both checked: {@link continuousPage}); whether they reach `before`
-     * is the caller's to check, since the run may end earlier.
+     * The `limit` cached main-list messages just before sequence `before`,
+     * as a stretch ending at `before - 1`; `undefined` when the cached run
+     * does not hold `before - 1`, so they would not continue a list that
+     * starts at `before`.
      */
     messagesBefore: (workspaceId: string, channelId: string, before: number, limit: number) => {
-      const runId = runOf(workspaceId, channelId);
-      return runId === undefined
-        ? []
-        : continuousPage(
-            toMessages(channelId, statements.messagesBefore.all(runId, before, limit)),
-            runId,
-            before,
-          );
+      const run = runOf(workspaceId, channelId);
+      return run === undefined
+        ? undefined
+        : rows.pageBefore(channelId, run.runId, run.span, before, limit);
     },
 
     /**
-     * Adds messages of one channel that the server answered, by the rule
-     * of `messageRuns.ts`: they join the channel's run, start a new run in
-     * its place when they leave a gap after it, and are left out when they
-     * leave a gap before it. Only messages that are a stretch with no gap
-     * enter, and only for a channel in the cached list, so a channel the
+     * Adds a stretch of one channel's messages that the server answered,
+     * by the rule of `messageRuns.ts`: it joins the channel's run, starts a
+     * new run in its place, or is left out, as `joinRun` says; only its
+     * messages inside the span it claims are written. Whatever it does,
+     * the thread summaries it tells of move forward on the parents the run
+     * holds. Only for a channel in the cached list, so a channel the
      * person only views, or one a clean-up removed, is never written.
      *
-     * With `keepRun`, a stretch that would replace a run that has
-     * messages is left out instead (`kept-run`): for the answer to a send,
-     * one message that would otherwise throw away the cached history when
+     * With `keepRun`, a stretch that would replace a run that has a span
+     * is left out instead (`kept-run`): for the answer to a send, one
+     * message that would otherwise throw away the cached history when
      * others posted meanwhile. The next catch-up brings it with the rest.
      */
     saveMessages: (
       workspaceId: string,
       channelId: string,
-      messages: ReadonlyArray<Message>,
+      stretch: MessageStretch,
       options: { readonly keepRun: boolean } = { keepRun: false },
     ): SaveOutcome =>
       inTransaction(database, () => {
-        const currentRun = runOf(workspaceId, channelId);
-        if (currentRun === undefined) {
+        const current = runOf(workspaceId, channelId);
+        if (current === undefined) {
           return "no-channel";
         }
-        const sorted = [
-          ...new Map(
-            messages
-              .filter((message) => message.channelId === channelId)
-              .map((message) => [message.sequence, message] as const),
-          ).values(),
-        ].toSorted((left, right) => left.sequence - right.sequence);
-        const span = spanOfStretch(sorted.map((message) => message.sequence));
-        if (span === undefined) {
-          return "not-a-stretch";
+        const messages = messagesInSpan(stretch, channelId);
+        const change = joinRun(current.span, stretch);
+        const kept = change === "replace" && current.span !== undefined && options.keepRun;
+        if (change === "ignore" || kept) {
+          rows.moveSummariesForward(current.runId, messages);
+          return kept ? "kept-run" : "ignored";
         }
-        const run = spanOfRun(currentRun);
-        const change = joinRun(run, span);
-        if (change === "ignore") {
-          return "ignored";
+        const span = runAfter(current.span, stretch.span, change) ?? stretch.span;
+        // An empty run is simply filled; a run with a span is dropped.
+        const runId =
+          change === "replace" && current.span !== undefined ? randomUUID() : current.runId;
+        statements.setRun.run(runId, span.first, span.last, channelId);
+        if (runId !== current.runId) {
+          statements.dropRun.run(current.runId);
         }
-        if (change === "replace" && run !== undefined && options.keepRun) {
-          return "kept-run";
-        }
-        // An empty run is simply filled; a run with messages is dropped.
-        let runId = currentRun;
-        if (change === "replace" && run !== undefined) {
-          runId = randomUUID();
-          statements.setRun.run(runId, channelId);
-          statements.dropRun.run(currentRun);
-        }
-        for (const message of sorted) {
-          statements.insertMessage.run(
-            runId,
-            message.sequence,
-            message.id,
-            message.clientMessageId,
-            message.author?.userId ?? null,
-            message.text,
-            DateTime.formatIso(message.createdAt),
-            message.event === null ? null : JSON.stringify(encodeEvent(message.event)),
-          );
-          if (message.author !== null) {
-            statements.saveAuthor.run(message.author.userId, message.author.name);
-          }
-        }
+        rows.write(runId, span, stretch, messages);
         return change === "replace" ? "replaced" : "merged";
+      }),
+
+    /**
+     * The thread of `parent` as the channel's cached run holds it (see
+     * `threadPage` in `cacheMessages.ts`); `undefined` when the run does
+     * not hold the parent.
+     */
+    threadPage: (
+      workspaceId: string,
+      channelId: string,
+      parent: { readonly id: string; readonly sequence: number },
+      before: number | undefined,
+      limit: number,
+    ): ThreadStretch | undefined => {
+      const run = runOf(workspaceId, channelId);
+      return run === undefined
+        ? undefined
+        : rows.threadPage(channelId, run.runId, run.span, parent, before, limit);
+    },
+
+    /**
+     * Adds a page of a thread that the server answered, when the
+     * channel's cached run holds its parent (see `writeThreadPage` in
+     * `cacheMessages.ts`).
+     */
+    saveThreadPage: (workspaceId: string, channelId: string, page: ThreadStretch) =>
+      inTransaction(database, () => {
+        const run = runOf(workspaceId, channelId);
+        if (run?.span !== undefined) {
+          rows.writeThreadPage(run.runId, run.span, page);
+        }
       }),
 
     /**
@@ -1039,11 +788,11 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      */
     forgetChannel: (workspaceId: string, channelId: string) =>
       inTransaction(database, () => {
-        const runId = runOf(workspaceId, channelId);
-        if (runId === undefined) {
+        const run = runOf(workspaceId, channelId);
+        if (run === undefined) {
           return false;
         }
-        statements.dropRun.run(runId);
+        statements.dropRun.run(run.runId);
         statements.deleteChannel.run(channelId, workspaceId);
         return true;
       }),

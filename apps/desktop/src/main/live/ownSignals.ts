@@ -8,12 +8,19 @@ import {
 import { Clock, Effect, FiberHandle, FiberMap, Ref } from "effect";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { Channels } from "../channels/Channels.ts";
-import { connectionKey, viewingSettleMillis, withoutKey } from "./liveLists.ts";
+import {
+  connectionKey,
+  isSamePlace,
+  type TypingPlace,
+  viewingSettleMillis,
+  withoutKey,
+} from "./liveLists.ts";
 import type { LiveSocketConnection } from "./LiveSocket.ts";
 
 /**
  * What the app tells the rooms about the person themselves, on the open
- * sockets: that they are typing (`Typing`), away or back (`Away`,
+ * sockets: that they are typing (`Typing` in a channel's own text box,
+ * `ThreadTyping` in a thread's), away or back (`Away`,
  * `Active`), and which public channel they view without having joined it
  * (`Viewing`). `Live` registers each socket here while it is open
  * (`opened`), and passes on what the window reports. Away and back, and
@@ -33,9 +40,9 @@ import type { LiveSocketConnection } from "./LiveSocket.ts";
  */
 
 /**
- * The shortest time between two `typing: true` of different channels, or
- * after a `typing: false`: someone who empties and refills the box quickly
- * must not exceed the room's message limit.
+ * The shortest time between two `typing: true` of different text boxes,
+ * or after a `typing: false`: someone who empties and refills the box
+ * quickly must not exceed the room's message limit.
  */
 const typingRestartMillis = 1000;
 
@@ -54,6 +61,26 @@ type StateKind = "presence" | "viewing";
 
 /** Where one kind of state on the socket of `key` is kept, in maps by slot. */
 const stateSlot = (kind: StateKind, key: string) => `${kind} ${key}`;
+
+/** Where the person types: the channel `key`, in its own text box or one thread's. */
+interface TypingOut extends TypingPlace {
+  readonly key: ChannelKey;
+}
+
+/** Whether two places the person types in are the same text box. */
+const isSameTypingOut = (left: TypingOut, right: TypingOut) =>
+  isSameChannel(left.key, right.key) && isSamePlace(left, right);
+
+/** The message that says the person types (`typing`) in `out`, or stopped. */
+const typingMessage = (out: TypingOut, typing: boolean): LiveClientMessage =>
+  out.parentMessageId === null
+    ? { _tag: "Typing", channelId: out.channelId, typing }
+    : {
+        _tag: "ThreadTyping",
+        channelId: out.channelId,
+        parentMessageId: out.parentMessageId,
+        typing,
+      };
 
 /** Sends `message` on `socket`. One the shared Schema refuses is a bug: it is logged, not sent. */
 const sendOn = (socket: LiveSocketConnection, message: LiveClientMessage) =>
@@ -77,9 +104,9 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
     const viewingSent = yield* Ref.make<ReadonlyMap<string, string | null>>(new Map());
     /** Where this app last said the person is typing, and when it last said `true`. */
     const typingOut = yield* Ref.make<{
-      readonly key: ChannelKey | undefined;
+      readonly place: TypingOut | undefined;
       readonly lastTrueAt: number;
-    }>({ key: undefined, lastTrueAt: Number.NEGATIVE_INFINITY });
+    }>({ place: undefined, lastTrueAt: Number.NEGATIVE_INFINITY });
     /** Whether each open socket last told the room the person is away. */
     const awaySent = yield* Ref.make<ReadonlyMap<string, boolean>>(new Map());
     /** When each kind of state last went out on each socket, by `stateSlot`. */
@@ -159,14 +186,16 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
     /** Says `typing: false` where this app last said `true`, if it did. */
     const stopTypingOut = Effect.gen(function* () {
       const out = yield* Ref.get(typingOut);
-      if (out.key === undefined) {
+      if (out.place === undefined) {
         return;
       }
-      const { key } = out;
-      yield* Ref.set(typingOut, { ...out, key: undefined });
-      const socket = (yield* Ref.get(sockets)).get(connectionKey(key.accountId, key.workspaceId));
+      const { place } = out;
+      yield* Ref.set(typingOut, { ...out, place: undefined });
+      const socket = (yield* Ref.get(sockets)).get(
+        connectionKey(place.key.accountId, place.key.workspaceId),
+      );
       if (socket !== undefined) {
-        yield* sendOn(socket, { _tag: "Typing", channelId: key.channelId, typing: false });
+        yield* sendOn(socket, typingMessage(place, false));
       }
     });
 
@@ -244,12 +273,13 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
       yield* restartAwayTimer;
     });
 
-    const reportTyping = (key: ChannelKey, typing: boolean) =>
+    const reportTyping = (key: ChannelKey, parentMessageId: string | null, typing: boolean) =>
       Effect.gen(function* () {
         if (!typing) {
           yield* stopTypingOut;
           return;
         }
+        const place: TypingOut = { key, channelId: key.channelId, parentMessageId };
         const onScreen = yield* channels.onScreen;
         if (onScreen === undefined || !isSameChannel(onScreen, key)) {
           yield* Effect.logWarning(
@@ -260,21 +290,21 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
         const now = yield* Clock.currentTimeMillis;
         const out = yield* Ref.get(typingOut);
         const gap =
-          out.key !== undefined && isSameChannel(out.key, key)
+          out.place !== undefined && isSameTypingOut(out.place, place)
             ? liveTypingRepeatSeconds * 1000
             : typingRestartMillis;
         if (now - out.lastTrueAt < gap) {
           return;
         }
-        if (out.key !== undefined && !isSameChannel(out.key, key)) {
+        if (out.place !== undefined && !isSameTypingOut(out.place, place)) {
           yield* stopTypingOut;
         }
         const socket = (yield* Ref.get(sockets)).get(connectionKey(key.accountId, key.workspaceId));
         if (socket === undefined) {
           return;
         }
-        yield* sendOn(socket, { _tag: "Typing", channelId: key.channelId, typing: true });
-        yield* Ref.set(typingOut, { key, lastTrueAt: now });
+        yield* sendOn(socket, typingMessage(place, true));
+        yield* Ref.set(typingOut, { place, lastTrueAt: now });
       });
 
     /** The channel on screen changed: `Viewing` once it settles, and typing stops elsewhere. */
@@ -285,7 +315,10 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
       );
       const out = yield* Ref.get(typingOut);
       const onScreen = yield* channels.onScreen;
-      if (out.key !== undefined && (onScreen === undefined || !isSameChannel(out.key, onScreen))) {
+      if (
+        out.place !== undefined &&
+        (onScreen === undefined || !isSameChannel(out.place.key, onScreen))
+      ) {
         yield* stopTypingOut;
       }
     });

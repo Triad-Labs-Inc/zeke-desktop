@@ -17,17 +17,30 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
 import { Cache } from "../src/main/cache/Cache.ts";
 import {
-  CacheFileUnusable,
-  cacheLayoutVersion,
   classifyCacheFailure,
   describeCacheError,
-  inTransaction,
   openCacheDatabase,
 } from "../src/main/cache/cacheDatabase.ts";
+import { cacheLayoutVersion } from "../src/main/cache/cacheMigrations.ts";
+import { CacheFileUnusable, inTransaction } from "../src/main/cache/cacheSql.ts";
 import { cacheFileName, keptCacheFiles, prepareCacheFile } from "../src/main/cache/cacheFiles.ts";
-import { joinRun, type SequenceSpan, spanOfStretch } from "../src/main/cache/messageRuns.ts";
+import {
+  beforePageStretch,
+  feedPageStretch,
+  joinRun,
+  newestPageStretch,
+  runAfter,
+  type SequenceSpan,
+} from "../src/main/cache/messageRuns.ts";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
-import { countCachedRows, keptFileOf, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import {
+  cachedMessages,
+  countCachedRows,
+  keptFileOf,
+  makeCacheFolder,
+  removeCacheFolders,
+  stretchOf,
+} from "./cacheFakes.ts";
 
 /**
  * The local cache on real SQLite files in a temporary folder, as the app
@@ -80,6 +93,8 @@ const message = (
   text: `Message ${sequence} in ${channelId.slice(-1)}`,
   createdAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 12, 0, 0) + sequence * 1000),
   event: null,
+  thread: null,
+  reply: null,
 });
 
 const range = (channelId: string, from: number, to: number) =>
@@ -188,7 +203,7 @@ describe("the cache file", () => {
           assert.deepStrictEqual(yield* cache.workspaces(ada), []);
           assert.isFalse(existsSync(path.join(folder, cacheFileName(ada))));
           yield* seed(cache);
-          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 3));
+          yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 3)));
           const filePath = path.join(folder, cacheFileName(ada));
           if (process.platform !== "win32") {
             assert.strictEqual(statSync(folder).mode & 0o777, 0o700);
@@ -220,9 +235,10 @@ describe("the cache file", () => {
         yield* withCache(folder, (cache) =>
           Effect.gen(function* () {
             yield* seed(cache);
-            yield* cache.saveMessages(keyOf(generalId), [
-              { ...message(generalId, 1), text: secret },
-            ]);
+            yield* cache.saveMessages(
+              keyOf(generalId),
+              stretchOf([{ ...message(generalId, 1), text: secret }]),
+            );
           }),
         );
         const filePath = path.join(folder, cacheFileName(ada));
@@ -248,10 +264,12 @@ describe("the cache file", () => {
               const before = yield* cache.workspaces(ada);
               // Rebuilt and working: it saves and reads again.
               yield* seed(cache);
-              yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 2));
+              yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 2)));
               return {
                 before,
-                messages: sequencesOf(yield* cache.newestMessages(keyOf(generalId), 50)),
+                messages: sequencesOf(
+                  cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)),
+                ),
               };
             }),
           logs,
@@ -280,19 +298,23 @@ describe("the cache file", () => {
         (cache) =>
           Effect.gen(function* () {
             yield* seed(cache);
-            yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 2));
+            yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 2)));
             // Another hand breaks the open file under the cache.
             const database = rawFile(folder);
             database.exec("DROP TABLE messages");
             database.close();
-            yield* cache.saveMessages(keyOf(generalId), [
-              { ...message(generalId, 3), text: secret },
-            ]);
+            yield* cache.saveMessages(
+              keyOf(generalId),
+              stretchOf([{ ...message(generalId, 3), text: secret }]),
+            );
             // Empty, and working again.
             const rebuilt = yield* cache.workspaces(ada);
             yield* seed(cache);
-            yield* cache.saveMessages(keyOf(generalId), range(generalId, 7, 8));
-            return { rebuilt, messages: yield* cache.newestMessages(keyOf(generalId), 50) };
+            yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 7, 8)));
+            return {
+              rebuilt,
+              messages: cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)),
+            };
           }),
         logs,
       );
@@ -321,9 +343,12 @@ describe("keeping accounts apart", () => {
             [compilers],
           );
           // Grace has no channels of Ada's workspace, and no messages.
-          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 2));
+          yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 2)));
           assert.deepStrictEqual(yield* cache.channels(grace, engine), []);
-          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(generalId, grace), 50), []);
+          assert.deepStrictEqual(
+            cachedMessages(yield* cache.newestMessages(keyOf(generalId, grace), 50)),
+            [],
+          );
         }),
       );
       assert.deepStrictEqual(
@@ -343,31 +368,46 @@ describe("cleaning up", () => {
       yield* withCache(folder, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
-          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 3));
-          yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
-          yield* cache.saveMessages(keyOf(loungeId, ada, compilers), range(loungeId, 1, 3));
+          yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 3)));
+          yield* cache.saveMessages(keyOf(designId), stretchOf(range(designId, 1, 3)));
+          yield* cache.saveMessages(
+            keyOf(loungeId, ada, compilers),
+            stretchOf(range(loungeId, 1, 3)),
+          );
 
           yield* cache.forgetChannel(keyOf(designId));
-          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(designId), 50), []);
+          assert.deepStrictEqual(
+            cachedMessages(yield* cache.newestMessages(keyOf(designId), 50)),
+            [],
+          );
           assert.deepStrictEqual(
             (yield* cache.channels(ada, engine)).map((entry) => entry.name),
             ["general"],
           );
           // A late page for the forgotten channel writes nothing.
-          yield* cache.saveMessages(keyOf(designId), range(designId, 4, 5));
-          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(designId), 50), []);
+          yield* cache.saveMessages(keyOf(designId), stretchOf(range(designId, 4, 5)));
+          assert.deepStrictEqual(
+            cachedMessages(yield* cache.newestMessages(keyOf(designId), 50)),
+            [],
+          );
 
           // A channel list without general drops its messages.
           yield* cache.saveChannels(ada, engine, [channel(designId, "design")], []);
-          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(generalId), 50), []);
+          assert.deepStrictEqual(
+            cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)),
+            [],
+          );
           // Back in the list, it starts afresh.
           yield* cache.saveChannels(ada, engine, [channel(generalId, "general")], []);
-          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(generalId), 50), []);
+          assert.deepStrictEqual(
+            cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)),
+            [],
+          );
 
           yield* cache.forgetWorkspace(ada, compilers);
           assert.deepStrictEqual(yield* cache.channels(ada, compilers), []);
           assert.deepStrictEqual(
-            yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50),
+            cachedMessages(yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50)),
             [],
           );
           // A channel list for a workspace that is gone writes nothing.
@@ -375,10 +415,13 @@ describe("cleaning up", () => {
           assert.deepStrictEqual(yield* cache.channels(ada, compilers), []);
 
           // A workspace list without engine takes everything of it.
-          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 3));
+          yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 3)));
           yield* cache.saveWorkspaces(ada, []);
           assert.deepStrictEqual(yield* cache.channels(ada, engine), []);
-          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(generalId), 50), []);
+          assert.deepStrictEqual(
+            cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)),
+            [],
+          );
           yield* waitForDroppedRuns(folder);
         }),
       );
@@ -394,13 +437,16 @@ describe("cleaning up", () => {
       yield* withCache(folder, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
-          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 3));
+          yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 3)));
           yield* cache.saveWorkspaces(grace, [workspace(compilers, "Compilers")]);
           yield* cache.saveWorkspaces("someone", [workspace(compilers, "Compilers")]);
 
           yield* cache.forgetAccount(ada);
           assert.deepStrictEqual(yield* cache.workspaces(ada), []);
-          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(generalId), 50), []);
+          assert.deepStrictEqual(
+            cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)),
+            [],
+          );
           assert.isFalse(existsSync(path.join(folder, cacheFileName(ada))));
 
           yield* cache.keepOnlyAccounts([grace]);
@@ -426,7 +472,7 @@ describe("cleaning up", () => {
       const database = openCacheDatabase(filePath);
       database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
       database.replaceChannels(engine, [channel(generalId, "general")]);
-      database.saveMessages(engine, generalId, range(generalId, 1, 2500));
+      database.saveMessages(engine, generalId, stretchOf(range(generalId, 1, 2500)));
       database.forgetChannel(engine, generalId);
       database.close();
       assert.strictEqual(countRows(folder, "messages"), 2500);
@@ -448,12 +494,12 @@ describe("messages in the cache", () => {
       const [newest, older, none] = yield* withCache(folder, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
-          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 120));
+          yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 120)));
           return [
-            yield* cache.newestMessages(keyOf(generalId), 50),
-            yield* cache.messagesBefore(keyOf(generalId), 71, 50),
+            cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)),
+            cachedMessages(yield* cache.messagesBefore(keyOf(generalId), 71, 50)),
             // Another workspace's key for the same channel finds nothing.
-            yield* cache.newestMessages(keyOf(generalId, ada, compilers), 50),
+            cachedMessages(yield* cache.newestMessages(keyOf(generalId, ada, compilers), 50)),
           ] as const;
         }),
       );
@@ -471,72 +517,64 @@ describe("messages in the cache", () => {
     }),
   );
 
-  it.effect("keep a channel only the person views out, and a stretch with a hole", () =>
+  it.effect("keep a channel only the person views out, and rows outside a stretch's span", () =>
     Effect.gen(function* () {
       const folder = makeCacheFolder();
-      const [viewed, holed] = yield* withCache(folder, (cache) =>
+      const [viewed, inSpan] = yield* withCache(folder, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
           const viewedKey = keyOf("20000000-0000-4000-8000-000000000009");
-          yield* cache.saveMessages(viewedKey, range(viewedKey.channelId, 1, 3));
-          yield* cache.saveMessages(keyOf(generalId), [
-            message(generalId, 1),
-            message(generalId, 3),
-          ]);
+          yield* cache.saveMessages(viewedKey, stretchOf(range(viewedKey.channelId, 1, 3)));
+          // A stretch claiming 1 to 2 with a row 3: only what it claims enters.
+          yield* cache.saveMessages(keyOf(generalId), {
+            span: { first: 1, last: 2 },
+            holdsReplies: true,
+            messages: range(generalId, 1, 3),
+          });
           return [
-            yield* cache.newestMessages(viewedKey, 50),
-            yield* cache.newestMessages(keyOf(generalId), 50),
+            cachedMessages(yield* cache.newestMessages(viewedKey, 50)),
+            cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)),
           ] as const;
         }),
       );
       assert.deepStrictEqual(viewed, []);
-      assert.deepStrictEqual(holed, []);
+      assert.deepStrictEqual(sequencesOf(inSpan), [1, 2]);
     }),
   );
 
-  it.effect(
-    "are never read across a row deleted behind the cache's back: the file is rebuilt",
-    () =>
-      Effect.gen(function* () {
-        for (const read of ["newest", "before"] as const) {
-          const folder = makeCacheFolder();
-          const logs: Array<string> = [];
-          const seen = yield* withCache(
-            folder,
-            (cache) =>
-              Effect.gen(function* () {
-                yield* seed(cache);
-                yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 5));
-                // A run that ends before the bound is not a hole.
-                const pastTheEnd = sequencesOf(
-                  yield* cache.messagesBefore(keyOf(generalId), 10, 50),
-                );
-                const database = rawFile(folder);
-                database.exec("DELETE FROM messages WHERE sequence = 3");
-                database.close();
-                const page =
-                  read === "newest"
-                    ? yield* cache.newestMessages(keyOf(generalId), 50)
-                    : // Rows 1 and 2 have no hole among them, but do not reach 4.
-                      yield* cache.messagesBefore(keyOf(generalId), 4, 50);
-                return { pastTheEnd, page, after: yield* cache.workspaces(ada) };
-              }),
-            logs,
-          );
-          assert.deepStrictEqual(seen.pastTheEnd, [1, 2, 3, 4, 5], read);
-          assert.deepStrictEqual(seen.page, [], read);
-          // Built again from nothing.
-          assert.deepStrictEqual(seen.after, [], read);
-          assert.isTrue(
-            logs.some((line) => line.includes("The local cache failed")),
-            read,
-          );
-          for (const line of logs) {
-            assert.notInclude(line, "Message 1 in");
-            assert.notInclude(line, generalId);
-          }
-        }
-      }),
+  it.effect("are read only inside the run's span, and older pages only where it reaches", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const seen = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 4, 8)));
+          // A row put in the run past its span, behind the cache's back.
+          const database = rawFile(folder);
+          database.exec(`
+            INSERT INTO messages (run_id, sequence, message_id, client_message_id, author_id,
+              text, created_at)
+            SELECT run_id, 20, 'x', 'y', NULL, 'Stray', '2026-11-27T12:00:00.000Z'
+            FROM channels WHERE channel_id = '${generalId}'
+          `);
+          database.close();
+          return {
+            newest: yield* cache.newestMessages(keyOf(generalId), 50),
+            // The run holds 5: the page before 6 is 4 and 5.
+            before: yield* cache.messagesBefore(keyOf(generalId), 6, 50),
+            // Neither 9 (past the run) nor 3 (before it) is held.
+            pastTheEnd: yield* cache.messagesBefore(keyOf(generalId), 10, 50),
+            beforeTheStart: yield* cache.messagesBefore(keyOf(generalId), 4, 50),
+          };
+        }),
+      );
+      assert.deepStrictEqual(sequencesOf(cachedMessages(seen.newest)), [4, 5, 6, 7, 8]);
+      assert.deepStrictEqual(seen.newest?.span, { first: 4, last: 8 });
+      assert.deepStrictEqual(sequencesOf(cachedMessages(seen.before)), [4, 5]);
+      assert.deepStrictEqual(seen.before?.span, { first: 4, last: 5 });
+      assert.isUndefined(seen.pastTheEnd);
+      assert.isUndefined(seen.beforeTheStart);
+    }),
   );
 
   it.live("take each author's latest name, and forget authors no message names", () =>
@@ -545,16 +583,20 @@ describe("messages in the cache", () => {
       const names = yield* withCache(folder, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
-          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 2));
-          yield* cache.saveMessages(keyOf(designId), [
-            message(designId, 1, { userId: ada, name: "Ada" }),
-          ]);
+          yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 2)));
+          yield* cache.saveMessages(
+            keyOf(designId),
+            stretchOf([message(designId, 1, { userId: ada, name: "Ada" })]),
+          );
           // Grace renamed herself; the next page says so.
-          yield* cache.saveMessages(keyOf(generalId), [
-            message(generalId, 3, { userId: grace, name: "Grace Hopper" }),
-            message(generalId, 4, null),
-          ]);
-          return (yield* cache.newestMessages(keyOf(generalId), 50)).map(
+          yield* cache.saveMessages(
+            keyOf(generalId),
+            stretchOf([
+              message(generalId, 3, { userId: grace, name: "Grace Hopper" }),
+              message(generalId, 4, null),
+            ]),
+          );
+          return cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)).map(
             (entry) => entry.author?.name ?? null,
           );
         }),
@@ -581,91 +623,140 @@ const randomSource = (seedValue: number) => {
   };
 };
 
-describe("the no-gap rule", () => {
-  it("never leaves a run with a hole, whatever order pages arrive in", { timeout: 30_000 }, () => {
-    const folder = makeCacheFolder();
-    const filePath = prepareCacheFile(folder, cacheFileName(ada));
-    const database = openCacheDatabase(filePath);
-    database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
-    for (let scenario = 0; scenario < 150; scenario += 1) {
-      const random = randomSource(scenario + 1);
-      // Each scenario has its own channel, so they cannot interfere.
-      const channelId = uuid(20, scenario);
-      database.replaceChannels(engine, [channel(channelId, `c${scenario}`)]);
-      // The run the cache must hold, kept by the rule alone.
-      let expected: SequenceSpan | undefined;
-      let latest = 1 + random(40);
-      for (let step = 0; step < 25; step += 1) {
-        // The channel moves on now and then.
-        latest += random(4) === 0 ? random(60) : 0;
-        const limit = 1 + random(12);
-        const kind = random(3);
-        const page: ReadonlyArray<Message> =
-          kind === 0
-            ? // The newest page.
-              range(channelId, Math.max(1, latest - limit + 1), latest)
-            : kind === 1
-              ? // A page after some sequence.
-                (() => {
-                  const after = random(latest + 1);
-                  return range(channelId, after + 1, Math.min(latest, after + limit));
-                })()
-              : // A page before some sequence.
-                (() => {
-                  const before = 1 + random(latest + 1);
-                  return range(channelId, Math.max(1, before - limit), before - 1);
-                })();
-        database.saveMessages(engine, channelId, page);
-        const span = spanOfStretch(sequencesOf(page));
-        if (span !== undefined) {
-          const change = joinRun(expected, span);
-          if (change === "replace" || expected === undefined) {
-            expected = span;
-          } else if (change === "merge") {
-            expected = {
-              first: Math.min(expected.first, span.first),
-              last: Math.max(expected.last, span.last),
-            };
+/** Whether sequence `s` of a scenario's channel is a plain reply: every third, past the first. */
+const isReply = (s: number) => s > 1 && s % 3 === 0;
+/** Message `s`, a plain reply to the message before it when `isReply` says so. */
+const scenarioMessage = (channelId: string, s: number): Message =>
+  isReply(s)
+    ? {
+        ...message(channelId, s),
+        reply: {
+          parentMessageId: message(channelId, s - 1).id,
+          parentSequence: s - 1,
+          parentExcerpt: message(channelId, s - 1).text,
+          alsoInChannel: false,
+          thread: {
+            replyCount: 1,
+            lastReplyAt: message(channelId, s).createdAt,
+            lastReplySequence: s,
+          },
+        },
+      }
+    : message(channelId, s);
+const sequencesFrom = (from: number, to: number) =>
+  Array.from({ length: Math.max(0, to - from + 1) }, (_, index) => from + index);
+
+describe("the run rule", () => {
+  it(
+    "holds every main-list message of its span, whatever order pages arrive in",
+    { timeout: 30_000 },
+    () => {
+      const folder = makeCacheFolder();
+      const filePath = prepareCacheFile(folder, cacheFileName(ada));
+      const database = openCacheDatabase(filePath);
+      database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+      for (let scenario = 0; scenario < 150; scenario += 1) {
+        const random = randomSource(scenario + 1);
+        // Each scenario has its own channel, so they cannot interfere.
+        const channelId = uuid(20, scenario);
+        database.replaceChannels(engine, [channel(channelId, `c${scenario}`)]);
+        const of = (sequences: ReadonlyArray<number>) =>
+          sequences.map((s) => scenarioMessage(channelId, s));
+        // The run the cache must hold, kept by the rule alone.
+        let expected: SequenceSpan | undefined;
+        let latest = 1 + random(40);
+        for (let step = 0; step < 25; step += 1) {
+          // The channel moves on now and then.
+          latest += random(4) === 0 ? random(60) : 0;
+          const limit = 1 + random(12);
+          const kind = random(3);
+          const stretch =
+            kind === 0
+              ? // The newest page: main-list messages only, up to the latest.
+                newestPageStretch({
+                  _tag: "MessagePage",
+                  messages: of(
+                    sequencesFrom(1, latest)
+                      .filter((s) => !isReply(s))
+                      .slice(-limit),
+                  ),
+                  latestSequence: latest,
+                  hasMore: false,
+                })
+              : kind === 1
+                ? // A feed page after some sequence: everything.
+                  (() => {
+                    const after = random(latest + 1);
+                    return feedPageStretch(
+                      {
+                        _tag: "MessagePage",
+                        messages: of(sequencesFrom(after + 1, Math.min(latest, after + limit))),
+                        latestSequence: latest,
+                        hasMore: false,
+                      },
+                      after,
+                    );
+                  })()
+                : // A page before some sequence: main-list messages only.
+                  (() => {
+                    const before = 1 + random(latest + 1);
+                    return beforePageStretch(
+                      {
+                        _tag: "MessagePage",
+                        messages: of(
+                          sequencesFrom(1, before - 1)
+                            .filter((s) => !isReply(s))
+                            .slice(-limit),
+                        ),
+                        latestSequence: latest,
+                        hasMore: false,
+                      },
+                      before,
+                    );
+                  })();
+          database.saveMessages(engine, channelId, stretch);
+          expected = runAfter(expected, stretch.span, joinRun(expected, stretch));
+          const cached = cachedMessages(database.newestMessages(engine, channelId, 10_000));
+          const run = expected;
+          assert.deepStrictEqual(
+            sequencesOf(cached),
+            run === undefined ? [] : sequencesFrom(run.first, run.last).filter((s) => !isReply(s)),
+            `scenario ${scenario}, step ${step}`,
+          );
+          for (const entry of cached) {
+            assert.strictEqual(entry.text, message(channelId, entry.sequence).text);
           }
         }
-        const cached = database.newestMessages(engine, channelId, 10_000);
-        assert.deepStrictEqual(
-          sequencesOf(cached),
-          expected === undefined
-            ? []
-            : Array.from(
-                { length: expected.last - expected.first + 1 },
-                (_, index) => (expected?.first ?? 0) + index,
-              ),
-          `scenario ${scenario}, step ${step}`,
-        );
-        for (const entry of cached) {
-          assert.strictEqual(entry.text, message(channelId, entry.sequence).text);
-        }
       }
-    }
-    database.close();
-  });
+      database.close();
+    },
+  );
 
   it("lets a stretch that leaves a gap after the run replace it, and drops one before it", () => {
     const folder = makeCacheFolder();
     const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
     database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
     database.replaceChannels(engine, [channel(generalId, "general")]);
-    const run = () => sequencesOf(database.newestMessages(engine, generalId, 1000));
+    const run = () => sequencesOf(cachedMessages(database.newestMessages(engine, generalId, 1000)));
     assert.strictEqual(
-      database.saveMessages(engine, generalId, range(generalId, 10, 12)),
+      database.saveMessages(engine, generalId, stretchOf(range(generalId, 10, 12))),
       "replaced",
     );
     assert.strictEqual(
-      database.saveMessages(engine, generalId, range(generalId, 13, 14)),
+      database.saveMessages(engine, generalId, stretchOf(range(generalId, 13, 14))),
       "merged",
     );
-    assert.strictEqual(database.saveMessages(engine, generalId, range(generalId, 8, 9)), "merged");
-    assert.deepStrictEqual(run(), [8, 9, 10, 11, 12, 13, 14]);
-    assert.strictEqual(database.saveMessages(engine, generalId, range(generalId, 1, 6)), "ignored");
     assert.strictEqual(
-      database.saveMessages(engine, generalId, range(generalId, 16, 17)),
+      database.saveMessages(engine, generalId, stretchOf(range(generalId, 8, 9))),
+      "merged",
+    );
+    assert.deepStrictEqual(run(), [8, 9, 10, 11, 12, 13, 14]);
+    assert.strictEqual(
+      database.saveMessages(engine, generalId, stretchOf(range(generalId, 1, 6))),
+      "ignored",
+    );
+    assert.strictEqual(
+      database.saveMessages(engine, generalId, stretchOf(range(generalId, 16, 17))),
       "replaced",
     );
     assert.deepStrictEqual(run(), [16, 17]);
@@ -684,7 +775,7 @@ describe("saving lists", () => {
     const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
     database.replaceWorkspaces([workspace(engine, "Analytical Engine"), workspace(compilers, "C")]);
     database.replaceChannels(engine, [channel(generalId, "general"), channel(designId, "design")]);
-    database.saveMessages(engine, generalId, range(generalId, 1, 3));
+    database.saveMessages(engine, generalId, stretchOf(range(generalId, 1, 3)));
     const rowIds = () => {
       const raw = rawFile(folder);
       try {
@@ -709,7 +800,10 @@ describe("saving lists", () => {
       database.channels(engine).map((entry) => entry.name),
       ["general", "ideas"],
     );
-    assert.deepStrictEqual(sequencesOf(database.newestMessages(engine, generalId, 50)), [1, 2, 3]);
+    assert.deepStrictEqual(
+      sequencesOf(cachedMessages(database.newestMessages(engine, generalId, 50))),
+      [1, 2, 3],
+    );
     // A list without one deletes that one only, and says so.
     assert.isTrue(database.replaceChannels(engine, [channel(generalId, "general")]));
     assert.isFalse(database.replaceChannels(engine, [channel(generalId, "general")]));
@@ -729,19 +823,22 @@ describe("saving lists", () => {
     const keepRun = { keepRun: true };
     // Into an empty run, a send's answer starts it.
     assert.strictEqual(
-      database.saveMessages(engine, generalId, [message(generalId, 5)], keepRun),
+      database.saveMessages(engine, generalId, stretchOf([message(generalId, 5)]), keepRun),
       "replaced",
     );
     assert.strictEqual(
-      database.saveMessages(engine, generalId, [message(generalId, 6)], keepRun),
+      database.saveMessages(engine, generalId, stretchOf([message(generalId, 6)]), keepRun),
       "merged",
     );
     // Others posted 7 meanwhile: 8 alone would leave a gap, so it waits.
     assert.strictEqual(
-      database.saveMessages(engine, generalId, [message(generalId, 8)], keepRun),
+      database.saveMessages(engine, generalId, stretchOf([message(generalId, 8)]), keepRun),
       "kept-run",
     );
-    assert.deepStrictEqual(sequencesOf(database.newestMessages(engine, generalId, 50)), [5, 6]);
+    assert.deepStrictEqual(
+      sequencesOf(cachedMessages(database.newestMessages(engine, generalId, 50))),
+      [5, 6],
+    );
     assert.isFalse(database.hasDroppedRuns());
     database.close();
   });
@@ -769,10 +866,12 @@ describe("what a clean-up leaves on the disk", () => {
           ]);
           yield* cache.saveMessages(
             keyOf(loungeId, ada, compilers),
-            range(loungeId, 1, 1500).map((entry) => ({
-              ...entry,
-              text: `${messageMarker} ${entry.sequence}`,
-            })),
+            stretchOf(
+              range(loungeId, 1, 1500).map((entry) => ({
+                ...entry,
+                text: `${messageMarker} ${entry.sequence}`,
+              })),
+            ),
           );
           assert.isTrue(markerOnDisk(folder, messageMarker));
           assert.isTrue(markerOnDisk(folder, workspaceMarker));
@@ -870,21 +969,26 @@ describe("failures", () => {
         (cache) =>
           Effect.gen(function* () {
             yield* seed(cache);
-            yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 2));
+            yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 2)));
             // Another connection holds the write lock past the busy timeout.
             const other = rawFile(folder);
             other.exec("BEGIN IMMEDIATE");
             for (let page = 0; page < 3; page += 1) {
-              yield* cache.saveMessages(keyOf(generalId), range(generalId, 3 + page, 3 + page));
+              yield* cache.saveMessages(
+                keyOf(generalId),
+                stretchOf(range(generalId, 3 + page, 3 + page)),
+              );
             }
             other.exec("ROLLBACK");
             other.close();
             // Kept, and working again.
-            const kept = sequencesOf(yield* cache.newestMessages(keyOf(generalId), 50));
-            yield* cache.saveMessages(keyOf(generalId), range(generalId, 3, 4));
+            const kept = sequencesOf(
+              cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50)),
+            );
+            yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 3, 4)));
             return {
               kept,
-              saved: sequencesOf(yield* cache.newestMessages(keyOf(generalId), 50)),
+              saved: sequencesOf(cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50))),
             };
           }),
         logs,
@@ -1004,7 +1108,7 @@ describe("keeping only the channels the server listed", () => {
       const result = yield* withCache(folder, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
-          yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
+          yield* cache.saveMessages(keyOf(designId), stretchOf(range(designId, 1, 3)));
           // A list saved after the request went out (a channel just
           // joined) wins over the answer.
           const stale = yield* cache.channelSaves(ada, engine);
@@ -1028,7 +1132,7 @@ describe("keeping only the channels the server listed", () => {
           return {
             afterStale,
             channels: (yield* cache.channels(ada, engine)).map((entry) => entry.name),
-            design: yield* cache.newestMessages(keyOf(designId), 50),
+            design: cachedMessages(yield* cache.newestMessages(keyOf(designId), 50)),
             // Another workspace is not touched.
             lounge: (yield* cache.channels(ada, compilers)).map((entry) => entry.name),
           };
@@ -1071,14 +1175,14 @@ describe("a full disk", () => {
     database.replaceChannels(engine, [channel(generalId, "general")]);
     let full: unknown;
     try {
-      database.saveMessages(engine, generalId, longMessages(generalId, 1, 200));
+      database.saveMessages(engine, generalId, stretchOf(longMessages(generalId, 1, 200)));
     } catch (error) {
       full = error;
     }
     assert.strictEqual(describeCacheError(full), "database or disk is full");
     assert.strictEqual(classifyCacheFailure(full), "passing");
     // Still usable, and nothing of the failed transaction is in it.
-    assert.deepStrictEqual(database.newestMessages(engine, generalId, 50), []);
+    assert.deepStrictEqual(cachedMessages(database.newestMessages(engine, generalId, 50)), []);
     assert.strictEqual(database.workspaces().length, 1);
     database.close();
   });
@@ -1104,7 +1208,7 @@ describe("a full disk", () => {
         folder,
         (cache) =>
           Effect.gen(function* () {
-            yield* cache.saveMessages(keyOf(generalId), longMessages(generalId, 1, 200));
+            yield* cache.saveMessages(keyOf(generalId), stretchOf(longMessages(generalId, 1, 200)));
             return (yield* cache.channels(ada, engine)).map((entry) => entry.name);
           }),
         logs,
@@ -1126,18 +1230,23 @@ describe("a removal that cannot be done at once", () => {
       const seen = yield* withCache(folder, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
-          yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
-          yield* cache.saveMessages(keyOf(loungeId, ada, compilers), range(loungeId, 1, 3));
+          yield* cache.saveMessages(keyOf(designId), stretchOf(range(designId, 1, 3)));
+          yield* cache.saveMessages(
+            keyOf(loungeId, ada, compilers),
+            stretchOf(range(loungeId, 1, 3)),
+          );
           // Another connection holds the write lock: removals are skipped.
           const other = rawFile(folder);
           other.exec("BEGIN IMMEDIATE");
           yield* cache.forgetChannel(keyOf(designId));
           yield* cache.forgetWorkspace(ada, compilers);
           const whileLocked = {
-            design: yield* cache.newestMessages(keyOf(designId), 50),
+            design: cachedMessages(yield* cache.newestMessages(keyOf(designId), 50)),
             channels: (yield* cache.channels(ada, engine)).map((entry) => entry.name),
             workspaces: (yield* cache.workspaces(ada)).map((entry) => entry.name),
-            lounge: yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50),
+            lounge: cachedMessages(
+              yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50),
+            ),
             // Still in the file.
             rowsLeft: other.prepare("SELECT count(*) AS count FROM channels").get()?.["count"],
           };
@@ -1168,7 +1277,10 @@ describe("a removal that cannot be done at once", () => {
         const seen = yield* withCache(folder, (cache) =>
           Effect.gen(function* () {
             yield* seed(cache);
-            yield* cache.saveMessages(keyOf(loungeId, ada, compilers), range(loungeId, 1, 3));
+            yield* cache.saveMessages(
+              keyOf(loungeId, ada, compilers),
+              stretchOf(range(loungeId, 1, 3)),
+            );
             // Another connection holds the write lock: the list save is skipped.
             const other = rawFile(folder);
             other.exec("BEGIN IMMEDIATE");
@@ -1176,7 +1288,9 @@ describe("a removal that cannot be done at once", () => {
             const whileLocked = {
               workspaces: (yield* cache.workspaces(ada)).map((entry) => entry.name),
               channels: (yield* cache.channels(ada, compilers)).map((entry) => entry.name),
-              lounge: yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50),
+              lounge: cachedMessages(
+                yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50),
+              ),
               rowsLeft: other.prepare("SELECT count(*) AS count FROM workspaces").get()?.["count"],
             };
             other.exec("ROLLBACK");
@@ -1203,13 +1317,13 @@ describe("a removal that cannot be done at once", () => {
       const seen = yield* withCache(folder, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
-          yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
+          yield* cache.saveMessages(keyOf(designId), stretchOf(range(designId, 1, 3)));
           const other = rawFile(folder);
           other.exec("BEGIN IMMEDIATE");
           yield* cache.saveChannels(ada, engine, [channel(generalId, "general")], []);
           const whileLocked = {
             channels: (yield* cache.channels(ada, engine)).map((entry) => entry.name),
-            design: yield* cache.newestMessages(keyOf(designId), 50),
+            design: cachedMessages(yield* cache.newestMessages(keyOf(designId), 50)),
             rowsLeft: other.prepare("SELECT count(*) AS count FROM channels").get()?.["count"],
           };
           other.exec("ROLLBACK");
@@ -1244,8 +1358,11 @@ describe("a removal that cannot be done at once", () => {
       const seen = yield* withCache(folder, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
-          yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
-          yield* cache.saveMessages(keyOf(loungeId, ada, compilers), range(loungeId, 1, 3));
+          yield* cache.saveMessages(keyOf(designId), stretchOf(range(designId, 1, 3)));
+          yield* cache.saveMessages(
+            keyOf(loungeId, ada, compilers),
+            stretchOf(range(loungeId, 1, 3)),
+          );
           // Another connection holds the write lock: the removals stay pending.
           const other = rawFile(folder);
           other.exec("BEGIN IMMEDIATE");
@@ -1268,8 +1385,10 @@ describe("a removal that cannot be done at once", () => {
             [],
           );
           return {
-            lounge: sequencesOf(yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50)),
-            design: sequencesOf(yield* cache.newestMessages(keyOf(designId), 50)),
+            lounge: sequencesOf(
+              cachedMessages(yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50)),
+            ),
+            design: sequencesOf(cachedMessages(yield* cache.newestMessages(keyOf(designId), 50))),
           };
         }),
       );
@@ -1322,10 +1441,12 @@ describe("a removal that cannot be done at once", () => {
           yield* seed(cache);
           yield* cache.saveMessages(
             keyOf(designId),
-            range(designId, 1, 5).map((entry) => ({
-              ...entry,
-              text: `${marker} ${entry.sequence}`,
-            })),
+            stretchOf(
+              range(designId, 1, 5).map((entry) => ({
+                ...entry,
+                text: `${marker} ${entry.sequence}`,
+              })),
+            ),
           );
           const other = rawFile(folder);
           other.exec("BEGIN IMMEDIATE");
@@ -1355,10 +1476,12 @@ describe("a removal that cannot be done at once", () => {
           yield* seed(cache);
           yield* cache.saveMessages(
             keyOf(designId),
-            range(designId, 1, 5).map((entry) => ({
-              ...entry,
-              text: `${marker} ${entry.sequence}`,
-            })),
+            stretchOf(
+              range(designId, 1, 5).map((entry) => ({
+                ...entry,
+                text: `${marker} ${entry.sequence}`,
+              })),
+            ),
           );
         }),
       );
@@ -1498,6 +1621,7 @@ describe("a cache folder that cannot be listed or searched, or is a file", () =>
                 problem: null,
                 workspaceName: "Analytical Engine",
                 channelName: "general",
+                reply: null,
               });
               const unread = yield* cache.queueUnread(ada);
               // Leaving, a lost token and signing out.
@@ -1543,6 +1667,7 @@ describe("a cache folder that cannot be listed or searched, or is a file", () =>
               problem: null,
               workspaceName: "Analytical Engine",
               channelName: "general",
+              reply: null,
             });
             return {
               workspaces: yield* cache.workspaces(ada),
@@ -1615,6 +1740,7 @@ describe("how a write waits for the disk", () => {
       problem: null,
       workspaceName: "Analytical Engine",
       channelName: "general",
+      reply: null,
     });
     const first = uuid(5, 1);
     const second = uuid(5, 2);
@@ -1636,7 +1762,7 @@ describe("how a write waits for the disk", () => {
       database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
       database.replaceChannels(engine, [channel(generalId, "general")]);
       database.saveUnsent(unsent(first));
-      database.saveMessages(engine, generalId, range(generalId, 1, 1));
+      database.saveMessages(engine, generalId, stretchOf(range(generalId, 1, 1)));
       database.setUnsentStatuses([{ ...unsent(first), status: "not-sent", problem: "invalid" }]);
       database.deleteUnsent([first]);
       database.saveUnsent(unsent(second));
@@ -1644,7 +1770,7 @@ describe("how a write waits for the disk", () => {
       database.replaceUnsent([unsent(first)]);
       // A queue write that fails leaves no setting behind that matters.
       assert.throws(() => database.saveUnsent(unsent(second, "refuse")));
-      database.saveMessages(engine, generalId, range(generalId, 2, 2));
+      database.saveMessages(engine, generalId, stretchOf(range(generalId, 2, 2)));
       database.saveUnsent(unsent(second));
       // The chunked deletion of a dropped run.
       database.forgetChannel(engine, generalId);
@@ -1802,15 +1928,15 @@ describe("conversations in the cache", () => {
         Effect.gen(function* () {
           yield* seed(cache);
           yield* cache.saveChannels(ada, engine, [channel(generalId, "general"), conversation], []);
-          yield* cache.saveMessages(key, [
-            message(conversationId, 1),
-            historyLine(conversationId, 2),
-          ]);
+          yield* cache.saveMessages(
+            key,
+            stretchOf([message(conversationId, 1), historyLine(conversationId, 2)]),
+          );
         }),
       );
       const messages = yield* withCache(folder, (cache) => cache.newestMessages(key, 10));
       assert.deepStrictEqual(
-        messages.map((entry) => [entry.sequence, entry.text, entry.event]),
+        cachedMessages(messages).map((entry) => [entry.sequence, entry.text, entry.event]),
         [
           [1, "Message 1 in 9", null],
           [2, "", historyLine(conversationId, 2).event],
@@ -1834,6 +1960,7 @@ describe("conversations in the cache", () => {
         problem: null,
         workspaceName: "Analytical Engine",
         channelName: "@Grace",
+        reply: null,
       };
       const larger = "20000000-0000-4000-8000-000000000008";
       const own = { userId: ada, name: "Ada" };
@@ -1851,14 +1978,17 @@ describe("conversations in the cache", () => {
             [],
           );
           yield* cache.queueUnsent(queued);
-          yield* cache.saveMessages(keyOf(larger), [message(larger, 1, own)]);
+          yield* cache.saveMessages(keyOf(larger), stretchOf([message(larger, 1, own)]));
           const copied = yield* cache.unsentMessages(ada);
-          yield* cache.saveMessages(keyOf(conversationId), [message(conversationId, 1, own)]);
+          yield* cache.saveMessages(
+            keyOf(conversationId),
+            stretchOf([message(conversationId, 1, own)]),
+          );
           return [
             copied,
             yield* cache.unsentMessages(ada),
-            yield* cache.newestMessages(keyOf(larger), 10),
-            yield* cache.newestMessages(keyOf(conversationId), 10),
+            cachedMessages(yield* cache.newestMessages(keyOf(larger), 10)),
+            cachedMessages(yield* cache.newestMessages(keyOf(conversationId), 10)),
           ] as const;
         }),
       );
@@ -1881,7 +2011,7 @@ describe("conversations in the cache", () => {
         Effect.gen(function* () {
           yield* seed(cache);
           yield* cache.saveChannels(ada, engine, [channel(generalId, "general"), conversation], []);
-          yield* cache.saveMessages(keyOf(conversationId), [message(conversationId, 1)]);
+          yield* cache.saveMessages(keyOf(conversationId), stretchOf([message(conversationId, 1)]));
           yield* cache.queueUnsent({
             accountId: ada,
             workspaceId: engine,
@@ -1892,6 +2022,7 @@ describe("conversations in the cache", () => {
             problem: null,
             workspaceName: "Analytical Engine",
             channelName: "@Grace",
+            reply: null,
           });
           // The latest sequences no longer name it: hidden elsewhere.
           yield* cache.keepOnlyChannels(
@@ -1915,7 +2046,7 @@ describe("conversations in the cache", () => {
       const rows = yield* withCache(folder, (cache) =>
         cache.newestMessages(keyOf(conversationId), 10),
       );
-      assert.deepStrictEqual(rows, []);
+      assert.deepStrictEqual(cachedMessages(rows), []);
     }),
   );
 });

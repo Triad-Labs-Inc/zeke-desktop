@@ -12,7 +12,11 @@ const workspace: NonNullable<LiveViewEncoded["workspace"]> = {
     { userId: "linus", presence: "offline" },
   ],
   othersOffline: true,
-  typing: { channelId: "20000000-0000-4000-8000-000000000001", userIds: ["grace"] },
+  typing: {
+    channelId: "20000000-0000-4000-8000-000000000001",
+    userIds: ["grace"],
+    threads: [{ parentMessageId: "30000000-0000-4000-8000-000000000001", userIds: ["linus"] }],
+  },
 };
 
 const view: LiveViewEncoded = { _tag: "LiveView", workspace };
@@ -41,7 +45,9 @@ describe("LiveView", () => {
     for (const changed of [
       { ...workspace, connection: "down" },
       { ...workspace, presence: [{ userId: "ada", presence: "busy" }] },
-      { ...workspace, typing: { channelId: "x", userIds: [1] } },
+      { ...workspace, typing: { channelId: "x", userIds: [1], threads: [] } },
+      // Typing in a thread is listed apart, by its parent.
+      { ...workspace, typing: { channelId: "x", userIds: [], threads: [{ userIds: ["a"] }] } },
     ]) {
       assert.isTrue(Option.isNone(decode({ ...view, workspace: changed })));
     }

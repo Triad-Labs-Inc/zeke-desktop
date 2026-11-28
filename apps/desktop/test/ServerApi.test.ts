@@ -3,7 +3,8 @@ import { NotSignedIn, refusalStatuses, WorkspaceActionNotAllowed } from "@zeke/s
 import { DateTime, Effect, Fiber, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import { codeChallengeFor, makeSignInSecrets } from "../src/main/accounts/pkce.ts";
-import { refusalSentence, RequestNotEncoded, ServerApi } from "../src/main/ServerApi.ts";
+import { RequestNotEncoded, ServerApi } from "../src/main/ServerApi.ts";
+import { refusalSentence } from "../src/main/serverRefusals.ts";
 import { ada, grace, makeFakeServer, scheme, serverAddress } from "./accountsFakes.ts";
 import { installChannelRoutes } from "./channelsFakes.ts";
 import { installMemberRoutes } from "./membersFakes.ts";
@@ -946,7 +947,7 @@ const messagesServer = () => {
   const { server, routes, token, id, design } = channelsServer();
   const messageRoutes = installMessageRoutes(server, routes);
   messageRoutes.postMany(design, grace, 3);
-  return { server, token, id, design };
+  return { server, token, id, design, messageRoutes };
 };
 
 const clientMessageId = "7b6a5948-3726-4154-8a3b-2c1d0e9f8a7b";
@@ -1158,6 +1159,91 @@ describe("ServerApi message calls", () => {
         JSON.stringify({ clientMessageId, text: "Hi *all*" }),
       );
     }),
+  );
+
+  it.effect("send a reply with its thread, and read a thread's pages by the shared path", () =>
+    Effect.gen(function* () {
+      const { server, token, id, design, messageRoutes } = messagesServer();
+      const parent = messageRoutes.messagesOf(design.id)[0];
+      if (parent === undefined) throw new Error("No parent");
+      const [sent, newest, older] = yield* withFetch(server.fetch, (api) =>
+        Effect.all([
+          api.sendMessage(token, id, design.id, {
+            clientMessageId,
+            text: "A reply",
+            parentMessageId: parent.id,
+            alsoInChannel: true,
+          }),
+          api.listThreadReplies(token, id, design.id, parent.id, { limit: 1 }),
+          api.listThreadReplies(token, id, design.id, parent.id, { before: 4, limit: 1 }),
+        ]),
+      );
+      assert.deepStrictEqual(sent.message.reply, {
+        parentMessageId: parent.id,
+        parentSequence: 1,
+        parentExcerpt: parent.text,
+        alsoInChannel: true,
+        thread: {
+          replyCount: 1,
+          lastReplyAt: sent.message.createdAt,
+          lastReplySequence: 4,
+        },
+      });
+      assert.strictEqual(newest.parent.thread?.replyCount, 1);
+      assert.deepStrictEqual(
+        newest.replies.map((reply) => reply.text),
+        ["A reply"],
+      );
+      assert.strictEqual(newest.latestSequence, 4);
+      assert.deepStrictEqual(older.replies, []);
+      const path = `/api/workspaces/${id}/channels/${design.id}/messages`;
+      assert.deepStrictEqual(
+        server.requests.map((request) => request.path),
+        [
+          path,
+          `${path}/${parent.id}/replies?limit=1`,
+          `${path}/${parent.id}/replies?before=4&limit=1`,
+        ],
+      );
+      assert.strictEqual(
+        server.requests[0]?.body,
+        JSON.stringify({
+          clientMessageId,
+          text: "A reply",
+          parentMessageId: parent.id,
+          alsoInChannel: true,
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "read MessageNotFound by its tag, for a send and a thread, and a 404 page as unexpected",
+    () =>
+      Effect.gen(function* () {
+        const { server, token, id, design } = messagesServer();
+        const missing = "00000000-0000-4000-8000-00000000ffff";
+        const refused = yield* withFetch(server.fetch, (api) =>
+          Effect.all([
+            api
+              .sendMessage(token, id, design.id, {
+                clientMessageId,
+                text: "To nothing",
+                parentMessageId: missing,
+              })
+              .pipe(Effect.flip),
+            api.listThreadReplies(token, id, design.id, missing, {}).pipe(Effect.flip),
+          ]),
+        );
+        assert.deepStrictEqual(
+          refused.map((failure) => failure.name),
+          ["MessageNotFound", "MessageNotFound"],
+        );
+        const page = yield* withFetch(answeringPage(404), (api) =>
+          api.listThreadReplies("token", workspaceId, workspaceId, missing, {}).pipe(Effect.flip),
+        );
+        assert.deepInclude(page, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+      }),
   );
 
   it.effect("tell a channel from a workspace that is not there, and map every status", () =>

@@ -29,11 +29,11 @@ import { Cache } from "../cache/Cache.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import {
   type ChannelsCallFailure,
-  refusalSentence,
   RequestNotEncoded,
   ServerApi,
   ServerUnreachable,
 } from "../ServerApi.ts";
+import { refusalSentence } from "../serverRefusals.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   ChannelSelectionFile,

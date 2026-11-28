@@ -95,6 +95,13 @@ describe("Live IPC handlers", () => {
             { accountId: ada.id, workspaceId: "not-a-uuid", channelId: general.id, typing: true },
             { accountId: ada.id, workspaceId: engine, channelId: "not-a-uuid", typing: true },
             { accountId: "", workspaceId: engine, channelId: general.id, typing: true },
+            {
+              accountId: ada.id,
+              workspaceId: engine,
+              channelId: general.id,
+              parentMessageId: "not-a-uuid",
+              typing: true,
+            },
           ]) {
             yield* report(bad);
           }
@@ -103,10 +110,23 @@ describe("Live IPC handlers", () => {
             accountId: ada.id,
             workspaceId: engine,
             channelId: general.id,
+            parentMessageId: null,
+            typing: true,
+          });
+          // In a thread's text box: its own kind, which stops the channel's first.
+          const parentMessageId = crypto.randomUUID();
+          yield* TestClock.adjust("2 seconds");
+          yield* report({
+            accountId: ada.id,
+            workspaceId: engine,
+            channelId: general.id,
+            parentMessageId,
             typing: true,
           });
           assert.deepStrictEqual(clientMessagesOn(liveWorld.room.openSockets()[0]), [
             { _tag: "Typing", channelId: general.id, typing: true },
+            { _tag: "Typing", channelId: general.id, typing: false },
+            { _tag: "ThreadTyping", channelId: general.id, parentMessageId, typing: true },
           ]);
         }),
       );

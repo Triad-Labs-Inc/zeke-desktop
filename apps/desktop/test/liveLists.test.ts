@@ -30,6 +30,9 @@ const seededRandoms = (seed: string, count: number) =>
 const engine = "00000000-0000-4000-8000-000000000001";
 const compilers = "00000000-0000-4000-8000-000000000002";
 const general = "20000000-0000-4000-8000-000000000001";
+const inGeneral = { channelId: general, parentMessageId: null };
+const parentId = "30000000-0000-4000-8000-000000000001";
+const inThread = { channelId: general, parentMessageId: parentId };
 
 const workspacesView: WorkspacesView = {
   _tag: "WorkspacesView",
@@ -175,22 +178,40 @@ describe("Presence", () => {
 
 describe("Typing", () => {
   it("lasts six seconds after the last typing: true, keeping where it started", () => {
-    const first = startTyping([], general, "grace", 1000, 7);
-    const again = startTyping(first, general, "grace", 4000, 9);
+    const first = startTyping([], inGeneral, "grace", 1000, 7);
+    const again = startTyping(first, inGeneral, "grace", 4000, 9);
     expect(again).toEqual([
-      { channelId: general, userId: "grace", expiresAt: 10_000, sinceSequence: 7 },
+      {
+        channelId: general,
+        parentMessageId: null,
+        userId: "grace",
+        expiresAt: 10_000,
+        sinceSequence: 7,
+      },
     ]);
     expect(withoutExpired(again, 9999)).toHaveLength(1);
     expect(withoutExpired(again, 10_000)).toEqual([]);
   });
 
   it("ends on typing: false, for that person and channel only", () => {
-    const entries = startTyping(startTyping([], general, "grace", 0, 1), general, "linus", 0, 1);
-    expect(typersIn(stopTyping(entries, general, "grace"), general, "ada")).toEqual(["linus"]);
+    const entries = startTyping(
+      startTyping([], inGeneral, "grace", 0, 1),
+      inGeneral,
+      "linus",
+      0,
+      1,
+    );
+    expect(typersIn(stopTyping(entries, inGeneral, "grace"), inGeneral, "ada")).toEqual(["linus"]);
   });
 
   it("ends when a message from that person lands after they started", () => {
-    const entries = startTyping(startTyping([], general, "grace", 0, 5), general, "linus", 0, 5);
+    const entries = startTyping(
+      startTyping([], inGeneral, "grace", 0, 5),
+      inGeneral,
+      "linus",
+      0,
+      5,
+    );
     expect(
       typersIn(
         // Each author's newest loaded message: Linus's is from before he started.
@@ -202,21 +223,45 @@ describe("Typing", () => {
             ["grace", 6],
           ]),
         ),
-        general,
+        inGeneral,
         "ada",
       ),
     ).toEqual(["linus"]);
     // Not known where they started: only time or typing: false ends it.
-    const unknown = startTyping([], general, "grace", 0, Number.POSITIVE_INFINITY);
+    const unknown = startTyping([], inGeneral, "grace", 0, Number.POSITIVE_INFINITY);
     expect(withoutTypersWhoPosted(unknown, general, new Map([["grace", 99]]))).toEqual(unknown);
   });
 
+  it("keeps typing in a thread apart from typing in the channel, either way", () => {
+    let entries = startTyping([], inGeneral, "grace", 0, 1);
+    entries = startTyping(entries, inThread, "linus", 0, 1);
+    entries = startTyping(entries, inThread, "ada", 0, 1);
+    expect(typersIn(entries, inGeneral, "ada")).toEqual(["grace"]);
+    expect(typersIn(entries, inThread, "ada")).toEqual(["linus"]);
+    // Grace stopping in the thread she is not typing in ends nothing.
+    expect(stopTyping(entries, inThread, "grace")).toEqual(entries);
+    // The view keeps them apart too, each thread by its parent.
+    const view = liveForView(
+      {
+        ...newConnection({ key: "k", accountId: "ada", workspaceId: engine, token: "t" }),
+        status: "open",
+        typing: entries,
+      },
+      { isGuest: false, channelOnScreen: general },
+    );
+    expect(view?.typing).toEqual({
+      channelId: general,
+      userIds: ["grace"],
+      threads: [{ parentMessageId: parentId, userIds: ["linus"] }],
+    });
+  });
+
   it("never lists the person themselves, and keeps the order they started in", () => {
-    let entries = startTyping([], general, "linus", 0, 1);
-    entries = startTyping(entries, general, "ada", 0, 1);
-    entries = startTyping(entries, general, "grace", 0, 1);
-    entries = startTyping(entries, "elsewhere", "alan", 0, 1);
-    expect(typersIn(entries, general, "ada")).toEqual(["linus", "grace"]);
+    let entries = startTyping([], inGeneral, "linus", 0, 1);
+    entries = startTyping(entries, inGeneral, "ada", 0, 1);
+    entries = startTyping(entries, inGeneral, "grace", 0, 1);
+    entries = startTyping(entries, { channelId: "elsewhere", parentMessageId: null }, "alan", 0, 1);
+    expect(typersIn(entries, inGeneral, "ada")).toEqual(["linus", "grace"]);
   });
 });
 
@@ -231,7 +276,7 @@ describe("The window's view", () => {
     ...newConnection(wanted),
     status: "open",
     presence: new Map([["grace", "online"]]),
-    typing: startTyping([], general, "grace", 0, 1),
+    typing: startTyping([], inGeneral, "grace", 0, 1),
   };
 
   it("shows presence and typing while open, and no token", () => {
@@ -242,7 +287,7 @@ describe("The window's view", () => {
       connection: "connected",
       presence: [{ userId: "grace", presence: "online" }],
       othersOffline: true,
-      typing: { channelId: general, userIds: ["grace"] },
+      typing: { channelId: general, userIds: ["grace"], threads: [] },
     });
     expect(JSON.stringify(view)).not.toContain('"t"');
   });
@@ -288,7 +333,7 @@ describe("The window's view", () => {
       connection: "connecting",
       presence: null,
       othersOffline: false,
-      typing: { channelId: general, userIds: [] },
+      typing: { channelId: general, userIds: [], threads: [] },
     });
     expect(
       liveForView({ ...down, downForLong: true }, { isGuest: false, channelOnScreen: general })

@@ -44,6 +44,7 @@ import {
   Member,
   MemberList,
   MemberNotFound,
+  MessageNotFound,
   MessagePage,
   messagesAfterPath,
   ChannelSequences,
@@ -61,6 +62,8 @@ import {
   SendMessageRequest,
   signOutPath,
   StartConversationRequest,
+  ThreadPage,
+  threadRepliesPath,
   Workspace,
   WorkspaceActionNotAllowed,
   workspaceChannelsPath,
@@ -73,8 +76,9 @@ import {
   workspacePath,
   workspacesPath,
 } from "@zeke/shared";
-import { Context, type DateTime, Effect, Layer, Option, Schema } from "effect";
+import { Context, type DateTime, Effect, Layer, Schema } from "effect";
 import type { SignInCodeContents } from "./accounts/signInCode.ts";
+import { isRefusalStatus, refusalTagOf, withSentence } from "./serverRefusals.ts";
 
 /**
  * The server calls the main process makes for accounts, their workspaces,
@@ -146,6 +150,7 @@ const encodeCreateChannel = Schema.encodeEffect(CreateChannelRequest);
 const encodeRenameChannel = Schema.encodeEffect(RenameChannelRequest);
 const encodeAddChannelMember = Schema.encodeEffect(AddChannelMemberRequest);
 const decodeMessagePage = Schema.decodeUnknownEffect(MessagePage);
+const decodeThreadPage = Schema.decodeUnknownEffect(ThreadPage);
 const decodeChannelSequences = Schema.decodeUnknownEffect(ChannelSequences);
 const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
 const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
@@ -156,22 +161,6 @@ const decodeOpenedConversation = Schema.decodeUnknownEffect(OpenedConversation);
 const decodeConversationHidden = Schema.decodeUnknownEffect(ConversationHidden);
 const encodeStartConversation = Schema.encodeEffect(StartConversationRequest);
 const encodeAddConversationPeople = Schema.encodeEffect(AddConversationPeopleRequest);
-
-/**
- * Our server answers every refusal with the failure's tag in a JSON body
- * (`routeFailures` in the server's `jsonRoutes.ts`). Only the tag is
- * read, and a `WorkspaceActionNotAllowed`'s sentence (`refusalSentence`).
- */
-const RefusalBody = Schema.Struct({ _tag: Schema.String });
-
-/** The tag of a refusal's body, if it has one. */
-const refusalTagOf = (body: unknown) =>
-  Option.getOrUndefined(
-    Option.map(Schema.decodeUnknownOption(RefusalBody)(body), ({ _tag: tag }) => tag),
-  );
-
-/** Whether `status` is one our server refuses with, so its body is read. */
-const isRefusalStatus = (status: number) => Object.values<number>(refusalStatuses).includes(status);
 
 /** Every way a workspace call can fail. None of them holds a token or a body. */
 export type WorkspaceCallFailure =
@@ -208,23 +197,17 @@ export type ChannelsCallFailure =
   WorkspaceCallFailure | ChannelNotFound | MemberNotFound | ChannelNameTaken | RequestNotEncoded;
 
 /**
- * Every way a send can fail: a channel call's failures, and a message in a
- * one-to-one whose other person left, which only a send answers.
+ * Every way a send can fail: a channel call's failures, a message in a
+ * one-to-one whose other person left, which only a send answers, and a
+ * reply whose parent is not a message of the channel.
  */
-export type SendMessageFailure = ChannelsCallFailure | ConversationPersonGone;
+export type SendMessageFailure = ChannelsCallFailure | ConversationPersonGone | MessageNotFound;
 
 /**
- * The sentence our server sent with a `WorkspaceActionNotAllowed`, when it
- * sent one: the conversation rules say why in plain words for people ("A
- * conversation holds at most 9 people."), which the window shows as it is.
- * `undefined` for a refusal without one; the caller then uses its own.
- *
- * The refusals this module makes carry the server's sentence in `message`
- * only when they read one from the answer (`withSentence`), and an empty
- * `message` otherwise, which no answer of our server has.
+ * Every way reading a thread can fail: a channel call's failures, and a
+ * parent that is not a message of the channel with a thread there.
  */
-export const refusalSentence = (failure: WorkspaceActionNotAllowed) =>
-  failure.message === "" ? undefined : failure.message;
+export type ThreadCallFailure = ChannelsCallFailure | MessageNotFound;
 
 /** Every way previewing an invite code can fail. It needs no sign-in. */
 export type InvitePreviewFailure = InviteNotFound | ServerUnreachable;
@@ -434,6 +417,19 @@ export class ServerApi extends Context.Service<
     ): Effect.Effect<MessagePage, ChannelsCallFailure>;
 
     /**
+     * A page of the thread of message `messageId`, from
+     * `GET …/messages/<messageId>/replies`: the newest replies, or with
+     * `before` those just before that sequence, and the parent.
+     */
+    listThreadReplies(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      options: { readonly before?: number; readonly limit?: number },
+    ): Effect.Effect<ThreadPage, ThreadCallFailure>;
+
+    /**
      * The latest sequence of each channel the token's person is in, in one
      * workspace, from `GET …/channel-sequences`: one request after a
      * reconnect, in place of one per channel.
@@ -574,7 +570,7 @@ const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
  * can answer, and a refusal fails with the one whose tag is in its body
  * (see `failureFor`).
  */
-// Without the server's sentence: see `refusalSentence`.
+// Without the server's sentence: see `refusalSentence` in `serverRefusals.ts`.
 const notAllowed = new WorkspaceActionNotAllowed({ message: "" });
 const invalidRequest = new InvalidWorkspaceRequest({ message: "Not a valid request." });
 const noSuchWorkspace = new WorkspaceNotFound({ message: "No such workspace." });
@@ -584,6 +580,9 @@ const noSuchChannel = new ChannelNotFound({ message: "No such channel." });
 
 /** Only a send answers it: the other person of a one-to-one left the workspace. */
 const personGone = new ConversationPersonGone({ message: "This person left." });
+
+/** Only a reply's send and a thread's read answer it: no such message to reply to. */
+const noSuchMessage = new MessageNotFound({ message: "No such message." });
 
 /** Only creating and renaming a channel answer it: another channel has the name. */
 const nameTaken = new ChannelNameTaken({ message: "Another channel has this name." });
@@ -616,7 +615,8 @@ const encodeBody = <A>(encode: Effect.Effect<A, unknown>) =>
  * it as a refusal would mark a message "Not sent" or forget a workspace
  * because of something that is not our server. Only the tag is read, the
  * window has its own sentences; except that a `WorkspaceActionNotAllowed`
- * keeps the sentence the server sent with it (`refusalSentence`), since
+ * keeps the sentence the server sent with it (`refusalSentence` in
+ * `serverRefusals.ts`), since
  * the conversation rules each say why in words of their own.
  */
 const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
@@ -640,28 +640,6 @@ const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
     ({ _tag: candidateTag }) => candidateTag === tag && refusalStatuses[candidateTag] === status,
   );
   return refusal ?? unexpectedAnswer;
-};
-
-/** The longest refusal sentence kept; a longer one is not our server's, and is dropped. */
-const refusalSentenceMaxLength = 300;
-
-const RefusalMessageBody = Schema.Struct({
-  message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(refusalSentenceMaxLength)),
-});
-
-/**
- * `refusal`, with the sentence of its body when it is the
- * `WorkspaceActionNotAllowed` our server sent with one (see
- * `refusalSentence`).
- */
-const withSentence = <Failure>(refusal: Failure, body: unknown) => {
-  if (!(refusal instanceof WorkspaceActionNotAllowed)) {
-    return refusal;
-  }
-  const sentence = Schema.decodeUnknownOption(RefusalMessageBody)(body);
-  return Option.isSome(sentence)
-    ? new WorkspaceActionNotAllowed({ message: sentence.value.message })
-    : refusal;
 };
 
 const makeServerApi = ({
@@ -1031,7 +1009,7 @@ const makeServerApi = ({
         return yield* sendReadingRefusals(
           channelMessagesPath(workspaceId, channelId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace, noSuchChannel, personGone],
+          [noSuchWorkspace, noSuchChannel, personGone, noSuchMessage],
           decodeMessageSent,
         );
       }),
@@ -1050,6 +1028,14 @@ const makeServerApi = ({
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace, noSuchChannel],
         decodeMessagePage,
+      ),
+
+    listThreadReplies: (token, workspaceId, channelId, messageId, options) =>
+      sendReadingRefusals(
+        threadRepliesPath(workspaceId, channelId, messageId, options),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace, noSuchChannel, noSuchMessage],
+        decodeThreadPage,
       ),
 
     listChannelSequences: (token, workspaceId) =>

@@ -120,6 +120,8 @@ const message = (sequence: number, text: string): MessageEncoded => ({
   text,
   sentAt: "2026-11-25T09:00:00.000Z",
   event: null,
+  thread: null,
+  reply: null,
 });
 
 const messagesView = (messages: ReadonlyArray<MessageEncoded>): MessagesViewEncoded => ({
@@ -133,6 +135,8 @@ const messagesView = (messages: ReadonlyArray<MessageEncoded>): MessagesViewEnco
     hasOlder: false,
     olderStatus: "idle",
     unsent: [],
+    unsentReplies: [],
+    thread: null,
     sendQueueStatus: "idle",
     queueFull: null,
     savedOnComputer: true,
@@ -153,7 +157,7 @@ const liveView = (extra: Partial<WorkspaceLive> = {}): LiveViewEncoded => ({
       { userId: "u-linus", presence: "away" },
     ],
     othersOffline: true,
-    typing: { channelId: general.id, userIds: [] },
+    typing: { channelId: general.id, userIds: [], threads: [] },
     ...extra,
   },
 });
@@ -284,22 +288,34 @@ describe("Typing", () => {
     await screen.findByRole("textbox", { name: "Message #general" });
     // The line is there, empty, so its height is kept.
     expect(typingLine()?.textContent).toBe("");
-    act(() => zeke.pushLive(liveView({ typing: { channelId: general.id, userIds: ["u-grace"] } })));
+    act(() =>
+      zeke.pushLive(
+        liveView({ typing: { channelId: general.id, userIds: ["u-grace"], threads: [] } }),
+      ),
+    );
     expect(typingLine()?.textContent).toBe("Grace Hopper is typing…");
     act(() =>
       zeke.pushLive(
-        liveView({ typing: { channelId: general.id, userIds: ["u-grace", "u-linus"] } }),
+        liveView({
+          typing: { channelId: general.id, userIds: ["u-grace", "u-linus"], threads: [] },
+        }),
       ),
     );
     expect(typingLine()?.textContent).toBe("Grace Hopper and Linus Torvalds are typing…");
     act(() =>
       zeke.pushLive(
-        liveView({ typing: { channelId: general.id, userIds: ["u-grace", "u-linus", "u-alan"] } }),
+        liveView({
+          typing: { channelId: general.id, userIds: ["u-grace", "u-linus", "u-alan"], threads: [] },
+        }),
       ),
     );
     expect(typingLine()?.textContent).toBe("Several people are typing…");
     // Typing in another channel does not show here.
-    act(() => zeke.pushLive(liveView({ typing: { channelId: "c-other", userIds: ["u-grace"] } })));
+    act(() =>
+      zeke.pushLive(
+        liveView({ typing: { channelId: "c-other", userIds: ["u-grace"], threads: [] } }),
+      ),
+    );
     expect(typingLine()?.textContent).toBe("");
   });
 

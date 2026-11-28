@@ -1,0 +1,174 @@
+import type { DatabaseSync } from "node:sqlite";
+
+/**
+ * The layouts of a cache file's tables, step by step (see
+ * `cacheDatabase.ts` for what the file holds, and how a file is brought
+ * up to date).
+ *
+ * The step from each layout to the next: `migrations[n]` turns layout `n`
+ * into `n + 1`, and `migrations[0]` builds the first layout in an empty
+ * file. They run in order, each in its own transaction, so a file of any
+ * older layout is brought up to date without losing what a step keeps.
+ *
+ * The tables of the first step are copies of what the server said, so a
+ * later step may simply drop and rebuild them (the next catch-up fills
+ * them again).
+ *
+ * `unsent_messages` (the second step) is different: it holds the messages
+ * the person wrote that the server has not saved yet, which only this
+ * computer has. A later step must migrate it, keeping every row, never
+ * drop it; and no recovery path deletes a file whose queue can be read:
+ * `keepUnusableCacheFile` in `cacheFiles.ts` moves such a file aside,
+ * and `Cache.ts` carries its queue over into the new file with
+ * `readUnsentFrom` in `cacheDatabase.ts`, which reads that one table of a
+ * file of any layout from 2 up to this one, whatever else in it is
+ * damaged. So a step that changes the table must teach `readUnsentFrom`
+ * to read the layouts before it too (see `unsentQueueQueryFor`).
+ */
+export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
+  (database) => {
+    // `position` keeps the server's order of each list.
+    database.exec(`
+      CREATE TABLE workspaces (
+        workspace_id TEXT PRIMARY KEY,
+        position INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE channels (
+        channel_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        visibility TEXT NOT NULL,
+        is_general INTEGER NOT NULL,
+        is_in_channel INTEGER NOT NULL,
+        is_creator INTEGER NOT NULL,
+        member_count INTEGER NOT NULL,
+        run_id TEXT NOT NULL UNIQUE
+      ) STRICT;
+      CREATE INDEX channels_workspace_id_idx ON channels (workspace_id, position);
+
+      CREATE TABLE messages (
+        run_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        message_id TEXT NOT NULL,
+        client_message_id TEXT NOT NULL,
+        author_id TEXT,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, sequence)
+      ) STRICT;
+      -- Finds the authors no message names any more, after a clean-up.
+      CREATE INDEX messages_author_id_idx ON messages (author_id);
+
+      CREATE TABLE authors (
+        user_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL
+      ) STRICT;
+
+      -- Runs no channel names any more, whose messages are being deleted.
+      CREATE TABLE dropped_runs (
+        run_id TEXT PRIMARY KEY
+      ) STRICT;
+    `);
+  },
+  (database) => {
+    // The send queue (`unsentMessages.ts`). `position` is the rowid: each
+    // new row gets one more than the largest, so the order of the rows is
+    // the order the messages were written. Not tied to `channels`: a
+    // message stays queued when its channel leaves the cached list.
+    database.exec(`
+      CREATE TABLE unsent_messages (
+        position INTEGER PRIMARY KEY,
+        client_message_id TEXT NOT NULL UNIQUE,
+        workspace_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL,
+        problem TEXT
+      ) STRICT;
+      -- Deletes a channel's or a workspace's unsent messages when the person leaves it.
+      CREATE INDEX unsent_messages_channel_idx ON unsent_messages (workspace_id, channel_id);
+    `);
+  },
+  (database) => {
+    // The names of a queued message's workspace and channel when it was
+    // written, to name them once they are gone ("Messages not sent").
+    // Rows from layout 2 keep empty names.
+    database.exec(`
+      ALTER TABLE unsent_messages ADD COLUMN workspace_name TEXT NOT NULL DEFAULT '';
+      ALTER TABLE unsent_messages ADD COLUMN channel_name TEXT NOT NULL DEFAULT '';
+    `);
+  },
+  (database) => {
+    // Conversations (direct messages) are channel rows: `conversation`
+    // holds a conversation's people and newest entry as the JSON of
+    // `ConversationView`, and is NULL for a channel. A history line keeps
+    // what it says in `event`, the JSON of `MessageEvent`, NULL for a
+    // written message. Rows from layout 3 are channels and written
+    // messages (an app of that layout kept no conversation), so NULL is
+    // right for every one of them. The send queue is not touched.
+    database.exec(`
+      ALTER TABLE channels ADD COLUMN conversation TEXT;
+      ALTER TABLE messages ADD COLUMN event TEXT;
+    `);
+  },
+  (database) => {
+    // Threads. A run is a span now (`messageRuns.ts`), stored on its
+    // channel's row: `run_first` and `run_last`, both NULL for an empty
+    // run. A run of layout 4 holds every message of its span, with no gap,
+    // so its span is its first and last message, each one step down the
+    // primary key.
+    //
+    // A reply keeps its parent (`parent_message_id`, `parent_sequence`),
+    // the start of the parent's text (`parent_excerpt`) and whether it
+    // shows in the main list too (`also_in_channel`). `reply_count`,
+    // `last_reply_at` and `last_reply_sequence` are a thread's summary: a
+    // parent's own, kept up to date only forward (a larger
+    // `last_reply_sequence`), and on a reply the summary of its parent it
+    // was read with. `thread_known_from`, on a parent, is where the run
+    // holds every reply of its thread from (see `messageRuns.ts`). Rows of
+    // layout 4 are no replies, and know no thread, so the defaults are
+    // right for them.
+    //
+    // The main list of a run reads through `messages_main_list_idx`
+    // (every row but the plain replies), and a thread's replies through
+    // `messages_thread_idx`: neither read walks the replies of the rest of
+    // the run. The queue keeps a queued reply's thread, so it survives a
+    // restart; rows of layout 4 are no replies.
+    database.exec(`
+      ALTER TABLE channels ADD COLUMN run_first INTEGER;
+      ALTER TABLE channels ADD COLUMN run_last INTEGER;
+      UPDATE channels SET
+        run_first = (SELECT sequence FROM messages WHERE messages.run_id = channels.run_id
+                     ORDER BY sequence ASC LIMIT 1),
+        run_last = (SELECT sequence FROM messages WHERE messages.run_id = channels.run_id
+                    ORDER BY sequence DESC LIMIT 1);
+
+      ALTER TABLE messages ADD COLUMN parent_message_id TEXT;
+      ALTER TABLE messages ADD COLUMN parent_sequence INTEGER;
+      ALTER TABLE messages ADD COLUMN parent_excerpt TEXT;
+      ALTER TABLE messages ADD COLUMN also_in_channel INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE messages ADD COLUMN reply_count INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE messages ADD COLUMN last_reply_at TEXT;
+      ALTER TABLE messages ADD COLUMN last_reply_sequence INTEGER;
+      ALTER TABLE messages ADD COLUMN thread_known_from INTEGER;
+      CREATE INDEX messages_main_list_idx ON messages (run_id, sequence)
+        WHERE parent_message_id IS NULL OR also_in_channel = 1;
+      CREATE INDEX messages_thread_idx ON messages (run_id, parent_message_id, sequence)
+        WHERE parent_message_id IS NOT NULL;
+
+      ALTER TABLE unsent_messages ADD COLUMN parent_message_id TEXT;
+      ALTER TABLE unsent_messages ADD COLUMN parent_excerpt TEXT NOT NULL DEFAULT '';
+      ALTER TABLE unsent_messages ADD COLUMN also_in_channel INTEGER NOT NULL DEFAULT 0;
+    `);
+  },
+];
+
+/**
+ * The layout of the tables, kept in SQLite's `user_version`: the number of
+ * steps. Add a step to {@link migrations} with every change to the tables.
+ */
+export const cacheLayoutVersion = migrations.length;

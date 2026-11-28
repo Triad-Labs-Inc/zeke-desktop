@@ -128,6 +128,9 @@ type MessagesCall =
   | "refreshMessages"
   | "loadOlderMessages"
   | "sendMessage"
+  | "openThread"
+  | "closeThread"
+  | "loadOlderReplies"
   | "retryUnsentMessage"
   | "deleteUnsentMessage"
   | "deleteGoneUnsent"
@@ -353,6 +356,12 @@ export function stubZeke(
         outcome: options.sendOutcome ?? "queued",
         view,
       })),
+    openThread: (accountId, workspaceId, channelId, parentMessageId) =>
+      respondMessages("openThread", accountId, workspaceId, channelId, parentMessageId),
+    closeThread: (accountId, workspaceId, channelId) =>
+      respondMessages("closeThread", accountId, workspaceId, channelId),
+    loadOlderReplies: (accountId, workspaceId, channelId, parentMessageId) =>
+      respondMessages("loadOlderReplies", accountId, workspaceId, channelId, parentMessageId),
     retryUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
       respondMessages("retryUnsentMessage", accountId, workspaceId, channelId, clientMessageId),
     deleteUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>

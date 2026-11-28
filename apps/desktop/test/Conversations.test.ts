@@ -797,7 +797,7 @@ describe("Hiding a conversation", () => {
             const cache = yield* Cache;
             yield* open(engine, withGrace.id);
             world.server.mode = "down";
-            yield* messages.send(ada.id, engine, withGrace.id, "Waiting here");
+            yield* messages.send(ada.id, engine, withGrace.id, "Waiting here", null);
             yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
             world.server.mode = "up";
             yield* channels.hideConversation(ada.id, engine, withGrace.id);
@@ -932,7 +932,7 @@ describe("Messages in a conversation", () => {
           const messages = yield* Messages;
           yield* open(engine, withGrace.id);
           world.server.mode = "down";
-          yield* messages.send(ada.id, engine, withGrace.id, "Written offline");
+          yield* messages.send(ada.id, engine, withGrace.id, "Written offline", null);
           const offline = yield* waitForMessages(
             (view) => view.channel?.sendQueueStatus === "offline",
           );
@@ -962,7 +962,7 @@ describe("Messages in a conversation", () => {
           const messages = yield* Messages;
           yield* open(engine, withGrace.id);
           workspace.roles.delete(grace.id);
-          yield* messages.send(ada.id, engine, withGrace.id, "Are you there?");
+          yield* messages.send(ada.id, engine, withGrace.id, "Are you there?", null);
           return yield* waitForMessages(
             (current) => current.channel?.unsent[0]?.status === "not-sent",
           );
@@ -987,8 +987,8 @@ describe("Messages in a conversation", () => {
             const messages = yield* Messages;
             yield* open(engine, withGrace.id);
             workspace.roles.delete(grace.id);
-            yield* messages.send(ada.id, engine, withGrace.id, "Are you there?");
-            yield* messages.send(ada.id, engine, withGrace.id, "Hello?");
+            yield* messages.send(ada.id, engine, withGrace.id, "Are you there?", null);
+            yield* messages.send(ada.id, engine, withGrace.id, "Hello?", null);
             yield* waitForMessages(
               (current) =>
                 current.channel?.unsent.filter((row) => row.status === "not-sent").length === 2,
@@ -1043,7 +1043,7 @@ describe("Messages in a conversation", () => {
             const messages = yield* Messages;
             yield* open(engine, withGrace.id);
             workspace.roles.delete(grace.id);
-            yield* messages.send(ada.id, engine, withGrace.id, "Hello?");
+            yield* messages.send(ada.id, engine, withGrace.id, "Hello?", null);
             yield* waitForMessages((current) => current.channel?.unsent[0]?.status === "not-sent");
             withGrace.hiddenAfter.set(ada.id, 1);
             yield* channels.refresh;
@@ -1091,7 +1091,7 @@ describe("Messages in a conversation", () => {
             const messages = yield* Messages;
             yield* open(engine, withGrace.id);
             world.server.mode = "down";
-            yield* messages.send(ada.id, engine, withGrace.id, "Lost one");
+            yield* messages.send(ada.id, engine, withGrace.id, "Lost one", null);
             yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
             withGrace.members.delete(ada.id);
             world.server.mode = "up";
@@ -1126,7 +1126,7 @@ describe("Messages in a conversation", () => {
             const cache = yield* Cache;
             yield* open(engine, withGrace.id);
             world.server.mode = "down";
-            yield* messages.send(ada.id, engine, withGrace.id, "Kept for later");
+            yield* messages.send(ada.id, engine, withGrace.id, "Kept for later", null);
             yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
             world.server.mode = "up";
             // Hidden on another computer meanwhile, after this message was
@@ -1174,9 +1174,9 @@ describe("Messages in a conversation", () => {
           const channels = yield* Channels;
           const messages = yield* Messages;
           yield* open(engine, withGrace.id);
-          yield* messages.send(ada.id, engine, withGrace.id, `Ada wrote ${secret}`);
+          yield* messages.send(ada.id, engine, withGrace.id, `Ada wrote ${secret}`, null);
           world.server.mode = "down";
-          yield* messages.send(ada.id, engine, withGrace.id, `Offline ${secret}`);
+          yield* messages.send(ada.id, engine, withGrace.id, `Offline ${secret}`, null);
           yield* channels.startConversation(ada.id, engine, [alan.id]);
           world.server.mode = "up";
           yield* channels.startConversation(ada.id, engine, [linus.id]);

@@ -5,6 +5,7 @@ import {
   type MessagesViewEncoded,
   refusalStatuses,
   SendMessageRequest,
+  threadExcerptLength,
 } from "@zeke/shared";
 import { Effect, Layer, Option, Schema } from "effect";
 import { Messages, MessagesListener } from "../src/main/messages/Messages.ts";
@@ -39,8 +40,17 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * `GET …/channel-sequences`, the latest sequence of each channel the
  * person is in, and the conversations in their list. Adding people to a
  * conversation writes its history lines here, and copies its history
- * keeping each `clientMessageId`, as the server does. Also a stand-in for
- * the messages' window.
+ * keeping each `clientMessageId`, its threads attached to the copied
+ * parents, as the server does. Also a stand-in for the messages' window.
+ *
+ * Threads as the real server keeps them: a reply takes the channel's next
+ * sequence like any message; the newest page and a `before` page hold the
+ * main-list messages only (no plain reply), read up to the latest
+ * sequence read first; an `after` page holds everything; every parent
+ * carries its thread's summary and every reply its mark with the parent's
+ * summary now; `…/messages/<id>/replies` answers a thread's page; a reply
+ * to an unknown message is 404 `MessageNotFound`, to a reply or a history
+ * line 403.
  */
 
 /** A message on the fake server. */
@@ -58,31 +68,16 @@ export interface FakeMessage {
     readonly people: ReadonlyArray<TestUser>;
     readonly sharedHistory: boolean;
   } | null;
+  /** The parent of a reply; `null` for any other message. */
+  readonly parent: FakeMessage | null;
+  /** Whether a reply shows in the main list too. */
+  readonly alsoInChannel: boolean;
 }
 
-const decodeSend = Schema.decodeUnknownOption(Schema.fromJsonString(SendMessageRequest));
+/** Whether a message shows in the main list: every one but the plain replies. */
+const isMainList = (message: FakeMessage) => message.parent === null || message.alsoInChannel;
 
-const messageJson = (message: FakeMessage) => ({
-  _tag: "Message",
-  id: message.id,
-  channelId: message.channelId,
-  sequence: message.sequence,
-  clientMessageId: message.clientMessageId,
-  author:
-    message.author === null
-      ? null
-      : { _tag: "Person", userId: message.author.id, name: message.author.name, image: null },
-  text: message.text,
-  createdAt: message.createdAt,
-  event:
-    message.event === null
-      ? null
-      : {
-          _tag: "PeopleAdded",
-          people: message.event.people.map((person) => ({ userId: person.id, name: person.name })),
-          sharedHistory: message.event.sharedHistory,
-        },
-});
+const decodeSend = Schema.decodeUnknownOption(Schema.fromJsonString(SendMessageRequest));
 
 /** A whole number written plainly, as the real server reads a query value. */
 const wholeNumber = (value: string | null) =>
@@ -105,13 +100,67 @@ export const installMessageRoutes = (
 
   const latestOf = (channelId: string) => messagesOf(channelId).at(-1)?.sequence ?? 0;
 
-  /** Saves a message, as a send does; returns it. */
+  const repliesOf = (parent: FakeMessage) =>
+    messages.filter((message) => message.parent?.id === parent.id);
+
+  /** A thread's summary now, as the server keeps it on its parent; `null` with no reply. */
+  const summaryOf = (parent: FakeMessage) => {
+    const replies = repliesOf(parent);
+    const last = replies.at(-1);
+    return last === undefined
+      ? null
+      : {
+          replyCount: replies.length,
+          lastReplyAt: last.createdAt,
+          lastReplySequence: last.sequence,
+        };
+  };
+
+  const messageJson = (message: FakeMessage) => ({
+    _tag: "Message",
+    id: message.id,
+    channelId: message.channelId,
+    sequence: message.sequence,
+    clientMessageId: message.clientMessageId,
+    author:
+      message.author === null
+        ? null
+        : { _tag: "Person", userId: message.author.id, name: message.author.name, image: null },
+    text: message.text,
+    createdAt: message.createdAt,
+    event:
+      message.event === null
+        ? null
+        : {
+            _tag: "PeopleAdded",
+            people: message.event.people.map((person) => ({
+              userId: person.id,
+              name: person.name,
+            })),
+            sharedHistory: message.event.sharedHistory,
+          },
+    thread: message.parent === null ? summaryOf(message) : null,
+    reply:
+      message.parent === null
+        ? null
+        : {
+            parentMessageId: message.parent.id,
+            parentSequence: message.parent.sequence,
+            parentExcerpt: Array.from(message.parent.text).slice(0, threadExcerptLength).join(""),
+            alsoInChannel: message.alsoInChannel,
+            thread: summaryOf(message.parent),
+          },
+  });
+
+  /** Saves a message, as a send does; returns it. With `parent`, a reply in its thread. */
   const post = (
     channel: FakeChannel,
     author: TestUser | null,
     text: string,
     clientMessageId: string = crypto.randomUUID(),
     event: FakeMessage["event"] = null,
+    parent: FakeMessage | null = null,
+    alsoInChannel = false,
   ) => {
     const sequence = latestOf(channel.id) + 1;
     const message: FakeMessage = {
@@ -123,10 +172,39 @@ export const installMessageRoutes = (
       text,
       createdAt: new Date(Date.UTC(2026, 10, 27, 12, 0, sequence)).toISOString(),
       event,
+      parent,
+      alsoInChannel,
     };
     messages.push(message);
     postedAt.set(channel.id, routes.hooks.tick());
     return message;
+  };
+
+  /** Saves a reply by `author` in `parent`'s thread, as a send with a parent does. */
+  const reply = (
+    parent: FakeMessage,
+    author: TestUser,
+    text: string,
+    options: { readonly alsoInChannel?: boolean; readonly clientMessageId?: string } = {},
+  ) => {
+    const channel = routes.channels.find((candidate) => candidate.id === parent.channelId);
+    if (channel === undefined) throw new Error("No channel");
+    return post(
+      channel,
+      author,
+      text,
+      options.clientMessageId,
+      null,
+      parent,
+      options.alsoInChannel ?? false,
+    );
+  };
+
+  /** Saves `count` plain replies by `author` in `parent`'s thread, numbered in their text. */
+  const replyMany = (parent: FakeMessage, author: TestUser, count: number) => {
+    for (let index = 0; index < count; index += 1) {
+      reply(parent, author, `Reply ${latestOf(parent.channelId) + 1}`);
+    }
   };
 
   routes.hooks.latestOf = latestOf;
@@ -134,9 +212,23 @@ export const installMessageRoutes = (
   routes.hooks.newestPostOf = (channelId) => postedAt.get(channelId) ?? -1;
   routes.hooks.peopleAdded = ({ from, to, actor, added, history }) => {
     if (history === "shared") {
-      // Copied with new ids, keeping each `clientMessageId`.
+      // Copied with new ids, keeping each `clientMessageId`, and each
+      // reply attached to the copy of its parent.
+      const copies = new Map<string, FakeMessage>();
       for (const message of messagesOf(from.id)) {
-        post(to, message.author, message.text, message.clientMessageId, message.event);
+        const parent = message.parent === null ? null : (copies.get(message.parent.id) ?? null);
+        copies.set(
+          message.id,
+          post(
+            to,
+            message.author,
+            message.text,
+            message.clientMessageId,
+            message.event,
+            parent,
+            message.alsoInChannel,
+          ),
+        );
       }
     }
     const line = { people: added, sharedHistory: history === "shared" };
@@ -195,7 +287,10 @@ export const installMessageRoutes = (
     if (sequences !== null) {
       return answerSequences(sequences[1] ?? "", url, init);
     }
-    const match = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages$/.exec(url.pathname);
+    const match =
+      /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages(?:\/([^/]+)\/replies)?$/.exec(
+        url.pathname,
+      );
     if (match === null) {
       return answering(input, init);
     }
@@ -230,6 +325,42 @@ export const installMessageRoutes = (
       return notFound("ChannelNotFound");
     }
 
+    const threadOf = match[3];
+    if (threadOf !== undefined) {
+      if (method !== "GET") return new Response("Not found", { status: 404 });
+      const before = wholeNumber(url.searchParams.get("before"));
+      const limit = wholeNumber(url.searchParams.get("limit")) ?? 50;
+      if (
+        [...url.searchParams.keys()].some((name) => name !== "before" && name !== "limit") ||
+        (url.searchParams.has("before") && before === undefined)
+      ) {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      // Read first: the page holds every reply up to it.
+      const latestSequence = latestOf(channel.id);
+      const parent = messagesOf(channel.id).find(
+        (message) =>
+          message.id === decodeURIComponent(threadOf) &&
+          message.parent === null &&
+          message.event === null,
+      );
+      if (parent === undefined) {
+        return json(404, { _tag: "MessageNotFound", message: "No such message." });
+      }
+      const older = repliesOf(parent).filter(
+        (message) =>
+          message.sequence <= latestSequence && (before === undefined || message.sequence < before),
+      );
+      const page = older.slice(Math.max(0, older.length - limit));
+      return json(200, {
+        _tag: "ThreadPage",
+        parent: messageJson(parent),
+        replies: page.map(messageJson),
+        latestSequence,
+        hasMore: older.length > page.length,
+      });
+    }
+
     if (method === "GET") {
       const names = [...url.searchParams.keys()];
       const before = wholeNumber(url.searchParams.get("before"));
@@ -253,14 +384,19 @@ export const installMessageRoutes = (
           hasMore: newer.length > page.length,
         });
       }
+      // Read first: the newest page holds every main-list message up to it.
+      const latestSequence = latestOf(channel.id);
       const older = messagesOf(channel.id).filter(
-        (message) => before === undefined || message.sequence < before,
+        (message) =>
+          isMainList(message) &&
+          message.sequence <= latestSequence &&
+          (before === undefined || message.sequence < before),
       );
       const page = older.slice(Math.max(0, older.length - limit));
       return json(200, {
         _tag: "MessagePage",
         messages: page.map(messageJson),
-        latestSequence: latestOf(channel.id),
+        latestSequence,
         hasMore: older.length > page.length,
       });
     }
@@ -273,25 +409,53 @@ export const installMessageRoutes = (
     if (!canPostInChannel({ isInChannel })) {
       return json(403, { _tag: "WorkspaceActionNotAllowed", message: "No." });
     }
-    if (
-      channel.kind === "conversation" &&
-      !canPostInConversation({
-        people: channel.people.map((person) => ({
-          isInWorkspace: isActiveMember(workspace, person.id),
-        })),
-      })
-    ) {
-      return json(403, {
-        _tag: "ConversationPersonGone",
-        message: conversationSentences.personLeft,
-      });
+    // Sending once wins over everything: a retry is answered as it was
+    // saved, whatever parent or flag it names.
+    const known = messagesOf(channel.id).find(
+      (message) =>
+        message.author?.id === user.id && message.clientMessageId === request.value.clientMessageId,
+    );
+    if (known === undefined) {
+      if (
+        channel.kind === "conversation" &&
+        !canPostInConversation({
+          people: channel.people.map((person) => ({
+            isInWorkspace: isActiveMember(workspace, person.id),
+          })),
+        })
+      ) {
+        return json(403, {
+          _tag: "ConversationPersonGone",
+          message: conversationSentences.personLeft,
+        });
+      }
+      const { parentMessageId } = request.value;
+      const parent =
+        parentMessageId === undefined
+          ? null
+          : messagesOf(channel.id).find((message) => message.id === parentMessageId);
+      if (parent === undefined) {
+        return json(404, { _tag: "MessageNotFound", message: "No such message." });
+      }
+      if (parent !== null && (parent.parent !== null || parent.event !== null)) {
+        return json(403, {
+          _tag: "WorkspaceActionNotAllowed",
+          message: "You can't reply to this message.",
+        });
+      }
     }
     const saved =
-      messagesOf(channel.id).find(
-        (message) =>
-          message.author?.id === user.id &&
-          message.clientMessageId === request.value.clientMessageId,
-      ) ?? post(channel, user, request.value.text, request.value.clientMessageId);
+      known ??
+      post(
+        channel,
+        user,
+        request.value.text,
+        request.value.clientMessageId,
+        null,
+        messagesOf(channel.id).find((message) => message.id === request.value.parentMessageId) ??
+          null,
+        request.value.alsoInChannel === true,
+      );
     return json(200, {
       _tag: "MessageSent",
       message: messageJson(saved),
@@ -299,7 +463,7 @@ export const installMessageRoutes = (
     });
   };
 
-  return { messages, post, postMany, messagesOf };
+  return { messages, post, postMany, messagesOf, reply, replyMany, repliesOf };
 };
 
 /** The tag the real server sends with a refusal of a send, by its status (`refusalStatuses`). */

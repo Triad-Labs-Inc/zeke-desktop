@@ -22,7 +22,9 @@ import {
   prepareCacheFile,
   settleStagedQueue,
 } from "./cacheFiles.ts";
+import { type MessageStretch, sentStretch, type ThreadStretch } from "./messageRuns.ts";
 import { maxKeptFileTries, reduceToQueue } from "./queueFiles.ts";
+import { makePendingRemovals, type PendingRemovals } from "./pendingRemovals.ts";
 import { makeQueueKeeper, type SettleReport } from "./queueKeeper.ts";
 import {
   isSavedIn,
@@ -161,46 +163,6 @@ const longestRetryPause = 60_000;
 type Problems = SettleReport;
 
 /**
- * Removals of one account that could not be done yet, kept in memory for
- * the run (see `Cache` above). Each entry leaves only once its own
- * transaction has committed, or once the whole file is gone.
- *
- * What survives a restart: nothing here is written down, since the disk
- * that failed the removal would likely fail that write too. If the disk
- * stays broken until the app quits, the rows are still in the file at the
- * next start and can show again offline until the first load from the
- * server replaces them, or a removal there succeeds. That is accepted:
- * they are what the server showed this same person, on their own
- * computer, and the window treats the cache as a copy the server corrects.
- *
- * The same holds for the kept files whose queue memory holds already
- * (`held` and `heldOnFile` in `queueKeeper.ts`): those sets live in
- * memory only. A kept file whose move to deletion failed is carried over
- * again at the next start, which can bring back a message the person
- * deleted in between, waiting to send again. Accepted: it takes a failed
- * move and a restart in that same window, and a message the server saved
- * already is harmless, since the server keeps one per `clientMessageId`.
- */
-interface PendingRemovals {
-  /**
-   * The only workspaces to keep: the server's latest list, noted by
-   * `saveWorkspaces` before it writes, so a list save that is skipped
-   * still takes away what the list leaves out.
-   */
-  keepOnlyWorkspaces: ReadonlySet<string> | undefined;
-  readonly workspaces: Set<string>;
-  /** Channels to take away, by workspace. */
-  readonly channels: Map<string, Set<string>>;
-  /**
-   * The only channels to keep, by workspace: from `keepOnlyChannels`, and
-   * noted by `saveChannels` before it writes, as for the workspaces.
-   */
-  readonly keepOnly: Map<string, ReadonlySet<string>>;
-  /** Removed rows may still be in the write-ahead log: truncate it. */
-  checkpoint: boolean;
-}
-
-/**
  * An account forgotten this run (`forgetAccount`): its file is never
  * opened or created until a new sign-in allows it (`allowAccount`) and its
  * old files are cleared.
@@ -253,27 +215,11 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
      */
     const channelSaves = new Map<string, number>();
     /** Removals not done yet, by account. */
-    const pending = new Map<string, PendingRemovals>();
+    const pending = makePendingRemovals();
     /** The accounts whose pending removals a timer is trying again. */
     const retrying = new Set<string>();
     /** The forgotten accounts whose files a timer is trying to clear. */
     const retryingClear = new Set<string>();
-
-    const pendingOf = (accountId: string): PendingRemovals => {
-      const known = pending.get(accountId);
-      if (known !== undefined) {
-        return known;
-      }
-      const created: PendingRemovals = {
-        keepOnlyWorkspaces: undefined,
-        workspaces: new Set(),
-        channels: new Map(),
-        keepOnly: new Map(),
-        checkpoint: false,
-      };
-      pending.set(accountId, created);
-      return created;
-    };
 
     /**
      * Whether the account's queue waits to be written to its file
@@ -285,90 +231,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       !forgotten.has(accountId) &&
       connections.get(accountId)?.kind !== "broken";
 
-    const hasPending = (accountId: string) => {
-      const removals = pending.get(accountId);
-      return (
-        queueWaits(accountId) ||
-        (removals !== undefined &&
-          (removals.keepOnlyWorkspaces !== undefined ||
-            removals.workspaces.size > 0 ||
-            removals.channels.size > 0 ||
-            removals.keepOnly.size > 0 ||
-            removals.checkpoint))
-      );
-    };
-
-    /** Whether a pending removal names the workspace, or the channel in it. */
-    const isHidden = (accountId: string, workspaceId: string, channelId?: string) => {
-      const removals = pending.get(accountId);
-      if (removals === undefined) {
-        return false;
-      }
-      if (
-        removals.workspaces.has(workspaceId) ||
-        (removals.keepOnlyWorkspaces !== undefined && !removals.keepOnlyWorkspaces.has(workspaceId))
-      ) {
-        return true;
-      }
-      if (channelId === undefined) {
-        return false;
-      }
-      const kept = removals.keepOnly.get(workspaceId);
-      return (
-        removals.channels.get(workspaceId)?.has(channelId) === true ||
-        (kept !== undefined && !kept.has(channelId))
-      );
-    };
-
-    /**
-     * Does the account's pending removals, each in its own transaction,
-     * and forgets each once done. Throws at the first that fails; the
-     * rest stay pending. Sets `outcome.removed` when one took rows away,
-     * even if a later one throws: its channels' messages then wait to be
-     * deleted (see `withFile`).
-     */
-    const applyPending = (
-      accountId: string,
-      database: CacheDatabase,
-      outcome: { removed: boolean },
-    ) => {
-      const removals = pending.get(accountId);
-      if (removals === undefined) {
-        return;
-      }
-      const removed = () => {
-        removals.checkpoint = true;
-        outcome.removed = true;
-      };
-      if (removals.keepOnlyWorkspaces !== undefined) {
-        if (database.keepOnlyWorkspaces(Array.from(removals.keepOnlyWorkspaces))) {
-          removed();
-        }
-        removals.keepOnlyWorkspaces = undefined;
-      }
-      // Deleting the entry being visited is safe while iterating a Set or a Map.
-      for (const workspaceId of removals.workspaces) {
-        if (database.forgetWorkspace(workspaceId)) {
-          removed();
-        }
-        removals.workspaces.delete(workspaceId);
-      }
-      for (const [workspaceId, channelIds] of removals.channels) {
-        for (const channelId of channelIds) {
-          if (database.forgetChannel(workspaceId, channelId)) {
-            removed();
-          }
-          channelIds.delete(channelId);
-        }
-        removals.channels.delete(workspaceId);
-      }
-      for (const [workspaceId, channelIds] of removals.keepOnly) {
-        if (database.keepOnlyChannels(workspaceId, Array.from(channelIds))) {
-          removed();
-        }
-        removals.keepOnly.delete(workspaceId);
-      }
-    };
+    const hasPending = (accountId: string) => queueWaits(accountId) || pending.waits(accountId);
 
     /**
      * Truncates the write-ahead log when a removal asked for it and
@@ -590,7 +453,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           const { database } = target;
           const applied = attempt(() => {
             keeper.settle(accountId, database, folder, now, problems);
-            applyPending(accountId, database, outcome);
+            pending.apply(accountId, database, outcome);
           });
           let done: Attempt<A>;
           if (applied.ok) {
@@ -620,7 +483,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         });
         if (problems.rowsRemoved) {
           // Queued text left the file: it leaves the write-ahead log too.
-          pendingOf(accountId).checkpoint = true;
+          pending.of(accountId).checkpoint = true;
         }
         if (problems.passing !== undefined) {
           const last = passingLogged.get(accountId);
@@ -712,7 +575,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             // Noted before the chunk, so a chunk that fails for a passing
             // reason (this job then stops) leaves the truncation pending,
             // and the retry timer starts this job again (`retryPending`).
-            pendingOf(accountId).checkpoint = true;
+            pending.of(accountId).checkpoint = true;
             if (database.deleteDroppedChunk()) {
               return true;
             }
@@ -756,7 +619,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
     ) =>
       withFile(accountId, { create, fallback: undefined }, (database) => {
         if (work(database)) {
-          pendingOf(accountId).checkpoint = true;
+          pending.of(accountId).checkpoint = true;
         }
         checkpointIfDue(accountId, database);
       }).pipe(Effect.andThen(startDeletingIfDropped(accountId)));
@@ -769,7 +632,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
      */
     const remove = (accountId: string, note: (removals: PendingRemovals) => void) =>
       Effect.gen(function* () {
-        note(pendingOf(accountId));
+        note(pending.of(accountId));
         yield* write(accountId, false, () => false);
       });
 
@@ -926,6 +789,14 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
 
     const read = { create: false } as const;
 
+    /** A read of `key`'s messages, which a pending removal of it hides. */
+    const readMessages = <A>(key: ChannelKey, work: (database: CacheDatabase) => A | undefined) =>
+      withFile(key.accountId, { ...read, fallback: undefined }, work).pipe(
+        Effect.map((found) =>
+          pending.isHidden(key.accountId, key.workspaceId, key.channelId) ? undefined : found,
+        ),
+      );
+
     /**
      * A change to the account's queue: made in memory at once, then on the
      * file by `onFile` in one write, which returns whether it removed rows
@@ -1040,7 +911,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       workspaces: (accountId) =>
         withFile(accountId, { ...read, fallback: [] }, (database) => database.workspaces()).pipe(
           Effect.map((workspaces) =>
-            workspaces.filter((workspace) => !isHidden(accountId, workspace.id)),
+            workspaces.filter((workspace) => !pending.isHidden(accountId, workspace.id)),
           ),
         ),
       saveWorkspaces: (accountId, workspaces) =>
@@ -1050,7 +921,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           // readable: reads leave it out at once, and the timer takes the
           // rows away later (see `PendingRemovals`).
           const kept: ReadonlySet<string> = new Set(workspaces.map((workspace) => workspace.id));
-          const noted = pendingOf(accountId);
+          const noted = pending.of(accountId);
           noted.keepOnlyWorkspaces = kept;
           // A workspace this list names is the person's again: a removal
           // still pending for it is cancelled now, before the write does
@@ -1079,7 +950,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           database.channels(workspaceId),
         ).pipe(
           Effect.map((channels) =>
-            channels.filter((channel) => !isHidden(accountId, workspaceId, channel.id)),
+            channels.filter((channel) => !pending.isHidden(accountId, workspaceId, channel.id)),
           ),
         ),
       saveChannels: (accountId, workspaceId, channels, unlistedIds) =>
@@ -1089,7 +960,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           // Noted first, as for the workspaces: a skipped save still takes
           // away the channels the list leaves out.
           const kept: ReadonlySet<string> = new Set(channels.map((channel) => channel.id));
-          const noted = pendingOf(accountId);
+          const noted = pending.of(accountId);
           noted.keepOnly.set(workspaceId, kept);
           // Likewise, a channel this list names is the person's again.
           const removedHere = noted.channels.get(workspaceId);
@@ -1134,31 +1005,34 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           );
         }),
       newestMessages: (key, limit) =>
-        withFile(key.accountId, { ...read, fallback: [] }, (database) =>
+        readMessages(key, (database) =>
           database.newestMessages(key.workspaceId, key.channelId, limit),
-        ).pipe(
-          Effect.map((messages) =>
-            isHidden(key.accountId, key.workspaceId, key.channelId) ? [] : messages,
-          ),
         ),
       messagesBefore: (key, before, limit) =>
-        withFile(key.accountId, { ...read, fallback: [] }, (database) =>
+        readMessages(key, (database) =>
           database.messagesBefore(key.workspaceId, key.channelId, before, limit),
-        ).pipe(
-          Effect.map((messages) =>
-            isHidden(key.accountId, key.workspaceId, key.channelId) ? [] : messages,
-          ),
         ),
-      saveMessages: (key, messages) =>
+      threadPage: (key, parent, before, limit) =>
+        readMessages(key, (database) =>
+          database.threadPage(key.workspaceId, key.channelId, parent, before, limit),
+        ),
+      saveMessages: (key, stretch) =>
         writeSaved(
           key,
-          messages,
+          stretch.messages,
           (database) =>
-            database.saveMessages(key.workspaceId, key.channelId, messages) === "replaced",
+            database.saveMessages(key.workspaceId, key.channelId, stretch) === "replaced",
         ),
       saveSentMessage: (key, message) =>
         writeSaved(key, [message], (database) => {
-          database.saveMessages(key.workspaceId, key.channelId, [message], { keepRun: true });
+          database.saveMessages(key.workspaceId, key.channelId, sentStretch(message), {
+            keepRun: true,
+          });
+          return false;
+        }),
+      saveThreadPage: (key, page) =>
+        write(key.accountId, false, (database) => {
+          database.saveThreadPage(key.workspaceId, key.channelId, page);
           return false;
         }),
       unsentMessages: (accountId) =>
@@ -1452,26 +1326,42 @@ export class Cache extends Context.Service<
       unlistedIds: ReadonlyArray<string>,
       savesBefore: number,
     ): Effect.Effect<void>;
-    /** The newest `limit` saved messages of the channel, oldest first. */
-    newestMessages(key: ChannelKey, limit: number): Effect.Effect<ReadonlyArray<Message>>;
     /**
-     * The `limit` saved messages just before sequence `before`, oldest
-     * first, with no gap among them. The caller checks they reach `before`.
+     * The newest `limit` saved main-list messages of the channel, as a
+     * stretch read without replies (`messageRuns.ts`); `undefined` for none.
+     */
+    newestMessages(key: ChannelKey, limit: number): Effect.Effect<MessageStretch | undefined>;
+    /**
+     * The `limit` saved main-list messages just before sequence `before`,
+     * as a stretch ending at `before - 1`; `undefined` when the saved run
+     * does not reach `before - 1`, so they would not continue the list.
      */
     messagesBefore(
       key: ChannelKey,
       before: number,
       limit: number,
-    ): Effect.Effect<ReadonlyArray<Message>>;
+    ): Effect.Effect<MessageStretch | undefined>;
     /**
-     * Adds messages the server answered for the channel, by the rule of
+     * The thread of `parent` as the saved run holds it: the parent and up
+     * to `limit` of the newest replies known, or those just before
+     * `before`, with the span they claim; the parent alone when nothing is
+     * known of its replies; `undefined` when the run does not hold it.
+     */
+    threadPage(
+      key: ChannelKey,
+      parent: { readonly id: string; readonly sequence: number },
+      before: number | undefined,
+      limit: number,
+    ): Effect.Effect<ThreadStretch | undefined>;
+    /**
+     * Adds a stretch the server answered for the channel, by the rule of
      * `messageRuns.ts`. Only for a channel in the saved list: a channel the
      * person only views is not kept. Whatever the channel, an unsent
      * message of the account that one of them shows saved (same channel,
      * same `clientMessageId`, written by the account) leaves the queue, so
      * one whose send's answer was lost leaves it at the next load.
      */
-    saveMessages(key: ChannelKey, messages: ReadonlyArray<Message>): Effect.Effect<void>;
+    saveMessages(key: ChannelKey, stretch: MessageStretch): Effect.Effect<void>;
     /**
      * Adds the message the server answered to a send, like `saveMessages`
      * (it leaves the queue too), except that it never replaces the
@@ -1480,6 +1370,12 @@ export class Cache extends Context.Service<
      * with the rest.
      */
     saveSentMessage(key: ChannelKey, message: Message): Effect.Effect<void>;
+    /**
+     * Adds a page of a thread the server answered, when the saved run
+     * holds its parent, by the rule of `messageRuns.ts`
+     * (`knowledgeAfterThreadPage`).
+     */
+    saveThreadPage(key: ChannelKey, page: ThreadStretch): Effect.Effect<void>;
     /**
      * The account's unsent messages, in the order written. The first call
      * for an account reads them from its file; later calls answer from
@@ -1622,10 +1518,12 @@ export class Cache extends Context.Service<
           change(accountId, (queue) =>
             withChannelList(queue, workspaceId, new Set(channelIds), new Set(unlistedIds)),
           ),
-        newestMessages: () => Effect.succeed([]),
-        messagesBefore: () => Effect.succeed([]),
-        saveMessages: removeSaved,
+        newestMessages: () => Effect.succeed(undefined),
+        messagesBefore: () => Effect.succeed(undefined),
+        threadPage: () => Effect.succeed(undefined),
+        saveMessages: (key, stretch) => removeSaved(key, stretch.messages),
         saveSentMessage: (key, message) => removeSaved(key, [message]),
+        saveThreadPage: () => Effect.void,
         unsentMessages: (accountId) => Effect.sync(() => keeper.queueOf(accountId)),
         allUnsent: Effect.sync(() => keeper.all()),
         queueUnread: () => Effect.succeed(false),

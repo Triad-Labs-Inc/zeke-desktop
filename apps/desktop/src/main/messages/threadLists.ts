@@ -1,0 +1,264 @@
+import { threadExcerptLength, type ThreadPage } from "@zeke/shared";
+import { type ChannelKey } from "../channelKey.ts";
+import { statusWithoutToken } from "../channels/channelLists.ts";
+import { threadPageClaim, type ThreadStretch } from "../cache/messageRuns.ts";
+import { confirmToken, isOnScreen, type MessagesState, raiseLatestKnown } from "./messageLists.ts";
+import { summariesIn, withNewerSummaries } from "./messageViews.ts";
+import { newThread, threadAfterPage, threadHasOlder } from "./openThread.ts";
+
+/**
+ * The open thread's part of the messages' state, as pure functions over
+ * the whole state: opening and closing it, and its loads, numbered from
+ * the same count as the main list's, so a late answer (for an older load,
+ * a thread closed, another channel) changes nothing. What the replies and
+ * the parent become is `openThread.ts`'s; `threadLoads.ts` runs the loads.
+ *
+ * - At most one thread is open, in the channel on screen, and it closes
+ *   when the channel changes (`followChannel`). Every action names the
+ *   channel and the parent, and does nothing for another.
+ * - A load reads the local cache first (its run may hold the thread), then
+ *   the server; a page from the server is saved to the cache too. Its
+ *   `latestSequence` raises the channel's `latestKnown`, so the replies
+ *   past the run's end, which the page leaves out, come with the catch-up.
+ * - A thread left `stale` (its run replaced, or a page that could not join
+ *   what is known) loads its newest page again once nothing is out and
+ *   the channel has a run ({@link startStaleThreadLoad}).
+ */
+
+/** A load of a page of the open thread: from the cache, then the server when there is a `token`. */
+export interface StartedThreadLoad extends ChannelKey {
+  /** `undefined` without a token, or with one the server refused: the cache only. */
+  readonly token: string | undefined;
+  readonly load: number;
+  readonly parentMessageId: string;
+  /** The parent's sequence, when known: the cache finds the parent by it. */
+  readonly parentSequence: number | undefined;
+  /** The page before this sequence, or the newest page when `undefined`. */
+  readonly before: number | undefined;
+}
+
+/** What the server answered a thread's load. */
+export type ThreadLoadOutcome =
+  | { readonly kind: "loaded"; readonly page: ThreadPage }
+  | { readonly kind: "failed" }
+  | { readonly kind: "not-found" };
+
+/**
+ * Opens the thread of `parentMessageId` in `key`, the channel on screen,
+ * with what the main list shows of it; the very same state when it is
+ * open already, or `key` is not on screen.
+ */
+export const openThread = (
+  state: MessagesState,
+  key: ChannelKey,
+  parentMessageId: string,
+): MessagesState => {
+  const { channel } = state;
+  if (
+    channel === undefined ||
+    !isOnScreen(state, key) ||
+    state.thread?.parentMessageId === parentMessageId
+  ) {
+    return state;
+  }
+  const { target } = channel;
+  const status =
+    target.token === undefined
+      ? statusWithoutToken(target)
+      : state.refusedTokens.has(target.token)
+        ? "unreachable"
+        : "loading";
+  return { ...state, thread: newThread(parentMessageId, channel.messages, status) };
+};
+
+/** Closes the open thread of `key`; the very same state when none is open there. */
+export const closeThread = (state: MessagesState, key: ChannelKey): MessagesState =>
+  state.thread !== undefined && isOnScreen(state, key) ? { ...state, thread: undefined } : state;
+
+/** Whether the thread of `parentMessageId` is the one open, in `key`. */
+export const isThreadOpen = (state: MessagesState, key: ChannelKey, parentMessageId: string) =>
+  isOnScreen(state, key) && state.thread?.parentMessageId === parentMessageId;
+
+/** The load the open thread starts, numbered, with the token to use, if any. */
+const startedFor = (state: MessagesState, load: number, before: number | undefined) => {
+  const { channel, thread } = state;
+  if (channel === undefined || thread === undefined) {
+    return undefined;
+  }
+  const { accountId, workspaceId, channelId, token } = channel.target;
+  return {
+    accountId,
+    workspaceId,
+    channelId,
+    token: token === undefined || state.refusedTokens.has(token) ? undefined : token,
+    load,
+    parentMessageId: thread.parentMessageId,
+    parentSequence: thread.parentSequence,
+    before,
+  };
+};
+
+/** Starts a load of the open thread's newest page, unless one is out. */
+export const startThreadLoad = (
+  state: MessagesState,
+): readonly [StartedThreadLoad | undefined, MessagesState] => {
+  const { thread } = state;
+  const load = state.lastLoad + 1;
+  const started = thread?.load === undefined ? startedFor(state, load, undefined) : undefined;
+  if (thread === undefined || started === undefined) {
+    return [undefined, state];
+  }
+  return [started, { ...state, lastLoad: load, thread: { ...thread, load, stale: false } }];
+};
+
+/**
+ * Starts a load of the open thread's newest page when it is `stale` (see
+ * the top), nothing is out, and the channel has a run to measure the page
+ * by: without one, the page could only be ignored again.
+ */
+export const startStaleThreadLoad = (state: MessagesState) =>
+  state.thread?.stale === true && state.channel?.run !== undefined
+    ? startThreadLoad(state)
+    : ([undefined, state] as const);
+
+/** Starts a load of the replies before the first known, when older ones exist and none is out. */
+export const startOlderRepliesLoad = (
+  state: MessagesState,
+): readonly [StartedThreadLoad | undefined, MessagesState] => {
+  const { thread } = state;
+  const load = state.lastLoad + 1;
+  const started =
+    thread !== undefined && thread.olderLoad === undefined && threadHasOlder(thread)
+      ? startedFor(state, load, thread.knownFrom)
+      : undefined;
+  if (thread === undefined || started === undefined) {
+    return [undefined, state];
+  }
+  return [
+    started,
+    { ...state, lastLoad: load, thread: { ...thread, olderLoad: load, olderStatus: "loading" } },
+  ];
+};
+
+/** Whether `started` is still the latest load of its kind of the open thread. */
+const isLatest = (state: MessagesState, started: StartedThreadLoad) => {
+  const { thread } = state;
+  return (
+    thread !== undefined &&
+    isThreadOpen(state, started, started.parentMessageId) &&
+    (started.before === undefined ? thread.load : thread.olderLoad) === started.load
+  );
+};
+
+/**
+ * The one door of a page of the open thread (see `threadAfterPage`): the
+ * summaries it tells of also reach the parents in the main list.
+ */
+const addThreadPage = (state: MessagesState, page: ThreadStretch, accountId: string) => {
+  const { channel, thread } = state;
+  if (channel === undefined || thread === undefined) {
+    return state;
+  }
+  const summaries = summariesIn([page.parent, ...page.replies]);
+  return {
+    ...state,
+    thread: threadAfterPage(thread, channel.run, page, summaries, accountId),
+    channel: { ...channel, messages: withNewerSummaries(channel.messages, summaries) },
+  };
+};
+
+/**
+ * What the local cache holds for `started`, while it is still the latest
+ * load: added, and an older page's load done (the cache gives only what
+ * continues the replies); the newest page's load stays out for the
+ * server's answer.
+ */
+export const addCachedThreadPage = (
+  state: MessagesState,
+  started: StartedThreadLoad,
+  page: ThreadStretch,
+): MessagesState => {
+  if (!isLatest(state, started)) {
+    return state;
+  }
+  const added = addThreadPage(state, page, started.accountId);
+  const { thread } = added;
+  return started.before === undefined || thread === undefined
+    ? added
+    : { ...added, thread: { ...thread, olderLoad: undefined, olderStatus: "idle" } };
+};
+
+/** The page of `outcome`, as the stretch it claims. */
+export const threadStretchOf = (page: ThreadPage, before: number | undefined): ThreadStretch => ({
+  parent: page.parent,
+  replies: page.replies,
+  claim: threadPageClaim(page, before),
+});
+
+/**
+ * Records the server's answer to `started`, while it is still the latest
+ * load of its kind. A page's `latestSequence` is noted whatever the
+ * thread does now: the channel got that far. A load that could not ask
+ * the server (no token) reads as the main list does without one.
+ */
+export const finishThreadLoad = (
+  state: MessagesState,
+  started: StartedThreadLoad,
+  outcome: ThreadLoadOutcome,
+): MessagesState => {
+  const noted =
+    outcome.kind === "loaded"
+      ? raiseLatestKnown(state, started, outcome.page.latestSequence)
+      : state;
+  if (!isLatest(noted, started)) {
+    return noted;
+  }
+  const loaded =
+    outcome.kind === "loaded"
+      ? addThreadPage(
+          confirmToken(noted, started.token),
+          threadStretchOf(outcome.page, started.before),
+          started.accountId,
+        )
+      : noted;
+  const { thread } = loaded;
+  if (thread === undefined) {
+    return loaded;
+  }
+  if (started.before !== undefined) {
+    return {
+      ...loaded,
+      thread: {
+        ...thread,
+        olderLoad: undefined,
+        olderStatus: outcome.kind === "loaded" ? "idle" : "failed",
+      },
+    };
+  }
+  return {
+    ...loaded,
+    thread: {
+      ...thread,
+      load: undefined,
+      status:
+        outcome.kind === "loaded"
+          ? "loaded"
+          : outcome.kind === "not-found"
+            ? "not-found"
+            : started.token === undefined && loaded.channel !== undefined
+              ? statusWithoutToken(loaded.channel.target)
+              : "unreachable",
+    },
+  };
+};
+
+/**
+ * The start of the open thread's parent's text, for a reply written in
+ * it to keep (`UnsentReply.parentExcerpt`): at most `threadExcerptLength`
+ * characters, cut by code points as the server cuts it; empty when the
+ * parent is not on this computer.
+ */
+export const parentExcerptOf = (state: MessagesState) =>
+  Array.from(state.thread?.parent?.text ?? "")
+    .slice(0, threadExcerptLength)
+    .join("");

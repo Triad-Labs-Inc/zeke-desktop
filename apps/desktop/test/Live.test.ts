@@ -172,7 +172,7 @@ describe("Connecting", () => {
           // No `Hello` yet: no dots.
           presence: null,
           othersOffline: false,
-          typing: { channelId: view.workspace?.typing?.channelId ?? "", userIds: [] },
+          typing: { channelId: view.workspace?.typing?.channelId ?? "", userIds: [], threads: [] },
         });
         assert.notInclude(JSON.stringify(liveWorld.liveViews), adaToken);
       }),
@@ -881,8 +881,64 @@ describe("What the room says", () => {
       assert.deepStrictEqual(typing.workspace?.typing, {
         channelId: general.id,
         userIds: [grace.id],
+        threads: [],
       });
       assert.deepStrictEqual(after.workspace?.typing?.userIds, []);
+    }),
+  );
+
+  it.effect("keeps typing in a thread apart from the channel's, and drops it with the socket", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine, general } = adaWorld();
+      const parentMessageId = crypto.randomUUID();
+      const linus = "linusUserId0000000000000000000l";
+      const [both, threadOnly, dropped] = yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          const socket = room.openSockets(engine)[0];
+          socket?.notify({ _tag: "Typing", channelId: general.id, userId: grace.id, typing: true });
+          socket?.notify({
+            _tag: "ThreadTyping",
+            channelId: general.id,
+            parentMessageId,
+            userId: linus,
+            typing: true,
+          });
+          const typingBoth = yield* waitForLive(
+            (view) => (view.workspace?.typing?.threads.length ?? 0) > 0,
+          );
+          // Grace stops in the channel; Linus types on in the thread.
+          socket?.notify({
+            _tag: "Typing",
+            channelId: general.id,
+            userId: grace.id,
+            typing: false,
+          });
+          const inThread = yield* waitForLive(
+            (view) => view.workspace?.typing?.userIds.length === 0,
+          );
+          socket?.close(4000);
+          return [
+            typingBoth,
+            inThread,
+            yield* waitForLive((view) => view.workspace?.connection !== "connected"),
+          ] as const;
+        }),
+      );
+      assert.deepStrictEqual(both.workspace?.typing, {
+        channelId: general.id,
+        userIds: [grace.id],
+        threads: [{ parentMessageId, userIds: [linus] }],
+      });
+      assert.deepStrictEqual(threadOnly.workspace?.typing, {
+        channelId: general.id,
+        userIds: [],
+        threads: [{ parentMessageId, userIds: [linus] }],
+      });
+      assert.deepStrictEqual(dropped.workspace?.typing, {
+        channelId: general.id,
+        userIds: [],
+        threads: [],
+      });
     }),
   );
 
@@ -1240,17 +1296,17 @@ describe("What the app tells the room", () => {
       const { world, liveWorld, room, engine, general, plans } = adaWorld();
       const socket = yield* run(world, liveWorld, (live) =>
         Effect.gen(function* () {
-          yield* live.reportTyping(ada.id, engine, general.id, true);
-          yield* live.reportTyping(ada.id, engine, general.id, true);
+          yield* live.reportTyping(ada.id, engine, general.id, null, true);
+          yield* live.reportTyping(ada.id, engine, general.id, null, true);
           yield* advance(2999);
-          yield* live.reportTyping(ada.id, engine, general.id, true);
+          yield* live.reportTyping(ada.id, engine, general.id, null, true);
           yield* advance(1);
-          yield* live.reportTyping(ada.id, engine, general.id, true);
-          yield* live.reportTyping(ada.id, engine, general.id, false);
-          yield* live.reportTyping(ada.id, engine, general.id, false);
+          yield* live.reportTyping(ada.id, engine, general.id, null, true);
+          yield* live.reportTyping(ada.id, engine, general.id, null, false);
+          yield* live.reportTyping(ada.id, engine, general.id, null, false);
           // Not the channel on screen: nothing.
           yield* advance(5000);
-          yield* live.reportTyping(ada.id, engine, plans.id, true);
+          yield* live.reportTyping(ada.id, engine, plans.id, null, true);
           return room.openSockets(engine)[0];
         }),
       );
@@ -1267,7 +1323,7 @@ describe("What the app tells the room", () => {
       const { world, liveWorld, room, engine, general, plans } = adaWorld();
       const socket = yield* run(world, liveWorld, (live) =>
         Effect.gen(function* () {
-          yield* live.reportTyping(ada.id, engine, general.id, true);
+          yield* live.reportTyping(ada.id, engine, general.id, null, true);
           yield* (yield* Channels).select(ada.id, engine, plans.id);
           return room.openSockets(engine)[0];
         }),
@@ -1295,7 +1351,13 @@ describe("Logging", () => {
           world.server.mode = "down";
           yield* live.refresh;
           yield* settleALot;
-          yield* live.reportTyping(ada.id, engine, "20000000-0000-4000-8000-0000000000ff", true);
+          yield* live.reportTyping(
+            ada.id,
+            engine,
+            "20000000-0000-4000-8000-0000000000ff",
+            null,
+            true,
+          );
         }),
       ).pipe(Effect.provide(Logger.layer([collectLogs])));
       assert.isAbove(logLines.length, 0);

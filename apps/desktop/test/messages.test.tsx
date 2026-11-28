@@ -123,6 +123,8 @@ const message = (
   text,
   sentAt,
   event: null,
+  thread: null,
+  reply: null,
 });
 
 /** `count` messages from Grace, a minute apart, ending an hour ago. */
@@ -150,6 +152,8 @@ const messagesView = (
     hasOlder: false,
     olderStatus: "idle",
     unsent: [],
+    unsentReplies: [],
+    thread: null,
     sendQueueStatus: "idle",
     queueFull: null,
     savedOnComputer: true,
@@ -179,7 +183,15 @@ const unsentRow = (
   status: UnsentRow["status"] = "waiting",
   problem: string | null = status === "not-sent" ? "Join this channel to post in it." : null,
   canDelete: boolean = status === "not-sent",
-): UnsentRow => ({ clientMessageId, text, status, problem, canDelete, authorName: "Ada Lovelace" });
+): UnsentRow => ({
+  clientMessageId,
+  text,
+  status,
+  problem,
+  canDelete,
+  authorName: "Ada Lovelace",
+  reply: null,
+});
 
 /** The messages view once `text` was queued: the answer to its send. */
 const queued = (text: string, extra: Partial<ChannelMessages> = {}) =>
@@ -985,6 +997,7 @@ const gone = (clientMessageId: string, text: string, channelName: string) => ({
   text,
   problem: null,
   canTryAgain: false,
+  reply: null,
 });
 
 /** The messages view while offline, with `waiting` messages waiting in #general. */
