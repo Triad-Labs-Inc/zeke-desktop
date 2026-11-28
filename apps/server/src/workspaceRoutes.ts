@@ -42,7 +42,9 @@ import { Workspaces } from "./Workspaces.ts";
  * - The live routes (`liveRoutes.ts`): `GET <id>/live`, the WebSocket, and
  *   `POST <id>/live/check`.
  *
- * Success is 200, never 201: the desktop app reads a body only from a 200.
+ * Success is 200, never 201: the desktop app reads a success's body only
+ * from a 200. A refusal (400, 403, 404, 409) must carry its tagged JSON
+ * body (`answerFailures`), or the desktop app takes it for a proxy's page.
  *
  * Every route checks in the same order: sign-in first, then membership of
  * the workspace the path names (`Workspaces.memberOf`), then (for a route

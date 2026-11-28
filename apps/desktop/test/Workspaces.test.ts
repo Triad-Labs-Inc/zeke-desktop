@@ -587,6 +587,31 @@ describe("Create and rename", () => {
     }),
   );
 
+  it.effect("a rename answered by a 404 page that is not our server's keeps the workspace", () =>
+    Effect.gen(function* () {
+      const { world, compilers } = signedInWorld();
+      const view = yield* run(world, makeWorkspacesWorld(), (workspaces) =>
+        Effect.gen(function* () {
+          // A proxy in front of the server answers the rename with its own page.
+          const answering = world.server.answer;
+          world.server.answer = async (input, init) =>
+            init?.method === "PATCH"
+              ? new Response("<h1>Not Found</h1>", {
+                  status: 404,
+                  headers: { "content-type": "text/html" },
+                })
+              : answering(input, init);
+          yield* workspaces.rename(grace.id, compilers, "Compilers 2");
+          return yield* workspaces.view;
+        }),
+      );
+      assert.strictEqual(view.notice, notices.unreachable);
+      assert.deepStrictEqual(view.accounts[1]?.workspaces, [
+        { id: compilers, name: "Compilers", role: "member" },
+      ]);
+    }),
+  );
+
   it.effect("a 401 asks to sign in again, and Accounts then signs the account out", () =>
     Effect.gen(function* () {
       const { world, adaToken } = signedInWorld();

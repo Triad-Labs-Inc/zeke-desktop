@@ -12,6 +12,7 @@ import {
 import {
   accountFileNamesIn,
   cacheFileExists,
+  checkCacheFolder,
   cacheFileName,
   deleteFilesMovedToDeletion,
   keepUnusableCacheFile,
@@ -468,6 +469,16 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       if (forgotten.has(accountId)) {
         return { kind: "none", reason: "forgotten" };
       }
+      // A folder that cannot be listed and searched: no call touches it,
+      // so the queue stays unread and nothing sends (`checkCacheFolder`).
+      // It is checked on every call, so a folder that stops being usable
+      // mid-run turns the cache off too, and one that becomes usable
+      // again turns it back on.
+      const usable = attempt(() => checkCacheFolder(folder));
+      if (!usable.ok) {
+        problems.passing = usable.error;
+        return { kind: "skipped" };
+      }
       const held = connections.get(accountId);
       if (held?.kind === "open") {
         if (held.database.isOpen()) {
@@ -846,6 +857,8 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         const moved = yield* deleteFiles(
           entry.clear === "reduce" ? "the server copies of an account's file" : "an account's file",
           () => {
+            // Nothing is deleted or reduced from a folder it cannot read.
+            checkCacheFolder(folder);
             if (entry.clear === "delete") {
               moveAccountFilesToDeletion(folder, fileName);
               if (!entry.reduceAfterDelete) {
@@ -1291,6 +1304,22 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         Effect.gen(function* () {
           const keep = new Set(accountIds.map(cacheFileName));
           const now = yield* Clock.currentTimeMillis;
+          // A folder that is there but cannot be listed and searched (no
+          // permission) may hold files: nothing is deleted, and every call
+          // on an account's file is skipped while it stays so (`connect`),
+          // so each queue there stays unread and nothing sends. Calls use
+          // the folder again once it can be used, but this clean-up is not
+          // run again that run.
+          const listed = attempt(() => {
+            checkCacheFolder(folder);
+            return accountFileNamesIn(folder);
+          });
+          if (!listed.ok) {
+            yield* Effect.logWarning(
+              `The local cache could not read its folder (${describeCacheError(listed.error)}); it leaves every file as it is.`,
+            );
+            return;
+          }
           const failed = yield* Effect.sync(() => {
             // Accounts this run knows by id (none at start-up, usually).
             const known = new Map<string, string>();
@@ -1299,7 +1328,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             }
             let failures = 0;
             let lastError: unknown;
-            for (const fileName of accountFileNamesIn(folder)) {
+            for (const fileName of listed.value) {
               if (keep.has(fileName)) {
                 // Its file opens at its first call, which finishes a
                 // reduction left halfway too; done here as well, so a
@@ -1447,10 +1476,11 @@ export class Cache extends Context.Service<
     readonly allUnsent: Effect.Effect<ReadonlyArray<UnsentMessage>>;
     /**
      * Whether the account's file may hold unsent messages this run has
-     * not read yet (it was busy, or its account is forgotten and not
-     * cleared): its queue in memory is not the whole queue. Sending waits
-     * meanwhile, so the older messages go first, and the window does not
-     * say there is nothing unsent.
+     * not read yet (it was busy, the cache folder cannot be listed and
+     * searched, or its account is forgotten and not cleared): its queue
+     * in memory is not the whole queue. Sending waits meanwhile, so the
+     * older messages go first, and the window does not say there is
+     * nothing unsent.
      *
      * Only the account's own file counts. A kept file that is busy while
      * its queue is carried over (`QueueKeeper.settle`) does not stop

@@ -21,10 +21,14 @@ import { Duration } from "effect";
  * - While a token is `unreachable`, `Accounts` checks it again by itself
  *   after `recheckPause`, which grows with each try, so an app left open
  *   through an outage comes back without a click.
+ * - A check of a token the server confirmed this run, and has not refused
+ *   since, remembers that (`confirmed`), through any number of checks
+ *   started before it answers: its live connections stay open meanwhile
+ *   (`isConfirmed`). Every other call waits for `signed-in`.
  */
 
 export type TokenCheck =
-  | { readonly status: "checking"; readonly check: number }
+  | { readonly status: "checking"; readonly check: number; readonly confirmed: boolean }
   | { readonly status: "signed-in" }
   | { readonly status: "unreachable" }
   | { readonly status: "wrong-account" };
@@ -52,6 +56,15 @@ export const isLatestCheck = (checks: AccountChecks, token: string, check: numbe
 };
 
 /**
+ * Whether the server confirmed the token this run and nothing has said
+ * otherwise since: `signed-in`, or being checked again after it was.
+ */
+export const isConfirmed = (checks: AccountChecks, token: string) => {
+  const entry = checks.byToken.get(token);
+  return entry?.status === "signed-in" || (entry?.status === "checking" && entry.confirmed);
+};
+
+/**
  * Starts a check of each account's token, except tokens that answered for
  * someone else. Returns the started checks with their numbers.
  */
@@ -67,7 +80,11 @@ export const startChecks = <A extends { readonly token: string }>(
       continue;
     }
     lastCheck += 1;
-    byToken.set(account.token, { status: "checking", check: lastCheck });
+    byToken.set(account.token, {
+      status: "checking",
+      check: lastCheck,
+      confirmed: isConfirmed(checks, account.token),
+    });
     started.push({ account, check: lastCheck });
   }
   return [started, { byToken, lastCheck }];

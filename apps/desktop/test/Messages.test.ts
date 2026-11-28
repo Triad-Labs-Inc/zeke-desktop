@@ -709,6 +709,34 @@ describe("Sending a message", () => {
   );
 
   it.effect(
+    "keeps a message waiting through a 403 that is not our server's, and sends it once it gets through",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const path = messagesPath(engine, general.id);
+        const view = yield* run(world, (messages) =>
+          Effect.gen(function* () {
+            // A firewall in front of the server blocks the first try with its own page.
+            answerSendsWith(world.server, 403, {
+              path,
+              body: "<html><body>Access denied</body></html>",
+            });
+            yield* messages.send(ada.id, engine, general.id, "Through");
+            yield* waitForMessages(() => requestsTo(world, "POST", path).length === 1);
+            assert.deepStrictEqual(unsentOf(yield* messages.view), [["Through", "waiting"]]);
+            yield* loadSucceeds(messages, messageRoutes, engine, general);
+            yield* TestClock.adjust(firstSendRetryPause);
+            return yield* waitForMessages((current) =>
+              (textsOf(current) ?? []).includes("Through"),
+            );
+          }),
+        );
+        assert.deepStrictEqual(view.channel?.unsent, []);
+        assert.strictEqual(requestsTo(world, "POST", path).length, 2);
+      }),
+  );
+
+  it.effect(
     "keeps every message waiting through an outage of unexpected answers, and sends them all once the server recovers",
     () =>
       Effect.gen(function* () {

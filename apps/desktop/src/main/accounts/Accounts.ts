@@ -24,6 +24,7 @@ import {
   finishCheck,
   forget,
   isChecking,
+  isConfirmed,
   isLatestCheck,
   isUnreachable,
   isWrongAccount,
@@ -239,6 +240,16 @@ export class Accounts extends Context.Service<
      */
     readonly signedInSessions: Effect.Effect<ReadonlyArray<SignedInSession>>;
     /**
+     * The sessions that may hold live connections: those of
+     * `signedInSessions`, plus a token being checked again after the server
+     * confirmed it this run (`isConfirmed`), so that checking every
+     * account after one 401 does not close the others' connections and
+     * blink them offline. Only for `Live`; every other call waits for
+     * `signed-in`. A `SignedInSession` here is only an account and its
+     * token: its status may be `checking`.
+     */
+    readonly liveSessions: Effect.Effect<ReadonlyArray<SignedInSession>>;
+    /**
      * Whether `session`'s token is still the token its account holds, and
      * has not answered for someone else. Unlike `signedInSessions`, it
      * stays true while that token is being checked again or cannot be
@@ -325,16 +336,24 @@ const makeAccounts = ({
       }
     });
 
-    const signedInSessions = Effect.gen(function* () {
-      const known = yield* Ref.get(checks);
-      const accounts = yield* store.accounts;
-      return accounts.flatMap((account): ReadonlyArray<SignedInSession> =>
-        account.token !== undefined &&
-        statusOf(known, account.token, serverAddress !== undefined) === "signed-in"
-          ? [{ accountId: account.id, token: account.token }]
-          : [],
-      );
-    });
+    /** Every account whose token `include` picks, with it, in the accounts' order. */
+    const sessionsWhere = (include: (known: AccountChecks, token: string) => boolean) =>
+      Effect.gen(function* () {
+        const known = yield* Ref.get(checks);
+        const accounts = yield* store.accounts;
+        return accounts.flatMap((account): ReadonlyArray<SignedInSession> =>
+          account.token !== undefined && include(known, account.token)
+            ? [{ accountId: account.id, token: account.token }]
+            : [],
+        );
+      });
+
+    const signedInSessions = sessionsWhere(
+      (known, token) => statusOf(known, token, serverAddress !== undefined) === "signed-in",
+    );
+
+    // A run with no server has no entries, so nothing is confirmed.
+    const liveSessions = sessionsWhere(isConfirmed);
 
     const holdsToken = (session: SignedInSession) =>
       Effect.gen(function* () {
@@ -716,6 +735,7 @@ const makeAccounts = ({
       showNotice: setNotice,
       noServerNotice,
       signedInSessions,
+      liveSessions,
       holdsToken,
       follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
     });

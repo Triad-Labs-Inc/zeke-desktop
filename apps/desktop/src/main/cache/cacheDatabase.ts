@@ -488,6 +488,39 @@ export const droppedChunkSize = 1000;
 const busyTimeoutMillis = 100;
 
 /**
+ * Runs `work`, a write of the send queue, so that what it commits is on
+ * the disk when it returns: `synchronous = FULL` makes each commit sync
+ * the write-ahead log, and `fullfsync` makes that sync reach the disk
+ * itself on macOS (elsewhere SQLite ignores it). Server copies stay at
+ * `NORMAL` (see {@link openCacheDatabase}): the chunked deletions and
+ * the page saves of a catch-up would each wait for the disk otherwise.
+ *
+ * The setting can change only between transactions, so `work` must not
+ * run inside one. Every queue write sets `FULL` itself before it starts,
+ * so a failure that leaves the connection at `FULL` only slows the next
+ * server write, and none can leave a queue write at `NORMAL`.
+ */
+const durably = <A>(database: DatabaseSync, work: () => A): A => {
+  database.exec("PRAGMA synchronous = FULL");
+  database.exec("PRAGMA fullfsync = ON");
+  try {
+    return work();
+  } finally {
+    // Closed by `inTransaction` after a failed rollback, or still in a
+    // transaction: left as it is. A failure here is not reported in
+    // place of `work`'s.
+    if (database.isOpen && !database.isTransaction) {
+      try {
+        database.exec("PRAGMA fullfsync = OFF");
+        database.exec("PRAGMA synchronous = NORMAL");
+      } catch {
+        // Left at `FULL`, which is safe.
+      }
+    }
+  }
+};
+
+/**
  * Opens one account's cache file, which must exist, and brings its layout
  * up to date. Throws when the file is not a SQLite database, holds a
  * layout this app does not know, or cannot be opened at all; the caller
@@ -495,9 +528,14 @@ const busyTimeoutMillis = 100;
  * before anything is written ({@link refuseNewerLayout}).
  *
  * The journal is a write-ahead log (`-wal` and `-shm` beside the file
- * while it is open), with `synchronous = NORMAL`: a write does not wait
- * for the disk, and a power cut can lose only the last writes, which the
- * next catch-up brings back.
+ * while it is open), with `synchronous = NORMAL`: a write of server
+ * copies does not wait for the disk, and a power cut can lose only the
+ * last of them, which the next catch-up brings back. A write of the send
+ * queue, which only this computer has, waits for the disk instead
+ * ({@link durably}). `checkpoint_fullfsync` makes every checkpoint (ours,
+ * and the one SQLite runs when the last connection closes) reach the disk
+ * itself on macOS too, so the `-wal` file is never truncated on the disk
+ * before the queue rows it copied into the main file; checkpoints are rare.
  *
  * What is deleted leaves the files in two steps. `secure_delete` makes
  * SQLite overwrite deleted rows with zeros in the pages it writes, but
@@ -524,6 +562,7 @@ export const openCacheDatabase = (
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMillis}`);
     database.exec("PRAGMA journal_mode = WAL");
     database.exec("PRAGMA synchronous = NORMAL");
+    database.exec("PRAGMA checkpoint_fullfsync = ON");
     database.exec("PRAGMA secure_delete = ON");
     if (options.maxPageCount !== undefined) {
       // A whole number from a test, never from outside.
@@ -1002,7 +1041,7 @@ const makeCacheDatabase = (database: DatabaseSync) => {
 
     /** Adds a message to the end of the queue, or updates the one with its id in place. */
     saveUnsent: (message: UnsentMessage) => {
-      saveUnsentRow(message);
+      durably(database, () => saveUnsentRow(message));
     },
 
     /**
@@ -1011,28 +1050,32 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      * every one of them was there.
      */
     setUnsentStatuses: (messages: ReadonlyArray<UnsentMessage>): boolean =>
-      inTransaction(database, () => {
-        let allThere = true;
-        for (const message of messages) {
-          const { changes } = statements.setUnsentStatus.run(
-            message.status,
-            message.problem,
-            message.clientMessageId,
-          );
-          if (Number(changes) === 0) {
-            allThere = false;
+      durably(database, () =>
+        inTransaction(database, () => {
+          let allThere = true;
+          for (const message of messages) {
+            const { changes } = statements.setUnsentStatus.run(
+              message.status,
+              message.problem,
+              message.clientMessageId,
+            );
+            if (Number(changes) === 0) {
+              allThere = false;
+            }
           }
-        }
-        return allThere;
-      }),
+          return allThere;
+        }),
+      ),
 
     /** Takes messages out of the queue; an id that is not there is skipped. */
     deleteUnsent: (clientMessageIds: ReadonlyArray<string>) =>
-      inTransaction(database, () => {
-        for (const clientMessageId of clientMessageIds) {
-          statements.deleteUnsent.run(clientMessageId);
-        }
-      }),
+      durably(database, () =>
+        inTransaction(database, () => {
+          for (const clientMessageId of clientMessageIds) {
+            statements.deleteUnsent.run(clientMessageId);
+          }
+        }),
+      ),
 
     /**
      * Takes a channel's queued messages out, or a whole workspace's when
@@ -1040,12 +1083,16 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      * any.
      */
     deleteUnsentOf: (workspaceId: string, channelId?: string): boolean =>
-      Number(
-        (channelId === undefined
-          ? statements.deleteUnsentOfWorkspace.run(workspaceId)
-          : statements.deleteUnsentOfChannel.run(workspaceId, channelId)
-        ).changes,
-      ) > 0,
+      durably(
+        database,
+        () =>
+          Number(
+            (channelId === undefined
+              ? statements.deleteUnsentOfWorkspace.run(workspaceId)
+              : statements.deleteUnsentOfChannel.run(workspaceId, channelId)
+            ).changes,
+          ) > 0,
+      ),
 
     /**
      * Makes the file's queue exactly `queue`, in its order, in one
@@ -1056,17 +1103,19 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      * `Cache.ts` then truncates.
      */
     replaceUnsent: (queue: ReadonlyArray<UnsentMessage>): boolean =>
-      inTransaction(database, () => {
-        const kept = new Set(queue.map((message) => message.clientMessageId));
-        const removed = statements.unsentIds
-          .all()
-          .some((row) => typeof row["id"] !== "string" || !kept.has(row["id"]));
-        statements.deleteAllUnsent.run();
-        for (const message of queue) {
-          saveUnsentRow(message);
-        }
-        return removed;
-      }),
+      durably(database, () =>
+        inTransaction(database, () => {
+          const kept = new Set(queue.map((message) => message.clientMessageId));
+          const removed = statements.unsentIds
+            .all()
+            .some((row) => typeof row["id"] !== "string" || !kept.has(row["id"]));
+          statements.deleteAllUnsent.run();
+          for (const message of queue) {
+            saveUnsentRow(message);
+          }
+          return removed;
+        }),
+      ),
   };
 };
 

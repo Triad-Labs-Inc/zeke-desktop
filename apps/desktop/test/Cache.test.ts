@@ -26,6 +26,7 @@ import {
 } from "../src/main/cache/cacheDatabase.ts";
 import { cacheFileName, keptCacheFiles, prepareCacheFile } from "../src/main/cache/cacheFiles.ts";
 import { joinRun, type SequenceSpan, spanOfStretch } from "../src/main/cache/messageRuns.ts";
+import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
 import { countCachedRows, keptFileOf, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 
 /**
@@ -1408,6 +1409,267 @@ describe("a transaction whose rollback fails", () => {
     // The real error, not the rollback's, and no transaction left open.
     assert.strictEqual(thrown, failure);
     assert.isFalse(database.isOpen);
+  });
+});
+
+describe("a cache folder that cannot be listed or searched, or is a file", () => {
+  // Root reads any folder, whatever its mode.
+  const isRoot = process.getuid?.() === 0;
+
+  it.effect.skipIf(isRoot)(
+    "starts, deletes nothing, and sends nothing while the folder may hold a queue",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveWorkspaces(grace, [workspace(compilers, "Compilers")]);
+          }),
+        );
+        const before = readdirSync(folder).toSorted();
+        const logs: Array<string> = [];
+        // No permission to list the folder, as start-up finds it.
+        chmodSync(folder, 0o000);
+        const seen = yield* withCache(
+          folder,
+          (cache) =>
+            Effect.gen(function* () {
+              // Grace is not saved with a token: her file would be reduced.
+              yield* cache.keepOnlyAccounts([ada]);
+              yield* cache.startDeletingDropped([ada]);
+              const workspaces = yield* cache.workspaces(ada);
+              return { workspaces, unread: yield* cache.queueUnread(ada) };
+            }).pipe(Effect.ensuring(Effect.sync(() => chmodSync(folder, 0o700)))),
+          logs,
+        );
+        assert.deepStrictEqual(seen.workspaces, []);
+        // Ada's file may hold unsent messages this run could not read.
+        assert.isTrue(seen.unread);
+        assert.deepStrictEqual(readdirSync(folder).toSorted(), before);
+        const folderLines = logs.filter((line) =>
+          line.includes("The local cache could not read its folder"),
+        );
+        assert.strictEqual(folderLines.length, 1, logs.join("\n"));
+        assert.include(folderLines[0] ?? "", "EACCES");
+        assert.notInclude(logs.join("\n"), folder);
+      }),
+  );
+
+  it.effect.skipIf(isRoot)(
+    "skips every call, signing out and leaving included, in a folder it cannot search",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveWorkspaces(grace, [workspace(compilers, "Compilers")]);
+          }),
+        );
+        const before = readdirSync(folder).toSorted();
+        const logs: Array<string> = [];
+        // It can list the names, but not reach the files behind them.
+        chmodSync(folder, 0o600);
+        const seen = yield* withCache(
+          folder,
+          (cache) =>
+            Effect.gen(function* () {
+              yield* cache.keepOnlyAccounts([ada]);
+              const workspaces = yield* cache.workspaces(ada);
+              yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+              yield* cache.queueUnsent({
+                accountId: ada,
+                workspaceId: engine,
+                channelId: generalId,
+                clientMessageId: uuid(5, 1),
+                text: "Hello",
+                status: "waiting",
+                problem: null,
+                workspaceName: "Analytical Engine",
+                channelName: "general",
+              });
+              const unread = yield* cache.queueUnread(ada);
+              // Leaving, a lost token and signing out.
+              yield* cache.deleteUnsentOf(ada, engine, generalId);
+              yield* cache.forgetWorkspace(ada, compilers);
+              yield* cache.forgetAccount(grace, { keepUnsent: true });
+              yield* cache.forgetAccount(ada);
+              return { workspaces, unread };
+            }).pipe(Effect.ensuring(Effect.sync(() => chmodSync(folder, 0o700)))),
+          logs,
+        );
+        assert.deepStrictEqual(seen.workspaces, []);
+        assert.isTrue(seen.unread);
+        assert.deepStrictEqual(readdirSync(folder).toSorted(), before);
+        const count = (sentence: string) => logs.filter((line) => line.includes(sentence)).length;
+        assert.strictEqual(count("The local cache could not read its folder"), 1, logs.join("\n"));
+        // Once per account (Ada's calls, Grace's read before her reduction).
+        assert.strictEqual(count("The local cache skipped a call"), 2, logs.join("\n"));
+        // Each clearing logs its own failure, and is tried again later.
+        assert.strictEqual(count("The local cache could not delete"), 2, logs.join("\n"));
+        assert.notInclude(logs.join("\n"), folder);
+      }),
+  );
+
+  it.effect("starts with a file where the folder should be, and keeps the queue in memory", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      writeFileSync(folder, "not a folder");
+      const logs: Array<string> = [];
+      const seen = yield* withCache(
+        folder,
+        (cache) =>
+          Effect.gen(function* () {
+            yield* cache.keepOnlyAccounts([]);
+            yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+            yield* cache.queueUnsent({
+              accountId: ada,
+              workspaceId: engine,
+              channelId: generalId,
+              clientMessageId: uuid(5, 1),
+              text: "Hello",
+              status: "waiting",
+              problem: null,
+              workspaceName: "Analytical Engine",
+              channelName: "general",
+            });
+            return {
+              workspaces: yield* cache.workspaces(ada),
+              queue: yield* cache.unsentMessages(ada),
+              unread: yield* cache.queueUnread(ada),
+              notSaved: yield* cache.unsentNotSaved,
+            };
+          }),
+        logs,
+      );
+      assert.deepStrictEqual(seen.workspaces, []);
+      assert.deepStrictEqual(
+        seen.queue.map((entry) => entry.text),
+        ["Hello"],
+      );
+      // No folder holds an older queue, so sending need not wait; but the
+      // queue is not on the disk, and the window says so.
+      assert.isFalse(seen.unread);
+      assert.isTrue(seen.notSaved.has(ada));
+      assert.strictEqual(readFileSync(folder, "utf8"), "not a folder");
+      assert.isFalse(
+        logs.some((line) => line.includes("could not delete")),
+        logs.join("\n"),
+      );
+    }),
+  );
+});
+
+/** A trigger's statement that notes `what` was written, with the writing connection's settings. */
+const noteSettings = (what: string) =>
+  `INSERT INTO seen SELECT '${what}', synchronous,
+     (SELECT fullfsync FROM pragma_fullfsync),
+     (SELECT checkpoint_fullfsync FROM pragma_checkpoint_fullfsync) FROM pragma_synchronous;`;
+
+describe("how a write waits for the disk", () => {
+  it("syncs every write of the send queue and every checkpoint, and no write of server copies", () => {
+    const folder = makeCacheFolder();
+    const filePath = prepareCacheFile(folder, cacheFileName(ada));
+    const database = openCacheDatabase(filePath);
+    // A power cut cannot be staged here, so triggers note the writing
+    // connection's settings at each write. A setting cannot change inside
+    // a transaction, so it is the one its commit runs with.
+    const watcher = new DatabaseSync(filePath);
+    watcher.exec(`
+      CREATE TABLE seen (what TEXT, synchronous INTEGER, fullfsync INTEGER, checkpoint INTEGER);
+      CREATE TRIGGER refuse BEFORE INSERT ON unsent_messages WHEN NEW.text = 'refuse'
+        BEGIN SELECT RAISE(ABORT, 'refused'); END;
+      ${["INSERT", "UPDATE", "DELETE"]
+        .map(
+          (event) =>
+            `CREATE TRIGGER unsent_${event} AFTER ${event} ON unsent_messages BEGIN ${noteSettings("queue")} END;`,
+        )
+        .join("\n")}
+      ${["INSERT", "DELETE"]
+        .map(
+          (event) =>
+            `CREATE TRIGGER messages_${event} AFTER ${event} ON messages BEGIN ${noteSettings("copies")} END;`,
+        )
+        .join("\n")}
+      CREATE TRIGGER workspaces_insert AFTER INSERT ON workspaces BEGIN ${noteSettings("copies")} END;
+    `);
+    watcher.close();
+    const unsent = (clientMessageId: string, text = "Hello"): UnsentMessage => ({
+      accountId: ada,
+      workspaceId: engine,
+      channelId: generalId,
+      clientMessageId,
+      text,
+      status: "waiting",
+      problem: null,
+      workspaceName: "Analytical Engine",
+      channelName: "general",
+    });
+    const first = uuid(5, 1);
+    const second = uuid(5, 2);
+    const seen = () => {
+      const reader = new DatabaseSync(filePath);
+      try {
+        return reader
+          .prepare("SELECT what, synchronous, fullfsync FROM seen ORDER BY rowid")
+          .all()
+          .map(
+            (row) =>
+              `${String(row["what"])} ${String(row["synchronous"])} ${String(row["fullfsync"])}`,
+          );
+      } finally {
+        reader.close();
+      }
+    };
+    try {
+      database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+      database.replaceChannels(engine, [channel(generalId, "general")]);
+      database.saveUnsent(unsent(first));
+      database.saveMessages(engine, generalId, range(generalId, 1, 1));
+      database.setUnsentStatuses([{ ...unsent(first), status: "not-sent", problem: "invalid" }]);
+      database.deleteUnsent([first]);
+      database.saveUnsent(unsent(second));
+      database.deleteUnsentOf(engine, generalId);
+      database.replaceUnsent([unsent(first)]);
+      // A queue write that fails leaves no setting behind that matters.
+      assert.throws(() => database.saveUnsent(unsent(second, "refuse")));
+      database.saveMessages(engine, generalId, range(generalId, 2, 2));
+      database.saveUnsent(unsent(second));
+      // The chunked deletion of a dropped run.
+      database.forgetChannel(engine, generalId);
+      while (database.deleteDroppedChunk()) {
+        // Until nothing is left.
+      }
+      // `2 1` is `synchronous = FULL` with `fullfsync`; `1 0` is `NORMAL`.
+      assert.deepStrictEqual(seen(), [
+        "copies 1 0",
+        "queue 2 1",
+        "copies 1 0",
+        "queue 2 1",
+        "queue 2 1",
+        "queue 2 1",
+        "queue 2 1",
+        "queue 2 1",
+        "copies 1 0",
+        "queue 2 1",
+        "copies 1 0",
+        "copies 1 0",
+      ]);
+      // Every checkpoint reaches the disk on macOS, the one at close too.
+      const reader = new DatabaseSync(filePath);
+      try {
+        const checkpoints = reader.prepare("SELECT DISTINCT checkpoint FROM seen").all();
+        assert.deepStrictEqual(
+          checkpoints.map((row) => row["checkpoint"]),
+          [1],
+        );
+      } finally {
+        reader.close();
+      }
+    } finally {
+      database.close();
+    }
   });
 });
 

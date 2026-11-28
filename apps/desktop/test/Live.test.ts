@@ -53,14 +53,15 @@ const signedIn = (world: TestWorld, users: ReadonlyArray<TestUser>) => {
  * Ada, signed in here, owns the Analytical Engine, with Grace as a member,
  * and is a member of Compilers. The Engine has "general" (two messages),
  * #lounge, public, with Grace only, and #plans, private, with both.
+ * With `users`, those are signed in here instead (Grace's token second).
  */
-const adaWorld = () => {
+const adaWorld = (users: ReadonlyArray<TestUser> = [ada]) => {
   const world = makeWorld();
   installMemberRoutes(world.server);
   const routes = installChannelRoutes(world.server);
   const messageRoutes = installMessageRoutes(world.server, routes);
   const liveWorld = makeLiveWorld(world);
-  const [adaToken = ""] = signedIn(world, [ada]);
+  const [adaToken = "", graceToken = ""] = signedIn(world, users);
   const engine = world.server.addWorkspace("Analytical Engine", [
     [ada, "owner"],
     [grace, "member"],
@@ -83,6 +84,7 @@ const adaWorld = () => {
     room,
     messageRoutes,
     adaToken,
+    graceToken,
     engine,
     compilers,
     workspace,
@@ -587,6 +589,98 @@ describe("Checking and refusals", () => {
           yield* waitForView((view) =>
             view.accounts.every((account) => account.status !== "signed-in"),
           );
+          yield* advance(120_000);
+          assert.lengthOf(room.openSockets(), 0);
+        }),
+      );
+    }),
+  );
+
+  it.effect("keeps the connections of a confirmed account while Accounts checks it again", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, adaToken, graceToken } = adaWorld([ada, grace]);
+      const socketsOf = (token: string) =>
+        room.sockets.filter((socket) => socket.headers["authorization"] === `Bearer ${token}`);
+      const openSocketsOf = (token: string) =>
+        room
+          .openSockets()
+          .filter((socket) => socket.headers["authorization"] === `Bearer ${token}`);
+      yield* run(
+        world,
+        liveWorld,
+        () =>
+          Effect.gen(function* () {
+            yield* waitForView((view) =>
+              view.accounts.every((account) => account.status === "signed-in"),
+            );
+            yield* waitUntil("every connection open", () => room.openSockets().length === 4);
+            const graceSockets = socketsOf(graceToken);
+            assert.lengthOf(graceSockets, 2);
+            // Ada's session ended on the server; Grace's check is held back.
+            world.server.sessions.delete(adaToken);
+            const graceCheck = holdRequests(world, "/api/me", { token: graceToken });
+            // As after a 401 on any call, or the window's "check accounts".
+            yield* Effect.forkChild((yield* Accounts).checkAccounts);
+            yield* waitUntil("Grace's check is out", () => graceCheck.held() === 1);
+            yield* waitUntil(
+              "Ada's connections closed",
+              () => openSocketsOf(adaToken).length === 0,
+            );
+            yield* settleALot;
+            assert.deepStrictEqual(openSocketsOf(graceToken), graceSockets);
+            assert.lengthOf(socketsOf(graceToken), 2);
+            graceCheck.release();
+            yield* waitForView((view) =>
+              view.accounts.some(
+                (account) => account.id === grace.id && account.status === "signed-in",
+              ),
+            );
+            yield* advance(60_000);
+            assert.deepStrictEqual(openSocketsOf(graceToken), graceSockets);
+            assert.lengthOf(socketsOf(graceToken), 2);
+            assert.lengthOf(openSocketsOf(adaToken), 0);
+          }),
+        { ready: false },
+      );
+    }),
+  );
+
+  it.effect("closes a connection whose own token's check again answers 401", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, adaToken } = adaWorld();
+      yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          const adaCheck = holdRequests(world, "/api/me", { token: adaToken });
+          world.server.sessions.delete(adaToken);
+          yield* Effect.forkChild((yield* Accounts).checkAccounts);
+          yield* waitUntil("Ada's check is out", () => adaCheck.held() === 1);
+          yield* settleALot;
+          // Confirmed this run: kept while the check is out.
+          assert.lengthOf(room.openSockets(), 2);
+          adaCheck.release();
+          yield* waitUntil("closed", () => room.openSockets().length === 0);
+          yield* waitForView((view) => view.accounts[0]?.status === "signed-out");
+          yield* advance(120_000);
+          assert.lengthOf(room.openSockets(), 0);
+        }),
+      );
+    }),
+  );
+
+  it.effect("closes a connection whose own token's check again answers for someone else", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, adaToken } = adaWorld();
+      yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          const adaCheck = holdRequests(world, "/api/me", { token: adaToken });
+          world.server.sessions.set(adaToken, grace);
+          yield* Effect.forkChild((yield* Accounts).checkAccounts);
+          yield* waitUntil("Ada's check is out", () => adaCheck.held() === 1);
+          yield* settleALot;
+          // Confirmed this run: kept while the check is out.
+          assert.lengthOf(room.openSockets(), 2);
+          adaCheck.release();
+          yield* waitUntil("closed", () => room.openSockets().length === 0);
           yield* advance(120_000);
           assert.lengthOf(room.openSockets(), 0);
         }),

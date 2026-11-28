@@ -1,0 +1,20 @@
+/**
+ * The status the server answers each refusal with, by the tag of its error
+ * (the error classes are beside the routes' Schemas). The server's
+ * `routeFailures` takes each refusal's status from here, and the desktop
+ * app counts an answer as a refusal only with this status and this tag
+ * together: the statuses are written once, here, and both sides read
+ * them.
+ */
+export const refusalStatuses = {
+  InvalidWorkspaceRequest: 400,
+  WorkspaceActionNotAllowed: 403,
+  WorkspaceNotFound: 404,
+  MemberNotFound: 404,
+  InviteNotFound: 404,
+  ChannelNotFound: 404,
+  ChannelNameTaken: 409,
+} as const;
+
+/** The tag of a refusal the server answers with (see {@link refusalStatuses}). */
+export type RefusalTag = keyof typeof refusalStatuses;

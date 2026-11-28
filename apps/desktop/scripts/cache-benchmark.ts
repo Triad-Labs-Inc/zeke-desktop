@@ -124,13 +124,20 @@ const time = (runs: number, work: (run: number) => void) => {
   return durations;
 };
 
-const results: Array<{ operation: string; median: number; slowest: number; runs: number }> = [];
+const results: Array<{
+  operation: string;
+  median: number;
+  p95: number;
+  slowest: number;
+  runs: number;
+}> = [];
 const report = (operation: string, durations: ReadonlyArray<number>) => {
   const sorted = durations.toSorted((left, right) => left - right);
   results.push({
     operation,
     runs: sorted.length,
     median: sorted[Math.floor(sorted.length / 2)] ?? 0,
+    p95: sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0,
     slowest: sorted.at(-1) ?? 0,
   });
 };
@@ -403,11 +410,11 @@ try {
   ]);
 
   console.log("");
-  console.log("| Operation | Runs | Median (ms) | Slowest (ms) |");
-  console.log("| --- | ---: | ---: | ---: |");
+  console.log("| Operation | Runs | Median (ms) | p95 (ms) | Slowest (ms) |");
+  console.log("| --- | ---: | ---: | ---: | ---: |");
   for (const result of results) {
     console.log(
-      `| ${result.operation} | ${result.runs} | ${result.median.toFixed(2)} | ${result.slowest.toFixed(2)} |`,
+      `| ${result.operation} | ${result.runs} | ${result.median.toFixed(2)} | ${result.p95.toFixed(2)} | ${result.slowest.toFixed(2)} |`,
     );
   }
 } finally {

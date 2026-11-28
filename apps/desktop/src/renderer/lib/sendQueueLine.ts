@@ -16,7 +16,10 @@ import { messagesCount } from "@zeke/shared/unsentMessages";
  *
  * - `not-saved`: the messages could not be written on this computer yet
  *   (a full disk): quitting would lose them. Said first, since it is the
- *   one that can lose the person's writing.
+ *   one that can lose the person's writing. While Zeke has not read the
+ *   unsent messages on this computer either (`reading`: the file is busy,
+ *   or the cache folder cannot be used), nothing sends, so the line says
+ *   that messages wait rather than that they will send.
  * - `offline`, `unconfirmed` or `reading`: messages wait, here or in the
  *   account's other channels, for the connection, for the sign-in to be
  *   confirmed, or for Zeke to read the older unsent messages on this
@@ -37,6 +40,12 @@ export function sendQueueLine(
     return null;
   }
   const here = channel.unsent.filter((row) => row.status !== "not-sent").length;
+  if (!channel.savedOnComputer && channel.sendQueueStatus === "reading") {
+    return {
+      kind: "not-saved",
+      text: "Zeke cannot read or save unsent messages on this computer right now, so messages wait until it can. Keep Zeke open.",
+    };
+  }
   if (!channel.savedOnComputer) {
     return {
       kind: "not-saved",

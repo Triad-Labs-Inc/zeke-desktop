@@ -6,6 +6,7 @@ import {
   InviteNotFound,
   MemberNotFound,
   NotSignedIn,
+  refusalStatuses,
   SignInUnavailable,
   type Workspace,
   WorkspaceActionNotAllowed,
@@ -131,14 +132,14 @@ const routeFailure = <E>(
 const routeFailures = [
   routeFailure(NotSignedIn, 401),
   routeFailure(SignInUnavailable, 503),
-  routeFailure(WorkspaceNotFound, 404),
-  routeFailure(WorkspaceActionNotAllowed, 403),
-  routeFailure(InvalidWorkspaceRequest, 400),
+  routeFailure(WorkspaceNotFound, refusalStatuses.WorkspaceNotFound),
+  routeFailure(WorkspaceActionNotAllowed, refusalStatuses.WorkspaceActionNotAllowed),
+  routeFailure(InvalidWorkspaceRequest, refusalStatuses.InvalidWorkspaceRequest),
   routeFailure(WorkspacesUnavailable, 503),
-  routeFailure(MemberNotFound, 404),
-  routeFailure(InviteNotFound, 404),
-  routeFailure(ChannelNotFound, 404),
-  routeFailure(ChannelNameTaken, 409),
+  routeFailure(MemberNotFound, refusalStatuses.MemberNotFound),
+  routeFailure(InviteNotFound, refusalStatuses.InviteNotFound),
+  routeFailure(ChannelNotFound, refusalStatuses.ChannelNotFound),
+  routeFailure(ChannelNameTaken, refusalStatuses.ChannelNameTaken),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

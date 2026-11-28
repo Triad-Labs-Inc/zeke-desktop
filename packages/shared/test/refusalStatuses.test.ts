@@ -1,0 +1,25 @@
+import { assert, describe, it } from "@effect/vitest";
+import { ChannelNameTaken, ChannelNotFound } from "../src/Channels.ts";
+import { InviteNotFound } from "../src/Invites.ts";
+import { refusalStatuses } from "../src/refusalStatuses.ts";
+import { MemberNotFound } from "../src/WorkspaceMembers.ts";
+import {
+  InvalidWorkspaceRequest,
+  WorkspaceActionNotAllowed,
+  WorkspaceNotFound,
+} from "../src/Workspaces.ts";
+
+describe("refusalStatuses", () => {
+  it("names each refusal by the tag its error carries, and nothing else", () => {
+    const tags = [
+      new InvalidWorkspaceRequest({ message: "" }),
+      new WorkspaceActionNotAllowed({ message: "" }),
+      new WorkspaceNotFound({ message: "" }),
+      new MemberNotFound({ message: "" }),
+      new InviteNotFound({ message: "" }),
+      new ChannelNotFound({ message: "" }),
+      new ChannelNameTaken({ message: "" }),
+    ].map(({ _tag: tag }) => tag);
+    assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
+  });
+});

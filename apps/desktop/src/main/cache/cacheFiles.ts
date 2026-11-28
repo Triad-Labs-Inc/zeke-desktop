@@ -1,13 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   mkdirSync,
   openSync,
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
 } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
@@ -84,6 +87,9 @@ import path from "node:path";
  *   it in recovery or in a sweep: it only renames the account's file to a
  *   kept name (checking the layout before writing anything) and builds a
  *   new one. Only signing out or Remove deletes it.
+ *
+ * A folder that cannot be listed and searched: start-up and every call
+ * leave every file as it is ({@link checkCacheFolder}).
  */
 
 /** The folder inside the storage folder that holds the cache files. */
@@ -209,19 +215,67 @@ export const nextKeptName = (folder: string, fileName: string, now: number) => {
   return keptFileName(fileName, now, n);
 };
 
-/** The account's kept files (see {@link keepUnusableCacheFile}), oldest first. */
-export const keptCacheFiles = (folder: string, fileName: string): ReadonlyArray<string> => {
-  if (!existsSync(folder)) {
-    return [];
+/**
+ * Whether `error` says there is no folder at the path: nothing there, or a
+ * file in its place (`existsSync` is true for a file). No folder holds no
+ * cache file. Any other error (no permission) leaves the question open:
+ * the folder may hold files this run cannot see, so callers throw.
+ */
+const isNoFolder = (error: unknown) =>
+  typeof error === "object" &&
+  error !== null &&
+  "code" in error &&
+  (error.code === "ENOENT" || error.code === "ENOTDIR");
+
+/**
+ * Throws unless the folder can be used: there is no folder (see
+ * {@link isNoFolder}; a file in its place too), or it is a folder this
+ * user can both list and search. Every call runs it before anything
+ * else touches the folder. In a folder it cannot search (mode 0600) or
+ * list (mode 0000), `existsSync` says no for files that are there, so
+ * without it a call would miss an older queue and start a new file, or
+ * `prepareCacheFile` would set the mode back and send a newer message
+ * first. So the cache is off while the folder stays so instead: the
+ * caller skips the call, and the queue stays unread. Every call checks
+ * again, so the cache comes back once the folder can be used; only
+ * start-up's clean-up (`keepOnlyAccounts`) is not run again that run.
+ */
+export const checkCacheFolder = (folder: string) => {
+  let isFolder: boolean;
+  try {
+    isFolder = statSync(folder).isDirectory();
+  } catch (error) {
+    if (isNoFolder(error)) {
+      return;
+    }
+    throw error;
   }
-  return readdirSync(folder)
+  if (isFolder) {
+    accessSync(folder, constants.R_OK | constants.X_OK);
+  }
+};
+
+/** The names in the folder; none when there is no folder (see {@link isNoFolder}). */
+const namesIn = (folder: string): ReadonlyArray<string> => {
+  try {
+    return readdirSync(folder);
+  } catch (error) {
+    if (isNoFolder(error)) {
+      return [];
+    }
+    throw error;
+  }
+};
+
+/** The account's kept files (see {@link keepUnusableCacheFile}), oldest first. */
+export const keptCacheFiles = (folder: string, fileName: string): ReadonlyArray<string> =>
+  namesIn(folder)
     .flatMap((name) => {
       const parts = keptNameParts(fileName, name);
       return parts === undefined ? [] : [{ name, ...parts }];
     })
     .toSorted((left, right) => left.time - right.time || left.n - right.n)
     .map((kept) => kept.name);
-};
 
 /**
  * Puts the complete queue-only file ({@link queueFileName}) in the place of
@@ -293,13 +347,13 @@ export const moveAccountFilesToDeletion = (folder: string, fileName: string) => 
   }
 };
 
-/** The {@link cacheFileName} of every account with a file of any kind in the folder. */
+/**
+ * The {@link cacheFileName} of every account with a file of any kind in the
+ * folder. Throws when the folder is there but cannot be read.
+ */
 export const accountFileNamesIn = (folder: string): ReadonlySet<string> => {
   const fileNames = new Set<string>();
-  if (!existsSync(folder)) {
-    return fileNames;
-  }
-  for (const name of readdirSync(folder)) {
+  for (const name of namesIn(folder)) {
     const hash = cacheFilePattern.exec(name)?.[1];
     if (hash !== undefined) {
       fileNames.add(`${hash}.sqlite`);
@@ -310,10 +364,16 @@ export const accountFileNamesIn = (folder: string): ReadonlySet<string> => {
 
 /** Deletes the files moved to deletion, without holding up the main process. */
 export const deleteFilesMovedToDeletion = async (folder: string) => {
-  if (!existsSync(folder)) {
-    return;
+  let names: ReadonlyArray<string>;
+  try {
+    names = await readdir(folder);
+  } catch (error) {
+    if (isNoFolder(error)) {
+      return;
+    }
+    throw error;
   }
-  for (const name of await readdir(folder)) {
+  for (const name of names) {
     if (name.endsWith(asideSuffix)) {
       await rm(path.join(folder, name), { force: true });
     }

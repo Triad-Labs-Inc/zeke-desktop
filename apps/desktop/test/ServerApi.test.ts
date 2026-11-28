@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { NotSignedIn } from "@zeke/shared";
+import { NotSignedIn, refusalStatuses } from "@zeke/shared";
 import { DateTime, Effect, Fiber, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import { codeChallengeFor, makeSignInSecrets } from "../src/main/accounts/pkce.ts";
@@ -164,6 +164,23 @@ const answering =
   async () =>
     new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+/** A `fetch` that answers every request with `status` and a body that is not JSON, as a proxy's page. */
+const answeringPage =
+  (status: number, page = "<html><body>Access denied</body></html>"): typeof globalThis.fetch =>
+  async () =>
+    new Response(page, { status, headers: { "content-type": "text/html" } });
+
+/** The tag our server sends with each refusal status that only one refusal has (`refusalStatuses`). */
+const ourRefusalTags: Readonly<Record<number, string>> = {
+  [refusalStatuses.InvalidWorkspaceRequest]: "InvalidWorkspaceRequest",
+  [refusalStatuses.WorkspaceActionNotAllowed]: "WorkspaceActionNotAllowed",
+  [refusalStatuses.ChannelNameTaken]: "ChannelNameTaken",
+};
+
+/** A `fetch` that answers every request with `status`, and our server's tagged body for a refusal. */
+const answeringAsOurServer = (status: number) =>
+  answering(status, { _tag: ourRefusalTags[status] ?? "Other", message: "No." });
+
 const withFetch = <A, E>(
   fetch: typeof globalThis.fetch,
   use: (api: ServerApi["Service"]) => Effect.Effect<A, E>,
@@ -245,7 +262,6 @@ describe("ServerApi workspace calls", () => {
   it.effect.each([
     [401, { _tag: "NotSignedIn" }],
     [403, { _tag: "WorkspaceActionNotAllowed" }],
-    [404, { _tag: "WorkspaceNotFound" }],
     [400, { _tag: "InvalidWorkspaceRequest" }],
     [503, { _tag: "ServerUnreachable", reason: "unavailable" }],
     [500, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
@@ -253,12 +269,14 @@ describe("ServerApi workspace calls", () => {
     [302, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
   ] as const)("map a %d to its failure, for every workspace call", ([status, expected]) =>
     Effect.gen(function* () {
-      const fetch = answering(status, {
-        _tag: "Workspace",
-        id: workspaceId,
-        name: "x",
-        role: "owner",
-      });
+      // A refusal carries our server's tag; any other body is a workspace,
+      // so only the status can make it fail.
+      const fetch = answering(
+        status,
+        ourRefusalTags[status] === undefined
+          ? { _tag: "Workspace", id: workspaceId, name: "x", role: "owner" }
+          : { _tag: ourRefusalTags[status], message: "No." },
+      );
       const failures = yield* withFetch(fetch, (api) =>
         Effect.all([
           api.listWorkspaces("token").pipe(Effect.flip),
@@ -270,6 +288,31 @@ describe("ServerApi workspace calls", () => {
         assert.deepInclude(failure, expected);
         // Safe to log: no token, no body.
         assert.notInclude(JSON.stringify(failure), "token");
+      }
+    }),
+  );
+
+  it.effect("read a 404 as the workspace gone only from a rename with our tag", () =>
+    Effect.gen(function* () {
+      const tagged = answering(404, { _tag: "WorkspaceNotFound", message: "No." });
+      const renamed = yield* withFetch(tagged, (api) =>
+        api.renameWorkspace("token", workspaceId, "Babbage").pipe(Effect.flip),
+      );
+      assert.deepInclude(renamed, { _tag: "WorkspaceNotFound" });
+      // A proxy's page, JSON without our tag, and routes that name no
+      // workspace: none of them says the workspace is gone.
+      const failures = yield* Effect.all([
+        withFetch(answeringPage(404, "<h1>Not Found</h1>"), (api) =>
+          api.renameWorkspace("token", workspaceId, "Babbage").pipe(Effect.flip),
+        ),
+        withFetch(answering(404, { error: "no route" }), (api) =>
+          api.renameWorkspace("token", workspaceId, "Babbage").pipe(Effect.flip),
+        ),
+        withFetch(tagged, (api) => api.listWorkspaces("token").pipe(Effect.flip)),
+        withFetch(tagged, (api) => api.createWorkspace("token", "Babbage").pipe(Effect.flip)),
+      ]);
+      for (const failure of failures) {
+        assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
       }
     }),
   );
@@ -311,6 +354,9 @@ const stalledResponse = (status: number, signal: AbortSignal | null | undefined)
 const stalledUnauthorized: typeof globalThis.fetch = async (_input, init) =>
   stalledResponse(401, init?.signal);
 
+const stalledForbidden: typeof globalThis.fetch = async (_input, init) =>
+  stalledResponse(403, init?.signal);
+
 describe("ServerApi with a body that stalls", () => {
   it.live("acts on a 401 without waiting for its body", () =>
     Effect.gen(function* () {
@@ -346,6 +392,27 @@ describe("ServerApi with a body that stalls", () => {
       }).pipe(Effect.provide(ServerApi.layer({ serverAddress, scheme, fetch })));
       assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "timeout" });
       assert.isTrue(requestSignal?.aborted);
+    }),
+  );
+
+  it.effect("times out a 403 whose body never arrives, since its tag is read", () =>
+    Effect.gen(function* () {
+      const fetch = stalledForbidden;
+      const failure = yield* Effect.gen(function* () {
+        const api = yield* ServerApi;
+        const sending = yield* Effect.forkChild(
+          api
+            .sendMessage("token", workspaceId, workspaceId, {
+              clientMessageId: "7b6a5948-3726-4154-8a3b-2c1d0e9f8a7b",
+              text: "Hi",
+            })
+            .pipe(Effect.flip),
+        );
+        yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 1)));
+        yield* TestClock.adjust("15 seconds");
+        return yield* Fiber.join(sending);
+      }).pipe(Effect.provide(ServerApi.layer({ serverAddress, scheme, fetch })));
+      assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "timeout" });
     }),
   );
 });
@@ -483,7 +550,7 @@ describe("ServerApi member calls", () => {
     [500, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
   ] as const)("map a %d to its failure, for every member and invite call", ([status, expected]) =>
     Effect.gen(function* () {
-      const failures = yield* withFetch(answering(status), (api) =>
+      const failures = yield* withFetch(answeringAsOurServer(status), (api) =>
         Effect.all([
           api.listMembers("token", workspaceId).pipe(Effect.flip),
           api.changeMemberRole("token", workspaceId, ada.id, "member").pipe(Effect.flip),
@@ -634,13 +701,16 @@ describe("ServerApi invite calls", () => {
   );
 
   it.effect.each([
-    [404, "InviteNotFound", "InviteNotFound"],
-    [400, "InviteNotFound", "InviteNotFound"],
-    [401, "ServerUnreachable", "NotSignedIn"],
-    [503, "ServerUnreachable", "ServerUnreachable"],
-  ] as const)("map a %d from the invite code routes", ([status, previewTag, acceptTag]) =>
+    [404, "InviteNotFound", "InviteNotFound", "InviteNotFound"],
+    [400, "InvalidWorkspaceRequest", "InviteNotFound", "InviteNotFound"],
+    [401, "NotSignedIn", "ServerUnreachable", "NotSignedIn"],
+    [503, "WorkspacesUnavailable", "ServerUnreachable", "ServerUnreachable"],
+    // Our server's refusals, but not its answer for these routes.
+    [404, "WorkspaceNotFound", "ServerUnreachable", "ServerUnreachable"],
+    [403, "WorkspaceActionNotAllowed", "ServerUnreachable", "ServerUnreachable"],
+  ] as const)("map a %d %s from the invite code routes", ([status, tag, previewTag, acceptTag]) =>
     Effect.gen(function* () {
-      const [preview, accept] = yield* withFetch(answering(status), (api) =>
+      const [preview, accept] = yield* withFetch(answering(status, { _tag: tag }), (api) =>
         Effect.all([
           api.previewInvite("code").pipe(Effect.flip),
           api.acceptInvite("token", "code").pipe(Effect.flip),
@@ -649,6 +719,22 @@ describe("ServerApi invite calls", () => {
       assert.deepInclude(preview, { _tag: previewTag });
       assert.deepInclude(accept, { _tag: acceptTag });
     }),
+  );
+
+  it.effect.each([404, 400])(
+    "count a %d without our tag from the invite code routes as unexpected",
+    (status) =>
+      Effect.gen(function* () {
+        const failures = yield* Effect.all([
+          withFetch(answeringPage(status), (api) => api.previewInvite("code").pipe(Effect.flip)),
+          withFetch(answering(status, { error: "nope" }), (api) =>
+            api.acceptInvite("token", "code").pipe(Effect.flip),
+          ),
+        ]);
+        for (const failure of failures) {
+          assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+        }
+      }),
   );
 });
 
@@ -787,7 +873,7 @@ describe("ServerApi channel calls", () => {
   ] as const)("map a %d to its failure, for every channel call", ([status, expected]) =>
     Effect.gen(function* () {
       const channelId = workspaceId;
-      const failures = yield* withFetch(answering(status), (api) =>
+      const failures = yield* withFetch(answeringAsOurServer(status), (api) =>
         Effect.all([
           api.listChannels("token", workspaceId).pipe(Effect.flip),
           api.listPublicChannels("token", workspaceId).pipe(Effect.flip),
@@ -811,7 +897,7 @@ describe("ServerApi channel calls", () => {
   it.effect("count a 409 as a taken name only on create and rename", () =>
     Effect.gen(function* () {
       const channelId = workspaceId;
-      const [named, others] = yield* withFetch(answering(409), (api) =>
+      const [named, others] = yield* withFetch(answeringAsOurServer(409), (api) =>
         Effect.all([
           Effect.all([
             api
@@ -943,7 +1029,7 @@ describe("ServerApi message calls", () => {
         [413, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
         [409, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
       ] as const) {
-        const failures = yield* withFetch(answering(status), (api) =>
+        const failures = yield* withFetch(answeringAsOurServer(status), (api) =>
           Effect.all([
             api.listMessagesBefore("token", workspaceId, workspaceId, {}).pipe(Effect.flip),
             api
@@ -956,6 +1042,80 @@ describe("ServerApi message calls", () => {
         }
       }
     }),
+  );
+
+  it.effect.each([
+    ["a 403 page", answeringPage(403)],
+    ["a 403 in JSON without a tag", answering(403, { error: "forbidden" })],
+    ["a 403 with the tag of a 400", answering(403, { _tag: "InvalidWorkspaceRequest" })],
+    ["a 400 page", answeringPage(400, "Bad Request")],
+    ["a 400 in JSON without a tag", answering(400, { message: "Bad request" })],
+    ["a 400 with the tag of a 403", answering(400, { _tag: "WorkspaceActionNotAllowed" })],
+    ["a 404 page", answeringPage(404)],
+  ] as const)("count %s to a send as an unexpected answer, not a refusal", ([, fetch]) =>
+    Effect.gen(function* () {
+      const failure = yield* withFetch(fetch, (api) =>
+        api
+          .sendMessage("token", workspaceId, workspaceId, { clientMessageId, text: "Hi" })
+          .pipe(Effect.flip),
+      );
+      assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+    }),
+  );
+
+  it.effect.each([
+    [403, "WorkspaceActionNotAllowed"],
+    [400, "InvalidWorkspaceRequest"],
+  ] as const)("read a %d with our tag %s as the server's refusal of a send", ([status, tag]) =>
+    Effect.gen(function* () {
+      const failure = yield* withFetch(answering(status, { _tag: tag, message: "No." }), (api) =>
+        api
+          .sendMessage("token", workspaceId, workspaceId, { clientMessageId, text: "Hi" })
+          .pipe(Effect.flip),
+      );
+      assert.deepInclude(failure, { _tag: tag });
+    }),
+  );
+
+  it.effect.each([400, 403, 404, 409])(
+    "count a %d page as an unexpected answer on every route of our server",
+    (status) =>
+      Effect.gen(function* () {
+        const id = workspaceId;
+        const failures = yield* withFetch(answeringPage(status), (api) =>
+          Effect.all([
+            api.listWorkspaces("token").pipe(Effect.flip),
+            api.createWorkspace("token", "Babbage").pipe(Effect.flip),
+            api.renameWorkspace("token", id, "Babbage").pipe(Effect.flip),
+            api.listMembers("token", id).pipe(Effect.flip),
+            api.changeMemberRole("token", id, ada.id, "member").pipe(Effect.flip),
+            api.removeMember("token", id, ada.id).pipe(Effect.flip),
+            api.leaveWorkspace("token", id).pipe(Effect.flip),
+            api.listInvites("token", id).pipe(Effect.flip),
+            api
+              .createInvite("token", id, { role: "member", guestAccessEndsAt: null })
+              .pipe(Effect.flip),
+            api.revokeInvite("token", id, id).pipe(Effect.flip),
+            api.listChannels("token", id).pipe(Effect.flip),
+            api
+              .createChannel("token", id, { name: "ideas", visibility: "public" })
+              .pipe(Effect.flip),
+            api.renameChannel("token", id, id, "ideas").pipe(Effect.flip),
+            api.joinChannel("token", id, id).pipe(Effect.flip),
+            api.addChannelMember("token", id, id, ada.id).pipe(Effect.flip),
+            api.sendMessage("token", id, id, { clientMessageId, text: "Hi" }).pipe(Effect.flip),
+            api.listMessagesBefore("token", id, id, {}).pipe(Effect.flip),
+            api.listMessagesAfter("token", id, id, { after: 0 }).pipe(Effect.flip),
+            api.listChannelSequences("token", id).pipe(Effect.flip),
+            api.checkLive("token", id).pipe(Effect.flip),
+            api.previewInvite("code").pipe(Effect.flip),
+            api.acceptInvite("token", "code").pipe(Effect.flip),
+          ]),
+        );
+        for (const failure of failures) {
+          assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+        }
+      }),
   );
 
   it.effect("send nothing for a text the request Schema refuses", () =>
@@ -1001,7 +1161,7 @@ describe("ServerApi message calls", () => {
               })
               .pipe(Effect.flip),
           ),
-          withFetch(answering(400), (api) =>
+          withFetch(answeringAsOurServer(400), (api) =>
             api
               .sendMessage(token, id, design.id, { clientMessageId, text: `Hi ${secret}` })
               .pipe(Effect.flip),

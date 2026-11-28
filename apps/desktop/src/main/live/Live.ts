@@ -48,9 +48,10 @@ import { LiveSocket } from "./LiveSocket.ts";
 import { makeOwnSignals } from "./ownSignals.ts";
 
 /**
- * The live connections: one WebSocket per signed-in account per workspace
- * in the rail, to that workspace's room (see `liveLists.ts` for the rules,
- * and `packages/shared/src/Live.ts` for what travels on them). The work is
+ * The live connections: one WebSocket per account the server has
+ * confirmed this run, per workspace in the rail, to that workspace's
+ * room (see `liveLists.ts` for the rules, and
+ * `packages/shared/src/Live.ts` for what travels on them). The work is
  * split in three files:
  *
  * - this one decides which connections to hold (`reconcile`, following
@@ -473,7 +474,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         yield* runApart(workspaces.reload(running.accountId));
         const wanted = wantedConnections(
           yield* workspaces.view,
-          yield* accounts.signedInSessions,
+          yield* accounts.liveSessions,
           (yield* Ref.get(state)).refusedTokens,
         );
         return wanted.some(
@@ -546,8 +547,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       });
 
     /**
-     * Brings the connections in line with the workspaces of the signed-in
-     * accounts: restarts those wanted with another token (a new sign-in),
+     * Brings the connections in line with the workspaces of the accounts
+     * that may hold them (`Accounts.liveSessions`: signed in, or checked
+     * again after the server confirmed them this run): restarts those
+     * wanted with another token (a new sign-in),
      * stops those no longer wanted, and starts the missing ones. It never
      * waits for the server.
      */
@@ -558,7 +561,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       const current = yield* Ref.get(state);
       const wanted = wantedConnections(
         yield* workspaces.view,
-        yield* accounts.signedInSessions,
+        yield* accounts.liveSessions,
         current.refusedTokens,
       );
       for (const [key, connection] of current.connections) {
