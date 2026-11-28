@@ -595,10 +595,11 @@ export const messages = pgTable(
     index("messages_main_list_idx")
       .on(table.channelId, table.sequence)
       .where(mainListCondition(table.parentMessageId, table.alsoInChannel)),
-    // A thread's pages, and the parent foreign key's lookup on delete,
-    // which names the parent and the channel: with both leading, Postgres
-    // takes this index for it even with no statistics yet, never a scan of
-    // the whole channel for each message deleted.
+    // A thread's pages, and the parent foreign key's lookup on delete, one
+    // query per deleted message. Postgres takes this index for that lookup
+    // only while its statistics know the channel is long; statistics older
+    // than the channel make it scan the whole channel through another index
+    // for each message deleted. No shipped operation deletes messages.
     index("messages_thread_idx")
       .on(table.parentMessageId, table.channelId, table.sequence)
       .where(sql`${table.parentMessageId} is not null`),

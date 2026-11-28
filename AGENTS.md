@@ -489,6 +489,11 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 - The send route takes a 64 KiB body, every other route 4 KiB (`messageRoutes.ts`).
 - Never log message text; `apps/server/test/messages.test.ts` checks the
   captured logs.
+- Deleting a message runs the parent foreign key's cascade, one query
+  per row, which scans the whole channel when Postgres' statistics are
+  older than the channel: an operation that deletes many messages must
+  plan for it (the tests' clean-up, `deleteWorkspacesOfUserForTests`,
+  runs `analyze messages` first). No shipped operation deletes them.
 
 ### Conversations on the server
 

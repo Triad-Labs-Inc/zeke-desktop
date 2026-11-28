@@ -34,6 +34,15 @@ import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspac
 /**
  * Deletes every workspace `userId` created or is a member of, with all of
  * their members. For tests only.
+ *
+ * Each deleted message runs the parent foreign key's cascade, one query per
+ * row, planned from the statistics of `messages`. A test writes a channel
+ * of thousands of entries and deletes it within seconds, before
+ * autoanalyze has seen it, and statistics that think the channel tiny make
+ * that query scan the whole channel for every row: minutes at the history
+ * copy limit. Analyzing first keeps the clean-up linear. Only a clean-up
+ * with a long channel analyzes, since most tests have none and concurrent
+ * analyzes of one table wait for each other.
  */
 export const deleteWorkspacesOfUserForTests = (
   userId: string,
@@ -44,11 +53,28 @@ export const deleteWorkspacesOfUserForTests = (
       .select({ workspaceId: workspaceMembers.workspaceId })
       .from(workspaceMembers)
       .where(eq(workspaceMembers.userId, userId));
-    yield* drizzle
-      .delete(workspaces)
-      .where(or(eq(workspaces.createdBy, userId), inArray(workspaces.id, memberOf)))
+    const ofUser = or(eq(workspaces.createdBy, userId), inArray(workspaces.id, memberOf));
+    const workspaceIds = drizzle.select({ id: workspaces.id }).from(workspaces).where(ofUser);
+    // Each channel's latest sequence, read from the end of its index.
+    const longChannels = yield* drizzle
+      .select({ id: channels.id })
+      .from(channels)
+      .where(
+        and(
+          inArray(channels.workspaceId, workspaceIds),
+          sql`(select max(${messages.sequence}) from ${messages} where ${messages.channelId} = ${channels.id}) > ${longChannelForCleanUp}`,
+        ),
+      )
+      .limit(1)
       .pipe(Effect.mapError(toDatabaseError));
+    if (longChannels.length > 0) {
+      yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
+    }
+    yield* drizzle.delete(workspaces).where(ofUser).pipe(Effect.mapError(toDatabaseError));
   });
+
+/** Entries past which a channel's deletion needs fresh statistics. */
+const longChannelForCleanUp = 1_000;
 
 /**
  * Adds `userId` to a workspace with `role`, and for a guest an optional
