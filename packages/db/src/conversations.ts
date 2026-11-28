@@ -37,6 +37,7 @@ import {
   lockMemberRows,
   NotAWorkspaceMember,
   peopleKey,
+  peopleOfKey,
   sortedUserIds,
   type WorkspaceMember,
   WorkspaceRoleNotAllowed,
@@ -95,6 +96,8 @@ export interface ConversationOfMember {
   readonly people: ReadonlyArray<ConversationPersonDetails>;
   /** When its newest entry was saved, or `null` while it has none. */
   readonly lastEntryAt: Date | null;
+  /** Whether it is the asker's notes: its people key names only them ({@link peopleKey}). */
+  readonly isNotes: boolean;
 }
 
 /** What {@link startConversation} answers. */
@@ -179,15 +182,6 @@ const personIsInWorkspace = sql<boolean>`exists (
     and ${activeMember}
 )`;
 
-/** When the newest entry of the outer query's `channels` row was saved, or null. */
-const lastEntryAt = sql<Date | null>`(
-  select ${messages.createdAt} from ${messages}
-  where ${messages.workspaceId} = ${channels.workspaceId}
-    and ${messages.channelId} = ${channels.id}
-  order by ${messages.sequence} desc
-  limit 1
-)`.mapWith(messages.createdAt);
-
 /**
  * The conversations of `userId` in the workspace that match `filter`: the
  * ones they can reach now (a `channel_members` row) while they are an
@@ -202,8 +196,19 @@ const selectConversations = (
 ) =>
   Effect.gen(function* () {
     const isNotes = sql<boolean>`${channels.peopleKey} = ${peopleKey([userId])}`;
+    // The newest entry of each conversation, read once per row from the
+    // `(channel_id, sequence)` index, and both selected and sorted on.
+    const newest = db
+      .select({ createdAt: messages.createdAt })
+      .from(messages)
+      .where(
+        and(eq(messages.workspaceId, channels.workspaceId), eq(messages.channelId, channels.id)),
+      )
+      .orderBy(desc(messages.sequence))
+      .limit(1)
+      .as("newest");
     const rows = yield* db
-      .select({ id: channels.id, lastEntryAt })
+      .select({ id: channels.id, lastEntryAt: newest.createdAt, isNotes })
       .from(conversationPeople)
       .innerJoin(
         channels,
@@ -227,6 +232,7 @@ const selectConversations = (
           eq(workspaceMembers.userId, conversationPeople.userId),
         ),
       )
+      .leftJoinLateral(newest, sql`true`)
       .where(
         and(
           eq(conversationPeople.workspaceId, workspaceId),
@@ -238,7 +244,7 @@ const selectConversations = (
       )
       .orderBy(
         desc(isNotes),
-        desc(sql`coalesce(${lastEntryAt}, ${channels.createdAt})`),
+        desc(sql`coalesce(${newest.createdAt}, ${channels.createdAt})`),
         asc(channels.id),
       )
       .pipe(Effect.mapError(toDatabaseError));
@@ -269,17 +275,26 @@ const selectConversations = (
         .orderBy(asc(users.name), asc(conversationPeople.userId))
         .pipe(Effect.mapError(toDatabaseError))
     );
+    const peopleByConversation = new Map<string, Array<ConversationPersonDetails>>();
+    for (const person of people) {
+      const details = {
+        userId: person.userId,
+        name: person.name,
+        image: person.image,
+        isInWorkspace: person.isInWorkspace,
+      };
+      const ofConversation = peopleByConversation.get(person.channelId);
+      if (ofConversation === undefined) {
+        peopleByConversation.set(person.channelId, [details]);
+      } else {
+        ofConversation.push(details);
+      }
+    }
     return rows.map((row): ConversationOfMember => ({
       id: row.id,
-      people: people
-        .filter((person) => person.channelId === row.id)
-        .map((person) => ({
-          userId: person.userId,
-          name: person.name,
-          image: person.image,
-          isInWorkspace: person.isInWorkspace,
-        })),
+      people: peopleByConversation.get(row.id) ?? [],
       lastEntryAt: row.lastEntryAt,
+      isNotes: row.isNotes,
     }));
   });
 
@@ -321,6 +336,59 @@ export const listConversationsOf = (
       isListedFor(member.userId),
     );
   }).pipe(Effect.withSpan("listConversationsOf"));
+
+/**
+ * The conversations the member can reach now (a `channel_members` row,
+ * while they are an active member) that are not in `listedIds`: the ones
+ * missing from their list because they hid them, or because someone else
+ * opened them and they are still empty. `GET channels` and
+ * `channel-sequences` answer them beside what they list, so the desktop
+ * app can tell a conversation that is only out of the list from one the
+ * person lost (its unsent messages keep waiting for the first, and are
+ * lost with the second).
+ *
+ * `listedIds` is what the caller just listed, read before this: reading
+ * all the reachable ones and taking the listed ones away, rather than
+ * asking the list rule again, leaves no moment where a conversation
+ * listed in one read and hidden by the next is in neither answer. This is
+ * a read, so it trusts `member` from this request.
+ */
+export const listUnlistedConversationIds = (
+  member: WorkspaceMember,
+  listedIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ id: channelMembers.channelId })
+      .from(channelMembers)
+      .innerJoin(
+        channels,
+        and(
+          eq(channels.id, channelMembers.channelId),
+          eq(channels.workspaceId, channelMembers.workspaceId),
+        ),
+      )
+      .innerJoin(
+        workspaceMembers,
+        and(
+          eq(workspaceMembers.workspaceId, channelMembers.workspaceId),
+          eq(workspaceMembers.userId, channelMembers.userId),
+        ),
+      )
+      .where(
+        and(
+          eq(channelMembers.workspaceId, member.workspaceId),
+          eq(channelMembers.userId, member.userId),
+          eq(channels.kind, "conversation"),
+          activeMember,
+        ),
+      )
+      .orderBy(asc(channelMembers.channelId))
+      .pipe(Effect.mapError(toDatabaseError));
+    const listed = new Set(listedIds);
+    return rows.map((row) => row.id).filter((id) => !listed.has(id));
+  }).pipe(Effect.withSpan("listUnlistedConversationIds"));
 
 /** The `workspace_members` rows of `userIds`, read without a lock, with whether each is active. */
 const readMemberRows = (
@@ -377,22 +445,43 @@ const readChannelIdsOf = (
       .pipe(Effect.mapError(toDatabaseError));
     const byUser = new Map<string, Array<string>>();
     for (const row of rows) {
-      byUser.set(row.userId, [...(byUser.get(row.userId) ?? []), row.channelId]);
+      const ofUser = byUser.get(row.userId);
+      if (ofUser === undefined) {
+        byUser.set(row.userId, [row.channelId]);
+      } else {
+        ofUser.push(row.channelId);
+      }
     }
     return byUser;
   });
 
+/** A member row as the conversation writes read it: whether it is active, and its role. */
+interface PersonRow {
+  readonly userId: string;
+  readonly role: WorkspaceRole;
+  readonly isActive: boolean;
+}
+
+/** Refuses an actor whose member row, as the caller read it, is gone or not active. */
+const requireActiveActor = (memberRows: ReadonlyArray<PersonRow>, actorUserId: string) =>
+  memberRows.find((row) => row.userId === actorUserId)?.isActive === true
+    ? Effect.void
+    : Effect.fail(new NotAWorkspaceMember());
+
 /**
- * The checks a set of people must pass to be one conversation, with their
- * member rows as the caller read them (locked, for a write):
+ * The checks a set of people must pass to start a new conversation, with
+ * their member rows as the caller read them (locked, for a write), after
+ * {@link requireActiveActor}:
  *
- * 1. the actor is an active member (else {@link NotAWorkspaceMember});
- * 2. everyone the actor named is an active member (else
+ * 1. everyone the actor named is an active member (else
  *    {@link WorkspaceMemberNotFound});
- * 3. everyone else in the set (people already in a conversation that
+ * 2. everyone else in the set (people already in a conversation that
  *    people are added to) is an active member, and the set passes
  *    `canConverse`, read with the people's channels now (else
  *    {@link ConversationNotAllowed}).
+ *
+ * Only a new conversation is checked: one that already exists opens for
+ * whoever can reach it ({@link findByPeopleKey}).
  *
  * In a write, the channels read here cannot change before it commits:
  * every write that adds someone to a channel or takes them out holds their
@@ -402,21 +491,13 @@ const checkPeople = (
   db: EffectPgDatabase | Transaction,
   input: {
     readonly workspaceId: string;
-    readonly actorUserId: string;
     readonly peopleIds: ReadonlyArray<string>;
     readonly namedUserIds: ReadonlyArray<string>;
-    readonly memberRows: ReadonlyArray<{
-      readonly userId: string;
-      readonly role: WorkspaceRole;
-      readonly isActive: boolean;
-    }>;
+    readonly memberRows: ReadonlyArray<PersonRow>;
   },
 ) =>
   Effect.gen(function* () {
     const rowOf = (userId: string) => input.memberRows.find((row) => row.userId === userId);
-    if (rowOf(input.actorUserId)?.isActive !== true) {
-      return yield* new NotAWorkspaceMember();
-    }
     if (input.namedUserIds.some((userId) => rowOf(userId)?.isActive !== true)) {
       return yield* new WorkspaceMemberNotFound();
     }
@@ -429,17 +510,30 @@ const checkPeople = (
       }
       people.push({ userId, role: row.role, channelIds: channelIds.get(userId) ?? [] });
     }
-    if (!canConverse(people)) {
-      return yield* new ConversationNotAllowed();
-    }
-    return yield* Effect.void;
+    return yield* canConverse(people) ? Effect.void : Effect.fail(new ConversationNotAllowed());
   });
 
-/** The id of the conversation of the people `key` names, if there is one. */
-const findByPeopleKey = (db: EffectPgDatabase | Transaction, workspaceId: string, key: string) =>
+/**
+ * The conversation of the people `key` names, if there is one, and whether
+ * `userId` can reach it now (their `channel_members` row).
+ */
+const findByPeopleKey = (
+  db: EffectPgDatabase | Transaction,
+  workspaceId: string,
+  key: string,
+  userId: string,
+) =>
   db
-    .select({ id: channels.id })
+    .select({ id: channels.id, isReachable: sql<boolean>`${channelMembers.userId} is not null` })
     .from(channels)
+    .leftJoin(
+      channelMembers,
+      and(
+        eq(channelMembers.channelId, channels.id),
+        eq(channelMembers.workspaceId, channels.workspaceId),
+        eq(channelMembers.userId, userId),
+      ),
+    )
     .where(
       and(
         eq(channels.workspaceId, workspaceId),
@@ -449,8 +543,22 @@ const findByPeopleKey = (db: EffectPgDatabase | Transaction, workspaceId: string
     )
     .pipe(
       Effect.mapError(toDatabaseError),
-      Effect.map(([row]) => row?.id),
+      Effect.map(([row]) => row),
     );
+
+/**
+ * Gives `userId` back their `channel_members` row of a conversation that
+ * names them, as `restoreConversations` in `workspaces.ts` does when they
+ * rejoin. An active member of a conversation's people always has it, so
+ * this only mends a row lost some other way, and only after the checks of
+ * a new conversation passed.
+ */
+const restoreReach = (tx: Transaction, workspaceId: string, channelId: string, userId: string) =>
+  tx
+    .insert(channelMembers)
+    .values({ channelId, workspaceId, userId })
+    .onConflictDoNothing()
+    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
 /**
  * Creates the conversation of `peopleIds` (sorted, the actor among them),
@@ -509,10 +617,12 @@ const setWithActor = (member: WorkspaceMember, userIds: ReadonlyArray<string>) =
 
 /**
  * The conversation of `{member} ∪ userIds`, without writing anything, or
- * `null` when they have none yet. It runs the same checks as
- * {@link startConversation} first, so a set that could not start one is
- * refused before anything is said about whether it exists. No `userIds`
- * means the member's notes.
+ * `null` when they have none yet. One that exists, and that the member can
+ * reach, is answered whatever the rules say now, as {@link startConversation}
+ * opens it. Otherwise it runs the checks of a new conversation first, so a
+ * set that could not start one is refused before anything is said about
+ * it. The member is always in the set, so they learn nothing about anyone
+ * else's conversations. No `userIds` means the member's notes.
  */
 export const findConversation = (
   member: WorkspaceMember,
@@ -530,22 +640,29 @@ export const findConversation = (
     const peopleIds = yield* setWithActor(member, userIds);
     const drizzle = drizzleOf(yield* Database);
     const memberRows = yield* readMemberRows(drizzle, member.workspaceId, peopleIds);
-    yield* checkPeople(drizzle, {
-      workspaceId: member.workspaceId,
-      actorUserId: member.userId,
-      peopleIds,
-      namedUserIds: peopleIds.filter((userId) => userId !== member.userId),
-      memberRows,
-    });
-    const id = yield* findByPeopleKey(drizzle, member.workspaceId, peopleKey(peopleIds));
-    if (id === undefined) {
+    yield* requireActiveActor(memberRows, member.userId);
+    const existing = yield* findByPeopleKey(
+      drizzle,
+      member.workspaceId,
+      peopleKey(peopleIds),
+      member.userId,
+    );
+    if (existing?.isReachable !== true) {
+      yield* checkPeople(drizzle, {
+        workspaceId: member.workspaceId,
+        peopleIds,
+        namedUserIds: peopleIds.filter((userId) => userId !== member.userId),
+        memberRows,
+      });
+    }
+    if (existing === undefined) {
       return null;
     }
     const [conversation] = yield* selectConversations(
       drizzle,
       member.workspaceId,
       member.userId,
-      eq(channels.id, id),
+      eq(channels.id, existing.id),
     );
     return conversation ?? null;
   }).pipe(Effect.withSpan("findConversation"));
@@ -556,13 +673,18 @@ export const findConversation = (
  * from now on. No `userIds` means the member's notes, which always exist.
  *
  * It locks the member rows of every person of the set (the lock order in
- * `workspaces.ts`), then checks them ({@link checkPeople}): a person named
- * who is not an active member fails with {@link WorkspaceMemberNotFound},
- * a set the rule refuses with {@link ConversationNotAllowed}, and more
- * than `conversationPeopleLimit` people with {@link ConversationTooLarge}.
+ * `workspaces.ts`) and refuses an actor who is no longer an active member
+ * ({@link NotAWorkspaceMember}). A conversation of the set that exists and
+ * that the actor can reach opens with no other check: it keeps working
+ * whatever the rules say now (a guest who no longer shares a channel, a
+ * person who left, whose one-to-one still reads). Only a new one is
+ * checked ({@link checkPeople}): a person named who is not an active member
+ * fails with {@link WorkspaceMemberNotFound}, a set the rule refuses with
+ * {@link ConversationNotAllowed}, and more than `conversationPeopleLimit`
+ * people with {@link ConversationTooLarge}.
  *
- * Opening an existing one tells nobody: the others' lists do not change.
- * A new one shows in theirs with its first entry.
+ * Nobody else's list changes: a new one shows in theirs with its first
+ * entry.
  */
 export const startConversation = (
   member: WorkspaceMember,
@@ -583,16 +705,25 @@ export const startConversation = (
     const write = inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const memberRows = yield* lockMemberRows(tx, member.workspaceId, peopleIds);
-        yield* checkPeople(tx, {
-          workspaceId: member.workspaceId,
-          actorUserId: member.userId,
-          peopleIds,
-          namedUserIds: peopleIds.filter((userId) => userId !== member.userId),
-          memberRows,
-        });
-        const existing = yield* findByPeopleKey(tx, member.workspaceId, key);
-        const channelId =
-          existing ?? (yield* createConversation(tx, member.workspaceId, member.userId, peopleIds));
+        yield* requireActiveActor(memberRows, member.userId);
+        const existing = yield* findByPeopleKey(tx, member.workspaceId, key, member.userId);
+        if (existing?.isReachable !== true) {
+          yield* checkPeople(tx, {
+            workspaceId: member.workspaceId,
+            peopleIds,
+            namedUserIds: peopleIds.filter((userId) => userId !== member.userId),
+            memberRows,
+          });
+        }
+        let channelId: string;
+        if (existing === undefined) {
+          channelId = yield* createConversation(tx, member.workspaceId, member.userId, peopleIds);
+        } else {
+          channelId = existing.id;
+          if (!existing.isReachable) {
+            yield* restoreReach(tx, member.workspaceId, channelId, member.userId);
+          }
+        }
         yield* openFor(tx, member.workspaceId, channelId, member.userId);
         return {
           conversation: yield* readConversation(tx, member.workspaceId, member.userId, channelId),
@@ -632,16 +763,16 @@ const historyLine = (input: {
  *    lock order in `workspaces.ts`, then the original conversation's row
  *    (the only existing channel row it locks; the new one is its own
  *    insert), and refuses an actor who is no longer in it;
- * 2. the larger set is checked ({@link checkPeople}): someone named who is
- *    not an active member fails with {@link WorkspaceMemberNotFound}, and
- *    someone of the original who left the workspace makes the set fail
- *    with {@link ConversationNotAllowed}, as a guest who shares no channel
- *    with someone does;
- * 3. if the larger set already has a conversation, it is opened for the
- *    actor and nothing else is written (`created: false`), so a retry of
- *    the same call, or the same call from someone else, copies nothing
- *    twice;
- * 4. otherwise the conversation is created and, with `history: "shared"`,
+ * 2. if the larger set already has a conversation that the actor can
+ *    reach, it is opened for the actor with no other check and nothing
+ *    else is written (`created: false`), so a retry of the same call, or
+ *    the same call from someone else, copies nothing twice;
+ * 3. otherwise the larger set is checked ({@link checkPeople}): someone
+ *    named who is not an active member fails with
+ *    {@link WorkspaceMemberNotFound}, and someone of the original who left
+ *    the workspace makes the set fail with {@link ConversationNotAllowed},
+ *    as a guest who shares no channel with someone does;
+ * 4. then the conversation is created and, with `history: "shared"`,
  *    the original's entries are copied into it in one statement: the same
  *    sequences, authors, times, client ids, kinds and events (earlier
  *    history lines included), with new ids. More than
@@ -651,9 +782,10 @@ const historyLine = (input: {
  * 5. a history line is added to the new conversation and to the original,
  *    each at its next sequence.
  *
- * Not for a channel that is not a conversation ({@link NoChannelAccess}),
- * nor for the actor's notes (`canAddPeopleToConversation`,
- * {@link WorkspaceRoleNotAllowed}).
+ * The original's people are the ones its people key names
+ * ({@link peopleOfKey}). Not for a channel that is not a conversation
+ * ({@link NoChannelAccess}), nor for the actor's notes
+ * (`canAddPeopleToConversation`, {@link WorkspaceRoleNotAllowed}).
  */
 export const addConversationPeople = (
   access: ChannelAccess,
@@ -676,23 +808,20 @@ export const addConversationPeople = (
       return yield* new NoChannelAccess();
     }
     const drizzle = drizzleOf(yield* Database);
-    // The people of a conversation never change, so they need no lock.
-    const original = yield* drizzle
-      .select({ userId: conversationPeople.userId })
-      .from(conversationPeople)
-      .where(
-        and(
-          eq(conversationPeople.workspaceId, access.workspaceId),
-          eq(conversationPeople.channelId, access.channelId),
-        ),
-      )
-      .pipe(
-        Effect.mapError(toDatabaseError),
-        Effect.map((rows) => rows.map((row) => row.userId)),
-      );
-    if (!canAddPeopleToConversation({ peopleCount: original.length })) {
+    // The people key of a conversation never changes, so it needs no lock.
+    const [row] = yield* drizzle
+      .select({ peopleKey: channels.peopleKey })
+      .from(channels)
+      .where(and(eq(channels.workspaceId, access.workspaceId), eq(channels.id, access.channelId)))
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row?.peopleKey === undefined || row.peopleKey === null) {
+      // No operation deletes a channel yet; its workspace's deletion would.
+      return yield* new NoChannelAccess();
+    }
+    if (!canAddPeopleToConversation({ isNotes: row.peopleKey === peopleKey([access.userId]) })) {
       return yield* new WorkspaceRoleNotAllowed();
     }
+    const original = peopleOfKey(row.peopleKey);
     const namedUserIds = sortedUserIds(userIds).filter((userId) => !original.includes(userId));
     const peopleIds = sortedUserIds([...original, ...namedUserIds]);
     if (peopleIds.length > conversationPeopleLimit) {
@@ -706,18 +835,27 @@ export const addConversationPeople = (
           access,
           peopleIds.filter((userId) => userId !== access.userId),
         );
-        yield* checkPeople(tx, {
-          workspaceId: access.workspaceId,
-          actorUserId: actor.userId,
-          peopleIds,
-          namedUserIds,
-          memberRows,
-        });
-        const existing = yield* findByPeopleKey(tx, access.workspaceId, key);
+        const existing = yield* findByPeopleKey(tx, access.workspaceId, key, actor.userId);
+        if (existing?.isReachable !== true) {
+          yield* checkPeople(tx, {
+            workspaceId: access.workspaceId,
+            peopleIds,
+            namedUserIds,
+            memberRows,
+          });
+        }
         if (existing !== undefined) {
-          yield* openFor(tx, access.workspaceId, existing, actor.userId);
+          if (!existing.isReachable) {
+            yield* restoreReach(tx, access.workspaceId, existing.id, actor.userId);
+          }
+          yield* openFor(tx, access.workspaceId, existing.id, actor.userId);
           return {
-            conversation: yield* readConversation(tx, access.workspaceId, actor.userId, existing),
+            conversation: yield* readConversation(
+              tx,
+              access.workspaceId,
+              actor.userId,
+              existing.id,
+            ),
             created: false,
             historyLines: null,
           };
@@ -820,18 +958,8 @@ export const hideConversation = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const { actor } = yield* lockChannel(tx, access, []);
-        const people = yield* tx
-          .select({ userId: conversationPeople.userId })
-          .from(conversationPeople)
-          .where(
-            and(
-              eq(conversationPeople.workspaceId, access.workspaceId),
-              eq(conversationPeople.channelId, access.channelId),
-            ),
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-        if (!canHideConversation({ peopleCount: people.length })) {
+        const { actor, channel } = yield* lockChannel(tx, access, []);
+        if (!canHideConversation({ isNotes: channel.peopleKey === peopleKey([actor.userId]) })) {
           return yield* new WorkspaceRoleNotAllowed();
         }
         const latest = yield* readLatestSequence(tx, access);
@@ -851,12 +979,14 @@ export const hideConversation = (
   }).pipe(Effect.withSpan("hideConversation"));
 
 /**
- * The active members, but the asker, whom the asker may start a one-to-one
- * with (`canConverse` on the pair), by name: for the people picker. A guest
- * gets only the people who share a channel with them; anyone else gets
- * every non-guest and the guests who share a channel with them. Empty for
- * an asker who is no longer an active member. This is a read, so it trusts
- * `member` from this request.
+ * The active members, but the asker, whom the asker may message, by name:
+ * for the people picker. That is everyone `canConverse` allows as a pair
+ * with the asker (a guest gets only the people who share a channel with
+ * them; anyone else gets every non-guest and the guests who share a
+ * channel with them), and everyone the asker already has a one-to-one with
+ * that they can reach, which opens whatever the rule says now
+ * ({@link startConversation}). Empty for an asker who is no longer an
+ * active member. This is a read, so it trusts `member` from this request.
  */
 export const listConversationCandidates = (
   member: WorkspaceMember,
@@ -876,8 +1006,8 @@ export const listConversationCandidates = (
       channelIds: askerChannels,
     };
     // Only the channels each person shares with the asker: all the pair
-    // rule looks at.
-    const shared =
+    // rule looks at, and only when one of the pair is a guest.
+    const sharedRows =
       askerChannels.length === 0
         ? []
         : yield* drizzle
@@ -890,6 +1020,37 @@ export const listConversationCandidates = (
               ),
             )
             .pipe(Effect.mapError(toDatabaseError));
+    const sharedByUser = new Map<string, Array<string>>();
+    for (const row of sharedRows) {
+      const ofUser = sharedByUser.get(row.userId);
+      if (ofUser === undefined) {
+        sharedByUser.set(row.userId, [row.channelId]);
+      } else {
+        ofUser.push(row.channelId);
+      }
+    }
+    // The people keys of the conversations the asker can reach, to find
+    // their one-to-ones by the key of each pair.
+    const reachableKeys = new Set(
+      (yield* drizzle
+        .select({ peopleKey: channels.peopleKey })
+        .from(channelMembers)
+        .innerJoin(
+          channels,
+          and(
+            eq(channels.id, channelMembers.channelId),
+            eq(channels.workspaceId, channelMembers.workspaceId),
+          ),
+        )
+        .where(
+          and(
+            eq(channelMembers.workspaceId, member.workspaceId),
+            eq(channelMembers.userId, member.userId),
+            eq(channels.kind, "conversation"),
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError))).map((row) => row.peopleKey),
+    );
     const people = yield* (
       drizzle
         .select({
@@ -906,18 +1067,20 @@ export const listConversationCandidates = (
         .orderBy(asc(users.name), asc(workspaceMembers.userId))
         .pipe(Effect.mapError(toDatabaseError))
     );
+    const mayConverse = (person: (typeof people)[number]) =>
+      // With no guest in the pair, the rule needs no channels.
+      (asker.role !== "guest" && person.role !== "guest") ||
+      canConverse([
+        askerPerson,
+        {
+          userId: person.userId,
+          role: person.role,
+          channelIds: sharedByUser.get(person.userId) ?? [],
+        },
+      ]);
     return people.filter(
       (person) =>
         person.userId !== member.userId &&
-        canConverse([
-          askerPerson,
-          {
-            userId: person.userId,
-            role: person.role,
-            channelIds: shared
-              .filter((row) => row.userId === person.userId)
-              .map((row) => row.channelId),
-          },
-        ]),
+        (mayConverse(person) || reachableKeys.has(peopleKey([member.userId, person.userId]))),
     );
   }).pipe(Effect.withSpan("listConversationCandidates"));

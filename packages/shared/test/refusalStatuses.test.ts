@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ChannelNameTaken, ChannelNotFound } from "../src/Channels.ts";
+import { ChannelNameTaken, ChannelNotFound, ConversationPersonGone } from "../src/Channels.ts";
 import { InviteNotFound } from "../src/Invites.ts";
 import { refusalStatuses } from "../src/refusalStatuses.ts";
 import { MemberNotFound } from "../src/WorkspaceMembers.ts";
@@ -19,6 +19,7 @@ describe("refusalStatuses", () => {
       new InviteNotFound({ message: "" }),
       new ChannelNotFound({ message: "" }),
       new ChannelNameTaken({ message: "" }),
+      new ConversationPersonGone({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

@@ -1,5 +1,6 @@
 import {
   ChannelNotFound,
+  ConversationPersonGone,
   formatCharacterCount,
   InvalidWorkspaceRequest,
   messageMaxLength,
@@ -189,14 +190,11 @@ export type SendFailureOutcome =
 
 /**
  * Every `ServerApi.sendMessage` failure, classified: the one place that
- * decides. `entry` is the message sent: in a conversation (as its kept
- * channel name says, `isRememberedConversation`) a refusal of the rules
- * means a one-to-one whose other person left, not a channel to join.
+ * decides, by the failure alone. A one-to-one whose other person left has
+ * its own refusal (`ConversationPersonGone`); a `WorkspaceActionNotAllowed`
+ * is a channel the person must join to post in.
  */
-export const classifySendFailure = (
-  failure: ChannelsCallFailure,
-  entry: Pick<UnsentMessage, "channelName">,
-): SendFailureOutcome => {
+export const classifySendFailure = (failure: ChannelsCallFailure): SendFailureOutcome => {
   if (failure instanceof ServerUnreachable) {
     // `unavailable` is a 502, 503, 504 or 429 (see `ServerApi.ts`): the
     // server, or what stands in front of it, says to come back later.
@@ -208,11 +206,10 @@ export const classifySendFailure = (
     return { kind: "sign-in" };
   }
   if (failure instanceof WorkspaceActionNotAllowed) {
-    return {
-      kind: "refused",
-      problem: isRememberedConversation(entry.channelName) ? "person-left" : "not-in-channel",
-      gone: undefined,
-    };
+    return { kind: "refused", problem: "not-in-channel", gone: undefined };
+  }
+  if (failure instanceof ConversationPersonGone) {
+    return { kind: "refused", problem: "person-left", gone: undefined };
   }
   if (failure instanceof InvalidWorkspaceRequest) {
     return { kind: "refused", problem: "invalid", gone: undefined };

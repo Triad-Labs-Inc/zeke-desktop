@@ -1,7 +1,7 @@
 import type { LiveViewEncoded } from "@zeke/shared";
 import { canAddToChannel, canRemoveFromChannel } from "@zeke/shared/workspacePermissions";
 import { UsersRoundIcon } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { roleName } from "../lib/roles.ts";
 import {
   type ChannelEntry,
@@ -18,7 +18,7 @@ import {
   CandidatesProblem,
   candidatesOf,
   loadCandidates,
-  mayMessage,
+  messageableIds,
   MessagePersonButton,
 } from "./conversations.tsx";
 import { Notice } from "./notice.tsx";
@@ -131,6 +131,7 @@ function ChannelPeople({
   pages: WorkspacePageController;
 }) {
   const candidates = candidatesOf(channels, entry);
+  const messageable = useMemo(() => messageableIds(candidates), [candidates]);
   const shownLive = liveOf(live, entry);
   const list = useRef<HTMLUListElement>(null);
   // The Remove button that opened the confirmation, to give focus back to.
@@ -195,7 +196,7 @@ function ChannelPeople({
               <span className="shrink-0 text-[13px]/4 text-muted-foreground">
                 {roleName[person.role]}
               </span>
-              {!person.isYou && mayMessage(candidates, person.userId) ? (
+              {!person.isYou && messageable.has(person.userId) ? (
                 <MessagePersonButton
                   entry={entry}
                   person={person}

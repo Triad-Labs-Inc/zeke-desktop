@@ -114,12 +114,12 @@ export function ChannelPage({
       : undefined;
   const addable =
     conversation !== undefined &&
-    canAddPeopleToConversation({ peopleCount: conversation.conversation.people.length })
+    canAddPeopleToConversation({ isNotes: conversation.conversation.isNotes })
       ? conversation
       : undefined;
   const hideable =
     conversation !== undefined &&
-    canHideConversation({ peopleCount: conversation.conversation.people.length })
+    canHideConversation({ isNotes: conversation.conversation.isNotes })
       ? conversation
       : undefined;
   const canPost =

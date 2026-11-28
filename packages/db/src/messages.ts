@@ -30,6 +30,7 @@ import {
 import {
   activeMember,
   type NotAWorkspaceMember,
+  peopleOfKey,
   uuidShape,
   type WorkspaceMember,
   WorkspaceRoleNotAllowed,
@@ -144,11 +145,50 @@ interface MessageRow {
   readonly text: string;
   readonly createdAt: Date;
   readonly kind: MessageKind;
-  readonly event: PeopleAddedEvent | null;
+  /** Unchecked here: {@link decodeEvent} reads it by `kind`. */
+  readonly event: unknown;
   readonly authorUserId: string | null;
   readonly authorName: string | null;
   readonly authorImage: string | null;
 }
+
+/**
+ * What a `people-added` row holds in `event`, checked when it is read: the
+ * column's type is only what TypeScript is told, and a row that does not
+ * match is a defect, never a line that names nobody.
+ */
+const PeopleAddedEventRow = Schema.Struct({
+  addedUserIds: Schema.Array(Schema.String),
+  sharedHistory: Schema.Boolean,
+});
+
+const decodePeopleAddedEvent = Schema.decodeUnknownSync(PeopleAddedEventRow);
+
+/** What a row says besides its text: `null` for a written message, by its `kind`. */
+type DecodedEvent = PeopleAddedEvent | null;
+
+/**
+ * The event of `row`, decoded by its kind. Every kind has its case, so a
+ * new one fails to compile here until it is read; a kind this code does
+ * not know (a row a newer server wrote) is a defect, never an empty
+ * message from a person.
+ */
+const decodeEvent = (row: MessageRow): DecodedEvent => {
+  const kind = row.kind;
+  switch (kind) {
+    case "text":
+      return null;
+    case "people-added":
+      return decodePeopleAddedEvent(row.event);
+    default:
+      return unknownKind(kind);
+  }
+};
+
+/** The end of {@link decodeEvent}'s switch: `never` for every kind TypeScript knows. */
+const unknownKind = (_kind: never): never => {
+  throw new Error("A message row has a kind this server cannot read.");
+};
 
 /**
  * `rows` as messages, each history line with the names its people's
@@ -157,7 +197,8 @@ interface MessageRow {
  */
 const toChannelMessages = (db: EffectPgDatabase | Transaction, rows: ReadonlyArray<MessageRow>) =>
   Effect.gen(function* () {
-    const namedUserIds = [...new Set(rows.flatMap((row) => row.event?.addedUserIds ?? []))];
+    const events = rows.map(decodeEvent);
+    const namedUserIds = [...new Set(events.flatMap((event) => event?.addedUserIds ?? []))];
     const names = new Map<string, string>();
     if (namedUserIds.length > 0) {
       const found = yield* db
@@ -169,32 +210,35 @@ const toChannelMessages = (db: EffectPgDatabase | Transaction, rows: ReadonlyArr
         names.set(user.id, user.name);
       }
     }
-    return rows.map((row): ChannelMessage => ({
-      id: row.id,
-      channelId: row.channelId,
-      sequence: row.sequence,
-      clientMessageId: row.clientMessageId,
-      // The foreign key sets the author to null when their user is deleted, so
-      // an author id always has its `users` row; the second check is for
-      // TypeScript, since a left join can give a null name.
-      author:
-        row.authorUserId === null || row.authorName === null
-          ? null
-          : { userId: row.authorUserId, name: row.authorName, image: row.authorImage },
-      text: row.text,
-      createdAt: row.createdAt,
-      event:
-        row.kind === "people-added" && row.event !== null
-          ? {
-              kind: "people-added",
-              people: row.event.addedUserIds.flatMap((userId) => {
-                const name = names.get(userId);
-                return name === undefined ? [] : [{ userId, name }];
-              }),
-              sharedHistory: row.event.sharedHistory,
-            }
-          : null,
-    }));
+    return rows.map((row, index): ChannelMessage => {
+      const event = events[index] ?? null;
+      return {
+        id: row.id,
+        channelId: row.channelId,
+        sequence: row.sequence,
+        clientMessageId: row.clientMessageId,
+        // The foreign key sets the author to null when their user is deleted, so
+        // an author id always has its `users` row; the second check is for
+        // TypeScript, since a left join can give a null name.
+        author:
+          row.authorUserId === null || row.authorName === null
+            ? null
+            : { userId: row.authorUserId, name: row.authorName, image: row.authorImage },
+        text: row.text,
+        createdAt: row.createdAt,
+        event:
+          event === null
+            ? null
+            : {
+                kind: "people-added",
+                people: event.addedUserIds.flatMap((userId) => {
+                  const name = names.get(userId);
+                  return name === undefined ? [] : [{ userId, name }];
+                }),
+                sharedHistory: event.sharedHistory,
+              },
+      };
+    });
   });
 
 /** One row as a message; see {@link toChannelMessages}. */
@@ -305,6 +349,9 @@ const toPage = (
 /**
  * The refusal of a one-to-one whose other person is no longer an active
  * member (`canPostInConversation`), read inside the send after its locks.
+ * The people are the ones the conversation's key names (`peopleOfKey`), so
+ * a one-to-one with an account deleted since (its `conversation_people`
+ * row gone with it) is still a one-to-one whose other person is gone.
  *
  * The other person's member row is read without locking it, on purpose:
  * locking it would make every message in a one-to-one wait for every write
@@ -312,34 +359,33 @@ const toPage = (
  * removal that lets at most one message through, which is harmless: it is a
  * message in a conversation its sender could reach a moment before, and
  * the removed person can no longer read it.
- *
- * The people of a conversation never change, so reading them needs no lock
- * either.
  */
-const checkConversationPartner = (tx: Transaction, access: ChannelAccess) =>
-  Effect.gen(function* () {
-    const people = yield* tx
-      .select({
-        userId: conversationPeople.userId,
-        isInWorkspace: sql<boolean>`exists (
-          select 1 from ${workspaceMembers}
-          where ${workspaceMembers.workspaceId} = ${conversationPeople.workspaceId}
-            and ${workspaceMembers.userId} = ${conversationPeople.userId}
-            and ${activeMember}
-        )`,
-      })
-      .from(conversationPeople)
-      .where(
-        and(
-          eq(conversationPeople.workspaceId, access.workspaceId),
-          eq(conversationPeople.channelId, access.channelId),
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    return canPostInConversation({ people })
-      ? yield* Effect.void
-      : yield* new ConversationPartnerGone();
-  });
+const checkConversationPartner = (tx: Transaction, access: ChannelAccess, key: string) => {
+  const peopleIds = peopleOfKey(key);
+  if (peopleIds.length !== 2) {
+    return Effect.void;
+  }
+  return tx
+    .select({ userId: workspaceMembers.userId })
+    .from(workspaceMembers)
+    .where(
+      and(
+        eq(workspaceMembers.workspaceId, access.workspaceId),
+        inArray(workspaceMembers.userId, [...peopleIds]),
+        activeMember,
+      ),
+    )
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.flatMap((activeRows) => {
+        const active = new Set(activeRows.map((row) => row.userId));
+        const people = peopleIds.map((userId) => ({ isInWorkspace: active.has(userId) }));
+        return canPostInConversation({ people })
+          ? Effect.void
+          : Effect.fail(new ConversationPartnerGone());
+      }),
+    );
+};
 
 /**
  * Saves a message in the channel `access` names, in one transaction, and
@@ -413,7 +459,11 @@ export const sendMessage = (
           return { message: yield* toChannelMessage(tx, saved), latestSequence };
         }
         if (channel.kind === "conversation") {
-          yield* checkConversationPartner(tx, access);
+          if (channel.peopleKey === null) {
+            // The `channels_kind_shape_check` constraint gives every conversation a key.
+            return yield* Effect.die(new Error("A conversation has no people key."));
+          }
+          yield* checkConversationPartner(tx, access, channel.peopleKey);
         }
         const sequence = latestSequence + 1;
         const [inserted] = yield* tx

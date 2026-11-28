@@ -1,4 +1,4 @@
-import type { ConversationCandidatesView } from "@zeke/shared";
+import type { AddConversationPeopleOutcome, ConversationCandidatesView } from "@zeke/shared";
 import { conversationTitle } from "@zeke/shared/conversationTitles";
 import { conversationPeopleLimit } from "@zeke/shared/workspacePermissions";
 import { SquarePenIcon, UserPlusIcon, UsersRoundIcon } from "lucide-react";
@@ -67,9 +67,13 @@ export function loadCandidates(channels: ChannelsController, entry: AccountWorks
   );
 }
 
-/** Whether `userId` is one of the people the person may message, as far as the window knows. */
-export function mayMessage(candidates: Candidates, userId: string) {
-  return candidates?.people.some((person) => person.userId === userId) ?? false;
+/**
+ * The ids of the people the person may message, as far as the window
+ * knows: a page with a row per person builds it once (`useMemo`) and asks
+ * it for each row.
+ */
+export function messageableIds(candidates: Candidates): ReadonlySet<string> {
+  return new Set(candidates?.people.map((person) => person.userId) ?? []);
 }
 
 /**
@@ -444,7 +448,7 @@ export function AddConversationPeopleButton({
     const opening = openings.current;
     setSubmitted(true);
     setPending(true);
-    let outcome: string | undefined;
+    let outcome: AddConversationPeopleOutcome | undefined;
     await channels.act(async () => {
       const answer = await window.zeke.addConversationPeople(
         entry.accountId,
@@ -532,7 +536,7 @@ export function AddConversationPeopleButton({
           <DialogClose render={<Button variant="outline" type="button" />}>Cancel</DialogClose>
           {step === "choose" ? (
             <Button disabled={chosen.length === 0 || pending} onClick={() => add(null)}>
-              Add
+              Add people
             </Button>
           ) : (
             <Button disabled={history === null || pending} onClick={() => add(history)}>
@@ -631,7 +635,7 @@ export function HideConversationButton({
 /**
  * "Message" beside a person: starts the person's one-to-one with them, or
  * opens the one they have, and shows it. Offer it only for someone in
- * `candidates` (see `mayMessage`).
+ * `candidates` (see `messageableIds`).
  */
 export function MessagePersonButton({
   entry,

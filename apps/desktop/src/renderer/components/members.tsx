@@ -5,7 +5,7 @@ import {
   canSetGuestAccessEnd,
   grantableRoles,
 } from "@zeke/shared/workspacePermissions";
-import { type FormEvent, type ReactNode, useEffect, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { dayInputValue, formatDay, todayInputValue } from "../lib/days.ts";
 import { roleName } from "../lib/roles.ts";
 import type { LiveViewEncoded, MessagesViewEncoded } from "@zeke/shared";
@@ -18,8 +18,8 @@ import type { AccountWorkspace } from "../lib/workspaces.ts";
 import {
   CandidatesProblem,
   candidatesOf,
-  mayMessage,
   MessagePersonButton,
+  messageableIds,
 } from "./conversations.tsx";
 import { InviteLinks } from "./invite-links.tsx";
 import { Notice } from "./notice.tsx";
@@ -85,6 +85,7 @@ export function MembersPage({
   const peopleTitleId = useId();
   const shownLive = liveOf(live, entry);
   const candidates = candidatesOf(channels, entry);
+  const messageable = useMemo(() => messageableIds(candidates), [candidates]);
   const channelsShown = channelsOf(channels, entry) !== undefined;
   const needsCandidates = channelsShown && candidates === null;
   // When the page opens on a workspace, or the channels view about it
@@ -135,7 +136,7 @@ export function MembersPage({
                 workspaceName={entry.workspace.name}
                 members={members}
                 messageButton={
-                  !member.isYou && mayMessage(candidates, member.userId) ? (
+                  !member.isYou && messageable.has(member.userId) ? (
                     <MessagePersonButton
                       entry={entry}
                       person={member}

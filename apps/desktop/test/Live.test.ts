@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { LiveView } from "@zeke/shared";
+import type { ChannelsView, LiveView } from "@zeke/shared";
 import { Effect, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
@@ -1041,7 +1041,7 @@ describe("What the room says", () => {
   );
 
   it.effect(
-    "brings a conversation someone else started into the list at its first message, and loads the list for each conversation message",
+    "brings a conversation someone else started into the list at its first message, and moves it up without a load after that",
     () =>
       Effect.gen(function* () {
         const { world, liveWorld, room, engine, general, messageRoutes, routes } = adaWorld();
@@ -1050,7 +1050,7 @@ describe("What the room says", () => {
           world.server.requests.filter(
             (request) => request.method === "GET" && request.path === channelsPath,
           ).length;
-        const [view, afterChannelMessage, afterConversationMessage] = yield* run(
+        const [view, afterChannelMessage, afterConversationMessage, before, after] = yield* run(
           world,
           liveWorld,
           () =>
@@ -1058,12 +1058,12 @@ describe("What the room says", () => {
               yield* settleALot;
               const socket = room.openSockets(engine)[0];
               // A message in a channel of the list loads no list.
-              const before = loads();
+              const beforeChannel = loads();
               messageRoutes.post(general, grace, "In general");
               socket?.notify({ _tag: "ChannelMessage", channelId: general.id, sequence: 3 });
               yield* waitForMessages((current) => current.channel?.messages.length === 3);
               yield* settleALot;
-              const afterChannel = loads() - before;
+              const afterChannel = loads() - beforeChannel;
               // Grace starts a conversation with Ada: its first message is
               // the only notice of it.
               const started = routes.addConversation(engine, [grace, ada], grace).conversation;
@@ -1073,18 +1073,30 @@ describe("What the room says", () => {
                 (current.workspace?.channels ?? []).some((channel) => channel.id === started.id),
               );
               yield* settleALot;
-              // A message in a conversation of the list loads it again: the
-              // list orders conversations by their newest entry.
+              const entryOf = (current: ChannelsView) =>
+                current.workspace?.channels.find((channel) => channel.id === started.id)
+                  ?.conversation?.lastEntryAt;
+              const entryBefore = entryOf(listed);
+              // A message in a conversation of the list moves it to the
+              // top here, with no load of the list.
               const listedLoads = loads();
               messageRoutes.post(started, grace, "Again");
               socket?.notify({ _tag: "ChannelMessage", channelId: started.id, sequence: 2 });
-              yield* waitUntil("reloaded", () => loads() > listedLoads);
-              return [listed, afterChannel, loads() - listedLoads] as const;
+              const bumped = yield* waitForChannels((current) => entryOf(current) !== entryBefore);
+              yield* settleALot;
+              return [
+                listed,
+                afterChannel,
+                loads() - listedLoads,
+                entryBefore,
+                entryOf(bumped),
+              ] as const;
             }),
         );
         assert.isNotNull(view.workspace);
         assert.strictEqual(afterChannelMessage, 0);
-        assert.isAtLeast(afterConversationMessage, 1);
+        assert.strictEqual(afterConversationMessage, 0);
+        assert.notDeepEqual(after, before);
       }),
   );
 

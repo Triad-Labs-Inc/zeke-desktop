@@ -3,6 +3,7 @@ import {
   type Database,
   findRoutingNote,
   listRoutingNotes,
+  listRoutingNotesOfChannel,
   type RoutingNote,
   type WorkspaceMember,
 } from "@zeke/db";
@@ -52,12 +53,22 @@ export class RoutingNotes extends Context.Service<
       scope: WorkspaceMember | ChannelAccess,
       userIds: ReadonlyArray<string>,
     ) => Effect.Effect<RoomNotesRead, WorkspacesUnavailable>;
+
+    /**
+     * The notes of everyone who can reach the channel `access` names and is
+     * an active member, read from our rows with who they are, and when
+     * they were read. `withoutNote` is empty: nobody was named.
+     */
+    readonly forChannel: (
+      access: ChannelAccess,
+    ) => Effect.Effect<RoomNotesRead, WorkspacesUnavailable>;
   }
 >()("@zeke/server/RoutingNotes") {
   /** For a server without a database: every call answers 503. */
   static readonly unavailable = RoutingNotes.of({
     forMember: () => Effect.fail(workspacesUnavailable),
     forUsers: () => Effect.fail(workspacesUnavailable),
+    forChannel: () => Effect.fail(workspacesUnavailable),
   });
 
   /** For a server with a database. */
@@ -84,6 +95,16 @@ export class RoutingNotes extends Context.Service<
               withoutNote: [...new Set(userIds)].filter((userId) => !withNote.has(userId)),
             };
           }),
+          Effect.catchTags(databaseFailures),
+        ),
+
+      forChannel: (access) =>
+        run(listRoutingNotesOfChannel(access)).pipe(
+          Effect.map((read): RoomNotesRead => ({
+            readAtMicros: read.readAtMicros,
+            notes: read.notes.map(toRoomMember),
+            withoutNote: [],
+          })),
           Effect.catchTags(databaseFailures),
         ),
     });

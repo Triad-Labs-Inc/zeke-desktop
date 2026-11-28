@@ -1,13 +1,13 @@
 import {
   ChannelNameTaken,
   ChannelNotFound,
+  ConversationPersonGone,
   InvalidWorkspaceRequest,
   MemberNotFound,
   NotSignedIn,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
-import { rememberedConversationName } from "@zeke/shared/conversationTitles";
 import { maxUnsentPerAccount, maxUnsentPerChannel } from "@zeke/shared/unsentMessages";
 import { describe, expect, it } from "vitest";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
@@ -77,6 +77,11 @@ describe("classifySendFailure", () => {
       { kind: "refused", problem: "not-in-channel", gone: undefined },
     ],
     [
+      "a 403 for a one-to-one whose other person left",
+      new ConversationPersonGone({ message: "" }),
+      { kind: "refused", problem: "person-left", gone: undefined },
+    ],
+    [
       "a 400",
       new InvalidWorkspaceRequest({ message: "" }),
       { kind: "refused", problem: "invalid", gone: undefined },
@@ -107,15 +112,22 @@ describe("classifySendFailure", () => {
       { kind: "refused", problem: "not-done", gone: undefined },
     ],
   ])("classifies %s", (_name, failure, expected) => {
-    expect(classifySendFailure(failure, { channelName: "design" })).toEqual(expected);
+    expect(classifySendFailure(failure)).toEqual(expected);
   });
 
-  it("reads a 403 in a conversation as its other person having left", () => {
-    expect(
-      classifySendFailure(new WorkspaceActionNotAllowed({ message: "" }), {
-        channelName: rememberedConversationName("Linus"),
-      }),
-    ).toEqual({ kind: "refused", problem: "person-left", gone: undefined });
+  it("decides by the answer alone, never by the name the queue kept", () => {
+    // A conversation's message refused as a channel's would be, and one
+    // whose name was never known refused as a person who left.
+    expect(classifySendFailure(new WorkspaceActionNotAllowed({ message: "" }))).toEqual({
+      kind: "refused",
+      problem: "not-in-channel",
+      gone: undefined,
+    });
+    expect(classifySendFailure(new ConversationPersonGone({ message: "" }))).toEqual({
+      kind: "refused",
+      problem: "person-left",
+      gone: undefined,
+    });
   });
 });
 

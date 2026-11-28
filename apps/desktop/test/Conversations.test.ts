@@ -19,6 +19,7 @@ import {
   ada,
   grace,
   makeWorld,
+  requestUrl,
   sealForTest,
   settle,
   type TestUser,
@@ -135,6 +136,27 @@ const requestsTo = (world: TestWorld, method: string, path: string) =>
 
 const textsOf = (view: MessagesViewEncoded) =>
   view.channel?.messages.map((message) => message.text);
+
+/** Waits until the fake server holds `text` as the newest message of `channelId`. */
+const waitUntilSent = (
+  messageRoutes: ReturnType<typeof adaWorld>["messageRoutes"],
+  channelId: string,
+  text: string,
+) =>
+  Effect.gen(function* () {
+    for (
+      let tries = 0;
+      tries < 200 && messageRoutes.messagesOf(channelId).at(-1)?.text !== text;
+      tries += 1
+    ) {
+      yield* settle;
+    }
+    assert.strictEqual(
+      messageRoutes.messagesOf(channelId).at(-1)?.text,
+      text,
+      "The message was never sent.",
+    );
+  });
 
 /** Selects `channelId` and waits until its messages loaded. */
 const open = (engine: string, channelId: string) =>
@@ -310,6 +332,49 @@ describe("Starting a conversation", () => {
       assert.deepStrictEqual(titlesOf(after), titlesOf(before));
       assert.strictEqual(after.workspace?.selectedChannelId, before.workspace?.selectedChannelId);
     }),
+  );
+
+  it.effect(
+    "says the person left, not that the server is unreachable, and loads the people again",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, workspace, withGrace } = adaWorld();
+        const candidatesPath = `/api/workspaces/${engine}/conversation-candidates`;
+        const [started, added, before, after] = yield* run(
+          world,
+          Effect.gen(function* () {
+            const channels = yield* Channels;
+            yield* channels.loadConversationCandidates(ada.id, engine);
+            const loadsBefore = requestsTo(world, "GET", candidatesPath).length;
+            // Alan and Linus left after the picker was loaded.
+            workspace.roles.delete(alan.id);
+            workspace.roles.delete(linus.id);
+            yield* channels.startConversation(ada.id, engine, [alan.id]);
+            const afterStart = yield* channels.view;
+            const outcome = yield* channels.addConversationPeople(
+              ada.id,
+              engine,
+              withGrace.id,
+              [linus.id],
+              null,
+            );
+            return [
+              afterStart,
+              [outcome, (yield* channels.view).notice] as const,
+              loadsBefore,
+              requestsTo(world, "GET", candidatesPath).length,
+            ] as const;
+          }),
+        );
+        assert.strictEqual(started.notice, notices.personGone);
+        assert.notInclude(titlesOf(started), "Alan");
+        assert.deepStrictEqual(added, ["refused", notices.personGone]);
+        assert.isAtLeast(after - before, 2);
+        assert.notInclude(
+          (started.workspace?.candidates?.people ?? []).map((person) => person.userId),
+          alan.id,
+        );
+      }),
   );
 
   it.effect("says plainly that it needs a connection, offline, and keeps nothing for later", () =>
@@ -598,29 +663,64 @@ describe("Hiding a conversation", () => {
     }),
   );
 
-  it.effect("waits while the conversation holds unsent messages, and says why", () =>
+  it.effect(
+    "hides one that holds unsent messages, which send by themselves and bring it back",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, withGrace, messageRoutes } = adaWorld();
+        const [hidden, queued, back] = yield* run(
+          world,
+          Effect.gen(function* () {
+            const channels = yield* Channels;
+            const messages = yield* Messages;
+            const cache = yield* Cache;
+            yield* open(engine, withGrace.id);
+            world.server.mode = "down";
+            yield* messages.send(ada.id, engine, withGrace.id, "Waiting here");
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+            world.server.mode = "up";
+            yield* channels.hideConversation(ada.id, engine, withGrace.id);
+            const afterHide = yield* channels.view;
+            const waiting = (yield* cache.unsentMessages(ada.id)).map((entry) => entry.status);
+            yield* TestClock.adjust(firstSendRetryPause);
+            yield* waitUntilSent(messageRoutes, withGrace.id, "Waiting here");
+            // The live notice of the message, for a channel the list lacks.
+            yield* channels.refresh;
+            return [afterHide, waiting, yield* channels.view] as const;
+          }),
+        );
+        assert.isNull(hidden.notice);
+        assert.notInclude(titlesOf(hidden), "Grace");
+        assert.deepStrictEqual(queued, ["waiting"]);
+        assert.include(titlesOf(back), "Grace");
+      }),
+  );
+
+  it.effect("ignores a late hide answer: the list loaded after it decides", () =>
     Effect.gen(function* () {
-      const { world, engine, withGrace } = adaWorld();
+      const { world, engine, withGrace, messageRoutes } = adaWorld();
+      const hidePath = `/api/workspaces/${engine}/conversations/${withGrace.id}/hide`;
       const view = yield* run(
         world,
         Effect.gen(function* () {
           const channels = yield* Channels;
-          const messages = yield* Messages;
-          yield* open(engine, withGrace.id);
-          world.server.mode = "down";
-          yield* messages.send(ada.id, engine, withGrace.id, "Waiting here");
-          world.server.mode = "up";
+          const answering = world.server.answer;
+          world.server.answer = async (input, init) => {
+            const answer = await answering(input, init);
+            if (init?.method === "POST" && requestUrl(input).pathname === hidePath) {
+              // Grace writes before the hide's answer arrives: the answer's
+              // list, without the conversation, is older than the next one.
+              messageRoutes.post(withGrace, grace, "Before your answer");
+            }
+            return answer;
+          };
           yield* channels.hideConversation(ada.id, engine, withGrace.id);
+          world.server.answer = answering;
           return yield* channels.view;
         }),
       );
-      assert.strictEqual(view.notice, notices.sendOrDeleteFirst);
+      assert.isNull(view.notice);
       assert.include(titlesOf(view), "Grace");
-      assert.strictEqual(
-        requestsTo(world, "POST", `/api/workspaces/${engine}/conversations/${withGrace.id}/hide`)
-          .length,
-        0,
-      );
     }),
   );
 
@@ -757,45 +857,50 @@ describe("Messages in a conversation", () => {
       }),
   );
 
-  it.effect("marks its unsent messages gone when a list leaves it out, and back when listed", () =>
-    Effect.gen(function* () {
-      const { world, engine, withGrace, messageRoutes } = adaWorld();
-      const [gone, back] = yield* run(
-        world,
-        Effect.gen(function* () {
-          const messages = yield* Messages;
-          const channels = yield* Channels;
-          yield* open(engine, withGrace.id);
-          world.server.mode = "down";
-          yield* messages.send(ada.id, engine, withGrace.id, "Kept for later");
-          yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
-          world.server.mode = "up";
-          // Hidden on another computer meanwhile, but only after this
-          // message was queued, so it can only be marked gone.
-          withGrace.hiddenAfter.set(ada.id, 1);
-          // Sends keep waiting meanwhile (the server says it is busy), so
-          // only the list decides.
-          const answering = world.server.answer;
-          world.server.answer = async (input, init) =>
-            init?.method === "POST" ? new Response(null, { status: 503 }) : answering(input, init);
-          yield* channels.refresh;
-          const first = yield* waitForMessages((view) => view.goneUnsent.length === 1);
-          messageRoutes.post(withGrace, grace, "Back again");
-          yield* channels.refresh;
-          const again = yield* waitForMessages((view) => view.goneUnsent.length === 0);
-          world.server.answer = answering;
-          return [first, again] as const;
-        }),
-      );
-      assert.deepStrictEqual(
-        gone.goneUnsent.map((row) => [row.text, row.channelName]),
-        [["Kept for later", "@Grace"]],
-      );
-      assert.deepStrictEqual(
-        back.unsentCounts.map((count) => [count.channelId, count.notSent, count.gone]),
-        [[withGrace.id, 1, 0]],
-      );
-    }),
+  it.effect(
+    "keeps its unsent messages waiting when it is hidden on another computer, sends them, and it comes back",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, withGrace, messageRoutes } = adaWorld();
+        const [listedWithout, waiting, back] = yield* run(
+          world,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            const channels = yield* Channels;
+            const cache = yield* Cache;
+            yield* open(engine, withGrace.id);
+            world.server.mode = "down";
+            yield* messages.send(ada.id, engine, withGrace.id, "Kept for later");
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+            world.server.mode = "up";
+            // Hidden on another computer meanwhile, after this message was
+            // queued; sends keep waiting (the server says it is busy), so
+            // only the list decides.
+            withGrace.hiddenAfter.set(ada.id, 1);
+            const answering = world.server.answer;
+            world.server.answer = async (input, init) =>
+              init?.method === "POST"
+                ? new Response(null, { status: 503 })
+                : answering(input, init);
+            yield* channels.refresh;
+            const without = yield* channels.view;
+            const statuses = (yield* cache.unsentMessages(ada.id)).map((entry) => [
+              entry.status,
+              entry.problem,
+            ]);
+            // Back online: it sends by itself, which brings the
+            // conversation back for the list's next load.
+            world.server.answer = answering;
+            yield* TestClock.adjust(firstSendRetryPause * 2);
+            yield* waitUntilSent(messageRoutes, withGrace.id, "Kept for later");
+            yield* channels.refresh;
+            return [without, statuses, yield* channels.view] as const;
+          }),
+        );
+        assert.notInclude(titlesOf(listedWithout), "Grace");
+        assert.deepStrictEqual(waiting, [["waiting", null]]);
+        assert.include(titlesOf(back), "Grace");
+      }),
   );
 
   it.effect("never logs a message's text or a person's name", () =>

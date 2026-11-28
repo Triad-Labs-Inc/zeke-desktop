@@ -180,9 +180,11 @@ describe("ChannelList and ChannelMemberList", () => {
               },
             ],
             lastEntryAt: "2026-11-27T10:00:00.000Z",
+            isNotes: false,
           },
-          { _tag: "Conversation", id: channelId, people: [], lastEntryAt: null },
+          { _tag: "Conversation", id: channelId, people: [], lastEntryAt: null, isNotes: true },
         ],
+        unlistedConversationIds: [channelId],
       } as const;
       const list = yield* Schema.decodeEffect(ChannelList)(channels);
       assert.strictEqual(list.channels[0]?.visibility, "public");

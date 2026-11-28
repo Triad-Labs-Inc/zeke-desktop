@@ -7,7 +7,6 @@ import {
   ChangeMemberRequest,
   Channel,
   ChannelList,
-  PublicChannelList,
   ChannelMemberList,
   channelMemberPath,
   channelMembersPath,
@@ -18,6 +17,7 @@ import {
   conversationCandidatesPath,
   type ConversationHistory,
   conversationPeoplePath,
+  ConversationPersonGone,
   conversationsPath,
   CreateChannelRequest,
   CreatedInvite,
@@ -52,6 +52,7 @@ import {
   channelMessagesPath,
   NotSignedIn,
   OpenedConversation,
+  PublicChannelList,
   publicChannelsPath,
   type RefusalTag,
   refusalStatuses,
@@ -199,19 +200,29 @@ export type MembersCallFailure =
 /**
  * Every way a call on a workspace's channels can fail: a workspace call's
  * failures, the channel or the person not being there, a name that another
- * channel has, and a request the app could not encode.
+ * channel has, a message in a one-to-one whose other person left, and a
+ * request the app could not encode.
  */
 export type ChannelsCallFailure =
-  WorkspaceCallFailure | ChannelNotFound | MemberNotFound | ChannelNameTaken | RequestNotEncoded;
+  | WorkspaceCallFailure
+  | ChannelNotFound
+  | MemberNotFound
+  | ChannelNameTaken
+  | ConversationPersonGone
+  | RequestNotEncoded;
 
 /**
  * The sentence our server sent with a `WorkspaceActionNotAllowed`, when it
  * sent one: the conversation rules say why in plain words for people ("A
  * conversation holds at most 9 people."), which the window shows as it is.
  * `undefined` for a refusal without one; the caller then uses its own.
+ *
+ * The refusals this module makes carry the server's sentence in `message`
+ * only when they read one from the answer (`withSentence`), and an empty
+ * `message` otherwise, which no answer of our server has.
  */
 export const refusalSentence = (failure: WorkspaceActionNotAllowed) =>
-  failure === notAllowed ? undefined : failure.message;
+  failure.message === "" ? undefined : failure.message;
 
 /** Every way previewing an invite code can fail. It needs no sign-in. */
 export type InvitePreviewFailure = InviteNotFound | ServerUnreachable;
@@ -562,12 +573,16 @@ const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
  * can answer, and a refusal fails with the one whose tag is in its body
  * (see `failureFor`).
  */
-const notAllowed = new WorkspaceActionNotAllowed({ message: "Not allowed." });
+// Without the server's sentence: see `refusalSentence`.
+const notAllowed = new WorkspaceActionNotAllowed({ message: "" });
 const invalidRequest = new InvalidWorkspaceRequest({ message: "Not a valid request." });
 const noSuchWorkspace = new WorkspaceNotFound({ message: "No such workspace." });
 const noSuchMember = new MemberNotFound({ message: "No such member." });
 const noSuchInvite = new InviteNotFound({ message: "No such invite." });
 const noSuchChannel = new ChannelNotFound({ message: "No such channel." });
+
+/** Only a send answers it: the other person of a one-to-one left the workspace. */
+const personGone = new ConversationPersonGone({ message: "This person left." });
 
 /** Only creating and renaming a channel answer it: another channel has the name. */
 const nameTaken = new ChannelNameTaken({ message: "Another channel has this name." });
@@ -639,7 +654,7 @@ const RefusalMessageBody = Schema.Struct({
  * `refusalSentence`).
  */
 const withSentence = <Failure>(refusal: Failure, body: unknown) => {
-  if (refusal !== notAllowed) {
+  if (!(refusal instanceof WorkspaceActionNotAllowed)) {
     return refusal;
   }
   const sentence = Schema.decodeUnknownOption(RefusalMessageBody)(body);
@@ -1015,7 +1030,7 @@ const makeServerApi = ({
         return yield* sendReadingRefusals(
           channelMessagesPath(workspaceId, channelId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace, noSuchChannel],
+          [noSuchWorkspace, noSuchChannel, personGone],
           decodeMessageSent,
         );
       }),
@@ -1066,7 +1081,8 @@ const makeServerApi = ({
         return yield* sendReadingRefusals(
           findConversationPath(workspaceId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace],
+          // `MemberNotFound`: someone named is no longer an active member.
+          [noSuchWorkspace, noSuchMember],
           decodeFoundConversation,
         );
       }),
@@ -1077,7 +1093,7 @@ const makeServerApi = ({
         return yield* sendReadingRefusals(
           conversationsPath(workspaceId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace],
+          [noSuchWorkspace, noSuchMember],
           decodeOpenedConversation,
         );
       }),
@@ -1088,7 +1104,7 @@ const makeServerApi = ({
         return yield* sendReadingRefusals(
           conversationPeoplePath(workspaceId, channelId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace, noSuchChannel],
+          [noSuchWorkspace, noSuchChannel, noSuchMember],
           decodeOpenedConversation,
         );
       }),

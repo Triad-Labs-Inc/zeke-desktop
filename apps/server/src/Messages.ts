@@ -5,6 +5,7 @@ import {
   type Database,
   listChannelSequences,
   listMessagesAfter,
+  listUnlistedConversationIds,
   listMessagesBefore,
   sendMessage,
   type SentMessage,
@@ -12,6 +13,7 @@ import {
 } from "@zeke/db";
 import {
   type ChannelNotFound,
+  ConversationPersonGone,
   WorkspaceActionNotAllowed,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
@@ -32,9 +34,15 @@ const joinChannelFirst = new WorkspaceActionNotAllowed({
  * in the workspace. It says only what the conversation itself shows: that
  * person is listed as no longer in the workspace.
  */
-const partnerGone = new WorkspaceActionNotAllowed({
+const personGone = new ConversationPersonGone({
   message: "This person is no longer in the workspace.",
 });
+
+/** What `listSequences` answers: see `ChannelSequences` in `@zeke/shared`. */
+export interface SequencesOfMember {
+  readonly channels: ReadonlyArray<ChannelSequenceOfMember>;
+  readonly unlistedConversationIds: ReadonlyArray<string>;
+}
 
 /**
  * Messages in a channel. The routes in `messageRoutes.ts` use this service
@@ -50,13 +58,14 @@ export class Messages extends Context.Service<
     /**
      * Saves a message, or answers the one this person already sent in this
      * channel with the same `clientMessageId`. Someone who sees the channel
-     * but is not in it gets 403 `WorkspaceActionNotAllowed`, and so does a
-     * message in a one-to-one whose other person left the workspace.
+     * but is not in it gets 403 `WorkspaceActionNotAllowed`, and a message
+     * in a one-to-one whose other person left the workspace 403
+     * `ConversationPersonGone`.
      */
     readonly send: (
       access: ChannelAccess,
       input: { readonly clientMessageId: string; readonly text: string },
-    ) => Effect.Effect<SentMessage, ChannelWriteFailure>;
+    ) => Effect.Effect<SentMessage, ChannelWriteFailure | ConversationPersonGone>;
 
     /** The page just before sequence `before`, or the newest page. */
     readonly listBefore: (
@@ -70,10 +79,14 @@ export class Messages extends Context.Service<
       input: { readonly after: number; readonly limit: number },
     ) => Effect.Effect<ChannelMessagePage, ChannelNotFound | WorkspacesUnavailable>;
 
-    /** The latest sequence of each channel the member is in. */
+    /**
+     * The latest sequence of each channel the member is in and each
+     * conversation in their list, then the conversations they can reach
+     * that are not listed.
+     */
     readonly listSequences: (
       member: WorkspaceMember,
-    ) => Effect.Effect<ReadonlyArray<ChannelSequenceOfMember>, WorkspacesUnavailable>;
+    ) => Effect.Effect<SequencesOfMember, WorkspacesUnavailable>;
   }
 >()("@zeke/server/Messages") {
   /**
@@ -102,7 +115,7 @@ export class Messages extends Context.Service<
           Effect.catchTags({
             ...channelFailures,
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
-            ConversationPartnerGone: () => Effect.fail(partnerGone),
+            ConversationPartnerGone: () => Effect.fail(personGone),
           }),
         ),
 
@@ -113,7 +126,16 @@ export class Messages extends Context.Service<
         run(listMessagesAfter(access, input)).pipe(Effect.catchTags(readFailures)),
 
       listSequences: (member) =>
-        run(listChannelSequences(member)).pipe(Effect.catchTags(databaseFailures)),
+        run(
+          Effect.gen(function* () {
+            const channels = yield* listChannelSequences(member);
+            const unlistedConversationIds = yield* listUnlistedConversationIds(
+              member,
+              channels.map((channel) => channel.channelId),
+            );
+            return { channels, unlistedConversationIds };
+          }),
+        ).pipe(Effect.catchTags(databaseFailures)),
     });
   };
 }

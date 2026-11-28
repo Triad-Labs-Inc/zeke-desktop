@@ -6,7 +6,8 @@ import { peopleKey } from "./workspaces.ts";
  * The one rule for which conversations show in a person's list, shared by
  * `listConversationsOf` in `conversations.ts` and `listChannelSequences` in
  * `messages.ts`, so the desktop app keeps a copy of exactly the
- * conversations it lists.
+ * conversations it lists; and the rule for which ones the person's routing
+ * note names (`routingNotes.ts`).
  *
  * A conversation shows for a person when it is their notes, or when its
  * latest sequence is greater than their `hidden_after_sequence`:
@@ -19,6 +20,15 @@ import { peopleKey } from "./workspaces.ts";
  *
  * Both are SQL conditions over a query that joins `channels` and the
  * person's own `conversation_people` row.
+ */
+
+/**
+ * A routing note names a conversation the person can reach when they
+ * opened it themselves (-1) or when it has at least one entry, hidden or
+ * not (its next message must reach them). An empty one someone else
+ * started is left out: anyone may start one naming anyone, and every name
+ * in a note rides in the live upgrade's header. Its first entry makes the
+ * send route read everyone's note again (`tellRooms.ts` in the server).
  */
 
 /**
@@ -43,3 +53,15 @@ export const isListedFor = (userId: string) =>
     sql`${channels.peopleKey} = ${peopleKey([userId])}`,
     sql`${latestSequenceOf(channels.workspaceId, channels.id)} > ${conversationPeople.hiddenAfterSequence}`,
   );
+
+/**
+ * Whether the conversation of the outer query's `channels` row is in the
+ * routing note of the person whose `conversation_people` row is joined (see
+ * the top of this file). Reads one row of the `(channel_id, sequence)`
+ * index.
+ */
+export const isRoutedTo = sql<boolean>`(${conversationPeople.hiddenAfterSequence} = -1 or exists (
+  select 1 from ${messages}
+  where ${messages.workspaceId} = ${channels.workspaceId}
+    and ${messages.channelId} = ${channels.id}
+))`;

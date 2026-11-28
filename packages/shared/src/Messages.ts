@@ -232,10 +232,12 @@ export type ChannelSequence = typeof ChannelSequence.Type;
  * is in and every conversation in their list, as `GET …/channels` lists
  * them, each with its latest sequence. Public channels they only see are
  * left out: the app keeps no copy of those, and reads one again when it is
- * opened.
+ * opened. `unlistedConversationIds` are as in `ChannelList`: reachable,
+ * out of the list, not lost.
  */
 export const ChannelSequences = Schema.TaggedStruct("ChannelSequences", {
   channels: Schema.Array(ChannelSequence),
+  unlistedConversationIds: Schema.Array(ChannelId),
 });
 
 export type ChannelSequences = typeof ChannelSequences.Type;

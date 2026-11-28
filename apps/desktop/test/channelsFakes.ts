@@ -110,6 +110,12 @@ export const conversationSentences = {
 
 const refusedWith = (message: string) => json(403, { _tag: "WorkspaceActionNotAllowed", message });
 
+/** The refusal of a conversation's set of people (see `setOf` below). */
+const refusalOf = (refused: "member-not-found" | "not-allowed") =>
+  refused === "member-not-found"
+    ? notFound("MemberNotFound")
+    : refusedWith(conversationSentences.notAllowed);
+
 const notAllowed = () => json(403, { _tag: "WorkspaceActionNotAllowed", message: "No." });
 const badRequest = () => json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
 const nameTaken = () => json(409, { _tag: "ChannelNameTaken", message: "Taken." });
@@ -249,7 +255,15 @@ export const installChannelRoutes = (server: FakeServer) => {
       );
   };
 
-  const conversationView = (workspace: FakeWorkspace, conversation: FakeChannel) => ({
+  /** Whether `conversation` is `userId`'s notes: its set of people is only them. */
+  const isNotesOf = (conversation: FakeChannel, userId: string) =>
+    conversation.people.length === 1 && conversation.people[0]?.id === userId;
+
+  const conversationView = (
+    workspace: FakeWorkspace,
+    conversation: FakeChannel,
+    viewerId: string,
+  ) => ({
     _tag: "Conversation",
     id: conversation.id,
     people: conversation.people.map((person) => ({
@@ -259,7 +273,21 @@ export const installChannelRoutes = (server: FakeServer) => {
       isInWorkspace: isActiveMember(workspace, person.id),
     })),
     lastEntryAt: hooks.lastEntryAtOf(conversation.id),
+    isNotes: isNotesOf(conversation, viewerId),
   });
+
+  /** The conversations `userId` can reach that their list leaves out (`listUnlistedConversationIds`). */
+  const unlistedFor = (workspace: FakeWorkspace, userId: string) =>
+    channels
+      .filter(
+        (channel) =>
+          channel.workspaceId === workspace.id &&
+          channel.kind === "conversation" &&
+          channel.members.has(userId) &&
+          !isListedFor(channel, userId),
+      )
+      .map((channel) => channel.id)
+      .toSorted();
 
   /** The workspace's "general", made on first use, with everyone who is always in it. */
   const generalOf = (workspace: FakeWorkspace) => {
@@ -302,8 +330,9 @@ export const installChannelRoutes = (server: FakeServer) => {
       .toSorted(inOrder)
       .map((channel) => channelView(workspace, channel, userId)),
     conversations: conversationsFor(workspace, userId).map((conversation) =>
-      conversationView(workspace, conversation),
+      conversationView(workspace, conversation, userId),
     ),
+    unlistedConversationIds: unlistedFor(workspace, userId),
   });
 
   /** The channels and conversations `GET channel-sequences` lists for `userId`. */
@@ -312,13 +341,30 @@ export const installChannelRoutes = (server: FakeServer) => {
     ...conversationsFor(workspace, userId),
   ];
 
-  /** The other people of a request, with the actor first, if every one is an active member. */
-  const setOf = (workspace: FakeWorkspace, actor: TestUser, userIds: ReadonlyArray<string>) => {
+  /**
+   * The set of a request, with the actor first, as the server decides it
+   * (`conversations.ts`): a conversation of the set that the actor can
+   * reach opens whatever the rules say now; otherwise someone named who is
+   * not an active member is `member-not-found`, and a set the rule refuses
+   * `not-allowed`.
+   */
+  const setOf = (
+    workspace: FakeWorkspace,
+    actor: TestUser,
+    userIds: ReadonlyArray<string>,
+  ): ReadonlyArray<TestUser> | "member-not-found" | "not-allowed" => {
+    const existing = conversationWith(workspace.id, [
+      actor.id,
+      ...userIds.filter((userId) => userId !== actor.id),
+    ]);
+    if (existing?.members.has(actor.id) === true) {
+      return [actor, ...existing.people.filter((person) => person.id !== actor.id)];
+    }
     const people = [actor];
     for (const userId of userIds) {
       const person = workspace.people.get(userId);
       if (userId === actor.id || person === undefined || !isActiveMember(workspace, userId)) {
-        return undefined;
+        return "member-not-found";
       }
       people.push(person);
     }
@@ -331,7 +377,7 @@ export const installChannelRoutes = (server: FakeServer) => {
           .map((channel) => channel.id),
       })),
     );
-    return allowed ? people : undefined;
+    return allowed ? people : "not-allowed";
   };
 
   const conversationRoute = (
@@ -350,7 +396,9 @@ export const installChannelRoutes = (server: FakeServer) => {
         people: [...workspace.people.values()]
           .filter(
             (person) =>
-              person.id !== actor.id && setOf(workspace, actor, [person.id]) !== undefined,
+              person.id !== actor.id &&
+              isActiveMember(workspace, person.id) &&
+              typeof setOf(workspace, actor, [person.id]) !== "string",
           )
           .toSorted((left, right) => left.name.localeCompare(right.name))
           .map((person) => ({
@@ -370,7 +418,7 @@ export const installChannelRoutes = (server: FakeServer) => {
       const request = saysJson ? decodeBody(StartConversationRequest, body) : Option.none();
       if (Option.isNone(request)) return badRequest();
       const people = setOf(workspace, actor, request.value.userIds);
-      if (people === undefined) return refusedWith(conversationSentences.notAllowed);
+      if (typeof people === "string") return refusalOf(people);
       if (item === "find") {
         const found = conversationWith(
           workspace.id,
@@ -378,13 +426,13 @@ export const installChannelRoutes = (server: FakeServer) => {
         );
         return json(200, {
           _tag: "FoundConversation",
-          conversation: found === undefined ? null : conversationView(workspace, found),
+          conversation: found === undefined ? null : conversationView(workspace, found, actor.id),
         });
       }
       const opened = addConversation(workspace.id, people, actor);
       return json(200, {
         _tag: "OpenedConversation",
-        conversation: conversationView(workspace, opened.conversation),
+        conversation: conversationView(workspace, opened.conversation, actor.id),
         created: opened.created,
       });
     }
@@ -398,7 +446,7 @@ export const installChannelRoutes = (server: FakeServer) => {
     if (conversation === undefined) return notFound("ChannelNotFound");
     if (action === "hide") {
       if (!saysJson) return badRequest();
-      if (!canHideConversation({ peopleCount: conversation.people.length })) {
+      if (!canHideConversation({ isNotes: isNotesOf(conversation, actor.id) })) {
         return refusedWith(conversationSentences.notesStayListed);
       }
       conversation.hiddenAfter.set(actor.id, hooks.latestOf(conversation.id));
@@ -407,14 +455,14 @@ export const installChannelRoutes = (server: FakeServer) => {
     if (action === "people") {
       const request = saysJson ? decodeBody(AddConversationPeopleRequest, body) : Option.none();
       if (Option.isNone(request)) return badRequest();
-      if (!canAddPeopleToConversation({ peopleCount: conversation.people.length })) {
+      if (!canAddPeopleToConversation({ isNotes: isNotesOf(conversation, actor.id) })) {
         return refusedWith(conversationSentences.notesAreYours);
       }
       const others = conversation.people
         .filter((person) => person.id !== actor.id)
         .map((person) => person.id);
       const people = setOf(workspace, actor, [...new Set([...others, ...request.value.userIds])]);
-      if (people === undefined) return refusedWith(conversationSentences.notAllowed);
+      if (typeof people === "string") return refusalOf(people);
       const opened = addConversation(workspace.id, people, actor);
       if (opened.created) {
         hooks.peopleAdded({
@@ -429,7 +477,7 @@ export const installChannelRoutes = (server: FakeServer) => {
       }
       return json(200, {
         _tag: "OpenedConversation",
-        conversation: conversationView(workspace, opened.conversation),
+        conversation: conversationView(workspace, opened.conversation, actor.id),
         created: opened.created,
       });
     }
@@ -621,6 +669,7 @@ export const installChannelRoutes = (server: FakeServer) => {
     notesOf,
     isListedFor,
     listedFor,
+    unlistedFor,
     hooks,
   };
 };

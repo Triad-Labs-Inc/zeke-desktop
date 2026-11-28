@@ -9,7 +9,10 @@ import {
   channelMessagesPath,
   ChannelNotFound,
   channelPath,
+  ChannelSequences,
+  channelSequencesPath,
   ConversationCandidateList,
+  ConversationPersonGone,
   conversationCandidatesPath,
   conversationHistoryCopyLimit,
   conversationPeoplePath,
@@ -162,18 +165,26 @@ describe("the conversation routes", () => {
             ],
           );
           assert.isNull(started.conversation.lastEntryAt);
-          // The room gets both notes, but only Ada's list changed.
+          assert.isFalse(started.conversation.isNotes);
+          assert.deepStrictEqual(
+            (yield* listOf(team, team.ada)).conversations.map((entry) => entry.isNotes),
+            [true, false],
+          );
+          // Only Ada's note and list changed: Linus's change with its first entry.
           const startTold = takeTold(team);
           assert.strictEqual(startTold.length, 1);
           const refreshed = startTold[0];
           assert.strictEqual(refreshed?.kind, "NotesRefreshed");
           if (refreshed?.kind === "NotesRefreshed") {
             assert.deepStrictEqual(refreshed.channelsChangedFor, [team.ada.user.id]);
+            assert.deepStrictEqual(
+              refreshed.read?.notes.map((note) => note.userId),
+              [team.ada.user.id],
+            );
             for (const note of refreshed.read?.notes ?? []) {
               assert.include(note.conversationIds, pair);
               assert.notInclude(note.channelIds, pair);
             }
-            assert.strictEqual(refreshed.read?.notes.length, 2);
           }
           assert.deepStrictEqual(yield* conversationIdsOf(team, team.ada), [adasNotes, pair]);
           assert.deepStrictEqual(yield* conversationIdsOf(team, team.linus), [linussNotes]);
@@ -185,17 +196,17 @@ describe("the conversation routes", () => {
             );
           }
 
-          // Opening it again creates nothing and tells only Ada.
+          // Opening it creates nothing and tells only Linus, with his note.
           const again = yield* start(team, team.linus, [team.ada.user.id, team.linus.user.id]);
           assert.deepStrictEqual([again.conversation.id, again.created], [pair, false]);
-          assert.deepStrictEqual(takeTold(team), [
-            {
-              kind: "ChannelsChanged",
-              userIds: [team.linus.user.id],
-              inChannel: null,
-              isPublic: false,
-            },
-          ]);
+          const againTold = takeTold(team);
+          assert.strictEqual(againTold.length, 1);
+          const opened = againTold[0];
+          assert.strictEqual(opened?.kind, "NotesRefreshed");
+          if (opened?.kind === "NotesRefreshed") {
+            assert.deepStrictEqual(opened.channelsChangedFor, [team.linus.user.id]);
+            assert.include(opened.read?.notes[0]?.conversationIds ?? [], pair);
+          }
           const found = yield* expectJson(
             yield* team.fetch(
               findConversationPath(team.workspaceId),
@@ -213,9 +224,10 @@ describe("the conversation routes", () => {
             MessageSent,
           );
           assert.isNull(sent.message.event);
-          assert.deepStrictEqual(takeTold(team), [
-            { kind: "ChannelMessage", channelId: pair, sequence: 1, isPublic: false },
-          ]);
+          assert.deepStrictEqual(
+            takeTold(team).map((command) => command.kind),
+            ["ChannelMessage", "NotesRefreshed"],
+          );
           yield* expectJson(yield* send(team, team.linus, pair, "hi"), 200, MessageSent);
           const members = yield* expectJson(
             yield* read(team, team.linus, channelMembersPath(team.workspaceId, pair)),
@@ -278,10 +290,14 @@ describe("the conversation routes", () => {
             OpenedConversation,
           );
           assert.deepStrictEqual([retried.conversation.id, retried.created], [trio, false]);
+          const retriedTold = takeTold(team);
           assert.deepStrictEqual(
-            takeTold(team).map((command) => command.kind),
-            ["ChannelsChanged"],
+            retriedTold.map((command) => command.kind),
+            ["NotesRefreshed"],
           );
+          if (retriedTold[0]?.kind === "NotesRefreshed") {
+            assert.deepStrictEqual(retriedTold[0].channelsChangedFor, [team.linus.user.id]);
+          }
 
           // Hiding: the answer is the person's list without it.
           const hidden = yield* expectJson(
@@ -363,6 +379,100 @@ describe("the conversation routes", () => {
             403,
             WorkspaceActionNotAllowed,
           );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "open an existing conversation whatever the guest rule says now, and list it as unlisted while hidden",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const withMary = yield* shareAChannelWithMary(team);
+          const pair = (yield* start(team, team.mary, [team.linus.user.id])).conversation.id;
+          yield* expectJson(yield* send(team, team.mary, pair, "hello"), 200, MessageSent);
+          const hidden = yield* expectJson(
+            yield* team.fetch(hideConversationPath(team.workspaceId, pair), {
+              method: "POST",
+              headers: jsonHeaders(team.linus.token),
+            }),
+            200,
+            ChannelList,
+          );
+          // Out of the list, but reachable: unlisted, in both answers.
+          assert.notInclude(
+            hidden.conversations.map((entry) => entry.id),
+            pair,
+          );
+          assert.deepStrictEqual(hidden.unlistedConversationIds, [pair]);
+          const sequences = yield* expectJson(
+            yield* read(team, team.linus, channelSequencesPath(team.workspaceId)),
+            200,
+            ChannelSequences,
+          );
+          assert.deepStrictEqual(sequences.unlistedConversationIds, [pair]);
+          assert.notInclude(
+            sequences.channels.map((entry) => entry.channelId),
+            pair,
+          );
+          assert.deepStrictEqual((yield* listOf(team, team.mary)).unlistedConversationIds, []);
+
+          yield* expectJson(
+            yield* team.fetch(channelMemberPath(team.workspaceId, withMary, team.mary.user.id), {
+              method: "DELETE",
+              headers: jsonHeaders(team.ada.token),
+            }),
+            200,
+            Schema.Unknown,
+          );
+          // Linus still finds, opens and is offered Mary: they have a one-to-one.
+          const found = yield* expectJson(
+            yield* team.fetch(
+              findConversationPath(team.workspaceId),
+              jsonRequest("POST", team.linus.token, { userIds: [team.mary.user.id] }),
+            ),
+            200,
+            FoundConversation,
+          );
+          assert.strictEqual(found.conversation?.id, pair);
+          const opened = yield* start(team, team.linus, [team.mary.user.id]);
+          assert.deepStrictEqual([opened.conversation.id, opened.created], [pair, false]);
+          assert.include(yield* conversationIdsOf(team, team.linus), pair);
+          const candidates = yield* expectJson(
+            yield* read(team, team.linus, conversationCandidatesPath(team.workspaceId)),
+            200,
+            ConversationCandidateList,
+          );
+          assert.include(
+            candidates.people.map((person) => person.name),
+            "Mary",
+          );
+          // A set with no conversation is refused, and Grace, outside the
+          // pair, gets the same refusal as for people who have none.
+          for (const [session, userIds] of [
+            [team.mary, [team.grace.user.id]],
+            [team.grace, [team.mary.user.id]],
+            [team.mary, [team.linus.user.id, team.ada.user.id]],
+          ] as const) {
+            const refusal = yield* expectJson(
+              yield* startRaw(team, session, userIds),
+              403,
+              WorkspaceActionNotAllowed,
+            );
+            assert.strictEqual(
+              refusal.message,
+              "You can't start a conversation with these people.",
+            );
+            yield* expectJson(
+              yield* team.fetch(
+                findConversationPath(team.workspaceId),
+                jsonRequest("POST", session.token, { userIds }),
+              ),
+              403,
+              WorkspaceActionNotAllowed,
+            );
+          }
         }),
       ),
     timeout,
@@ -484,6 +594,77 @@ describe("the conversation routes", () => {
   );
 });
 
+describe("the first entry of a conversation", () => {
+  it.live(
+    "tells every person's apps to reload their list, with notes that name it; later entries do not",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const pair = (yield* start(team, team.ada, [team.grace.user.id])).conversation.id;
+          takeTold(team);
+          const clientMessageId = crypto.randomUUID();
+          const first = () =>
+            team.fetch(
+              channelMessagesPath(team.workspaceId, pair),
+              jsonRequest("POST", team.ada.token, { clientMessageId, text: "hello" }),
+            );
+          yield* expectJson(yield* first(), 200, MessageSent);
+          const firstTold = takeTold(team);
+          assert.deepStrictEqual(firstTold[0], {
+            kind: "ChannelMessage",
+            channelId: pair,
+            sequence: 1,
+            isPublic: false,
+          });
+          const refreshed = firstTold[1];
+          assert.strictEqual(firstTold.length, 2);
+          assert.strictEqual(refreshed?.kind, "NotesRefreshed");
+          if (refreshed?.kind === "NotesRefreshed") {
+            // Grace never opened it: her note did not name it until now.
+            const everyone = [team.ada.user.id, team.grace.user.id].toSorted();
+            assert.deepStrictEqual([...refreshed.channelsChangedFor].toSorted(), everyone);
+            assert.deepStrictEqual(
+              refreshed.read?.notes.map((note) => note.userId),
+              everyone,
+            );
+            for (const note of refreshed.read?.notes ?? []) {
+              assert.include(note.conversationIds, pair);
+            }
+            assert.deepStrictEqual(refreshed.read?.withoutNote, []);
+            assert.isNull(refreshed.inChannel);
+          }
+          // A retry answered with the saved first message may tell it again.
+          yield* expectJson(yield* first(), 200, MessageSent);
+          assert.deepStrictEqual(
+            takeTold(team).map((command) => command.kind),
+            ["ChannelMessage", "NotesRefreshed"],
+          );
+          // A later entry refreshes no note.
+          yield* expectJson(yield* send(team, team.grace, pair, "hi"), 200, MessageSent);
+          assert.deepStrictEqual(takeTold(team), [
+            { kind: "ChannelMessage", channelId: pair, sequence: 2, isPublic: false },
+          ]);
+          // Nor does a channel's first message.
+          const channel = yield* expectJson(
+            yield* team.fetch(
+              workspaceChannelsPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, { name: "fresh", visibility: "public" }),
+            ),
+            200,
+            Channel,
+          );
+          takeTold(team);
+          yield* expectJson(yield* send(team, team.ada, channel.id, "first"), 200, MessageSent);
+          assert.deepStrictEqual(
+            takeTold(team).map((command) => command.kind),
+            ["ChannelMessage"],
+          );
+        }),
+      ),
+    timeout,
+  );
+});
+
 describe("a one-to-one with someone who left", () => {
   it.live(
     "refuses new messages, still reads, names them, and a group keeps writing",
@@ -505,7 +686,7 @@ describe("a one-to-one with someone who left", () => {
           const refused = yield* expectJson(
             yield* send(team, team.ada, pair, "after"),
             403,
-            WorkspaceActionNotAllowed,
+            ConversationPersonGone,
           );
           assert.strictEqual(refused.message, "This person is no longer in the workspace.");
           const page = yield* expectJson(

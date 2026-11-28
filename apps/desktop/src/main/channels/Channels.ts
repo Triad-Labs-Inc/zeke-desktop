@@ -17,7 +17,7 @@ import {
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
-import { Context, Effect, Layer, Option, Ref, Result, Semaphore } from "effect";
+import { Context, DateTime, Effect, Layer, Option, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import {
   describeFailure,
@@ -26,7 +26,6 @@ import {
   sessionNotices,
 } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
-import { isGone, isUnsentIn } from "../cache/unsentMessages.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import {
   type ChannelsCallFailure,
@@ -45,6 +44,7 @@ import {
   addChannel,
   addConversation,
   adoptViewedChannel,
+  bumpConversation,
   type ChannelOnScreen,
   channelNameOf,
   channelOnScreen,
@@ -59,10 +59,12 @@ import {
   fromChannel,
   fromChannelList,
   fromConversation,
+  hideConversationHere,
   isConversation,
   isListed,
   isOnScreen,
   isTarget,
+  type LoadedList,
   noChannels,
   placeNameOf,
   rememberChoice,
@@ -143,10 +145,6 @@ export const notices = {
   noLongerIn: (workspaceName: string) => `You are no longer in ${workspaceName}.`,
   startNeedsConnection:
     "Starting a conversation needs a connection. Try again when you are back online.",
-  sendOrDeleteFirst:
-    "This conversation has messages that were not sent yet. Send or delete them before hiding it.",
-  unsentNotChecked:
-    "Zeke could not check this conversation for messages that were not sent yet. Try again in a moment.",
 } as const;
 
 /**
@@ -315,9 +313,14 @@ const makeChannels = Effect.gen(function* () {
    * what the server answered last: after a load, a join or a leave.
    */
   const saveToCache = Effect.gen(function* () {
-    const { target, status, channels } = yield* Ref.get(state);
+    const { target, status, channels, unlistedConversationIds } = yield* Ref.get(state);
     if (target !== undefined && status === "loaded") {
-      yield* cache.saveChannels(target.accountId, target.workspaceId, channels);
+      yield* cache.saveChannels(
+        target.accountId,
+        target.workspaceId,
+        channels,
+        unlistedConversationIds,
+      );
     }
   });
 
@@ -360,7 +363,7 @@ const makeChannels = Effect.gen(function* () {
   const runAnyLoad = <A>(
     what: string,
     load: StartedChannelsLoad,
-    call: Effect.Effect<ReadonlyArray<A>, ChannelsCallFailure>,
+    call: Effect.Effect<LoadedList<A>, ChannelsCallFailure>,
     finish: (
       current: ChannelsState,
       load: number,
@@ -372,7 +375,7 @@ const makeChannels = Effect.gen(function* () {
       const answer = yield* call.pipe(Effect.result);
       if (Result.isSuccess(answer)) {
         yield* updateState((current) =>
-          finish(current, load.load, { kind: "loaded", list: answer.success }),
+          finish(current, load.load, { kind: "loaded", ...answer.success }),
         );
         return;
       }
@@ -431,7 +434,7 @@ const makeChannels = Effect.gen(function* () {
       started,
       server
         .listPublicChannels(started.token, started.workspaceId)
-        .pipe(Effect.map((answer) => answer.channels.map(fromChannel))),
+        .pipe(Effect.map((answer) => ({ list: answer.channels.map(fromChannel) }))),
       finishBrowseLoad,
     );
   });
@@ -447,7 +450,7 @@ const makeChannels = Effect.gen(function* () {
       started,
       server
         .listConversationCandidates(started.token, started.workspaceId)
-        .pipe(Effect.map((answer) => answer.people)),
+        .pipe(Effect.map((answer) => ({ list: answer.people }))),
       finishCandidatesLoad,
     );
   });
@@ -464,7 +467,7 @@ const makeChannels = Effect.gen(function* () {
         started,
         server
           .listChannelMembers(started.token, started.workspaceId, channelId)
-          .pipe(Effect.map((answer) => answer.members)),
+          .pipe(Effect.map((answer) => ({ list: answer.members }))),
         finishPeopleLoad,
         channelId,
       );
@@ -611,9 +614,13 @@ const makeChannels = Effect.gen(function* () {
       if (failure instanceof WorkspaceActionNotAllowed || failure instanceof MemberNotFound) {
         // Something on screen was out of date: the person's own role, their
         // channels, or the people of the channel the action named, who may
-        // have been removed from it or left the workspace meanwhile.
-        // Loading both again keeps a retry from failing the same way.
+        // have been removed from it or left the workspace meanwhile; for a
+        // conversation, someone picked who has left. Loading them again
+        // keeps a retry from failing the same way.
         yield* reload;
+        if (failure instanceof MemberNotFound && (yield* Ref.get(state)).candidates !== null) {
+          yield* reloadCandidates;
+        }
         // Each load waits for the server, and meanwhile the person may have
         // switched workspace or opened another channel's people. So the
         // state is read again after each: the people are loaded again only
@@ -855,7 +862,9 @@ const makeChannels = Effect.gen(function* () {
 
   /** Puts the person's whole list from an action's answer in place, if it still applies. */
   const applyList = (session: SignedInSession, workspaceId: string, answer: ChannelList) =>
-    applyAnswer(session, workspaceId, fromChannelList(answer, session.accountId), setChannels);
+    applyAnswer(session, workspaceId, fromChannelList(answer, session.accountId), (current, list) =>
+      setChannels(current, list.list, list.unlistedConversationIds),
+    );
 
   const join = (accountId: string, workspaceId: string, channelId: string) =>
     channelAction(
@@ -1021,7 +1030,7 @@ const makeChannels = Effect.gen(function* () {
         !isOnScreen(current, accountId, workspaceId) ||
         conversation === undefined ||
         conversation === null ||
-        !canAddPeopleToConversation({ peopleCount: conversation.people.length })
+        !canAddPeopleToConversation({ isNotes: conversation.isNotes })
       ) {
         yield* Effect.logWarning(
           "The window asked to add people to a conversation that is not on screen; nothing was done.",
@@ -1097,42 +1106,36 @@ const makeChannels = Effect.gen(function* () {
         !isOnScreen(current, accountId, workspaceId) ||
         conversation === undefined ||
         conversation === null ||
-        !canHideConversation({ peopleCount: conversation.people.length })
+        !canHideConversation({ isNotes: conversation.isNotes })
       ) {
         yield* Effect.logWarning(
           "The window asked to hide a conversation it may not hide; nothing was done.",
         );
         return;
       }
-      // A hidden conversation leaves the list, and a list that leaves a
-      // channel out marks its unsent messages gone. So hiding waits until
-      // the person has sent or deleted them, and until the queue could be
-      // read at all.
-      if (yield* cache.queueUnread(accountId)) {
-        yield* setNotice(notices.unsentNotChecked);
-        return;
-      }
-      const queued = (yield* cache.unsentMessages(accountId)).some(
-        (entry) => isUnsentIn(entry, workspaceId, channelId) && !isGone(entry),
-      );
-      if (queued) {
-        yield* setNotice(notices.sendOrDeleteFirst);
-        return;
-      }
+      // Its unsent messages need no care here: the server lists it as
+      // unlisted from now on, so they keep waiting and are sent by
+      // themselves, which brings it back (see `withChannelList`).
       yield* act(
         accountId,
         workspaceId,
         channelId,
         (token) => server.hideConversation(token, workspaceId, channelId),
-        // The answer no longer lists it, so the selection moves on by
-        // itself, as after leaving a channel, and saving it takes its
-        // messages out of the cache; its next message brings it back.
-        (session, answer) =>
+        // Out of the list here at once, so the selection moves on by
+        // itself, as after leaving a channel. The answer's own list is not
+        // applied: it can be older than a list loaded meanwhile (a message
+        // brought the conversation back), so the server's list comes from
+        // an ordinary load, which drops a late answer, and whose save
+        // takes the conversation's messages out of the cache.
+        (session) =>
           Effect.gen(function* () {
-            if (yield* applyList(session, workspaceId, answer)) {
-              yield* saveToCache;
-            } else if (yield* isCurrentSession(accounts, session)) {
-              yield* cache.forgetChannel({ accountId, workspaceId, channelId });
+            const started = yield* modifyState((latest) =>
+              isTarget(latest, workspaceId, session.token)
+                ? hideConversationHere(latest, channelId)
+                : ([undefined, latest] as const),
+            );
+            if (started !== undefined) {
+              yield* runLoad(started);
             }
           }),
         conversationWords,
@@ -1170,19 +1173,31 @@ const makeChannels = Effect.gen(function* () {
         ),
       ),
     follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
-    listChangedBy: (accountId, workspaceId, channelIds, options) =>
+    listChangedBy: (accountId, workspaceId, channelIds) =>
       Ref.get(state).pipe(
         Effect.map(
           (current) =>
             isOnScreen(current, accountId, workspaceId) &&
             channelIds.some(
               (channelId) =>
-                current.viewedChannel?.id !== channelId &&
-                (!isListed(current, channelId) ||
-                  (options.conversations && isConversation(current, channelId))),
+                current.viewedChannel?.id !== channelId && !isListed(current, channelId),
             ),
         ),
       ),
+    bumpConversation: (key, sequence) =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        // Told to the window only when it moved.
+        const bumped = yield* Ref.modify(state, (current) => {
+          const next = isOnScreen(current, key.accountId, key.workspaceId)
+            ? bumpConversation(current, key.channelId, sequence, now)
+            : current;
+          return [next !== current, next] as const;
+        });
+        if (bumped) {
+          yield* publish;
+        }
+      }),
     channelGone: channelRefused,
     workspaceGone: workspaceRefused,
     refresh,
@@ -1235,17 +1250,23 @@ export class Channels extends Context.Service<
      * For `Live`: whether a notice about `channelIds` in the account's
      * workspace means the person's list must load again, because one of
      * them is not in it (a conversation someone else started, or one
-     * hidden that got a new message), or, with `conversations`, is a
-     * conversation (the list orders them by their newest entry). Always
-     * `false` for a workspace that is not on screen, which loads its list
-     * when it is selected; a channel being viewed counts as listed.
+     * hidden that got a new message). Always `false` for a workspace that
+     * is not on screen, which loads its list when it is selected; a
+     * channel being viewed counts as listed.
      */
     listChangedBy(
       accountId: string,
       workspaceId: string,
       channelIds: ReadonlyArray<string>,
-      options: { readonly conversations: boolean },
     ): Effect.Effect<boolean>;
+    /**
+     * A conversation of the list got the entry `sequence` (a live notice,
+     * or the person's own send saved): it moves to the top of the
+     * conversations here, without a load (`bumpConversation` in
+     * `channelLists.ts`). Nothing for a channel, a conversation the list
+     * lacks (`listChangedBy` covers it), or a workspace not on screen.
+     */
+    bumpConversation(key: ChannelKey, sequence: number): Effect.Effect<void>;
     /**
      * The server answered `ChannelNotFound` to a call another service made
      * with `session` on a channel of the workspace on screen: the channel
@@ -1354,8 +1375,8 @@ export class Channels extends Context.Service<
     ): Effect.Effect<AddConversationPeopleOutcome>;
     /**
      * Hides a conversation from the person's list until its next message;
-     * the selection moves on. Never their notes; and not while it holds
-     * unsent messages, which the notice asks them to send or delete first.
+     * the selection moves on. Never their notes. Its unsent messages keep
+     * waiting, and sending one brings it back.
      */
     hideConversation(
       accountId: string,

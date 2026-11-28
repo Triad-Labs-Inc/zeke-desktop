@@ -54,9 +54,17 @@ export const hideConversationPath = (workspaceId: string, channelId: string) =>
 export const conversationCandidatesPath = (workspaceId: string) =>
   `${workspacePath(workspaceId)}/conversation-candidates`;
 
-/** User ids, each at most once, and at most `max` of them. */
-const distinctUserIds = (min: number, max: number) =>
-  Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(
+/**
+ * User ids of the `userId` Schema, each at most once, at least `min` and
+ * at most `max` of them: the people of a conversation request, as the
+ * server reads it and as the desktop main process reads the window's.
+ */
+export const distinctUserIds = <S extends Schema.Top & { readonly Type: string }>(
+  userId: S,
+  min: number,
+  max: number,
+) =>
+  Schema.Array(userId).check(
     Schema.isMinLength(min),
     Schema.isMaxLength(max),
     Schema.makeFilter((userIds: ReadonlyArray<string>) =>
@@ -70,7 +78,11 @@ const distinctUserIds = (min: number, max: number) =>
  * No one else (an empty list) means the person's notes.
  */
 export const StartConversationRequest = Schema.Struct({
-  userIds: distinctUserIds(0, conversationPeopleLimit - 1),
+  userIds: distinctUserIds(
+    Schema.String.check(Schema.isMinLength(1)),
+    0,
+    conversationPeopleLimit - 1,
+  ),
 });
 
 export type StartConversationRequest = typeof StartConversationRequest.Type;
@@ -91,7 +103,11 @@ export type ConversationHistory = typeof ConversationHistory.Type;
 
 /** The JSON body of `POST …/conversations/<channelId>/people`. */
 export const AddConversationPeopleRequest = Schema.Struct({
-  userIds: distinctUserIds(1, conversationPeopleLimit - 1),
+  userIds: distinctUserIds(
+    Schema.String.check(Schema.isMinLength(1)),
+    1,
+    conversationPeopleLimit - 1,
+  ),
   history: ConversationHistory,
 });
 
@@ -132,7 +148,8 @@ export type ConversationCandidate = typeof ConversationCandidate.Type;
  * `GET …/conversation-candidates`, by name: the active members, but the
  * signed-in person, they may message. A guest gets only the people who
  * share a channel with them; anyone else gets every non-guest and the
- * guests who share a channel with them.
+ * guests who share a channel with them; and everyone gets the people they
+ * already have a one-to-one with, which opens whatever the rule says now.
  */
 export const ConversationCandidateList = Schema.TaggedStruct("ConversationCandidateList", {
   people: Schema.Array(ConversationCandidate),

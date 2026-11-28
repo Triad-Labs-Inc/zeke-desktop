@@ -328,7 +328,7 @@ export type ChannelKind = (typeof channelKinds)[number];
  * A conversation (direct messages, `conversations.ts`) is a row of the kind
  * `conversation`: private, never general, with no name, and with a
  * `people_key` that names its fixed set of people (`peopleKey` in
- * `conversations.ts`). The unique index on `(workspace_id, people_key)` is
+ * `workspaces.ts`). The unique index on `(workspace_id, people_key)` is
  * what makes the same set of people always open the same conversation.
  * Being a channel row, its messages, sequences, live notices and the
  * channel check (`findChannelAccess`) work exactly as a private channel's.
@@ -431,7 +431,7 @@ export const channelMembers = pgTable(
  * person's access when they leave the workspace. This table deliberately
  * has no such foreign key: its rows stay, so the others still see who the
  * conversation was with, and so a person who rejoins gets their
- * conversations back (`restoreConversations` in `conversations.ts`).
+ * conversations back (`restoreConversations` in `workspaces.ts`).
  *
  * `hidden_after_sequence` is this person's own view of the list: the
  * conversation shows for them while its latest sequence is greater (see

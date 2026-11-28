@@ -35,7 +35,9 @@ import { tellMessageSent } from "./tellRooms.ts";
  * - `GET /api/workspaces/<id>/channel-sequences` (no channel in the path,
  *   no query): answers `ChannelSequences`, the latest sequence of each
  *   channel the person is in and each conversation in their list, so the
- *   desktop app learns which moved on in one request after a reconnect. It checks sign-in, then
+ *   desktop app learns which moved on in one request after a reconnect,
+ *   and the conversations out of their list that they can still reach
+ *   (`unlistedConversationIds`). It checks sign-in, then
  *   `Workspaces.memberOf`, so a person who is not a member, or a guest
  *   whose end date passed, gets the one `WorkspaceNotFound`.
  *
@@ -202,9 +204,13 @@ const listChannelSequences = (rawWorkspaceId: string) =>
     if (new URL(request.originalUrl).search !== "") {
       return yield* invalidSequencesRequest;
     }
-    const channels = yield* (yield* Messages).listSequences(member);
+    const sequences = yield* (yield* Messages).listSequences(member);
     return yield* encodeChannelSequences(
-      { _tag: "ChannelSequences", channels: [...channels] },
+      {
+        _tag: "ChannelSequences",
+        channels: [...sequences.channels],
+        unlistedConversationIds: [...sequences.unlistedConversationIds],
+      },
       privateResponse,
     );
   });

@@ -9,6 +9,7 @@ import {
   type ChannelsViewEncoded,
   ChannelVisibility,
   conversationPeopleLimit,
+  distinctUserIds,
   WorkspaceId,
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
@@ -50,14 +51,7 @@ const decodePerson = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, us
  * and at most the server's limit without the person. The server checks
  * the same again.
  */
-const otherPeople = (min: number) =>
-  Schema.Array(UserId).check(
-    Schema.isMinLength(min),
-    Schema.isMaxLength(conversationPeopleLimit - 1),
-    Schema.makeFilter((userIds: ReadonlyArray<string>) =>
-      new Set(userIds).size === userIds.length ? undefined : "Name each person once.",
-    ),
-  );
+const otherPeople = (min: number) => distinctUserIds(UserId, min, conversationPeopleLimit - 1);
 
 const decodeStart = Schema.decodeUnknownOption(
   Schema.Struct({ ...onWorkspace, userIds: otherPeople(0) }),

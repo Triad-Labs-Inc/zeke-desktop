@@ -68,11 +68,12 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *
  * - `ChannelMessage` → `Messages.channelAdvanced`, which notes how far the
  *   channel has got and fetches what is new in the channel on screen; and
- *   `Channels.refresh` when the channel is a conversation or one the
- *   person's list lacks (`Channels.listChangedBy`): a conversation reaches
- *   the list, or comes back to it after being hidden, only so. The
- *   catch-up after an open or a passed check does the same for a channel
- *   the server listed that the list lacks.
+ *   `Channels.refresh` when the person's list lacks the channel
+ *   (`Channels.listChangedBy`): a conversation reaches the list, or comes
+ *   back to it after being hidden, only so. A conversation of the list
+ *   moves to its top instead (`Channels.bumpConversation`), with no load.
+ *   The catch-up after an open or a passed check reloads the list for a
+ *   channel the server listed that the list lacks.
  * - `ChannelsChanged` → `Channels.refresh` and
  *   `Channels.refreshPeopleQuietly` (who is in the channel on screen may
  *   be what changed), for the selected workspace only; others load again
@@ -264,20 +265,19 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const reloadChannels = coalesced("channels", channels.refresh);
     /**
      * Loads the person's list again, quietly, when a notice about
-     * `channelIds` of `running`'s workspace says it changed
-     * (`Channels.listChangedBy`).
+     * `channelIds` of `running`'s workspace names one it lacks
+     * (`Channels.listChangedBy`). Answers whether it did.
      */
     const reloadChannelsIfChangedBy = (
       running: RunningConnection,
       channelIds: ReadonlyArray<string>,
-      options: { readonly conversations: boolean },
     ) =>
       Effect.gen(function* () {
-        if (
-          yield* channels.listChangedBy(running.accountId, running.workspaceId, channelIds, options)
-        ) {
+        if (yield* channels.listChangedBy(running.accountId, running.workspaceId, channelIds)) {
           yield* reloadChannels;
+          return true;
         }
+        return false;
       });
     const reloadChannelPeople = coalesced("channel people", channels.refreshPeopleQuietly);
     const reloadMembers = coalesced("members", members.refreshQuietly);
@@ -297,7 +297,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
             Effect.flatMap((listed) =>
               listed === undefined
                 ? Effect.void
-                : reloadChannelsIfChangedBy(running, listed, { conversations: false }),
+                : reloadChannelsIfChangedBy(running, listed).pipe(Effect.asVoid),
             ),
           ),
       );
@@ -423,17 +423,23 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       const key = channelOf(running, notice.channelId);
       // In the background, so the socket keeps being read meanwhile.
       // `Messages` notes the number for any channel, and fetches only for
-      // the one on screen. A message in a conversation, or in a channel the
-      // list lacks (a conversation someone else just started, or one the
-      // person hid), loads the list again: that is the only notice of it,
-      // and conversations are listed by their newest entry.
+      // the one on screen. A message in a channel the list lacks (a
+      // conversation someone else just started, or one the person hid)
+      // loads the list again: that is the only notice of it. One in a
+      // conversation of the list moves it to the top here, without a load
+      // (`Channels.bumpConversation`); the next load puts the server's
+      // order back.
       return Effect.forkIn(
         Effect.all(
           [
             messages
               .channelAdvanced(key, notice.sequence)
               .pipe(Effect.andThen(endTypingOfPosters(running, notice.channelId))),
-            reloadChannelsIfChangedBy(running, [notice.channelId], { conversations: true }),
+            reloadChannelsIfChangedBy(running, [notice.channelId]).pipe(
+              Effect.flatMap((reloaded) =>
+                reloaded ? Effect.void : channels.bumpConversation(key, notice.sequence),
+              ),
+            ),
           ],
           { concurrency: "unbounded", discard: true },
         ),

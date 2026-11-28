@@ -1,14 +1,22 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
   type DatabaseError,
   drizzleOf,
   inTransaction,
+  type Transaction,
   toDatabaseError,
 } from "./Database.ts";
 import type { ChannelAccess } from "./channels.ts";
-import { channelMembers, channels, type WorkspaceRole, workspaceMembers } from "./schema.ts";
+import { isRoutedTo } from "./conversationLists.ts";
+import {
+  channelMembers,
+  channels,
+  conversationPeople,
+  type WorkspaceRole,
+  workspaceMembers,
+} from "./schema.ts";
 import { activeMember, NotAWorkspaceMember, type WorkspaceMember } from "./workspaces.ts";
 
 /**
@@ -41,8 +49,10 @@ export interface RoutingNote {
   /** The channels (of the kind `channel`) the person is in. */
   readonly channelIds: ReadonlyArray<string>;
   /**
-   * The conversations the person can reach, hidden ones included, so the
-   * room routes a conversation's notices to them. Apart from
+   * The conversations the person can reach that they opened themselves or
+   * that have an entry, hidden ones included, so the room routes a
+   * conversation's notices to them (`isRoutedTo` in
+   * `conversationLists.ts`). Apart from
    * `channelIds` because the room lets a guest hear presence only about
    * people who share a channel with them, and a conversation must not
    * widen that.
@@ -63,27 +73,19 @@ export interface RoutingNotesRead {
   readonly notes: ReadonlyArray<RoutingNote>;
 }
 
+/** The user ids a notes read is for, read inside its transaction. */
+type ReadUserIds = (tx: Transaction) => Effect.Effect<ReadonlyArray<string>, DatabaseError>;
+
 /**
- * The notes of those of `userIds` who are active members of the workspace
- * `scope` belongs to (`activeMember`), in user id order. Anyone else (not a
- * member, removed, a guest whose end date passed, or an id with a NUL
- * character) is left out. `scope` is the acting person's `WorkspaceMember`
- * or `ChannelAccess`: it proves the workspace was checked, so a bare
- * workspace id never reaches this read (AGENTS.md design decision 1).
- *
- * The reads run in one read-only transaction at repeatable read, which
- * takes its snapshot at its first statement. That statement reads the
- * clock, so `readAtMicros` is no later than the snapshot: whatever
- * committed before it is in the notes.
+ * The notes of the people `readUserIds` names who are active members of
+ * the workspace `scope` belongs to, in user id order, read in one
+ * read-only transaction at repeatable read, which takes its snapshot at
+ * its first statement. That statement reads the clock, so `readAtMicros`
+ * is no later than the snapshot: whatever committed before it is in the
+ * notes.
  */
-export const listRoutingNotes = (
-  scope: WorkspaceMember | ChannelAccess,
-  userIds: ReadonlyArray<string>,
-): Effect.Effect<RoutingNotesRead, DatabaseError, Database> =>
+const readNotes = (scope: WorkspaceMember | ChannelAccess, readUserIds: ReadUserIds) =>
   Effect.gen(function* () {
-    // Postgres text cannot hold NUL, and a user id can come from a request
-    // path (see `lockMemberRows`).
-    const storableUserIds = [...new Set(userIds)].filter((userId) => !userId.includes("\u0000"));
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(
       drizzle,
@@ -97,7 +99,12 @@ export const listRoutingNotes = (
             )
             .pipe(Effect.mapError(toDatabaseError));
           const readAtMicros = Number(clock.rows[0]?.read_at_micros);
-          if (storableUserIds.length === 0) {
+          // Postgres text cannot hold NUL, and a user id can come from a
+          // request path (see `lockMemberRows`).
+          const userIds = [...new Set(yield* readUserIds(tx))].filter(
+            (userId) => !userId.includes("\u0000"),
+          );
+          if (userIds.length === 0) {
             return { readAtMicros, notes: [] };
           }
           const memberRows = yield* tx
@@ -110,7 +117,7 @@ export const listRoutingNotes = (
             .where(
               and(
                 eq(workspaceMembers.workspaceId, scope.workspaceId),
-                inArray(workspaceMembers.userId, storableUserIds),
+                inArray(workspaceMembers.userId, userIds),
                 activeMember,
               ),
             )
@@ -119,47 +126,103 @@ export const listRoutingNotes = (
           if (memberRows.length === 0) {
             return { readAtMicros, notes: [] };
           }
-          const channelRows = yield* tx
-            .select({
-              userId: channelMembers.userId,
-              channelId: channelMembers.channelId,
-              kind: channels.kind,
-            })
-            .from(channelMembers)
-            .innerJoin(
-              channels,
-              and(
-                eq(channels.id, channelMembers.channelId),
-                eq(channels.workspaceId, channelMembers.workspaceId),
-              ),
-            )
-            .where(
-              and(
-                eq(channelMembers.workspaceId, scope.workspaceId),
-                inArray(
-                  channelMembers.userId,
-                  memberRows.map((row) => row.userId),
+          const channelRows = yield* (
+            tx
+              .select({
+                userId: channelMembers.userId,
+                channelId: channelMembers.channelId,
+                kind: channels.kind,
+              })
+              .from(channelMembers)
+              .innerJoin(
+                channels,
+                and(
+                  eq(channels.id, channelMembers.channelId),
+                  eq(channels.workspaceId, channelMembers.workspaceId),
                 ),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-          const idsOf = (userId: string, kind: "channel" | "conversation") =>
-            channelRows
-              .filter((channelRow) => channelRow.userId === userId && channelRow.kind === kind)
-              .map((channelRow) => channelRow.channelId);
+              )
+              // Only a conversation has a row here.
+              .leftJoin(
+                conversationPeople,
+                and(
+                  eq(conversationPeople.channelId, channelMembers.channelId),
+                  eq(conversationPeople.workspaceId, channelMembers.workspaceId),
+                  eq(conversationPeople.userId, channelMembers.userId),
+                ),
+              )
+              .where(
+                and(
+                  eq(channelMembers.workspaceId, scope.workspaceId),
+                  inArray(
+                    channelMembers.userId,
+                    memberRows.map((row) => row.userId),
+                  ),
+                  or(eq(channels.kind, "channel"), isRoutedTo),
+                ),
+              )
+              .pipe(Effect.mapError(toDatabaseError))
+          );
+          const idsByUser = new Map<
+            string,
+            { channel: Array<string>; conversation: Array<string> }
+          >(memberRows.map((row) => [row.userId, { channel: [], conversation: [] }]));
+          for (const channelRow of channelRows) {
+            idsByUser.get(channelRow.userId)?.[channelRow.kind].push(channelRow.channelId);
+          }
           const notes = memberRows.map((row) => ({
             userId: row.userId,
             role: row.role,
             accessEndsAt: row.accessEndsAt,
-            channelIds: idsOf(row.userId, "channel"),
-            conversationIds: idsOf(row.userId, "conversation"),
+            channelIds: idsByUser.get(row.userId)?.channel ?? [],
+            conversationIds: idsByUser.get(row.userId)?.conversation ?? [],
             readAtMicros,
           }));
           return { readAtMicros, notes };
         }),
       { isolationLevel: "repeatable read", accessMode: "read only" },
     );
-  }).pipe(Effect.withSpan("listRoutingNotes"));
+  });
+
+/**
+ * The notes of those of `userIds` who are active members of the workspace
+ * `scope` belongs to, in user id order. Anyone else (not a member,
+ * removed, a guest whose end date passed, or an id with a NUL character)
+ * is left out. `scope` is the acting person's `WorkspaceMember` or
+ * `ChannelAccess`: it proves the workspace was checked, so a bare
+ * workspace id never reaches this read (AGENTS.md design decision 1).
+ */
+export const listRoutingNotes = (
+  scope: WorkspaceMember | ChannelAccess,
+  userIds: ReadonlyArray<string>,
+): Effect.Effect<RoutingNotesRead, DatabaseError, Database> =>
+  readNotes(scope, () => Effect.succeed(userIds)).pipe(Effect.withSpan("listRoutingNotes"));
+
+/**
+ * The notes of everyone who can reach the channel `access` names now (its
+ * `channel_members` rows) and is an active member, in user id order, with
+ * who they are read in the same snapshot as their notes. For the first
+ * entry of a conversation, which puts it in every one of its people's
+ * notes (`isRoutedTo`). The people are read from our rows, never from a
+ * request.
+ */
+export const listRoutingNotesOfChannel = (
+  access: ChannelAccess,
+): Effect.Effect<RoutingNotesRead, DatabaseError, Database> =>
+  readNotes(access, (tx) =>
+    tx
+      .select({ userId: channelMembers.userId })
+      .from(channelMembers)
+      .where(
+        and(
+          eq(channelMembers.workspaceId, access.workspaceId),
+          eq(channelMembers.channelId, access.channelId),
+        ),
+      )
+      .pipe(
+        Effect.mapError(toDatabaseError),
+        Effect.map((rows) => rows.map((row) => row.userId)),
+      ),
+  ).pipe(Effect.withSpan("listRoutingNotesOfChannel"));
 
 /**
  * The member's own note, read again now. Fails with

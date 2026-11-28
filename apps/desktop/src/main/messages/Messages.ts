@@ -508,13 +508,20 @@ const makeMessages = Effect.gen(function* () {
       yield* connectionReturned(session.accountId);
       const sequences = answer.success.channels;
       const listed = sequences.map((channel) => channel.channelId);
+      const unlisted = answer.success.unlistedConversationIds;
       // The answer lists every channel the person is in there, so a cached
       // channel it leaves out is gone for them: removed from a private
       // channel while another workspace was on screen, where no channel
       // list loads. Only for the session the answer speaks for, and the
       // cache gives way to a channel list saved since the request went out.
       if (yield* isCurrentSession(session)) {
-        yield* cache.keepOnlyChannels(session.accountId, workspaceId, listed, channelSavesBefore);
+        yield* cache.keepOnlyChannels(
+          session.accountId,
+          workspaceId,
+          listed,
+          unlisted,
+          channelSavesBefore,
+        );
       }
       // Not told to the window: the numbers are not in the view.
       yield* Ref.update(state, (current) =>
@@ -913,6 +920,9 @@ const makeMessages = Effect.gen(function* () {
         unexpectedAnswers.delete(clientMessageId);
         failedOnce.delete(clientMessageId);
         yield* recordSaved(key, entry, session.token, answer.success.message);
+        // A conversation moves to the top of the list at once, as for
+        // anyone's message (`Channels.bumpConversation`).
+        yield* channels.bumpConversation(key, answer.success.message.sequence);
         yield* sendSucceeded(session);
         yield* serverAnswered(key.accountId);
         return "answered";
@@ -921,7 +931,7 @@ const makeMessages = Effect.gen(function* () {
       yield* Effect.logWarning(`Sending a message failed: ${describeFailure(failure)}`);
       // From now on the person may delete it while it waits (`canDeleteUnsent`).
       failedOnce.add(clientMessageId);
-      const outcome = classifySendFailure(failure, entry);
+      const outcome = classifySendFailure(failure);
       const sendEnded = updateState((current) => markSending(current, clientMessageId, false));
       if (outcome.kind === "keep-waiting") {
         // The server is down or busy: says nothing against this message.

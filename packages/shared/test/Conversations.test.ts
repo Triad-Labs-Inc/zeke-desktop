@@ -82,6 +82,7 @@ describe("the conversation answers", () => {
         id: channelId,
         people: [{ userId: "u1", name: "Ada", image: null, isInWorkspace: true }],
         lastEntryAt: null,
+        isNotes: true,
       } as const;
       const opened = { _tag: "OpenedConversation", conversation, created: true } as const;
       assert.deepStrictEqual(

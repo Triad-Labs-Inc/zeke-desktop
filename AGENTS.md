@@ -453,44 +453,40 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 
 ### Conversations on the server
 
-A conversation is a `channels` row of the kind `conversation`: private, no
-name, and a `people_key` (`peopleKey` in `packages/db/src/workspaces.ts`)
-unique per workspace, so the same people always open the same one.
-Sending, history, live notices and `findChannelAccess` serve it as any
-private channel. `packages/db/src/conversations.ts` says the rest; the
-rules are the conversation functions in `workspacePermissions.ts`.
+A conversation is a `channels` row of the kind `conversation` with a
+`people_key` unique per workspace, so sending, history, live notices and
+`findChannelAccess` serve it as any private channel.
+`packages/db/src/conversations.ts` says the rest, and the rules are the
+conversation functions in `workspacePermissions.ts`. The traps:
 
-- Two tables say who is in one. `conversation_people` is its fixed set,
-  written once, never changed, and kept when someone leaves the
-  workspace, so the others still see their name. `channel_members` is
-  who can reach it now: leaving deletes it by its foreign key, and every
-  write that makes someone a member again (`acceptInvite`, also after an
-  expired guest's channel rows are deleted) puts it back in the same
-  transaction (`restoreConversations`, which also creates the notes
-  space). The backfill migration gave older members their notes space.
-- Which conversations a person's list shows is one rule,
-  `conversationLists.ts`, shared by the list and `channel-sequences`:
-  their notes space, or a latest sequence above their
-  `hidden_after_sequence` (0 by default, -1 once they open it, the latest
-  sequence when they hide it). Routing notes include hidden ones.
-- Starting one, or adding people (which makes the conversation of the
-  larger set; the original stays), locks the member rows of the whole set
-  first, then (adding) the original's row: the lock order next to
-  `lockMemberRows`. The member rows also freeze the guest rule's input,
-  since every channel membership write holds them. The unique index is
-  the backstop, and a start that loses to it retries and opens the winner.
-- A history line is a `messages` row of the kind `people-added` (empty
-  text, `event` with the added ids, a server-made `client_message_id`),
-  written to both conversations. Copying the history is one
-  `INSERT … SELECT`, bounded by `conversationHistoryCopyLimit`: a longer
-  one is refused with its own error, never cut short.
-- A one-to-one whose other person is no longer an active member refuses
-  new messages (`canPostInConversation`); reading works. `sendMessage`
-  reads that person's row without locking it, on purpose.
-- Rule refusals are 403 `WorkspaceActionNotAllowed` with a sentence that
-  never says who shares which channel. The channel actions (rename, join,
-  leave, add, remove) answer 403 to someone in a conversation; everyone
-  else, owners and admins included, gets the one `ChannelNotFound`.
+- `conversation_people` is its fixed set and stays when someone leaves;
+  `channel_members` is who can reach it now, put back by
+  `restoreConversations` in every write that makes someone a member
+  again. A deleted account takes its `conversation_people` row with it,
+  so who a conversation is between, and whether it is someone's notes,
+  comes from the people key (`peopleOfKey`, `isNotes`), never from a
+  count of rows.
+- One that exists opens for whoever can reach it, whatever the rules say
+  now (a guest who no longer shares a channel, a person who left); only
+  a new one is checked. The actor is always in the set, so this tells
+  nobody else anything.
+- The list rule (`isListedFor`) and the routing-note rule (`isRoutedTo`)
+  are in `conversationLists.ts`. A note names only the conversations the
+  person opened or that have an entry: anyone may start one naming
+  anyone, and a note rides in the live upgrade's header. So a start
+  refreshes only the opener's note, and a send that saves a
+  conversation's first entry hands the room everyone's note and tells
+  them all to reload their list (`tellMessageSent`).
+- `GET channels` and `channel-sequences` also answer
+  `unlistedConversationIds`, reachable but out of the list
+  (`listUnlistedConversationIds`): the desktop app must not take those
+  for lost.
+- A write locks the member rows of the whole set first, then (adding
+  people) the original's row: the lock order next to `lockMemberRows`.
+- A one-to-one whose other person left refuses new messages with its own
+  403 `ConversationPersonGone`; the other rule refusals are 403
+  `WorkspaceActionNotAllowed` with a sentence that never says who shares
+  which channel.
 
 ### Live delivery on the server
 
@@ -556,11 +552,12 @@ touching either side.
 - Presence notices can be lost too: every passed `live/check` sends that
   session's sockets a fresh `Hello`, which the app takes in place of what
   it knew. A guest is told `hidden`, never `offline`.
-- A note keeps a person's conversations (`conversationIds`) apart from
-  their channels (`channelIds`). Messages, typing and list changes route
-  on both; presence on `channelIds` only, so sharing a conversation never
-  lets a guest hear more presence. A stored note without
-  `conversationIds` decodes as none.
+- A note keeps a person's conversations (`conversationIds`, only those
+  they opened or that have an entry) apart from their channels
+  (`channelIds`). Messages, typing and list changes route on both;
+  presence on `channelIds` only, so sharing a conversation never lets a
+  guest hear more presence. A stored note without `conversationIds`
+  decodes as none.
 - `Active`, `Away` and `Viewing` fan out or write attachments, so the room
   takes at most one of each kind per connection per
   `liveStateChangeIntervalSeconds` and ignores the rest
@@ -754,8 +751,10 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
   (`refusalSentence` in `ServerApi.ts`, the one refusal whose message is
   read). Starting a conversation needs the server; offline it says so
   and keeps nothing for later.
-- Hiding a conversation waits while it holds unsent messages: the list
-  that leaves it out would mark them gone.
+- Hiding a conversation takes it out here and loads the list again; the
+  hide's own answer is never applied, since it can be older than a list
+  loaded meanwhile. Its unsent messages keep waiting (it is unlisted, not
+  gone) and sending one brings it back.
 - The window shows the two apart: every list of channels in it goes
   through `ordinaryChannels` (`renderer/lib/conversations.ts`), and words
   about either through `placeName` there. A history line is drawn by
@@ -842,12 +841,13 @@ account with an explicit state). The traps that cross files:
   or a list that leaves it out, see `withGone` and `withChannelList`)
   marks all its queued messages gone, whatever their status: they show
   only in "Messages not sent" and do not count toward the caps. A list
-  that names the channel again brings them back to it as "Not sent".
+  that names the channel again brings them back to it as "Not sent". A
+  conversation the list names in `unlistedConversationIds` is not gone:
+  its messages stay as they are, and waiting ones send.
 - A queued message keeps a conversation's title after a mark in its
-  channel name (`rememberedConversationName`), so the queue knows it was
-  a conversation without a column of its own: its notices name it by
-  title, and a 403 there means the other person of a one-to-one left
-  (`person-left`), not a channel to join (`classifySendFailure`).
+  channel name (`rememberedConversationName`), only to name a place that
+  is gone. Why a send was refused comes from the answer's tag alone
+  (`classifySendFailure`): `ConversationPersonGone` is `person-left`.
 - The queue is the person's own writing and outlives a lost token: a
   401, a token for someone else, a token that cannot be decrypted, an
   unreadable accounts file and Linux's one-run sign-ins delete the server
@@ -912,9 +912,10 @@ traps:
 - A conversation reaches the list, or comes back after being hidden,
   with no notice of its own: only the `ChannelMessage` of a channel the
   list lacks, or the catch-up's sequences naming one. Both load the
-  channel list again (`Channels.listChangedBy`), and so does every
-  message in a conversation (the list orders them by newest entry) and
-  `MembersChanged` (`isInWorkspace`).
+  channel list again (`Channels.listChangedBy`), and so does
+  `MembersChanged` (`isInWorkspace`). A message in a conversation of the
+  list moves it up here without a load (`Channels.bumpConversation`),
+  as the person's own saved send does.
 
 ### The local cache in the desktop app
 

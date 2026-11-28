@@ -31,6 +31,7 @@ import {
   listConversationCandidates,
   listConversationsOf,
   listMessagesAfter,
+  listUnlistedConversationIds,
   listPublicChannels,
   NoChannelAccess,
   NotAWorkspaceMember,
@@ -519,13 +520,13 @@ describe("the guest rule", () => {
           // They no longer share a channel: the conversation keeps working…
           yield* team.send(team.guest, pair, "still here");
           yield* team.send(team.member, pair, "me too");
-          // …but it no longer counts for a new one, nor does the conversation itself.
+          // …but the conversation itself does not count for a new one.
           yield* expectFailure(
-            findConversation(yield* team.memberOf(team.member), [team.guest]),
+            startConversation(yield* team.memberOf(team.guest), [team.member, team.owner]),
             ConversationNotAllowed,
           );
           yield* expectFailure(
-            startConversation(yield* team.memberOf(team.guest), [team.member, team.owner]),
+            findConversation(yield* team.memberOf(team.guest), [team.member, team.owner]),
             ConversationNotAllowed,
           );
         }),
@@ -569,6 +570,301 @@ describe("the guest rule", () => {
           const stale = yield* team.memberOf(team.guest);
           yield* setAccessEnd(team.workspaceId, team.guest, aMinuteAgo());
           assert.deepStrictEqual(yield* listConversationCandidates(stale), []);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("an existing conversation", () => {
+  it.live(
+    "opens and is found whatever the guest rule says now, while a new set is still refused",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const pair = yield* team.start(team.member, [team.guest]);
+          yield* team.send(team.member, pair, "hello");
+          yield* hideConversation(yield* team.accessOf(team.member, pair));
+          yield* hideConversation(yield* team.accessOf(team.guest, pair));
+          yield* removeChannelMember(
+            yield* team.accessOf(team.owner, team.guestsChannel),
+            team.guest,
+          );
+          // Both sides find and open it again: it is back in their lists.
+          for (const [actor, other] of [
+            [team.member, team.guest],
+            [team.guest, team.member],
+          ] as const) {
+            const found = yield* findConversation(yield* team.memberOf(actor), [other]);
+            assert.strictEqual(found?.id, pair);
+            const opened = yield* startConversation(yield* team.memberOf(actor), [other]);
+            assert.deepStrictEqual([opened.conversation.id, opened.created], [pair, false]);
+            assert.include(yield* team.listed(actor), pair);
+          }
+          // A set with no conversation yet is still refused…
+          yield* expectFailure(
+            startConversation(yield* team.memberOf(team.guest), [team.owner]),
+            ConversationNotAllowed,
+          );
+          yield* expectFailure(
+            findConversation(yield* team.memberOf(team.guest), [team.owner]),
+            ConversationNotAllowed,
+          );
+          // …and someone outside the pair learns nothing: the same refusal
+          // as for a set that has none.
+          yield* expectFailure(
+            findConversation(yield* team.memberOf(team.otherMember), [team.guest]),
+            ConversationNotAllowed,
+          );
+          yield* expectFailure(
+            startConversation(yield* team.memberOf(team.otherMember), [team.guest]),
+            ConversationNotAllowed,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "opens a one-to-one with someone who left, to read it",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const pair = yield* team.start(team.member, [team.otherMember]);
+          yield* team.send(team.otherMember, pair, "bye");
+          yield* hideConversation(yield* team.accessOf(team.member, pair));
+          yield* leaveWorkspace(yield* team.memberOf(team.otherMember));
+          const found = yield* findConversation(yield* team.memberOf(team.member), [
+            team.otherMember,
+          ]);
+          assert.strictEqual(found?.id, pair);
+          const opened = yield* startConversation(yield* team.memberOf(team.member), [
+            team.otherMember,
+          ]);
+          assert.deepStrictEqual([opened.conversation.id, opened.created], [pair, false]);
+          assert.deepStrictEqual(
+            opened.conversation.people.map((person) => person.isInWorkspace),
+            [true, false],
+          );
+          // Opening is not posting: a new message is still refused.
+          yield* expectFailure(team.send(team.member, pair, "hello?"), ConversationPartnerGone);
+          // Someone not yet in any conversation with them is refused as before.
+          yield* expectFailure(
+            startConversation(yield* team.memberOf(team.owner), [team.otherMember]),
+            WorkspaceMemberNotFound,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "of the larger set opens when people are added, whatever the rule says now",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const pair = yield* team.start(team.member, [team.guest]);
+          const group = yield* team.start(team.member, [team.guest, team.owner]);
+          yield* removeChannelMember(
+            yield* team.accessOf(team.owner, team.guestsChannel),
+            team.guest,
+          );
+          const added = yield* addConversationPeople(
+            yield* team.accessOf(team.guest, pair),
+            [team.owner],
+            "none",
+          );
+          assert.deepStrictEqual([added.conversation.id, added.created], [group, false]);
+          assert.isNull(added.historyLines);
+          assert.include(yield* team.listed(team.guest), group);
+          // A larger set with no conversation is still checked.
+          yield* expectFailure(
+            addConversationPeople(yield* team.accessOf(team.guest, pair), [team.admin], "none"),
+            ConversationNotAllowed,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "puts the people the asker has a one-to-one with in the picker",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const candidatesOf = (userId: string) =>
+            Effect.gen(function* () {
+              const people = yield* listConversationCandidates(yield* team.memberOf(userId));
+              return people.map((person) => person.userId).toSorted();
+            });
+          yield* team.start(team.member, [team.guest]);
+          yield* removeChannelMember(
+            yield* team.accessOf(team.owner, team.guestsChannel),
+            team.guest,
+          );
+          assert.include(yield* candidatesOf(team.member), team.guest);
+          assert.deepStrictEqual(yield* candidatesOf(team.guest), [team.member]);
+          // Nobody else gains the guest.
+          assert.notInclude(yield* candidatesOf(team.owner), team.guest);
+          assert.notInclude(yield* candidatesOf(team.otherMember), team.guest);
+          // Someone who left is never a candidate, one-to-one or not.
+          yield* team.start(team.member, [team.otherMember]);
+          yield* leaveWorkspace(yield* team.memberOf(team.otherMember));
+          assert.notInclude(yield* candidatesOf(team.member), team.otherMember);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("listUnlistedConversationIds", () => {
+  it.live(
+    "answers the conversations the person can reach that their list leaves out",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const unlistedOf = (userId: string) =>
+            Effect.gen(function* () {
+              const member = yield* team.memberOf(userId);
+              const listed = (yield* listConversationsOf(member)).map((entry) => entry.id);
+              return yield* listUnlistedConversationIds(member, listed);
+            });
+          const listedPair = yield* team.start(team.member, [team.otherMember]);
+          yield* team.send(team.member, listedPair, "hi");
+          const hiddenPair = yield* team.start(team.member, [team.admin]);
+          yield* team.send(team.admin, hiddenPair, "hi");
+          yield* hideConversation(yield* team.accessOf(team.member, hiddenPair));
+          // Empty, opened by someone else.
+          const emptyPair = yield* team.start(team.owner, [team.member]);
+          // Not theirs at all.
+          yield* team.start(team.owner, [team.admin]);
+          assert.deepStrictEqual(
+            yield* unlistedOf(team.member),
+            [hiddenPair, emptyPair].toSorted(),
+          );
+          // The rest of the call only takes away what the caller listed.
+          assert.deepStrictEqual(
+            yield* listUnlistedConversationIds(yield* team.memberOf(team.member), []),
+            [yield* team.notesOf(team.member), listedPair, hiddenPair, emptyPair].toSorted(),
+          );
+          // A stale asker gets none.
+          const stale = yield* team.memberOf(team.member);
+          yield* removeWorkspaceMember(yield* team.memberOf(team.owner), team.member);
+          assert.deepStrictEqual(yield* listUnlistedConversationIds(stale, []), []);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("notes by their people key", () => {
+  it.live(
+    "a one-to-one whose other account was deleted is not notes: it hides, and refuses new messages",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const notes = (yield* listConversationsOf(yield* team.memberOf(team.member))).find(
+            (entry) => entry.isNotes,
+          );
+          assert.strictEqual(notes?.id, yield* team.notesOf(team.member));
+          const pair = yield* team.start(team.member, [team.otherMember]);
+          yield* team.send(team.otherMember, pair, "hi");
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle.delete(users).where(eq(users.id, team.otherMember));
+          const listed = (yield* listConversationsOf(yield* team.memberOf(team.member))).find(
+            (entry) => entry.id === pair,
+          );
+          // One person left in its people, but its key still names two.
+          assert.strictEqual(listed?.people.length, 1);
+          assert.isFalse(listed?.isNotes);
+          yield* expectFailure(team.send(team.member, pair, "hello?"), ConversationPartnerGone);
+          yield* hideConversation(yield* team.accessOf(team.member, pair));
+          assert.notInclude(yield* team.listed(team.member), pair);
+          // Adding people is not refused as notes would be: the set is checked.
+          yield* expectFailure(
+            addConversationPeople(yield* team.accessOf(team.member, pair), [team.owner], "none"),
+            ConversationNotAllowed,
+          );
+          // Notes are still refused both.
+          const notesAccess = yield* team.accessOf(team.member, notes?.id ?? "");
+          yield* expectFailure(hideConversation(notesAccess), WorkspaceRoleNotAllowed);
+          yield* expectFailure(
+            addConversationPeople(notesAccess, [team.owner], "none"),
+            WorkspaceRoleNotAllowed,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a history line whose event does not read is a defect, never an empty message",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const pair = yield* team.start(team.member, [team.otherMember]);
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle.insert(messages).values({
+            workspaceId: team.workspaceId,
+            channelId: pair,
+            sequence: 1,
+            authorUserId: team.member,
+            clientMessageId: crypto.randomUUID(),
+            text: "",
+            kind: "people-added",
+            // The column's type says otherwise; a row from elsewhere might not.
+            event: sql`'{"addedUserIds":"nobody","sharedHistory":true}'::jsonb`,
+          });
+          const exit = yield* Effect.exit(team.readAll(team.member, pair));
+          assert.isTrue(Exit.hasDies(exit));
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("routing notes", () => {
+  it.live(
+    "name a conversation the person opened or that has an entry, hidden or not",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const noteOf = (userId: string) =>
+            Effect.gen(function* () {
+              const note = yield* findRoutingNote(yield* team.memberOf(userId));
+              return note.conversationIds;
+            });
+          const notes = yield* team.notesOf(team.member);
+          assert.include(yield* noteOf(team.member), notes);
+          // Empty, started by someone else: only the opener's note names it.
+          const pair = yield* team.start(team.otherMember, [team.member]);
+          assert.include(yield* noteOf(team.otherMember), pair);
+          assert.notInclude(yield* noteOf(team.member), pair);
+          // Its first entry puts it in every note.
+          yield* team.send(team.otherMember, pair, "hi");
+          assert.include(yield* noteOf(team.member), pair);
+          // Hidden with entries, it stays: its next message must reach them.
+          yield* hideConversation(yield* team.accessOf(team.member, pair));
+          assert.include(yield* noteOf(team.member), pair);
+          // Opened while empty: in the opener's note.
+          const opened = yield* team.start(team.otherMember, [team.admin]);
+          assert.notInclude(yield* noteOf(team.admin), opened);
+          yield* team.start(team.admin, [team.otherMember]);
+          assert.include(yield* noteOf(team.admin), opened);
+          // Many empty conversations naming someone do not grow their note.
+          const before = (yield* noteOf(team.guest)).length;
+          for (const userId of [team.owner, team.member]) {
+            yield* team.start(userId, [team.guest]);
+          }
+          assert.strictEqual((yield* noteOf(team.guest)).length, before);
         }),
       ),
     timeout,
@@ -634,9 +930,11 @@ describe("what lists and checks a conversation", () => {
           assert.notInclude(note.channelIds, pair);
           assert.include(note.conversationIds, pair);
           assert.include(note.channelIds, team.guestsChannel);
-          // Routing reaches hidden ones too, so their first message is delivered.
+          // Routing names an empty one only for the person who opened it.
           const memberNote = yield* findRoutingNote(yield* team.memberOf(team.member));
-          assert.include(memberNote.conversationIds, hidden);
+          assert.notInclude(memberNote.conversationIds, hidden);
+          const otherNote = yield* findRoutingNote(yield* team.memberOf(team.otherMember));
+          assert.include(otherNote.conversationIds, hidden);
           const ownerNote = yield* findRoutingNote(yield* team.memberOf(team.owner));
           assert.notInclude(ownerNote.conversationIds, pair);
         }),

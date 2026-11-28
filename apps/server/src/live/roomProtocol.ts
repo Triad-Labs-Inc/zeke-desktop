@@ -32,7 +32,8 @@ export const RoomMember = Schema.Struct({
   /** The channels (of the kind `channel`) they are in. */
   channelIds: Schema.Array(Schema.String),
   /**
-   * The conversations they can reach. Kept apart from `channelIds`: a
+   * The conversations they can reach and opened themselves, or that have
+   * an entry (`isRoutedTo` in `@zeke/db`). Kept apart from `channelIds`: a
    * conversation routes its messages, typing and list changes like a
    * private channel, but never widens whose presence a guest hears (see
    * `roomRouting.ts`). A note stored before conversations existed has

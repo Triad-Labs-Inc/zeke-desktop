@@ -8,6 +8,7 @@ import {
   hideConversation,
   listConversationCandidates,
   listConversationsOf,
+  listUnlistedConversationIds,
   type PeopleAddedToConversation,
   startConversation,
   type StartedConversation,
@@ -86,6 +87,15 @@ export class Conversations extends Context.Service<
       member: WorkspaceMember,
     ) => Effect.Effect<ReadonlyArray<ConversationOfMember>, WorkspacesUnavailable>;
 
+    /**
+     * The conversations the member can reach that are not in `listedIds`,
+     * what the caller just listed (`listUnlistedConversationIds`).
+     */
+    readonly unlisted: (
+      member: WorkspaceMember,
+      listedIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<string>, WorkspacesUnavailable>;
+
     /** The people the member may start a one-to-one with. */
     readonly candidates: (
       member: WorkspaceMember,
@@ -125,6 +135,7 @@ export class Conversations extends Context.Service<
    */
   static readonly unavailable = Conversations.of({
     list: () => Effect.fail(workspacesUnavailable),
+    unlisted: () => Effect.fail(workspacesUnavailable),
     candidates: () => Effect.fail(workspacesUnavailable),
     find: () => Effect.fail(workspacesUnavailable),
     start: () => Effect.fail(workspacesUnavailable),
@@ -138,6 +149,11 @@ export class Conversations extends Context.Service<
 
     return Conversations.of({
       list: (member) => run(listConversationsOf(member)).pipe(Effect.catchTags(databaseFailures)),
+
+      unlisted: (member, listedIds) =>
+        run(listUnlistedConversationIds(member, listedIds)).pipe(
+          Effect.catchTags(databaseFailures),
+        ),
 
       candidates: (member) =>
         run(listConversationCandidates(member)).pipe(Effect.catchTags(databaseFailures)),

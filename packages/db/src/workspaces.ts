@@ -357,6 +357,19 @@ export const sortedUserIds = (userIds: ReadonlyArray<string>) =>
  */
 export const peopleKey = (userIds: ReadonlyArray<string>) => JSON.stringify(sortedUserIds(userIds));
 
+const decodePeopleKey = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
+
+/**
+ * The user ids a conversation's people key names, read back. The key is
+ * fixed when the conversation is made and outlives a deleted account,
+ * whose `conversation_people` row the foreign key deletes, so the key is
+ * what says who a conversation is between. Only {@link peopleKey} writes
+ * one, so a key that does not read is a defect.
+ */
+export const peopleOfKey = (key: string): ReadonlyArray<string> => decodePeopleKey(key);
+
 /**
  * Gives `userId` back their conversations in the workspace, inside the
  * write that makes them an active member (`createWorkspace`, `acceptInvite`,

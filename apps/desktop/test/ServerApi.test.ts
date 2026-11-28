@@ -1053,6 +1053,47 @@ describe("ServerApi conversation calls", () => {
     }),
   );
 
+  it.effect("read a person who left as our server's refusal, never as an outage", () =>
+    Effect.gen(function* () {
+      const memberGone = answering(404, { _tag: "MemberNotFound", message: "Gone." });
+      const failures = yield* Effect.all([
+        withFetch(memberGone, (api) =>
+          api.findConversation("token", workspaceId, ["someone"]).pipe(Effect.flip),
+        ),
+        withFetch(memberGone, (api) =>
+          api.startConversation("token", workspaceId, ["someone"]).pipe(Effect.flip),
+        ),
+        withFetch(memberGone, (api) =>
+          api
+            .addConversationPeople("token", workspaceId, "a-channel", ["someone"], "none")
+            .pipe(Effect.flip),
+        ),
+        withFetch(
+          answering(403, { _tag: "ConversationPersonGone", message: "This person left." }),
+          (api) =>
+            api
+              .sendMessage("token", workspaceId, "a-channel", { clientMessageId, text: "Hi" })
+              .pipe(Effect.flip),
+        ),
+        // Only a send answers it: anywhere else the tag is not our server's.
+        withFetch(
+          answering(403, { _tag: "ConversationPersonGone", message: "This person left." }),
+          (api) => api.startConversation("token", workspaceId, ["someone"]).pipe(Effect.flip),
+        ),
+      ]);
+      assert.deepStrictEqual(
+        failures.map((failure) => failure.name),
+        [
+          "MemberNotFound",
+          "MemberNotFound",
+          "MemberNotFound",
+          "ConversationPersonGone",
+          "ServerUnreachable",
+        ],
+      );
+    }),
+  );
+
   it.effect("tell a conversation gone from a workspace gone, from the answer", () =>
     Effect.gen(function* () {
       const { server, token, id } = channelsServer();

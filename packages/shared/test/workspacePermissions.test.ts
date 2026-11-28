@@ -601,12 +601,12 @@ describe("canConverse", () => {
 describe("the rules of one conversation", () => {
   it("add people and hide: anyone in it, never in one's notes", () => {
     assert.deepStrictEqual(
-      [1, 2, 3, 9].map((peopleCount) => canAddPeopleToConversation({ peopleCount })),
-      [false, true, true, true],
+      [true, false].map((isNotes) => canAddPeopleToConversation({ isNotes })),
+      [false, true],
     );
     assert.deepStrictEqual(
-      [1, 2, 3, 9].map((peopleCount) => canHideConversation({ peopleCount })),
-      [false, true, true, true],
+      [true, false].map((isNotes) => canHideConversation({ isNotes })),
+      [false, true],
     );
   });
 

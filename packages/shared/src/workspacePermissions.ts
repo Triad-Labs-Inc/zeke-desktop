@@ -337,23 +337,25 @@ export const canConverse = (people: ReadonlyArray<PersonForConversation>) =>
   );
 
 /**
- * Adding people to a conversation of `peopleCount` people: anyone in it,
- * guests included, but not to one's notes (a conversation of one person),
- * where "New message" is the way to include others. The larger set must
- * pass {@link canConverse} too.
+ * Adding people to a conversation: anyone in it, guests included, but not
+ * to one's notes, where "New message" is the way to include others.
+ * `isNotes` is whether the conversation's people key names only the
+ * person, never a count of its people (an account deleted since leaves a
+ * one-to-one with one row of people). The larger set must pass
+ * {@link canConverse} too.
  */
-export const canAddPeopleToConversation = (input: { readonly peopleCount: number }) =>
-  input.peopleCount >= 2;
+export const canAddPeopleToConversation = (input: { readonly isNotes: boolean }) => !input.isNotes;
 
-/** Hiding a conversation from one's own list: anyone in it, but never one's notes. */
-export const canHideConversation = (input: { readonly peopleCount: number }) =>
-  input.peopleCount >= 2;
+/** Hiding a conversation from one's own list: anyone in it, but never one's notes (`isNotes` as above). */
+export const canHideConversation = (input: { readonly isNotes: boolean }) => !input.isNotes;
 
 /**
  * Posting in a conversation, for someone in it: always, except in a
  * one-to-one whose other person is no longer an active member of the
  * workspace, where nobody would read it. In a group the others keep
- * writing. `people` is everyone in it, the poster included.
+ * writing. `people` is everyone its people key names, the poster
+ * included, so an account deleted since still counts, as not in the
+ * workspace.
  */
 export const canPostInConversation = (input: {
   readonly people: ReadonlyArray<{ readonly isInWorkspace: boolean }>;

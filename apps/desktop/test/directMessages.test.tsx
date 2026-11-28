@@ -605,7 +605,7 @@ describe("Add people", () => {
     expect(zeke.channelCalls[0]?.name).toBe("loadConversationCandidates");
     expect(within(dialog).queryByRole("checkbox", { name: /Grace Hopper/ })).toBeNull();
     await user.click(within(dialog).getByRole("checkbox", { name: /Alan Turing/ }));
-    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await user.click(within(dialog).getByRole("button", { name: "Add people" }));
     expect(addCalls(zeke)).toEqual([
       {
         name: "addConversationPeople",
@@ -630,7 +630,7 @@ describe("Add people", () => {
     render(<App />);
     const dialog = await openAddPeople(user);
     await user.click(within(dialog).getByRole("checkbox", { name: /Linus Torvalds/ }));
-    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await user.click(within(dialog).getByRole("button", { name: "Add people" }));
     const question = await within(dialog).findByRole("radiogroup", {
       name: "Should they see the messages so far?",
     });
@@ -666,7 +666,7 @@ describe("Add people", () => {
     render(<App />);
     const dialog = await openAddPeople(user);
     await user.click(within(dialog).getByRole("checkbox", { name: /Linus Torvalds/ }));
-    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await user.click(within(dialog).getByRole("button", { name: "Add people" }));
     expect((await within(dialog).findByRole("alert")).textContent).toBe(refused);
     expect(screen.getByRole("dialog", { name: "Add people" })).toBeTruthy();
   });
@@ -688,7 +688,7 @@ describe("Add people", () => {
     const box = within(dialog).getByRole("checkbox", { name: /Alan Turing/ });
     act(() => box.focus());
     await user.keyboard(" ");
-    const add = within(dialog).getByRole("button", { name: "Add" });
+    const add = within(dialog).getByRole("button", { name: "Add people" });
     act(() => add.focus());
     await user.keyboard("{Enter}");
     const question = await within(dialog).findByRole("radiogroup");

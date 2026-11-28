@@ -5,6 +5,7 @@ import {
   addChannel,
   addConversation,
   adoptViewedChannel,
+  bumpConversation,
   channelNameOf,
   channelOnScreen,
   channelsForView,
@@ -15,6 +16,7 @@ import {
   finishPeopleLoad,
   followSelection,
   fromChannelList,
+  hideConversationHere,
   isConversation,
   maxRememberedChannels,
   noChannels,
@@ -227,7 +229,7 @@ describe("the lists", () => {
         channels: [channel("lounge", { isInChannel: false, memberCount: 1 })],
       },
     };
-    const joined = setChannels(withBrowse, [channel("general"), channel("lounge")]);
+    const joined = setChannels(withBrowse, [channel("general"), channel("lounge")], []);
     expect(joined.browse?.channels[0]?.isInChannel).toBe(true);
     expect(joined.browse?.channels[0]?.memberCount).toBe(2);
   });
@@ -236,7 +238,7 @@ describe("the lists", () => {
     const state = loadedWith([channel("general"), channel("design")]);
     // A refresh is out when the leave's answer arrives.
     const [refresh, refreshing] = startLoad(state);
-    const left = setChannels(refreshing, [channel("general")]);
+    const left = setChannels(refreshing, [channel("general")], []);
     const late = finishLoad(left, refresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general"), channel("design")],
@@ -460,6 +462,7 @@ const conversationOf = (id: string, others: ReadonlyArray<string>): Conversation
     })),
   ],
   lastEntryAt: null,
+  isNotes: others.length === 0,
 });
 
 const serverList = (): ChannelList => ({
@@ -473,11 +476,12 @@ const serverList = (): ChannelList => ({
     conversationOf("id-grace", ["Grace"]),
     conversationOf("id-group", ["Grace", "Linus"]),
   ],
+  unlistedConversationIds: ["id-hidden"],
 });
 
 describe("conversations in the list", () => {
   it("keeps the server's order, channels then conversations, as channels of the list", () => {
-    const list = fromChannelList(serverList(), "ada");
+    const list = fromChannelList(serverList(), "ada").list;
     expect(list.map((entry) => entry.id)).toEqual([
       "id-general",
       "id-design",
@@ -509,7 +513,7 @@ describe("conversations in the list", () => {
   });
 
   it("names a conversation by its title, never with a #", () => {
-    const state = loadedWith(fromChannelList(serverList(), "ada"));
+    const state = loadedWith(fromChannelList(serverList(), "ada").list);
     expect(isConversation(state, "id-group")).toBe(true);
     expect(isConversation(state, "id-design")).toBe(false);
     expect(placeNameOf(state, "id-group")).toEqual({
@@ -524,7 +528,7 @@ describe("conversations in the list", () => {
   });
 
   it("selects a remembered conversation as it does a channel", () => {
-    const state = loadedWith(fromChannelList(serverList(), "ada"), [
+    const state = loadedWith(fromChannelList(serverList(), "ada").list, [
       { accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-grace" },
     ]);
     expect(selectedChannelId(state)).toBe("id-grace");
@@ -533,11 +537,16 @@ describe("conversations in the list", () => {
   });
 
   it("places a conversation just opened after the notes, and the notes first", () => {
-    const state = loadedWith(fromChannelList(serverList(), "ada"));
+    const state = loadedWith(fromChannelList(serverList(), "ada").list);
     const [opened] = fromChannelList(
-      { _tag: "ChannelList", channels: [], conversations: [conversationOf("id-new", ["Alan"])] },
+      {
+        _tag: "ChannelList",
+        channels: [],
+        conversations: [conversationOf("id-new", ["Alan"])],
+        unlistedConversationIds: [],
+      },
       "ada",
-    );
+    ).list;
     const withNew = addConversation(state, opened ?? channel("never"));
     expect(withNew.channels.map((entry) => entry.id)).toEqual([
       "id-general",
@@ -587,4 +596,71 @@ describe("conversations in the list", () => {
       people: [{ userId: "grace", name: "Grace", email: "grace@test.invalid", role: "member" }],
     });
   });
+
+  it("keeps the conversations out of the list that the person can reach, from a load or an answer", () => {
+    const [started, loading] = startLoad(loadedWith([channel("general")]));
+    const loaded = finishLoad(loading, started?.load ?? 0, {
+      kind: "loaded",
+      ...fromChannelList(serverList(), "ada"),
+    });
+    expect(loaded.unlistedConversationIds).toEqual(["id-hidden"]);
+    const answered = setChannels(loaded, loaded.channels, ["id-other"]);
+    expect(answered.unlistedConversationIds).toEqual(["id-other"]);
+    // A load of another list carries none.
+    const failed = finishLoad(...startLoadOf(answered), { kind: "failed" });
+    expect(failed.unlistedConversationIds).toEqual(["id-other"]);
+  });
+
+  it("hides a conversation here as unlisted, and loads the list again with a new number", () => {
+    const state = loadedWith(fromChannelList(serverList(), "ada").list, [
+      { accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-grace" },
+    ]);
+    // A load is out when the hide is answered: its answer, sent before
+    // the hide, no longer counts.
+    const [out, loading] = startLoad(state);
+    const [load, hidden] = hideConversationHere(loading, "id-grace");
+    expect(hidden.channels.map((entry) => entry.id)).not.toContain("id-grace");
+    expect(hidden.unlistedConversationIds).toEqual(["id-grace"]);
+    expect(selectedChannelId(hidden)).toBe("id-general");
+    expect(load?.load).toBeGreaterThan(out?.load ?? 0);
+    expect(finishLoad(hidden, out?.load ?? 0, { kind: "loaded", list: state.channels })).toBe(
+      hidden,
+    );
+    // The new load's answer decides, whatever it says.
+    const back = finishLoad(hidden, load?.load ?? 0, {
+      kind: "loaded",
+      list: state.channels,
+      unlistedConversationIds: [],
+    });
+    expect(back.channels.map((entry) => entry.id)).toContain("id-grace");
+  });
+
+  it("moves a conversation up for a newer entry only, and leaves channels and unknown ones alone", () => {
+    const state = loadedWith(fromChannelList(serverList(), "ada").list);
+    const now = DateTime.makeUnsafe("2026-11-28T12:00:00.000Z");
+    const bumped = bumpConversation(state, "id-group", 4, now);
+    expect(bumped.channels.map((entry) => entry.id)).toEqual([
+      "id-general",
+      "id-design",
+      "id-notes",
+      "id-group",
+      "id-grace",
+    ]);
+    expect(bumped.channels[3]?.conversation?.lastEntryAt).toEqual(now);
+    // A notice no newer than one heard does not move it again.
+    const graceFirst = bumpConversation(bumped, "id-grace", 2, now);
+    expect(bumpConversation(graceFirst, "id-group", 4, now)).toBe(graceFirst);
+    expect(bumpConversation(graceFirst, "id-group", 3, now)).toBe(graceFirst);
+    expect(bumpConversation(graceFirst, "id-group", 5, now).channels[3]?.id).toBe("id-group");
+    // The notes keep their place at the top.
+    expect(bumpConversation(state, "id-notes", 9, now).channels[2]?.id).toBe("id-notes");
+    expect(bumpConversation(state, "id-design", 9, now)).toBe(state);
+    expect(bumpConversation(state, "id-unknown", 9, now)).toBe(state);
+  });
 });
+
+/** Starts a load of `state`'s list, as `finishLoad`'s first two arguments. */
+const startLoadOf = (state: ChannelsState) => {
+  const [started, loading] = startLoad(state);
+  return [loading, started?.load ?? 0] as const;
+};

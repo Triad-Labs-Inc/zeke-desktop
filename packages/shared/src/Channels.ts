@@ -120,6 +120,13 @@ export const Conversation = Schema.TaggedStruct("Conversation", {
   people: Schema.Array(ConversationPerson),
   /** When its newest entry was saved, or `null` while it has none. */
   lastEntryAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  /**
+   * Whether it is the signed-in person's notes. The server decides it from
+   * the set of people the conversation was made for, never from how many
+   * `people` it lists: a one-to-one whose other account was deleted lists
+   * one person and is still not notes.
+   */
+  isNotes: Schema.Boolean,
 });
 
 export type Conversation = typeof Conversation.Type;
@@ -134,10 +141,16 @@ export type Conversation = typeof Conversation.Type;
  * it has an entry newer than the person last hid it (one someone else
  * opened shows with its first message). Whoever starts or opens one sees
  * it at once, even while it is empty.
+ *
+ * `unlistedConversationIds` are the conversations the person can reach now
+ * that the list leaves out (hidden, or someone else's still empty): out of
+ * the list, but not lost, so the desktop app keeps their unsent messages
+ * waiting, and sending one brings the conversation back.
  */
 export const ChannelList = Schema.TaggedStruct("ChannelList", {
   channels: Schema.Array(Channel),
   conversations: Schema.Array(Conversation),
+  unlistedConversationIds: Schema.Array(ChannelId),
 });
 
 export type ChannelList = typeof ChannelList.Type;
@@ -217,3 +230,15 @@ export class ChannelNameTaken extends Schema.TaggedError<
   ChannelNameTaken,
   { readonly brand: unique symbol }
 >()("ChannelNameTaken", { message: Schema.String }) {}
+
+/**
+ * A new message in a one-to-one whose other person is no longer an active
+ * member of the workspace. The server answers 403, a tag of its own so the
+ * desktop app tells it from "join this channel" by the answer alone. It
+ * says only what the conversation already shows: that person is listed as
+ * no longer in the workspace.
+ */
+export class ConversationPersonGone extends Schema.TaggedError<
+  ConversationPersonGone,
+  { readonly brand: unique symbol }
+>()("ConversationPersonGone", { message: Schema.String }) {}

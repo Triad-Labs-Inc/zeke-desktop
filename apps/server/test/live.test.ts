@@ -822,7 +822,11 @@ describe("the work after a write", () => {
                 team,
                 recorded.rooms,
                 logLines,
-                RoutingNotes.of({ forMember: realNotes.forMember, forUsers }),
+                RoutingNotes.of({
+                  forMember: realNotes.forMember,
+                  forUsers,
+                  forChannel: realNotes.forChannel,
+                }),
               );
               const started = Date.now();
               const response = yield* fetch(

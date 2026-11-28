@@ -130,7 +130,7 @@ const startConversation = (rawWorkspaceId: string) =>
     const member = yield* signedInMember(rawWorkspaceId);
     const body = yield* decodeJsonBody(StartConversationRequest, invalidStartRequest);
     const started = yield* (yield* Conversations).start(member, body.userIds);
-    yield* tellConversationStarted(member, started);
+    yield* tellConversationStarted(member);
     return yield* openedResponse(started);
   });
 

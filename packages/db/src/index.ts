@@ -71,6 +71,7 @@ export {
   hideConversation,
   listConversationCandidates,
   listConversationsOf,
+  listUnlistedConversationIds,
   type PeopleAddedToConversation,
   startConversation,
   type StartedConversation,
@@ -109,6 +110,7 @@ export {
 export {
   findRoutingNote,
   listRoutingNotes,
+  listRoutingNotesOfChannel,
   type RoutingNote,
   type RoutingNotesRead,
 } from "./routingNotes.ts";

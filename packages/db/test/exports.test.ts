@@ -50,6 +50,8 @@ describe("@zeke/db exports", () => {
       "listMessagesBefore",
       "listPublicChannels",
       "listRoutingNotes",
+      "listRoutingNotesOfChannel",
+      "listUnlistedConversationIds",
       "listWorkspaceMembers",
       "listWorkspacesOf",
       "localDatabase",

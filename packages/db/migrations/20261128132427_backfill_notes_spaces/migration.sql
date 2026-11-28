@@ -1,9 +1,9 @@
 -- Gives every member of a workspace who has none their notes: the
 -- conversation with only themselves. New members get theirs from
 -- `createWorkspace` and `acceptInvite` (`restoreConversations` in
--- `src/conversations.ts`).
+-- `src/workspaces.ts`).
 --
--- The people key is `peopleKey` in `src/conversations.ts`, which is
+-- The people key is `peopleKey` in `src/workspaces.ts`, which is
 -- `JSON.stringify` of the sorted user ids: for one id, `array_to_json`
 -- writes exactly the same text (compact, with the same escapes).
 --

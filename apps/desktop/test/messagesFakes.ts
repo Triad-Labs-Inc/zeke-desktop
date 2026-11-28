@@ -184,6 +184,7 @@ export const installMessageRoutes = (
       channels: routes
         .listedFor(workspace, user.id)
         .map((channel) => ({ channelId: channel.id, latestSequence: latestOf(channel.id) })),
+      unlistedConversationIds: routes.unlistedFor(workspace, user.id),
     });
   };
 
@@ -281,7 +282,7 @@ export const installMessageRoutes = (
       })
     ) {
       return json(403, {
-        _tag: "WorkspaceActionNotAllowed",
+        _tag: "ConversationPersonGone",
         message: conversationSentences.personLeft,
       });
     }

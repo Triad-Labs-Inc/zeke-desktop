@@ -370,8 +370,8 @@ export const findChannelAccess = (
  *    ({@link NoChannelAccess}), for example someone removed from a private
  *    channel after `access` was read.
  *
- * It returns the actor with their role as it is now, the channel, the
- * locked member rows and who of them is in the channel. `messages.ts` and
+ * It returns the actor with their role as it is now, the channel (with a
+ * conversation's people key), the locked member rows and who of them is in the channel. `messages.ts` and
  * `conversations.ts` use it too; `index.ts` does not export it.
  */
 export const lockChannel = (
@@ -394,6 +394,7 @@ export const lockChannel = (
         visibility: channels.visibility,
         isGeneral: channels.isGeneral,
         createdBy: channels.createdBy,
+        peopleKey: channels.peopleKey,
       })
       .from(channels)
       .where(and(eq(channels.id, access.channelId), eq(channels.workspaceId, access.workspaceId)))
