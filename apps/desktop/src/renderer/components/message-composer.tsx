@@ -7,12 +7,14 @@ import { LoaderCircleIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 import {
   answered,
-  decideComposer,
   handOver,
-  notAnswered,
+  isQueued,
+  queueCap,
+  shownText,
   startComposer,
   typeText,
 } from "../lib/composerText.ts";
+import { outboxLine } from "../lib/outboxLine.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -31,18 +33,16 @@ const showCountFrom = 9_000;
  * - Nothing is sent while the text is empty, only spaces, or longer than
  *   `messageMaxLength`, counted as the server counts it. There is no
  *   `maxLength` on the element, so a long paste is never cut silently.
- * - From the moment a message is sent until it is saved or has failed,
- *   the main process owns its text: the box shows it read-only, and this
- *   channel's draft is forgotten. Once it is saved the box empties; when
- *   it fails, the box shows it again, with why and "Try again". When the
- *   main process does not answer the call at all, the box keeps the text,
- *   editable. The rules are in `composerText.ts`.
- * - Try again, and Enter or Send while the box holds exactly the failed
- *   text, ask the main process to send its failed message again
- *   (`retryUnsentMessage`), which carries no text: the main process sends
- *   the message it holds with its send-once id, so it is never posted
- *   twice, and does nothing when a load has just shown it saved. Changed
- *   text is a new message (`sendMessage`).
+ * - Send hands the text to the main process, which queues it on this
+ *   computer and shows it in the list as waiting; it goes by itself when
+ *   the server can be reached, so the box works offline too. While the
+ *   call is out the box shows the text read-only; once the message is
+ *   queued the box empties, and when it was not, the text stays. The
+ *   rules are in `composerText.ts`. A message that was not sent is retried
+ *   or deleted from its row in the list, never from the box.
+ * - At a cap of the queue, Send is off and a line says why.
+ * - Under the box, a quiet line says when the app is offline and how many
+ *   messages wait, or that they are being sent (`outboxLine.ts`).
  * - What was typed and not sent is kept per channel while the app runs
  *   (`MessagesController.draftOf`).
  * - It tells the main process while the person types (`reportTyping`), and
@@ -69,15 +69,10 @@ export function MessageComposer({
   const problemId = useId();
 
   const view = messagesOf(messages, entry, channel);
-  // The box follows what the main process holds while rendering, as React
-  // advises for state that follows a prop: `decideComposer` returns the
-  // same state when nothing changed, so this sets state only on a change.
-  const decision = decideComposer(state, view?.unsent);
-  if (decision.state !== state) {
-    setState(decision.state);
-  }
-  const { text } = decision.state;
-  const { failed, sending } = decision;
+  const counts = messages.view?.unsentCounts;
+  const { text } = state;
+  const sending = state.handedOver !== null;
+  const cap = queueCap(view, counts);
 
   const reportTyping = (isTyping: boolean) => {
     window.zeke
@@ -88,37 +83,42 @@ export function MessageComposer({
   const changeText = (next: string) => {
     setState((current) => typeText(current, next));
     reportTyping(next !== "");
-    // Drafts hold only what the person typed: the text the main process
-    // holds comes back from it, and must not outlive it in a draft.
-    messages.setDraft(entry, channel, next === decision.heldText ? "" : next);
+    messages.setDraft(entry, channel, next);
   };
 
   const problem = messageTextProblem(text);
   const tooLongBy = text.length - messageMaxLength;
-  const canSend = !sending && problem === undefined;
+  const canSend = !sending && problem === undefined && cap === undefined;
 
   const send = () => {
     if (!canSend) {
       return undefined;
     }
     const sent = text;
+    const before = (view?.unsent ?? []).map((row) => row.clientMessageId);
     setState((current) => handOver(current, sent));
-    messages.setDraft(entry, channel, "");
     reportTyping(false);
     // Send moves focus to its button, which turns off: the box takes it
     // back, so the person can write the next message.
     textarea.current?.focus();
-    // The failed text unchanged is the same message: the main process
-    // sends the one it holds again. See the top of this file.
-    const call =
-      failed !== null
-        ? () => window.zeke.retryUnsentMessage(entry.accountId, entry.workspace.id, channel.id)
-        : () => window.zeke.sendMessage(entry.accountId, entry.workspace.id, channel.id, sent);
     // `act` resolves to `undefined` only when the main process did not
-    // answer at all; then the text stays, since nothing says it was sent.
-    return messages.act(call).then((next) => {
-      setState(next === undefined ? notAnswered : answered);
-    });
+    // answer at all; then the text stays, since nothing says it was queued.
+    return messages
+      .act(() => window.zeke.sendMessage(entry.accountId, entry.workspace.id, channel.id, sent))
+      .then((next) => {
+        const answer = next?.channel ?? undefined;
+        const queued =
+          answer !== undefined &&
+          answer.accountId === entry.accountId &&
+          answer.workspaceId === entry.workspace.id &&
+          answer.channelId === channel.id &&
+          isQueued(sent, before, answer);
+        if (queued) {
+          // A queued message is no longer a draft.
+          messages.setDraft(entry, channel, "");
+        }
+        setState((current) => answered(current, queued));
+      });
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -148,16 +148,12 @@ export function MessageComposer({
         This message has a character Zeke cannot send.
       </p>
     );
-  } else if (failed !== null) {
+  } else if (cap !== undefined) {
     line = (
-      <div className="flex flex-wrap items-center gap-3">
-        <p id={problemId} role="alert" className="text-destructive">
-          {failed.problem ?? "This message was not sent."}
-        </p>
-        <Button variant="outline" onClick={send} disabled={!canSend}>
-          Try again
-        </Button>
-      </div>
+      <p id={problemId} role="status" className="text-muted-foreground">
+        {cap.count} messages {cap.kind === "channel" ? "in this channel " : ""}have not been sent
+        yet. Wait for them to go, or delete some that were not sent.
+      </p>
     );
   } else if (text.length >= showCountFrom) {
     line = (
@@ -166,6 +162,7 @@ export function MessageComposer({
       </p>
     );
   }
+  const outbox = outboxLine(view, counts);
   const invalid = problem === "too-long" || problem === "not-storable";
 
   return (
@@ -177,11 +174,11 @@ export function MessageComposer({
           placeholder={`Message #${channel.name}`}
           rows={1}
           autoResize
-          value={decision.shownText}
+          value={shownText(state)}
           onValueChange={changeText}
           readOnly={sending}
           aria-invalid={invalid}
-          aria-describedby={invalid || failed !== null ? problemId : undefined}
+          aria-describedby={invalid || cap !== undefined ? problemId : undefined}
           onKeyDown={onKeyDown}
           onCompositionStart={() => {
             composing.current = true;
@@ -204,6 +201,23 @@ export function MessageComposer({
         </Button>
       </div>
       {line}
+      {outbox === null ? null : (
+        <div className="flex flex-wrap items-center gap-3">
+          <p role="status" className="text-[13px]/5 text-muted-foreground">
+            {outbox}
+          </p>
+          {view?.outbox === "offline" ? (
+            <Button
+              variant="ghost"
+              className="px-2 py-1 text-muted-foreground"
+              pendingAnnouncement="Trying"
+              onClick={() => messages.act(() => window.zeke.refreshMessages())}
+            >
+              Try again
+            </Button>
+          ) : null}
+        </div>
+      )}
       {/* Its height is kept when empty, so the page does not move when someone starts typing. */}
       <p aria-live="polite" className="h-[18px] truncate text-xs/[18px] text-muted-foreground">
         {typing}

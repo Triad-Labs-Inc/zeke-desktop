@@ -67,6 +67,7 @@ export const IpcChannel = {
   loadOlderMessages: "messages:load-older",
   sendMessage: "messages:send",
   retryUnsentMessage: "messages:retry-unsent",
+  deleteUnsentMessage: "messages:delete-unsent",
   openMessageLink: "messages:open-link",
   /** Main to window: the messages of the channel on screen, or the notice, changed. */
   messagesChanged: "messages:changed",
@@ -161,6 +162,7 @@ export const messagesChannels = [
   IpcChannel.loadOlderMessages,
   IpcChannel.sendMessage,
   IpcChannel.retryUnsentMessage,
+  IpcChannel.deleteUnsentMessage,
   IpcChannel.openMessageLink,
 ] as const;
 
@@ -380,10 +382,10 @@ export interface ZekeApi {
   /**
    * Sends `text` (Markdown, 1 to `messageMaxLength` characters, not only
    * spaces; see `messageText.ts`) to the channel on screen as a new
-   * message. While it is out, and after it failed, it is `channel.unsent`.
-   * It is always a new message, even with a failed message's text: only
-   * `retryUnsentMessage` sends that again (see `messageLists.ts`). A send
-   * while one is out in this channel does nothing.
+   * message: the main process queues it on this computer with an id of its
+   * own, answers at once with it in `channel.unsent`, and sends it when the
+   * server can be reached. It is always a new message, even with the text
+   * of one not sent: only `retryUnsentMessage` sends that again.
    */
   sendMessage(
     accountId: string,
@@ -392,15 +394,28 @@ export interface ZekeApi {
     text: string,
   ): Promise<MessagesViewEncoded>;
   /**
-   * Try again: sends the channel's failed `channel.unsent` again. It
-   * carries no text, so it can only ever resend that message, with the id
-   * that makes the server save it at most once. It does nothing when there
-   * is none, such as when a load has just shown the message saved.
+   * Retry: sends the not-sent message `clientMessageId` of `channel.unsent`
+   * again. It carries no text, so it can only ever resend that message,
+   * with the id that makes the server save it at most once. It does
+   * nothing for a message that is not queued in that channel, or not
+   * refused.
    */
   retryUnsentMessage(
     accountId: string,
     workspaceId: string,
     channelId: string,
+    clientMessageId: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * Delete: takes the not-sent message `clientMessageId` of
+   * `channel.unsent` off this computer for good. It does nothing for a
+   * message that is waiting or being sent.
+   */
+  deleteUnsentMessage(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    clientMessageId: string,
   ): Promise<MessagesViewEncoded>;
   /**
    * Opens a link from a message in the system browser, after the main

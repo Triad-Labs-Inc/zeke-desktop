@@ -129,7 +129,8 @@ const messagesView = (messages: ReadonlyArray<MessageEncoded>): MessagesViewEnco
     messages,
     hasOlder: false,
     olderStatus: "idle",
-    unsent: null,
+    unsent: [],
+    outbox: "idle",
   },
 });
 

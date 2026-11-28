@@ -17,6 +17,10 @@ import { Button } from "./ui/button.tsx";
  * server could not be asked for newer ones, a quiet line under them says
  * they may be out of date, never an error in their place.
  *
+ * The person's messages the server has not saved yet follow the loaded
+ * ones, marked "Waiting to send", "Sending…" or "Not sent" (with Retry
+ * and Delete); they show even before anything else has loaded.
+ *
  * A view about another channel (the main process has not replaced it yet)
  * counts as loading, so it never shows another channel's messages.
  */
@@ -25,13 +29,30 @@ export function MessagePane({
   channel,
   messages,
   canPost,
+  offlineLineShown = false,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   messages: MessagesController;
   canPost: boolean;
+  /**
+   * The text box's line says the app is offline: it stands in for the
+   * quiet "some may be missing" line under the messages.
+   */
+  offlineLineShown?: boolean;
 }) {
   const view = messagesOf(messages, entry, channel);
+  if (view !== undefined && view.unsent.length > 0) {
+    return (
+      <MessageList
+        entry={entry}
+        channel={channel}
+        view={view}
+        messages={messages}
+        offlineLineShown={offlineLineShown}
+      />
+    );
+  }
   if (view === undefined || (view.status === "loading" && view.messages.length === 0)) {
     return (
       <Centered>
@@ -56,7 +77,15 @@ export function MessagePane({
       </Centered>
     );
   }
-  return <MessageList entry={entry} channel={channel} view={view} messages={messages} />;
+  return (
+    <MessageList
+      entry={entry}
+      channel={channel}
+      view={view}
+      messages={messages}
+      offlineLineShown={offlineLineShown}
+    />
+  );
 }
 
 function Centered({ children }: { children: ReactNode }) {
@@ -154,11 +183,13 @@ function MessageList({
   channel,
   view,
   messages,
+  offlineLineShown,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   view: ChannelMessagesViewEncoded;
   messages: MessagesController;
+  offlineLineShown: boolean;
 }) {
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -176,8 +207,11 @@ function MessageList({
   const layout = useMemo(() => layoutMessages(view.messages), [view.messages]);
   const firstId = view.messages[0]?.id;
   const last = view.messages.at(-1);
-  const lastId = last?.id;
-  const lastIsOwn = last?.isOwn ?? false;
+  // The person's unsent messages come last: a new one counts as their own
+  // new message, and so does one that moves into the list once saved.
+  const lastUnsent = view.unsent.at(-1);
+  const lastId = lastUnsent?.clientMessageId ?? last?.id;
+  const lastIsOwn = lastUnsent !== undefined || (last?.isOwn ?? false);
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -232,6 +266,25 @@ function MessageList({
       window.zeke.loadOlderMessages(entry.accountId, entry.workspace.id, channel.id),
     );
 
+  const retryUnsent = (clientMessageId: string) =>
+    messages.act(() =>
+      window.zeke.retryUnsentMessage(
+        entry.accountId,
+        entry.workspace.id,
+        channel.id,
+        clientMessageId,
+      ),
+    );
+  const deleteUnsent = (clientMessageId: string) =>
+    messages.act(() =>
+      window.zeke.deleteUnsentMessage(
+        entry.accountId,
+        entry.workspace.id,
+        channel.id,
+        clientMessageId,
+      ),
+    );
+
   const onScroll = () => {
     const element = scroller.current;
     if (element === null) {
@@ -258,7 +311,9 @@ function MessageList({
     >
       {/* `mt-auto` keeps a short history at the bottom, next to the text box. */}
       <div ref={content} className="mt-auto pt-4 pb-4">
-        <OlderMessages view={view} channel={channel} onLoad={loadOlder} />
+        {view.messages.length > 0 || view.status === "loaded" ? (
+          <OlderMessages view={view} channel={channel} onLoad={loadOlder} />
+        ) : null}
         <ol>
           {layout.map(({ message, startsGroup, dayLabel }) => (
             <MessageRow
@@ -271,8 +326,24 @@ function MessageList({
               onOpenLink={messages.openLink}
             />
           ))}
+          {view.unsent.map((row, index) => (
+            <UnsentRow
+              key={row.clientMessageId}
+              clientMessageId={row.clientMessageId}
+              text={row.text}
+              authorName={row.authorName}
+              status={row.status}
+              problem={row.problem}
+              startsGroup={index === 0}
+              onRetry={retryUnsent}
+              onDelete={deleteUnsent}
+              onOpenLink={messages.openLink}
+            />
+          ))}
         </ol>
-        {view.status === "unreachable" ? <CouldNotLoadMessages messages={messages} quiet /> : null}
+        {view.status === "unreachable" && !offlineLineShown ? (
+          <CouldNotLoadMessages messages={messages} quiet />
+        ) : null}
       </div>
     </section>
   );
@@ -415,6 +486,99 @@ const MessageRow = memo(function MessageRow({
             </p>
           ) : null}
           <MessageText text={text} onOpenLink={onOpenLink} />
+        </div>
+      </div>
+    </li>
+  );
+});
+
+/** What an unsent message's row says about it. */
+const unsentStatusLabels = {
+  waiting: "Waiting to send",
+  sending: "Sending…",
+  "not-sent": "Not sent",
+} as const;
+
+/**
+ * One of the person's messages the server has not saved yet, after the
+ * loaded ones: its text, dimmed while it waits, and where it stands. One
+ * the server refused says why, with Retry, which sends that same message
+ * again (the main process keeps its send-once id), and Delete, which
+ * takes it off this computer. No confirmation for Delete: the person sees
+ * the very text they delete, which the server has refused already.
+ */
+const UnsentRow = memo(function UnsentRow({
+  clientMessageId,
+  text,
+  authorName,
+  status,
+  problem,
+  startsGroup,
+  onRetry,
+  onDelete,
+  onOpenLink,
+}: {
+  clientMessageId: string;
+  text: string;
+  authorName: string;
+  status: "waiting" | "sending" | "not-sent";
+  problem: string | null;
+  startsGroup: boolean;
+  onRetry: (clientMessageId: string) => Promise<unknown>;
+  onDelete: (clientMessageId: string) => Promise<unknown>;
+  onOpenLink: (url: string) => void;
+}) {
+  const label = unsentStatusLabels[status];
+  return (
+    <li className="px-6">
+      <div className={cn("flex gap-3", startsGroup && "pt-5")}>
+        {startsGroup ? (
+          <span
+            aria-hidden="true"
+            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-[13px]/none font-semibold"
+          >
+            {initials(authorName)}
+          </span>
+        ) : (
+          <>
+            <span className="sr-only">{authorName}</span>
+            <span aria-hidden="true" className="w-8 shrink-0" />
+          </>
+        )}
+        <div className="flex max-w-[720px] min-w-0 flex-1 flex-col">
+          {startsGroup ? (
+            <p className="flex min-w-0 items-baseline gap-2">
+              <span className="truncate font-semibold">{authorName}</span>
+            </p>
+          ) : null}
+          <div className={cn(status !== "not-sent" && "opacity-70")}>
+            <MessageText text={text} onOpenLink={onOpenLink} />
+          </div>
+          {status === "not-sent" ? (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <p className="text-xs/[18px] text-destructive">
+                {label}. {problem}
+              </p>
+              <Button
+                variant="outline"
+                className="px-2 py-0.5"
+                pendingAnnouncement="Sending"
+                onClick={() => onRetry(clientMessageId)}
+              >
+                Retry
+              </Button>
+              <Button
+                variant="ghost"
+                className="px-2 py-0.5"
+                pendingAnnouncement="Deleting"
+                onClick={() => onDelete(clientMessageId)}
+              >
+                Delete
+              </Button>
+            </div>
+          ) : (
+            <p className="text-xs/[18px] text-muted-foreground">{label}</p>
+          )}
         </div>
       </div>
     </li>

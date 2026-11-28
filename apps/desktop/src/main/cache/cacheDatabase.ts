@@ -3,6 +3,12 @@ import { DateTime, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { joinRun, spanOfStretch } from "./messageRuns.ts";
+import {
+  type UnsentMessage,
+  type UnsentProblem,
+  type UnsentStatus,
+  unsentProblems,
+} from "./unsentMessages.ts";
 
 /**
  * One account's local cache file, through the SQLite built into Electron's
@@ -42,7 +48,7 @@ import { joinRun, spanOfStretch } from "./messageRuns.ts";
  * every change to the tables, and add the step that brings the layout
  * before it up to date to {@link migrations}.
  */
-export const cacheLayoutVersion = 1;
+export const cacheLayoutVersion = 2;
 
 /**
  * The step from each layout to the next: `migrations[n]` turns layout `n`
@@ -50,18 +56,20 @@ export const cacheLayoutVersion = 1;
  * file. They run in order, each in its own transaction, so a file of any
  * older layout is brought up to date without losing what a step keeps.
  *
- * The tables below are copies of what the server said, so a later step
- * may simply drop and rebuild them (the next catch-up fills them again).
+ * The tables of the first step are copies of what the server said, so a
+ * later step may simply drop and rebuild them (the next catch-up fills
+ * them again).
  *
- * A table that holds something only this computer has, such as the
- * messages still waiting to be sent (the next layer's send queue), must
- * be migrated by its step, never dropped, and no recovery path may delete
- * it. Today every table is a server copy, so `Cache.ts` throws away a file
- * it cannot use (`discardUnusableCacheFile` in `cacheFiles.ts`), even one
- * with a newer layout left by a newer app. The first local-only table
- * must change that one function to move the file aside instead, so the
- * newer app, or a later rescue, can still read what only this computer
- * had.
+ * `unsent_messages` (the second step) is different: it holds the messages
+ * the person wrote that the server has not saved yet, which only this
+ * computer has. A later step must migrate it, keeping every row, never
+ * drop it; and no recovery path deletes a file that may hold it:
+ * `discardUnusableCacheFile` in `cacheFiles.ts` moves such a file aside,
+ * and `Cache.ts` carries its queue over into the new file with
+ * {@link readUnsentFrom}, which reads that one table of a file of any
+ * layout from 2 up to this one, whatever else in it is damaged. So a step
+ * that changes the table must teach {@link readUnsentFrom} to read the
+ * layouts before it too.
  */
 const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
   (database) => {
@@ -112,6 +120,25 @@ const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ) STRICT;
     `);
   },
+  (database) => {
+    // The send queue (`unsentMessages.ts`). `position` is the rowid: each
+    // new row gets one more than the largest, so the order of the rows is
+    // the order the messages were written. Not tied to `channels`: a
+    // message stays queued when its channel leaves the cached list.
+    database.exec(`
+      CREATE TABLE unsent_messages (
+        position INTEGER PRIMARY KEY,
+        client_message_id TEXT NOT NULL UNIQUE,
+        workspace_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL,
+        problem TEXT
+      ) STRICT;
+      -- Deletes a channel's or a workspace's unsent messages when the person leaves it.
+      CREATE INDEX unsent_messages_channel_idx ON unsent_messages (workspace_id, channel_id);
+    `);
+  },
 ];
 
 /**
@@ -133,9 +160,11 @@ export class CacheFileUnusable extends Error {
  * What a failure means for the file:
  *
  * - `unusable`: the file is damaged, not a database, or a layout this app
- *   neither made nor can bring up to date. Thrown away and built again.
- * - `newer`: a newer app's layout, after a downgrade. Thrown away today,
- *   through the same seam (see {@link migrations} for when that changes).
+ *   neither made nor can bring up to date. Moved aside and built again;
+ *   its unsent messages are carried over when they can be read.
+ * - `newer`: a newer app's layout, after a downgrade. Moved aside and
+ *   kept as it is, never read or deleted by this app (the newer app reads
+ *   it again; see `Cache.ts`), and a new file is built.
  * - `passing`: busy, locked, a full disk, an input/output error, no
  *   permission, out of memory, or anything else this module cannot tell
  *   apart. The call is skipped and the file kept, since nothing says it
@@ -263,6 +292,80 @@ const toMessages = (channelId: string, rows: ReadonlyArray<Row>) =>
       createdAt: row["created_at"],
     })),
   );
+
+/** The columns of the queue that every layout from 2 on has, in the order written. */
+const unsentQueueQuery = `SELECT client_message_id, workspace_id, channel_id, text, status, problem
+  FROM unsent_messages ORDER BY position`;
+
+/**
+ * Rows of the queue as unsent messages of `accountId`. A row that is not
+ * as this app writes it (changed by another hand) is left out rather than
+ * making the whole file unusable: it could not be sent anyway, and every
+ * other row is a message only this computer has. Names no value, so none
+ * can reach a log.
+ */
+const toUnsentMessages = (
+  rows: ReadonlyArray<Row>,
+  accountId: string,
+): ReadonlyArray<UnsentMessage> =>
+  rows.flatMap((row): ReadonlyArray<UnsentMessage> => {
+    const clientMessageId = row["client_message_id"];
+    const workspaceId = row["workspace_id"];
+    const channelId = row["channel_id"];
+    const text = row["text"];
+    const status = row["status"];
+    const problem = row["problem"];
+    if (
+      typeof clientMessageId !== "string" ||
+      typeof workspaceId !== "string" ||
+      typeof channelId !== "string" ||
+      typeof text !== "string" ||
+      (status !== "waiting" && status !== "not-sent")
+    ) {
+      return [];
+    }
+    const knownProblem = unsentProblems.find((candidate) => candidate === problem) ?? null;
+    return [
+      {
+        accountId,
+        workspaceId,
+        channelId,
+        clientMessageId,
+        text,
+        status,
+        // A refused message always says why; one whose reason is not
+        // known reads as "not done".
+        problem: status === "not-sent" ? (knownProblem ?? "not-done") : null,
+      },
+    ];
+  });
+
+/**
+ * Reads only the queue of unsent messages from the file at `filePath`, a
+ * file kept aside because it could not be used (see `Cache.ts`), and
+ * changes nothing in it. Whatever else in the file is damaged, the queue
+ * may still be readable. A file of the first layout has no queue (empty);
+ * a newer layout than this app's is not read at all (throws
+ * {@link CacheFileUnusable} `newer-layout`): its queue may not mean what
+ * this app thinks, and the newer app reads it back itself. Throws when
+ * the file or the table cannot be read.
+ */
+export const readUnsentFrom = (filePath: string, accountId: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`PRAGMA busy_timeout = ${busyTimeoutMillis}`);
+    const version = numberOf(database.prepare("PRAGMA user_version").get()?.["user_version"]);
+    if (version > cacheLayoutVersion) {
+      throw new CacheFileUnusable("newer-layout");
+    }
+    if (version < 2) {
+      return [];
+    }
+    return toUnsentMessages(database.prepare(unsentQueueQuery).all(), accountId);
+  } finally {
+    database.close();
+  }
+};
 
 /** Brings the file's layout up to date, or throws when it cannot. */
 const migrate = (database: DatabaseSync) => {
@@ -449,6 +552,38 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     forgetDroppedRun: database.prepare("DELETE FROM dropped_runs WHERE run_id = ?"),
 
     checkpoint: database.prepare("PRAGMA wal_checkpoint(TRUNCATE)"),
+
+    // The send queue is small (its caps are in `outbox.ts`) and read whole
+    // only once per account and run, so reading it all in order is fine.
+    unsentMessages: database.prepare(unsentQueueQuery),
+    // A message already queued keeps its place and gets the new status.
+    saveUnsent: database.prepare(
+      `INSERT INTO unsent_messages (client_message_id, workspace_id, channel_id, text, status, problem)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (client_message_id) DO UPDATE SET
+         status = excluded.status, problem = excluded.problem`,
+    ),
+    setUnsentStatus: database.prepare(
+      "UPDATE unsent_messages SET status = ?, problem = ? WHERE client_message_id = ?",
+    ),
+    deleteUnsent: database.prepare("DELETE FROM unsent_messages WHERE client_message_id = ?"),
+    deleteUnsentOfChannel: database.prepare(
+      "DELETE FROM unsent_messages WHERE workspace_id = ? AND channel_id = ?",
+    ),
+    deleteUnsentOfWorkspace: database.prepare("DELETE FROM unsent_messages WHERE workspace_id = ?"),
+    deleteAllUnsent: database.prepare("DELETE FROM unsent_messages"),
+  };
+
+  /** Inserts or updates one queued message. Inside a transaction or alone. */
+  const saveUnsentRow = (message: UnsentMessage) => {
+    statements.saveUnsent.run(
+      message.clientMessageId,
+      message.workspaceId,
+      message.channelId,
+      message.text,
+      message.status,
+      message.problem,
+    );
   };
 
   /** The channel's current run, when the channel is in the workspace's cached list. */
@@ -780,6 +915,58 @@ const makeCacheDatabase = (database: DatabaseSync) => {
         }
         statements.pruneAuthors.run();
         return false;
+      }),
+
+    /** The account's queue of unsent messages (`unsentMessages.ts`), in the order written. */
+    unsentMessages: (accountId: string): ReadonlyArray<UnsentMessage> =>
+      toUnsentMessages(statements.unsentMessages.all(), accountId),
+
+    /** Adds a message to the end of the queue, or updates the one with its id in place. */
+    saveUnsent: (message: UnsentMessage) => {
+      saveUnsentRow(message);
+    },
+
+    /** Changes a queued message's status. Returns whether the row was there. */
+    setUnsentStatus: (
+      clientMessageId: string,
+      status: UnsentStatus,
+      problem: UnsentProblem | null,
+    ): boolean =>
+      Number(statements.setUnsentStatus.run(status, problem, clientMessageId).changes) > 0,
+
+    /** Takes messages out of the queue; an id that is not there is skipped. */
+    deleteUnsent: (clientMessageIds: ReadonlyArray<string>) =>
+      inTransaction(database, () => {
+        for (const clientMessageId of clientMessageIds) {
+          statements.deleteUnsent.run(clientMessageId);
+        }
+      }),
+
+    /**
+     * Takes a channel's queued messages out, or a whole workspace's when
+     * `channelId` is left out: the person left it. Returns whether it took
+     * any.
+     */
+    deleteUnsentOf: (workspaceId: string, channelId?: string): boolean =>
+      Number(
+        (channelId === undefined
+          ? statements.deleteUnsentOfWorkspace.run(workspaceId)
+          : statements.deleteUnsentOfChannel.run(workspaceId, channelId)
+        ).changes,
+      ) > 0,
+
+    /**
+     * Makes the file's queue exactly `queue`, in its order, in one
+     * transaction: for when the file may differ from what `Cache.ts` holds
+     * in memory (a write that failed, or a new file built in place of an
+     * unusable one).
+     */
+    replaceUnsent: (queue: ReadonlyArray<UnsentMessage>) =>
+      inTransaction(database, () => {
+        statements.deleteAllUnsent.run();
+        for (const message of queue) {
+          saveUnsentRow(message);
+        }
       }),
   };
 };

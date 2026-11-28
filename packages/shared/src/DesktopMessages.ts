@@ -67,23 +67,70 @@ export const OlderMessagesStatus = Schema.Literals(["idle", "loading", "failed"]
 export type OlderMessagesStatus = typeof OlderMessagesStatus.Type;
 
 /**
- * The message the person wrote in this channel that is not saved yet.
+ * A message the person wrote that the server has not saved yet. The main
+ * process keeps these in a queue on the computer (the local cache file),
+ * several per channel in the order written, and sends them by itself when
+ * the server can be reached again.
  *
- * - `sending`: the main process is sending it. Another send in this
- *   channel does nothing until it is answered.
- * - `failed`: it was not sent, for the reason in `problem`. The window
- *   keeps `text` in the text box and offers "Try again", the one way to
- *   send it again (`retryUnsentMessage`; `messageLists.ts` in the desktop
- *   main process says why).
+ * - `waiting`: waiting to be sent: the server cannot be reached, or an
+ *   earlier message of the channel goes first. The window shows "Waiting
+ *   to send".
+ * - `sending`: being sent now.
+ * - `not-sent`: the server refused it, for the reason in `problem`. Later
+ *   messages still go. The window offers Retry, which sends it again with
+ *   the same send-once id, and Delete.
  */
+export const UnsentMessageStatus = Schema.Literals(["waiting", "sending", "not-sent"]);
+
+export type UnsentMessageStatus = typeof UnsentMessageStatus.Type;
+
+/** One message of the queue, for the channel on screen. */
 export const UnsentMessageView = Schema.Struct({
+  /**
+   * The id the main process made for it, which makes the server save it at
+   * most once. The window names a message by it for Retry and Delete; the
+   * main process checks it is a queued message of the channel on screen.
+   */
+  clientMessageId: Schema.String,
   text: Schema.String,
-  status: Schema.Literals(["sending", "failed"]),
-  /** Why it was not sent, as a plain sentence for people; `null` while sending. */
+  status: UnsentMessageStatus,
+  /** Why it was not sent, as a plain sentence for people; `null` unless `not-sent`. */
   problem: Schema.NullOr(Schema.String),
+  /** The name of the account that wrote it, as its messages show it. */
+  authorName: Schema.String,
 });
 
 export type UnsentMessageView = typeof UnsentMessageView.Type;
+
+/**
+ * Where sending stands for the channel on screen, for the quiet line by
+ * the text box.
+ *
+ * - `idle`: nothing is being sent, and nothing stops sending.
+ * - `sending`: a message of this channel is being sent.
+ * - `offline`: the server cannot be reached through this account right
+ *   now (the last try failed, or the account is not confirmed with the
+ *   server): what is written waits, and goes by itself later.
+ */
+export const OutboxStatus = Schema.Literals(["idle", "sending", "offline"]);
+
+export type OutboxStatus = typeof OutboxStatus.Type;
+
+/**
+ * How many unsent messages one channel holds, through one account. The
+ * window reads these to warn before an action that would delete them
+ * (signing out, leaving), and to count those waiting in other channels.
+ */
+export const UnsentCount = Schema.Struct({
+  accountId: Schema.String,
+  workspaceId: Schema.String,
+  channelId: Schema.String,
+  /** Waiting or being sent. */
+  waiting: Schema.Int,
+  notSent: Schema.Int,
+});
+
+export type UnsentCount = typeof UnsentCount.Type;
 
 /** The messages of the channel on screen. */
 export const ChannelMessagesView = Schema.Struct({
@@ -105,8 +152,14 @@ export const ChannelMessagesView = Schema.Struct({
   /** Whether older messages exist before the first one loaded. */
   hasOlder: Schema.Boolean,
   olderStatus: OlderMessagesStatus,
-  /** The person's message that is not saved yet, or `null`. */
-  unsent: Schema.NullOr(UnsentMessageView),
+  /**
+   * The person's messages in this channel that the server has not saved
+   * yet, in the order written. The window shows them after `messages`;
+   * once saved, a message leaves this list and takes its place among
+   * `messages`, after whatever others wrote meanwhile.
+   */
+  unsent: Schema.Array(UnsentMessageView),
+  outbox: OutboxStatus,
 });
 
 export type ChannelMessagesView = typeof ChannelMessagesView.Type;
@@ -119,8 +172,10 @@ export type ChannelMessagesViewEncoded = typeof ChannelMessagesView.Encoded;
 export const MessagesView = Schema.TaggedStruct("MessagesView", {
   /** `null` when no channel is on screen. */
   channel: Schema.NullOr(ChannelMessagesView),
+  /** Every channel, of every account on this computer, that holds unsent messages. */
+  unsentCounts: Schema.Array(UnsentCount),
   /**
-   * The last problem that is not about the unsent message, as a plain
+   * The last problem that is not about one unsent message, as a plain
    * sentence for people, or `null`. "You are no longer in …" is the
    * channels view's notice, not this one.
    */

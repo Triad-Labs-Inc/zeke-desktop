@@ -4,19 +4,18 @@ import { describe, expect, it } from "vitest";
 import {
   addMessages,
   confirmUpToDate,
-  failSend,
   finishNewestLoad,
   finishOlderLoad,
   finishSavedSend,
   finishSavedSendAfterLoad,
-  finishSend,
   followChannel,
   forgetChannel,
   forgetWorkspace,
   finishCatchUp,
   keepLatestKnownOf,
+  markOffline,
+  markSending,
   maxCatchUpDistance,
-  maxUnsentMessages,
   type MessagesState,
   messagesForView,
   noMessages,
@@ -27,8 +26,6 @@ import {
   startCheckForNewer,
   startNewestLoad,
   startOlderLoad,
-  startRetry,
-  startSend,
 } from "../src/main/messages/messageLists.ts";
 
 const general = {
@@ -352,7 +349,7 @@ describe("addMessages", () => {
     const loaded = loadedWith(
       page([message(1, { author: "ada" }), message(2, { author: null })], 2, false),
     );
-    expect(messagesForView(loaded)?.messages).toEqual([
+    expect(messagesForView(loaded, [], "idle")?.messages).toEqual([
       {
         id: uuid(1),
         sequence: 1,
@@ -371,113 +368,29 @@ describe("addMessages", () => {
       },
     ]);
   });
-
-  it("clears an unsent message the server shows saved, even for a channel not on screen", () => {
-    const [send, sending] = startSend(noMessages, design, "Hi", uuid(9));
-    const failed = failSend(sending, design, send?.clientMessageId ?? "", "No network.");
-    // Someone else's message with the same id clears nothing.
-    const others = addMessages(failed, design, [message(1, { clientMessageId: uuid(9) })]);
-    expect(others.unsent).toHaveLength(1);
-    const saved = addMessages(failed, design, [
-      message(1, { author: "ada", clientMessageId: uuid(9), channelId: design.channelId }),
-    ]);
-    expect(saved.unsent).toEqual([]);
-  });
 });
 
-describe("unsent messages", () => {
-  it("sends one at a time per channel, and a send after a failure is a new message with a new id", () => {
-    const loaded = loadedWith(page([], 0, false));
-    const [first, sending] = startSend(loaded, general, "Hello", uuid(1));
-    expect(first?.clientMessageId).toBe(uuid(1));
-    expect(startSend(sending, general, "Other", uuid(2))[0]).toBeUndefined();
-    // Another channel may send meanwhile.
-    expect(startSend(sending, design, "Other", uuid(2))[0]?.clientMessageId).toBe(uuid(2));
-    const failed = failSend(sending, general, uuid(1), "No network.");
-    expect(messagesForView(failed)?.unsent).toEqual({
-      text: "Hello",
-      status: "failed",
-      problem: "No network.",
-    });
-    // Only `startRetry` sends the failed message again with its id: the
-    // same text sent again is a new message, and replaces the failed one.
-    for (const text of ["Hello", "Hello!"]) {
-      const [again, sendingAgain] = startSend(failed, general, text, uuid(3));
-      expect(again?.clientMessageId).toBe(uuid(3));
-      expect(sendingAgain.unsent.filter((entry) => entry.channelId === general.channelId)).toEqual([
-        expect.objectContaining({ clientMessageId: uuid(3), text, status: "sending" }),
-      ]);
-    }
+describe("sending and offline", () => {
+  it("keeps which sends are out and which accounts are offline, the same state when unchanged", () => {
+    const sending = markSending(noMessages, uuid(1), true);
+    expect([...sending.sending]).toEqual([uuid(1)]);
+    expect(markSending(sending, uuid(1), true)).toBe(sending);
+    expect(markSending(sending, uuid(1), false).sending.size).toBe(0);
+    const offline = markOffline(noMessages, "ada", true);
+    expect([...offline.offline]).toEqual(["ada"]);
+    expect(markOffline(offline, "ada", true)).toBe(offline);
+    expect(markOffline(offline, "ada", false).offline.size).toBe(0);
   });
 
-  it("forgets a send once saved, and ignores an answer for an id no longer unsent", () => {
-    const [, sending] = startSend(noMessages, general, "Hello", uuid(1));
-    expect(finishSend(sending, general, uuid(1)).unsent).toEqual([]);
-    expect(failSend(finishSend(sending, general, uuid(1)), general, uuid(1), "x").unsent).toEqual(
-      [],
-    );
-  });
-
-  it(`keeps at most ${maxUnsentMessages} channels' unsent messages, dropping the oldest`, () => {
-    let state = noMessages;
-    for (let index = 0; index <= maxUnsentMessages; index += 1) {
-      [, state] = startSend(state, { ...general, channelId: uuid(index) }, "Hi", uuid(index));
-    }
-    expect(state.unsent).toHaveLength(maxUnsentMessages);
-    expect(state.unsent[0]?.channelId).toBe(uuid(maxUnsentMessages));
-    expect(state.unsent.some((entry) => entry.channelId === uuid(0))).toBe(false);
-  });
-
-  it("forgets the unsent messages of a channel or a workspace that is gone", () => {
-    let state = noMessages;
-    [, state] = startSend(state, general, "A", uuid(1));
-    [, state] = startSend(state, design, "B", uuid(2));
-    [, state] = startSend(state, { ...general, workspaceId: "other" }, "C", uuid(3));
-    expect(forgetChannel(state, general).unsent.map((entry) => entry.text)).toEqual(["C", "B"]);
-    expect(
-      forgetWorkspace(state, "ada", general.workspaceId).unsent.map((entry) => entry.text),
-    ).toEqual(["C"]);
-  });
-});
-
-describe("startRetry", () => {
-  it("sends the failed message again with its own text and id", () => {
-    const [, sending] = startSend(loadedWith(page([], 0, false)), general, "Hello", uuid(1));
-    const failed = failSend(sending, general, uuid(1), "No network.");
-    const [retry, retrying] = startRetry(failed, general);
-    expect([retry?.channelId, retry?.clientMessageId, retry?.text]).toEqual([
-      general.channelId,
-      uuid(1),
-      "Hello",
-    ]);
-    expect(messagesForView(retrying)?.unsent).toEqual({
-      text: "Hello",
-      status: "sending",
-      problem: null,
-    });
-  });
-
-  it("does nothing when no message failed: none, one being sent, or one a load showed saved", () => {
-    const loaded = loadedWith(page([], 0, false));
-    expect(startRetry(loaded, general)).toEqual([undefined, loaded]);
-    const [, sending] = startSend(loaded, general, "Hello", uuid(1));
-    expect(startRetry(sending, general)[0]).toBeUndefined();
-    const failed = failSend(sending, general, uuid(1), "No network.");
-    // The send was saved after all, and a load found it before the retry came.
-    const saved = addMessages(failed, general, [
-      message(1, { author: "ada", clientMessageId: uuid(1) }),
-    ]);
-    expect(startRetry(saved, general)).toEqual([undefined, saved]);
-    // Another channel's failed message is not this channel's.
-    expect(startRetry(failed, design)[0]).toBeUndefined();
+  it("forgets only the latest sequences of a channel or a workspace that is gone", () => {
+    const noted = noteLatestSequence(noteLatestSequence(noMessages, general, 5), design, 7);
+    expect([...forgetChannel(noted, general).latestKnown.values()]).toEqual([7]);
+    expect(forgetWorkspace(noted, "ada", general.workspaceId).latestKnown.size).toBe(0);
   });
 });
 
 /** `general` loaded with messages 1 to 3, and "Hi" being sent with `uuid(1)`. */
-const sendingHi = () => {
-  const [, sending] = startSend(loadedWith(page(range(1, 3), 3, false)), general, "Hi", uuid(1));
-  return sending;
-};
+const sendingHi = () => markSending(loadedWith(page(range(1, 3), 3, false)), uuid(1), true);
 /** The server's answer to that send: "Hi" saved at `sequence`. */
 const savedSend = (sequence: number) => ({
   ...general,
@@ -491,21 +404,20 @@ describe("finishSavedSend", () => {
     expect(step.kind).toBe("shown");
     expect(step.kind === "shown" ? step.reload?.load : undefined).toBe(next.channel?.load);
     expect(sequencesOf(next)).toEqual([1, 2, 3, 4]);
-    expect(next.unsent).toEqual([]);
   });
 
   it("adds the message without a reload once its channel is no longer on screen", () => {
     const [, other] = followChannel(sendingHi(), design, []);
     const [step, next] = finishSavedSend(other, savedSend(4));
     expect(step).toEqual({ kind: "shown", reload: undefined });
-    expect(next.unsent).toEqual([]);
+    expect(next.channel?.target.channelId).toBe(design.channelId);
   });
 
-  it("loads the newest page first when others posted, keeping the list and the text meanwhile", () => {
+  it("loads the newest page first when others posted, keeping the list meanwhile", () => {
     const [step, loading] = finishSavedSend(sendingHi(), savedSend(6));
     expect(step.kind).toBe("loadFirst");
     expect(sequencesOf(loading)).toEqual([1, 2, 3]);
-    expect(messagesForView(loading)?.unsent?.status).toBe("sending");
+    expect(loading.sending.has(uuid(1))).toBe(true);
     const load = step.kind === "loadFirst" ? step.load.load : 0;
     const loaded = finishNewestLoad(loading, load, {
       kind: "loaded",
@@ -513,7 +425,6 @@ describe("finishSavedSend", () => {
     });
     const done = finishSavedSendAfterLoad(loaded, savedSend(6), load);
     expect(sequencesOf(done)).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(done.unsent).toEqual([]);
   });
 
   it("adds the message alone when the load it waited for failed", () => {
@@ -522,7 +433,6 @@ describe("finishSavedSend", () => {
     const failed = finishNewestLoad(loading, load, { kind: "failed" });
     const done = finishSavedSendAfterLoad(failed, savedSend(6), load);
     expect(sequencesOf(done)).toEqual([6]);
-    expect(done.unsent).toEqual([]);
   });
 
   it("leaves the message to a newer load still out, so the list does not shrink to it", () => {
@@ -536,16 +446,16 @@ describe("finishSavedSend", () => {
     });
     const done = finishSavedSendAfterLoad(superseded, savedSend(6), load);
     expect(sequencesOf(done)).toEqual([1, 2, 3]);
-    expect(done.unsent).toEqual([]);
   });
 });
 
 describe("messagesForView", () => {
   it("carries no token or load numbers, and is null with no channel on screen", () => {
-    const view = messagesForView(loadedWith(page(range(1, 2), 2, false)));
+    const view = messagesForView(loadedWith(page(range(1, 2), 2, false)), [], "idle");
     expect(JSON.stringify(view)).not.toContain("token-1");
     expect(view).not.toHaveProperty("load");
-    expect(messagesForView(noMessages)).toBeNull();
+    expect(view?.outbox).toBe("idle");
+    expect(messagesForView(noMessages, [], "idle")).toBeNull();
   });
 });
 

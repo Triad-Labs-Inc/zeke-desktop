@@ -1,6 +1,7 @@
 import {
   AccountId,
   ChannelId,
+  ClientMessageId,
   MessageText,
   type MessagesViewEncoded,
   WorkspaceId,
@@ -25,6 +26,10 @@ const onChannel = { accountId: AccountId, workspaceId: WorkspaceId, channelId: C
 
 const decodeChannel = Schema.decodeUnknownOption(Schema.Struct(onChannel));
 const decodeSend = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, text: MessageText }));
+/** An unsent message of the channel on screen, by the id the main process made; `Messages` checks it is queued there. */
+const decodeUnsent = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, clientMessageId: ClientMessageId }),
+);
 /** Any text up to the longest link `safeLinkUrl` accepts; `Messages` asks it the rest. */
 const decodeLinkUrl = Schema.decodeUnknownOption(
   Schema.String.check(Schema.isMaxLength(linkUrlMaxLength)),
@@ -68,9 +73,26 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
       messages.send(request.accountId, request.workspaceId, request.channelId, request.text),
     ),
     [IpcChannel.retryUnsentMessage]: withRequest(
-      decodeChannel,
+      decodeUnsent,
       "a message to send again",
-      (request) => messages.retryUnsent(request.accountId, request.workspaceId, request.channelId),
+      (request) =>
+        messages.retryUnsent(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.clientMessageId,
+        ),
+    ),
+    [IpcChannel.deleteUnsentMessage]: withRequest(
+      decodeUnsent,
+      "an unsent message to delete",
+      (request) =>
+        messages.deleteUnsent(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.clientMessageId,
+        ),
     ),
     [IpcChannel.openMessageLink]: withRequest(decodeLinkUrl, "a link to open", (url) =>
       messages.openLink(url),

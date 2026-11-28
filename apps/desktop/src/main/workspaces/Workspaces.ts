@@ -276,6 +276,17 @@ const makeWorkspaces = Effect.gen(function* () {
       yield* runLoads(started);
     });
 
+  const left = (session: SignedInSession, workspaceId: string) =>
+    Effect.gen(function* () {
+      // The person chose to leave, after the window warned them: what they
+      // wrote there and the server never saved goes with it. Removed by
+      // someone else, it would stay (`workspaceGone` alone).
+      if (yield* isCurrentSession(accounts, session)) {
+        yield* cache.deleteUnsentOf(session.accountId, workspaceId);
+      }
+      yield* workspaceGone(session, workspaceId);
+    });
+
   /**
    * Shows a failed create or rename, and repairs what the failure says is
    * out of date. The action's `session` may be out of date itself by now:
@@ -439,6 +450,7 @@ const makeWorkspaces = Effect.gen(function* () {
     showNotice: setNotice,
     joined,
     workspaceGone,
+    left,
     follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
   });
 });
@@ -481,6 +493,11 @@ export class Workspaces extends Context.Service<
      * unless `session`'s token is still the account's signed-in token.
      */
     workspaceGone(session: SignedInSession, workspaceId: string): Effect.Effect<void>;
+    /**
+     * The person left the workspace with `session`: as `workspaceGone`,
+     * and its unsent messages are deleted too (the window warned first).
+     */
+    left(session: SignedInSession, workspaceId: string): Effect.Effect<void>;
     /**
      * Runs `follower` after every change, right after the window is told,
      * like `Accounts.follow`: for main-process services that follow the

@@ -16,6 +16,7 @@ import {
 } from "../lib/useChannels.ts";
 import { namesOf, typingLine } from "../lib/typing.ts";
 import { liveOf } from "../lib/useLive.ts";
+import { outboxLine, unsentCountOf, unsentWarning } from "../lib/outboxLine.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
@@ -127,6 +128,7 @@ export function ChannelPage({
           entry={entry}
           channel={leavable}
           channels={channels}
+          messages={messages}
           focusWhenGone={focusHeading}
         />
       </header>
@@ -147,6 +149,11 @@ export function ChannelPage({
             channel={channel}
             messages={messages}
             canPost={canPostInChannel(channel)}
+            offlineLineShown={
+              canPostInChannel(channel) &&
+              messagesOf(messages, entry, channel)?.outbox === "offline" &&
+              outboxLine(messagesOf(messages, entry, channel), messages.view?.unsentCounts) !== null
+            }
           />
           {canPostInChannel(channel) ? (
             <MessageComposer
@@ -304,15 +311,22 @@ function LeaveChannelButton({
   entry,
   channel,
   channels,
+  messages,
   focusWhenGone,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry | undefined;
   channels: ChannelsController;
+  messages: MessagesController;
   focusWhenGone: () => HTMLElement | null;
 }) {
   const [open, setOpen] = useState(false);
   const [target, setTarget] = useState<ChannelEntry | undefined>(undefined);
+  // Leaving deletes what the person wrote there and the server never saved.
+  const unsent =
+    target === undefined
+      ? 0
+      : unsentCountOf(messages.view?.unsentCounts, entry.accountId, entry.workspace.id, target.id);
 
   const changeOpen = (next: boolean) => {
     if (!next) {
@@ -339,6 +353,7 @@ function LeaveChannelButton({
             canJoinChannel({ role: entry.workspace.role, visibility: target.visibility })
               ? "You can join it again from Browse channels."
               : "You will need someone in it to add you back."}
+            {unsent > 0 ? ` ${unsentWarning(unsent, "Leaving")}` : null}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -352,7 +367,7 @@ function LeaveChannelButton({
                   )
             }
           >
-            Leave
+            {unsent > 0 ? "Leave anyway" : "Leave"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

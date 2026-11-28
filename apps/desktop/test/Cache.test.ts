@@ -23,7 +23,11 @@ import {
   inTransaction,
   openCacheDatabase,
 } from "../src/main/cache/cacheDatabase.ts";
-import { cacheFileName, prepareCacheFile } from "../src/main/cache/cacheFiles.ts";
+import {
+  cacheFileName,
+  keptCacheFileName,
+  prepareCacheFile,
+} from "../src/main/cache/cacheFiles.ts";
 import { joinRun, type SequenceSpan, spanOfStretch } from "../src/main/cache/messageRuns.ts";
 import { countCachedRows, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 
@@ -1400,9 +1404,11 @@ describe("a file that cannot be built again", () => {
       const spoil = () => writeFileSync(filePath, `not a database ${"x".repeat(200)}`);
       mkdirSync(folder, { recursive: true });
       spoil();
-      // A folder where the index file goes: deleting the damaged file fails.
-      mkdirSync(`${filePath}-shm`);
-      writeFileSync(path.join(`${filePath}-shm`, "keep"), "kept");
+      // A folder where the kept file's index goes: moving the damaged file
+      // aside fails, at its last step.
+      const keptShm = path.join(folder, `${keptCacheFileName(cacheFileName(ada))}-shm`);
+      mkdirSync(keptShm);
+      writeFileSync(path.join(keptShm, "keep"), "kept");
       const logs: Array<string> = [];
       const opened = (count: number) =>
         logs.filter((line) => line.includes("could not be opened")).length === count;
@@ -1412,7 +1418,7 @@ describe("a file that cannot be built again", () => {
           Effect.gen(function* () {
             yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
             assert.isTrue(opened(1), logs.join("\n"));
-            // The damaged file is still there for the next calls.
+            // A damaged file is there again for the next calls.
             spoil();
             yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
             yield* cache.workspaces(ada);
@@ -1420,15 +1426,19 @@ describe("a file that cannot be built again", () => {
             yield* TestClock.adjust("61 seconds");
             yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
             assert.isTrue(opened(2), logs.join("\n"));
+            assert.deepStrictEqual(
+              (yield* cache.workspaces(ada)).map((listed) => listed.id),
+              [engine],
+            );
           }),
         logs,
       );
-      // The cache gave it the file's mode (0600); give it back a folder's to clean up.
-      chmodSync(`${filePath}-shm`, 0o700);
       assert.strictEqual(
         logs.filter((line) => line.includes("The local cache skipped a call")).length,
-        2,
+        1,
       );
+      // Never deleted: the second damaged file is kept aside.
+      assert.isTrue(existsSync(path.join(folder, keptCacheFileName(cacheFileName(ada)))));
     }),
   );
 });

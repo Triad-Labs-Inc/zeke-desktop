@@ -11,6 +11,7 @@
     "./messageLinks": "./src/messageLinks.ts",
     "./messageText": "./src/messageText.ts",
     "./serverOrigins": "./src/serverOrigins.ts",
+    "./unsentMessages": "./src/unsentMessages.ts",
     "./workspaceNames": "./src/workspaceNames.ts",
     "./workspacePermissions": "./src/workspacePermissions.ts"
   },

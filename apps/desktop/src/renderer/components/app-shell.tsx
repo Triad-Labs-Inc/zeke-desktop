@@ -34,6 +34,7 @@ export function AppShell() {
       <Rail
         accounts={accounts}
         workspaces={workspaces}
+        messages={messages}
         pages={pages}
         onJoinWithCode={pasteInvite}
       />

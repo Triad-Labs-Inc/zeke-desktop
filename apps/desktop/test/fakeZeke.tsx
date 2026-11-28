@@ -110,6 +110,7 @@ type ChannelsCall =
 export const emptyMessages: MessagesViewEncoded = {
   _tag: "MessagesView",
   channel: null,
+  unsentCounts: [],
   notice: null,
 };
 
@@ -118,6 +119,7 @@ type MessagesCall =
   | "loadOlderMessages"
   | "sendMessage"
   | "retryUnsentMessage"
+  | "deleteUnsentMessage"
   | "openMessageLink";
 
 type JoinCall = "pasteInviteCode" | "retryInvite" | "joinWorkspace" | "dismissInvite";
@@ -310,8 +312,10 @@ export function stubZeke(
       respondMessages("loadOlderMessages", accountId, workspaceId, channelId),
     sendMessage: (accountId, workspaceId, channelId, text) =>
       respondMessages("sendMessage", accountId, workspaceId, channelId, text),
-    retryUnsentMessage: (accountId, workspaceId, channelId) =>
-      respondMessages("retryUnsentMessage", accountId, workspaceId, channelId),
+    retryUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
+      respondMessages("retryUnsentMessage", accountId, workspaceId, channelId, clientMessageId),
+    deleteUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
+      respondMessages("deleteUnsentMessage", accountId, workspaceId, channelId, clientMessageId),
     openMessageLink: (url) => respondMessages("openMessageLink", url),
     onMessagesChanged: (listener) => {
       messageListeners.add(listener);

@@ -1,4 +1,5 @@
 import type { AccountsController } from "../lib/useAccounts.ts";
+import type { MessagesController } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { AccountsButton } from "./accounts.tsx";
@@ -16,10 +17,13 @@ import { CreateWorkspaceButton, WorkspaceRailList } from "./workspaces.tsx";
 export function Rail({
   accounts,
   workspaces,
+  messages,
   pages,
   onJoinWithCode,
 }: {
   accounts: AccountsController;
+  /** For the counts of unsent messages, which signing out deletes. */
+  messages: MessagesController;
   workspaces: WorkspacesController;
   pages: WorkspacePageController;
   onJoinWithCode: () => void;
@@ -41,7 +45,7 @@ export function Rail({
         <JoinWithCodeRailButton accounts={accounts} onOpen={onJoinWithCode} />
       </div>
       <div className="flex-1" />
-      <AccountsButton accounts={accounts} />
+      <AccountsButton accounts={accounts} unsentCounts={messages.view?.unsentCounts} />
       <AppStatus />
     </aside>
   );

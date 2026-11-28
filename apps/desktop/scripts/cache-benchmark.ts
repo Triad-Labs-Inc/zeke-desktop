@@ -21,6 +21,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import type { Channel, Message } from "@zeke/shared";
+import { messageMaxLength } from "@zeke/shared/messageText";
+import { maxUnsentPerAccount } from "@zeke/shared/unsentMessages";
 import { droppedChunkSize, openCacheDatabase } from "../src/main/cache/cacheDatabase.ts";
 import {
   cacheFileName,
@@ -28,6 +30,7 @@ import {
   moveCacheFileAside,
   prepareCacheFile,
 } from "../src/main/cache/cacheFiles.ts";
+import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
 
 const { values } = parseArgs({
   options: {
@@ -287,6 +290,38 @@ try {
     );
     raw.close();
   }
+
+  // The send queue at its cap for one account (`outbox.ts`), with texts of
+  // the longest length: the worst the main process can wait on.
+  const queueSize = maxUnsentPerAccount;
+  const longText = "x".repeat(messageMaxLength);
+  const unsentOf = (index: number): UnsentMessage => ({
+    accountId: "benchmark-account",
+    workspaceId: workspaceIdOf(0),
+    channelId: channelIdOf(index % 5),
+    clientMessageId: idOf(9, index),
+    text: longText,
+    status: "waiting",
+    problem: null,
+  });
+  record(
+    `queue: add a message (${messageMaxLength.toLocaleString("en")} characters)`,
+    queueSize,
+    (run) => database.saveUnsent(unsentOf(run)),
+  );
+  record(`queue: read it whole at start-up (${queueSize})`, 20, () =>
+    database.unsentMessages("benchmark-account"),
+  );
+  record("queue: mark a message not sent", 100, (run) =>
+    database.setUnsentStatus(idOf(9, run), "not-sent", "invalid"),
+  );
+  record(`queue: write it whole again (${queueSize}), after a failed write`, 5, () =>
+    database.replaceUnsent(Array.from({ length: queueSize }, (_, index) => unsentOf(index))),
+  );
+  record("queue: take a sent message out", 100, (run) => database.deleteUnsent([idOf(9, run)]));
+  record("queue: take a left channel's messages out", 5, (run) =>
+    database.deleteUnsentOf(workspaceIdOf(0), channelIdOf(run)),
+  );
 
   record(
     `save a page that replaces the run (drops ~${perChannel.toLocaleString("en")})`,

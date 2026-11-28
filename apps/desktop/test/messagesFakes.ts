@@ -249,6 +249,39 @@ export const installMessageRoutes = (
   return { messages, post, postMany, messagesOf };
 };
 
+/**
+ * Makes the server answer the next `count` sends (to `path`, or to any
+ * channel) with `status`, saving nothing. Each is recorded in
+ * `server.requests` like any other request.
+ */
+export const answerSendsWith = (
+  server: FakeServer,
+  status: number,
+  { count = 1, path }: { count?: number; path?: string } = {},
+) => {
+  const answering = server.answer;
+  let answered = 0;
+  server.answer = async (input, init) => {
+    const url = requestUrl(input);
+    if (
+      init?.method === "POST" &&
+      url.pathname.endsWith("/messages") &&
+      (path === undefined || url.pathname === path) &&
+      answered < count
+    ) {
+      answered += 1;
+      server.requests.push({
+        method: "POST",
+        path: url.pathname,
+        headers: Object.fromEntries(new Headers(init.headers).entries()),
+        body: typeof init.body === "string" ? init.body : undefined,
+      });
+      return json(status, { _tag: "Refused", message: "No." });
+    }
+    return answering(input, init);
+  };
+};
+
 /** Collects every messages view the window would have been sent. */
 export const makeMessagesListener = () => {
   const views: Array<MessagesViewEncoded> = [];

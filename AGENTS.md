@@ -93,13 +93,14 @@ A pnpm workspace run by Turborepo.
   accounts, `src/main/workspaces` their workspaces and the remembered
   selection, `src/main/members` the people and invite links of the selected
   workspace, `src/main/channels` its channels and the remembered channel,
-  `src/main/messages` the messages of the channel on screen,
+  `src/main/messages` the messages of the channel on screen and sending
+  them (`outbox.ts`, the rules of the send queue),
   `src/main/live` the live connections (`LiveSocket.ts` is the only code
   that touches `WebSocket`), `src/main/cache` the local cache (the only
   code that imports `node:sqlite`; a lint rule enforces it; it imports
   from no feature folder, so `messageRuns.ts`, the rule of runs it shares
-  with the messages, lives there), `src/main/invites` joining with an
-  invite.
+  with the messages, and `unsentMessages.ts`, the send queue, live
+  there), `src/main/invites` joining with an invite.
   What they share sits directly in `src/main`: `ServerApi.ts`, the server
   calls; `channelKey.ts`, the key of a channel through an account;
   `appLinks.ts`, which receives the app's links from the operating system,
@@ -109,8 +110,8 @@ A pnpm workspace run by Turborepo.
   for that sender check and sends views to the window. See "Sign-in in the
   desktop app", "Workspaces in the desktop app", "Members and invites in
   the desktop app", "Channels in the desktop app", "Messages in the
-  desktop app", "Live delivery in the desktop app" and "The local cache
-  in the desktop app" below. `scripts/` holds the Electron check and the
+  desktop app", "Sending offline in the desktop app", "Live delivery in
+  the desktop app" and "The local cache in the desktop app" below. `scripts/` holds the Electron check and the
   cache benchmark (see Commands).
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
@@ -132,8 +133,8 @@ A pnpm workspace run by Turborepo.
 - `packages/shared`: the event Schemas both apps import, and the permission
   table (`workspacePermissions.ts`) that the server, `@zeke/db` and the
   window share. Files with a lowercase name and no Effect import, such as
-  `workspaceNames.ts`, `channelNames.ts` and `messageText.ts`, are for the
-  window to use without bundling Effect.
+  `workspaceNames.ts`, `channelNames.ts`, `messageText.ts` and
+  `unsentMessages.ts`, are for the window to use without bundling Effect.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
@@ -696,10 +697,11 @@ explained in the file named:
   channel's latest sequence in one request. Catching up pages forward with
   the `after` route, one load at a time, and loads the newest page instead
   when more than `maxCatchUpDistance` is missing (`messageLists.ts`).
-- From send until saved or failed, the main process owns a message's text
-  and makes its `clientMessageId`. Try again, `retryUnsentMessage`, is the
-  only way to send a failed message again with its id; every send of text
-  is a new message (`messageLists.ts`, `composerText.ts`).
+- From send until saved, the main process owns a message's text and
+  makes its `clientMessageId`; the window never gives one. Retry,
+  `retryUnsentMessage`, is the only way to send a refused message again
+  with its id; every send of text is a new message (`outbox.ts`).
+  See "Sending offline in the desktop app".
 - A link opens only if `safeLinkUrl` allows it, asked in the window and
   again in the main process (`messageLinks.ts`).
 - Never log a message's text or a link; `test/Messages.test.ts` checks
@@ -707,6 +709,62 @@ explained in the file named:
 - Message text reaches the page only through `MessageText`, never as
   HTML; rows are `memo` components of plain values, with no virtual list
   (`message-list.tsx`).
+
+### Sending offline in the desktop app
+
+What the person sends joins a send queue on this computer at once, shown
+after the loaded messages as "Waiting to send", and goes by itself when
+the server can be reached. The rules are at the top of
+`src/main/messages/outbox.ts`; the queue is the `unsent_messages` table of
+the account's cache file, held in memory by `Cache` (`cache/unsentMessages.ts`).
+The traps:
+
+- Every `ServerApi.sendMessage` failure is classified in one place
+  (`classifySendFailure`): no answer, a timeout, a 503 or any other
+  unexpected answer keeps the message waiting; a 401 keeps it waiting and
+  goes to `Accounts`; 403, 400 and 404 mark it "Not sent" (Retry, Delete),
+  and the messages after it still go. A 404 marks every waiting message of
+  that channel or workspace "Not sent" with a quiet notice, and only for
+  the token the account holds (`isCurrentSession`).
+- One send at a time per channel, in the order written; channels apart.
+  After a failure that keeps messages waiting, the account is offline:
+  one timer per account (`sendRetryPause`, 2 s doubling to 60 s), and a
+  try while offline sends one message (a probe), not one per channel.
+  Anything that shows the server answers sends the rest: a send or load
+  answered, `catchUpWorkspace` answered (the live connection opened or
+  passed a check), the account turning `signed-in`, the window's focus or
+  Try again. Never add a timer per channel.
+- A saved message leaves the queue in the same `Cache` call that saves the
+  server's copy (`saveMessages`, `saveSentMessage`, matched by
+  `clientMessageId` and author), before `addMessages` shows it, so the
+  window never sees it twice; a send answered after the app quit is sent
+  again with the same id at the next start, and the server answers the
+  saved one.
+- The queue is the one thing in the cache only this computer has. No
+  clean-up of server copies touches it (a channel or workspace found gone
+  keeps its messages as "Not sent"); only the person's own actions delete
+  it: Delete, leaving a channel or workspace (`Cache.deleteUnsentOf`, from
+  `Channels.leave` and `Workspaces.left`), signing out or Remove. The
+  window warns before each of those with the counts in the view's
+  `unsentCounts`. A token the app drops by itself (a 401, an answer for
+  someone else) deletes the file but keeps the queue in memory until the
+  app quits (`forgetAccount` with `keepUnsent`); a new sign-in as that
+  account writes it back and sends it.
+- No recovery path deletes a file that may hold the queue:
+  `discardUnusableCacheFile` renames it to `<file>.kept.sqlite` (one per
+  account, the most recent), the queue in memory or the kept file's
+  (`readUnsentFrom`, which reads only that table) goes into the new file,
+  and the kept file is deleted once carried over. A newer layout's file
+  is kept untouched; the newer app reads it back. A change to the table
+  must keep `readUnsentFrom` reading every layout from 2 up.
+- A write of the queue that fails marks it `queueDirty`: the whole queue
+  is written again at the next call or by the pending-removals timer.
+  While an account has no usable file, the queue lives in memory, so
+  sending works for the run. Caps (`@zeke/shared/unsentMessages`: 100 per
+  channel, 500 per account) bound the memory; the text box stops at them.
+- On a computer that keeps sign-ins for one run only (Linux), the start-up
+  sweep deletes the queue with the account's file: unsent messages last
+  the run there.
 
 ### Live delivery in the desktop app
 
@@ -749,16 +807,17 @@ and `Workspaces`; none of them depends on it. The traps:
 ### The local cache in the desktop app
 
 `Cache` (`src/main/cache`) keeps what the server last answered each
-account (workspaces, channels, messages and their authors) in one SQLite
-file per account (`node:sqlite`, unencrypted, mode 0600 in a 0700
-folder), so the window opens from it at once, even offline. Each file's
-header has the details; the traps:
+account (workspaces, channels, messages and their authors), and the
+account's send queue, in one SQLite file per account (`node:sqlite`,
+unencrypted, mode 0600 in a 0700 folder), so the window opens from it at
+once, even offline. Each file's header has the details; the traps:
 
 - No token ever enters it. An account's file is deleted when it signs
   out, its token is rejected or answers for someone else (`Accounts`, and
-  only while that token is still the account's), and at start-up for
-  every account not saved with a token: on Linux, where sign-ins last one
-  run, the cache does too. Once deleted, nothing opens or creates the file
+  only while that token is still the account's; its unsent messages then
+  stay in memory for the run), and at start-up for every account not
+  saved with a token: on Linux, where sign-ins last one run, the cache
+  does too. Once deleted, nothing opens or creates the file
   again until `Accounts` calls `allowAccount` at a new sign-in, so a late
   answer cannot rebuild it; a file that could not be moved aside is tried
   again on a timer, and only once it is gone may the account have one.
@@ -781,8 +840,8 @@ header has the details; the traps:
   channel action the person switched away from, and a channel the latest sequences no longer
   list (`keepOnlyChannels`). A refusal counts only while its token is
   still the one the account holds (`isCurrentSession`, true while that
-  token is checked again), checked before anything changes, also an
-  unsent message (`Messages.repairAfter`, `Workspaces.workspaceGone`,
+  token is checked again), checked before anything changes, also a
+  send's refusal (`Messages.repairAfter`, `Workspaces.workspaceGone`,
   `Channels`); a late `ChannelNotFound`, like
   `keepOnlyChannels`, gives way to a channel list saved since its request
   went out (`Cache.channelSaves`).
@@ -806,21 +865,20 @@ header has the details; the traps:
   removal that left nothing to delete, and reads its `busy` column: it
   does not throw when it could not truncate.
 - Failures are classified (`classifyCacheFailure`): a damaged file, not a
-  database, or a layout it cannot bring up to date is thrown away and
+  database, or a layout it cannot bring up to date is moved aside and
   built again through one seam, `discardUnusableCacheFile` (if that fails
   for a passing reason, not tried again for a minute); busy, locked, a
   full disk or an input/output error skips the call and keeps the file
   (logged at most once a minute). SQLite may roll a transaction back by
   itself on such errors, so `inTransaction` rolls back only one still
   open and always rethrows the first error: a failed `ROLLBACK` reads as
-  SQLITE_ERROR, which would delete the file. A page of messages read
+  SQLITE_ERROR, which would throw the file away. A page of messages read
   with a hole in its run is an unusable file too (`continuousPage`). A `ROLLBACK` that fails closes
   the connection, and the next call opens the file again. Raise `cacheLayoutVersion` and add a
-  step to `migrations` for any table change. A table only this computer
-  has (the next layer's send queue) is migrated, never dropped, and no
-  recovery path may delete it: that seam must then move the file aside
-  instead (today it deletes, since everything in it is a server copy,
-  even a newer app's file after a downgrade).
+  step to `migrations` for any table change. `unsent_messages`, the send
+  queue, is the table only this computer has: a step migrates it, never
+  drops it, and no recovery path deletes it (see "Sending offline in the
+  desktop app").
 - Never log SQL, a value or a SQLite error's message; `errstr` is the
   most a log line carries (`test/localCache.test.ts` checks it).
 
@@ -933,6 +991,14 @@ there: macOS App Nap may delay the timers of an app whose window is
 hidden, and a heartbeat delayed past three intervals would make the
 room's silence sweep close a healthy app (it reconnects, but shows as
 offline meanwhile).
+
+Offline sending (the send queue, its retries, the "Waiting to send" and
+"Not sent" rows, the offline line and the warnings before signing out or
+leaving) has run only with a fake server, fakes for Electron and real
+SQLite files under Node, and its screens only in jsdom: a real laptop
+going offline and back (Wi-Fi off, sleep), quitting with messages
+waiting and starting again, and the whole flow against `pnpm alchemy dev`
+in a real Electron window are for a maintainer to confirm on a Mac.
 
 `Messages` has run only with a fake server and fakes for Electron: the
 messages against a real server in a real Electron window, and links

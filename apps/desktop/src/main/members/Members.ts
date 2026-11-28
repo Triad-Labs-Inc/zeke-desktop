@@ -433,8 +433,8 @@ const makeMembers = ({ build }: MembersSettings) =>
         workspaceId,
         (token) => server.leaveWorkspace(token, workspaceId),
         // The rail drops it and the selection moves on; this service then
-        // follows the new selection.
-        (session) => workspaces.workspaceGone(session, workspaceId),
+        // follows the new selection. Its unsent messages go too.
+        (session) => workspaces.left(session, workspaceId),
       );
 
     const createInvite = (

@@ -138,6 +138,9 @@ export {
   MessageView,
   type MessageViewEncoded,
   OlderMessagesStatus,
+  OutboxStatus,
+  UnsentCount,
+  UnsentMessageStatus,
   UnsentMessageView,
 } from "./DesktopMessages.ts";
 export {

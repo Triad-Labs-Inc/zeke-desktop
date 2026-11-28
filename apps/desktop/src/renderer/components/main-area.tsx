@@ -79,7 +79,12 @@ export function MainArea({
         <div className="flex-1 overflow-y-auto px-6 py-6">
           <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
             {notice}
-            <MembersPage entry={selected} members={members} live={live} />
+            <MembersPage
+              entry={selected}
+              members={members}
+              live={live}
+              unsentCounts={messages.view?.unsentCounts}
+            />
           </div>
         </div>
       </main>

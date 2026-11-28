@@ -724,9 +724,14 @@ const makeChannels = Effect.gen(function* () {
       // The answer no longer lists the channel, so the selection moves on
       // by itself, and saving it takes the channel's messages out of the
       // cache. Browse still lists a public one; it loads again when it next
-      // opens.
+      // opens. The person chose to leave, after the window warned them, so
+      // what they wrote there and the server never saved goes too (removed
+      // by someone else, it would stay).
       (session, answer) =>
         Effect.gen(function* () {
+          if (yield* isCurrentSession(accounts, session)) {
+            yield* cache.deleteUnsentOf(accountId, workspaceId, channelId);
+          }
           if (yield* applyAnswer(session, workspaceId, answer.channels, setChannels)) {
             yield* saveToCache;
           } else {

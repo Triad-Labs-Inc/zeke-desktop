@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { MessagesView } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import { IpcChannel } from "../src/ipc.ts";
+import type { Messages } from "../src/main/messages/Messages.ts";
 import { makeMessagesIpcHandlers } from "../src/main/messages/messagesIpc.ts";
 import {
   ada,
@@ -14,6 +15,7 @@ import {
 import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
 import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
 import {
+  answerSendsWith,
   installMessageRoutes,
   makeMessagesWorld,
   messagesLayer,
@@ -43,9 +45,13 @@ const adaWorld = () => {
   return { world, token, engine, general, messageRoutes };
 };
 
+/** Makes the server answer the next `count` sends with 403, saving nothing. */
+const refuseNextSends = (world: TestWorld, count: number) =>
+  answerSendsWith(world.server, 403, { count });
+
 const withHandlers = <A, E>(
   world: TestWorld,
-  use: (handlers: Effect.Success<typeof makeMessagesIpcHandlers>) => Effect.Effect<A, E>,
+  use: (handlers: Effect.Success<typeof makeMessagesIpcHandlers>) => Effect.Effect<A, E, Messages>,
 ) =>
   Effect.gen(function* () {
     yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
@@ -94,7 +100,13 @@ describe("Messages IPC handlers", () => {
       const view = yield* withHandlers(world, (handlers) =>
         Effect.gen(function* () {
           const onScreen = { accountId: ada.id, workspaceId: engine, channelId: general.id };
-          yield* handlers[IpcChannel.sendMessage]({ ...onScreen, text: "Hi Grace" });
+          const queued = yield* handlers[IpcChannel.sendMessage]({ ...onScreen, text: "Hi Grace" });
+          // Queued at once, sent in the background.
+          assert.deepStrictEqual(
+            queued.channel?.unsent.map((row) => row.text),
+            ["Hi Grace"],
+          );
+          yield* waitForMessages((current) => current.unsentCounts.length === 0);
           yield* handlers[IpcChannel.loadOlderMessages](onScreen);
           yield* handlers[IpcChannel.openMessageLink]("https://example.com/");
           return yield* handlers[IpcChannel.refreshMessages](undefined);
@@ -108,24 +120,38 @@ describe("Messages IPC handlers", () => {
     }),
   );
 
-  it.effect("send a failed message again with the window's arguments, carrying no text", () =>
+  it.effect("retry and delete a refused message by its id, carrying no text", () =>
     Effect.gen(function* () {
       const { world, engine, general, messageRoutes } = adaWorld();
-      const [failed, retried] = yield* withHandlers(world, (handlers) =>
+      const [refused, retried, deleted] = yield* withHandlers(world, (handlers) =>
         Effect.gen(function* () {
           const onScreen = { accountId: ada.id, workspaceId: engine, channelId: general.id };
-          world.server.mode = "down";
-          const afterFailure = yield* handlers[IpcChannel.sendMessage]({
+          refuseNextSends(world, 2);
+          yield* handlers[IpcChannel.sendMessage]({ ...onScreen, text: "Again" });
+          yield* handlers[IpcChannel.sendMessage]({ ...onScreen, text: "Gone" });
+          const afterRefusal = yield* waitForMessages(
+            (view) => view.channel?.unsent.filter((row) => row.status === "not-sent").length === 2,
+          );
+          const [again, gone] = afterRefusal.channel?.unsent ?? [];
+          yield* handlers[IpcChannel.retryUnsentMessage]({
             ...onScreen,
-            text: "Again",
+            clientMessageId: again?.clientMessageId,
           });
-          world.server.mode = "up";
-          return [afterFailure, yield* handlers[IpcChannel.retryUnsentMessage](onScreen)] as const;
+          const afterRetry = yield* waitForMessages((view) => view.channel?.unsent.length === 1);
+          const afterDelete = yield* handlers[IpcChannel.deleteUnsentMessage]({
+            ...onScreen,
+            clientMessageId: gone?.clientMessageId,
+          });
+          return [afterRefusal, afterRetry, afterDelete] as const;
         }),
       );
-      assert.strictEqual(failed.channel?.unsent?.status, "failed");
-      assert.isNull(retried.channel?.unsent);
-      assert.strictEqual(posts(world).length, 2);
+      assert.strictEqual(refused.channel?.unsent.length, 2);
+      assert.deepStrictEqual(
+        retried.channel?.unsent.map((row) => row.text),
+        ["Gone"],
+      );
+      assert.deepStrictEqual(deleted.channel?.unsent, []);
+      assert.strictEqual(posts(world).length, 3);
       assert.deepStrictEqual(
         messageRoutes.messagesOf(general.id).map((message) => message.text),
         ["Hello", "Again"],
@@ -158,8 +184,15 @@ describe("Messages IPC handlers", () => {
           for (const input of [undefined, { ...onScreen, channelId: 1 }, "older"]) {
             yield* handlers[IpcChannel.loadOlderMessages](input);
           }
-          for (const input of [undefined, { ...onScreen, channelId: "not-a-uuid" }, "again"]) {
+          for (const input of [
+            undefined,
+            { ...onScreen },
+            { ...onScreen, clientMessageId: "not-a-uuid" },
+            { ...onScreen, channelId: "not-a-uuid", clientMessageId: crypto.randomUUID() },
+            "again",
+          ]) {
             yield* handlers[IpcChannel.retryUnsentMessage](input);
+            yield* handlers[IpcChannel.deleteUnsentMessage](input);
           }
           for (const input of [
             undefined,

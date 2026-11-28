@@ -121,8 +121,20 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.loadOlderMessages, { accountId, workspaceId, channelId }),
   sendMessage: (accountId, workspaceId, channelId, text) =>
     ipcRenderer.invoke(IpcChannel.sendMessage, { accountId, workspaceId, channelId, text }),
-  retryUnsentMessage: (accountId, workspaceId, channelId) =>
-    ipcRenderer.invoke(IpcChannel.retryUnsentMessage, { accountId, workspaceId, channelId }),
+  retryUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
+    ipcRenderer.invoke(IpcChannel.retryUnsentMessage, {
+      accountId,
+      workspaceId,
+      channelId,
+      clientMessageId,
+    }),
+  deleteUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
+    ipcRenderer.invoke(IpcChannel.deleteUnsentMessage, {
+      accountId,
+      workspaceId,
+      channelId,
+      clientMessageId,
+    }),
   openMessageLink: (url) => ipcRenderer.invoke(IpcChannel.openMessageLink, url),
   onMessagesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: MessagesViewEncoded) => listener(view);
