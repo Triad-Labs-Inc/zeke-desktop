@@ -8,11 +8,23 @@ import { LoaderCircleIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 import { answered, handOver, shownText, startComposer, typeText } from "../lib/composerText.ts";
 import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
+import { isConversation, placeName } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { Button } from "./ui/button.tsx";
 import { Textarea } from "./ui/textarea.tsx";
+
+/**
+ * What the text box is called, and says while empty: "Message #design",
+ * "Message Grace Hopper", or "Write a note" in the person's notes.
+ */
+function boxLabel(channel: ChannelEntry, viewerId: string) {
+  if (isConversation(channel) && channel.conversation.isNotes) {
+    return "Write a note";
+  }
+  return `Message ${placeName(channel, viewerId)}`;
+}
 
 /** From this many characters on, the text box shows how many there are. */
 const showCountFrom = 9_000;
@@ -175,7 +187,7 @@ export function MessageComposer({
   } else if (cap !== null) {
     line = (
       <p id={problemId} role="status" className="text-muted-foreground">
-        {queueFullLine(cap)}
+        {queueFullLine(cap, isConversation(channel))}
       </p>
     );
   } else if (text.length >= showCountFrom) {
@@ -192,8 +204,8 @@ export function MessageComposer({
       <div className="flex items-end gap-2.5 rounded-lg border py-[7px] pr-[7px] pl-3.5 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 has-[[aria-invalid=true]]:border-destructive">
         <Textarea
           ref={textarea}
-          aria-label={`Message #${channel.name}`}
-          placeholder={`Message #${channel.name}`}
+          aria-label={boxLabel(channel, entry.accountId)}
+          placeholder={boxLabel(channel, entry.accountId)}
           rows={1}
           autoResize
           value={shownText(state)}

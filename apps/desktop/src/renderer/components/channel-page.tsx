@@ -1,9 +1,12 @@
 import type { LiveViewEncoded } from "@zeke/shared";
 import {
+  canAddPeopleToConversation,
   canBrowseChannels,
+  canHideConversation,
   canJoinChannel,
   canLeaveChannel,
   canPostInChannel,
+  canPostInConversation,
   canRenameChannel,
 } from "@zeke/shared/workspacePermissions";
 import { type ReactNode, useRef, useState } from "react";
@@ -14,8 +17,9 @@ import {
   selectedChannelOf,
   type WorkspaceChannels,
 } from "../lib/useChannels.ts";
+import { type ConversationEntry, isConversation, otherOfOneToOne } from "../lib/conversations.ts";
 import { namesOf, typingLine } from "../lib/typing.ts";
-import { liveOf } from "../lib/useLive.ts";
+import { liveOf, presenceOf } from "../lib/useLive.ts";
 import { leaveUnsentWarning, sendQueueLine, unsentCountOf } from "../lib/sendQueueLine.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
@@ -24,6 +28,12 @@ import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import { ChannelLabel, RenameChannelButton } from "./channels.tsx";
+import {
+  AddConversationPeopleButton,
+  ConversationHeading,
+  ConversationPeopleCount,
+  HideConversationButton,
+} from "./conversations.tsx";
 import { MessageComposer } from "./message-composer.tsx";
 import { MessagePane } from "./message-list.tsx";
 import {
@@ -54,6 +64,13 @@ import { Button } from "./ui/button.tsx";
  * decides, and a refusal comes back as the channels notice. When Rename or
  * Leave's dialog closes after its button has gone (the person left, or the
  * channel moved on), the page's heading takes focus.
+ *
+ * A conversation (direct messages) is shown on the same page: its heading
+ * is its people's names (with the other person's presence dot in a
+ * one-to-one, and how many people are in a group), and Add people and
+ * Hide stand in for the channel's actions; the notes have neither. In a
+ * one-to-one whose other person left the workspace, a line saying so
+ * replaces the text box.
  */
 export function ChannelPage({
   entry,
@@ -77,23 +94,38 @@ export function ChannelPage({
   const focusHeading = () => heading.current;
   const shown = channelsOf(channels, entry);
   const channel = selectedChannelOf(shown);
+  const conversation = channel !== undefined && isConversation(channel) ? channel : undefined;
+  const kind = conversation === undefined ? "channel" : "conversation";
+  const shownLive = liveOf(live, entry);
   const actor = {
     role: entry.workspace.role,
     isInChannel: channel?.isInChannel ?? false,
     isCreator: channel?.isCreator ?? false,
   };
   const renamable =
-    channel !== undefined &&
-    canRenameChannel({ kind: "channel", actor, isGeneral: channel.isGeneral })
+    channel !== undefined && canRenameChannel({ kind, actor, isGeneral: channel.isGeneral })
       ? channel
       : undefined;
   const leavable =
     channel !== undefined &&
     channel.isInChannel &&
-    canLeaveChannel({ kind: "channel", isGeneral: channel.isGeneral })
+    canLeaveChannel({ kind, isGeneral: channel.isGeneral })
       ? channel
       : undefined;
-  const canPost = channel !== undefined && canPostInChannel(channel);
+  const addable =
+    conversation !== undefined &&
+    canAddPeopleToConversation({ peopleCount: conversation.conversation.people.length })
+      ? conversation
+      : undefined;
+  const hideable =
+    conversation !== undefined &&
+    canHideConversation({ peopleCount: conversation.conversation.people.length })
+      ? conversation
+      : undefined;
+  const canPost =
+    channel !== undefined &&
+    canPostInChannel(channel) &&
+    (conversation === undefined || canPostInConversation(conversation.conversation));
   // Worked out once: the text box shows it, and while it says the app is
   // offline the list leaves out its own "some may be missing" line.
   const queueLine =
@@ -113,11 +145,20 @@ export function ChannelPage({
             <span title={entry.workspace.name} className="truncate">
               {entry.workspace.name}
             </span>
-          ) : (
+          ) : conversation === undefined ? (
             <ChannelLabel channel={channel} />
+          ) : (
+            <ConversationHeading
+              conversation={conversation}
+              viewerId={entry.accountId}
+              presenceOf={(userId) => presenceOf(shownLive, userId)}
+            />
           )}
         </h1>
-        {channel === undefined ? null : (
+        {conversation === undefined ? null : (
+          <ConversationPeopleCount conversation={conversation} viewerId={entry.accountId} />
+        )}
+        {channel === undefined || conversation !== undefined ? null : (
           <ChannelPeopleButton
             // A new channel on screen (the open one was found to be gone,
             // say) closes the dialog instead of showing the new channel's
@@ -128,6 +169,7 @@ export function ChannelPage({
             channels={channels}
             members={members}
             live={live}
+            pages={pages}
           />
         )}
         <RenameChannelButton
@@ -141,6 +183,18 @@ export function ChannelPage({
           channel={leavable}
           channels={channels}
           messages={messages}
+          focusWhenGone={focusHeading}
+        />
+        <AddConversationPeopleButton
+          entry={entry}
+          conversation={addable}
+          channels={channels}
+          focusWhenGone={focusHeading}
+        />
+        <HideConversationButton
+          entry={entry}
+          conversation={hideable}
+          channels={channels}
           focusWhenGone={focusHeading}
         />
       </header>
@@ -172,6 +226,8 @@ export function ChannelPage({
               typing={whoIsTyping(entry, channel, { channels, members, messages, live })}
               queueLine={queueLine}
             />
+          ) : conversation !== undefined ? (
+            <LeftWorkspaceBar entry={entry} conversation={conversation} />
           ) : (
             <ReadingBar entry={entry} channel={channel} channels={channels} />
           )}
@@ -184,7 +240,8 @@ export function ChannelPage({
 /**
  * The line saying who is typing in `channel`, or `null`. Names come from
  * what the window already has: the workspace's members, then the
- * channel's people, then the authors of its loaded messages.
+ * channel's people, a conversation's people, then the authors of its
+ * loaded messages.
  */
 function whoIsTyping(
   entry: AccountWorkspace,
@@ -207,10 +264,13 @@ function whoIsTyping(
       : [];
   const people = channelsOf(sources.channels, entry)?.people;
   const channelPeople = people?.channelId === channel.id ? people.people : [];
+  const conversationPeople = channel.conversation?.people ?? [];
   const authors = (messagesOf(sources.messages, entry, channel)?.messages ?? []).map(
     (message) => message.author,
   );
-  return typingLine(namesOf(typing.userIds, [workspaceMembers, channelPeople, authors]));
+  return typingLine(
+    namesOf(typing.userIds, [workspaceMembers, channelPeople, conversationPeople, authors]),
+  );
 }
 
 /**
@@ -293,6 +353,31 @@ function ReadingBar({
             Join to post
           </Button>
         ) : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * In place of the text box, in a one-to-one whose other person is no
+ * longer in the workspace: nobody would read a new message there. Messages
+ * already waiting to send still show in the list with their state.
+ */
+function LeftWorkspaceBar({
+  entry,
+  conversation,
+}: {
+  entry: AccountWorkspace;
+  conversation: ConversationEntry;
+}) {
+  const other = otherOfOneToOne(conversation, entry.accountId);
+  return (
+    <div className="shrink-0 px-6 pb-5">
+      <div className="flex min-h-[46px] items-center rounded-lg border bg-muted/40 py-[7px] pr-[7px] pl-3.5">
+        <p className="min-w-0 flex-1 text-muted-foreground">
+          <span className="wrap-anywhere">{other?.name ?? "This person"}</span> is no longer in this
+          workspace.
+        </p>
       </div>
     </div>
   );

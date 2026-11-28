@@ -1,5 +1,6 @@
 import type {
   AccountsViewEncoded,
+  AddConversationPeopleHistory,
   AddConversationPeopleOutcome,
   ChannelsViewEncoded,
   HealthReportEncoded,
@@ -162,8 +163,13 @@ export function stubZeke(
     channels?: ChannelsViewEncoded;
     /** The channels view each call answers with; defaults to the current one. */
     answerChannels?: Partial<Record<ChannelsCall, ChannelsViewEncoded>>;
-    /** What became of adding people to a conversation; `opened` by default. */
-    addPeopleOutcome?: AddConversationPeopleOutcome;
+    /**
+     * What became of adding people to a conversation, or a function of the
+     * history choice the window sent; `opened` by default.
+     */
+    addPeopleOutcome?:
+      | AddConversationPeopleOutcome
+      | ((history: AddConversationPeopleHistory) => AddConversationPeopleOutcome);
     messages?: MessagesViewEncoded;
     /** The messages view each call answers with; defaults to the current one. */
     answerMessages?: Partial<Record<MessagesCall, MessagesViewEncoded>>;
@@ -326,7 +332,10 @@ export function stubZeke(
         channelId,
         userIds,
         history,
-      ).then((view) => ({ outcome: options.addPeopleOutcome ?? "opened", view })),
+      ).then((view) => {
+        const outcome = options.addPeopleOutcome ?? "opened";
+        return { outcome: typeof outcome === "function" ? outcome(history) : outcome, view };
+      }),
     hideConversation: (accountId, workspaceId, channelId) =>
       respondChannels("hideConversation", accountId, workspaceId, channelId),
     loadConversationCandidates: (accountId, workspaceId) =>

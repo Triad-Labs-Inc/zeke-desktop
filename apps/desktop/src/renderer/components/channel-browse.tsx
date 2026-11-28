@@ -1,5 +1,6 @@
 import { CompassIcon } from "lucide-react";
 import { useState } from "react";
+import { ordinaryChannels } from "../lib/conversations.ts";
 import { type ChannelsController, channelsOf, peopleCount } from "../lib/useChannels.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -37,6 +38,9 @@ export function BrowseChannelsButton({
   const [open, setOpen] = useState(false);
   const shown = channelsOf(channels, entry);
   const browse = shown?.browse ?? null;
+  // Conversations are never public, so the server never lists one here;
+  // the window keeps Browse to channels all the same.
+  const publicChannels = ordinaryChannels(browse?.channels ?? []);
 
   const changeOpen = (next: boolean) => {
     setOpen(next);
@@ -92,14 +96,14 @@ export function BrowseChannelsButton({
                 </Button>
               </div>
             ) : null}
-            {browse.channels.length === 0 && browse.status === "loaded" ? (
+            {publicChannels.length === 0 && browse.status === "loaded" ? (
               <p className="text-muted-foreground">There are no public channels yet.</p>
             ) : (
               <ul
                 aria-label="Public channels"
                 className="-mx-2 flex max-h-80 flex-col overflow-y-auto"
               >
-                {browse.channels.map((channel) => (
+                {publicChannels.map((channel) => (
                   <li key={channel.id} className="flex items-center gap-3 rounded-sm px-2 py-1.5">
                     <div className="min-w-0 flex-1">
                       <p className="flex min-w-0 items-center gap-2">

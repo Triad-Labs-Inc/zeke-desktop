@@ -5,14 +5,22 @@ import {
   canSetGuestAccessEnd,
   grantableRoles,
 } from "@zeke/shared/workspacePermissions";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useState } from "react";
 import { dayInputValue, formatDay, todayInputValue } from "../lib/days.ts";
 import { roleName } from "../lib/roles.ts";
 import type { LiveViewEncoded, MessagesViewEncoded } from "@zeke/shared";
 import { leaveUnsentWarning, unsentCountOf } from "../lib/sendQueueLine.ts";
+import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import { liveOf, type Presence, presenceOf } from "../lib/useLive.ts";
 import type { Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
+import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import {
+  CandidatesProblem,
+  candidatesOf,
+  mayMessage,
+  MessagePersonButton,
+} from "./conversations.tsx";
 import { InviteLinks } from "./invite-links.tsx";
 import { Notice } from "./notice.tsx";
 import { PersonAvatar } from "./person-avatar.tsx";
@@ -44,8 +52,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 
 /**
  * The members page of the selected workspace: its people, each with their
- * presence dot when the live connection knows it, its invite links for
- * those who may see them, and Leave workspace.
+ * presence dot when the live connection knows it and "Message" for those
+ * the person may message, its invite links for those who may see them,
+ * and Leave workspace. Who may be messaged comes from the channels view's
+ * `candidates`, loaded when the page opens if the window has none.
  *
  * It draws the members view only when that view is about the workspace on
  * screen, so a view the main process has not replaced yet (just after a
@@ -56,12 +66,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 export function MembersPage({
   entry,
   members,
+  channels,
+  pages,
   live,
   unsentCounts,
   unsentUnchecked,
 }: {
   entry: AccountWorkspace;
   members: MembersController;
+  channels: ChannelsController;
+  pages: WorkspacePageController;
   live: LiveViewEncoded | undefined;
   /** The counts of unsent messages: leaving the workspace deletes its own. */
   unsentCounts: MessagesViewEncoded["unsentCounts"] | undefined;
@@ -70,6 +84,19 @@ export function MembersPage({
 }) {
   const peopleTitleId = useId();
   const shownLive = liveOf(live, entry);
+  const candidates = candidatesOf(channels, entry);
+  const channelsShown = channelsOf(channels, entry) !== undefined;
+  const needsCandidates = channelsShown && candidates === null;
+  // When the page opens on a workspace, or the channels view about it
+  // arrives without the people the person may message.
+  const { act } = channels;
+  const accountId = entry.accountId;
+  const workspaceId = entry.workspace.id;
+  useEffect(() => {
+    if (needsCandidates) {
+      void act(() => window.zeke.loadConversationCandidates(accountId, workspaceId));
+    }
+  }, [needsCandidates, act, accountId, workspaceId]);
   const current = members.view?.workspace;
   const shown =
     current !== null &&
@@ -95,6 +122,7 @@ export function MembersPage({
           People
         </h2>
         {shown.status === "unreachable" ? <CouldNotLoad members={members} /> : null}
+        <CandidatesProblem entry={entry} channels={channels} />
         {shown.members.length === 0 ? null : (
           <ul aria-label="People" className="flex flex-col divide-y">
             {shown.members.map((member) => (
@@ -106,6 +134,16 @@ export function MembersPage({
                 workspace={shown}
                 workspaceName={entry.workspace.name}
                 members={members}
+                messageButton={
+                  !member.isYou && mayMessage(candidates, member.userId) ? (
+                    <MessagePersonButton
+                      entry={entry}
+                      person={member}
+                      channels={channels}
+                      pages={pages}
+                    />
+                  ) : null
+                }
               />
             ))}
           </ul>
@@ -162,6 +200,7 @@ function MemberRow({
   workspace,
   workspaceName,
   members,
+  messageButton,
 }: {
   member: Member;
   presence: Presence | undefined;
@@ -169,6 +208,8 @@ function MemberRow({
   workspace: WorkspaceMembers;
   workspaceName: string;
   members: MembersController;
+  /** "Message", when the person may message this member. */
+  messageButton: ReactNode;
 }) {
   const target = { userId: member.userId, role: member.role };
   const actor = you === undefined ? undefined : { userId: you.userId, role: you.role };
@@ -208,6 +249,7 @@ function MemberRow({
         )}
       </div>
       <div className="flex shrink-0 items-center gap-1">
+        {messageButton}
         {canSetEnd ? (
           <AccessEndButton
             member={member}

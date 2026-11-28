@@ -756,6 +756,12 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
   and keeps nothing for later.
 - Hiding a conversation waits while it holds unsent messages: the list
   that leaves it out would mark them gone.
+- The window shows the two apart: every list of channels in it goes
+  through `ordinaryChannels` (`renderer/lib/conversations.ts`), and words
+  about either through `placeName` there. A history line is drawn by
+  `HistoryLine` in `message-list.tsx`, never as a person's message, and
+  breaks message grouping (`messageGroups.ts`). The window offers
+  "Message" only for people in `candidates`; the server still decides.
 
 ### Messages in the desktop app
 
@@ -1056,8 +1062,9 @@ built window under its Content Security Policy, in Chromium, in light and
 dark and from the keyboard. A maintainer saw the layout, the dark theme and the
 fonts in the real Electron window on macOS the same day; the dialog and
 tooltip there are still for a maintainer to confirm, and so are the radio
-group, the select and the alert dialog (`components/ui/radio-group.tsx`,
-`select.tsx`, `alert-dialog.tsx`), which have run only in jsdom tests.
+group, the select, the alert dialog and the checkbox
+(`components/ui/radio-group.tsx`, `select.tsx`, `alert-dialog.tsx`,
+`checkbox.tsx`), which have run only in jsdom tests.
 
 Sign-in from the desktop app through the browser and two accounts signed in
 at once were proven on macOS on 2026-11-26 with throwaway code. A real Google
@@ -1089,7 +1096,11 @@ The message routes have run only in tests, against the local Postgres,
 backfill migration of notes spaces. The main process's side of
 conversations (the list, starting, adding people, hiding, history lines,
 the cache's layout 4) has run only with the fake server and fakes for
-Electron; the window does not show conversations yet.
+Electron, and the conversation screens (the sidebar's Direct messages,
+New message, Message beside a person, the conversation page with Add
+people and Hide, and history lines) only in jsdom: the screens, presence
+dots and the whole flow against a real server in a real Electron window
+are for a maintainer to confirm on a Mac.
 
 CI proves, inside the real Electron 45 binary on Linux, that the local
 cache's own tests pass under Electron's Node, that `node:sqlite` loads in

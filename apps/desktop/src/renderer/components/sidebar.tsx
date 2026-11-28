@@ -1,15 +1,17 @@
 import type { LiveViewEncoded } from "@zeke/shared";
 import { canBrowseChannels, canCreateChannels } from "@zeke/shared/workspacePermissions";
 import { UsersRoundIcon } from "lucide-react";
-import { useId, useRef } from "react";
+import { type ReactNode, useId, useRef } from "react";
+import { conversationsIn, ordinaryChannels } from "../lib/conversations.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
-import { liveOf } from "../lib/useLive.ts";
+import { liveOf, presenceOf } from "../lib/useLive.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
 import { type AccountWorkspace, findSelectedEntry } from "../lib/workspaces.ts";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
 import { ChannelLabel, CreateChannelButton } from "./channels.tsx";
+import { ConversationLabel, NewMessageButton } from "./conversations.tsx";
 import { Button } from "./ui/button.tsx";
 import { RenameWorkspaceButton } from "./workspaces.tsx";
 
@@ -23,7 +25,8 @@ const pageButtonClass = cn(
 
 /**
  * The workspace's sidebar: the selected workspace's name, with Rename for
- * its owner, and its pages: Members, then the channels the person is in.
+ * its owner, and its pages: Members, the channels the person is in, then
+ * their direct messages.
  * At its foot, a quiet "Reconnecting…" while the workspace's live
  * connection has been down for more than a moment. When Rename's dialog
  * closes after its button has gone, the sidebar itself takes focus; see
@@ -85,6 +88,7 @@ export function Sidebar({
             </li>
           </ul>
           <SidebarChannels entry={selected} channels={channels} pages={pages} />
+          <SidebarConversations entry={selected} channels={channels} pages={pages} live={live} />
         </nav>
       )}
       {reconnecting ? (
@@ -93,6 +97,29 @@ export function Sidebar({
         </p>
       ) : null}
     </aside>
+  );
+}
+
+/** The heading of a sidebar section, with its buttons. */
+function SectionHeading({
+  id,
+  title,
+  children,
+}: {
+  id: string;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex items-center gap-0.5 px-2 pt-3 pb-1.5">
+      <h3
+        id={id}
+        className="min-w-0 flex-1 text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase"
+      >
+        {title}
+      </h3>
+      {children}
+    </div>
   );
 }
 
@@ -117,20 +144,14 @@ function SidebarChannels({
   const role = entry.workspace.role;
   return (
     <section aria-labelledby={headingId} className="flex flex-col">
-      <div className="flex items-center gap-0.5 px-2 pt-3 pb-1.5">
-        <h3
-          id={headingId}
-          className="min-w-0 flex-1 text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase"
-        >
-          Channels
-        </h3>
+      <SectionHeading id={headingId} title="Channels">
         {canCreateChannels(role) ? (
           <CreateChannelButton entry={entry} channels={channels} pages={pages} />
         ) : null}
         {canBrowseChannels(role) ? (
           <BrowseChannelsButton entry={entry} channels={channels} pages={pages} />
         ) : null}
-      </div>
+      </SectionHeading>
       {shown === undefined || (shown.status === "loading" && shown.channels.length === 0) ? (
         <p role="status" className="px-2 py-1.5 text-[13px]/4 text-muted-foreground">
           Loading channels…
@@ -138,7 +159,7 @@ function SidebarChannels({
       ) : (
         <>
           <ul aria-labelledby={headingId} className="flex flex-col gap-0.5">
-            {shown.channels.map((channel) => (
+            {ordinaryChannels(shown.channels).map((channel) => (
               <li key={channel.id}>
                 <button
                   type="button"
@@ -174,6 +195,65 @@ function SidebarChannels({
             </div>
           ) : null}
         </>
+      )}
+    </section>
+  );
+}
+
+/**
+ * The Direct messages section: its heading, with New message, then the
+ * person's conversations in the list's order, their notes first. A
+ * one-to-one shows the other person's presence dot. While the channels
+ * load the Channels section says so, and this one lists nothing.
+ */
+function SidebarConversations({
+  entry,
+  channels,
+  pages,
+  live,
+}: {
+  entry: AccountWorkspace;
+  channels: ChannelsController;
+  pages: WorkspacePageController;
+  live: LiveViewEncoded | undefined;
+}) {
+  const headingId = useId();
+  const shown = channelsOf(channels, entry);
+  const conversations = conversationsIn(shown?.channels ?? []);
+  const shownLive = liveOf(live, entry);
+  return (
+    <section aria-labelledby={headingId} className="flex flex-col">
+      <SectionHeading id={headingId} title="Direct messages">
+        <NewMessageButton entry={entry} channels={channels} pages={pages} />
+      </SectionHeading>
+      {conversations.length === 0 ? null : (
+        <ul aria-labelledby={headingId} className="flex flex-col gap-0.5">
+          {conversations.map((conversation) => (
+            <li key={conversation.id}>
+              <button
+                type="button"
+                aria-current={
+                  pages.page === "channel" && shown?.selectedChannelId === conversation.id
+                    ? "page"
+                    : undefined
+                }
+                onClick={() => {
+                  pages.show("channel");
+                  void channels.act(() =>
+                    window.zeke.selectChannel(entry.accountId, entry.workspace.id, conversation.id),
+                  );
+                }}
+                className={pageButtonClass}
+              >
+                <ConversationLabel
+                  conversation={conversation}
+                  viewerId={entry.accountId}
+                  presenceOf={(userId) => presenceOf(shownLive, userId)}
+                />
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );

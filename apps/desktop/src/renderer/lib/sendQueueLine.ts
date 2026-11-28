@@ -146,9 +146,12 @@ export function leaveUnsentWarning(unsent: number, unchecked: boolean): string |
   return unsent > 0 ? unsentWarning(unsent, "Leaving") : null;
 }
 
-/** The line under the text box at a cap of the queue: why Send is off. */
-export function queueFullLine(cap: QueueFullView): string {
+/**
+ * The line under the text box at a cap of the queue: why Send is off. A
+ * conversation's cap is its channel's, said as "this conversation".
+ */
+export function queueFullLine(cap: QueueFullView, inConversation = false): string {
   return cap.scope === "channel"
-    ? `${cap.count} messages in this channel have not been sent yet. Wait for them to send, or delete some that were not sent.`
+    ? `${cap.count} messages in this ${inConversation ? "conversation" : "channel"} have not been sent yet. Wait for them to send, or delete some that were not sent.`
     : `${cap.count} of your messages have not been sent yet. Wait for them to send, or delete some that were not sent.`;
 }

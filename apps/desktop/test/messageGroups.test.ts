@@ -113,6 +113,27 @@ describe("layoutMessages", () => {
     ]);
   });
 
+  it("breaks a group at a history line, which the messages after it do not join", () => {
+    const line: MessageViewEncoded = {
+      ...message("2026-11-25T17:01:00.000Z", ada),
+      text: "",
+      event: { people: [grace], sharedHistory: true },
+    };
+    expect(
+      shape([
+        message("2026-11-25T17:00:00.000Z", ada),
+        line,
+        message("2026-11-25T17:02:00.000Z", ada),
+        message("2026-11-25T17:03:00.000Z", ada),
+      ]),
+    ).toEqual([
+      [true, "Today"],
+      [true, null],
+      [true, null],
+      [false, null],
+    ]);
+  });
+
   it("lays out nothing for no messages", () => {
     expect(layoutMessages([], now)).toEqual([]);
   });

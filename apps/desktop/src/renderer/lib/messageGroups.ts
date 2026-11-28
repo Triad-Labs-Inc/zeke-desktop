@@ -33,8 +33,9 @@ const dayNumber = (date: Date) =>
  * The layout of `messages`, oldest first, in one pass. A message starts a
  * group when it is the first of its day, when its author differs from the
  * one before, when more than {@link groupWindowMs} passed since the one
- * before, or when either has no author: two deleted accounts may be two
- * different people.
+ * before, when either has no author (two deleted accounts may be two
+ * different people), or when either is a history line ("Ada added
+ * Linus…"), which the list draws apart from the messages around it.
  */
 export function layoutMessages(
   messages: ReadonlyArray<MessageViewEncoded>,
@@ -50,6 +51,8 @@ export function layoutMessages(
     const startsGroup =
       newDay ||
       previous === undefined ||
+      message.event !== null ||
+      previous.message.event !== null ||
       message.author === null ||
       previous.message.author === null ||
       message.author.userId !== previous.message.author.userId ||
