@@ -98,14 +98,25 @@ const makeTeam = Effect.gen(function* () {
   };
 });
 
-/** The ids of the channels `userId` has rows in, read straight from the table. */
+/**
+ * The ids of the channels `userId` has rows in, read straight from the
+ * table. Channels of the kind `channel` only: their notes and other
+ * conversations are tested in `conversations.test.ts`.
+ */
 const storedChannelIds = (workspaceId: string, userId: string) =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const rows = yield* drizzle
       .select({ channelId: channelMembers.channelId })
       .from(channelMembers)
-      .where(and(eq(channelMembers.workspaceId, workspaceId), eq(channelMembers.userId, userId)));
+      .innerJoin(channels, eq(channels.id, channelMembers.channelId))
+      .where(
+        and(
+          eq(channelMembers.workspaceId, workspaceId),
+          eq(channelMembers.userId, userId),
+          eq(channels.kind, "channel"),
+        ),
+      );
     return rows.map((row) => row.channelId).toSorted();
   });
 

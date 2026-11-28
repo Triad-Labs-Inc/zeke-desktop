@@ -20,6 +20,10 @@
 // people in `channels.ts`, its messages in `messages.ts`) takes a
 // `ChannelAccess`, never a bare channel id.
 //
+// A conversation (`conversations.ts`) is a channel row of another kind: an
+// operation on one takes a `ChannelAccess` too, and the ones that start or
+// find one take the asker's `WorkspaceMember`.
+//
 // The routing notes of live delivery (`routingNotes.ts`) are read with the
 // acting person's `WorkspaceMember` or `ChannelAccess`, which scopes them to
 // that workspace.
@@ -56,6 +60,23 @@ export {
   renameChannel,
 } from "./channels.ts";
 export {
+  addConversationPeople,
+  type ConversationCandidateDetails,
+  ConversationHistoryTooLong,
+  ConversationNotAllowed,
+  type ConversationOfMember,
+  type ConversationPersonDetails,
+  ConversationTooLarge,
+  findConversation,
+  hideConversation,
+  listConversationCandidates,
+  listConversationsOf,
+  listUnlistedConversationIds,
+  type PeopleAddedToConversation,
+  startConversation,
+  type StartedConversation,
+} from "./conversations.ts";
+export {
   acceptInvite,
   createWorkspaceInvite,
   findInviteByCodeHash,
@@ -67,8 +88,10 @@ export {
 } from "./invites.ts";
 export {
   type ChannelMessage,
+  type ChannelMessageEvent,
   type ChannelMessagePage,
   type ChannelSequenceOfMember,
+  ConversationPersonGone,
   listChannelSequences,
   listMessagesAfter,
   listMessagesBefore,
@@ -87,6 +110,7 @@ export {
 export {
   findRoutingNote,
   listRoutingNotes,
+  listRoutingNotesOfChannel,
   type RoutingNote,
   type RoutingNotesRead,
 } from "./routingNotes.ts";

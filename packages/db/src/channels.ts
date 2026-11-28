@@ -22,6 +22,7 @@ import {
 } from "./Database.ts";
 import { WorkspaceMemberNotFound } from "./members.ts";
 import {
+  type ChannelKind,
   type ChannelVisibility,
   channelMembers,
   channels,
@@ -63,6 +64,14 @@ import {
  * channel. It asks the permission functions in
  * `@zeke/shared/workspacePermissions` with what it just read, and only then
  * writes. Every statement is scoped by the workspace id.
+ *
+ * A conversation (`conversations.ts`) is a channel row of another kind, so
+ * the channel check and `lockChannel` serve it unchanged: it is private, so
+ * only the people in it see it. The lists here hold only channels of the
+ * kind `channel`, and the channel actions (rename, join, leave, add,
+ * remove) refuse a conversation with `WorkspaceRoleNotAllowed` for someone
+ * in it, before anything else, and with `NoChannelAccess` for anyone else,
+ * as for any private channel.
  */
 
 /**
@@ -82,6 +91,8 @@ class ChannelAccess {
   readonly userId: string;
   /** The person's role in the workspace. */
   readonly role: WorkspaceRole;
+  /** A named `channel`, or a `conversation` (see `conversations.ts`). */
+  readonly kind: ChannelKind;
   readonly visibility: ChannelVisibility;
   readonly isGeneral: boolean;
   readonly isCreator: boolean;
@@ -97,6 +108,7 @@ class ChannelAccess {
     readonly channelId: string;
     readonly userId: string;
     readonly role: WorkspaceRole;
+    readonly kind: ChannelKind;
     readonly visibility: ChannelVisibility;
     readonly isGeneral: boolean;
     readonly isCreator: boolean;
@@ -106,6 +118,7 @@ class ChannelAccess {
     this.channelId = fields.channelId;
     this.userId = fields.userId;
     this.role = fields.role;
+    this.kind = fields.kind;
     this.visibility = fields.visibility;
     this.isGeneral = fields.isGeneral;
     this.isCreator = fields.isCreator;
@@ -176,7 +189,8 @@ const nameInUseOr = (error: DatabaseError) =>
 
 /**
  * The channels of one workspace as `userId` sees them, with `filter` on
- * top, "general" first, then by name.
+ * top, "general" first, then by name. Only channels of the kind `channel`:
+ * a conversation is never listed or counted here.
  *
  * Only while `userId` is an active member of the workspace (`activeMember`):
  * otherwise the list is empty. The member count counts only people whose
@@ -220,7 +234,8 @@ const selectChannels = (
   return db
     .select({
       id: channels.id,
-      name: channels.name,
+      // Only conversations have no name, and they are filtered out below.
+      name: sql<string>`${channels.name}`,
       visibility: channels.visibility,
       isGeneral: channels.isGeneral,
       isInChannel: sql<boolean>`${channelMembers.userId} is not null`,
@@ -237,7 +252,14 @@ const selectChannels = (
       ),
     )
     .leftJoin(memberCounts, eq(memberCounts.channelId, channels.id))
-    .where(and(eq(channels.workspaceId, workspaceId), personIsActive, filter))
+    .where(
+      and(
+        eq(channels.workspaceId, workspaceId),
+        eq(channels.kind, "channel"),
+        personIsActive,
+        filter,
+      ),
+    )
     .orderBy(desc(channels.isGeneral), asc(channels.name))
     .pipe(Effect.mapError(toDatabaseError));
 };
@@ -278,6 +300,7 @@ export const findChannelAccess = (
       .select({
         role: workspaceMembers.role,
         channelId: channels.id,
+        kind: channels.kind,
         visibility: channels.visibility,
         isGeneral: channels.isGeneral,
         createdBy: channels.createdBy,
@@ -307,7 +330,12 @@ export const findChannelAccess = (
     if (row === undefined) {
       return yield* new NotAWorkspaceMember();
     }
-    if (row.channelId === null || row.visibility === null || row.isGeneral === null) {
+    if (
+      row.channelId === null ||
+      row.kind === null ||
+      row.visibility === null ||
+      row.isGeneral === null
+    ) {
       return yield* new NoChannelAccess();
     }
     const isInChannel = row.channelMemberUserId !== null;
@@ -319,6 +347,7 @@ export const findChannelAccess = (
       channelId: row.channelId,
       userId: member.userId,
       role: row.role,
+      kind: row.kind,
       visibility: row.visibility,
       isGeneral: row.isGeneral,
       isCreator: row.createdBy === member.userId,
@@ -341,9 +370,10 @@ export const findChannelAccess = (
  *    ({@link NoChannelAccess}), for example someone removed from a private
  *    channel after `access` was read.
  *
- * It returns the actor with their role as it is now, the channel, the
- * locked member rows and who of them is in the channel. `messages.ts` uses
- * it too; `index.ts` does not export it.
+ * It returns the actor with their role as it is now, the channel (with a
+ * conversation's people key), the locked member rows and who of them is
+ * in the channel. `messages.ts` and `conversations.ts` use it too;
+ * `index.ts` does not export it.
  */
 export const lockChannel = (
   tx: Transaction,
@@ -361,9 +391,11 @@ export const lockChannel = (
     }
     const [channel] = yield* tx
       .select({
+        kind: channels.kind,
         visibility: channels.visibility,
         isGeneral: channels.isGeneral,
         createdBy: channels.createdBy,
+        peopleKey: channels.peopleKey,
       })
       .from(channels)
       .where(and(eq(channels.id, access.channelId), eq(channels.workspaceId, access.workspaceId)))
@@ -536,7 +568,7 @@ export const renameChannel = (
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const { actor, channel } = yield* lockChannel(tx, access, []);
-        if (!canRenameChannel({ actor, isGeneral: channel.isGeneral })) {
+        if (!canRenameChannel({ kind: channel.kind, actor, isGeneral: channel.isGeneral })) {
           return yield* new WorkspaceRoleNotAllowed();
         }
         yield* (
@@ -571,10 +603,17 @@ export const joinChannel = (
     yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const { actor, channel } = yield* lockChannel(tx, access, []);
+        // Before the shortcut below: someone in a conversation is refused,
+        // not told they joined it.
+        if (channel.kind !== "channel") {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
         if (actor.isInChannel) {
           return yield* Effect.void;
         }
-        if (!canJoinChannel({ role: actor.role, visibility: channel.visibility })) {
+        if (
+          !canJoinChannel({ kind: channel.kind, role: actor.role, visibility: channel.visibility })
+        ) {
           return yield* new WorkspaceRoleNotAllowed();
         }
         return yield* insertChannelMember(tx, access, actor.userId);
@@ -603,7 +642,7 @@ export const leaveChannel = (
     yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const { actor, channel } = yield* lockChannel(tx, access, []);
-        if (!canLeaveChannel({ isGeneral: channel.isGeneral })) {
+        if (!canLeaveChannel({ kind: channel.kind, isGeneral: channel.isGeneral })) {
           return yield* new WorkspaceRoleNotAllowed();
         }
         if (!actor.isInChannel) {
@@ -680,12 +719,18 @@ export const addChannelMember = (
     const drizzle = drizzleOf(yield* Database);
     yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const { actor, memberRows, inChannel } = yield* lockChannel(tx, access, [targetUserId]);
+        const { actor, channel, memberRows, inChannel } = yield* lockChannel(tx, access, [
+          targetUserId,
+        ]);
+        // Before looking at the target: a conversation's people are fixed.
+        if (channel.kind !== "channel") {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
         const target = memberRows.find((row) => row.userId === targetUserId);
         if (target === undefined || !target.isActive) {
           return yield* new WorkspaceMemberNotFound();
         }
-        if (!canAddToChannel({ actor, targetRole: target.role })) {
+        if (!canAddToChannel({ kind: channel.kind, actor, targetRole: target.role })) {
           return yield* new WorkspaceRoleNotAllowed();
         }
         if (inChannel.has(target.userId)) {
@@ -721,12 +766,17 @@ export const removeChannelMember = (
         const { actor, channel, memberRows, inChannel } = yield* lockChannel(tx, access, [
           targetUserId,
         ]);
+        // Before looking at the target: a conversation's people are fixed.
+        if (channel.kind !== "channel") {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
         const target = memberRows.find((row) => row.userId === targetUserId);
         if (target === undefined || !inChannel.has(target.userId)) {
           return yield* new ChannelMemberNotFound();
         }
         if (
           !canRemoveFromChannel({
+            kind: channel.kind,
             actor,
             target: { userId: target.userId, role: target.role },
             isGeneral: channel.isGeneral,

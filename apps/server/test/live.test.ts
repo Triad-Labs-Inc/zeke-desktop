@@ -30,6 +30,7 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
+import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
@@ -87,6 +88,16 @@ const generalOf = (team: Team) =>
     return list.channels.find((channel) => channel.isGeneral)?.id ?? "";
   });
 
+/** The id of `session`'s notes, the first conversation in their list. */
+const notesIdOf = (team: Team, session: TestSession) =>
+  Effect.gen(function* () {
+    const response = yield* team.fetch(workspaceChannelsPath(team.workspaceId), {
+      headers: bearer(session.token),
+    });
+    const list = yield* expectJson(response, 200, ChannelList);
+    return list.conversations[0]?.id ?? "";
+  });
+
 /** Creates a channel as `session` and answers it. */
 const createChannel = (
   team: Team,
@@ -141,6 +152,7 @@ const ended = (userId: string, readAtMicros: number): RoomCommand => ({
   inChannel: null,
   isPublic: false,
   membersChanged: true,
+  thenMessage: null,
 });
 
 describe("the live routes on a server without a database", () => {
@@ -264,6 +276,7 @@ describe("GET live", () => {
                 role: "owner",
                 accessEndsAt: null,
                 channelIds: [generalId, secret.id].toSorted(),
+                conversationIds: [yield* notesIdOf(team, team.ada)],
                 readAtMicros: request.value.note.readAtMicros,
               },
             );
@@ -424,6 +437,7 @@ describe("every write tells the workspace's room", () => {
             inChannel: null,
             isPublic: false,
             membersChanged: false,
+            thenMessage: null,
           });
 
           // Ada adds Mary, the guest, to #secret; then removes her.
@@ -526,6 +540,7 @@ describe("every write tells the workspace's room", () => {
             role: "member",
             accessEndsAt: null,
             channelIds: [generalId],
+            conversationIds: [yield* notesIdOf(team, team.mary)],
             readAtMicros: readAtOf(told[0]),
           });
           assert.deepStrictEqual(told[0], {
@@ -539,6 +554,7 @@ describe("every write tells the workspace's room", () => {
             inChannel: null,
             isPublic: false,
             membersChanged: true,
+            thenMessage: null,
           });
 
           const removed = yield* team.fetch(
@@ -593,6 +609,7 @@ describe("every write tells the workspace's room", () => {
                     role: "member",
                     accessEndsAt: null,
                     channelIds: [generalId],
+                    conversationIds: [yield* notesIdOf(team, team.eve)],
                     readAtMicros: readAtOf(told[0]),
                   },
                 ],
@@ -602,6 +619,7 @@ describe("every write tells the workspace's room", () => {
               inChannel: null,
               isPublic: false,
               membersChanged: true,
+              thenMessage: null,
             },
           ]);
           // Accepting again changes nothing and tells nothing.
@@ -671,6 +689,7 @@ const fetchWithRooms = (
       Effect.provideService(Members, team.members),
       Effect.provideService(Invites, Invites.unavailable),
       Effect.provideService(Channels, team.channels),
+      Effect.provideService(Conversations, team.conversations),
       Effect.provideService(Messages, team.messages),
       Effect.provideService(RoutingNotes, routingNotes),
       Effect.provideService(Rooms, rooms),
@@ -807,7 +826,11 @@ describe("the work after a write", () => {
                 team,
                 recorded.rooms,
                 logLines,
-                RoutingNotes.of({ forMember: realNotes.forMember, forUsers }),
+                RoutingNotes.of({
+                  forMember: realNotes.forMember,
+                  forUsers,
+                  forChannel: realNotes.forChannel,
+                }),
               );
               const started = Date.now();
               const response = yield* fetch(
@@ -842,6 +865,7 @@ describe("the work after a write", () => {
                 inChannel: null,
                 isPublic: false,
                 membersChanged: true,
+                thenMessage: null,
               },
             ],
           );

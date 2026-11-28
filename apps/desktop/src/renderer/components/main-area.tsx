@@ -88,6 +88,8 @@ export function MainArea({
             <MembersPage
               entry={selected}
               members={members}
+              channels={channels}
+              pages={pages}
               live={live}
               unsentCounts={messages.view?.unsentCounts}
               unsentUnchecked={

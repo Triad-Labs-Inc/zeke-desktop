@@ -1,7 +1,7 @@
 import type { LiveViewEncoded } from "@zeke/shared";
 import { canAddToChannel, canRemoveFromChannel } from "@zeke/shared/workspacePermissions";
 import { UsersRoundIcon } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { roleName } from "../lib/roles.ts";
 import {
   type ChannelEntry,
@@ -12,7 +12,15 @@ import {
 } from "../lib/useChannels.ts";
 import { liveOf, presenceOf } from "../lib/useLive.ts";
 import type { MembersController } from "../lib/useMembers.ts";
+import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import {
+  CandidatesProblem,
+  candidatesOf,
+  loadCandidates,
+  messageableIds,
+  MessagePersonButton,
+} from "./conversations.tsx";
 import { Notice } from "./notice.tsx";
 import { PersonAvatar } from "./person-avatar.tsx";
 import {
@@ -39,13 +47,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 /**
  * The channel header's people count, and the dialog it opens: the people
  * in the channel, each with their presence dot when the live connection
- * knows it, Remove for those the person may remove, and Add people when
- * they may add anyone.
+ * knows it, "Message" for those the person may message, Remove for those
+ * the person may remove, and Add people when they may add anyone.
  *
  * Opening it loads the channel's people and the workspace's members
  * again: those to add are the workspace's members who are not in the
  * channel yet, leaving out guests whose access ended and, unless the
- * person is an owner or admin, every guest (`canAddToChannel`).
+ * person is an owner or admin, every guest (`canAddToChannel`). It also
+ * loads the people the person may message, if the window has none yet.
  */
 export function ChannelPeopleButton({
   entry,
@@ -53,12 +62,14 @@ export function ChannelPeopleButton({
   channels,
   members,
   live,
+  pages,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   channels: ChannelsController;
   members: MembersController;
   live: LiveViewEncoded | undefined;
+  pages: WorkspacePageController;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -69,6 +80,9 @@ export function ChannelPeopleButton({
         window.zeke.loadChannelPeople(entry.accountId, entry.workspace.id, channel.id),
       );
       void members.act(() => window.zeke.refreshMembers());
+      if (candidatesOf(channels, entry) === null) {
+        void loadCandidates(channels, entry);
+      }
     }
   };
 
@@ -94,6 +108,7 @@ export function ChannelPeopleButton({
           channels={channels}
           members={members}
           live={live}
+          pages={pages}
         />
       </DialogContent>
     </Dialog>
@@ -106,13 +121,17 @@ function ChannelPeople({
   channels,
   members,
   live,
+  pages,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   channels: ChannelsController;
   members: MembersController;
   live: LiveViewEncoded | undefined;
+  pages: WorkspacePageController;
 }) {
+  const candidates = candidatesOf(channels, entry);
+  const messageable = useMemo(() => messageableIds(candidates), [candidates]);
   const shownLive = liveOf(live, entry);
   const list = useRef<HTMLUListElement>(null);
   // The Remove button that opened the confirmation, to give focus back to.
@@ -154,6 +173,7 @@ function ChannelPeople({
           </Button>
         </div>
       ) : null}
+      <CandidatesProblem entry={entry} channels={channels} />
       {shown.people.length === 0 ? null : (
         <ul
           ref={list}
@@ -176,7 +196,20 @@ function ChannelPeople({
               <span className="shrink-0 text-[13px]/4 text-muted-foreground">
                 {roleName[person.role]}
               </span>
-              {canRemoveFromChannel({ actor, target: person, isGeneral: channel.isGeneral }) ? (
+              {!person.isYou && messageable.has(person.userId) ? (
+                <MessagePersonButton
+                  entry={entry}
+                  person={person}
+                  channels={channels}
+                  pages={pages}
+                />
+              ) : null}
+              {canRemoveFromChannel({
+                kind: "channel",
+                actor,
+                target: person,
+                isGeneral: channel.isGeneral,
+              }) ? (
                 <Button
                   variant="ghost"
                   aria-label={`Remove ${person.name} from #${channel.name}`}
@@ -193,7 +226,7 @@ function ChannelPeople({
         </ul>
       )}
       {/* Whoever may add anyone may add a member: this asks whether they may add anyone at all. */}
-      {canAddToChannel({ actor, targetRole: "member" }) ? (
+      {canAddToChannel({ kind: "channel", actor, targetRole: "member" }) ? (
         <AddPeople
           entry={entry}
           channel={channel}
@@ -282,7 +315,7 @@ function AddPeople({
     (member) =>
       !member.accessEnded &&
       !inChannel.some((person) => person.userId === member.userId) &&
-      canAddToChannel({ actor, targetRole: member.role }),
+      canAddToChannel({ kind: "channel", actor, targetRole: member.role }),
   );
   const choice = candidates.find((member) => member.userId === chosen);
 

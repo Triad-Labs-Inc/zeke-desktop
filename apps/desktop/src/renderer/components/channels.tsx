@@ -114,7 +114,7 @@ function ChannelNameField({
 }
 
 /** False once the component is gone, so a late answer does not close a newer dialog. */
-function useMounted() {
+export function useMounted() {
   const mounted = useRef(true);
   useEffect(() => {
     // Set again because React's StrictMode runs effects twice in

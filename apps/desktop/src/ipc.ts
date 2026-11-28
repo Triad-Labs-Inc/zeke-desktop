@@ -1,5 +1,7 @@
 import type {
   AccountsViewEncoded,
+  AddConversationPeopleAnswerEncoded,
+  AddConversationPeopleHistory,
   ChannelsViewEncoded,
   ChannelVisibility,
   GrantableRole,
@@ -61,6 +63,10 @@ export const IpcChannel = {
   loadChannelPeople: "channels:load-people",
   addToChannel: "channels:add-person",
   removeFromChannel: "channels:remove-person",
+  startConversation: "channels:start-conversation",
+  addConversationPeople: "channels:add-conversation-people",
+  hideConversation: "channels:hide-conversation",
+  loadConversationCandidates: "channels:load-conversation-candidates",
   /** Main to window: the channels, the selected channel or the notice changed. */
   channelsChanged: "channels:changed",
   getMessages: "messages:get",
@@ -153,6 +159,10 @@ export const channelsChannels = [
   IpcChannel.loadChannelPeople,
   IpcChannel.addToChannel,
   IpcChannel.removeFromChannel,
+  IpcChannel.startConversation,
+  IpcChannel.addConversationPeople,
+  IpcChannel.hideConversation,
+  IpcChannel.loadConversationCandidates,
 ] as const;
 
 export type ChannelsChannel = (typeof channelsChannels)[number];
@@ -361,6 +371,43 @@ export interface ZekeApi {
     channelId: string,
     userId: string,
   ): Promise<ChannelsViewEncoded>;
+  /**
+   * Starts the conversation of the person and `userIds` (the others, at
+   * most `conversationPeopleLimit - 1`, each once), or opens the one they
+   * have, and selects it. `[]` opens the person's notes. It needs the
+   * server: offline the notice says so.
+   */
+  startConversation(
+    accountId: string,
+    workspaceId: string,
+    userIds: ReadonlyArray<string>,
+  ): Promise<ChannelsViewEncoded>;
+  /**
+   * Adds `userIds` to the conversation `channelId`, which makes or opens
+   * the conversation of the larger set, and selects it. Ask first with
+   * `history: null`: it opens that conversation if it exists, or answers
+   * `needs-history-choice`, and the window then asks whether to share the
+   * history and calls again with `"shared"` or `"none"`.
+   */
+  addConversationPeople(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    userIds: ReadonlyArray<string>,
+    history: AddConversationPeopleHistory,
+  ): Promise<AddConversationPeopleAnswerEncoded>;
+  /**
+   * Hides a conversation from the person's list until its next message;
+   * the selection moves on. Not their notes, and not while it holds
+   * unsent messages (the notice says to send or delete them first).
+   */
+  hideConversation(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+  ): Promise<ChannelsViewEncoded>;
+  /** Loads the people the person may message into `workspace.candidates`. */
+  loadConversationCandidates(accountId: string, workspaceId: string): Promise<ChannelsViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onChannelsChanged(listener: (view: ChannelsViewEncoded) => void): () => void;
 
@@ -398,8 +445,9 @@ export interface ZekeApi {
     text: string,
   ): Promise<MessageSendAnswerEncoded>;
   /**
-   * Try again: sends the not-sent message `clientMessageId` of `channel.unsent`
-   * again. It carries no text, so it can only ever resend that message,
+   * Try again: sends the not-sent message `clientMessageId` of `channel.unsent`,
+   * or of `goneUnsent` where it says `canTryAgain`, again. It carries no
+   * text, so it can only ever resend that message,
    * with the id that makes the server save it at most once. It does
    * nothing for a message that is not queued in that channel, or not
    * refused.

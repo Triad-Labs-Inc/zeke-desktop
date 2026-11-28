@@ -1,5 +1,6 @@
 import {
   ChannelNotFound,
+  ConversationPersonGone,
   formatCharacterCount,
   InvalidWorkspaceRequest,
   messageMaxLength,
@@ -12,6 +13,7 @@ import {
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
+import { isRememberedConversation, placeOfRememberedName } from "@zeke/shared/conversationTitles";
 import {
   maxUnsentPerAccount,
   maxUnsentPerChannel,
@@ -19,7 +21,8 @@ import {
 } from "@zeke/shared/unsentMessages";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { isGone, type UnsentMessage, type UnsentProblem } from "../cache/unsentMessages.ts";
-import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
+import type { ListOnScreen } from "../channels/Channels.ts";
+import { type SendMessageFailure, ServerUnreachable } from "../ServerApi.ts";
 
 /**
  * The rules of sending what the person writes, as pure functions.
@@ -186,8 +189,13 @@ export type SendFailureOutcome =
       readonly gone: "channel" | "workspace" | undefined;
     };
 
-/** Every `ServerApi.sendMessage` failure, classified: the one place that decides. */
-export const classifySendFailure = (failure: ChannelsCallFailure): SendFailureOutcome => {
+/**
+ * Every `ServerApi.sendMessage` failure, classified: the one place that
+ * decides, by the failure alone. A one-to-one whose other person left has
+ * its own refusal (`ConversationPersonGone`); a `WorkspaceActionNotAllowed`
+ * is a channel the person must join to post in.
+ */
+export const classifySendFailure = (failure: SendMessageFailure): SendFailureOutcome => {
   if (failure instanceof ServerUnreachable) {
     // `unavailable` is a 502, 503, 504 or 429 (see `ServerApi.ts`): the
     // server, or what stands in front of it, says to come back later.
@@ -200,6 +208,9 @@ export const classifySendFailure = (failure: ChannelsCallFailure): SendFailureOu
   }
   if (failure instanceof WorkspaceActionNotAllowed) {
     return { kind: "refused", problem: "not-in-channel", gone: undefined };
+  }
+  if (failure instanceof ConversationPersonGone) {
+    return { kind: "refused", problem: "person-left", gone: undefined };
   }
   if (failure instanceof InvalidWorkspaceRequest) {
     return { kind: "refused", problem: "invalid", gone: undefined };
@@ -280,6 +291,19 @@ export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
   gone: "You were not in this channel when Zeke tried to send it.",
   "was-gone": "You were not in this channel when Zeke tried to send it.",
   "not-done": "Zeke could not send it.",
+  "person-left": "This person is no longer in the workspace.",
+};
+
+/** Why `entry` was not sent, on its row: as `problemSentences`, in a conversation's words. */
+const problemSentenceFor = (entry: UnsentMessage) => {
+  const problem = entry.problem ?? "not-done";
+  if (
+    (problem === "gone" || problem === "was-gone") &&
+    isRememberedConversation(entry.channelName)
+  ) {
+    return "You could not reach this conversation when Zeke tried to send it.";
+  }
+  return problemSentences[problem];
 };
 
 /**
@@ -287,14 +311,18 @@ export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
  * sending: how many messages were not sent, and where. The window offers
  * the "Messages not sent" dialog beside it, which says why; the channels'
  * own notice stays quiet then (see `refuseAllIn` in `Messages.ts`). `name`
- * is the channel's or the workspace's name as the message kept it, if any.
+ * is the channel's or the workspace's name as the message kept it, if any
+ * (a conversation's is its title after a mark: `placeOfRememberedName`).
  */
 export const goneNotice = (count: number, gone: "channel" | "workspace", name: string) => {
+  const channelPlace = placeOfRememberedName(name);
   const where =
     gone === "channel"
-      ? name === ""
+      ? channelPlace === undefined
         ? "a channel you are no longer in"
-        : `#${name}`
+        : isRememberedConversation(name)
+          ? `the conversation with ${channelPlace}`
+          : channelPlace
       : name === ""
         ? "a workspace you are no longer in"
         : name;
@@ -341,7 +369,7 @@ export const unsentRowsFor = (
           : sending.has(entry.clientMessageId)
             ? "sending"
             : "waiting",
-      problem: entry.status === "not-sent" ? problemSentences[entry.problem ?? "not-done"] : null,
+      problem: entry.status === "not-sent" ? problemSentenceFor(entry) : null,
       canDelete: canDeleteUnsent(entry, sending, failed),
       authorName,
     }));
@@ -402,25 +430,60 @@ export const unsentCountsOf = (queue: ReadonlyArray<UnsentMessage>): ReadonlyArr
 };
 
 /**
- * The messages of `queue` whose channel or workspace is gone for the
- * person (`isGone`), of the accounts `shown` names, for the
- * "Messages not sent" dialog.
+ * Whether `entry` is a message refused in a conversation out of the list
+ * on screen (`list`, from `Channels.listOnScreen`), in practice hidden: no
+ * channel on screen shows it, so "Messages not sent" does, with Try again
+ * and Delete. Decided from the list on screen alone, which the cache
+ * holds offline too. Only a conversation's (its kept name says so,
+ * `isRememberedConversation`): a channel out of the list whose messages
+ * are not gone is a public one the person may still view, where they
+ * show, with Join (`not-in-channel`, see `withChannelList`). A waiting
+ * one is left out: it is sent by itself, which brings its conversation
+ * back.
+ */
+export const isNotSentOutOfList = (entry: UnsentMessage, list: ListOnScreen | undefined) =>
+  list !== undefined &&
+  entry.status === "not-sent" &&
+  !isGone(entry) &&
+  isRememberedConversation(entry.channelName) &&
+  entry.accountId === list.accountId &&
+  entry.workspaceId === list.workspaceId &&
+  !list.channelIds.includes(entry.channelId);
+
+/**
+ * The messages of the accounts `shown` names that no channel on screen
+ * can show, for the "Messages not sent" dialog, in the order written:
+ * those whose channel or workspace is gone for the person (`isGone`), and
+ * those refused in a conversation out of the list on screen
+ * ({@link isNotSentOutOfList}), which say why and may be tried again.
  */
 export const goneRowsOf = (
   queue: ReadonlyArray<UnsentMessage>,
   shown: ReadonlySet<string>,
+  list: ListOnScreen | undefined,
 ): ReadonlyArray<GoneUnsentView> =>
-  queue
-    .filter((entry) => shown.has(entry.accountId) && isGone(entry))
-    .map((entry) => ({
-      accountId: entry.accountId,
-      workspaceId: entry.workspaceId,
-      workspaceName: entry.workspaceName,
-      channelId: entry.channelId,
-      channelName: entry.channelName,
-      clientMessageId: entry.clientMessageId,
-      text: entry.text,
-    }));
+  queue.flatMap((entry) => {
+    if (!shown.has(entry.accountId)) {
+      return [];
+    }
+    const outOfList = isNotSentOutOfList(entry, list);
+    if (!outOfList && !isGone(entry)) {
+      return [];
+    }
+    return [
+      {
+        accountId: entry.accountId,
+        workspaceId: entry.workspaceId,
+        workspaceName: entry.workspaceName,
+        channelId: entry.channelId,
+        channelName: entry.channelName,
+        clientMessageId: entry.clientMessageId,
+        text: entry.text,
+        problem: outOfList ? problemSentenceFor(entry) : null,
+        canTryAgain: outOfList,
+      },
+    ];
+  });
 
 /**
  * What `Messages` remembers of tokens the server answered 401 for, beyond

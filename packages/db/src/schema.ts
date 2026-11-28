@@ -8,6 +8,7 @@ import {
   check,
   foreignKey,
   index,
+  jsonb,
   pgTable,
   primaryKey,
   text,
@@ -158,7 +159,8 @@ export const authRelations = defineRelationsPart(authTables, (r) => ({
 
 // Our own tables. They answer which workspaces a person belongs to and what
 // they may do there. The operations on them live in `workspaces.ts`,
-// `members.ts`, `invites.ts`, `channels.ts` and `messages.ts`.
+// `members.ts`, `invites.ts`, `channels.ts`, `conversations.ts` and
+// `messages.ts`.
 
 /**
  * The roles a member can have in a workspace. The `workspace_members` CHECK
@@ -300,8 +302,18 @@ export const channelVisibilities = ["public", "private"] as const;
 export type ChannelVisibility = (typeof channelVisibilities)[number];
 
 /**
- * A channel in a workspace. Its name is unique in the workspace, whatever
- * the channel's visibility, and its visibility never changes.
+ * What a channel row is. The `channels` CHECK constraint allows exactly
+ * these, and `ChannelKind` in `packages/shared/src/Channels.ts` lists the
+ * same; change all three together.
+ */
+export const channelKinds = ["channel", "conversation"] as const;
+
+export type ChannelKind = (typeof channelKinds)[number];
+
+/**
+ * A channel in a workspace, or a conversation (`kind`, see below). A
+ * channel's name is unique in the workspace, whatever the channel's
+ * visibility, and its visibility never changes.
  *
  * Every workspace has exactly one "general" channel (`is_general`): public,
  * named `general`, created in the same transaction as the workspace. The
@@ -312,6 +324,14 @@ export type ChannelVisibility = (typeof channelVisibilities)[number];
  * `created_by` is only a record of who made it, as on `workspaces`: it is
  * set to null when that user is deleted, and it lets the creator rename the
  * channel and remove people from it while they are in it.
+ *
+ * A conversation (direct messages, `conversations.ts`) is a row of the kind
+ * `conversation`: private, never general, with no name, and with a
+ * `people_key` that names its fixed set of people (`peopleKey` in
+ * `workspaces.ts`). The unique index on `(workspace_id, people_key)` is
+ * what makes the same set of people always open the same conversation.
+ * Being a channel row, its messages, sequences, live notices and the
+ * channel check (`findChannelAccess`) work exactly as a private channel's.
  */
 export const channels = pgTable(
   "channels",
@@ -320,9 +340,13 @@ export const channels = pgTable(
     workspaceId: uuid("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
-    name: text("name").notNull(),
+    kind: text("kind", { enum: channelKinds }).default("channel").notNull(),
+    // Null for a conversation, and only for one (the CHECK below).
+    name: text("name"),
     visibility: text("visibility", { enum: channelVisibilities }).notNull(),
     isGeneral: boolean("is_general").default(false).notNull(),
+    // A conversation's people, and only a conversation's (the CHECK below).
+    peopleKey: text("people_key"),
     createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
@@ -332,8 +356,12 @@ export const channels = pgTable(
   },
   (table) => [
     // Names are unique per workspace. `channels.ts` turns a violation of
-    // this index into `ChannelNameInUse`, by its name.
+    // this index into `ChannelNameInUse`, by its name. A conversation's
+    // null name never conflicts.
     uniqueIndex("channels_workspace_id_name_idx").on(table.workspaceId, table.name),
+    // One conversation per set of people in a workspace. A channel's null
+    // key never conflicts. `conversations.ts` names it when an insert races.
+    uniqueIndex("channels_workspace_id_people_key_idx").on(table.workspaceId, table.peopleKey),
     uniqueIndex("channels_one_general_idx")
       .on(table.workspaceId)
       .where(sql`${table.isGeneral}`),
@@ -346,6 +374,13 @@ export const channels = pgTable(
     check(
       "channels_general_check",
       sql`not ${table.isGeneral} or (${table.visibility} = 'public' and ${table.name} = ${sql.raw(`'${generalChannelName}'`)})`,
+    ),
+    // The same list as `channelKinds` above and `ChannelKind` in
+    // `packages/shared/src/Channels.ts`; change all three together.
+    check("channels_kind_check", sql`${table.kind} in ('channel', 'conversation')`),
+    check(
+      "channels_kind_shape_check",
+      sql`(${table.kind} = 'channel' and ${table.name} is not null and ${table.peopleKey} is null) or (${table.kind} = 'conversation' and ${table.name} is null and ${table.peopleKey} is not null and ${table.visibility} = 'private' and not ${table.isGeneral})`,
     ),
   ],
 );
@@ -389,6 +424,71 @@ export const channelMembers = pgTable(
 );
 
 /**
+ * The fixed set of people of a conversation: written once, in the
+ * transaction that creates the conversation, and never added to or taken
+ * from. `channel_members` still says who can reach the conversation now,
+ * as for any channel, and its foreign key to `workspace_members` ends a
+ * person's access when they leave the workspace. This table deliberately
+ * has no such foreign key: its rows stay, so the others still see who the
+ * conversation was with, and so a person who rejoins gets their
+ * conversations back (`restoreConversations` in `workspaces.ts`).
+ *
+ * `hidden_after_sequence` is this person's own view of the list: the
+ * conversation shows for them while its latest sequence is greater (see
+ * `conversations.ts`). 0, the default, hides an empty conversation someone
+ * else started until its first entry; -1 shows it even while empty (the
+ * person opened it); hiding sets it to the latest sequence, so the next
+ * message brings it back with no write in the send path.
+ */
+export const conversationPeople = pgTable(
+  "conversation_people",
+  {
+    channelId: uuid("channel_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    hiddenAfterSequence: bigint("hidden_after_sequence", { mode: "number" }).default(0).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.channelId, table.userId] }),
+    // Like `channel_members`: the conversation and the row always belong to
+    // the same workspace.
+    foreignKey({
+      name: "conversation_people_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    // The conversations of one person in one workspace.
+    index("conversation_people_workspace_id_user_id_idx").on(table.workspaceId, table.userId),
+    check(
+      "conversation_people_hidden_after_sequence_check",
+      sql`${table.hiddenAfterSequence} >= -1`,
+    ),
+  ],
+);
+
+/**
+ * What an entry of a channel is: a written message (`text`), or a history
+ * line the server writes when people are added to a conversation
+ * (`people-added`). The `messages` CHECK constraint allows exactly these.
+ */
+export const messageKinds = ["text", "people-added"] as const;
+
+export type MessageKind = (typeof messageKinds)[number];
+
+/**
+ * What a history line holds in `messages.event`: the ids of the people
+ * added (names are read from `users` when the line is read), and whether
+ * the new conversation got a copy of the earlier history.
+ */
+export interface PeopleAddedEvent {
+  readonly addedUserIds: ReadonlyArray<string>;
+  readonly sharedHistory: boolean;
+}
+
+/**
  * The messages of a channel. Rows are only ever added: no operation edits
  * or deletes a message, so there is no `updated_at`. Deleting the channel
  * (through its workspace) deletes its messages.
@@ -413,6 +513,14 @@ export const channelMembers = pgTable(
  * `text` is the Markdown exactly as typed; the server checks its length
  * and that Postgres can store it unchanged (`messageText.ts` in
  * `@zeke/shared`). `created_at` is Postgres' clock.
+ *
+ * `kind` is `text` for every message sent. A `people-added` row is a
+ * conversation's history line, written only by `addConversationPeople` in
+ * `conversations.ts`: its author is who added the people, its text is
+ * empty, its `client_message_id` is a random one the server made, and
+ * `event` holds what it says. It takes a sequence like any message, so
+ * pages, catch-up and live notices carry it with no second path. The CHECK
+ * keeps `event` set exactly on rows that are not `text`.
  */
 export const messages = pgTable(
   "messages",
@@ -425,6 +533,8 @@ export const messages = pgTable(
     clientMessageId: uuid("client_message_id").notNull(),
     text: text("text").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    kind: text("kind", { enum: messageKinds }).default("text").notNull(),
+    event: jsonb("event").$type<PeopleAddedEvent>(),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -446,5 +556,8 @@ export const messages = pgTable(
     // Serves the foreign key to `users` when a user is deleted.
     index("messages_author_user_id_idx").on(table.authorUserId),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
+    // The same list as `messageKinds` above.
+    check("messages_kind_check", sql`${table.kind} in ('text', 'people-added')`),
+    check("messages_event_check", sql`(${table.kind} = 'text') = (${table.event} is null)`),
   ],
 );

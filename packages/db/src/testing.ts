@@ -4,7 +4,9 @@
 //
 // These functions write what no shipped operation writes: they delete
 // workspaces, add members with any role (and a guest end date in the past),
-// expire invite links, and delete a workspace's general channel. Tests use
+// expire invite links, delete a workspace's general channel or a member's
+// notes, take away someone's reach of a conversation, and fill a channel
+// with many messages at once. Tests use
 // them to set up cases and to remove what they created. They still go
 // through the package, so the tables stay private.
 
@@ -19,13 +21,15 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import {
+  channelMembers,
   channels,
+  messages,
   type WorkspaceRole,
   workspaceInvites,
   workspaceMembers,
   workspaces,
 } from "./schema.ts";
-import { addToGeneralChannel } from "./workspaces.ts";
+import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspaces.ts";
 
 /**
  * Deletes every workspace `userId` created or is a member of, with all of
@@ -49,9 +53,10 @@ export const deleteWorkspacesOfUserForTests = (
 /**
  * Adds `userId` to a workspace with `role`, and for a guest an optional
  * `accessEndsAt`, which may be in the past. Like an invite, it puts an
- * owner, admin or member in the workspace's "general" channel too, so a test
- * starts from what shipped code guarantees. For tests only: shipped code
- * adds members only through an invite.
+ * owner, admin or member in the workspace's "general" channel too, and
+ * gives everyone their notes, so a test starts from what shipped code
+ * guarantees. For tests only: shipped code adds members only through an
+ * invite.
  */
 export const addWorkspaceMemberForTests = (input: {
   readonly workspaceId: string;
@@ -67,6 +72,7 @@ export const addWorkspaceMemberForTests = (input: {
         if (isAlwaysInGeneral(input.role)) {
           yield* addToGeneralChannel(tx, input.workspaceId, input.userId);
         }
+        yield* restoreConversations(tx, input.workspaceId, input.userId);
       }),
     );
   });
@@ -101,5 +107,78 @@ export const expireWorkspaceInvitesForTests = (
       .update(workspaceInvites)
       .set({ expiresAt: sql`now() - interval '1 second'` })
       .where(eq(workspaceInvites.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Deletes a member's notes, as a member who joined before conversations
+ * existed had none. For tests of the backfill migration only: shipped code
+ * never deletes a conversation.
+ */
+export const deleteNotesForTests = (input: {
+  readonly workspaceId: string;
+  readonly userId: string;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(channels)
+      .where(
+        and(
+          eq(channels.workspaceId, input.workspaceId),
+          eq(channels.peopleKey, peopleKey([input.userId])),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Deletes `userId`'s `channel_members` row of a conversation while they
+ * stay an active member, a state no shipped write leaves behind (leaving
+ * the workspace deletes it, rejoining puts it back). For tests of the
+ * writes that mend it (`restoreReach` in `conversations.ts`) only.
+ */
+export const removeConversationReachForTests = (input: {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly userId: string;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(channelMembers)
+      .where(
+        and(
+          eq(channelMembers.workspaceId, input.workspaceId),
+          eq(channelMembers.channelId, input.channelId),
+          eq(channelMembers.userId, input.userId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Appends `count` messages by `authorUserId` to a channel in one statement,
+ * numbered after its latest one. For tests that need a long history (the
+ * copy limit of a conversation's history) only: shipped code sends one
+ * message at a time.
+ */
+export const insertMessagesForTests = (input: {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly authorUserId: string;
+  readonly count: number;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .execute(
+        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text)
+          select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + n,
+            ${input.authorUserId}, gen_random_uuid(), 'Message ' || n
+          from generate_series(1, ${input.count}::int) as n,
+            (select coalesce(max(sequence), 0) as sequence from ${messages}
+              where channel_id = ${input.channelId}::uuid) as latest`,
+      )
       .pipe(Effect.mapError(toDatabaseError));
   });

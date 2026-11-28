@@ -12,6 +12,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
 import { routeChannels } from "./channelRoutes.ts";
+import { routeConversations } from "./conversationRoutes.ts";
 import { createInvite, listInvites, revokeInvite } from "./inviteRoutes.ts";
 import {
   answerFailures,
@@ -39,6 +40,8 @@ import { Workspaces } from "./Workspaces.ts";
  * - The channel routes (`channelRoutes.ts`): everything under
  *   `<id>/channels` and `<id>/public-channels`, and
  *   `GET <id>/channel-sequences` (`messageRoutes.ts`).
+ * - The conversation routes (`conversationRoutes.ts`): everything under
+ *   `<id>/conversations`, and `GET <id>/conversation-candidates`.
  * - The live routes (`liveRoutes.ts`): `GET <id>/live`, the WebSocket, and
  *   `POST <id>/live/check`.
  *
@@ -113,6 +116,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
     collection === "channel-sequences"
   ) {
     return routeChannels(method, workspaceId, underWorkspace);
+  }
+  if (collection === "conversations" || collection === "conversation-candidates") {
+    return routeConversations(method, workspaceId, underWorkspace);
   }
   if (rest.length > 0) {
     return undefined;

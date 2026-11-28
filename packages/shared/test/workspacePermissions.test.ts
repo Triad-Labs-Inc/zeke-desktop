@@ -2,17 +2,21 @@ import { assert, describe, it } from "@effect/vitest";
 import { Schema } from "effect";
 import {
   canAddAgents,
+  canAddPeopleToConversation,
   canAddToChannel,
   canBrowseChannels,
   canChangeMemberRole,
   canCreateChannels,
+  canConverse,
   canCreateInvite,
+  canHideConversation,
   canJoinChannel,
   canLeaveChannel,
   canLeaveWorkspace,
   canManageInvites,
   canManageMembers,
   canPostInChannel,
+  canPostInConversation,
   canReadChannel,
   canRemoveFromChannel,
   canRemoveMember,
@@ -21,10 +25,12 @@ import {
   canSeeChannel,
   canSeeMembers,
   canSetGuestAccessEnd,
+  conversationPeopleLimit,
   GrantableRole,
   type ChannelVisibility,
   isAlwaysInGeneral,
   isSingleUseInvite,
+  type PersonForConversation,
   type WorkspaceRole,
 } from "../src/index.ts";
 
@@ -290,11 +296,11 @@ describe("canSeeChannel", () => {
 describe("canJoinChannel", () => {
   it("lets anyone but a guest join a public channel, and nobody a private one", () => {
     assert.deepStrictEqual(
-      answers((role) => canJoinChannel({ role, visibility: "public" })),
+      answers((role) => canJoinChannel({ kind: "channel", role, visibility: "public" })),
       { owner: true, admin: true, member: true, guest: false },
     );
     assert.deepStrictEqual(
-      answers((role) => canJoinChannel({ role, visibility: "private" })),
+      answers((role) => canJoinChannel({ kind: "channel", role, visibility: "private" })),
       { owner: false, admin: false, member: false, guest: false },
     );
   });
@@ -313,7 +319,11 @@ describe("canAddToChannel", () => {
     for (const actorRole of roles) {
       assert.deepStrictEqual(
         answers((targetRole) =>
-          canAddToChannel({ actor: { role: actorRole, isInChannel: true }, targetRole }),
+          canAddToChannel({
+            kind: "channel",
+            actor: { role: actorRole, isInChannel: true },
+            targetRole,
+          }),
         ),
         expected[actorRole],
         actorRole,
@@ -325,7 +335,11 @@ describe("canAddToChannel", () => {
     for (const actorRole of roles) {
       for (const targetRole of roles) {
         assert.isFalse(
-          canAddToChannel({ actor: { role: actorRole, isInChannel: false }, targetRole }),
+          canAddToChannel({
+            kind: "channel",
+            actor: { role: actorRole, isInChannel: false },
+            targetRole,
+          }),
         );
       }
     }
@@ -334,8 +348,8 @@ describe("canAddToChannel", () => {
 
 describe("canLeaveChannel", () => {
   it("lets anyone leave any channel but general", () => {
-    assert.isTrue(canLeaveChannel({ isGeneral: false }));
-    assert.isFalse(canLeaveChannel({ isGeneral: true }));
+    assert.isTrue(canLeaveChannel({ kind: "channel", isGeneral: false }));
+    assert.isFalse(canLeaveChannel({ kind: "channel", isGeneral: true }));
   });
 });
 
@@ -371,6 +385,7 @@ describe("canRenameChannel", () => {
       assert.deepStrictEqual(
         answers((role) =>
           canRenameChannel({
+            kind: "channel",
             actor: inChannel(role, relation.isInChannel, relation.isCreator),
             isGeneral: false,
           }),
@@ -386,6 +401,7 @@ describe("canRenameChannel", () => {
       for (const relation of relations) {
         assert.isFalse(
           canRenameChannel({
+            kind: "channel",
             actor: inChannel(role, relation.isInChannel, relation.isCreator),
             isGeneral: true,
           }),
@@ -411,6 +427,7 @@ describe("canRemoveFromChannel", () => {
         assert.deepStrictEqual(
           answers((role) =>
             canRemoveFromChannel({
+              kind: "channel",
               actor: inChannel(role, relation.isInChannel, relation.isCreator),
               target: target(targetRole),
               isGeneral: false,
@@ -428,7 +445,12 @@ describe("canRemoveFromChannel", () => {
     const owner = inChannel("owner", true, true);
     assert.deepStrictEqual(
       answers((targetRole) =>
-        canRemoveFromChannel({ actor: owner, target: target(targetRole), isGeneral: true }),
+        canRemoveFromChannel({
+          kind: "channel",
+          actor: owner,
+          target: target(targetRole),
+          isGeneral: true,
+        }),
       ),
       { owner: false, admin: false, member: false, guest: true },
     );
@@ -439,7 +461,12 @@ describe("canRemoveFromChannel", () => {
       for (const isGeneral of [true, false]) {
         const self = { userId: "same", role, isInChannel: true, isCreator: true };
         assert.isFalse(
-          canRemoveFromChannel({ actor: self, target: { userId: "same", role }, isGeneral }),
+          canRemoveFromChannel({
+            kind: "channel",
+            actor: self,
+            target: { userId: "same", role },
+            isGeneral,
+          }),
         );
       }
     }
@@ -478,5 +505,118 @@ describe("canPostInChannel", () => {
   it("lets whoever is in a channel post, and nobody else", () => {
     assert.isTrue(canPostInChannel({ isInChannel: true }));
     assert.isFalse(canPostInChannel({ isInChannel: false }));
+  });
+});
+
+describe("the channel actions on a conversation", () => {
+  it("are refused to everyone, whatever their role or relation", () => {
+    for (const role of roles) {
+      assert.isFalse(canJoinChannel({ kind: "conversation", role, visibility: "private" }));
+      assert.isFalse(canLeaveChannel({ kind: "conversation", isGeneral: false }));
+      for (const relation of relations) {
+        const inIt = inChannel(role, relation.isInChannel, relation.isCreator);
+        assert.isFalse(canRenameChannel({ kind: "conversation", actor: inIt, isGeneral: false }));
+        for (const targetRole of roles) {
+          assert.isFalse(canAddToChannel({ kind: "conversation", actor: inIt, targetRole }));
+          assert.isFalse(
+            canRemoveFromChannel({
+              kind: "conversation",
+              actor: inIt,
+              target: target(targetRole),
+              isGeneral: false,
+            }),
+          );
+        }
+      }
+    }
+  });
+});
+
+/** A person for `canConverse`, in the channels named. */
+const person = (
+  userId: string,
+  role: WorkspaceRole,
+  channelIds: ReadonlyArray<string> = [],
+): PersonForConversation => ({ userId, role, channelIds });
+
+describe("canConverse", () => {
+  it("lets any two non-guests converse, whatever their channels", () => {
+    for (const first of ["owner", "admin", "member"] as const) {
+      for (const second of ["owner", "admin", "member"] as const) {
+        assert.isTrue(
+          canConverse([person("a", first), person("b", second)]),
+          `${first}, ${second}`,
+        );
+      }
+    }
+  });
+
+  it("lets a guest converse only with people who share a channel with them, whoever starts it", () => {
+    for (const role of roles) {
+      const sharing = [person("guest", "guest", ["c1"]), person("other", role, ["c1", "c2"])];
+      assert.isTrue(canConverse(sharing), role);
+      assert.isTrue(canConverse(sharing.toReversed()), role);
+      const apart = [person("guest", "guest", ["c1"]), person("other", role, ["c2"])];
+      assert.isFalse(canConverse(apart), role);
+      assert.isFalse(canConverse(apart.toReversed()), role);
+    }
+  });
+
+  it("refuses a group with one guest pair that shares nothing", () => {
+    assert.isTrue(
+      canConverse([
+        person("guest", "guest", ["c1", "c2"]),
+        person("a", "member", ["c1"]),
+        person("b", "member", ["c2"]),
+      ]),
+    );
+    // The two members share nothing, which is fine: neither is a guest.
+    assert.isFalse(
+      canConverse([
+        person("guest", "guest", ["c1"]),
+        person("a", "member", ["c1"]),
+        person("b", "member", ["c2"]),
+      ]),
+    );
+    assert.isFalse(
+      canConverse([
+        person("g1", "guest", ["c1"]),
+        person("g2", "guest", ["c1", "c2"]),
+        person("g3", "guest", ["c2"]),
+      ]),
+    );
+  });
+
+  it("allows one to nine people: notes, for a guest too, and no empty or larger set", () => {
+    assert.isTrue(canConverse([person("guest", "guest")]));
+    assert.isFalse(canConverse([]));
+    const crowd = (size: number) =>
+      Array.from({ length: size }, (_, index) => person(`p${index}`, "member"));
+    assert.strictEqual(conversationPeopleLimit, 9);
+    assert.isTrue(canConverse(crowd(9)));
+    assert.isFalse(canConverse(crowd(10)));
+  });
+});
+
+describe("the rules of one conversation", () => {
+  it("add people and hide: anyone in it, never in one's notes", () => {
+    assert.deepStrictEqual(
+      [true, false].map((isNotes) => canAddPeopleToConversation({ isNotes })),
+      [false, true],
+    );
+    assert.deepStrictEqual(
+      [true, false].map((isNotes) => canHideConversation({ isNotes })),
+      [false, true],
+    );
+  });
+
+  it("post: always, but in a one-to-one whose other person left the workspace", () => {
+    const inWorkspace = { isInWorkspace: true };
+    const gone = { isInWorkspace: false };
+    assert.isTrue(canPostInConversation({ people: [inWorkspace] }));
+    assert.isTrue(canPostInConversation({ people: [inWorkspace, inWorkspace] }));
+    assert.isFalse(canPostInConversation({ people: [inWorkspace, gone] }));
+    assert.isTrue(canPostInConversation({ people: [inWorkspace, gone, inWorkspace] }));
+    assert.isTrue(canPostInConversation({ people: [inWorkspace, gone, gone] }));
   });
 });

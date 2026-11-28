@@ -3,6 +3,7 @@ import {
   acceptInvitePath,
   AccountId,
   AddChannelMemberRequest,
+  AddConversationPeopleRequest,
   ChangeMemberRequest,
   Channel,
   ChannelList,
@@ -12,13 +13,23 @@ import {
   ChannelNameTaken,
   ChannelNotFound,
   channelPath,
+  ConversationCandidateList,
+  ConversationHidden,
+  conversationCandidatesPath,
+  type ConversationHistory,
+  conversationPeoplePath,
+  ConversationPersonGone,
+  conversationsPath,
   CreateChannelRequest,
   CreatedInvite,
   CreateInviteRequest,
   CurrentUser,
   currentUserPath,
   desktopCodeExchangePath,
+  findConversationPath,
+  FoundConversation,
   type GrantableRole,
+  hideConversationPath,
   InvalidWorkspaceRequest,
   InviteCodeRequest,
   InviteList,
@@ -41,12 +52,15 @@ import {
   MessageSent,
   channelMessagesPath,
   NotSignedIn,
+  OpenedConversation,
+  PublicChannelList,
   publicChannelsPath,
   type RefusalTag,
   refusalStatuses,
   RenameChannelRequest,
   SendMessageRequest,
   signOutPath,
+  StartConversationRequest,
   Workspace,
   WorkspaceActionNotAllowed,
   workspaceChannelsPath,
@@ -126,6 +140,7 @@ const encodeCreateInvite = Schema.encodeEffect(CreateInviteRequest);
 const encodeInviteCode = Schema.encodeEffect(InviteCodeRequest);
 const decodeChannel = Schema.decodeUnknownEffect(Channel);
 const decodeChannelList = Schema.decodeUnknownEffect(ChannelList);
+const decodePublicChannelList = Schema.decodeUnknownEffect(PublicChannelList);
 const decodeChannelMemberList = Schema.decodeUnknownEffect(ChannelMemberList);
 const encodeCreateChannel = Schema.encodeEffect(CreateChannelRequest);
 const encodeRenameChannel = Schema.encodeEffect(RenameChannelRequest);
@@ -135,10 +150,17 @@ const decodeChannelSequences = Schema.decodeUnknownEffect(ChannelSequences);
 const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
 const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
 const decodeLiveChecked = Schema.decodeUnknownEffect(LiveChecked);
+const decodeCandidates = Schema.decodeUnknownEffect(ConversationCandidateList);
+const decodeFoundConversation = Schema.decodeUnknownEffect(FoundConversation);
+const decodeOpenedConversation = Schema.decodeUnknownEffect(OpenedConversation);
+const decodeConversationHidden = Schema.decodeUnknownEffect(ConversationHidden);
+const encodeStartConversation = Schema.encodeEffect(StartConversationRequest);
+const encodeAddConversationPeople = Schema.encodeEffect(AddConversationPeopleRequest);
 
 /**
  * Our server answers every refusal with the failure's tag in a JSON body
- * (`routeFailures` in the server's `jsonRoutes.ts`). Only the tag is read.
+ * (`routeFailures` in the server's `jsonRoutes.ts`). Only the tag is
+ * read, and a `WorkspaceActionNotAllowed`'s sentence (`refusalSentence`).
  */
 const RefusalBody = Schema.Struct({ _tag: Schema.String });
 
@@ -184,6 +206,25 @@ export type MembersCallFailure =
  */
 export type ChannelsCallFailure =
   WorkspaceCallFailure | ChannelNotFound | MemberNotFound | ChannelNameTaken | RequestNotEncoded;
+
+/**
+ * Every way a send can fail: a channel call's failures, and a message in a
+ * one-to-one whose other person left, which only a send answers.
+ */
+export type SendMessageFailure = ChannelsCallFailure | ConversationPersonGone;
+
+/**
+ * The sentence our server sent with a `WorkspaceActionNotAllowed`, when it
+ * sent one: the conversation rules say why in plain words for people ("A
+ * conversation holds at most 9 people."), which the window shows as it is.
+ * `undefined` for a refusal without one; the caller then uses its own.
+ *
+ * The refusals this module makes carry the server's sentence in `message`
+ * only when they read one from the answer (`withSentence`), and an empty
+ * `message` otherwise, which no answer of our server has.
+ */
+export const refusalSentence = (failure: WorkspaceActionNotAllowed) =>
+  failure.message === "" ? undefined : failure.message;
 
 /** Every way previewing an invite code can fail. It needs no sign-in. */
 export type InvitePreviewFailure = InviteNotFound | ServerUnreachable;
@@ -296,7 +337,7 @@ export class ServerApi extends Context.Service<
     listPublicChannels(
       token: string,
       workspaceId: string,
-    ): Effect.Effect<ChannelList, ChannelsCallFailure>;
+    ): Effect.Effect<PublicChannelList, ChannelsCallFailure>;
 
     /** Creates a channel with the token's person in it, at `POST …/channels`. */
     createChannel(
@@ -367,7 +408,7 @@ export class ServerApi extends Context.Service<
       workspaceId: string,
       channelId: string,
       message: SendMessageRequest,
-    ): Effect.Effect<MessageSent, ChannelsCallFailure>;
+    ): Effect.Effect<MessageSent, SendMessageFailure>;
 
     /**
      * A page of a channel's messages, from `GET …/channels/<channelId>/messages`:
@@ -410,6 +451,60 @@ export class ServerApi extends Context.Service<
      * is no longer in the workspace.
      */
     checkLive(token: string, workspaceId: string): Effect.Effect<LiveChecked, WorkspaceCallFailure>;
+
+    /**
+     * The people the token's person may start a one-to-one with, from
+     * `GET …/conversation-candidates`.
+     */
+    listConversationCandidates(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<ConversationCandidateList, ChannelsCallFailure>;
+
+    /**
+     * The conversation of the token's person and `userIds`, without
+     * starting one, from `POST …/conversations/find`: `null` when they have
+     * none. Refused, as starting it would be, for people who may not
+     * converse.
+     */
+    findConversation(
+      token: string,
+      workspaceId: string,
+      userIds: ReadonlyArray<string>,
+    ): Effect.Effect<FoundConversation, ChannelsCallFailure>;
+
+    /**
+     * Starts the conversation of the token's person and `userIds`, or opens
+     * the one they have, at `POST …/conversations`. No one else opens the
+     * person's notes.
+     */
+    startConversation(
+      token: string,
+      workspaceId: string,
+      userIds: ReadonlyArray<string>,
+    ): Effect.Effect<OpenedConversation, ChannelsCallFailure>;
+
+    /**
+     * Adds people to a conversation, at `POST …/conversations/<channelId>/people`:
+     * makes, or opens, the conversation of the larger set.
+     */
+    addConversationPeople(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      userIds: ReadonlyArray<string>,
+      history: ConversationHistory,
+    ): Effect.Effect<OpenedConversation, ChannelsCallFailure>;
+
+    /**
+     * Hides a conversation from the token's person's list until its next
+     * message, at `POST …/conversations/<channelId>/hide`.
+     */
+    hideConversation(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+    ): Effect.Effect<ConversationHidden, ChannelsCallFailure>;
 
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
@@ -479,12 +574,16 @@ const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
  * can answer, and a refusal fails with the one whose tag is in its body
  * (see `failureFor`).
  */
-const notAllowed = new WorkspaceActionNotAllowed({ message: "Not allowed." });
+// Without the server's sentence: see `refusalSentence`.
+const notAllowed = new WorkspaceActionNotAllowed({ message: "" });
 const invalidRequest = new InvalidWorkspaceRequest({ message: "Not a valid request." });
 const noSuchWorkspace = new WorkspaceNotFound({ message: "No such workspace." });
 const noSuchMember = new MemberNotFound({ message: "No such member." });
 const noSuchInvite = new InviteNotFound({ message: "No such invite." });
 const noSuchChannel = new ChannelNotFound({ message: "No such channel." });
+
+/** Only a send answers it: the other person of a one-to-one left the workspace. */
+const personGone = new ConversationPersonGone({ message: "This person left." });
 
 /** Only creating and renaming a channel answer it: another channel has the name. */
 const nameTaken = new ChannelNameTaken({ message: "Another channel has this name." });
@@ -515,8 +614,10 @@ const encodeBody = <A>(encode: Effect.Effect<A, unknown>) =>
  * `refusals`, those the route can answer. Anything else, such as a
  * firewall's 403 or a proxy's 404 page, is an unexpected answer: acting on
  * it as a refusal would mark a message "Not sent" or forget a workspace
- * because of something that is not our server. Only the tag is read: the
- * window has its own sentences.
+ * because of something that is not our server. Only the tag is read, the
+ * window has its own sentences; except that a `WorkspaceActionNotAllowed`
+ * keeps the sentence the server sent with it (`refusalSentence`), since
+ * the conversation rules each say why in words of their own.
  */
 const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
   status: number,
@@ -539,6 +640,28 @@ const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
     ({ _tag: candidateTag }) => candidateTag === tag && refusalStatuses[candidateTag] === status,
   );
   return refusal ?? unexpectedAnswer;
+};
+
+/** The longest refusal sentence kept; a longer one is not our server's, and is dropped. */
+const refusalSentenceMaxLength = 300;
+
+const RefusalMessageBody = Schema.Struct({
+  message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(refusalSentenceMaxLength)),
+});
+
+/**
+ * `refusal`, with the sentence of its body when it is the
+ * `WorkspaceActionNotAllowed` our server sent with one (see
+ * `refusalSentence`).
+ */
+const withSentence = <Failure>(refusal: Failure, body: unknown) => {
+  if (!(refusal instanceof WorkspaceActionNotAllowed)) {
+    return refusal;
+  }
+  const sentence = Schema.decodeUnknownOption(RefusalMessageBody)(body);
+  return Option.isSome(sentence)
+    ? new WorkspaceActionNotAllowed({ message: sentence.value.message })
+    : refusal;
 };
 
 const makeServerApi = ({
@@ -609,7 +732,9 @@ const makeServerApi = ({
     Effect.gen(function* () {
       const { status, body } = yield* send(path, { ...init, readRefusalBody: true });
       if (status !== 200) {
-        return yield* Effect.fail(failureFor(status, body, [...notAllowedOrInvalid, ...refusals]));
+        return yield* Effect.fail(
+          withSentence(failureFor(status, body, [...notAllowedOrInvalid, ...refusals]), body),
+        );
       }
       return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
     });
@@ -832,7 +957,7 @@ const makeServerApi = ({
         publicChannelsPath(workspaceId),
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace],
-        decodeChannelList,
+        decodePublicChannelList,
       ),
 
     createChannel: (token, workspaceId, channel) =>
@@ -906,7 +1031,7 @@ const makeServerApi = ({
         return yield* sendReadingRefusals(
           channelMessagesPath(workspaceId, channelId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace, noSuchChannel],
+          [noSuchWorkspace, noSuchChannel, personGone],
           decodeMessageSent,
         );
       }),
@@ -941,6 +1066,56 @@ const makeServerApi = ({
         bodylessJsonRequest("POST", bearer(token)),
         [noSuchWorkspace],
         decodeLiveChecked,
+      ),
+
+    listConversationCandidates: (token, workspaceId) =>
+      sendReadingRefusals(
+        conversationCandidatesPath(workspaceId),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace],
+        decodeCandidates,
+      ),
+
+    findConversation: (token, workspaceId, userIds) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeStartConversation({ userIds }));
+        return yield* sendReadingRefusals(
+          findConversationPath(workspaceId),
+          jsonRequest("POST", body, bearer(token)),
+          // `MemberNotFound`: someone named is no longer an active member.
+          [noSuchWorkspace, noSuchMember],
+          decodeFoundConversation,
+        );
+      }),
+
+    startConversation: (token, workspaceId, userIds) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeStartConversation({ userIds }));
+        return yield* sendReadingRefusals(
+          conversationsPath(workspaceId),
+          jsonRequest("POST", body, bearer(token)),
+          [noSuchWorkspace, noSuchMember],
+          decodeOpenedConversation,
+        );
+      }),
+
+    addConversationPeople: (token, workspaceId, channelId, userIds, history) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeAddConversationPeople({ userIds, history }));
+        return yield* sendReadingRefusals(
+          conversationPeoplePath(workspaceId, channelId),
+          jsonRequest("POST", body, bearer(token)),
+          [noSuchWorkspace, noSuchChannel, noSuchMember],
+          decodeOpenedConversation,
+        );
+      }),
+
+    hideConversation: (token, workspaceId, channelId) =>
+      sendReadingRefusals(
+        hideConversationPath(workspaceId, channelId),
+        bodylessJsonRequest("POST", bearer(token)),
+        [noSuchWorkspace, noSuchChannel],
+        decodeConversationHidden,
       ),
 
     previewInvite: (code) =>

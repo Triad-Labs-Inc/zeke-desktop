@@ -1,9 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import { NotSignedIn, refusalStatuses } from "@zeke/shared";
+import { NotSignedIn, refusalStatuses, WorkspaceActionNotAllowed } from "@zeke/shared";
 import { DateTime, Effect, Fiber, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import { codeChallengeFor, makeSignInSecrets } from "../src/main/accounts/pkce.ts";
-import { RequestNotEncoded, ServerApi } from "../src/main/ServerApi.ts";
+import { refusalSentence, RequestNotEncoded, ServerApi } from "../src/main/ServerApi.ts";
 import { ada, grace, makeFakeServer, scheme, serverAddress } from "./accountsFakes.ts";
 import { installChannelRoutes } from "./channelsFakes.ts";
 import { installMemberRoutes } from "./membersFakes.ts";
@@ -950,6 +950,165 @@ const messagesServer = () => {
 };
 
 const clientMessageId = "7b6a5948-3726-4154-8a3b-2c1d0e9f8a7b";
+
+describe("ServerApi conversation calls", () => {
+  it.effect("send each request with one bearer token, JSON where it changes something", () =>
+    Effect.gen(function* () {
+      const { server, token, id, design } = channelsServer();
+      // Linus, a guest, shares #design with both, so the rules allow him.
+      design.members.add(linus.id);
+      const conversations = `/api/workspaces/${id}/conversations`;
+      const [conversationId, groupId] = yield* withFetch(server.fetch, (api) =>
+        Effect.gen(function* () {
+          const candidates = yield* api.listConversationCandidates(token, id);
+          assert.deepStrictEqual(
+            candidates.people.map((person) => person.name),
+            ["Grace", "Linus"],
+          );
+          const none = yield* api.findConversation(token, id, [grace.id]);
+          assert.isNull(none.conversation);
+          const started = yield* api.startConversation(token, id, [grace.id]);
+          assert.isTrue(started.created);
+          const found = yield* api.findConversation(token, id, [grace.id]);
+          assert.strictEqual(found.conversation?.id, started.conversation.id);
+          const group = yield* api.addConversationPeople(
+            token,
+            id,
+            started.conversation.id,
+            [linus.id],
+            "shared",
+          );
+          assert.deepStrictEqual(
+            group.conversation.people.map((person) => person.name),
+            ["Ada", "Grace", "Linus"],
+          );
+          const hidden = yield* api.hideConversation(token, id, started.conversation.id);
+          assert.deepStrictEqual(hidden, { _tag: "ConversationHidden" });
+          return [started.conversation.id, group.conversation.id] as const;
+        }),
+      );
+      assert.notStrictEqual(conversationId, groupId);
+      assert.deepStrictEqual(
+        server.requests.map((request) => [request.method, request.path]),
+        [
+          ["GET", `/api/workspaces/${id}/conversation-candidates`],
+          ["POST", `${conversations}/find`],
+          ["POST", conversations],
+          ["POST", `${conversations}/find`],
+          ["POST", `${conversations}/${conversationId}/people`],
+          ["POST", `${conversations}/${conversationId}/hide`],
+        ],
+      );
+      for (const request of server.requests) {
+        assert.strictEqual(request.headers["authorization"], `Bearer ${token}`);
+        assert.isUndefined(request.headers["cookie"]);
+        assert.strictEqual(
+          request.headers["content-type"],
+          request.method === "GET" ? undefined : "application/json",
+        );
+      }
+      const [, find, start, , people, hide] = server.requests;
+      assert.strictEqual(find?.body, `{"userIds":["${grace.id}"]}`);
+      assert.strictEqual(start?.body, `{"userIds":["${grace.id}"]}`);
+      assert.strictEqual(people?.body, `{"userIds":["${linus.id}"],"history":"shared"}`);
+      assert.isUndefined(hide?.body);
+    }),
+  );
+
+  it.effect("keep the sentence of our server's refusal, and only that", () =>
+    Effect.gen(function* () {
+      const sentence = "A conversation holds at most 9 people.";
+      const [withSentence, withoutSentence, tooLong, page] = yield* Effect.all([
+        withFetch(answering(403, { _tag: "WorkspaceActionNotAllowed", message: sentence }), (api) =>
+          api.startConversation("token", workspaceId, []).pipe(Effect.flip),
+        ),
+        withFetch(answering(403, { _tag: "WorkspaceActionNotAllowed" }), (api) =>
+          api.startConversation("token", workspaceId, []).pipe(Effect.flip),
+        ),
+        withFetch(
+          answering(403, { _tag: "WorkspaceActionNotAllowed", message: "x".repeat(301) }),
+          (api) => api.startConversation("token", workspaceId, []).pipe(Effect.flip),
+        ),
+        withFetch(answeringPage(403), (api) =>
+          api.startConversation("token", workspaceId, []).pipe(Effect.flip),
+        ),
+      ]);
+      assert.instanceOf(withSentence, WorkspaceActionNotAllowed);
+      assert.strictEqual(
+        withSentence instanceof WorkspaceActionNotAllowed
+          ? refusalSentence(withSentence)
+          : undefined,
+        sentence,
+      );
+      for (const failure of [withoutSentence, tooLong]) {
+        assert.instanceOf(failure, WorkspaceActionNotAllowed);
+        assert.isUndefined(
+          failure instanceof WorkspaceActionNotAllowed ? refusalSentence(failure) : "",
+        );
+      }
+      assert.deepInclude(page, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
+    }),
+  );
+
+  it.effect("read a person who left as our server's refusal, never as an outage", () =>
+    Effect.gen(function* () {
+      const memberGone = answering(404, { _tag: "MemberNotFound", message: "Gone." });
+      const failures = yield* Effect.all([
+        withFetch(memberGone, (api) =>
+          api.findConversation("token", workspaceId, ["someone"]).pipe(Effect.flip),
+        ),
+        withFetch(memberGone, (api) =>
+          api.startConversation("token", workspaceId, ["someone"]).pipe(Effect.flip),
+        ),
+        withFetch(memberGone, (api) =>
+          api
+            .addConversationPeople("token", workspaceId, "a-channel", ["someone"], "none")
+            .pipe(Effect.flip),
+        ),
+        withFetch(
+          answering(403, { _tag: "ConversationPersonGone", message: "This person left." }),
+          (api) =>
+            api
+              .sendMessage("token", workspaceId, "a-channel", { clientMessageId, text: "Hi" })
+              .pipe(Effect.flip),
+        ),
+        // Only a send answers it: anywhere else the tag is not our server's.
+        withFetch(
+          answering(403, { _tag: "ConversationPersonGone", message: "This person left." }),
+          (api) => api.startConversation("token", workspaceId, ["someone"]).pipe(Effect.flip),
+        ),
+      ]);
+      assert.deepStrictEqual(
+        failures.map((failure) => failure.name),
+        [
+          "MemberNotFound",
+          "MemberNotFound",
+          "MemberNotFound",
+          "ConversationPersonGone",
+          "ServerUnreachable",
+        ],
+      );
+    }),
+  );
+
+  it.effect("tell a conversation gone from a workspace gone, from the answer", () =>
+    Effect.gen(function* () {
+      const { server, token, id } = channelsServer();
+      const missing = "20000000-0000-4000-8000-0000000000ff";
+      const failures = yield* withFetch(server.fetch, (api) =>
+        Effect.all([
+          api.hideConversation(token, id, missing).pipe(Effect.flip),
+          api.addConversationPeople(token, id, missing, [grace.id], "none").pipe(Effect.flip),
+          api.listConversationCandidates(token, missing).pipe(Effect.flip),
+        ]),
+      );
+      assert.deepStrictEqual(
+        failures.map((failure) => failure.name),
+        ["ChannelNotFound", "ChannelNotFound", "WorkspaceNotFound"],
+      );
+    }),
+  );
+});
 
 describe("ServerApi message calls", () => {
   it.effect("send and list with one bearer token, JSON for the send, and the shared paths", () =>

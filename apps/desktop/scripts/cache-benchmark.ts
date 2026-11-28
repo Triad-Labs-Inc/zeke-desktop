@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
-import type { Channel, Message } from "@zeke/shared";
+import type { ChannelView, Message } from "@zeke/shared";
 import { messageMaxLength } from "@zeke/shared/messageText";
 import { maxUnsentPerAccount } from "@zeke/shared/unsentMessages";
 import { droppedChunkSize, openCacheDatabase } from "../src/main/cache/cacheDatabase.ts";
@@ -86,13 +86,13 @@ const messageOf = (channelId: string, sequence: number): Message => ({
   author: authors[sequence % authors.length] ?? null,
   text: textFor(sequence),
   createdAt: DateTime.makeUnsafe(1_780_000_000_000 + sequence * 1000),
+  event: null,
 });
 
 const pageOf = (channelId: string, first: number, count: number) =>
   Array.from({ length: count }, (_, index) => messageOf(channelId, first + index));
 
-const channelOf = (id: string, name: string, isGeneral: boolean): Channel => ({
-  _tag: "Channel",
+const channelOf = (id: string, name: string, isGeneral: boolean): ChannelView => ({
   id,
   name,
   visibility: "public",
@@ -100,6 +100,7 @@ const channelOf = (id: string, name: string, isGeneral: boolean): Channel => ({
   isInChannel: true,
   isCreator: false,
   memberCount: 10,
+  conversation: null,
 });
 
 const spreadChannelOf = (index: number) =>

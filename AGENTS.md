@@ -45,6 +45,11 @@ The build order is the `desktop` issues on the
   "Channels on the server" below.
 - **general**: the channel every workspace has, which every owner, admin and
   member is in.
+- **conversation**: direct messages between one to nine people: a channel of
+  the kind `conversation`, with no name and a fixed set of people. See
+  "Conversations on the server" below.
+- **notes space**: a person's conversation with only themselves ("their
+  notes" in the code). Every member has one.
 - **agent**: a non-human member of a workspace.
 - **personal agent**: an agent that runs on its owner's computer, on the
   owner's own Claude Code or Codex install and login.
@@ -135,8 +140,10 @@ A pnpm workspace run by Turborepo.
 - `packages/shared`: the event Schemas both apps import, and the permission
   table (`workspacePermissions.ts`) that the server, `@zeke/db` and the
   window share. Files with a lowercase name and no Effect import, such as
-  `workspaceNames.ts`, `channelNames.ts`, `messageText.ts` and
-  `unsentMessages.ts`, are for the window to use without bundling Effect.
+  `workspaceNames.ts`, `channelNames.ts`, `messageText.ts`,
+  `conversationTitles.ts` (a conversation's title, the one way both
+  sides name one) and `unsentMessages.ts`, are for the window to use
+  without bundling Effect.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
@@ -330,9 +337,10 @@ which hands a browser sign-in to the desktop app.
 
 The routes are in `src/workspaceRoutes.ts`, which also matches the member
 routes (`src/memberRoutes.ts`), the invite link routes
-(`src/inviteRoutes.ts`) and the channel routes (`src/channelRoutes.ts`,
+(`src/inviteRoutes.ts`), the channel routes (`src/channelRoutes.ts`,
 which hands `channels/<channelId>/messages` to `src/messageRoutes.ts`)
-under `/api/workspaces/<id>`. Every route that names a workspace gets its
+and the conversation routes (`src/conversationRoutes.ts`) under
+`/api/workspaces/<id>`. Every route that names a workspace gets its
 member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 
 - "Does not exist" and "not a member" are one answer: 404
@@ -397,8 +405,12 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   `WorkspaceNotFound`, which tells the desktop app to drop the workspace.
 - A `ChannelAccess` says whether the person is in the channel
   (`isInChannel`) or only sees it because it is public and they are not a
-  guest. Reading and posting messages are decided from it (see "Messages
-  on the server").
+  guest, and its `kind` (a conversation is a channel row too). Reading and
+  posting messages are decided from it (see "Messages on the server").
+- Every list and count of channels (`listChannelsOf`,
+  `listPublicChannels`, member counts) holds only the kind `channel`;
+  `GET public-channels` has its own Schema, `PublicChannelList`, so
+  browsing can never carry a conversation.
 - A channel the person may not see is one answer, 404 `ChannelNotFound`
   with the same body (`channelNotFound` in `src/Channels.ts`): one that does
   not exist, an id that is not a UUID, another workspace's channel, and a
@@ -428,6 +440,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   channel without being in it reads it, and a post gets 403
   `WorkspaceActionNotAllowed`. Every operation in
   `packages/db/src/messages.ts` takes a `ChannelAccess`.
+- A send always writes a `text` entry; other fields in its body are
+  ignored. Only `addConversationPeople` writes a history line.
 - A send locks the sender's member row, then the channel row, and gives
   out the next sequence under that lock, in the insert's transaction
   (`sendMessage` in `packages/db/src/messages.ts` says why). The
@@ -436,6 +450,55 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 - The send route takes a 64 KiB body, every other route 4 KiB (`messageRoutes.ts`).
 - Never log message text; `apps/server/test/messages.test.ts` checks the
   captured logs.
+
+### Conversations on the server
+
+A conversation is a `channels` row of the kind `conversation` with a
+`people_key` unique per workspace, so sending, history, live notices and
+`findChannelAccess` serve it as any private channel.
+`packages/db/src/conversations.ts` says the rest, and the rules are the
+conversation functions in `workspacePermissions.ts`. The traps:
+
+- `conversation_people` is its fixed set and stays when someone leaves;
+  `channel_members` is who can reach it now, put back by
+  `restoreConversations` in every write that makes someone a member
+  again. A deleted account takes its `conversation_people` row with it,
+  so who a conversation is between, and whether it is someone's notes,
+  comes from the people key (`peopleOfKey`, `isNotes`), never from a
+  count of rows.
+- One that exists opens for whoever can reach it, whatever the rules say
+  now (a guest who no longer shares a channel, a person who left); only
+  a new one is checked. The actor is always in the set, so this tells
+  nobody else anything.
+- The list rule (`isListedFor`) and the routing-note rule (`isRoutedTo`)
+  are in `conversationLists.ts`. A note names only the conversations the
+  person opened or that have an entry: anyone may start one naming
+  anyone, and a note rides in the live upgrade's header. So a start
+  refreshes only the opener's note, and a send that saves a
+  conversation's first entry hands the room everyone's note and tells
+  them all to reload their list, and, in the same room command
+  (`thenMessage`), the message again for an app that had it on screen
+  before its note named it: two calls to the room can arrive in either
+  order. If those notes cannot be read, the people of its key are told
+  to reload all the same (`tellMessageSent`).
+- `GET channels` and `channel-sequences` also answer
+  `unlistedConversationIds`, reachable but out of the list, and only
+  those with an entry, the routing note's bound (in practice: hidden;
+  `listUnlistedConversationIds`, read through `Conversations.unlisted`
+  alone): the desktop app must not take those for lost. A message queued
+  on another computer for a conversation hidden while still empty is
+  therefore marked gone there and waits in "Messages not sent"; opening
+  the conversation again brings it back with Try again.
+- The people picker (`listConversationCandidates`) adds everyone of a
+  conversation the asker can reach that has an entry or that the asker
+  created, of any size, since that conversation opens whatever the rules
+  say now. An empty one someone else started adds nobody.
+- A write locks the member rows of the whole set first, then (adding
+  people) the original's row: the lock order next to `lockMemberRows`.
+- A one-to-one whose other person left refuses new messages with its own
+  403 `ConversationPersonGone`; the other rule refusals are 403
+  `WorkspaceActionNotAllowed` with a sentence that never says who shares
+  which channel.
 
 ### Live delivery on the server
 
@@ -501,6 +564,12 @@ touching either side.
 - Presence notices can be lost too: every passed `live/check` sends that
   session's sockets a fresh `Hello`, which the app takes in place of what
   it knew. A guest is told `hidden`, never `offline`.
+- A note keeps a person's conversations (`conversationIds`, only those
+  they opened or that have an entry) apart from their channels
+  (`channelIds`). Messages, typing and list changes route on both;
+  presence on `channelIds` only, so sharing a conversation never lets a
+  guest hear more presence. A stored note without `conversationIds`
+  decodes as none.
 - `Active`, `Away` and `Viewing` fan out or write attachments, so the room
   takes at most one of each kind per connection per
   `liveStateChangeIntervalSeconds` and ignores the rest
@@ -684,6 +753,34 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
   a live connection opened or a live check passed. Keep the focus reload:
   it heals a notice lost while the computer slept.
 - The channels notice shows above every page, beside the members notice.
+- A conversation is a `ChannelView` with `conversation` set, in the same
+  list after the channels (`fromChannelList` in `channelLists.ts`), so
+  selection, `Messages`, the cache, the send queue and `Live` handle it
+  by its id with no second path. The channel actions do nothing for one
+  in the main process too (`refuseForConversation`). Name one in words
+  with `conversationTitle` or `placeNameOf`, never with a `#`.
+- A refusal of the conversation rules shows the server's own sentence
+  (`refusalSentence` in `ServerApi.ts`, the one refusal whose message is
+  read). Starting a conversation needs the server; offline it says so
+  and keeps nothing for later.
+- Hiding a conversation takes it out here when the server answers
+  (`ConversationHidden`, which carries no list), unless a list was put in
+  place or a newer entry moved it while the hide was out (`hidesOut` in
+  `channelLists.ts`): that answer can be older than what is on screen.
+  Either way it loads the list again, numbered like any load. With an
+  entry, its unsent messages keep waiting (it is unlisted, not gone) and
+  sending one brings it back; hidden while still empty, it is in neither
+  list, so its unsent messages are marked gone and show in "Messages not
+  sent". With an entry, one refused there shows in "Messages not sent"
+  with Try again and Delete while the conversation is out of the list on
+  screen, decided from that list alone, so also offline from the cache
+  (`isNotSentOutOfList` in `sendQueue.ts`).
+- The window shows the two apart: every list of channels in it goes
+  through `ordinaryChannels` (`renderer/lib/conversations.ts`), and words
+  about either through `placeName` there. A history line is drawn by
+  `HistoryLine` in `message-list.tsx`, never as a person's message, and
+  breaks message grouping (`messageGroups.ts`). The window offers
+  "Message" only for people in `candidates`; the server still decides.
 
 ### Messages in the desktop app
 
@@ -714,6 +811,11 @@ explained in the file named:
 - Message text reaches the page only through `MessageText`, never as
   HTML; rows are `memo` components of plain values, with no virtual list
   (`message-list.tsx`).
+- A history line ("Ada added Linus") is a message with `event` set and
+  empty text, with a sequence of its own: it enters through
+  `addMessages` like any other. Copied history keeps each
+  `clientMessageId`, so one can be in two channels: never key anything
+  by it alone across channels.
 
 ### Sending offline in the desktop app
 
@@ -759,13 +861,20 @@ account with an explicit state). The traps that cross files:
   or a list that leaves it out, see `withGone` and `withChannelList`)
   marks all its queued messages gone, whatever their status: they show
   only in "Messages not sent" and do not count toward the caps. A list
-  that names the channel again brings them back to it as "Not sent".
+  that names the channel again brings them back to it as "Not sent". A
+  conversation the list names in `unlistedConversationIds` is not gone:
+  its messages stay as they are, and waiting ones send.
+- A queued message keeps a conversation's title after a mark in its
+  channel name (`rememberedConversationName`), only to name a place that
+  is gone. Why a send was refused comes from the answer's tag alone
+  (`classifySendFailure`): `ConversationPersonGone` is `person-left`.
 - The queue is the person's own writing and outlives a lost token: a
   401, a token for someone else, a token that cannot be decrypted, an
   unreadable accounts file and Linux's one-run sign-ins delete the server
   copies only (`reduceToQueue`); the queue waits on the disk for the same
   account's next sign-in. Only the person deletes it: Delete (in the
-  channel, or "Messages not sent" for a channel that is gone), leaving a
+  channel, or "Messages not sent" for a channel that is gone or a
+  conversation out of the list), leaving a
   channel or workspace, signing out, Remove. Leaving, signing out and
   Remove warn with the view's `unsentCounts`.
 - No recovery path deletes a file whose queue can be read, and none
@@ -821,6 +930,15 @@ traps:
 - Names for the typing line come from the window's views
   (`renderer/lib/typing.ts`); the main process sends user ids, and an
   account id is the person's user id.
+- A conversation reaches the list, or comes back after being hidden,
+  with no notice of its own: only the `ChannelMessage` of a channel the
+  list lacks, or the catch-up's sequences naming one. Both load the
+  channel list again (`Channels.listChangedBy`), and so does
+  `MembersChanged` (`isInWorkspace`). A message in a conversation of the
+  list moves it up here without a load (`Channels.bumpConversation`),
+  as the person's own saved send does; a move while the list's load is
+  out makes one more load follow its answer (`loadAgainAfterBump`), so
+  the server's order wins.
 
 ### The local cache in the desktop app
 
@@ -876,6 +994,10 @@ Each file's header has the details; the traps:
 - A send's answer never replaces a channel's cached history
   (`saveSentMessage`): alone it would leave a gap, so it waits for the
   next catch-up.
+- A conversation is a `channels` row whose `conversation` column holds
+  its people as JSON, and a history line keeps its `event` as JSON
+  (layout 4); a value that does not read back makes the file unusable,
+  as any other.
 - Every statement runs on the main process and must stay small and
   indexed: no aggregate over a run (`min()` with `max()` walks all of it;
   read each end with `ORDER BY ... LIMIT 1`). Check it with
@@ -964,8 +1086,9 @@ built window under its Content Security Policy, in Chromium, in light and
 dark and from the keyboard. A maintainer saw the layout, the dark theme and the
 fonts in the real Electron window on macOS the same day; the dialog and
 tooltip there are still for a maintainer to confirm, and so are the radio
-group, the select and the alert dialog (`components/ui/radio-group.tsx`,
-`select.tsx`, `alert-dialog.tsx`), which have run only in jsdom tests.
+group, the select, the alert dialog and the checkbox
+(`components/ui/radio-group.tsx`, `select.tsx`, `alert-dialog.tsx`,
+`checkbox.tsx`), which have run only in jsdom tests.
 
 Sign-in from the desktop app through the browser and two accounts signed in
 at once were proven on macOS on 2026-11-26 with throwaway code. A real Google
@@ -993,7 +1116,15 @@ screens, the remembered channel file and the whole flow against a real
 server in a real Electron window are for a maintainer to confirm on a Mac.
 
 The message routes have run only in tests, against the local Postgres,
-`channel-sequences` included.
+`channel-sequences` included. So have the conversation routes and the
+backfill migration of notes spaces. The main process's side of
+conversations (the list, starting, adding people, hiding, history lines,
+the cache's layout 4) has run only with the fake server and fakes for
+Electron, and the conversation screens (the sidebar's Direct messages,
+New message, Message beside a person, the conversation page with Add
+people and Hide, and history lines) only in jsdom: the screens, presence
+dots and the whole flow against a real server in a real Electron window
+are for a maintainer to confirm on a Mac.
 
 CI proves, inside the real Electron 45 binary on Linux, that the local
 cache's own tests pass under Electron's Node, that `node:sqlite` loads in

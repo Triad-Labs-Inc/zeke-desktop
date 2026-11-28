@@ -46,3 +46,33 @@ export function PersonAvatar({ name, presence }: { name: string; presence: Prese
     </span>
   );
 }
+
+/** {@link dotClass} for the small dot, with thinner rings. */
+const smallDotClass: Record<Presence, string> = {
+  online: "bg-online",
+  away: "border border-away bg-background",
+  offline: "border border-muted-foreground/50 bg-background",
+};
+
+/**
+ * A person's presence as a small dot beside their name, as the sidebar's
+ * direct messages and a one-to-one's header show it. The dot itself is
+ * decoration; the words go to screen readers after the name (", online"),
+ * so the button or heading it sits in is named "Grace Hopper, online".
+ * Nothing when the presence is not known, as for {@link PersonAvatar}.
+ */
+export function PresenceDot({ presence }: { presence: Presence | undefined }) {
+  if (presence === undefined) {
+    return null;
+  }
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        title={presenceLabel[presence]}
+        className={cn("size-2 shrink-0 rounded-full", smallDotClass[presence])}
+      />
+      <span className="sr-only">, {presenceLabel[presence].toLowerCase()}</span>
+    </>
+  );
+}

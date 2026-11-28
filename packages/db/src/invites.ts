@@ -31,6 +31,7 @@ import {
   lockActor,
   lockMemberRows,
   type NotAWorkspaceMember,
+  restoreConversations,
   uuidShape,
   type WorkspaceMember,
   type WorkspaceOfMember,
@@ -323,7 +324,11 @@ const alreadyAMember = (
  *
  * An owner, admin or member who joins is added to "general" in the same
  * transaction (`isAlwaysInGeneral`); a guest is in no channel until an
- * owner or admin adds them.
+ * owner or admin adds them. Everyone who joins gets their notes, and the
+ * conversations they had before they left, back
+ * (`restoreConversations`), in the same transaction, also a guest whose
+ * old channels were deleted above: a conversation is not a channel someone
+ * added them to, and its people are fixed.
  *
  * A single-use link (`isSingleUseInvite`) is marked used in the same
  * transaction as the row it wrote, so it lets in exactly one person.
@@ -426,6 +431,7 @@ export const acceptInvite = (input: {
         if (isAlwaysInGeneral(invite.role)) {
           yield* addToGeneralChannel(tx, invite.workspaceId, input.userId);
         }
+        yield* restoreConversations(tx, invite.workspaceId, input.userId);
 
         if (isSingleUseInvite(invite.role)) {
           yield* tx

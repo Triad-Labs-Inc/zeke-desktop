@@ -1,5 +1,7 @@
 import type {
   AccountsViewEncoded,
+  AddConversationPeopleHistory,
+  AddConversationPeopleOutcome,
   ChannelsViewEncoded,
   HealthReportEncoded,
   JoinViewEncoded,
@@ -19,7 +21,8 @@ import type { ZekeApi } from "../src/ipc.ts";
  * Workspace calls do the same with `workspaces`, `answerWorkspaces` and
  * `pushWorkspaces`; members calls with `members`, `answerMembers` and
  * `pushMembers`; channels calls with `channels`, `answerChannels` and
- * `pushChannels`; messages calls with `messages`, `answerMessages` and
+ * `pushChannels` (adding people to a conversation answers
+ * `addPeopleOutcome` too); messages calls with `messages`, `answerMessages` and
  * `pushMessages`; join calls with `join`, `answerJoin` and `pushJoin`; live
  * calls with `live` and `pushLive`. Each call's arguments are recorded in
  * order (`workspaceCalls`, `memberCalls`, `channelCalls`, `messageCalls`,
@@ -106,7 +109,11 @@ type ChannelsCall =
   | "leaveChannel"
   | "loadChannelPeople"
   | "addToChannel"
-  | "removeFromChannel";
+  | "removeFromChannel"
+  | "startConversation"
+  | "addConversationPeople"
+  | "hideConversation"
+  | "loadConversationCandidates";
 
 export const emptyMessages: MessagesViewEncoded = {
   _tag: "MessagesView",
@@ -156,6 +163,13 @@ export function stubZeke(
     channels?: ChannelsViewEncoded;
     /** The channels view each call answers with; defaults to the current one. */
     answerChannels?: Partial<Record<ChannelsCall, ChannelsViewEncoded>>;
+    /**
+     * What became of adding people to a conversation, or a function of the
+     * history choice the window sent; `opened` by default.
+     */
+    addPeopleOutcome?:
+      | AddConversationPeopleOutcome
+      | ((history: AddConversationPeopleHistory) => AddConversationPeopleOutcome);
     messages?: MessagesViewEncoded;
     /** The messages view each call answers with; defaults to the current one. */
     answerMessages?: Partial<Record<MessagesCall, MessagesViewEncoded>>;
@@ -308,6 +322,24 @@ export function stubZeke(
       respondChannels("addToChannel", accountId, workspaceId, channelId, userId),
     removeFromChannel: (accountId, workspaceId, channelId, userId) =>
       respondChannels("removeFromChannel", accountId, workspaceId, channelId, userId),
+    startConversation: (accountId, workspaceId, userIds) =>
+      respondChannels("startConversation", accountId, workspaceId, userIds),
+    addConversationPeople: (accountId, workspaceId, channelId, userIds, history) =>
+      respondChannels(
+        "addConversationPeople",
+        accountId,
+        workspaceId,
+        channelId,
+        userIds,
+        history,
+      ).then((view) => {
+        const outcome = options.addPeopleOutcome ?? "opened";
+        return { outcome: typeof outcome === "function" ? outcome(history) : outcome, view };
+      }),
+    hideConversation: (accountId, workspaceId, channelId) =>
+      respondChannels("hideConversation", accountId, workspaceId, channelId),
+    loadConversationCandidates: (accountId, workspaceId) =>
+      respondChannels("loadConversationCandidates", accountId, workspaceId),
     onChannelsChanged: (listener) => {
       channelListeners.add(listener);
       return () => channelListeners.delete(listener);

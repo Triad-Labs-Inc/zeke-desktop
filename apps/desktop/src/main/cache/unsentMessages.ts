@@ -39,8 +39,13 @@ export type UnsentStatus = "waiting" | "not-sent";
  *   channel again, which says why it did not go.
  * - `not-done`: the app could not send it: the server kept giving answers
  *   the app does not expect, or the app could not build the request.
+ * - `person-left`: 403 in a conversation: a one-to-one whose other person
+ *   is no longer in the workspace takes no new message.
+ *
+ * An older app reads a problem it does not know as `not-done`.
  */
-export type UnsentProblem = "not-in-channel" | "invalid" | "gone" | "was-gone" | "not-done";
+export type UnsentProblem =
+  "not-in-channel" | "invalid" | "gone" | "was-gone" | "not-done" | "person-left";
 
 export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "not-in-channel",
@@ -48,6 +53,7 @@ export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "gone",
   "was-gone",
   "not-done",
+  "person-left",
 ];
 
 /** One message of the queue, of the account `accountId`. */
@@ -181,11 +187,15 @@ export const withWorkspaceList = (
 
 /**
  * `queue` after the server listed the only channels the person is in, in
- * `workspaceId` (`channelIds`: a channel list, or the latest sequences):
- * the messages of any other channel there are gone, and a gone message of
- * a listed channel is the person's again, an ordinary "Not sent" message
- * of that channel (`was-gone`), which they may send again or delete there.
- * The same list when nothing changes.
+ * `workspaceId` (`channelIds`: a channel list, or the latest sequences),
+ * and the conversations they can reach that the list leaves out
+ * (`unlistedIds`, in practice hidden): the messages of any channel in
+ * neither are gone, and a gone message of a listed channel is the
+ * person's again, an ordinary "Not sent" message of that channel
+ * (`was-gone`), which they may send again or delete there. The messages
+ * of an unlisted conversation stay as they are: it is out of the list,
+ * not lost, so a waiting one is sent by itself, which brings the
+ * conversation back. The same list when nothing changes.
  *
  * One exception: a message refused with `not-in-channel` stays as it is.
  * That 403 said the person can still see its channel (a public one they
@@ -196,9 +206,10 @@ export const withChannelList = (
   queue: ReadonlyArray<UnsentMessage>,
   workspaceId: string,
   channelIds: ReadonlySet<string>,
+  unlistedIds: ReadonlySet<string>,
 ): ReadonlyArray<UnsentMessage> => {
   const next = (entry: UnsentMessage): UnsentMessage => {
-    if (entry.workspaceId !== workspaceId) {
+    if (entry.workspaceId !== workspaceId || unlistedIds.has(entry.channelId)) {
       return entry;
     }
     if (!channelIds.has(entry.channelId)) {

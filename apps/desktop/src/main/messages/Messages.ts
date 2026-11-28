@@ -19,7 +19,7 @@ import { Cache } from "../cache/Cache.ts";
 import { isGone, type UnsentMessage } from "../cache/unsentMessages.ts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
-import { type ChannelsCallFailure, ServerApi } from "../ServerApi.ts";
+import { type ChannelsCallFailure, type SendMessageFailure, ServerApi } from "../ServerApi.ts";
 import {
   type CatchUpStep,
   catchUpPageSize,
@@ -59,6 +59,7 @@ import {
   followRefusals,
   goneNotice,
   goneRowsOf,
+  isNotSentOutOfList,
   maxUnexpectedAnswers,
   nextToSend,
   notGoneCountIn,
@@ -186,8 +187,9 @@ const makeMessages = Effect.gen(function* () {
   const unreadTries = new Map<string, number>();
   const unreadTimers = yield* FiberMap.make<string>();
   // - one lock around choosing a channel's next message and marking it as
-  //   being sent, and around Delete of a waiting one, so Delete never
-  //   takes a message a send is starting for (`drainChannel`, `deleteUnsent`).
+  //   being sent, and around every Delete, so Delete never takes a
+  //   message a send is starting for (`drainChannel`, `deleteUnsent`,
+  //   `deleteGone`).
   const sendStartLock = yield* Semaphore.make(1);
   // - what is known of the tokens refused with a 401, per token
   //   (`TokenDoubts`: when sending goes on by itself again).
@@ -242,7 +244,7 @@ const makeMessages = Effect.gen(function* () {
       _tag: "MessagesView",
       channel,
       unsentCounts: unsentCountsOf(unsent),
-      goneUnsent: goneRowsOf(unsent, shown),
+      goneUnsent: goneRowsOf(unsent, shown, yield* channels.listOnScreen),
       uncheckedAccounts,
       notice: current.notice,
     };
@@ -275,7 +277,7 @@ const makeMessages = Effect.gen(function* () {
    * token the account holds, checked before anything changes: a refusal
    * sent before a new sign-in says nothing about the newer session.
    */
-  const repairAfter = (key: ChannelKey, token: string, failure: ChannelsCallFailure) =>
+  const repairAfter = (key: ChannelKey, token: string, failure: SendMessageFailure) =>
     Effect.gen(function* () {
       const session = { accountId: key.accountId, token };
       const gone = failure instanceof WorkspaceNotFound || failure instanceof ChannelNotFound;
@@ -461,7 +463,10 @@ const makeMessages = Effect.gen(function* () {
       yield* catchUp;
     });
 
-  const catchUpWorkspace = (session: SignedInSession, workspaceId: string) =>
+  const catchUpWorkspace = (
+    session: SignedInSession,
+    workspaceId: string,
+  ): Effect.Effect<ReadonlyArray<string> | undefined> =>
     Effect.gen(function* () {
       // Read before the request goes out: see `keepOnlyChannels` below.
       const channelSavesBefore = yield* cache.channelSaves(session.accountId, workspaceId);
@@ -486,24 +491,26 @@ const makeMessages = Effect.gen(function* () {
             );
             yield* channels.workspaceGone(session, workspaceId);
           }
-          return;
+          return undefined;
         }
         if (failure instanceof NotSignedIn) {
           yield* checkAccountsLater;
-          return;
+          return undefined;
         }
         // As before there was this request: the channel on screen looks
         // for itself.
         if (onScreenHere) {
           yield* checkForNewer;
         }
-        return;
+        return undefined;
       }
       // The live connection opened or passed a check, and the server
       // answered: whatever waits to be sent goes now.
       yield* noteSuccess(session.accountId, session.token);
       yield* connectionReturned(session.accountId);
       const sequences = answer.success.channels;
+      const listed = sequences.map((channel) => channel.channelId);
+      const unlisted = answer.success.unlistedConversationIds;
       // The answer lists every channel the person is in there, so a cached
       // channel it leaves out is gone for them: removed from a private
       // channel while another workspace was on screen, where no channel
@@ -513,7 +520,8 @@ const makeMessages = Effect.gen(function* () {
         yield* cache.keepOnlyChannels(
           session.accountId,
           workspaceId,
-          sequences.map((channel) => channel.channelId),
+          listed,
+          unlisted,
           channelSavesBefore,
         );
       }
@@ -522,12 +530,12 @@ const makeMessages = Effect.gen(function* () {
         noteLatestSequences(current, session.accountId, workspaceId, sequences),
       );
       if (!onScreenHere) {
-        return;
+        return listed;
       }
       if (!sequences.some((channel) => channel.channelId === onScreen.channelId)) {
         // A channel the person only views is not in the answer.
         yield* checkForNewer;
-        return;
+        return listed;
       }
       yield* catchUp;
       const confirmed = yield* Ref.modify(state, (current) => {
@@ -537,7 +545,11 @@ const makeMessages = Effect.gen(function* () {
       if (confirmed) {
         yield* publish;
       }
+      return listed;
     });
+
+  /** The list on screen the window was last told of (see `channelChanged`). */
+  let lastListKey = "";
 
   /**
    * Follows the channel on screen. `Channels` runs it inside each of its
@@ -557,7 +569,15 @@ const makeMessages = Effect.gen(function* () {
       const [load, next] = followChannel(current, onScreen, cached);
       return [[load, next !== current] as const, next];
     });
-    if (changed) {
+    // "Messages not sent" shows the refused messages of the conversations
+    // out of the list on screen, so a change of the list is news for the
+    // window too.
+    const list = yield* channels.listOnScreen;
+    const listKey =
+      list === undefined ? "" : JSON.stringify([list.accountId, list.workspaceId, list.channelIds]);
+    const listChanged = listKey !== lastListKey;
+    lastListKey = listKey;
+    if (changed || listChanged) {
       yield* publish;
     }
     if (started !== undefined) {
@@ -913,6 +933,9 @@ const makeMessages = Effect.gen(function* () {
         unexpectedAnswers.delete(clientMessageId);
         failedOnce.delete(clientMessageId);
         yield* recordSaved(key, entry, session.token, answer.success.message);
+        // A conversation moves to the top of the list at once, as for
+        // anyone's message (`Channels.bumpConversation`).
+        yield* channels.bumpConversation(key, answer.success.message.sequence);
         yield* sendSucceeded(session);
         yield* serverAnswered(key.accountId);
         return "answered";
@@ -1238,7 +1261,17 @@ const makeMessages = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* setNotice(null);
       const key = { accountId, workspaceId, channelId };
-      const entry = yield* queuedOnScreen(key, clientMessageId, "send a message again");
+      // From its channel on screen, or from "Messages not sent" for a
+      // conversation out of the list (`isNotSentOutOfList`).
+      const list = yield* channels.listOnScreen;
+      const outOfList = (yield* cache.unsentMessages(accountId)).find(
+        (candidate) =>
+          candidate.clientMessageId === clientMessageId &&
+          isSameChannel(candidate, key) &&
+          isNotSentOutOfList(candidate, list),
+      );
+      const entry =
+        outOfList ?? (yield* queuedOnScreen(key, clientMessageId, "send a message again"));
       if (entry === undefined || entry.status !== "not-sent") {
         return;
       }
@@ -1297,18 +1330,27 @@ const makeMessages = Effect.gen(function* () {
         return;
       }
       const asked = new Set(clientMessageIds);
-      const deletable = (yield* cache.unsentMessages(accountId))
-        .filter((entry) => asked.has(entry.clientMessageId) && isGone(entry))
-        .map((entry) => entry.clientMessageId);
-      if (deletable.length < asked.size) {
-        // Usually sent again with Try again, or deleted, just before.
-        yield* Effect.logInfo(
-          "The window asked to delete messages that are not unsent in a channel that is gone; those were left alone.",
-        );
-      }
-      if (deletable.length > 0) {
-        yield* cache.deleteUnsent(accountId, deletable);
-      }
+      // Read, checked and deleted under the lock a send's start takes, so
+      // no send starts for one of them in between (`drainChannel`).
+      yield* Effect.gen(function* () {
+        const list = yield* channels.listOnScreen;
+        const deletable = (yield* cache.unsentMessages(accountId))
+          .filter(
+            (entry) =>
+              asked.has(entry.clientMessageId) &&
+              (isGone(entry) || isNotSentOutOfList(entry, list)),
+          )
+          .map((entry) => entry.clientMessageId);
+        if (deletable.length < asked.size) {
+          // Usually sent again with Try again, or deleted, just before.
+          yield* Effect.logInfo(
+            'The window asked to delete messages that "Messages not sent" does not list; those were left alone.',
+          );
+        }
+        if (deletable.length > 0) {
+          yield* cache.deleteUnsent(accountId, deletable);
+        }
+      }).pipe(Semaphore.withPermit(sendStartLock));
     });
 
   const openLink = (url: string) =>
@@ -1473,9 +1515,15 @@ export class Messages extends Context.Service<
      * channel the person is in there, notes each, and catches up the
      * channel on screen if it is one of them and behind; any other channel
      * catches up when it is opened. A channel on screen that is not in the
-     * answer (one only viewed) looks for newer messages itself.
+     * answer (one only viewed) looks for newer messages itself. Answers the
+     * channels the server listed (its conversations among them), or
+     * `undefined` when it could not ask, for `Live` to see whether the
+     * channel list lacks one.
      */
-    catchUpWorkspace(session: SignedInSession, workspaceId: string): Effect.Effect<void>;
+    catchUpWorkspace(
+      session: SignedInSession,
+      workspaceId: string,
+    ): Effect.Effect<ReadonlyArray<string> | undefined>;
     /**
      * The newest loaded message's sequence in `key` (0 when none is
      * loaded), or `undefined` when `key` is not the channel on screen.
@@ -1505,8 +1553,10 @@ export class Messages extends Context.Service<
     ): Effect.Effect<MessageSendOutcome>;
     /**
      * Try again: sends the not-sent message `clientMessageId` of the channel on
-     * screen again, with its own text and id, so it is saved at most once.
-     * Does nothing for a message that is not queued there, or not refused.
+     * screen, or of a conversation out of the list on screen ("Messages not
+     * sent", `isNotSentOutOfList`), again, with its own text and id, so it is
+     * saved at most once. Does nothing for a message that is not queued
+     * there, or not refused.
      */
     retryUnsent(
       accountId: string,
@@ -1529,9 +1579,11 @@ export class Messages extends Context.Service<
     ): Effect.Effect<void>;
     /**
      * Delete in "Messages not sent": takes the account's messages
-     * `clientMessageIds` out of the queue for good, only those not sent
-     * because their channel or workspace is gone (`isGone`), and
-     * only for an account that is not signed out. Others are left alone.
+     * `clientMessageIds` out of the queue for good, only those it lists
+     * (not sent because their channel or workspace is gone, `isGone`, or
+     * refused in a conversation out of the list on screen,
+     * `isNotSentOutOfList`), and only for an account that is not signed
+     * out. Others are left alone.
      */
     deleteGone(accountId: string, clientMessageIds: ReadonlyArray<string>): Effect.Effect<void>;
     /** Opens a link from a message in the system browser, if `safeLinkUrl` allows it. */

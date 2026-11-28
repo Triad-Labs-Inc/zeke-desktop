@@ -1,10 +1,15 @@
 import {
   AccountId,
+  AddConversationPeopleAnswer,
+  type AddConversationPeopleAnswerEncoded,
+  AddConversationPeopleHistory,
   ChannelId,
   ChannelName,
   ChannelsView,
   type ChannelsViewEncoded,
   ChannelVisibility,
+  conversationPeopleLimit,
+  distinctUserIds,
   WorkspaceId,
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
@@ -41,13 +46,33 @@ const decodeCreate = Schema.decodeUnknownOption(
 const decodeRename = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, name: ChannelName }));
 const decodePerson = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, userId: UserId }));
 
+/**
+ * The other people of a conversation: user ids, each once, at least `min`
+ * and at most the server's limit without the person. The server checks
+ * the same again.
+ */
+const otherPeople = (min: number) => distinctUserIds(UserId, min, conversationPeopleLimit - 1);
+
+const decodeStart = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace, userIds: otherPeople(0) }),
+);
+const decodeAddPeople = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, userIds: otherPeople(1), history: AddConversationPeopleHistory }),
+);
+
+const encodeAddPeopleAnswer = Schema.encodeSync(AddConversationPeopleAnswer);
+
 const refused = (what: string) =>
   Effect.logWarning(`The window sent ${what} that is not valid; nothing was done.`);
 
 export type ChannelsIpcHandlers = Record<
-  ChannelsChannel,
+  Exclude<ChannelsChannel, typeof IpcChannel.addConversationPeople>,
   (input: unknown) => Effect.Effect<ChannelsViewEncoded>
->;
+> &
+  Record<
+    typeof IpcChannel.addConversationPeople,
+    (input: unknown) => Effect.Effect<AddConversationPeopleAnswerEncoded>
+  >;
 
 export const makeChannelsIpcHandlers = Effect.gen(function* () {
   const channels = yield* Channels;
@@ -109,6 +134,36 @@ export const makeChannelsIpcHandlers = Effect.gen(function* () {
         request.channelId,
         request.userId,
       ),
+    ),
+    [IpcChannel.startConversation]: withRequest(decodeStart, "a conversation to start", (request) =>
+      channels.startConversation(request.accountId, request.workspaceId, request.userIds),
+    ),
+    [IpcChannel.addConversationPeople]: (input: unknown) => {
+      const request = decodeAddPeople(input);
+      return Effect.gen(function* () {
+        if (Option.isNone(request)) {
+          yield* refused("people to add to a conversation");
+        }
+        const outcome = Option.isSome(request)
+          ? yield* channels.addConversationPeople(
+              request.value.accountId,
+              request.value.workspaceId,
+              request.value.channelId,
+              request.value.userIds,
+              request.value.history,
+            )
+          : "not-on-screen";
+        // Plain values, like every view: a failure to encode it is a bug.
+        return encodeAddPeopleAnswer({ outcome, view: yield* channels.view });
+      });
+    },
+    [IpcChannel.hideConversation]: withRequest(decodeChannel, "a conversation to hide", (request) =>
+      channels.hideConversation(request.accountId, request.workspaceId, request.channelId),
+    ),
+    [IpcChannel.loadConversationCandidates]: withRequest(
+      decodeWorkspace,
+      "a request for people to message",
+      (request) => channels.loadConversationCandidates(request.accountId, request.workspaceId),
     ),
   };
   return handlers;

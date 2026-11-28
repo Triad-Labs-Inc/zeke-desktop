@@ -1,4 +1,9 @@
-import type { ChannelAccess, SentMessage, WorkspaceMember } from "@zeke/db";
+import type {
+  ChannelAccess,
+  PeopleAddedToConversation,
+  SentMessage,
+  WorkspaceMember,
+} from "@zeke/db";
 import { Context, Effect, Option } from "effect";
 import type { SignedInUser } from "./Auth.ts";
 import { Rooms } from "./Rooms.ts";
@@ -42,7 +47,53 @@ const inBackground = (work: Effect.Effect<void, never, Rooms | RoutingNotes | Wo
     yield* rooms.inBackground(Effect.provideContext(work, services));
   });
 
-/** A message was saved: the channel's latest sequence, and whether the channel is public. */
+/**
+ * The first entry of a conversation was saved: it is now in the routing
+ * note of everyone who can reach it (`isRoutedTo` in `@zeke/db`), and in
+ * their lists. Their notes are read again, with who they are, and all of
+ * them are told their channels changed, in one `NotesRefreshed` that also
+ * carries the message (`thenMessage`), which the room routes by the newer
+ * notes. A notice may arrive twice by design (the app compares
+ * sequences), and the second one matters: someone with the empty
+ * conversation already on screen, whose note did not name it when the
+ * first notice arrived, would otherwise miss the message, since reloading
+ * the list does not read the messages of a selection that did not change.
+ * It rides in the same command because two calls to the room can arrive
+ * in either order, and one before the notes would miss them too.
+ *
+ * If the read fails (logged by the service), the conversation's people
+ * (`peopleIds`, from its people key: the sender sees them all already)
+ * are told to reload their list all the same, and find the message there;
+ * the room keeps their older notes until their next check.
+ */
+const tellFirstEntry = (
+  access: ChannelAccess,
+  sequence: number,
+  peopleIds: ReadonlyArray<string>,
+) =>
+  inBackground(
+    Effect.gen(function* () {
+      const read = yield* (yield* RoutingNotes).forChannel(access).pipe(Effect.option);
+      yield* (yield* Rooms).tell(access.workspaceId, {
+        kind: "NotesRefreshed",
+        read: Option.getOrNull(read),
+        channelsChangedFor: Option.isSome(read)
+          ? read.value.notes.map((note) => note.userId)
+          : peopleIds,
+        inChannel: null,
+        isPublic: false,
+        membersChanged: false,
+        thenMessage: { channelId: access.channelId, sequence, isPublic: false },
+      });
+    }),
+  );
+
+/**
+ * A message was saved: the channel's latest sequence, and whether the
+ * channel is public. A conversation's first entry (sequence 1) also hands
+ * the room its people's notes ({@link tellFirstEntry}); a retry answered
+ * with that same saved message does it again, which is harmless.
+ */
 export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
   Effect.gen(function* () {
     yield* (yield* Rooms).tell(access.workspaceId, {
@@ -51,12 +102,16 @@ export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
       sequence: sent.latestSequence,
       isPublic: access.visibility === "public",
     });
+    if (sent.conversationPeopleIds !== null && sent.message.sequence === 1) {
+      yield* tellFirstEntry(access, sent.latestSequence, sent.conversationPeopleIds);
+    }
   });
 
 /**
  * Reads the notes of `userIds` now and tells the room in one command
  * (`NotesRefreshed`, see `roomProtocol.ts`). `onFailedRead` says what the
- * room hears when the read fails.
+ * room hears when the read fails. Everyone of `userIds` is told their
+ * channel list changed.
  */
 const refreshNotes = (
   scope: WorkspaceMember | ChannelAccess,
@@ -82,6 +137,7 @@ const refreshNotes = (
       inChannel: options.inChannel?.channelId ?? null,
       isPublic: options.inChannel?.visibility === "public",
       membersChanged: options.membersChanged,
+      thenMessage: null,
     });
   });
 
@@ -124,6 +180,75 @@ export const tellChannelRenamed = (access: ChannelAccess) =>
       isPublic: access.visibility === "public",
     });
   });
+
+/** Only `userId`'s channel list changed: their other apps reload it. */
+const tellOwnListChanged = (scope: WorkspaceMember | ChannelAccess) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(scope.workspaceId, {
+      kind: "ChannelsChanged",
+      userIds: [scope.userId],
+      inChannel: null,
+      isPublic: false,
+    });
+  });
+
+/**
+ * Only `scope`'s person opened a conversation, new or not: it shows in
+ * their list and enters their own routing note (they opened it), so the
+ * room gets their note and their other apps reload their list. Nobody
+ * else hears: the others' notes and lists change with its first entry
+ * ({@link tellMessageSent}).
+ */
+export const tellConversationOpened = (scope: WorkspaceMember | ChannelAccess) =>
+  inBackground(
+    refreshNotes(scope, [scope.userId], {
+      membersChanged: false,
+      inChannel: null,
+      onFailedRead: "reload",
+    }),
+  );
+
+/**
+ * People were added to the conversation `access` names. When that made a
+ * new conversation, the room gets the notes of everyone in it, everyone in
+ * it reloads their list (it starts with its history line), and both
+ * conversations are told they advanced, by their history lines. When it
+ * opened an existing one, only the person hears ({@link tellConversationOpened}).
+ */
+export const tellConversationPeopleAdded = (
+  access: ChannelAccess,
+  added: PeopleAddedToConversation,
+) => {
+  const { historyLines } = added;
+  if (historyLines === null) {
+    return tellConversationOpened(access);
+  }
+  return inBackground(
+    Effect.gen(function* () {
+      yield* refreshNotes(
+        access,
+        added.conversation.people.map((person) => person.userId),
+        { membersChanged: false, inChannel: null, onFailedRead: "reload" },
+      );
+      const rooms = yield* Rooms;
+      yield* rooms.tell(access.workspaceId, {
+        kind: "ChannelMessage",
+        channelId: access.channelId,
+        sequence: historyLines.original,
+        isPublic: false,
+      });
+      yield* rooms.tell(access.workspaceId, {
+        kind: "ChannelMessage",
+        channelId: added.conversation.id,
+        sequence: historyLines.conversation,
+        isPublic: false,
+      });
+    }),
+  );
+};
+
+/** A conversation was hidden: only the person's own apps reload their list. */
+export const tellConversationHidden = (access: ChannelAccess) => tellOwnListChanged(access);
 
 /**
  * Someone left or was removed: everyone reloads the members, and their

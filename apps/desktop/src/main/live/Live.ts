@@ -67,7 +67,13 @@ import { makeOwnSignals } from "./ownSignals.ts";
  * which depends on this one:
  *
  * - `ChannelMessage` → `Messages.channelAdvanced`, which notes how far the
- *   channel has got and fetches what is new in the channel on screen.
+ *   channel has got and fetches what is new in the channel on screen; and
+ *   `Channels.refresh` when the person's list lacks the channel
+ *   (`Channels.listChangedBy`): a conversation reaches the list, or comes
+ *   back to it after being hidden, only so. A conversation of the list
+ *   moves to its top instead (`Channels.bumpConversation`), with no load.
+ *   The catch-up after an open or a passed check reloads the list for a
+ *   channel the server listed that the list lacks.
  * - `ChannelsChanged` → `Channels.refresh` and
  *   `Channels.refreshPeopleQuietly` (who is in the channel on screen may
  *   be what changed), for the selected workspace only; others load again
@@ -75,7 +81,8 @@ import { makeOwnSignals } from "./ownSignals.ts";
  * - `MembersChanged` → `Workspaces.reload` of the connection's account,
  *   for any workspace (the person's own role may be what changed, and the
  *   rail shows every workspace), and, for the selected workspace,
- *   `Members.refreshQuietly` and `Channels.refreshPeopleQuietly`.
+ *   `Members.refreshQuietly`, `Channels.refreshPeopleQuietly` and
+ *   `Channels.refresh` (a person of a conversation left or came back).
  * - `Hello`, `Presence` and `Typing` are kept here, for the window.
  *
  * A burst of notices starts at most one more load of each (`coalesced.ts`).
@@ -256,17 +263,43 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       );
 
     const reloadChannels = coalesced("channels", channels.refresh);
+    /**
+     * Loads the person's list again, quietly, when a notice about
+     * `channelIds` of `running`'s workspace names one it lacks
+     * (`Channels.listChangedBy`). Answers whether it did.
+     */
+    const reloadChannelsIfChangedBy = (
+      running: RunningConnection,
+      channelIds: ReadonlyArray<string>,
+    ) =>
+      Effect.gen(function* () {
+        if (yield* channels.listChangedBy(running.accountId, running.workspaceId, channelIds)) {
+          yield* reloadChannels;
+          return true;
+        }
+        return false;
+      });
     const reloadChannelPeople = coalesced("channel people", channels.refreshPeopleQuietly);
     const reloadMembers = coalesced("members", members.refreshQuietly);
     const reloadWorkspaces = (accountId: string) =>
       coalesced(`workspaces ${accountId}`, workspaces.reload(accountId));
+    // A channel the server listed that the person's list lacks is a
+    // conversation that reached them meanwhile (see `listChangedBy`).
     const catchUpMessages = (running: RunningConnection) =>
       coalesced(
         `messages ${running.key} ${running.generation}`,
-        messages.catchUpWorkspace(
-          { accountId: running.accountId, token: running.token },
-          running.workspaceId,
-        ),
+        messages
+          .catchUpWorkspace(
+            { accountId: running.accountId, token: running.token },
+            running.workspaceId,
+          )
+          .pipe(
+            Effect.flatMap((listed) =>
+              listed === undefined
+                ? Effect.void
+                : reloadChannelsIfChangedBy(running, listed).pipe(Effect.asVoid),
+            ),
+          ),
       );
 
     /**
@@ -390,11 +423,26 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       const key = channelOf(running, notice.channelId);
       // In the background, so the socket keeps being read meanwhile.
       // `Messages` notes the number for any channel, and fetches only for
-      // the one on screen.
+      // the one on screen. A message in a channel the list lacks (a
+      // conversation someone else just started, or one the person hid)
+      // loads the list again: that is the only notice of it. One in a
+      // conversation of the list moves it to the top here, without a load
+      // (`Channels.bumpConversation`); the next load puts the server's
+      // order back.
       return Effect.forkIn(
-        messages
-          .channelAdvanced(key, notice.sequence)
-          .pipe(Effect.andThen(endTypingOfPosters(running, notice.channelId))),
+        Effect.all(
+          [
+            messages
+              .channelAdvanced(key, notice.sequence)
+              .pipe(Effect.andThen(endTypingOfPosters(running, notice.channelId))),
+            reloadChannelsIfChangedBy(running, [notice.channelId]).pipe(
+              Effect.flatMap((reloaded) =>
+                reloaded ? Effect.void : channels.bumpConversation(key, notice.sequence),
+              ),
+            ),
+          ],
+          { concurrency: "unbounded", discard: true },
+        ),
         scope,
       ).pipe(Effect.asVoid);
     };
@@ -441,6 +489,9 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
           if (yield* isSelected(running)) {
             yield* reloadMembers;
             yield* reloadChannelPeople;
+            // Someone of a conversation may have left or come back
+            // (`isInWorkspace` in the list).
+            yield* reloadChannels;
           }
         }
       });

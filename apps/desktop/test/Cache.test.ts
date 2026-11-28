@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { Channel, Message, WorkspaceView } from "@zeke/shared";
+import type { ChannelView, Message, WorkspaceView } from "@zeke/shared";
 import { DateTime, Effect, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import {
@@ -48,8 +48,7 @@ const loungeId = "20000000-0000-4000-8000-000000000003";
 
 const workspace = (id: string, name: string): WorkspaceView => ({ id, name, role: "member" });
 
-const channel = (id: string, name: string): Channel => ({
-  _tag: "Channel",
+const channel = (id: string, name: string): ChannelView => ({
   id,
   name,
   visibility: "public",
@@ -57,6 +56,7 @@ const channel = (id: string, name: string): Channel => ({
   isInChannel: true,
   isCreator: false,
   memberCount: 3,
+  conversation: null,
 });
 
 const uuid = (prefix: number, sequence: number) =>
@@ -79,6 +79,7 @@ const message = (
   author: author === null ? null : { _tag: "Person", ...author, image: null },
   text: `Message ${sequence} in ${channelId.slice(-1)}`,
   createdAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 12, 0, 0) + sequence * 1000),
+  event: null,
 });
 
 const range = (channelId: string, from: number, to: number) =>
@@ -126,11 +127,13 @@ const seed = (cache: Cache["Service"]) =>
       workspace(engine, "Analytical Engine"),
       workspace(compilers, "Compilers"),
     ]);
-    yield* cache.saveChannels(ada, engine, [
-      channel(generalId, "general"),
-      channel(designId, "design"),
-    ]);
-    yield* cache.saveChannels(ada, compilers, [channel(loungeId, "lounge")]);
+    yield* cache.saveChannels(
+      ada,
+      engine,
+      [channel(generalId, "general"), channel(designId, "design")],
+      [],
+    );
+    yield* cache.saveChannels(ada, compilers, [channel(loungeId, "lounge")], []);
   });
 
 /** Opens an account's file directly, to look at what is on the disk. */
@@ -355,10 +358,10 @@ describe("cleaning up", () => {
           assert.deepStrictEqual(yield* cache.newestMessages(keyOf(designId), 50), []);
 
           // A channel list without general drops its messages.
-          yield* cache.saveChannels(ada, engine, [channel(designId, "design")]);
+          yield* cache.saveChannels(ada, engine, [channel(designId, "design")], []);
           assert.deepStrictEqual(yield* cache.newestMessages(keyOf(generalId), 50), []);
           // Back in the list, it starts afresh.
-          yield* cache.saveChannels(ada, engine, [channel(generalId, "general")]);
+          yield* cache.saveChannels(ada, engine, [channel(generalId, "general")], []);
           assert.deepStrictEqual(yield* cache.newestMessages(keyOf(generalId), 50), []);
 
           yield* cache.forgetWorkspace(ada, compilers);
@@ -368,7 +371,7 @@ describe("cleaning up", () => {
             [],
           );
           // A channel list for a workspace that is gone writes nothing.
-          yield* cache.saveChannels(ada, compilers, [channel(loungeId, "lounge")]);
+          yield* cache.saveChannels(ada, compilers, [channel(loungeId, "lounge")], []);
           assert.deepStrictEqual(yield* cache.channels(ada, compilers), []);
 
           // A workspace list without engine takes everything of it.
@@ -1005,17 +1008,20 @@ describe("keeping only the channels the server listed", () => {
           // A list saved after the request went out (a channel just
           // joined) wins over the answer.
           const stale = yield* cache.channelSaves(ada, engine);
-          yield* cache.saveChannels(ada, engine, [
-            channel(generalId, "general"),
-            channel(designId, "design"),
-          ]);
-          yield* cache.keepOnlyChannels(ada, engine, [generalId], stale);
+          yield* cache.saveChannels(
+            ada,
+            engine,
+            [channel(generalId, "general"), channel(designId, "design")],
+            [],
+          );
+          yield* cache.keepOnlyChannels(ada, engine, [generalId], [], stale);
           const afterStale = (yield* cache.channels(ada, engine)).map((entry) => entry.name);
           // An answer with no list saved since is the truth.
           yield* cache.keepOnlyChannels(
             ada,
             engine,
             [generalId],
+            [],
             yield* cache.channelSaves(ada, engine),
           );
           yield* waitForDroppedRuns(folder);
@@ -1200,7 +1206,7 @@ describe("a removal that cannot be done at once", () => {
           yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
           const other = rawFile(folder);
           other.exec("BEGIN IMMEDIATE");
-          yield* cache.saveChannels(ada, engine, [channel(generalId, "general")]);
+          yield* cache.saveChannels(ada, engine, [channel(generalId, "general")], []);
           const whileLocked = {
             channels: (yield* cache.channels(ada, engine)).map((entry) => entry.name),
             design: yield* cache.newestMessages(keyOf(designId), 50),
@@ -1213,10 +1219,12 @@ describe("a removal that cannot be done at once", () => {
             "The channel the list left out was never removed.",
           );
           // A later list that names it again brings it back.
-          yield* cache.saveChannels(ada, engine, [
-            channel(generalId, "general"),
-            channel(designId, "design"),
-          ]);
+          yield* cache.saveChannels(
+            ada,
+            engine,
+            [channel(generalId, "general"), channel(designId, "design")],
+            [],
+          );
           return {
             ...whileLocked,
             again: (yield* cache.channels(ada, engine)).map((entry) => entry.name),
@@ -1253,10 +1261,12 @@ describe("a removal that cannot be done at once", () => {
           other.exec("ROLLBACK");
           other.close();
           // Likewise for a channel and its workspace's next channel list.
-          yield* cache.saveChannels(ada, engine, [
-            channel(generalId, "general"),
-            channel(designId, "design"),
-          ]);
+          yield* cache.saveChannels(
+            ada,
+            engine,
+            [channel(generalId, "general"), channel(designId, "design")],
+            [],
+          );
           return {
             lounge: sequencesOf(yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50)),
             design: sequencesOf(yield* cache.newestMessages(keyOf(designId), 50)),
@@ -1721,6 +1731,191 @@ describe("a file that cannot be built again", () => {
         logs.filter((line) => line.includes("nothing in it can be recovered")).length,
         2,
       );
+    }),
+  );
+});
+
+describe("conversations in the cache", () => {
+  const conversationId = "20000000-0000-4000-8000-000000000009";
+
+  /** Ada's one-to-one with Grace, as `Channels` keeps it. */
+  const conversation: ChannelView = {
+    id: conversationId,
+    name: "",
+    visibility: "private",
+    isGeneral: false,
+    isInChannel: true,
+    isCreator: false,
+    memberCount: 2,
+    conversation: {
+      people: [
+        { userId: ada, name: "Ada", isYou: true, isInWorkspace: true },
+        { userId: grace, name: "Grace", isYou: false, isInWorkspace: false },
+      ],
+      isNotes: false,
+      lastEntryAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 28, 9, 30, 0)),
+    },
+  };
+
+  /** A history line: Ada added Linus, sharing the history. */
+  const historyLine = (channelId: string, sequence: number): Message => ({
+    ...message(channelId, sequence, { userId: ada, name: "Ada" }),
+    text: "",
+    event: {
+      _tag: "PeopleAdded",
+      people: [{ userId: "linusUserId0000000000000000000l", name: "Linus" }],
+      sharedHistory: true,
+    },
+  });
+
+  it.effect("keeps a conversation as a channel row, with its people, after the channels", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      yield* withCache(folder, seed);
+      const channels = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* cache.saveChannels(
+            ada,
+            engine,
+            [channel(generalId, "general"), channel(designId, "design"), conversation],
+            [],
+          );
+          return yield* cache.channels(ada, engine);
+        }),
+      );
+      assert.deepStrictEqual(channels, [
+        channel(generalId, "general"),
+        channel(designId, "design"),
+        conversation,
+      ]);
+      // Read back by another start, from the file.
+      const reread = yield* withCache(folder, (cache) => cache.channels(ada, engine));
+      assert.deepStrictEqual(reread.at(-1), conversation);
+    }),
+  );
+
+  it.effect("keeps a history line with what it says", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const key = keyOf(conversationId);
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveChannels(ada, engine, [channel(generalId, "general"), conversation], []);
+          yield* cache.saveMessages(key, [
+            message(conversationId, 1),
+            historyLine(conversationId, 2),
+          ]);
+        }),
+      );
+      const messages = yield* withCache(folder, (cache) => cache.newestMessages(key, 10));
+      assert.deepStrictEqual(
+        messages.map((entry) => [entry.sequence, entry.text, entry.event]),
+        [
+          [1, "Message 1 in 9", null],
+          [2, "", historyLine(conversationId, 2).event],
+        ],
+      );
+    }),
+  );
+
+  it.effect("keeps the same clientMessageId in two channels apart, for the queue too", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      // Ada's message 1 was copied, with its id, into the conversation of
+      // the larger set; a message of hers with that id waits in the first.
+      const queued: UnsentMessage = {
+        accountId: ada,
+        workspaceId: engine,
+        channelId: conversationId,
+        clientMessageId: uuid(4, 1),
+        text: "Waiting in the first",
+        status: "waiting",
+        problem: null,
+        workspaceName: "Analytical Engine",
+        channelName: "@Grace",
+      };
+      const larger = "20000000-0000-4000-8000-000000000008";
+      const own = { userId: ada, name: "Ada" };
+      const [afterCopy, afterOwn, inLarger, inFirst] = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveChannels(
+            ada,
+            engine,
+            [
+              channel(generalId, "general"),
+              conversation,
+              { ...conversation, id: larger, memberCount: 3 },
+            ],
+            [],
+          );
+          yield* cache.queueUnsent(queued);
+          yield* cache.saveMessages(keyOf(larger), [message(larger, 1, own)]);
+          const copied = yield* cache.unsentMessages(ada);
+          yield* cache.saveMessages(keyOf(conversationId), [message(conversationId, 1, own)]);
+          return [
+            copied,
+            yield* cache.unsentMessages(ada),
+            yield* cache.newestMessages(keyOf(larger), 10),
+            yield* cache.newestMessages(keyOf(conversationId), 10),
+          ] as const;
+        }),
+      );
+      // The copy in the other channel says nothing about the queued one.
+      assert.deepStrictEqual(
+        afterCopy.map((entry) => entry.text),
+        ["Waiting in the first"],
+      );
+      // Its own channel's saved copy takes it out of the queue.
+      assert.deepStrictEqual(afterOwn, []);
+      assert.strictEqual(inLarger[0]?.clientMessageId, inFirst[0]?.clientMessageId);
+      assert.notStrictEqual(inLarger[0]?.id, inFirst[0]?.id);
+    }),
+  );
+
+  it.effect("takes a hidden conversation away with its messages, as a channel left", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const [listed, queue] = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveChannels(ada, engine, [channel(generalId, "general"), conversation], []);
+          yield* cache.saveMessages(keyOf(conversationId), [message(conversationId, 1)]);
+          yield* cache.queueUnsent({
+            accountId: ada,
+            workspaceId: engine,
+            channelId: conversationId,
+            clientMessageId: uuid(5, 1),
+            text: "Written before it was hidden",
+            status: "waiting",
+            problem: null,
+            workspaceName: "Analytical Engine",
+            channelName: "@Grace",
+          });
+          // The latest sequences no longer name it: hidden elsewhere.
+          yield* cache.keepOnlyChannels(
+            ada,
+            engine,
+            [generalId],
+            [],
+            yield* cache.channelSaves(ada, engine),
+          );
+          return [yield* cache.channels(ada, engine), yield* cache.unsentMessages(ada)] as const;
+        }),
+      );
+      assert.deepStrictEqual(
+        listed.map((entry) => entry.id),
+        [generalId],
+      );
+      assert.deepStrictEqual(
+        queue.map((entry) => [entry.status, entry.problem]),
+        [["not-sent", "gone"]],
+      );
+      const rows = yield* withCache(folder, (cache) =>
+        cache.newestMessages(keyOf(conversationId), 10),
+      );
+      assert.deepStrictEqual(rows, []);
     }),
   );
 });

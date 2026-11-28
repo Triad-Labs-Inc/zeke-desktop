@@ -1,4 +1,4 @@
-import type { Channel, Message, WorkspaceView } from "@zeke/shared";
+import type { ChannelView, Message, WorkspaceView } from "@zeke/shared";
 import { Clock, Context, Effect, Layer } from "effect";
 import type { ChannelKey } from "../channelKey.ts";
 import {
@@ -1082,7 +1082,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             channels.filter((channel) => !isHidden(accountId, workspaceId, channel.id)),
           ),
         ),
-      saveChannels: (accountId, workspaceId, channels) =>
+      saveChannels: (accountId, workspaceId, channels, unlistedIds) =>
         Effect.gen(function* () {
           const key = channelSavesKey(accountId, workspaceId);
           channelSaves.set(key, (channelSaves.get(key) ?? 0) + 1);
@@ -1111,13 +1111,16 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             }
             return removed;
           });
-          // The messages of a channel the list leaves out cannot be sent;
-          // those of a channel it names are the person's again.
-          yield* changeStatuses(accountId, (queue) => withChannelList(queue, workspaceId, kept));
+          // The messages of a channel the list leaves out cannot be sent,
+          // unless it is a conversation the person can still reach; those
+          // of a channel it names are the person's again.
+          yield* changeStatuses(accountId, (queue) =>
+            withChannelList(queue, workspaceId, kept, new Set(unlistedIds)),
+          );
         }),
       channelSaves: (accountId, workspaceId) =>
         Effect.sync(() => channelSaves.get(channelSavesKey(accountId, workspaceId)) ?? 0),
-      keepOnlyChannels: (accountId, workspaceId, channelIds, savesBefore) =>
+      keepOnlyChannels: (accountId, workspaceId, channelIds, unlistedIds, savesBefore) =>
         Effect.gen(function* () {
           // A list saved since the request went out can be newer than its
           // answer (a channel just joined), so the answer gives way to it.
@@ -1126,7 +1129,9 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           }
           const kept: ReadonlySet<string> = new Set(channelIds);
           yield* remove(accountId, (removals) => removals.keepOnly.set(workspaceId, kept));
-          yield* changeStatuses(accountId, (queue) => withChannelList(queue, workspaceId, kept));
+          yield* changeStatuses(accountId, (queue) =>
+            withChannelList(queue, workspaceId, kept, new Set(unlistedIds)),
+          );
         }),
       newestMessages: (key, limit) =>
         withFile(key.accountId, { ...read, fallback: [] }, (database) =>
@@ -1406,19 +1411,25 @@ export class Cache extends Context.Service<
       accountId: string,
       workspaces: ReadonlyArray<WorkspaceView>,
     ): Effect.Effect<void>;
-    /** The person's channels in the workspace as last saved, in the server's order. */
-    channels(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<Channel>>;
+    /**
+     * The person's channels in the workspace as last saved, their
+     * conversations among them, in the server's order.
+     */
+    channels(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<ChannelView>>;
     /**
      * Makes the workspace's channels a list the server just answered; a
      * channel no longer in it loses its messages, and its unsent messages
-     * are marked gone, while those of a listed channel marked gone are
-     * the person's again (`withChannelList`). Only for a workspace in the
-     * saved list, so nothing a clean-up removed comes back.
+     * are marked gone unless it is one of the conversations the person can
+     * still reach out of the list (`unlistedIds`), while those of a listed
+     * channel marked gone are the person's again (`withChannelList`). Only
+     * for a workspace in the saved list, so nothing a clean-up removed
+     * comes back.
      */
     saveChannels(
       accountId: string,
       workspaceId: string,
-      channels: ReadonlyArray<Channel>,
+      channels: ReadonlyArray<ChannelView>,
+      unlistedIds: ReadonlyArray<string>,
     ): Effect.Effect<void>;
     /**
      * How many times the workspace's channel list was saved this run: read
@@ -1428,14 +1439,17 @@ export class Cache extends Context.Service<
     /**
      * The server answered that, in the workspace, the person is in exactly
      * the channels `channelIds` names (the latest sequences): every other
-     * cached channel goes, with its messages. Nothing happens when the
-     * workspace's channel list was saved since `savesBefore` was read
-     * (`channelSaves`), since that list may be newer than this answer.
+     * cached channel goes, with its messages, and so do the unsent
+     * messages of a channel in neither that nor `unlistedIds` (as for
+     * `saveChannels`). Nothing happens when the workspace's channel list
+     * was saved since `savesBefore` was read (`channelSaves`), since that
+     * list may be newer than this answer.
      */
     keepOnlyChannels(
       accountId: string,
       workspaceId: string,
       channelIds: ReadonlyArray<string>,
+      unlistedIds: ReadonlyArray<string>,
       savesBefore: number,
     ): Effect.Effect<void>;
     /** The newest `limit` saved messages of the channel, oldest first. */
@@ -1599,11 +1613,15 @@ export class Cache extends Context.Service<
         saveWorkspaces: (accountId, workspaces) =>
           change(accountId, (queue) => withWorkspaceList(queue, idsOf(workspaces))),
         channels: () => Effect.succeed([]),
-        saveChannels: (accountId, workspaceId, channels) =>
-          change(accountId, (queue) => withChannelList(queue, workspaceId, idsOf(channels))),
+        saveChannels: (accountId, workspaceId, channels, unlistedIds) =>
+          change(accountId, (queue) =>
+            withChannelList(queue, workspaceId, idsOf(channels), new Set(unlistedIds)),
+          ),
         channelSaves: () => Effect.succeed(0),
-        keepOnlyChannels: (accountId, workspaceId, channelIds) =>
-          change(accountId, (queue) => withChannelList(queue, workspaceId, new Set(channelIds))),
+        keepOnlyChannels: (accountId, workspaceId, channelIds, unlistedIds) =>
+          change(accountId, (queue) =>
+            withChannelList(queue, workspaceId, new Set(channelIds), new Set(unlistedIds)),
+          ),
         newestMessages: () => Effect.succeed([]),
         messagesBefore: () => Effect.succeed([]),
         saveMessages: removeSaved,

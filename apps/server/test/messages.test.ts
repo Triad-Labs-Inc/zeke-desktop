@@ -29,6 +29,7 @@ import { afterEach, vi } from "vitest";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
+import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
@@ -140,6 +141,7 @@ describe("the message routes", () => {
               author: { _tag: "Person", userId: team.linus.user.id, name: "Linus", image: null },
               text,
               createdAt: null,
+              event: null,
             },
           );
 
@@ -631,6 +633,13 @@ describe("the channel sequences route", () => {
             Effect.flatMap(read(team, session, path), (response) =>
               expectJson(response, 200, ChannelSequences),
             );
+          // Everyone's notes are in their list, so they are here too.
+          const notesOf = (session: TestSession) =>
+            Effect.gen(function* () {
+              const response = yield* read(team, session, workspaceChannelsPath(team.workspaceId));
+              const list = yield* expectJson(response, 200, ChannelList);
+              return { channelId: list.conversations[0]?.id ?? "", latestSequence: 0 };
+            });
 
           // Linus is in general and his private channel, not in Ada's public one.
           assert.deepStrictEqual(
@@ -638,6 +647,7 @@ describe("the channel sequences route", () => {
             sortedById([
               { channelId: generalId, latestSequence: 2 },
               { channelId: secret.id, latestSequence: 0 },
+              yield* notesOf(team.linus),
             ]),
           );
           assert.deepStrictEqual(
@@ -645,10 +655,12 @@ describe("the channel sequences route", () => {
             sortedById([
               { channelId: generalId, latestSequence: 2 },
               { channelId: news.id, latestSequence: 1 },
+              yield* notesOf(team.ada),
             ]),
           );
           // Mary, a guest, is in no channel until an owner or admin adds her.
-          assert.deepStrictEqual((yield* latestOf(team.mary)).channels, []);
+          const marysNotes = yield* notesOf(team.mary);
+          assert.deepStrictEqual((yield* latestOf(team.mary)).channels, [marysNotes]);
           yield* expectJson(
             yield* team.fetch(
               channelMembersPath(team.workspaceId, news.id),
@@ -657,9 +669,10 @@ describe("the channel sequences route", () => {
             200,
             Schema.Unknown,
           );
-          assert.deepStrictEqual((yield* latestOf(team.mary)).channels, [
-            { channelId: news.id, latestSequence: 1 },
-          ]);
+          assert.deepStrictEqual(
+            (yield* latestOf(team.mary)).channels,
+            sortedById([{ channelId: news.id, latestSequence: 1 }, marysNotes]),
+          );
 
           // Eve, outside the team, and a guest whose access ended get the
           // workspaces' one 404, as does a workspace that does not exist.
@@ -806,6 +819,7 @@ describe("the text of a message", () => {
                 Effect.provideService(Members, Members.unavailable),
                 Effect.provideService(Invites, Invites.unavailable),
                 Effect.provideService(Channels, team.channels),
+                Effect.provideService(Conversations, team.conversations),
                 Effect.provideService(Messages, messages),
                 Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
                 Effect.provideService(Rooms, rooms),

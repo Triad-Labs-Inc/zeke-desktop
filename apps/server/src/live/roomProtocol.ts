@@ -1,5 +1,5 @@
 import { WorkspaceRole } from "@zeke/shared";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 
 /**
  * What the Worker and a room exchange, and what the room keeps on each
@@ -15,8 +15,8 @@ import { Schema } from "effect";
 /**
  * The header on the upgrade request the Worker forwards to a room: the
  * JSON of a {@link RoomConnectRequest}. Its size grows with the person's
- * channels (about 40 bytes each), far below a request header's limit for
- * any realistic channel list.
+ * channels and conversations (about 40 bytes each): a thousand of them is
+ * about 40 KB, below the Workers limit on a request's headers (128 KB).
  */
 export const connectionHeader = "x-zeke-live-connection";
 
@@ -29,8 +29,19 @@ export const RoomMember = Schema.Struct({
   role: WorkspaceRole,
   /** A guest's end date in epoch milliseconds, or `null`. */
   accessEndsAt: Schema.NullOr(Schema.Finite),
-  /** The channels they are in. */
+  /** The channels (of the kind `channel`) they are in. */
   channelIds: Schema.Array(Schema.String),
+  /**
+   * The conversations they can reach and opened themselves, or that have
+   * an entry (`isRoutedTo` in `@zeke/db`). Kept apart from `channelIds`: a
+   * conversation routes its messages, typing and list changes like a
+   * private channel, but never widens whose presence a guest hears (see
+   * `roomRouting.ts`). A note stored before conversations existed has
+   * none, and reads as an empty list.
+   */
+  conversationIds: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
+  ),
   /**
    * When the read that made the note was taken, in epoch microseconds by
    * Postgres' clock: the room keeps the newer of two notes (see
@@ -160,6 +171,8 @@ export interface RoomNotesRead {
  *   non-guests viewing it), that their channel list changed, and everyone that the
  *   members changed when `membersChanged`. One command for all of it, so
  *   no order of arrival can mix up a person's note and their removal.
+ *   With `thenMessage`, the room then routes that message as a
+ *   `ChannelMessage`, by the notes it now holds.
  * - `AccessEnded`: these people left or were removed, and the Worker could
  *   not read their notes again to know when: close all their connections
  *   and tell everyone else the members changed.
@@ -195,6 +208,17 @@ export type RoomCommand =
        */
       readonly isPublic: boolean;
       readonly membersChanged: boolean;
+      /**
+       * A message saved in a channel, to route once the notes are
+       * applied, or `null`. A conversation's first entry is routed to its
+       * other people only by the newer notes (see `tellRooms.ts`); in the
+       * same command, the message can never arrive before them.
+       */
+      readonly thenMessage: {
+        readonly channelId: string;
+        readonly sequence: number;
+        readonly isPublic: boolean;
+      } | null;
     }
   | { readonly kind: "AccessEnded"; readonly userIds: ReadonlyArray<string> }
   | { readonly kind: "SessionEnded"; readonly sessionId: string };

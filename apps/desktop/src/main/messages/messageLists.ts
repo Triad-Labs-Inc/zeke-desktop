@@ -672,6 +672,16 @@ const toMessageView = (message: Message, accountId: string): MessageViewEncoded 
     isOwn: message.author?.userId === accountId,
     text: message.text,
     sentAt: message.createdAt,
+    event:
+      message.event === null
+        ? null
+        : {
+            people: message.event.people.map((person) => ({
+              userId: person.userId,
+              name: person.name,
+            })),
+            sharedHistory: message.event.sharedHistory,
+          },
   });
 
 /**

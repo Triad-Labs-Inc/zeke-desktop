@@ -1,6 +1,13 @@
 import type { ChannelMessagesViewEncoded, UnsentMessageStatus } from "@zeke/shared";
 import { memo, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { initials } from "../lib/initials.ts";
+import {
+  historyLineText,
+  isConversation,
+  namesInWords,
+  othersIn,
+  placeName,
+} from "../lib/conversations.ts";
 import { formatTime, layoutMessages } from "../lib/messageGroups.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
@@ -16,6 +23,10 @@ import { Button } from "./ui/button.tsx";
  * from this run or from the local cache, are always shown; when the
  * server could not be asked for newer ones, a quiet line under them says
  * they may be out of date, never an error in their place.
+ *
+ * A conversation's history lines ("Ada added Linus and shared the
+ * history") show as a quiet centred line between the messages, never as a
+ * message from a person.
  *
  * The person's messages the server has not saved yet follow the loaded
  * ones, marked "Waiting to send", "Sending…" or "Not sent" (with Try
@@ -59,7 +70,7 @@ export function MessagePane({
   if (!hasUnsent && view.messages.length === 0 && view.status === "unreachable") {
     return (
       <Centered>
-        <CouldNotLoadMessages messages={messages} />
+        <CouldNotLoadMessages messages={messages} inConversation={isConversation(channel)} />
       </Centered>
     );
   }
@@ -92,9 +103,11 @@ function Centered({ children }: { children: ReactNode }) {
 
 function CouldNotLoadMessages({
   messages,
+  inConversation = false,
   quiet = false,
 }: {
   messages: MessagesController;
+  inConversation?: boolean;
   quiet?: boolean;
 }) {
   return (
@@ -105,7 +118,7 @@ function CouldNotLoadMessages({
       <p role={quiet ? "status" : "alert"} className={cn(quiet && "text-muted-foreground")}>
         {quiet
           ? "Zeke could not check for newer messages, so some may be missing."
-          : "Zeke could not load the messages in this channel."}
+          : `Zeke could not load the messages in this ${inConversation ? "conversation" : "channel"}.`}
       </p>
       <Button
         variant="outline"
@@ -299,27 +312,42 @@ function MessageList({
   return (
     <section
       ref={scroller}
-      aria-label={`Messages in #${channel.name}`}
+      aria-label={`Messages in ${placeName(channel, entry.accountId)}`}
       onScroll={onScroll}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto [overflow-anchor:none]"
     >
       {/* `mt-auto` keeps a short history at the bottom, next to the text box. */}
       <div ref={content} className="mt-auto pt-4 pb-4">
         {view.messages.length > 0 || view.status === "loaded" ? (
-          <OlderMessages view={view} channel={channel} onLoad={loadOlder} />
+          <OlderMessages view={view} start={startOf(channel, entry.accountId)} onLoad={loadOlder} />
         ) : null}
         <ol>
-          {layout.map(({ message, startsGroup, dayLabel }) => (
-            <MessageRow
-              key={message.id}
-              text={message.text}
-              authorName={message.author?.name ?? null}
-              sentAt={message.sentAt}
-              startsGroup={startsGroup}
-              dayLabel={dayLabel}
-              onOpenLink={messages.openLink}
-            />
-          ))}
+          {layout.map(({ message, startsGroup, dayLabel }) =>
+            message.event === null ? (
+              <MessageRow
+                key={message.id}
+                text={message.text}
+                authorName={message.author?.name ?? null}
+                sentAt={message.sentAt}
+                startsGroup={startsGroup}
+                dayLabel={dayLabel}
+                onOpenLink={messages.openLink}
+              />
+            ) : (
+              <HistoryLine
+                key={message.id}
+                text={historyLineText({
+                  actorName: message.author?.name ?? null,
+                  actorIsYou: message.isOwn,
+                  people: message.event.people,
+                  viewerId: entry.accountId,
+                  sharedHistory: message.event.sharedHistory,
+                })}
+                sentAt={message.sentAt}
+                dayLabel={dayLabel}
+              />
+            ),
+          )}
           {view.unsent.map((row, index) => (
             <UnsentRow
               key={row.clientMessageId}
@@ -337,21 +365,50 @@ function MessageList({
           ))}
         </ol>
         {view.status === "unreachable" && !offlineLineShown ? (
-          <CouldNotLoadMessages messages={messages} quiet />
+          <CouldNotLoadMessages
+            messages={messages}
+            inConversation={isConversation(channel)}
+            quiet
+          />
         ) : null}
       </div>
     </section>
   );
 }
 
+/**
+ * What the top of the history says once nothing older is left: "This is
+ * the start of #design", or of a conversation, named by its people.
+ */
+function startOf(channel: ChannelEntry, viewerId: string): ReactNode {
+  if (!isConversation(channel)) {
+    return (
+      <>
+        This is the start of <span className="wrap-anywhere">#{channel.name}</span>.
+      </>
+    );
+  }
+  const others = othersIn(channel, viewerId);
+  if (others.length === 0) {
+    return "This is the start of your notes. Only you can see them.";
+  }
+  return (
+    <>
+      This is the start of your conversation with{" "}
+      <span className="wrap-anywhere">{namesInWords(others.map((person) => person.name))}</span>.
+    </>
+  );
+}
+
 /** What sits above the oldest loaded message. */
 function OlderMessages({
   view,
-  channel,
+  start,
   onLoad,
 }: {
   view: ChannelMessagesViewEncoded;
-  channel: ChannelEntry;
+  /** What the top says once nothing older is left (`startOf`). */
+  start: ReactNode;
   onLoad: () => Promise<unknown>;
 }) {
   if (view.olderStatus === "loading") {
@@ -385,11 +442,7 @@ function OlderMessages({
       </div>
     );
   }
-  return (
-    <p className="px-6 pt-2 text-muted-foreground">
-      This is the start of <span className="wrap-anywhere">#{channel.name}</span>.
-    </p>
-  );
+  return <p className="px-6 pt-2 text-muted-foreground">{start}</p>;
 }
 
 /**
@@ -483,6 +536,47 @@ const MessageRow = memo(function MessageRow({
           <MessageText text={text} onOpenLink={onOpenLink} />
         </div>
       </div>
+    </li>
+  );
+});
+
+/**
+ * A conversation's history line: who added whom, and whether the earlier
+ * messages came along, as one quiet centred line, with the day above it
+ * when the day changed. Never drawn as a person's message: no avatar, no
+ * name heading. Memoised on plain values, like {@link MessageRow}.
+ */
+const HistoryLine = memo(function HistoryLine({
+  text,
+  sentAt,
+  dayLabel,
+}: {
+  text: string;
+  sentAt: string;
+  dayLabel: string | null;
+}) {
+  return (
+    <li
+      className={cn(
+        "px-6 [content-visibility:auto]",
+        dayLabel === null
+          ? "[contain-intrinsic-size:auto_42px]"
+          : "[contain-intrinsic-size:auto_82px]",
+      )}
+    >
+      {dayLabel === null ? null : (
+        <h2 className="flex items-center gap-3 pt-6 text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase">
+          <span aria-hidden="true" className="h-px flex-1 bg-muted" />
+          {dayLabel}
+          <span aria-hidden="true" className="h-px flex-1 bg-muted" />
+        </h2>
+      )}
+      <p className="pt-5 text-center text-[13px]/5 text-muted-foreground">
+        {text}{" "}
+        <time dateTime={sentAt} className="text-xs/5">
+          {formatTime(sentAt)}
+        </time>
+      </p>
     </li>
   );
 });

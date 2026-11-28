@@ -59,6 +59,7 @@ const channel = (
   isInChannel: true,
   isCreator: false,
   memberCount: 3,
+  conversation: null,
   ...extra,
 });
 
@@ -82,6 +83,7 @@ const channelsView = (
     viewedChannel: null,
     people: null,
     browse: null,
+    candidates: null,
     ...extra,
   },
   notice,
@@ -162,6 +164,8 @@ describe("The sidebar's channels", () => {
     await user.click(await within(sidebar()).findByRole("button", { name: "Members" }));
     await user.click(within(channelList()).getByRole("button", { name: "design" }));
     expect(zeke.channelCalls).toEqual([
+      // The Members page loads the people the person may message.
+      { name: "loadConversationCandidates", arguments: [adaAccount.id, engineId] },
       { name: "selectChannel", arguments: [adaAccount.id, engineId, design.id] },
     ]);
     expect(await screen.findByRole("heading", { level: 1, name: "design" })).toBeTruthy();
@@ -358,6 +362,7 @@ describe("Create channel", () => {
     await user.click(within(choices).getByRole("radio", { name: /Private/ }));
     await user.click(within(dialog).getByRole("button", { name: "Create" }));
     expect(zeke.channelCalls).toEqual([
+      { name: "loadConversationCandidates", arguments: [adaAccount.id, engineId] },
       { name: "createChannel", arguments: [adaAccount.id, engineId, "big-ideas", "private"] },
     ]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -507,6 +512,8 @@ describe("A channel's people", () => {
     const dialog = await screen.findByRole("dialog", { name: "People in #design" });
     expect(zeke.channelCalls).toEqual([
       { name: "loadChannelPeople", arguments: [adaAccount.id, engineId, design.id] },
+      // For "Message" beside each person, when the window has none yet.
+      { name: "loadConversationCandidates", arguments: [adaAccount.id, engineId] },
     ]);
     expect(zeke.memberCalls).toEqual([{ name: "refreshMembers", arguments: [] }]);
     const list = await within(dialog).findByRole("list", { name: "People in this channel" });
@@ -648,7 +655,10 @@ describe("A channel's people", () => {
     });
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    expect(zeke.channelCalls.map((call) => call.name)).toEqual(["loadChannelPeople"]);
+    expect(zeke.channelCalls.map((call) => call.name)).toEqual([
+      "loadChannelPeople",
+      "loadConversationCandidates",
+    ]);
 
     await user.click(remove);
     confirm = await screen.findByRole("alertdialog", { name: "Remove Grace Hopper from #design?" });

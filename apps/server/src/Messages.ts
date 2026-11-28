@@ -12,6 +12,7 @@ import {
 } from "@zeke/db";
 import {
   type ChannelNotFound,
+  ConversationPersonGone,
   WorkspaceActionNotAllowed,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
@@ -28,6 +29,15 @@ const joinChannelFirst = new WorkspaceActionNotAllowed({
 });
 
 /**
+ * The answer to a message in a one-to-one whose other person is no longer
+ * in the workspace. It says only what the conversation itself shows: that
+ * person is listed as no longer in the workspace.
+ */
+const personGone = new ConversationPersonGone({
+  message: "This person is no longer in the workspace.",
+});
+
+/**
  * Messages in a channel. The routes in `messageRoutes.ts` use this service
  * after `Channels.accessTo`; `Server.ts` picks the implementation, and
  * tests provide their own.
@@ -41,12 +51,14 @@ export class Messages extends Context.Service<
     /**
      * Saves a message, or answers the one this person already sent in this
      * channel with the same `clientMessageId`. Someone who sees the channel
-     * but is not in it gets 403 `WorkspaceActionNotAllowed`.
+     * but is not in it gets 403 `WorkspaceActionNotAllowed`, and a message
+     * in a one-to-one whose other person left the workspace 403
+     * `ConversationPersonGone`.
      */
     readonly send: (
       access: ChannelAccess,
       input: { readonly clientMessageId: string; readonly text: string },
-    ) => Effect.Effect<SentMessage, ChannelWriteFailure>;
+    ) => Effect.Effect<SentMessage, ChannelWriteFailure | ConversationPersonGone>;
 
     /** The page just before sequence `before`, or the newest page. */
     readonly listBefore: (
@@ -60,7 +72,10 @@ export class Messages extends Context.Service<
       input: { readonly after: number; readonly limit: number },
     ) => Effect.Effect<ChannelMessagePage, ChannelNotFound | WorkspacesUnavailable>;
 
-    /** The latest sequence of each channel the member is in. */
+    /**
+     * The latest sequence of each channel the member is in and each
+     * conversation in their list.
+     */
     readonly listSequences: (
       member: WorkspaceMember,
     ) => Effect.Effect<ReadonlyArray<ChannelSequenceOfMember>, WorkspacesUnavailable>;
@@ -92,6 +107,7 @@ export class Messages extends Context.Service<
           Effect.catchTags({
             ...channelFailures,
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
+            ConversationPersonGone: () => Effect.fail(personGone),
           }),
         ),
 

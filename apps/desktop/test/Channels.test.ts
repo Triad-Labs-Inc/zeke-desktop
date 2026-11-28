@@ -122,7 +122,11 @@ const holdAnswer = (world: TestWorld, path: string) => {
   return { release: () => release.resolve(), held: () => held };
 };
 
-const namesOf = (view: ChannelsView) => view.workspace?.channels.map((channel) => channel.name);
+/** The names of the person's channels, leaving out their conversations (see `titlesOf`). */
+const namesOf = (view: ChannelsView) =>
+  view.workspace?.channels
+    .filter((channel) => channel.conversation === null)
+    .map((channel) => channel.name);
 
 const selectedNameOf = (view: ChannelsView) =>
   view.workspace?.channels.find((channel) => channel.id === view.workspace?.selectedChannelId)
@@ -517,7 +521,7 @@ describe("Channel actions", () => {
           }),
         channelsWorld,
       );
-      assert.strictEqual(view.notice, notices.channelGone("plans"));
+      assert.strictEqual(view.notice, notices.channelGone({ kind: "channel", name: "#plans" }));
       assert.deepStrictEqual(namesOf(view), ["general", "design"]);
       assert.strictEqual(selectedNameOf(view), "general");
     }),
@@ -880,7 +884,7 @@ describe("Viewing a channel without joining it", () => {
       );
       assert.isNull(view.workspace?.viewedChannel);
       assert.strictEqual(selectedNameOf(view), "general");
-      assert.strictEqual(view.notice, notices.channelGone("lounge"));
+      assert.strictEqual(view.notice, notices.channelGone({ kind: "channel", name: "#lounge" }));
     }),
   );
 });

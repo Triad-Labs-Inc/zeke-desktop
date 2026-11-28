@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { Channel, Message, WorkspaceView } from "@zeke/shared";
+import type { ChannelView, Message, WorkspaceView } from "@zeke/shared";
 import { DateTime, Effect, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import {
@@ -56,8 +56,7 @@ const uuid = (sequence: number) => `30000000-0000-4000-8000-${String(sequence).p
 
 const workspace = (id: string, name: string): WorkspaceView => ({ id, name, role: "member" });
 
-const channel = (id: string, name: string): Channel => ({
-  _tag: "Channel",
+const channel = (id: string, name: string): ChannelView => ({
   id,
   name,
   visibility: "public",
@@ -65,6 +64,7 @@ const channel = (id: string, name: string): Channel => ({
   isInChannel: true,
   isCreator: false,
   memberCount: 3,
+  conversation: null,
 });
 
 /** Ada's unsent message number `sequence` in `channelId`. */
@@ -95,9 +95,13 @@ const savedCopy = (entry: UnsentMessage, sequence: number, author = entry.accoun
   author: { _tag: "Person", userId: author, name: "Someone", image: null },
   text: entry.text,
   createdAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 12, 0, sequence)),
+  event: null,
 });
 
 const textsOf = (queue: ReadonlyArray<UnsentMessage>) => queue.map((entry) => entry.text);
+
+const statusesOf = (queue: ReadonlyArray<UnsentMessage>) =>
+  queue.map((entry) => `${entry.status} ${entry.problem}`);
 
 /** The cache files in the folder, side files and files moved to deletion left out. */
 const liveFilesOf = (folder: string) =>
@@ -144,10 +148,12 @@ const seed = (cache: Cache["Service"]) =>
       workspace(engine, "Analytical Engine"),
       workspace(compilers, "Compilers"),
     ]);
-    yield* cache.saveChannels(ada, engine, [
-      channel(generalId, "general"),
-      channel(designId, "design"),
-    ]);
+    yield* cache.saveChannels(
+      ada,
+      engine,
+      [channel(generalId, "general"), channel(designId, "design")],
+      [],
+    );
   });
 
 /** The queue as it is on the disk, read straight from the file, in order. */
@@ -275,7 +281,7 @@ describe("the send queue", () => {
           yield* cache.queueUnsent(unsent(3, generalId, compilers));
           // Removed from a channel, a workspace gone, a list without them.
           yield* cache.forgetChannel({ accountId: ada, workspaceId: engine, channelId: designId });
-          yield* cache.keepOnlyChannels(ada, engine, [], 0);
+          yield* cache.keepOnlyChannels(ada, engine, [], [], 0);
           yield* cache.forgetWorkspace(ada, compilers);
           yield* cache.saveWorkspaces(ada, []);
           return yield* cache.unsentMessages(ada);
@@ -285,6 +291,33 @@ describe("the send queue", () => {
       assert.strictEqual(countCachedRows(folder, ada, "workspaces"), 0);
       assert.strictEqual(countCachedRows(folder, ada, "unsent_messages"), 3);
     }),
+  );
+
+  it.effect(
+    "keeps a conversation's messages waiting when a list leaves it out but names it unlisted",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const [afterList, afterSequences, afterLost] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            // `designId` stands for a conversation hidden on another computer.
+            yield* cache.queueUnsent(unsent(1, designId));
+            yield* cache.saveChannels(ada, engine, [channel(generalId, "general")], [designId]);
+            const listed = yield* cache.unsentMessages(ada);
+            // No list saved since: these answers count.
+            const saves = yield* cache.channelSaves(ada, engine);
+            yield* cache.keepOnlyChannels(ada, engine, [generalId], [designId], saves);
+            const sequenced = yield* cache.unsentMessages(ada);
+            // Neither listed nor unlisted: lost for the person.
+            yield* cache.keepOnlyChannels(ada, engine, [generalId], [], saves);
+            return [listed, sequenced, yield* cache.unsentMessages(ada)] as const;
+          }),
+        );
+        assert.deepStrictEqual(statusesOf(afterList), ["waiting null"]);
+        assert.deepStrictEqual(statusesOf(afterSequences), ["waiting null"]);
+        assert.deepStrictEqual(statusesOf(afterLost), ["not-sent gone"]);
+      }),
   );
 
   it.effect("deletes a channel's or a workspace's messages when the person leaves it", () =>
@@ -733,6 +766,8 @@ describe("the queue and the account's files", () => {
       raw.exec(`
         ALTER TABLE unsent_messages DROP COLUMN workspace_name;
         ALTER TABLE unsent_messages DROP COLUMN channel_name;
+        ALTER TABLE channels DROP COLUMN conversation;
+        ALTER TABLE messages DROP COLUMN event;
         PRAGMA user_version = 2;
       `);
       raw.close();
@@ -765,6 +800,75 @@ describe("the queue and the account's files", () => {
       database.close();
       assert.strictEqual(version, cacheLayoutVersion);
     }),
+  );
+
+  it.effect(
+    "brings a file of layout 3 up to date, keeping its queue, its channels and its messages",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(
+              { accountId: ada, workspaceId: engine, channelId: generalId },
+              [savedCopy(unsent(7), 1, "someone"), savedCopy(unsent(8), 2, "someone")],
+            );
+            yield* cache.queueUnsent(unsent(1));
+            yield* cache.queueUnsent(unsent(2, designId));
+          }),
+        );
+        // Layout 3 had no conversations and no history lines.
+        const filePath = path.join(folder, cacheFileName(ada));
+        const raw = new DatabaseSync(filePath);
+        raw.exec(`
+          ALTER TABLE channels DROP COLUMN conversation;
+          ALTER TABLE messages DROP COLUMN event;
+          PRAGMA user_version = 3;
+        `);
+        raw.close();
+        assert.deepStrictEqual(
+          readUnsentFrom(filePath, ada).map((entry) => entry.text),
+          ["Unsent 1", "Unsent 2"],
+        );
+        const [channels, messages, queue] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            return [
+              yield* cache.channels(ada, engine),
+              yield* cache.newestMessages(
+                { accountId: ada, workspaceId: engine, channelId: generalId },
+                10,
+              ),
+              yield* cache.unsentMessages(ada),
+            ] as const;
+          }),
+        );
+        assert.deepStrictEqual(
+          channels.map((entry) => [entry.name, entry.conversation]),
+          [
+            ["general", null],
+            ["design", null],
+          ],
+        );
+        assert.deepStrictEqual(
+          messages.map((entry) => [entry.sequence, entry.event]),
+          [
+            [1, null],
+            [2, null],
+          ],
+        );
+        assert.deepStrictEqual(
+          queue.map((entry) => [entry.text, entry.channelId, entry.status]),
+          [
+            ["Unsent 1", generalId, "waiting"],
+            ["Unsent 2", designId, "waiting"],
+          ],
+        );
+        const database = new DatabaseSync(filePath);
+        const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
+        database.close();
+        assert.strictEqual(version, cacheLayoutVersion);
+      }),
   );
 });
 
@@ -1294,7 +1398,7 @@ describe("the queue's pure rules", () => {
       unsent(5, generalId, compilers),
     ];
     expect(
-      withChannelList(queue, engine, new Set([designId])).map(
+      withChannelList(queue, engine, new Set([designId]), new Set()).map(
         (entry) => `${entry.status} ${entry.problem}`,
       ),
     ).toEqual([
@@ -1304,6 +1408,20 @@ describe("the queue's pure rules", () => {
       "not-sent not-in-channel",
       "waiting null",
     ]);
-    expect(withChannelList([unsent(1)], engine, new Set([generalId]))).toEqual([unsent(1)]);
+    expect(withChannelList([unsent(1)], engine, new Set([generalId]), new Set())).toEqual([
+      unsent(1),
+    ]);
+  });
+
+  it("leaves the messages of a conversation out of the list but reachable as they are", () => {
+    // `designId` stands for a conversation the person hid: unlisted, not lost.
+    const queue = [unsent(1, designId), { ...unsent(2, designId), ...gone }, unsent(3)];
+    const next = withChannelList(queue, engine, new Set([generalId]), new Set([designId]));
+    expect(next.map((entry) => `${entry.status} ${entry.problem}`)).toEqual([
+      "waiting null",
+      "not-sent gone",
+      "waiting null",
+    ]);
+    expect(next).toBe(queue);
   });
 });

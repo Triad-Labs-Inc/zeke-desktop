@@ -62,6 +62,18 @@ export const ChannelVisibility = Schema.Literals(["public", "private"]);
 export type ChannelVisibility = typeof ChannelVisibility.Type;
 
 /**
+ * What a channel row is: a named `channel`, or a `conversation` (direct
+ * messages), which has no name and a fixed set of people. A conversation
+ * runs on the same channel and message machinery, so sending, history and
+ * live notices work the same for both. The same list as `channelKinds` and
+ * the `channels` CHECK in `packages/db/src/schema.ts`; change all three
+ * together.
+ */
+export const ChannelKind = Schema.Literals(["channel", "conversation"]);
+
+export type ChannelKind = typeof ChannelKind.Type;
+
+/**
  * A channel as the signed-in person sees it. With their workspace role,
  * these are the inputs the channel functions in `workspacePermissions.ts`
  * need, so the window can choose its buttons from this alone.
@@ -83,16 +95,77 @@ export const Channel = Schema.TaggedStruct("Channel", {
 export type Channel = typeof Channel.Type;
 
 /**
+ * One person of a conversation, with the name and picture their account has
+ * now. `isInWorkspace` is `false` once they left or were removed from the
+ * workspace (or their guest access ended): they stay in the conversation's
+ * people, so the others still see who it was with.
+ */
+export const ConversationPerson = Schema.Struct({
+  userId: Schema.String,
+  name: Schema.String,
+  image: Schema.NullOr(Schema.String),
+  isInWorkspace: Schema.Boolean,
+});
+
+export type ConversationPerson = typeof ConversationPerson.Type;
+
+/**
+ * A conversation as one of its people sees it. `people` is all of them, the
+ * signed-in person included, so a person's notes (their conversation with
+ * only themselves) has exactly one. Its id is a channel id: its messages
+ * are read and sent with the channel message paths.
+ */
+export const Conversation = Schema.TaggedStruct("Conversation", {
+  id: ChannelId,
+  people: Schema.Array(ConversationPerson),
+  /** When its newest entry was saved, or `null` while it has none. */
+  lastEntryAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  /**
+   * Whether it is the signed-in person's notes. The server decides it from
+   * the set of people the conversation was made for, never from how many
+   * `people` it lists: a one-to-one whose other account was deleted lists
+   * one person and is still not notes.
+   */
+  isNotes: Schema.Boolean,
+});
+
+export type Conversation = typeof Conversation.Type;
+
+/**
  * `GET /api/workspaces/<id>/channels`: the channels the signed-in person is
- * in, "general" first, then by name. `GET …/public-channels` answers the same
- * shape with every public channel, by name, whether they are in it or not.
- * Joining and leaving answer the person's channels after the change.
+ * in, "general" first, then by name, and the conversations in their list:
+ * their notes first, then by newest entry. Joining and leaving a channel
+ * answer the same after the change.
+ *
+ * A conversation shows in the list when it is the person's notes, or when
+ * it has an entry newer than the person last hid it (one someone else
+ * opened shows with its first message). Whoever starts or opens one sees
+ * it at once, even while it is empty.
+ *
+ * `unlistedConversationIds` are the conversations with an entry that the
+ * person can reach now and the list leaves out (in practice, the ones they
+ * hid): out of the list, but not lost, so the desktop app keeps their
+ * unsent messages waiting, and sending one brings the conversation back.
+ * An empty one is never named, so this stays as bounded as the list.
  */
 export const ChannelList = Schema.TaggedStruct("ChannelList", {
   channels: Schema.Array(Channel),
+  conversations: Schema.Array(Conversation),
+  unlistedConversationIds: Schema.Array(ChannelId),
 });
 
 export type ChannelList = typeof ChannelList.Type;
+
+/**
+ * `GET /api/workspaces/<id>/public-channels`: every public channel, by
+ * name, whether the person is in it or not. Its own Schema, without
+ * conversations, so browsing can never carry one.
+ */
+export const PublicChannelList = Schema.TaggedStruct("PublicChannelList", {
+  channels: Schema.Array(Channel),
+});
+
+export type PublicChannelList = typeof PublicChannelList.Type;
 
 /**
  * A person in a channel. `role` is their role in the workspace. Guests
@@ -158,3 +231,15 @@ export class ChannelNameTaken extends Schema.TaggedError<
   ChannelNameTaken,
   { readonly brand: unique symbol }
 >()("ChannelNameTaken", { message: Schema.String }) {}
+
+/**
+ * A new message in a one-to-one whose other person is no longer an active
+ * member of the workspace. The server answers 403, a tag of its own so the
+ * desktop app tells it from "join this channel" by the answer alone. It
+ * says only what the conversation already shows: that person is listed as
+ * no longer in the workspace.
+ */
+export class ConversationPersonGone extends Schema.TaggedError<
+  ConversationPersonGone,
+  { readonly brand: unique symbol }
+>()("ConversationPersonGone", { message: Schema.String }) {}

@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./channelNames": "./src/channelNames.ts",
+    "./conversationTitles": "./src/conversationTitles.ts",
     "./desktopInvites": "./src/desktopInvites.ts",
     "./desktopSignIn": "./src/desktopSignIn.ts",
     "./messageLinks": "./src/messageLinks.ts",

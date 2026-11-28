@@ -2,6 +2,7 @@ import type { WorkspaceOfMember } from "@zeke/db";
 import {
   ChannelNameTaken,
   ChannelNotFound,
+  ConversationPersonGone,
   InvalidWorkspaceRequest,
   InviteNotFound,
   MemberNotFound,
@@ -140,6 +141,7 @@ const routeFailures = [
   routeFailure(InviteNotFound, refusalStatuses.InviteNotFound),
   routeFailure(ChannelNotFound, refusalStatuses.ChannelNotFound),
   routeFailure(ChannelNameTaken, refusalStatuses.ChannelNameTaken),
+  routeFailure(ConversationPersonGone, refusalStatuses.ConversationPersonGone),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

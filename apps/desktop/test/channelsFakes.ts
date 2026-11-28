@@ -1,18 +1,25 @@
 import {
   AddChannelMemberRequest,
+  AddConversationPeopleRequest,
+  canAddPeopleToConversation,
   canAddToChannel,
   canBrowseChannels,
+  canConverse,
   canCreateChannels,
+  canHideConversation,
   canJoinChannel,
   canLeaveChannel,
   canRemoveFromChannel,
   canRenameChannel,
   canSeeChannel,
+  type ChannelKind,
   type ChannelsView,
   type ChannelVisibility,
+  type ConversationHistory,
   CreateChannelRequest,
   isAlwaysInGeneral,
   RenameChannelRequest,
+  StartConversationRequest,
 } from "@zeke/shared";
 import { Effect, Layer, Option, Schema } from "effect";
 import { ChannelSelectionFile } from "../src/main/channels/ChannelSelectionFile.ts";
@@ -41,18 +48,73 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * in `packages/db/src/channels.ts`): sign-in, membership, the channel
  * check, the body, then the role. Also stand-ins for the channels' window
  * and selection file.
+ *
+ * Conversations too (`apps/server/src/conversationRoutes.ts`): a
+ * conversation is a channel of the kind `conversation` with a fixed set of
+ * `people`, listed for a person by the server's rule (`isListedFor`): their
+ * notes, or a latest sequence above where they hid it. Each member gets
+ * their notes the first time their list is asked for. The rules refuse
+ * with the server's own sentences.
  */
 
 /** A channel on the fake server, with the ids of the people in it. */
 export interface FakeChannel {
   readonly id: string;
   readonly workspaceId: string;
+  readonly kind: ChannelKind;
   name: string;
   readonly visibility: ChannelVisibility;
   readonly isGeneral: boolean;
   readonly createdBy: string | null;
   readonly members: Set<string>;
+  /** A conversation's fixed set of people, in the server's order; empty for a channel. */
+  readonly people: ReadonlyArray<TestUser>;
+  /**
+   * A conversation's entry for each person: -1 once they opened it, the
+   * latest sequence when they hid it, 0 (absent) otherwise.
+   */
+  readonly hiddenAfter: Map<string, number>;
+  /** When it was made, on the fake server's clock of writes (`ChannelMessageHooks.tick`). */
+  readonly createdAt: number;
 }
+
+/**
+ * What the message routes (`messagesFakes.ts`) tell the channel routes,
+ * which come first: a channel's latest sequence and newest entry, and
+ * what adding people to a conversation writes (the history lines, and the
+ * copied history). Until they are installed, nothing has messages.
+ */
+export interface ChannelMessageHooks {
+  latestOf(channelId: string): number;
+  lastEntryAtOf(channelId: string): string | null;
+  /** When the channel's newest message was saved, on the clock of `tick`, or -1 for none. */
+  newestPostOf(channelId: string): number;
+  /** The fake server's clock of writes: one more for every channel or message made. */
+  tick(): number;
+  peopleAdded(input: {
+    readonly from: FakeChannel;
+    readonly to: FakeChannel;
+    readonly actor: TestUser;
+    readonly added: ReadonlyArray<TestUser>;
+    readonly history: ConversationHistory;
+  }): void;
+}
+
+/** The sentences of the server's conversation rules (`apps/server/src/Conversations.ts`). */
+export const conversationSentences = {
+  notAllowed: "You can't start a conversation with these people.",
+  notesAreYours: "Your notes are only for you. Start a new message to include other people.",
+  notesStayListed: "Your notes can't be hidden.",
+  personLeft: "This person is no longer in the workspace.",
+} as const;
+
+const refusedWith = (message: string) => json(403, { _tag: "WorkspaceActionNotAllowed", message });
+
+/** The refusal of a conversation's set of people (see `setOf` below). */
+const refusalOf = (refused: "member-not-found" | "not-allowed") =>
+  refused === "member-not-found"
+    ? notFound("MemberNotFound")
+    : refusedWith(conversationSentences.notAllowed);
 
 const notAllowed = () => json(403, { _tag: "WorkspaceActionNotAllowed", message: "No." });
 const badRequest = () => json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
@@ -71,6 +133,19 @@ const decodeBody = <A>(schema: Schema.Decoder<A>, body: string | undefined) =>
  */
 export const installChannelRoutes = (server: FakeServer) => {
   const channels: Array<FakeChannel> = [];
+  let clock = 0;
+  const hooks: ChannelMessageHooks = {
+    latestOf: () => 0,
+    lastEntryAtOf: () => null,
+    newestPostOf: () => -1,
+    tick: () => {
+      clock += 1;
+      return clock;
+    },
+    peopleAdded: () => {},
+  };
+
+  const nextId = () => `20000000-0000-4000-8000-${String(channels.length + 1).padStart(12, "0")}`;
 
   const addChannel = (
     workspaceId: string,
@@ -80,17 +155,143 @@ export const installChannelRoutes = (server: FakeServer) => {
     createdBy: TestUser | null = members[0] ?? null,
   ) => {
     const channel: FakeChannel = {
-      id: `20000000-0000-4000-8000-${String(channels.length + 1).padStart(12, "0")}`,
+      id: nextId(),
       workspaceId,
+      kind: "channel",
       name,
       visibility,
       isGeneral: name === "general",
       createdBy: createdBy?.id ?? null,
       members: new Set(members.map((member) => member.id)),
+      people: [],
+      hiddenAfter: new Map(),
+      createdAt: hooks.tick(),
     };
     channels.push(channel);
     return channel;
   };
+
+  /** The conversation of exactly `people` in the workspace, if there is one. */
+  const conversationWith = (workspaceId: string, people: ReadonlyArray<string>) => {
+    const wanted = new Set(people);
+    return channels.find(
+      (channel) =>
+        channel.workspaceId === workspaceId &&
+        channel.kind === "conversation" &&
+        channel.people.length === wanted.size &&
+        channel.people.every((person) => wanted.has(person.id)),
+    );
+  };
+
+  /**
+   * The conversation of `people` (the person who starts it first), made
+   * now unless it exists. `openedBy` sees it in their list at once.
+   */
+  const addConversation = (
+    workspaceId: string,
+    people: ReadonlyArray<TestUser>,
+    openedBy: TestUser | null = people[0] ?? null,
+  ) => {
+    const existing = conversationWith(
+      workspaceId,
+      people.map((person) => person.id),
+    );
+    const conversation: FakeChannel = existing ?? {
+      id: nextId(),
+      workspaceId,
+      kind: "conversation",
+      name: "",
+      visibility: "private",
+      isGeneral: false,
+      createdBy: people[0]?.id ?? null,
+      members: new Set(people.map((person) => person.id)),
+      people,
+      hiddenAfter: new Map(),
+      createdAt: hooks.tick(),
+    };
+    if (existing === undefined) {
+      channels.push(conversation);
+    }
+    if (openedBy !== null) {
+      conversation.hiddenAfter.set(openedBy.id, -1);
+    }
+    return { conversation, created: existing === undefined };
+  };
+
+  /** The person's notes in the workspace, made on first use, as the server's backfill does. */
+  const notesOf = (workspace: FakeWorkspace, userId: string) => {
+    const person = workspace.people.get(userId);
+    return person === undefined
+      ? undefined
+      : addConversation(workspace.id, [person], null).conversation;
+  };
+
+  /** Whether the server lists `conversation` for `userId` (`conversationLists.ts`). */
+  const isListedFor = (conversation: FakeChannel, userId: string) =>
+    conversation.members.has(userId) &&
+    (conversation.people.length === 1 ||
+      hooks.latestOf(conversation.id) > (conversation.hiddenAfter.get(userId) ?? 0));
+
+  /** When a conversation's newest entry was saved, or when it was made while it has none. */
+  const activityOf = (conversation: FakeChannel) => {
+    const newest = hooks.newestPostOf(conversation.id);
+    return newest === -1 ? conversation.createdAt : newest;
+  };
+
+  /** The person's conversations in the server's list order: notes first, then newest entry first. */
+  const conversationsFor = (workspace: FakeWorkspace, userId: string) => {
+    notesOf(workspace, userId);
+    return channels
+      .filter(
+        (channel) =>
+          channel.workspaceId === workspace.id &&
+          channel.kind === "conversation" &&
+          isListedFor(channel, userId),
+      )
+      .toSorted(
+        (left, right) =>
+          Number(right.people.length === 1) - Number(left.people.length === 1) ||
+          activityOf(right) - activityOf(left),
+      );
+  };
+
+  /** Whether `conversation` is `userId`'s notes: its set of people is only them. */
+  const isNotesOf = (conversation: FakeChannel, userId: string) =>
+    conversation.people.length === 1 && conversation.people[0]?.id === userId;
+
+  const conversationView = (
+    workspace: FakeWorkspace,
+    conversation: FakeChannel,
+    viewerId: string,
+  ) => ({
+    _tag: "Conversation",
+    id: conversation.id,
+    people: conversation.people.map((person) => ({
+      userId: person.id,
+      name: person.name,
+      image: null,
+      isInWorkspace: isActiveMember(workspace, person.id),
+    })),
+    lastEntryAt: hooks.lastEntryAtOf(conversation.id),
+    isNotes: isNotesOf(conversation, viewerId),
+  });
+
+  /**
+   * The conversations with an entry that `userId` can reach and their list
+   * leaves out (`listUnlistedConversationIds`).
+   */
+  const unlistedFor = (workspace: FakeWorkspace, userId: string) =>
+    channels
+      .filter(
+        (channel) =>
+          channel.workspaceId === workspace.id &&
+          channel.kind === "conversation" &&
+          channel.members.has(userId) &&
+          hooks.latestOf(channel.id) > 0 &&
+          !isListedFor(channel, userId),
+      )
+      .map((channel) => channel.id)
+      .toSorted();
 
   /** The workspace's "general", made on first use, with everyone who is always in it. */
   const generalOf = (workspace: FakeWorkspace) => {
@@ -103,9 +304,12 @@ export const installChannelRoutes = (server: FakeServer) => {
     return general;
   };
 
+  /** The workspace's channels of the kind `channel`. */
   const channelsOf = (workspace: FakeWorkspace) => {
     generalOf(workspace);
-    return channels.filter((channel) => channel.workspaceId === workspace.id);
+    return channels.filter(
+      (channel) => channel.workspaceId === workspace.id && channel.kind === "channel",
+    );
   };
 
   const channelView = (workspace: FakeWorkspace, channel: FakeChannel, userId: string) => ({
@@ -129,7 +333,160 @@ export const installChannelRoutes = (server: FakeServer) => {
       .filter((channel) => channel.members.has(userId))
       .toSorted(inOrder)
       .map((channel) => channelView(workspace, channel, userId)),
+    conversations: conversationsFor(workspace, userId).map((conversation) =>
+      conversationView(workspace, conversation, userId),
+    ),
+    unlistedConversationIds: unlistedFor(workspace, userId),
   });
+
+  /** The channels and conversations `GET channel-sequences` lists for `userId`. */
+  const listedFor = (workspace: FakeWorkspace, userId: string) => [
+    ...channelsOf(workspace).filter((channel) => channel.members.has(userId)),
+    ...conversationsFor(workspace, userId),
+  ];
+
+  /**
+   * The set of a request, with the actor first, as the server decides it
+   * (`conversations.ts`): a conversation of the set that the actor can
+   * reach opens whatever the rules say now; otherwise someone named who is
+   * not an active member is `member-not-found`, and a set the rule refuses
+   * `not-allowed`.
+   */
+  const setOf = (
+    workspace: FakeWorkspace,
+    actor: TestUser,
+    userIds: ReadonlyArray<string>,
+  ): ReadonlyArray<TestUser> | "member-not-found" | "not-allowed" => {
+    const existing = conversationWith(workspace.id, [
+      actor.id,
+      ...userIds.filter((userId) => userId !== actor.id),
+    ]);
+    if (existing?.members.has(actor.id) === true) {
+      return [actor, ...existing.people.filter((person) => person.id !== actor.id)];
+    }
+    const people = [actor];
+    for (const userId of userIds) {
+      const person = workspace.people.get(userId);
+      if (userId === actor.id || person === undefined || !isActiveMember(workspace, userId)) {
+        return "member-not-found";
+      }
+      people.push(person);
+    }
+    const allowed = canConverse(
+      people.map((person) => ({
+        userId: person.id,
+        role: workspace.roles.get(person.id) ?? "guest",
+        channelIds: channelsOf(workspace)
+          .filter((channel) => channel.members.has(person.id))
+          .map((channel) => channel.id),
+      })),
+    );
+    return allowed ? people : "not-allowed";
+  };
+
+  const conversationRoute = (
+    method: string,
+    workspace: FakeWorkspace,
+    actor: TestUser,
+    segments: ReadonlyArray<string>,
+    body: string | undefined,
+    saysJson: boolean,
+  ): Response => {
+    const [collection, item, action] = segments;
+    if (collection === "conversation-candidates" && item === undefined && method === "GET") {
+      // Whoever the person may start a one-to-one with, by the same rule.
+      return json(200, {
+        _tag: "ConversationCandidateList",
+        people: [...workspace.people.values()]
+          .filter(
+            (person) =>
+              person.id !== actor.id &&
+              isActiveMember(workspace, person.id) &&
+              typeof setOf(workspace, actor, [person.id]) !== "string",
+          )
+          .toSorted((left, right) => left.name.localeCompare(right.name))
+          .map((person) => ({
+            _tag: "ConversationCandidate",
+            userId: person.id,
+            name: person.name,
+            email: person.email,
+            image: null,
+            role: workspace.roles.get(person.id),
+          })),
+      });
+    }
+    if (collection !== "conversations" || method !== "POST") {
+      return new Response("Not found", { status: 404 });
+    }
+    if (item === undefined || (item === "find" && action === undefined)) {
+      const request = saysJson ? decodeBody(StartConversationRequest, body) : Option.none();
+      if (Option.isNone(request)) return badRequest();
+      const people = setOf(workspace, actor, request.value.userIds);
+      if (typeof people === "string") return refusalOf(people);
+      if (item === "find") {
+        const found = conversationWith(
+          workspace.id,
+          people.map((person) => person.id),
+        );
+        return json(200, {
+          _tag: "FoundConversation",
+          conversation: found === undefined ? null : conversationView(workspace, found, actor.id),
+        });
+      }
+      const opened = addConversation(workspace.id, people, actor);
+      return json(200, {
+        _tag: "OpenedConversation",
+        conversation: conversationView(workspace, opened.conversation, actor.id),
+        created: opened.created,
+      });
+    }
+    const conversation = channels.find(
+      (candidate) =>
+        candidate.id === decodeURIComponent(item) &&
+        candidate.workspaceId === workspace.id &&
+        candidate.kind === "conversation" &&
+        candidate.members.has(actor.id),
+    );
+    if (conversation === undefined) return notFound("ChannelNotFound");
+    if (action === "hide") {
+      if (!saysJson) return badRequest();
+      if (!canHideConversation({ isNotes: isNotesOf(conversation, actor.id) })) {
+        return refusedWith(conversationSentences.notesStayListed);
+      }
+      conversation.hiddenAfter.set(actor.id, hooks.latestOf(conversation.id));
+      return json(200, { _tag: "ConversationHidden" });
+    }
+    if (action === "people") {
+      const request = saysJson ? decodeBody(AddConversationPeopleRequest, body) : Option.none();
+      if (Option.isNone(request)) return badRequest();
+      if (!canAddPeopleToConversation({ isNotes: isNotesOf(conversation, actor.id) })) {
+        return refusedWith(conversationSentences.notesAreYours);
+      }
+      const others = conversation.people
+        .filter((person) => person.id !== actor.id)
+        .map((person) => person.id);
+      const people = setOf(workspace, actor, [...new Set([...others, ...request.value.userIds])]);
+      if (typeof people === "string") return refusalOf(people);
+      const opened = addConversation(workspace.id, people, actor);
+      if (opened.created) {
+        hooks.peopleAdded({
+          from: conversation,
+          to: opened.conversation,
+          actor,
+          added: people.filter(
+            (person) => !conversation.people.some((existing) => existing.id === person.id),
+          ),
+          history: request.value.history,
+        });
+      }
+      return json(200, {
+        _tag: "OpenedConversation",
+        conversation: conversationView(workspace, opened.conversation, actor.id),
+        created: opened.created,
+      });
+    }
+    return new Response("Not found", { status: 404 });
+  };
 
   const memberList = (workspace: FakeWorkspace, channel: FakeChannel) => ({
     _tag: "ChannelMemberList",
@@ -165,12 +522,15 @@ export const installChannelRoutes = (server: FakeServer) => {
     if (collection === "public-channels" && rawChannelId === undefined && method === "GET") {
       if (!canBrowseChannels(role)) return notAllowed();
       return json(200, {
-        _tag: "ChannelList",
+        _tag: "PublicChannelList",
         channels: channelsOf(workspace)
           .filter((channel) => channel.visibility === "public")
           .toSorted((left, right) => left.name.localeCompare(right.name))
           .map((channel) => channelView(workspace, channel, actor.id)),
       });
+    }
+    if (collection === "conversations" || collection === "conversation-candidates") {
+      return conversationRoute(method, workspace, actor, segments, body, saysJson);
     }
     if (collection !== "channels") return new Response("Not found", { status: 404 });
     if (rawChannelId === undefined) {
@@ -187,8 +547,9 @@ export const installChannelRoutes = (server: FakeServer) => {
     }
 
     // The channel check: one answer for every channel the person may not see.
-    const channel = channelsOf(workspace).find(
-      (candidate) => candidate.id === decodeURIComponent(rawChannelId),
+    const channel = channels.find(
+      (candidate) =>
+        candidate.workspaceId === workspace.id && candidate.id === decodeURIComponent(rawChannelId),
     );
     const isInChannel = channel?.members.has(actor.id) ?? false;
     if (
@@ -198,11 +559,16 @@ export const installChannelRoutes = (server: FakeServer) => {
       return notFound("ChannelNotFound");
     }
     const person = { role, isInChannel, isCreator: channel.createdBy === actor.id };
+    // The channel actions answer 403 to someone in a conversation.
+    if (channel.kind === "conversation" && !(item === "members" && method === "GET")) {
+      return notAllowed();
+    }
 
     if (item === undefined && method === "PATCH") {
       const request = saysJson ? decodeBody(RenameChannelRequest, body) : Option.none();
       if (Option.isNone(request)) return badRequest();
-      if (!canRenameChannel({ actor: person, isGeneral: channel.isGeneral })) return notAllowed();
+      if (!canRenameChannel({ kind: "channel", actor: person, isGeneral: channel.isGeneral }))
+        return notAllowed();
       if (isNameTaken(workspace, request.value.name, channel)) return nameTaken();
       channel.name = request.value.name;
       return json(200, channelView(workspace, channel, actor.id));
@@ -210,12 +576,16 @@ export const installChannelRoutes = (server: FakeServer) => {
     if ((item === "join" || item === "leave") && method === "POST") {
       if (!saysJson) return badRequest();
       if (item === "join") {
-        if (!isInChannel && !canJoinChannel({ role, visibility: channel.visibility })) {
+        if (
+          !isInChannel &&
+          !canJoinChannel({ kind: "channel", role, visibility: channel.visibility })
+        ) {
           return notAllowed();
         }
         channel.members.add(actor.id);
       } else {
-        if (!canLeaveChannel(channel)) return notAllowed();
+        if (!canLeaveChannel({ kind: "channel", isGeneral: channel.isGeneral }))
+          return notAllowed();
         channel.members.delete(actor.id);
       }
       return json(200, channelList(workspace, actor.id));
@@ -230,7 +600,7 @@ export const installChannelRoutes = (server: FakeServer) => {
         if (targetRole === undefined || !isActiveMember(workspace, targetId)) {
           return notFound("MemberNotFound");
         }
-        if (!canAddToChannel({ actor: person, targetRole })) return notAllowed();
+        if (!canAddToChannel({ kind: "channel", actor: person, targetRole })) return notAllowed();
         channel.members.add(targetId);
         return json(200, memberList(workspace, channel));
       }
@@ -244,6 +614,7 @@ export const installChannelRoutes = (server: FakeServer) => {
       }
       if (
         !canRemoveFromChannel({
+          kind: "channel",
           actor: { ...person, userId: actor.id },
           target: { userId: targetId, role: targetRole },
           isGeneral: channel.isGeneral,
@@ -260,9 +631,10 @@ export const installChannelRoutes = (server: FakeServer) => {
   const answering = server.answer;
   server.answer = async (input, init) => {
     const url = requestUrl(input);
-    const match = /^\/api\/workspaces\/([^/]+)\/((?:public-)?channels(?:\/.*)?)$/.exec(
-      url.pathname,
-    );
+    const match =
+      /^\/api\/workspaces\/([^/]+)\/((?:public-channels|channels|conversations|conversation-candidates)(?:\/.*)?)$/.exec(
+        url.pathname,
+      );
     if (match === null) {
       return answering(input, init);
     }
@@ -293,7 +665,17 @@ export const installChannelRoutes = (server: FakeServer) => {
     );
   };
 
-  return { channels, addChannel, generalOf };
+  return {
+    channels,
+    addChannel,
+    addConversation,
+    generalOf,
+    notesOf,
+    isListedFor,
+    listedFor,
+    unlistedFor,
+    hooks,
+  };
 };
 
 /** An in-memory channel selection file. */

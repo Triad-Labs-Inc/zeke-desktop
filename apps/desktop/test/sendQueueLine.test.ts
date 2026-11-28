@@ -137,6 +137,9 @@ describe("the line about the send queue", () => {
     expect(queueFullLine({ scope: "channel", count: 100 })).toBe(
       "100 messages in this channel have not been sent yet. Wait for them to send, or delete some that were not sent.",
     );
+    expect(queueFullLine({ scope: "channel", count: 100 }, true)).toBe(
+      "100 messages in this conversation have not been sent yet. Wait for them to send, or delete some that were not sent.",
+    );
     expect(queueFullLine({ scope: "account", count: 500 })).toBe(
       "500 of your messages have not been sent yet. Wait for them to send, or delete some that were not sent.",
     );
