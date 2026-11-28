@@ -1,5 +1,6 @@
-import { localServerOrigin, serverOriginProblem } from "@zeke/shared";
-import { Config, Schema } from "effect";
+import { localServerOrigin, productionServerOrigin, serverOriginProblem } from "@zeke/shared";
+import { Config, Effect, Schema } from "effect";
+import type { ConnectedDatabaseKind } from "./serverDatabase.ts";
 
 /**
  * The address people's browsers and the desktop app reach this server at:
@@ -12,8 +13,12 @@ import { Config, Schema } from "effect";
  * the address registered with Google and the default public origin. To
  * reach it from another computer through a tunnel, start it with
  * `ZEKE_PUBLIC_URL` set to the tunnel's address (see
- * `docs/operations/two-computer-test.md`). Only the Worker with a database
- * reads it, so a deployed stage needs nothing.
+ * `docs/operations/two-computer-test.md`). Only the local Worker reads it.
+ *
+ * The `prod` Worker's public origin is `productionServerOrigin`, fixed in
+ * code: it never reads `ZEKE_PUBLIC_URL`, so a value left in the Stack's
+ * secrets or the shell cannot move production to another address or back
+ * to `localhost`. A stage without a database has no public origin.
  */
 
 /** The name of the setting that overrides `localServerOrigin`. */
@@ -34,7 +39,7 @@ export const PublicOrigin = Schema.String.check(
 );
 
 /**
- * The public origin from `ZEKE_PUBLIC_URL`, or `localServerOrigin` when it
+ * The local Worker's public origin: `ZEKE_PUBLIC_URL`, or `localServerOrigin` when it
  * is not set. A value that is set but not an origin fails the start with the
  * sentence from {@link publicOriginProblem}.
  *
@@ -43,6 +48,12 @@ export const PublicOrigin = Schema.String.check(
  * or the shell environment. When it is not set, nothing is bound and the
  * running Worker falls back to the same default.
  */
-export const readPublicOrigin = Config.schema(PublicOrigin, publicUrlConfigName).pipe(
+const readLocalPublicOrigin = Config.schema(PublicOrigin, publicUrlConfigName).pipe(
   Config.withDefault(localServerOrigin),
 );
+
+/** The public origin of a Worker with a database of `kind`. */
+export const readPublicOrigin = (
+  kind: ConnectedDatabaseKind,
+): Effect.Effect<string, Config.ConfigError> =>
+  kind === "production" ? Effect.succeed(productionServerOrigin) : readLocalPublicOrigin;

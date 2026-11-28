@@ -31,7 +31,7 @@ export class NotSignedIn extends Schema.TaggedError<
 
 /**
  * The server cannot check sign-in: it has no database (a deployed stage
- * before launch), or its database failed. The server answers 503. This says
+ * other than `prod`), or its database failed. The server answers 503. This says
  * nothing about the token, so the desktop app must keep it.
  */
 export class SignInUnavailable extends Schema.TaggedError<

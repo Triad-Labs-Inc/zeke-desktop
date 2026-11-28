@@ -1,7 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
-import { localServerOrigin } from "@zeke/shared";
+import { localServerOrigin, productionServerOrigin } from "@zeke/shared";
 import { ConfigProvider, Effect } from "effect";
 import { publicOriginProblem, publicUrlConfigName, readPublicOrigin } from "../src/publicOrigin.ts";
+import type { ConnectedDatabaseKind } from "../src/serverDatabase.ts";
 
 describe("publicOriginProblem", () => {
   it("accepts an https origin, and http only on this machine", () => {
@@ -36,8 +37,13 @@ describe("publicOriginProblem", () => {
 });
 
 // As Alchemy reads the shell: an empty value counts as set.
-const readWith = (env: Record<string, string>) =>
-  readPublicOrigin.parse(ConfigProvider.fromEnv({ env, preserveEmptyStrings: true }));
+const readWith = (env: Record<string, string>, kind: ConnectedDatabaseKind = "local") =>
+  readPublicOrigin(kind).pipe(
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromEnv({ env, preserveEmptyStrings: true }),
+    ),
+  );
 
 describe("readPublicOrigin", () => {
   it.effect("defaults to the local address when the setting is absent", () =>
@@ -58,6 +64,19 @@ describe("readPublicOrigin", () => {
       for (const value of ["https://zeke.example/", "http://zeke.example", ""]) {
         const error = yield* Effect.flip(readWith({ [publicUrlConfigName]: value }));
         assert.include(String(error), publicUrlConfigName, value);
+      }
+    }),
+  );
+
+  it.effect("gives production its fixed address, whatever the setting says", () =>
+    Effect.gen(function* () {
+      for (const env of [
+        {},
+        { [publicUrlConfigName]: localServerOrigin },
+        { [publicUrlConfigName]: "https://zeke-test.trycloudflare.com" },
+        { [publicUrlConfigName]: "not an origin" },
+      ]) {
+        assert.strictEqual(yield* readWith(env, "production"), productionServerOrigin);
       }
     }),
   );

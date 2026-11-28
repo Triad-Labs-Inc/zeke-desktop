@@ -61,7 +61,8 @@ The build order is the `desktop` issues on the
 - **Jev**: the small model on OpenRouter that decides whether and how an agent
   replies.
 - **stage**: one separate deployed copy of the Alchemy Stack, such as `prod`
-  or a pull request preview.
+  or a pull request preview. Only `prod` has a database and an address of
+  its own, `https://work.zeke.so`.
 
 ## How it works
 
@@ -78,10 +79,13 @@ workspace holding everyone's WebSocket, which tells the connected apps "this
 channel has a new message"; the apps fetch it through the Worker. Queues and
 Workflows carry Slack sync, notifications and Jev decisions. Files live in R2.
 
-Before launch the only database is Postgres 18 in Docker, which the Worker
-reaches under `alchemy dev` through the Hyperdrive resource's `dev` origin. A
-deployed stage has no database and reports `database: "none"` from `/health`.
-PlanetScale Postgres behind Hyperdrive arrives at launch (issue #10).
+Under `alchemy dev` the database is Postgres 18 in Docker, which the Worker
+reaches through the Hyperdrive resource's `dev` origin. The deployed `prod`
+stage uses PlanetScale Postgres through Hyperdrive, and Alchemy applies the
+migrations on deploy. Any other deployed stage has no database and reports
+`database: "none"` from `/health`. One decision, `serverDatabase.ts`, says
+which kind of database a Worker gets. `prod` deploys only from the Deploy
+production workflow; see `docs/operations/production-deploy.md`.
 
 Better Auth answers who a person is. Our own tables answer which workspaces
 they belong to and what they may do there.
@@ -150,6 +154,11 @@ A pnpm workspace run by Turborepo.
   `src/liveRoutes.ts` are the Worker's side. `checks/liveCheck.ts` proves it against `pnpm alchemy dev`
   (`docs/operations/live-check.md`). See "Live delivery on the server"
   below.
+- The server's database, in `apps/server/src`: `serverDatabase.ts`, which
+  kind a Worker gets and how it connects in each phase;
+  `DatabaseHyperdrive.ts`, the Hyperdrive connection;
+  `productionDatabase.ts`, PlanetScale; `productionDomain.ts`, the public
+  address. See "The production stage" below.
 - `packages/shared`: the event Schemas both apps import, and the permission
   table (`workspacePermissions.ts`) that the server, `@zeke/db` and the
   window share. Files with a lowercase name and no Effect import, such as
@@ -334,14 +343,15 @@ which hands a browser sign-in to the desktop app.
 - The code the page hands to the desktop app is the whole value of the
   plugin's cookie (base64url of `{identifier, state}`). The plugin's docs name
   the 32-character identifier inside it, which the server rejects.
-- Only the local Worker under `alchemy dev` has sign-in: it binds
-  `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` and uses
-  `http://localhost:1337` as its address, the one registered with Google.
-  Open the page on `localhost`, not `127.0.0.1`. `ZEKE_PUBLIC_URL` replaces
-  that address, for reaching the Worker through a tunnel (see "Invites and
-  roles on the server"). A deployed stage has no
-  database, binds no secret and answers every sign-in route with 503 until
-  issue #10.
+- Only a Worker with a database has sign-in: the local one under
+  `alchemy dev` and the `prod` one. It binds `BETTER_AUTH_SECRET`,
+  `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` from Infisical (`dev` or
+  `prod`). The local Worker uses `http://localhost:1337` as its address, the
+  one registered with Google. Open the page on `localhost`, not
+  `127.0.0.1`. `ZEKE_PUBLIC_URL` replaces that address, for reaching the
+  Worker through a tunnel (see "Invites and roles on the server"). Any
+  other deployed stage has no database, binds no secret and answers every
+  sign-in route with 503.
 - Tests create users and sessions through Better Auth's internal adapter, in
   test code only (`apps/server/test/testBetterAuth.ts`). Shipped code has no
   sign-in path besides Google, not even behind a development flag.
@@ -402,8 +412,10 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   (`src/invitePage`) posts it to `/api/invites/preview` and opens the app at
   `<scheme>://invite#code=<code>`, choosing the scheme as the sign-in page
   does.
-- The public origin is `ZEKE_PUBLIC_URL`, default `http://localhost:1337`
-  (`src/publicOrigin.ts`), read only by the Worker with a database. It is
+- The local Worker's public origin is `ZEKE_PUBLIC_URL`, default
+  `http://localhost:1337` (`src/publicOrigin.ts`); the `prod` Worker's is
+  `productionServerOrigin` from `@zeke/shared`, and it never reads
+  `ZEKE_PUBLIC_URL`. It is
   Better Auth's `baseURL` and the origin of invite links. Better Auth trusts
   only that origin, so while it is set, open the sign-in page on it, not on
   `localhost`. See `docs/operations/two-computer-test.md`.
@@ -642,6 +654,40 @@ touching either side.
   (`ownSignals.ts`). Do not re-send them on a timer of their own: each
   wakes a hibernating room.
 
+### The production stage
+
+`prod` is the stage at `https://work.zeke.so` (`productionServerOrigin`, the
+only place the address is written). It deploys only from the Deploy
+production workflow, a plan run then a deploy run of the same commit, as
+the header of `.github/workflows/deploy-production.yml` and
+`docs/operations/production-deploy.md` (with the costs and credentials)
+explain. The traps:
+
+- The database kind travels from the plan to the running Worker in the
+  binding `ZEKE_SERVER_DATABASE`, never in a `Config`: Config values also
+  come from the shell and the Stack's secrets, so a stray setting could
+  give a Worker a database or move production to `localhost`.
+- Only the `prod` deploy declares PlanetScale resources, so `alchemy dev`
+  and other stages never ask for PlanetScale credentials (providers
+  resolve them on first use). `productionDatabase.ts` is loaded only by
+  the `import()` in the planning code of `connectServerDatabase`
+  (`serverDatabase.ts`), which the Worker's bundle drops, so PlanetScale's
+  code stays out of it: import the file from nowhere else in the Worker.
+- Alchemy applies `packages/db/migrations` on every `prod` deploy, each
+  migration in its own transaction, before the Worker is uploaded. Never
+  edit or delete an applied migration: the deploy refuses. Every
+  migration must also work with the Worker before it, since a rollback
+  brings older code over the newer schema. Why the Worker waits is beside
+  the `ZEKE_DEPLOYED_AFTER_MIGRATION` binding in `connectServerDatabase`.
+- The server's database role reads and writes all data
+  (`pg_read_all_data`, `pg_write_all_data`) and cannot change the schema.
+  A migration that creates anything those roles do not cover (a function
+  with `SECURITY DEFINER`, an extension) needs a decision first.
+  Hyperdrive caching is off: Postgres is the source of truth for
+  permission checks and read-after-write.
+- Changing the database's region, replicas or CPU architecture replaces
+  it, which `RemovalPolicy.protect()` and deletion protection refuse.
+
 ### Sign-in in the desktop app
 
 The main process starts a sign-in, opens the server's sign-in page in the
@@ -691,7 +737,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   It must pass the server's own rule for `ZEKE_PUBLIC_URL`
   (`packages/shared/src/serverOrigins.ts`); a value that does not leaves the
   app with no server and a notice saying why, never with `localhost` in its
-  place. An installed build ignores it and has no server until issue #10.
+  place. An installed build ignores it and has no server yet: point it at
+  `productionServerOrigin` once production answers.
   `serverAddress.ts` is the one place that decides. The address never comes
   from the window, a link or pasted text.
 - `accounts.json`, `workspace-selection.json`, `channel-selection.json`
@@ -1222,9 +1269,13 @@ Ask before breaking one of these.
 
 ## Not yet tested
 
-One part of the stack has not run yet: the database on a deployed stage
-(PlanetScale Postgres through Hyperdrive, issue #10). If it fails, stop and
-bring the user the choice of a fallback.
+The `prod` stage has never been deployed: PlanetScale Postgres through
+Hyperdrive, its address through Cloudflare for SaaS, and the Deploy
+production workflow have run nowhere. Only the committed migrations under
+Alchemy's migration runner have, on an empty local Postgres
+(`packages/db/test/alchemyMigrations.test.ts`). If the first deploy fails
+at the database, stop and bring the user the choice of a fallback. The
+`docs/operations/production-deploy.md` warning lists what is unconfirmed.
 
 UI SDK components (button, dialog, tooltip) were proven on 2026-11-26 in the
 built window under its Content Security Policy, in Chromium, in light and

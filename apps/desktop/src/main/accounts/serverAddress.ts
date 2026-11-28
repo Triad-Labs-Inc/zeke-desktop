@@ -16,9 +16,11 @@ import { createHash } from "node:crypto";
  *   A value that does not is not replaced by `localhost`: the app then
  *   talks to no server and says why, so nobody signs in to a server they
  *   did not mean.
- * - An installed build has no server before launch: no deployed stage has
- *   a database until issue #10. Set its address here then; until that,
- *   the app says it has no server to sign in to. It ignores the setting.
+ * - An installed build has no server yet. Once the production server
+ *   answers, set its address here to `productionServerOrigin` from
+ *   `@zeke/shared` (see `docs/operations/production-deploy.md`); until
+ *   then, the app says it has no server to sign in to. It ignores the
+ *   setting.
  *
  * It also decides where the run keeps its saved sign-ins and remembered
  * selection ({@link ServerChoice.storageFolder}), so a session token is

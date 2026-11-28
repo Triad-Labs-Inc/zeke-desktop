@@ -1,6 +1,6 @@
-# The local Postgres for development and tests. Deployed stages have no
-# database before launch; they get PlanetScale Postgres behind Hyperdrive then
-# (issue #10).
+# The local Postgres for development and tests. The deployed `prod` stage
+# uses PlanetScale Postgres behind Hyperdrive instead
+# (docs/operations/production-deploy.md); other deployed stages have none.
 #
 # Start: pnpm db:up    Stop: pnpm db:down (keeps the data volume)
 #

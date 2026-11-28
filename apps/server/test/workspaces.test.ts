@@ -326,7 +326,7 @@ describe("workspace routes without a usable session", () => {
 
   it.effect("answer 503 SignInUnavailable on a server without sign-in", () =>
     Effect.gen(function* () {
-      // A deployed stage before launch: no database, so no sign-in either.
+      // A deployed stage other than `prod`: no database, so no sign-in either.
       const fetch = makeTestFetch(Auth.unavailable);
       for (const [path, init] of everyRoute(crypto.randomUUID())) {
         const response = yield* fetch(path, init);
