@@ -229,3 +229,23 @@ export const knowledgeAfterThreadPage = (
   }
   return undefined;
 };
+
+/**
+ * The replies to `parentId` among `messages` that lie in the span the
+ * thread is known for, `[from, to]` (`knownFrom` and the run's `last`),
+ * by sequence: what a page or a stretch adds to a thread, the same in the
+ * state and in the cache.
+ */
+export const repliesInSpan = (
+  messages: ReadonlyArray<Message>,
+  parentId: string,
+  span: SequenceSpan,
+): ReadonlyArray<Message> =>
+  messages
+    .filter(
+      (message) =>
+        message.reply?.parentMessageId === parentId &&
+        message.sequence >= span.first &&
+        message.sequence <= span.last,
+    )
+    .toSorted((left, right) => left.sequence - right.sequence);

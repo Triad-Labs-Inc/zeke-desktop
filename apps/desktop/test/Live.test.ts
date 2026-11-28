@@ -1318,6 +1318,54 @@ describe("What the app tells the room", () => {
     }),
   );
 
+  it.effect("stops typing only for the text box it was said for", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine, general } = adaWorld();
+      const parentMessageId = crypto.randomUUID();
+      const socket = yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          yield* live.reportTyping(ada.id, engine, general.id, parentMessageId, true);
+          // The channel's own box emptied says nothing of the thread's.
+          yield* live.reportTyping(ada.id, engine, general.id, null, false);
+          yield* live.reportTyping(ada.id, engine, general.id, parentMessageId, false);
+          return room.openSockets(engine)[0];
+        }),
+      );
+      assert.deepStrictEqual(clientMessagesOn(socket), [
+        { _tag: "ThreadTyping", channelId: general.id, parentMessageId, typing: true },
+        { _tag: "ThreadTyping", channelId: general.id, parentMessageId, typing: false },
+      ]);
+    }),
+  );
+
+  it.effect("says the person stopped typing in a thread once it closes, however it closed", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine, general } = adaWorld();
+      const first = crypto.randomUUID();
+      const second = crypto.randomUUID();
+      const socket = yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          yield* messages.openThread(ada.id, engine, general.id, first);
+          yield* live.reportTyping(ada.id, engine, general.id, first, true);
+          // Another thread opens in its place.
+          yield* messages.openThread(ada.id, engine, general.id, second);
+          yield* advance(1000);
+          yield* live.reportTyping(ada.id, engine, general.id, second, true);
+          // Closed without sending.
+          yield* messages.closeThread(ada.id, engine, general.id);
+          return room.openSockets(engine)[0];
+        }),
+      );
+      assert.deepStrictEqual(clientMessagesOn(socket), [
+        { _tag: "ThreadTyping", channelId: general.id, parentMessageId: first, typing: true },
+        { _tag: "ThreadTyping", channelId: general.id, parentMessageId: first, typing: false },
+        { _tag: "ThreadTyping", channelId: general.id, parentMessageId: second, typing: true },
+        { _tag: "ThreadTyping", channelId: general.id, parentMessageId: second, typing: false },
+      ]);
+    }),
+  );
+
   it.effect("says the person stopped typing when the channel on screen changes", () =>
     Effect.gen(function* () {
       const { world, liveWorld, room, engine, general, plans } = adaWorld();

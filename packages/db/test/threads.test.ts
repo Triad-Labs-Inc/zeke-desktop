@@ -1,8 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
-import { conversationHistoryCopyLimit } from "@zeke/shared";
+import { conversationHistoryCopyLimit, excerptOf, MessageId } from "@zeke/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { Effect } from "effect";
-import { drizzleOf } from "../src/Database.ts";
+import { Effect, Schema } from "effect";
+import { drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
 import {
   addChannelMember,
   addConversationPeople,
@@ -192,6 +192,7 @@ describe("sending a reply", () => {
             parentMessageId: parent.message.id,
             parentSequence: 1,
             parentExcerpt: "the parent",
+            parentExcerptCut: false,
             alsoInChannel: false,
             thread: { replyCount: 1, lastReplyAt: first.message.createdAt, lastReplySequence: 2 },
           });
@@ -525,48 +526,113 @@ describe("the channel's pages", () => {
   );
 
   it.live(
-    "use the partial index for the main list and the thread index for a thread",
+    "can read the main list through the partial index and a thread through the thread index",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const parent = yield* team.send(team.member, team.generalId, "parent");
+          const rows = (channelId: string, count: number, parentMessageId?: string) =>
+            insertMessagesForTests({
+              workspaceId: team.workspaceId,
+              channelId,
+              authorUserId: team.member,
+              count,
+              ...(parentMessageId === undefined ? {} : { parentMessageId }),
+            });
+          // The thread is a small part of the channel, and the channel's
+          // newest rows are mostly another thread's plain replies.
+          yield* rows(team.generalId, 300, parent.message.id);
+          yield* rows(team.generalId, 2_000);
+          const busy = yield* team.send(team.member, team.generalId, "busy parent");
+          yield* rows(team.generalId, 1_000, busy.message.id);
+          // Other channels and another workspace hold rows of both kinds too.
+          const other = yield* team.channel(team.member, "other", "public");
+          const otherParent = yield* team.send(team.member, other, "other parent");
+          yield* rows(other, 500, otherParent.message.id);
+          yield* rows(other, 500);
+          const otherTeam = yield* makeTeam;
+          const farParent = yield* otherTeam.send(otherTeam.member, otherTeam.generalId, "far");
           yield* insertMessagesForTests({
-            workspaceId: team.workspaceId,
-            channelId: team.generalId,
-            authorUserId: team.member,
-            count: 2_000,
-            parentMessageId: parent.message.id,
+            workspaceId: otherTeam.workspaceId,
+            channelId: otherTeam.generalId,
+            authorUserId: otherTeam.member,
+            count: 500,
+            parentMessageId: farParent.message.id,
           });
           const drizzle = drizzleOf(yield* Database);
+          // Statistics fresh for this fixture, whatever other tests wrote.
           yield* drizzle.execute(sql`analyze messages`);
           const access = yield* team.accessOf(team.member, team.generalId);
-          const plan = (query: { getSQL: () => ReturnType<typeof sql> }) =>
-            Effect.map(drizzle.execute(sql`explain (format json) ${query.getSQL()}`), (result) =>
-              JSON.stringify(result.rows),
-            );
-          for (const before of [undefined, 1_000]) {
-            const mainPlan = yield* plan(
-              pageQuery(drizzle, access, {
-                filter: mainListPageFilter({ before, latestSequence: 2_001 }),
-                order: "descending",
-                limit: 50,
-              }),
-            );
-            assert.include(mainPlan, "messages_main_list_idx", `main list before ${before}`);
-            const threadPlan = yield* plan(
-              pageQuery(drizzle, access, {
-                filter: threadPageFilter({
-                  parentMessageId: parent.message.id,
-                  before,
-                  latestSequence: 2_001,
-                }),
-                order: "descending",
-                limit: 50,
-              }),
-            );
-            assert.include(threadPlan, "messages_thread_idx", `thread before ${before}`);
+          const latestSequence = 3_302;
+          // Inside a transaction that allows index scans only, so the plan
+          // cannot fall back to reading the table and sorting it when the
+          // statistics guess a handful of rows: it shows which index serves
+          // each page, and Postgres uses a partial index only when the
+          // query's condition implies the index's.
+          const plans = yield* inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              yield* tx.execute(sql`set local enable_seqscan = off`);
+              yield* tx.execute(sql`set local enable_bitmapscan = off`);
+              const plan = (query: { getSQL: () => ReturnType<typeof sql> }) =>
+                Effect.map(tx.execute(sql`explain (format json) ${query.getSQL()}`), (result) =>
+                  JSON.stringify(result.rows),
+                );
+              const found: Array<{ readonly name: string; readonly plan: string }> = [];
+              for (const before of [undefined, 1_000]) {
+                found.push({
+                  name: `main list before ${before}`,
+                  plan: yield* plan(
+                    pageQuery(tx, access, {
+                      filter: mainListPageFilter({ before, latestSequence }),
+                      order: "descending",
+                      limit: 50,
+                    }),
+                  ),
+                });
+                found.push({
+                  name: `thread before ${before}`,
+                  plan: yield* plan(
+                    pageQuery(tx, access, {
+                      filter: threadPageFilter({
+                        parentMessageId: parent.message.id,
+                        before,
+                        latestSequence,
+                      }),
+                      order: "descending",
+                      limit: 50,
+                    }),
+                  ),
+                });
+              }
+              return found;
+            }).pipe(Effect.mapError(toDatabaseError)),
+          );
+          for (const { name, plan } of plans) {
+            const index = name.startsWith("main")
+              ? "messages_main_list_idx"
+              : "messages_thread_idx";
+            assert.include(plan, `"Index Name":"${index}"`, name);
+            // Not the channel's index with a filter, which walks past every
+            // row the page leaves out.
+            assert.notInclude(plan, `"Index Name":"messages_channel_id_sequence_key"`, name);
           }
+          // The pages read what they should.
+          const page = yield* team.mainList(team.member, team.generalId, undefined, 50);
+          assert.deepStrictEqual(
+            sequencesOf(page.messages),
+            Array.from({ length: 50 }, (_, index) => 2_253 + index),
+          );
+          assert.strictEqual(page.latestSequence, latestSequence);
+          assert.isTrue(page.hasMore);
+          const thread = yield* team.thread(team.member, team.generalId, parent.message.id, {
+            limit: 50,
+          });
+          assert.deepStrictEqual(
+            sequencesOf(thread.replies),
+            Array.from({ length: 50 }, (_, index) => 252 + index),
+          );
+          assert.strictEqual(thread.replies[0]?.reply?.parentExcerptCut, false);
         }),
       ),
     30_000,
@@ -721,23 +787,29 @@ describe("listThreadReplies", () => {
 
 describe("the excerpt", () => {
   it.live(
-    "is the first 80 characters, never half of one",
+    "is the first 80 characters, never half of one, and says whether it was cut",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
           const team = yield* makeTeam;
           const texts = [
-            ["short", "short"],
-            ["x".repeat(100), "x".repeat(80)],
-            [`${"a".repeat(79)}😀bcd`, `${"a".repeat(79)}😀`],
-            ["😀".repeat(100), "😀".repeat(80)],
+            ["short", "short", false],
+            ["x".repeat(100), "x".repeat(80), true],
+            ["x".repeat(80), "x".repeat(80), false],
+            ["x".repeat(81), "x".repeat(80), true],
+            [`${"a".repeat(79)}😀bcd`, `${"a".repeat(79)}😀`, true],
+            ["😀".repeat(80), "😀".repeat(80), false],
+            ["😀".repeat(100), "😀".repeat(80), true],
           ] as const;
-          for (const [text, excerpt] of texts) {
+          for (const [text, excerpt, cut] of texts) {
             const parent = yield* team.send(team.member, team.generalId, text);
             const reply = yield* team.send(team.member, team.generalId, "reply", {
               parentMessageId: parent.message.id,
             });
             assert.strictEqual(reply.message.reply?.parentExcerpt, excerpt);
+            assert.strictEqual(reply.message.reply?.parentExcerptCut, cut, text);
+            // The shared cut agrees with Postgres'.
+            assert.deepStrictEqual(excerptOf(text), { excerpt, cut });
           }
         }),
       ),
@@ -935,6 +1007,12 @@ describe("copying a history with threads", () => {
           const [copiedParent] = (yield* team.feed(team.member, copied.conversation.id, 0, 1))
             .messages;
           assert.strictEqual(copiedParent?.thread?.replyCount, conversationHistoryCopyLimit - 1);
+          // The copies' ids are UUIDs as the wire checks them, replies and parents alike.
+          const copiedPage = yield* team.feed(team.member, copied.conversation.id, 0, 3);
+          for (const message of copiedPage.messages) {
+            assert.isTrue(Schema.is(MessageId)(message.id), message.id);
+            assert.isTrue(Schema.is(MessageId)(message.reply?.parentMessageId ?? message.id));
+          }
         }),
       ),
     60_000,

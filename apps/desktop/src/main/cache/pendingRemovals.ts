@@ -3,7 +3,10 @@ import type { CacheDatabase } from "./cacheDatabase.ts";
 /**
  * The removals `Cache.ts` could not do yet (a busy file, a full disk),
  * remembered for the run, per account: reads leave out what they name,
- * and every call on the account's file does them first (`apply`).
+ * and every call on the account's file does them first (`apply`). The
+ * records are this module's own: `Cache.ts` notes and ends them only
+ * through the operations below, which hold the rules of when a newer list
+ * cancels a removal.
  */
 
 /**
@@ -27,7 +30,7 @@ import type { CacheDatabase } from "./cacheDatabase.ts";
  * move and a restart in that same window, and a message the server saved
  * already is harmless, since the server keeps one per `clientMessageId`.
  */
-export interface PendingRemovals {
+interface PendingRemovals {
   /**
    * The only workspaces to keep: the server's latest list, noted by
    * `saveWorkspaces` before it writes, so a list save that is skipped
@@ -46,29 +49,123 @@ export interface PendingRemovals {
   checkpoint: boolean;
 }
 
+/** What a pending removal does on the account's file. */
+type RemovalsOnFile = Pick<
+  CacheDatabase,
+  "keepOnlyWorkspaces" | "forgetWorkspace" | "forgetChannel" | "keepOnlyChannels"
+>;
+
 /** The pending removals of every account, for the run. */
 export const makePendingRemovals = () => {
   const pending = new Map<string, PendingRemovals>();
 
-  return {
-    /** The account's pending removals, if any. */
-    get: (accountId: string) => pending.get(accountId),
+  /** The account's pending removals, made empty when there were none, to note one in. */
+  const of = (accountId: string): PendingRemovals => {
+    const known = pending.get(accountId);
+    if (known !== undefined) {
+      return known;
+    }
+    const created: PendingRemovals = {
+      keepOnlyWorkspaces: undefined,
+      workspaces: new Set(),
+      channels: new Map(),
+      keepOnly: new Map(),
+      checkpoint: false,
+    };
+    pending.set(accountId, created);
+    return created;
+  };
 
-    /** The account's pending removals, made empty when there were none, to note one in. */
-    of: (accountId: string): PendingRemovals => {
-      const known = pending.get(accountId);
-      if (known !== undefined) {
-        return known;
+  return {
+    /**
+     * Notes the server's latest list of workspaces, `kept`, before it is
+     * saved: a save that is skipped still takes away what it leaves out,
+     * and a workspace it names is the person's again, so a removal still
+     * pending for it is cancelled now, before the write does the pending
+     * removals, or it would take away the history of a workspace the list
+     * confirms.
+     */
+    noteWorkspaceList: (accountId: string, kept: ReadonlySet<string>) => {
+      const removals = of(accountId);
+      removals.keepOnlyWorkspaces = kept;
+      for (const workspaceId of kept) {
+        removals.workspaces.delete(workspaceId);
       }
-      const created: PendingRemovals = {
-        keepOnlyWorkspaces: undefined,
-        workspaces: new Set(),
-        channels: new Map(),
-        keepOnly: new Map(),
-        checkpoint: false,
-      };
-      pending.set(accountId, created);
-      return created;
+    },
+
+    /**
+     * The list `kept` noted by {@link noteWorkspaceList} was saved: a
+     * workspace it names is the person's again, and one it leaves out was
+     * just removed. A list noted by a later save stays: it is newer.
+     */
+    workspaceListSaved: (accountId: string, kept: ReadonlySet<string>) => {
+      const removals = pending.get(accountId);
+      if (removals === undefined) {
+        return;
+      }
+      removals.workspaces.clear();
+      if (removals.keepOnlyWorkspaces === kept) {
+        removals.keepOnlyWorkspaces = undefined;
+      }
+    },
+
+    /** As {@link noteWorkspaceList}, for the list of a workspace's channels. */
+    noteChannelList: (accountId: string, workspaceId: string, kept: ReadonlySet<string>) => {
+      const removals = of(accountId);
+      removals.keepOnly.set(workspaceId, kept);
+      const removedHere = removals.channels.get(workspaceId);
+      for (const channelId of kept) {
+        removedHere?.delete(channelId);
+      }
+      if (removedHere?.size === 0) {
+        removals.channels.delete(workspaceId);
+      }
+    },
+
+    /** As {@link workspaceListSaved}, for the list of a workspace's channels. */
+    channelListSaved: (accountId: string, workspaceId: string, kept: ReadonlySet<string>) => {
+      const removals = pending.get(accountId);
+      if (removals === undefined) {
+        return;
+      }
+      removals.channels.delete(workspaceId);
+      if (removals.keepOnly.get(workspaceId) === kept) {
+        removals.keepOnly.delete(workspaceId);
+      }
+    },
+
+    /** Notes the removal of every channel of the workspace but `kept` (`keepOnlyChannels`). */
+    keepOnlyChannels: (accountId: string, workspaceId: string, kept: ReadonlySet<string>) => {
+      of(accountId).keepOnly.set(workspaceId, kept);
+    },
+
+    /** Notes the removal of a channel. */
+    removeChannel: (accountId: string, workspaceId: string, channelId: string) => {
+      const removals = of(accountId);
+      const channelIds = removals.channels.get(workspaceId) ?? new Set<string>();
+      channelIds.add(channelId);
+      removals.channels.set(workspaceId, channelIds);
+    },
+
+    /** Notes the removal of a workspace. */
+    removeWorkspace: (accountId: string, workspaceId: string) => {
+      of(accountId).workspaces.add(workspaceId);
+    },
+
+    /** Removed rows may still be in the write-ahead log of the account's file: it is to be truncated. */
+    markCheckpointDue: (accountId: string) => {
+      of(accountId).checkpoint = true;
+    },
+
+    /** Whether the account's write-ahead log is to be truncated. */
+    checkpointDue: (accountId: string) => pending.get(accountId)?.checkpoint === true,
+
+    /** The account's write-ahead log was truncated. */
+    checkpointDone: (accountId: string) => {
+      const removals = pending.get(accountId);
+      if (removals !== undefined) {
+        removals.checkpoint = false;
+      }
     },
 
     /** Forgets the account's pending removals: no file holds anything to remove. */
@@ -116,7 +213,7 @@ export const makePendingRemovals = () => {
      * even if a later one throws: its channels' messages then wait to be
      * deleted (see `withFile` in `Cache.ts`).
      */
-    apply: (accountId: string, database: CacheDatabase, outcome: { removed: boolean }) => {
+    apply: (accountId: string, database: RemovalsOnFile, outcome: { removed: boolean }) => {
       const removals = pending.get(accountId);
       if (removals === undefined) {
         return;

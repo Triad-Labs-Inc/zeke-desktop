@@ -9,7 +9,6 @@ import {
   inTransaction,
   jsonColumn,
   numberOf,
-  type Row,
   textOf,
   unusableOnFailure,
 } from "./cacheSql.ts";
@@ -21,7 +20,8 @@ import {
   type SequenceSpan,
   type ThreadStretch,
 } from "./messageRuns.ts";
-import { type UnsentMessage, unsentProblems } from "./unsentMessages.ts";
+import type { UnsentMessage } from "./unsentMessages.ts";
+import { toUnsentMessages, unsentQueueQueryFor } from "./unsentRows.ts";
 
 /**
  * One account's local cache file, through the SQLite built into Electron's
@@ -136,88 +136,6 @@ export const attempt = <A>(work: () => A): Attempt<A> => {
 const decodeWorkspaces = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(WorkspaceView)));
 const decodeChannels = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(ChannelView)));
 const encodeConversation = Schema.encodeSync(ConversationView);
-
-/**
- * The query that reads the queue of a file of layout `version` (2 or
- * more), in the order written. Layout 2 has no names; they read as empty.
- * Before layout 5 no message is a reply.
- */
-const unsentQueueQueryFor = (version: number) => {
-  const names =
-    version < 3 ? "'' AS workspace_name, '' AS channel_name" : "workspace_name, channel_name";
-  const reply =
-    version < 5
-      ? "NULL AS parent_message_id, '' AS parent_excerpt, 0 AS also_in_channel"
-      : "parent_message_id, parent_excerpt, also_in_channel";
-  return `SELECT client_message_id, workspace_id, channel_id, text, status, problem, ${names},
-      ${reply}
-    FROM unsent_messages ORDER BY position`;
-};
-
-/**
- * A queued message's thread from its row: `null` for a message of the
- * channel, or for a row whose thread is not as this app writes it.
- */
-const unsentReplyOf = (row: Row): UnsentMessage["reply"] => {
-  const parentMessageId = row["parent_message_id"];
-  const parentExcerpt = row["parent_excerpt"];
-  const alsoInChannel = row["also_in_channel"];
-  return typeof parentMessageId === "string" &&
-    typeof parentExcerpt === "string" &&
-    (alsoInChannel === 0 || alsoInChannel === 1)
-    ? { parentMessageId, parentExcerpt, alsoInChannel: alsoInChannel === 1 }
-    : null;
-};
-
-/**
- * Rows of the queue as unsent messages of `accountId`. A row that is not
- * as this app writes it (changed by another hand) is left out rather than
- * making the whole file unusable: it could not be sent anyway, and every
- * other row is a message only this computer has. Names no value, so none
- * can reach a log.
- */
-const toUnsentMessages = (
-  rows: ReadonlyArray<Row>,
-  accountId: string,
-): ReadonlyArray<UnsentMessage> =>
-  rows.flatMap((row): ReadonlyArray<UnsentMessage> => {
-    const clientMessageId = row["client_message_id"];
-    const workspaceId = row["workspace_id"];
-    const channelId = row["channel_id"];
-    const text = row["text"];
-    const status = row["status"];
-    const problem = row["problem"];
-    const workspaceName = row["workspace_name"];
-    const channelName = row["channel_name"];
-    if (
-      typeof clientMessageId !== "string" ||
-      typeof workspaceId !== "string" ||
-      typeof channelId !== "string" ||
-      typeof text !== "string" ||
-      (status !== "waiting" && status !== "not-sent") ||
-      // A reply whose thread does not read back could go out as a message of the channel.
-      (row["parent_message_id"] !== null && unsentReplyOf(row) === null)
-    ) {
-      return [];
-    }
-    const knownProblem = unsentProblems.find((candidate) => candidate === problem) ?? null;
-    return [
-      {
-        accountId,
-        workspaceId,
-        channelId,
-        clientMessageId,
-        text,
-        status,
-        // A refused message always says why; one whose reason is not
-        // known reads as "not done".
-        problem: status === "not-sent" ? (knownProblem ?? "not-done") : null,
-        workspaceName: typeof workspaceName === "string" ? workspaceName : "",
-        channelName: typeof channelName === "string" ? channelName : "",
-        reply: unsentReplyOf(row),
-      },
-    ];
-  });
 
 /**
  * Reads only the queue of unsent messages from the file at `filePath`, a
@@ -482,8 +400,9 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     saveUnsent: database.prepare(
       `INSERT INTO unsent_messages
          (client_message_id, workspace_id, channel_id, text, status, problem,
-          workspace_name, channel_name, parent_message_id, parent_excerpt, also_in_channel)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          workspace_name, channel_name, parent_message_id, parent_excerpt, parent_excerpt_cut,
+          also_in_channel)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (client_message_id) DO UPDATE SET
          status = excluded.status, problem = excluded.problem`,
     ),
@@ -512,6 +431,7 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       message.channelName,
       message.reply?.parentMessageId ?? null,
       message.reply?.parentExcerpt ?? "",
+      message.reply?.parentExcerptCut === true ? 1 : 0,
       message.reply?.alsoInChannel === true ? 1 : 0,
     );
   };
@@ -744,10 +664,11 @@ const makeCacheDatabase = (database: DatabaseSync) => {
         const runId =
           change === "replace" && current.span !== undefined ? randomUUID() : current.runId;
         statements.setRun.run(runId, span.first, span.last, channelId);
+        rows.write(runId, span, stretch, messages);
         if (runId !== current.runId) {
+          rows.keepNewerSummaries(current.runId, runId, messages);
           statements.dropRun.run(current.runId);
         }
-        rows.write(runId, span, stretch, messages);
         return change === "replace" ? "replaced" : "merged";
       }),
 
@@ -770,8 +691,8 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     },
 
     /**
-     * Adds a page of a thread that the server answered, when the
-     * channel's cached run holds its parent (see `writeThreadPage` in
+     * Adds a page of a thread that the server answered to the channel's
+     * cached run, its parent with it (see `writeThreadPage` in
      * `cacheMessages.ts`).
      */
     saveThreadPage: (workspaceId: string, channelId: string, page: ThreadStretch) =>

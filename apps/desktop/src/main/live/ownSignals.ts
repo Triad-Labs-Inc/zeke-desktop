@@ -8,6 +8,7 @@ import {
 import { Clock, Effect, FiberHandle, FiberMap, Ref } from "effect";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { Channels } from "../channels/Channels.ts";
+import type { OpenThreadPlace } from "../messages/threadLists.ts";
 import {
   connectionKey,
   isSamePlace,
@@ -273,13 +274,24 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
       yield* restartAwayTimer;
     });
 
+    /** Stops typing where this app last said `true`, unless that is the text box `stillOpen`. */
+    const stopTypingUnlessIn = (stillOpen: (out: TypingOut) => boolean) =>
+      Effect.gen(function* () {
+        const out = (yield* Ref.get(typingOut)).place;
+        if (out !== undefined && !stillOpen(out)) {
+          yield* stopTypingOut;
+        }
+      });
+
     const reportTyping = (key: ChannelKey, parentMessageId: string | null, typing: boolean) =>
       Effect.gen(function* () {
+        const place: TypingOut = { key, channelId: key.channelId, parentMessageId };
         if (!typing) {
-          yield* stopTypingOut;
+          // Only for the text box typing is out for: the other box emptied
+          // says nothing about this one.
+          yield* stopTypingUnlessIn((out) => !isSameTypingOut(out, place));
           return;
         }
-        const place: TypingOut = { key, channelId: key.channelId, parentMessageId };
         const onScreen = yield* channels.onScreen;
         if (onScreen === undefined || !isSameChannel(onScreen, key)) {
           yield* Effect.logWarning(
@@ -313,15 +325,25 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
         viewingTimer,
         Effect.sleep(viewingSettleMillis).pipe(Effect.andThen(syncViewing)),
       );
-      const out = yield* Ref.get(typingOut);
       const onScreen = yield* channels.onScreen;
-      if (
-        out.place !== undefined &&
-        (onScreen === undefined || !isSameChannel(out.place.key, onScreen))
-      ) {
-        yield* stopTypingOut;
-      }
+      yield* stopTypingUnlessIn(
+        (out) => onScreen !== undefined && isSameChannel(out.key, onScreen),
+      );
     });
+
+    /**
+     * The thread open beside the channel on screen changed (`open`, or none):
+     * typing in a thread's text box stops once that thread is no longer
+     * open, however it closed.
+     */
+    const openThreadChanged = (open: OpenThreadPlace | undefined) =>
+      stopTypingUnlessIn(
+        (out) =>
+          out.parentMessageId === null ||
+          (open !== undefined &&
+            isSameChannel(out.key, open.key) &&
+            out.parentMessageId === open.parentMessageId),
+      );
 
     // Opening the app counts as using it.
     yield* restartAwayTimer;
@@ -332,5 +354,6 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
       reportUse,
       reportTyping,
       channelOnScreenChanged,
+      openThreadChanged,
     };
   });

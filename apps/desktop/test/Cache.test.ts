@@ -634,6 +634,7 @@ const scenarioMessage = (channelId: string, s: number): Message =>
           parentMessageId: message(channelId, s - 1).id,
           parentSequence: s - 1,
           parentExcerpt: message(channelId, s - 1).text,
+          parentExcerptCut: false,
           alsoInChannel: false,
           thread: {
             replyCount: 1,
@@ -2001,6 +2002,79 @@ describe("conversations in the cache", () => {
       assert.deepStrictEqual(afterOwn, []);
       assert.strictEqual(inLarger[0]?.clientMessageId, inFirst[0]?.clientMessageId);
       assert.notStrictEqual(inLarger[0]?.id, inFirst[0]?.id);
+    }),
+  );
+
+  it.effect("takes a reply a thread page shows saved out of the queue, waiting or not sent", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const own = { userId: ada, name: "Ada" };
+      const parent = message(generalId, 1);
+      // Ada's reply was saved at 2, but the answer to its send was lost:
+      // it is still queued, waiting, or not sent after unexpected answers.
+      const saved = (sequence: number): Message => ({
+        ...message(generalId, sequence, own),
+        reply: {
+          parentMessageId: parent.id,
+          parentSequence: 1,
+          parentExcerpt: parent.text,
+          parentExcerptCut: false,
+          alsoInChannel: false,
+          thread: {
+            replyCount: sequence - 1,
+            lastReplyAt: message(generalId, sequence).createdAt,
+            lastReplySequence: sequence,
+          },
+        },
+      });
+      const queued = (sequence: number, status: UnsentMessage["status"]): UnsentMessage => ({
+        accountId: ada,
+        workspaceId: engine,
+        channelId: generalId,
+        clientMessageId: saved(sequence).clientMessageId,
+        text: saved(sequence).text,
+        status,
+        problem: status === "waiting" ? null : "not-done",
+        workspaceName: "Analytical Engine",
+        channelName: "general",
+        reply: {
+          parentMessageId: parent.id,
+          parentExcerpt: parent.text,
+          parentExcerptCut: false,
+          alsoInChannel: false,
+        },
+      });
+      const [before, after] = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(generalId), stretchOf([parent]));
+          yield* cache.queueUnsent(queued(2, "waiting"));
+          yield* cache.queueUnsent(queued(3, "not-sent"));
+          const queue = yield* cache.unsentMessages(ada);
+          // The thread opens: its page shows both replies saved.
+          yield* cache.saveThreadPage(keyOf(generalId), {
+            parent: { ...parent, thread: saved(3).reply?.thread ?? null },
+            replies: [saved(2), saved(3)],
+            claim: { first: 2, last: 3 },
+          });
+          return [queue, yield* cache.unsentMessages(ada)] as const;
+        }),
+      );
+      assert.deepStrictEqual(
+        before.map((entry) => entry.status),
+        ["waiting", "not-sent"],
+      );
+      assert.deepStrictEqual(after, []);
+      // Gone from the file too, not only from memory.
+      const raw = rawFile(folder);
+      try {
+        assert.strictEqual(
+          Number(raw.prepare("SELECT count(*) AS n FROM unsent_messages").get()?.["n"]),
+          0,
+        );
+      } finally {
+        raw.close();
+      }
     }),
   );
 

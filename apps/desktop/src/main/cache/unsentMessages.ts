@@ -74,13 +74,15 @@ export const unsentProblems: ReadonlyArray<UnsentProblem> = [
  * What makes a queued message a reply: the thread it was written in, the
  * start of the parent's text then (`parentExcerpt`, for the window to
  * show a queued reply in the main list; empty when the parent was not on
- * this computer), and whether it is to show in the main list too
+ * this computer) and whether that cut the text (`parentExcerptCut`, as
+ * `excerptOf` cuts it), and whether it is to show in the main list too
  * ("Also send to"). Kept on the disk with the message, so it survives a
  * restart.
  */
 export interface UnsentReply {
   readonly parentMessageId: string;
   readonly parentExcerpt: string;
+  readonly parentExcerptCut: boolean;
   readonly alsoInChannel: boolean;
 }
 

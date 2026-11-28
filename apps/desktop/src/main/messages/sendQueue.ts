@@ -365,6 +365,7 @@ const replyView = (entry: UnsentMessage) =>
     : {
         parentMessageId: entry.reply.parentMessageId,
         parentExcerpt: entry.reply.parentExcerpt,
+        parentExcerptCut: entry.reply.parentExcerptCut,
         alsoInChannel: entry.reply.alsoInChannel,
       };
 
@@ -502,12 +503,50 @@ export const isNotSentOutOfList = (entry: UnsentMessage, list: ListOnScreen | un
   entry.workspaceId === list.workspaceId &&
   !list.channelIds.includes(entry.channelId);
 
+/** Whether the "Messages not sent" dialog says why a message it lists was not sent, and offers Try again. */
+export interface NotSentListing {
+  readonly saysWhy: boolean;
+  readonly canTryAgain: boolean;
+}
+
 /**
- * The messages of the accounts `shown` names that no channel on screen
- * can show, for the "Messages not sent" dialog, in the order written:
- * those whose channel or workspace is gone for the person (`isGone`), and
- * those refused in a conversation out of the list on screen
- * ({@link isNotSentOutOfList}), which say why and may be tried again.
+ * Whether the "Messages not sent" dialog lists `entry`, and how: the one
+ * rule for what the dialog shows and what its Delete and Try again may
+ * act on (`Messages.deleteGone`, `Messages.retryUnsent`). `undefined`
+ * for a message only its channel shows. It lists:
+ *
+ * - a message whose channel or workspace is gone for the person
+ *   (`isGone`), with Delete only;
+ * - a reply refused because its thread cannot be replied to, by the
+ *   reason the answer gave (`thread-gone`, `cannot-reply`): the panel of
+ *   a thread that is not found may be nowhere on screen, and the main
+ *   list never shows a plain reply. It says why, with Delete only, since
+ *   sending it again would be refused again;
+ * - a message refused in a conversation out of the list on screen
+ *   ({@link isNotSentOutOfList}), which says why and may be tried again.
+ */
+export const notSentListingOf = (
+  entry: UnsentMessage,
+  list: ListOnScreen | undefined,
+): NotSentListing | undefined => {
+  if (isGone(entry)) {
+    return { saysWhy: false, canTryAgain: false };
+  }
+  if (
+    entry.status === "not-sent" &&
+    (entry.problem === "thread-gone" || entry.problem === "cannot-reply")
+  ) {
+    return { saysWhy: true, canTryAgain: false };
+  }
+  if (isNotSentOutOfList(entry, list)) {
+    return { saysWhy: true, canTryAgain: true };
+  }
+  return undefined;
+};
+
+/**
+ * The messages of the accounts `shown` names that the "Messages not sent"
+ * dialog lists ({@link notSentListingOf}), in the order written.
  */
 export const goneRowsOf = (
   queue: ReadonlyArray<UnsentMessage>,
@@ -515,11 +554,8 @@ export const goneRowsOf = (
   list: ListOnScreen | undefined,
 ): ReadonlyArray<GoneUnsentView> =>
   queue.flatMap((entry) => {
-    if (!shown.has(entry.accountId)) {
-      return [];
-    }
-    const outOfList = isNotSentOutOfList(entry, list);
-    if (!outOfList && !isGone(entry)) {
+    const listing = notSentListingOf(entry, list);
+    if (!shown.has(entry.accountId) || listing === undefined) {
       return [];
     }
     return [
@@ -531,8 +567,8 @@ export const goneRowsOf = (
         channelName: entry.channelName,
         clientMessageId: entry.clientMessageId,
         text: entry.text,
-        problem: outOfList ? problemSentenceFor(entry) : null,
-        canTryAgain: outOfList,
+        problem: listing.saysWhy ? problemSentenceFor(entry) : null,
+        canTryAgain: listing.canTryAgain,
         reply: replyView(entry),
       },
     ];

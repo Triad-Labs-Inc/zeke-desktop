@@ -64,6 +64,7 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
             parentMessageId: message.reply.parentMessageId,
             parentSequence: message.reply.parentSequence,
             parentExcerpt: message.reply.parentExcerpt,
+            parentExcerptCut: message.reply.parentExcerptCut,
             alsoInChannel: message.reply.alsoInChannel,
           },
   });
@@ -72,27 +73,33 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
 const isNewerSummary = (incoming: SummaryViewEncoded | null, known: SummaryViewEncoded | null) =>
   incoming !== null && (known === null || incoming.lastReplySequence > known.lastReplySequence);
 
-/** The newest summary of each thread that `messages` tell of, by its parent's id. */
-export type ThreadSummaries = ReadonlyMap<string, SummaryViewEncoded>;
+/** A thread's newest summary that some messages tell of, with where its parent is. */
+interface ToldSummary {
+  readonly parentSequence: number;
+  readonly summary: SummaryViewEncoded;
+}
+
+/** The newest summary of each thread that some messages tell of, by its parent's id. */
+export type ThreadSummaries = ReadonlyMap<string, ToldSummary>;
 
 /**
  * The newest summary of each thread `messages` tell of: a parent's own,
  * and the one every reply carries of its parent.
  */
 export const summariesIn = (messages: ReadonlyArray<Message>): ThreadSummaries => {
-  const summaries = new Map<string, SummaryViewEncoded>();
-  const note = (parentId: string, summary: ThreadSummary) => {
+  const summaries = new Map<string, ToldSummary>();
+  const note = (parentId: string, parentSequence: number, summary: ThreadSummary) => {
     const view = toSummaryView(summary);
-    if (isNewerSummary(view, summaries.get(parentId) ?? null)) {
-      summaries.set(parentId, view);
+    if (isNewerSummary(view, summaries.get(parentId)?.summary ?? null)) {
+      summaries.set(parentId, { parentSequence, summary: view });
     }
   };
   for (const message of messages) {
     if (message.thread !== null) {
-      note(message.id, message.thread);
+      note(message.id, message.sequence, message.thread);
     }
     if (message.reply !== null) {
-      note(message.reply.parentMessageId, message.reply.thread);
+      note(message.reply.parentMessageId, message.reply.parentSequence, message.reply.thread);
     }
   }
   return summaries;
@@ -103,28 +110,69 @@ export const withNewerSummary = (
   message: MessageViewEncoded,
   summaries: ThreadSummaries,
 ): MessageViewEncoded => {
-  const summary = summaries.get(message.id) ?? null;
+  const summary = summaries.get(message.id)?.summary ?? null;
   return isNewerSummary(summary, message.thread) ? { ...message, thread: summary } : message;
 };
 
+/** The index of the message at `sequence` in `messages`, ordered by sequence; -1 when none is. */
+const indexOfSequence = (messages: ReadonlyArray<MessageViewEncoded>, sequence: number) => {
+  let low = 0;
+  let high = messages.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const found = messages[middle]?.sequence ?? sequence;
+    if (found === sequence) {
+      return middle;
+    }
+    if (found < sequence) {
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return -1;
+};
+
 /**
- * `messages` with the newer summaries of `summaries`, in one pass; the
- * very same list when none is newer, so an unchanged list is not copied.
+ * `messages`, ordered by sequence, with the newer summaries of `summaries`:
+ * each parent is found by its sequence, so the work grows with the
+ * summaries, not with the list. The very same list when none is newer.
  */
 export const withNewerSummaries = (
   messages: ReadonlyArray<MessageViewEncoded>,
   summaries: ThreadSummaries,
 ): ReadonlyArray<MessageViewEncoded> => {
-  if (summaries.size === 0) {
-    return messages;
+  let next: Array<MessageViewEncoded> | undefined;
+  for (const [parentId, { parentSequence, summary }] of summaries) {
+    const index = indexOfSequence(messages, parentSequence);
+    const parent = messages[index];
+    if (parent?.id === parentId && isNewerSummary(summary, parent.thread)) {
+      next ??= [...messages];
+      next[index] = { ...parent, thread: summary };
+    }
   }
-  let changed = false;
-  const next = messages.map((message) => {
-    const updated = withNewerSummary(message, summaries);
-    changed ||= updated !== message;
-    return updated;
+  return next ?? messages;
+};
+
+/**
+ * `incoming`, ordered by sequence and about to replace `known`, with the
+ * newer summary of each message `known` holds too: `incoming` may have
+ * been read before that summary. Each is looked up by its sequence, so
+ * the work grows with `incoming`, a page, not with `known`.
+ */
+export const withSummariesKeptFrom = (
+  incoming: ReadonlyArray<MessageViewEncoded>,
+  known: ReadonlyArray<MessageViewEncoded>,
+): ReadonlyArray<MessageViewEncoded> => {
+  let next: Array<MessageViewEncoded> | undefined;
+  incoming.forEach((message, index) => {
+    const kept = known[indexOfSequence(known, message.sequence)];
+    if (kept?.id === message.id && isNewerSummary(kept.thread, message.thread)) {
+      next ??= [...incoming];
+      next[index] = { ...message, thread: kept.thread };
+    }
   });
-  return changed ? next : messages;
+  return next ?? incoming;
 };
 
 /**

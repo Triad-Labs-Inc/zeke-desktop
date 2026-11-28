@@ -34,21 +34,25 @@ const person = (userId: string, name: string) => ({
   isInWorkspace: true,
 });
 
+const excerpt = (parentExcerpt: string, parentExcerptCut = false) =>
+  threadExcerpt({ parentExcerpt, parentExcerptCut });
+
 describe("the start of the message a reply answers", () => {
   it("collapses whitespace and keeps every character as typed", () => {
-    expect(threadExcerpt("  **Ship**\n\n  <b>it</b>\t? ")).toBe("**Ship** <b>it</b> ?");
-    expect(withExcerpt("replied to a thread", "Ship it?")).toBe("replied to a thread: Ship it?");
-    expect(withExcerpt("replied to a thread", "  ")).toBe("replied to a thread");
+    expect(excerpt("  **Ship**\n\n  <b>it</b>\t? ")).toBe("**Ship** <b>it</b> ?");
+    expect(withExcerpt("replied to a thread", excerpt("Ship it?"))).toBe(
+      "replied to a thread: Ship it?",
+    );
+    expect(withExcerpt("replied to a thread", excerpt("  "))).toBe("replied to a thread");
   });
 
-  it("ends with … when the server cut it, counting characters as the server does", () => {
+  it("ends with … only when the parent's text was cut, whatever the excerpt's length", () => {
     const full = "x".repeat(threadExcerptLength);
-    expect(threadExcerpt(full)).toBe(`${full}…`);
-    expect(threadExcerpt(full.slice(1))).toBe(full.slice(1));
-    // An emoji is one character to the server, two code units here.
-    const emoji = "😀".repeat(threadExcerptLength - 1);
-    expect(threadExcerpt(emoji)).toBe(emoji);
-    expect(threadExcerpt(`${emoji}😀`)).toBe(`${emoji}😀…`);
+    // A parent of exactly the excerpt's length is whole.
+    expect(excerpt(full)).toBe(full);
+    expect(excerpt(full, true)).toBe(`${full}…`);
+    expect(excerpt("short", true)).toBe("short…");
+    expect(excerpt("  ", true)).toBe("");
   });
 });
 

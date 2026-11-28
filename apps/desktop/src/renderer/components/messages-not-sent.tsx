@@ -2,7 +2,7 @@ import type { GoneUnsentView } from "@zeke/shared";
 import { placeOfRememberedName } from "@zeke/shared/conversationTitles";
 import { goneDeleteBatch, messagesCount } from "@zeke/shared/unsentMessages";
 import { useId, useState } from "react";
-import { withExcerpt } from "../lib/threads.ts";
+import { threadExcerpt, withExcerpt } from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { MessageText } from "./message-text.tsx";
 import {
@@ -242,7 +242,7 @@ function NotSentRow({
       <div className="min-w-0 flex-1">
         {row.reply === null ? null : (
           <p className="text-xs/[18px] text-muted-foreground wrap-anywhere">
-            {withExcerpt("A reply in a thread", row.reply.parentExcerpt)}
+            {withExcerpt("A reply in a thread", threadExcerpt(row.reply))}
           </p>
         )}
         <div id={textId} className="select-text">

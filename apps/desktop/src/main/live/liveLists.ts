@@ -293,19 +293,22 @@ export const withoutExpired = (
 
 /**
  * The entries of `channelId`, in it or one of its threads, whose person
- * has not posted there since they started typing. `newestPosts` is each
- * author's newest loaded message there, in the main list or the open
- * thread, by user id (`Messages.newestPostsIn`).
+ * has not posted in the text box they type in since they started: a
+ * message of the main list ends typing in the channel's own box, a reply
+ * (also one sent to the main list too) typing in its thread's.
+ * `newestPosts` is each author's newest loaded message there, by text box
+ * and user id (`Messages.newestPostsIn`).
  */
 export const withoutTypersWhoPosted = (
   entries: ReadonlyArray<TypingEntry>,
   channelId: string,
-  newestPosts: ReadonlyMap<string, number>,
+  newestPosts: ReadonlyMap<string | null, ReadonlyMap<string, number>>,
 ): ReadonlyArray<TypingEntry> =>
   entries.filter(
     (entry) =>
       entry.channelId !== channelId ||
-      (newestPosts.get(entry.userId) ?? Number.NEGATIVE_INFINITY) <= entry.sinceSequence,
+      (newestPosts.get(entry.parentMessageId)?.get(entry.userId) ?? Number.NEGATIVE_INFINITY) <=
+        entry.sinceSequence,
   );
 
 /**

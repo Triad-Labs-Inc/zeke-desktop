@@ -5,7 +5,7 @@ import {
   type MessagesViewEncoded,
   refusalStatuses,
   SendMessageRequest,
-  threadExcerptLength,
+  excerptOf,
 } from "@zeke/shared";
 import { Effect, Layer, Option, Schema } from "effect";
 import { Messages, MessagesListener } from "../src/main/messages/Messages.ts";
@@ -146,7 +146,8 @@ export const installMessageRoutes = (
         : {
             parentMessageId: message.parent.id,
             parentSequence: message.parent.sequence,
-            parentExcerpt: Array.from(message.parent.text).slice(0, threadExcerptLength).join(""),
+            parentExcerpt: excerptOf(message.parent.text).excerpt,
+            parentExcerptCut: excerptOf(message.parent.text).cut,
             alsoInChannel: message.alsoInChannel,
             thread: summaryOf(message.parent),
           },

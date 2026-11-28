@@ -163,7 +163,12 @@ export function ThreadPanel({
   );
 }
 
-/** What the panel shows between its header and its text box, by the thread's status. */
+/**
+ * What the panel shows between its header and its text box, by the
+ * thread's status. The person's unsent replies show whatever the status
+ * (`ThreadStatus`): one refused because the thread is not found must not
+ * be out of reach of its Try again and Delete.
+ */
 function ThreadBody({
   entry,
   channel,
@@ -179,9 +184,10 @@ function ThreadBody({
   queueLine: SendQueueLine | null;
   onClose: () => Promise<unknown>;
 }) {
+  const unsent = { entry, channel, messages, rows: thread.unsent };
   if (thread.status === "not-found") {
     return (
-      <Centered>
+      <ThreadStatus unsent={unsent}>
         <p>
           This thread is not in{" "}
           <span className="wrap-anywhere">{placeName(channel, entry.accountId)}</span>.
@@ -189,12 +195,12 @@ function ThreadBody({
         <Button variant="outline" onClick={onClose}>
           Close thread
         </Button>
-      </Centered>
+      </ThreadStatus>
     );
   }
   if (thread.parent === null && thread.status === "unreachable") {
     return (
-      <Centered>
+      <ThreadStatus unsent={unsent}>
         <p role="alert">
           This thread is not on this computer yet, and Zeke could not reach the server to load it.
         </p>
@@ -205,16 +211,16 @@ function ThreadBody({
         >
           Try again
         </Button>
-      </Centered>
+      </ThreadStatus>
     );
   }
   if (thread.parent === null) {
     return (
-      <Centered>
+      <ThreadStatus unsent={unsent}>
         <p role="status" className="text-muted-foreground">
           Loading the thread…
         </p>
-      </Centered>
+      </ThreadStatus>
     );
   }
   return (
@@ -229,10 +235,40 @@ function ThreadBody({
   );
 }
 
-function Centered({ children }: { children: ReactNode }) {
+/**
+ * A status of the thread in place of its replies (`children`, centred),
+ * with the person's unsent replies under it.
+ */
+function ThreadStatus({
+  unsent,
+  children,
+}: {
+  unsent: {
+    entry: AccountWorkspace;
+    channel: ChannelEntry;
+    messages: MessagesController;
+    rows: OpenThread["unsent"];
+  };
+  children: ReactNode;
+}) {
+  const actions = useMessageActions(unsent.messages, unsent.entry, unsent.channel);
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-6 text-center">
-      {children}
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+        {children}
+      </div>
+      {unsent.rows.length === 0 ? null : (
+        <ol aria-label="Replies" className="pb-4">
+          <UnsentRows
+            rows={unsent.rows}
+            marksReplies={false}
+            onRetry={actions.retryUnsent}
+            onDelete={actions.deleteUnsent}
+            onOpenLink={unsent.messages.openLink}
+            onOpenThread={actions.openThread}
+          />
+        </ol>
+      )}
     </div>
   );
 }

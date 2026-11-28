@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { DateTime, Option, Schema } from "effect";
-import { MessagesView, type MessagesViewEncoded } from "../src/index.ts";
+import { MessagesView, type MessagesViewEncoded, SendReplyRequest } from "../src/index.ts";
 
 const channel: NonNullable<MessagesViewEncoded["channel"]> = {
   accountId: "ada",
@@ -36,6 +36,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
         parentMessageId: "30000000-0000-4000-8000-000000000001",
         parentSequence: 1,
         parentExcerpt: "Hello **there**",
+        parentExcerptCut: false,
         alsoInChannel: true,
       },
     },
@@ -73,6 +74,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       reply: {
         parentMessageId: "30000000-0000-4000-8000-000000000001",
         parentExcerpt: "Hello **there**",
+        parentExcerptCut: true,
         alsoInChannel: false,
       },
     },
@@ -164,5 +166,15 @@ describe("MessagesView", () => {
     ]) {
       assert.isTrue(Option.isNone(decode({ ...view, channel: changed })));
     }
+  });
+});
+
+describe("SendReplyRequest", () => {
+  it("takes a parent that is a message id, and the flag", () => {
+    const decode = Schema.decodeUnknownOption(SendReplyRequest);
+    const parentMessageId = "30000000-0000-4000-8000-000000000001";
+    assert.isTrue(Option.isSome(decode({ parentMessageId, alsoInChannel: true })));
+    assert.isTrue(Option.isNone(decode({ parentMessageId: "m-1", alsoInChannel: true })));
+    assert.isTrue(Option.isNone(decode({ parentMessageId })));
   });
 });

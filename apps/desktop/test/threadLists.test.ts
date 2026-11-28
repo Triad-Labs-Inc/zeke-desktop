@@ -6,11 +6,11 @@ import {
   addMessages,
   finishCatchUp,
   finishNewestLoad,
+  finishSavedSend,
   followChannel,
-  type MessagesState,
-  noMessages,
   startNewestLoad,
 } from "../src/main/messages/messageLists.ts";
+import { type MessagesState, noMessages } from "../src/main/messages/messagesState.ts";
 import { summariesIn, withNewerSummaries } from "../src/main/messages/messageViews.ts";
 import {
   addCachedThreadPage,
@@ -66,6 +66,7 @@ const reply = (sequence: number, parent: number, thread: ThreadSummary): Message
     parentMessageId: uuid(parent),
     parentSequence: parent,
     parentExcerpt: `Message ${parent}`,
+    parentExcerptCut: false,
     alsoInChannel: false,
     thread,
   },
@@ -85,16 +86,21 @@ const threadPage = (
   hasMore = false,
 ): ThreadPage => ({ _tag: "ThreadPage", parent, replies, latestSequence, hasMore });
 
+/** The state an answer leaves, whatever load it starts. */
+const stateOf = (step: readonly [unknown, MessagesState]) => step[1];
+
 /** `general` loaded with messages 1 to 10, message 2 a parent of no reply yet. */
 const loaded = (): MessagesState => {
   const [started, loading] = followChannel(noMessages, general, undefined);
-  return finishNewestLoad(loading, started?.load ?? 0, {
-    kind: "loaded",
-    page: page(
-      Array.from({ length: 10 }, (_, index) => message(index + 1)),
-      10,
-    ),
-  });
+  return stateOf(
+    finishNewestLoad(loading, started?.load ?? 0, {
+      kind: "loaded",
+      page: page(
+        Array.from({ length: 10 }, (_, index) => message(index + 1)),
+        10,
+      ),
+    }),
+  );
 };
 
 /** `loaded()` with message 2's thread open and its newest load started. */
@@ -110,7 +116,7 @@ describe("opening and closing", () => {
     expect(open.thread?.parent?.text).toBe("Message 2");
     expect(open.thread?.parentSequence).toBe(2);
     expect(open.thread?.status).toBe("loading");
-    expect(parentExcerptOf(open)).toBe("Message 2");
+    expect(parentExcerptOf(open)).toEqual({ parentExcerpt: "Message 2", parentExcerptCut: false });
     expect(openThread(open, general, uuid(2))).toBe(open);
     expect(openThread(loaded(), design, uuid(2)).thread).toBeUndefined();
     expect(closeThread(open, design)).toBe(open);
@@ -122,27 +128,34 @@ describe("opening and closing", () => {
   it("cuts the parent's excerpt by code points, never through a pair", () => {
     const long = { ...message(2), text: `${"😀".repeat(79)}abc` };
     const [started, loading] = followChannel(noMessages, general, undefined);
-    const state = finishNewestLoad(loading, started?.load ?? 0, {
-      kind: "loaded",
-      page: page([message(1), long], 2),
-    });
-    const excerpt = parentExcerptOf(openThread(state, general, uuid(2)));
-    expect(Array.from(excerpt)).toHaveLength(80);
-    expect(excerpt.endsWith("😀a")).toBe(true);
+    const state = stateOf(
+      finishNewestLoad(loading, started?.load ?? 0, {
+        kind: "loaded",
+        page: page([message(1), long], 2),
+      }),
+    );
+    const { parentExcerpt, parentExcerptCut } = parentExcerptOf(
+      openThread(state, general, uuid(2)),
+    );
+    expect(Array.from(parentExcerpt)).toHaveLength(80);
+    expect(parentExcerpt.endsWith("😀a")).toBe(true);
+    expect(parentExcerptCut).toBe(true);
   });
 });
 
 describe("a thread's pages", () => {
   it("takes the server's page, and the parent's summary reaches the main list", () => {
     const { started, state } = opened();
-    const answered = finishThreadLoad(state, started, {
-      kind: "loaded",
-      page: threadPage(
-        message(2, summary(2, 9)),
-        [reply(4, 2, summary(2, 9)), reply(9, 2, summary(2, 9))],
-        10,
-      ),
-    });
+    const answered = stateOf(
+      finishThreadLoad(state, started, {
+        kind: "loaded",
+        page: threadPage(
+          message(2, summary(2, 9)),
+          [reply(4, 2, summary(2, 9)), reply(9, 2, summary(2, 9))],
+          10,
+        ),
+      }),
+    );
     expect(answered.thread?.replies.map((entry) => entry.sequence)).toEqual([4, 9]);
     expect(answered.thread?.knownFrom).toBe(3);
     expect(answered.thread?.status).toBe("loaded");
@@ -161,74 +174,85 @@ describe("a thread's pages", () => {
       ...state,
       thread: state.thread && { ...state.thread, load: undefined },
     });
-    expect(finishThreadLoad(again, started, answer).thread).toBe(again.thread);
+    expect(stateOf(finishThreadLoad(again, started, answer)).thread).toBe(again.thread);
     // Closed, then opened again: a new load number.
     const reopened = openThread(closeThread(state, general), general, uuid(2));
-    expect(finishThreadLoad(reopened, started, answer).thread).toBe(reopened.thread);
+    expect(stateOf(finishThreadLoad(reopened, started, answer)).thread).toBe(reopened.thread);
     // Another channel on screen.
     const [, elsewhere] = followChannel(state, design, undefined);
-    expect(finishThreadLoad(elsewhere, started, answer).thread).toBeUndefined();
+    expect(stateOf(finishThreadLoad(elsewhere, started, answer)).thread).toBeUndefined();
   });
 
   it("ignores a page read before the run reached further, with nothing known, and asks again", () => {
     const { started, state } = opened();
     // The run moved on to 12 while the page was out.
-    const moved = finishCatchUp(
-      { ...state, channel: state.channel && { ...state.channel, catchUp: 99 } },
-      { load: 99, after: 10 },
-      { kind: "loaded", page: page([message(11), message(12)], 12) },
+    const moved = stateOf(
+      finishCatchUp(
+        { ...state, channel: state.channel && { ...state.channel, catchUp: 99 } },
+        { load: 99, after: 10 },
+        { kind: "loaded", page: page([message(11), message(12)], 12) },
+      ),
     );
-    const late = finishThreadLoad(moved, started, {
+    // The answer that turned it stale starts its newest page again.
+    const [again, late] = finishThreadLoad(moved, started, {
       kind: "loaded",
       page: threadPage(message(2, summary(1, 4)), [reply(4, 2, summary(1, 4))], 10),
     });
     expect(late.thread?.replies).toEqual([]);
-    expect(late.thread?.stale).toBe(true);
-    const [again] = startStaleThreadLoad(late);
     expect(again?.before).toBeUndefined();
+    expect(late.thread?.load).toBe(again?.load);
+    expect(late.thread?.stale).toBe(false);
   });
 
   it("never lets an older summary replace a newer one", () => {
     const { started, state } = opened();
-    const newer = finishThreadLoad(state, started, {
-      kind: "loaded",
-      page: threadPage(message(2, summary(3, 9)), [], 10, true),
-    });
+    const newer = stateOf(
+      finishThreadLoad(state, started, {
+        kind: "loaded",
+        page: threadPage(message(2, summary(3, 9)), [], 10, true),
+      }),
+    );
     const summaries = summariesIn([message(2, summary(1, 4))]);
     expect(withNewerSummaries(newer.channel?.messages ?? [], summaries)).toBe(
       newer.channel?.messages,
     );
     const [cachedLoad, loading] = startThreadLoad(newer);
     if (cachedLoad === undefined) throw new Error("No load");
-    const fromCache = addCachedThreadPage(loading, cachedLoad, {
-      parent: message(2, summary(1, 4)),
-      replies: [],
-      claim: undefined,
-    });
+    const fromCache = stateOf(
+      addCachedThreadPage(loading, cachedLoad, {
+        parent: message(2, summary(1, 4)),
+        replies: [],
+        claim: undefined,
+      }),
+    );
     expect(fromCache.thread?.parent?.thread?.replyCount).toBe(3);
     expect(fromCache.channel?.messages[1]?.thread?.replyCount).toBe(3);
   });
 
   it("pages older replies before the first known, and joins them", () => {
     const { started, state } = opened();
-    const newest = finishThreadLoad(state, started, {
-      kind: "loaded",
-      page: threadPage(
-        message(2, summary(3, 9)),
-        [reply(7, 2, summary(3, 9)), reply(9, 2, summary(3, 9))],
-        10,
-        true,
-      ),
-    });
+    const newest = stateOf(
+      finishThreadLoad(state, started, {
+        kind: "loaded",
+        page: threadPage(
+          message(2, summary(3, 9)),
+          [reply(7, 2, summary(3, 9)), reply(9, 2, summary(3, 9))],
+          10,
+          true,
+        ),
+      }),
+    );
     expect(newest.thread?.knownFrom).toBe(7);
     const [older, loading] = startOlderRepliesLoad(newest);
     expect(older?.before).toBe(7);
     expect(loading.thread?.olderStatus).toBe("loading");
     if (older === undefined) throw new Error("No load");
-    const joined = finishThreadLoad(loading, older, {
-      kind: "loaded",
-      page: threadPage(message(2, summary(3, 9)), [reply(4, 2, summary(3, 9))], 10, false),
-    });
+    const joined = stateOf(
+      finishThreadLoad(loading, older, {
+        kind: "loaded",
+        page: threadPage(message(2, summary(3, 9)), [reply(4, 2, summary(3, 9))], 10, false),
+      }),
+    );
     expect(joined.thread?.replies.map((entry) => entry.sequence)).toEqual([4, 7, 9]);
     expect(joined.thread?.knownFrom).toBe(3);
     expect(startOlderRepliesLoad(joined)[0]).toBeUndefined();
@@ -253,19 +277,42 @@ describe("what the main list's stretches do to the open thread", () => {
 
   it("forgets the replies when the run is replaced, and asks again", () => {
     const { started, state } = opened();
-    const known = finishThreadLoad(state, started, {
-      kind: "loaded",
-      page: threadPage(message(2, summary(1, 4)), [reply(4, 2, summary(1, 4))], 10),
-    });
+    const known = stateOf(
+      finishThreadLoad(state, started, {
+        kind: "loaded",
+        page: threadPage(message(2, summary(1, 4)), [reply(4, 2, summary(1, 4))], 10),
+      }),
+    );
     // Far behind: the newest page, which leaves a gap after the run.
     const [newestLoad, loading] = startNewestLoad(known);
-    const replaced = finishNewestLoad(loading, newestLoad?.load ?? 0, {
+    // The answer that replaced the run starts the thread's newest page.
+    const [again, replaced] = finishNewestLoad(loading, newestLoad?.load ?? 0, {
       kind: "loaded",
       page: page([message(600)], 700),
     });
     expect(replaced.thread?.replies).toEqual([]);
     expect(replaced.thread?.knownFrom).toBeUndefined();
-    expect(replaced.thread?.stale).toBe(true);
-    expect(startStaleThreadLoad(replaced)[0]).toBeDefined();
+    expect(again).toMatchObject({ parentMessageId: uuid(2), before: undefined });
+    expect(replaced.thread?.load).toBe(again?.load);
+    // Nothing else is started while that load is out.
+    expect(startStaleThreadLoad(replaced)[0]).toBeUndefined();
+  });
+
+  it("asks for the thread when a send's answer starts the run, as any answer that leaves it stale", () => {
+    // The first load failed: no run, and the thread opened from a reply's mark.
+    const [first, loading] = followChannel(noMessages, general, undefined);
+    const failed = stateOf(finishNewestLoad(loading, first?.load ?? 0, { kind: "failed" }));
+    const [threadLoad, withLoad] = startThreadLoad(openThread(failed, general, uuid(2)));
+    const unknown = stateOf(
+      finishThreadLoad(withLoad, threadLoad ?? opened().started, { kind: "failed" }),
+    );
+    const [step, saved] = finishSavedSend(unknown, {
+      ...general,
+      clientMessageId: uuid(100_011),
+      message: message(11),
+    });
+    expect(saved.channel?.run).toEqual({ first: 11, last: 11 });
+    expect(step.threadLoad).toMatchObject({ parentMessageId: uuid(2), before: undefined });
+    expect(saved.thread?.load).toBe(step.threadLoad?.load);
   });
 });

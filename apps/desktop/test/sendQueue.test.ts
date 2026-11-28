@@ -20,6 +20,7 @@ import {
   followRefusals,
   goneNotice,
   goneRowsOf,
+  notSentListingOf,
   nextToSend,
   notGoneCountIn,
   noTokenDoubts,
@@ -473,7 +474,7 @@ describe("the channel's send status", () => {
 
 /** What makes an unsent message a reply in the thread of `parentMessageId`. */
 const thread = (parentMessageId: string, alsoInChannel = false) => ({
-  reply: { parentMessageId, parentExcerpt: "The question", alsoInChannel },
+  reply: { parentMessageId, parentExcerpt: "The question", parentExcerptCut: false, alsoInChannel },
 });
 
 describe("unsent replies", () => {
@@ -498,12 +499,41 @@ describe("unsent replies", () => {
     expect(rows[1]?.reply).toEqual({
       parentMessageId: "p-1",
       parentExcerpt: "The question",
+      parentExcerptCut: false,
       alsoInChannel: false,
     });
     expect(rows[2]?.problem).toBe(problemSentences["thread-gone"]);
     expect(unsentRepliesCountsOf(rows)).toEqual([
       { parentMessageId: "p-1", waiting: 1, notSent: 1 },
       { parentMessageId: "p-2", waiting: 1, notSent: 0 },
+    ]);
+  });
+
+  it("show in Messages not sent when their thread cannot be replied to, by the reason alone", () => {
+    const refused = [
+      unsent(1, "general", { ...thread("p-1"), ...notSent("thread-gone") }),
+      unsent(2, "general", { ...thread("p-2", true), ...notSent("cannot-reply") }),
+      // Refused for another reason: its thread's panel and line show it.
+      unsent(3, "general", { ...thread("p-3"), ...notSent("not-done") }),
+      // Waiting: not refused at all.
+      unsent(4, "general", thread("p-1")),
+    ];
+    expect(
+      goneRowsOf(refused, new Set(["ada"]), undefined).map((row) => [
+        row.clientMessageId,
+        row.problem,
+        row.canTryAgain,
+      ]),
+    ).toEqual([
+      ["id-general-1", problemSentences["thread-gone"], false],
+      ["id-general-2", problemSentences["cannot-reply"], false],
+    ]);
+    // The rule the dialog's actions ask is the same.
+    expect(refused.map((entry) => notSentListingOf(entry, undefined))).toEqual([
+      { saysWhy: true, canTryAgain: false },
+      { saysWhy: true, canTryAgain: false },
+      undefined,
+      undefined,
     ]);
   });
 

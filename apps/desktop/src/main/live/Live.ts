@@ -680,6 +680,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
 
     yield* workspaces.follow(reconcile);
     yield* channels.follow(channelsChanged);
+    yield* messages.followOpenThread(ownSignals.openThreadChanged);
     yield* reconcile;
 
     return Live.of({

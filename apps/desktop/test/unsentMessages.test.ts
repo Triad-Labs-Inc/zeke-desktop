@@ -849,7 +849,12 @@ describe("the queue and the account's files", () => {
         );
         const reply = {
           ...unsent(3),
-          reply: { parentMessageId: uuid(2001), parentExcerpt: "Message 1", alsoInChannel: true },
+          reply: {
+            parentMessageId: uuid(2001),
+            parentExcerpt: "Message 1",
+            parentExcerptCut: false,
+            alsoInChannel: true,
+          },
         };
         const [newest, before, queue] = yield* withCache(folder, (cache) =>
           Effect.gen(function* () {
@@ -1366,7 +1371,7 @@ describe("the queue and recovery", () => {
         channel_id TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL, problem TEXT,
         workspace_name TEXT NOT NULL DEFAULT '', channel_name TEXT NOT NULL DEFAULT '',
         parent_message_id TEXT, parent_excerpt TEXT NOT NULL DEFAULT '',
-        also_in_channel INTEGER NOT NULL DEFAULT 0);
+        parent_excerpt_cut INTEGER NOT NULL DEFAULT 0, also_in_channel INTEGER NOT NULL DEFAULT 0);
       INSERT INTO unsent_messages (client_message_id, workspace_id, channel_id, text, status)
         VALUES ('${uuid(1)}', '${engine}', '${generalId}', 'Only in the log', 'waiting');
       PRAGMA user_version = ${cacheLayoutVersion};

@@ -1,6 +1,16 @@
 import { messagePageMaxLimit, threadExcerptLength } from "@zeke/shared";
 import { canReadChannel } from "@zeke/shared/workspacePermissions";
-import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getColumns,
+  inArray,
+  type SQL,
+  type SQLWrapper,
+  sql,
+} from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { alias } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
@@ -48,6 +58,8 @@ export interface MessageReplyDetails {
   readonly parentSequence: number;
   /** The first `threadExcerptLength` characters (code points) of the parent's text. */
   readonly parentExcerpt: string;
+  /** Whether the parent's text is longer than its excerpt. */
+  readonly parentExcerptCut: boolean;
   /** Whether the reply also shows in the channel's main list. */
   readonly alsoInChannel: boolean;
   /** The parent's thread summary when the reply was read. */
@@ -89,13 +101,8 @@ export interface ChannelMessagePage {
 /** A reply's parent, joined to the reply in every read. */
 const parents = alias(messages, "parents");
 
-/**
- * The columns every message read selects: the message, its author from
- * `users`, and, for a reply, its parent's sequence, the start of its text
- * and its thread summary, so any reply read carries the parent's count now.
- * `left()` counts characters, so the excerpt never ends in half of one.
- */
-const messageColumns = {
+/** The columns a read takes from the message's own row. */
+const ownColumns = {
   id: messages.id,
   channelId: messages.channelId,
   sequence: messages.sequence,
@@ -105,19 +112,15 @@ const messageColumns = {
   kind: messages.kind,
   event: messages.event,
   authorUserId: messages.authorUserId,
-  authorName: users.name,
-  authorImage: users.image,
   replyCount: messages.replyCount,
   lastReplyAt: messages.lastReplyAt,
   lastReplySequence: messages.lastReplySequence,
   parentMessageId: messages.parentMessageId,
   alsoInChannel: messages.alsoInChannel,
-  parentSequence: parents.sequence,
-  parentExcerpt: sql<string | null>`left(${parents.text}, ${sql.raw(String(threadExcerptLength))})`,
-  parentReplyCount: parents.replyCount,
-  parentLastReplyAt: parents.lastReplyAt,
-  parentLastReplySequence: parents.lastReplySequence,
 };
+
+/** The excerpt's length as SQL: a constant, so it is written into the statement. */
+const excerptLength = sql.raw(String(threadExcerptLength));
 
 interface MessageRow {
   readonly id: string;
@@ -139,6 +142,7 @@ interface MessageRow {
   readonly alsoInChannel: boolean;
   readonly parentSequence: number | null;
   readonly parentExcerpt: string | null;
+  readonly parentExcerptCut: boolean | null;
   readonly parentReplyCount: number | null;
   readonly parentLastReplyAt: Date | null;
   readonly parentLastReplySequence: number | null;
@@ -216,13 +220,19 @@ const toReply = (row: MessageRow): MessageReplyDetails | null => {
     row.parentLastReplyAt,
     row.parentLastReplySequence,
   );
-  if (row.parentSequence === null || row.parentExcerpt === null || thread === null) {
+  if (
+    row.parentSequence === null ||
+    row.parentExcerpt === null ||
+    row.parentExcerptCut === null ||
+    thread === null
+  ) {
     throw new Error("A reply was read without its parent's thread.");
   }
   return {
     parentMessageId: row.parentMessageId,
     parentSequence: row.parentSequence,
     parentExcerpt: row.parentExcerpt,
+    parentExcerptCut: row.parentExcerptCut,
     alsoInChannel: row.alsoInChannel,
     thread,
   };
@@ -294,31 +304,72 @@ export const toChannelMessage = (db: EffectPgDatabase | Transaction, row: Messag
     ),
   );
 
+/** How a page bounds its rows: which way it reads, and how many rows at most. */
+interface PageBound {
+  readonly order: PageOrder;
+  readonly limit: number;
+}
+
+const bySequence = (order: PageOrder, sequence: SQLWrapper) =>
+  order === "ascending" ? asc(sequence) : desc(sequence);
+
 /**
  * The messages of the channel `access` names that match `filter`, each with
- * its author and, for a reply, its parent. Left joins, so a message whose
- * author's account was deleted is still read, with no author.
+ * its author and, for a reply, its parent: at most `bound.limit` of them,
+ * in `bound.order` of sequence, when a bound is given.
+ *
+ * The rows are chosen from `messages` alone first, bounded there, and the
+ * author and the parent are joined to those rows only: the limit applies
+ * before the joins, so a page reads its rows through the index its filter
+ * names (`messages_main_list_idx`, `messages_thread_idx`) whatever Postgres
+ * guesses about the joins. Left joins, so a message whose author's account
+ * was deleted is still read, with no author. `left()` and `char_length()`
+ * count characters, so the excerpt never ends in half of one.
  */
 export const selectMessages = (
   db: EffectPgDatabase | Transaction,
   access: ChannelAccess,
   filter: SQL | undefined,
-) =>
-  db
-    .select(messageColumns)
+  bound?: PageBound,
+) => {
+  const rows = db
+    .select(ownColumns)
     .from(messages)
-    .leftJoin(users, eq(users.id, messages.authorUserId))
-    .leftJoin(
-      parents,
-      and(eq(parents.id, messages.parentMessageId), eq(parents.channelId, messages.channelId)),
-    )
     .where(
       and(
         eq(messages.workspaceId, access.workspaceId),
         eq(messages.channelId, access.channelId),
         filter,
       ),
-    );
+    )
+    .$dynamic();
+  const chosen =
+    bound === undefined
+      ? rows
+      : rows.orderBy(bySequence(bound.order, messages.sequence)).limit(bound.limit);
+  const page = chosen.as("page");
+  const query = db
+    .select({
+      ...getColumns(page),
+      authorName: users.name,
+      authorImage: users.image,
+      parentSequence: parents.sequence,
+      parentExcerpt: sql<string | null>`left(${parents.text}, ${excerptLength})`,
+      parentExcerptCut: sql<boolean | null>`char_length(${parents.text}) > ${excerptLength}`,
+      parentReplyCount: parents.replyCount,
+      parentLastReplyAt: parents.lastReplyAt,
+      parentLastReplySequence: parents.lastReplySequence,
+    })
+    .from(page)
+    .leftJoin(users, eq(users.id, page.authorUserId))
+    .leftJoin(
+      parents,
+      and(eq(parents.id, page.parentMessageId), eq(parents.channelId, page.channelId)),
+    )
+    .$dynamic();
+  // The order inside the bound does not survive the joins.
+  return bound === undefined ? query : query.orderBy(bySequence(bound.order, page.sequence));
+};
 
 /**
  * The channel's latest sequence: 0 when it has no message. Inside a write
@@ -379,13 +430,10 @@ export type PageOrder = "ascending" | "descending";
  * test can `EXPLAIN` exactly what {@link readPage} runs.
  */
 export const pageQuery = (
-  db: EffectPgDatabase,
+  db: EffectPgDatabase | Transaction,
   access: ChannelAccess,
   input: { readonly filter: SQL | undefined; readonly order: PageOrder; readonly limit: number },
-) =>
-  selectMessages(db, access, input.filter)
-    .orderBy(input.order === "ascending" ? asc(messages.sequence) : desc(messages.sequence))
-    .limit(input.limit + 1);
+) => selectMessages(db, access, input.filter, { order: input.order, limit: input.limit + 1 });
 
 /**
  * The page {@link pageQuery} reads: at most `limit` messages in ascending

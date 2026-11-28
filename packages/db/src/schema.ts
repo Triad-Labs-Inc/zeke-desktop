@@ -595,9 +595,12 @@ export const messages = pgTable(
     index("messages_main_list_idx")
       .on(table.channelId, table.sequence)
       .where(mainListCondition(table.parentMessageId, table.alsoInChannel)),
-    // A thread's pages. It also serves the parent foreign key on delete.
+    // A thread's pages, and the parent foreign key's lookup on delete,
+    // which names the parent and the channel: with both leading, Postgres
+    // takes this index for it even with no statistics yet, never a scan of
+    // the whole channel for each message deleted.
     index("messages_thread_idx")
-      .on(table.parentMessageId, table.sequence)
+      .on(table.parentMessageId, table.channelId, table.sequence)
       .where(sql`${table.parentMessageId} is not null`),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     // The same list as `messageKinds` above.

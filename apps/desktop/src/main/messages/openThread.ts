@@ -9,6 +9,7 @@ import type {
 import {
   knowledgeAfterThreadPage,
   type MessageStretch,
+  repliesInSpan,
   type RunChange,
   type SequenceSpan,
   type ThreadStretch,
@@ -91,23 +92,16 @@ export const threadHasOlder = (thread: OpenThread) =>
   thread.knownFrom !== undefined &&
   (thread.parentSequence === undefined || thread.knownFrom > thread.parentSequence + 1);
 
-/** `messages`' replies in `thread`, at or after `from` and at or before `to`, as the window gets them. */
+/** `messages`' replies in `thread` within `span`, by sequence, as the window gets them. */
 const repliesIn = (
   thread: OpenThread,
   messages: ReadonlyArray<Message>,
-  from: number,
-  to: number,
+  span: SequenceSpan,
   accountId: string,
 ) =>
-  messages
-    .filter(
-      (message) =>
-        message.reply?.parentMessageId === thread.parentMessageId &&
-        message.sequence >= from &&
-        message.sequence <= to,
-    )
-    .toSorted((left, right) => left.sequence - right.sequence)
-    .map((message) => toMessageView(message, accountId));
+  repliesInSpan(messages, thread.parentMessageId, span).map((message) =>
+    toMessageView(message, accountId),
+  );
 
 /** `thread` knowing nothing of its replies any more: its run was replaced. */
 const forgotten = (thread: OpenThread): OpenThread => ({
@@ -165,22 +159,15 @@ export const threadAfterStretch = (
   if (change !== "merge" || !stretch.holdsReplies || run === undefined) {
     return updated;
   }
-  const replies = repliesIn(updated, messages, stretch.span.first, run.last, accountId);
-  if (replies.length === 0) {
-    return updated;
-  }
   const knownFrom = knowledgeAfterThreadPage(updated.knownFrom, run.last, stretch.span);
-  if (knownFrom === undefined) {
+  const replies =
+    knownFrom === undefined
+      ? []
+      : repliesIn(updated, messages, { first: knownFrom, last: run.last }, accountId);
+  if (knownFrom === undefined || replies.length === 0) {
     return updated;
   }
-  return {
-    ...updated,
-    knownFrom,
-    replies: mergeBySequence(
-      updated.replies,
-      replies.filter((reply) => reply.sequence >= knownFrom),
-    ),
-  };
+  return { ...updated, knownFrom, replies: mergeBySequence(updated.replies, replies) };
 };
 
 /**
@@ -220,7 +207,7 @@ export const threadAfterPage = (
     knownFrom,
     replies: mergeBySequence(
       thread.replies,
-      repliesIn(withParent, page.replies, knownFrom, run.last, accountId),
+      repliesIn(withParent, page.replies, { first: knownFrom, last: run.last }, accountId),
     ),
   };
 };

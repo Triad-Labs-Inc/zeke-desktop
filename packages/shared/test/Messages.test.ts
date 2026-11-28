@@ -11,6 +11,7 @@ import {
   MessageSent,
   MessageText,
   SendMessageRequest,
+  excerptOf,
   threadExcerptLength,
   ThreadPage,
   threadRepliesPath,
@@ -188,6 +189,7 @@ const encodedReply = {
     parentMessageId,
     parentSequence: 4,
     parentExcerpt: "  hello  ",
+    parentExcerptCut: false,
     alsoInChannel: true,
     thread: encodedSummary,
   },
@@ -325,7 +327,15 @@ describe("ThreadPage", () => {
     }),
   );
 
-  it("cuts a parent's excerpt at 80 characters", () => {
+  it("cuts a parent's excerpt at 80 characters, by code points, and says whether it cut", () => {
     assert.strictEqual(threadExcerptLength, 80);
+    assert.deepStrictEqual(excerptOf("short"), { excerpt: "short", cut: false });
+    assert.deepStrictEqual(excerptOf("x".repeat(80)), { excerpt: "x".repeat(80), cut: false });
+    assert.deepStrictEqual(excerptOf("x".repeat(81)), { excerpt: "x".repeat(80), cut: true });
+    assert.deepStrictEqual(excerptOf("😀".repeat(80)), { excerpt: "😀".repeat(80), cut: false });
+    assert.deepStrictEqual(excerptOf(`${"a".repeat(79)}😀b`), {
+      excerpt: `${"a".repeat(79)}😀`,
+      cut: true,
+    });
   });
 });

@@ -26,11 +26,24 @@ export const messageMaxLength = 10_000;
 
 /**
  * How many characters of a parent's text a reply carries
- * (`MessageReply.parentExcerpt`). The server cuts by code points, so an
- * excerpt never ends in half a surrogate pair, and the window counts the
- * same way to tell whether an excerpt was cut.
+ * (`MessageReply.parentExcerpt`), counted by code points, so an excerpt
+ * never ends in half a surrogate pair.
  */
 export const threadExcerptLength = 80;
+
+/**
+ * The start of a parent's text that a reply carries, and whether that cut
+ * anything off: the first {@link threadExcerptLength} code points, as
+ * Postgres' `left()` and `char_length()` count them on the server, so a
+ * reply queued on the desktop names its parent as the saved one will.
+ */
+export const excerptOf = (text: string): { readonly excerpt: string; readonly cut: boolean } => {
+  const characters = Array.from(text);
+  return {
+    excerpt: characters.slice(0, threadExcerptLength).join(""),
+    cut: characters.length > threadExcerptLength,
+  };
+};
 
 /** Why a text cannot be sent: see the top of this file. */
 export type MessageTextProblem = "empty" | "too-long" | "not-storable";

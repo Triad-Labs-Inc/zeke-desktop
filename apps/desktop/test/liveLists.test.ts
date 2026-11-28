@@ -219,8 +219,13 @@ describe("Typing", () => {
           entries,
           general,
           new Map([
-            ["linus", 5],
-            ["grace", 6],
+            [
+              null,
+              new Map([
+                ["linus", 5],
+                ["grace", 6],
+              ]),
+            ],
           ]),
         ),
         inGeneral,
@@ -229,7 +234,30 @@ describe("Typing", () => {
     ).toEqual(["linus"]);
     // Not known where they started: only time or typing: false ends it.
     const unknown = startTyping([], inGeneral, "grace", 0, Number.POSITIVE_INFINITY);
-    expect(withoutTypersWhoPosted(unknown, general, new Map([["grace", 99]]))).toEqual(unknown);
+    expect(
+      withoutTypersWhoPosted(unknown, general, new Map([[null, new Map([["grace", 99]])]])),
+    ).toEqual(unknown);
+  });
+
+  it("ends typing only in the text box the message was written in", () => {
+    const entries = startTyping(startTyping([], inGeneral, "grace", 0, 5), inThread, "grace", 0, 5);
+    // A reply in the thread (also one sent to the main list too) ends her
+    // typing there, not in the channel's own box.
+    const afterReply = withoutTypersWhoPosted(
+      entries,
+      general,
+      new Map([[inThread.parentMessageId, new Map([["grace", 6]])]]),
+    );
+    expect(typersIn(afterReply, inGeneral, "ada")).toEqual(["grace"]);
+    expect(typersIn(afterReply, inThread, "ada")).toEqual([]);
+    // A message of the main list ends it in the channel's box only.
+    const afterMessage = withoutTypersWhoPosted(
+      entries,
+      general,
+      new Map([[null, new Map([["grace", 6]])]]),
+    );
+    expect(typersIn(afterMessage, inGeneral, "ada")).toEqual([]);
+    expect(typersIn(afterMessage, inThread, "ada")).toEqual(["grace"]);
   });
 
   it("keeps typing in a thread apart from typing in the channel, either way", () => {

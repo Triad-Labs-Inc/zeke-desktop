@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { MessageId } from "./Messages.ts";
 
 /**
  * What the desktop window may know about the messages of the channel on
@@ -64,6 +65,8 @@ export const ReplyMarkView = Schema.Struct({
    * draw it as plain text, through the safe path, never as HTML.
    */
   parentExcerpt: Schema.String,
+  /** Whether the parent's text is longer than the excerpt: the window marks it as cut. */
+  parentExcerptCut: Schema.Boolean,
   /** Whether the reply shows in the main list too ("Also send to"). */
   alsoInChannel: Schema.Boolean,
 });
@@ -168,6 +171,8 @@ export const UnsentReplyView = Schema.Struct({
    * computer. Plain text, never HTML.
    */
   parentExcerpt: Schema.String,
+  /** Whether the parent's text is longer than the excerpt, as `ReplyMarkView.parentExcerptCut`. */
+  parentExcerptCut: Schema.Boolean,
   /** Whether it is to show in the main list too ("Also send to"). */
   alsoInChannel: Schema.Boolean,
 });
@@ -468,7 +473,7 @@ export type MessageSendOutcome = typeof MessageSendOutcome.Type;
  * (the "Also send to" checkbox, unchecked by default).
  */
 export const SendReplyRequest = Schema.Struct({
-  parentMessageId: Schema.String,
+  parentMessageId: MessageId,
   alsoInChannel: Schema.Boolean,
 });
 

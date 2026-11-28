@@ -1182,6 +1182,7 @@ describe("ServerApi message calls", () => {
         parentMessageId: parent.id,
         parentSequence: 1,
         parentExcerpt: parent.text,
+        parentExcerptCut: false,
         alsoInChannel: true,
         thread: {
           replyCount: 1,

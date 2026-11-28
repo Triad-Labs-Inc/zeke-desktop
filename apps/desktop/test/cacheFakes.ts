@@ -79,6 +79,7 @@ export const toLayout4 = (filePath: string) => {
       ALTER TABLE messages DROP COLUMN parent_message_id;
       ALTER TABLE messages DROP COLUMN parent_sequence;
       ALTER TABLE messages DROP COLUMN parent_excerpt;
+      ALTER TABLE messages DROP COLUMN parent_excerpt_cut;
       ALTER TABLE messages DROP COLUMN also_in_channel;
       ALTER TABLE messages DROP COLUMN reply_count;
       ALTER TABLE messages DROP COLUMN last_reply_at;
@@ -86,6 +87,7 @@ export const toLayout4 = (filePath: string) => {
       ALTER TABLE messages DROP COLUMN thread_known_from;
       ALTER TABLE unsent_messages DROP COLUMN parent_message_id;
       ALTER TABLE unsent_messages DROP COLUMN parent_excerpt;
+      ALTER TABLE unsent_messages DROP COLUMN parent_excerpt_cut;
       ALTER TABLE unsent_messages DROP COLUMN also_in_channel;
       PRAGMA user_version = 4;
     `);

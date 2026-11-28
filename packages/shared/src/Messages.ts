@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { ChannelId, channelPath } from "./Channels.ts";
 import {
+  excerptOf,
   formatCharacterCount,
   messageMaxLength,
   messageTextProblem,
@@ -174,7 +175,7 @@ export type MessageEvent = typeof MessageEvent.Type;
 
 // How many characters of a parent's text a reply carries: in
 // `messageText.ts`, so the window reads it without bundling Effect.
-export { threadExcerptLength };
+export { excerptOf, threadExcerptLength };
 
 /**
  * A thread's state, stored on its parent and written in the same
@@ -193,7 +194,8 @@ export type ThreadSummary = typeof ThreadSummary.Type;
 /**
  * What marks a message as a reply. `parentExcerpt` is the start of the
  * parent's text ({@link threadExcerptLength}), for the main list's
- * "replied to a thread" line; `alsoInChannel` says whether the reply shows
+ * "replied to a thread" line, and `parentExcerptCut` says whether the
+ * parent's text is longer than that (see {@link excerptOf}); `alsoInChannel` says whether the reply shows
  * in the main list too; `thread` is the parent's summary when the reply
  * was read, so any reply read brings its parent's count up to date.
  */
@@ -201,6 +203,7 @@ export const MessageReply = Schema.Struct({
   parentMessageId: MessageId,
   parentSequence: MessageSequence,
   parentExcerpt: Schema.String,
+  parentExcerptCut: Schema.Boolean,
   alsoInChannel: Schema.Boolean,
   thread: ThreadSummary,
 });

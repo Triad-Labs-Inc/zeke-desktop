@@ -240,6 +240,123 @@ describe("Opening a thread", () => {
     }),
   );
 
+  it.effect("opens offline, after a restart, a thread whose old parent was opened online", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, question, messageRoutes } = threadsWorld();
+      messageRoutes.postMany(general, grace, 80);
+      messageRoutes.reply(question, grace, "Late, also here", { alsoInChannel: true });
+      // Reached from the reply's mark: the parent is older than the run.
+      const online = yield* start(
+        world,
+        Effect.gen(function* () {
+          const view = yield* loadedFromServer;
+          yield* openThread(engine, question);
+          yield* threadLoaded;
+          return view;
+        }),
+      );
+      assert.isUndefined(online.channel?.messages.find((message) => message.id === question.id));
+      world.server.mode = "down";
+      const offline = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* shownOffline;
+          yield* openThread(engine, question);
+          return yield* waitForMessages((view) => view.channel?.thread?.status === "unreachable");
+        }),
+      );
+      assert.strictEqual(offline.channel?.thread?.parent?.text, "A question");
+      assert.deepStrictEqual(
+        offline.channel?.thread?.replies.map((reply) => reply.text),
+        ["Late, also here"],
+      );
+      assert.isFalse(offline.channel?.thread?.hasOlder);
+      // The parent kept for its thread is not in the main list.
+      assert.deepStrictEqual(sequencesOf(offline), sequencesOf(online));
+      assert.strictEqual(offline.channel?.hasOlder, online.channel?.hasOlder);
+    }),
+  );
+
+  it.effect("catches the channel up when a thread's page knows more than the run", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, question, messageRoutes } = threadsWorld();
+      const view = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          // A reply whose live notice was lost: the run still ends at 2.
+          messageRoutes.reply(question, grace, "Unheard");
+          yield* openThread(engine, question);
+          return yield* waitForMessages((current) => current.channel?.thread?.replies.length === 1);
+        }),
+      );
+      assert.deepStrictEqual(
+        view.channel?.thread?.replies.map((reply) => reply.text),
+        ["Unheard"],
+      );
+      assert.strictEqual(summaryOf(view, question), 1);
+      assert.include(queriesTo(world, messagesPath(engine, general.id)), "after=2&limit=100");
+    }),
+  );
+
+  it.effect("loads a thread that failed again once the live connection is back", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, question, messageRoutes, token } = threadsWorld();
+      messageRoutes.reply(question, grace, "First");
+      const view = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          world.server.mode = "down";
+          yield* openThread(engine, question);
+          yield* waitForMessages((current) => current.channel?.thread?.status === "unreachable");
+          world.server.mode = "up";
+          // The live connection opened, or passed a check.
+          yield* (yield* Messages).catchUpWorkspace({ accountId: ada.id, token }, engine);
+          return yield* threadLoaded;
+        }),
+      );
+      assert.deepStrictEqual(
+        view.channel?.thread?.replies.map((reply) => reply.text),
+        ["First"],
+      );
+      assert.strictEqual(queriesTo(world, repliesPath(engine, general.id, question.id)).length, 2);
+    }),
+  );
+
+  it.effect("asks for the open thread again when a newest page replaces the run", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, question, messageRoutes } = threadsWorld();
+      messageRoutes.reply(question, grace, "First");
+      const path = repliesPath(engine, general.id, question.id);
+      const view = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          yield* openThread(engine, question);
+          yield* threadLoaded;
+          // Far behind: the catch-up loads the newest page, which replaces the run.
+          messageRoutes.postMany(general, grace, maxCatchUpDistance + 10);
+          const latest = messageRoutes.reply(question, grace, "After the gap");
+          yield* (yield* Messages).channelAdvanced(
+            { accountId: ada.id, workspaceId: engine, channelId: general.id },
+            latest.sequence,
+          );
+          return yield* waitForMessages(
+            (current) =>
+              queriesTo(world, path).length === 2 && current.channel?.thread?.status === "loaded",
+          );
+        }),
+      );
+      assert.include(queriesTo(world, messagesPath(engine, general.id)), "limit=50");
+      assert.deepStrictEqual(queriesTo(world, path), ["limit=50", "limit=50"]);
+      assert.deepStrictEqual(
+        view.channel?.thread?.replies.map((reply) => reply.text),
+        ["First", "After the gap"],
+      );
+    }),
+  );
+
   it.effect("pages a long thread's older replies, never in one request", () =>
     Effect.gen(function* () {
       const { world, engine, general, question, messageRoutes } = threadsWorld();

@@ -92,7 +92,12 @@ describe("the line about the send queue", () => {
   it("counts the replies waiting in the channel's threads, each once", () => {
     const alsoSent = {
       ...row("r1", "Also in the channel"),
-      reply: { parentMessageId: "m-1", parentExcerpt: "Ship it?", alsoInChannel: true },
+      reply: {
+        parentMessageId: "m-1",
+        parentExcerpt: "Ship it?",
+        parentExcerptCut: false,
+        alsoInChannel: true,
+      },
     };
     const view = {
       ...channelView([row("a", "Hi"), alsoSent], "offline"),

@@ -3,9 +3,6 @@ import {
   type Message,
   type MessagePage,
   messagePageMaxLimit,
-  type MessagesStatus,
-  type MessageViewEncoded,
-  type OlderMessagesStatus,
   type UnsentMessageView,
 } from "@zeke/shared";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
@@ -19,26 +16,26 @@ import {
   messagesInSpan,
   newestPageStretch,
   runAfter,
-  type SequenceSpan,
   sentStretch,
 } from "../cache/messageRuns.ts";
+import { latestKnownOf, raiseLatestKnown } from "./latestKnown.ts";
+import { confirmToken, isOnScreen, isTarget, type MessagesState } from "./messagesState.ts";
 import {
-  forgetChannelIn,
-  forgetWorkspaceIn,
-  keepAccountsIn,
-  type LatestKnown,
-  latestKnownOf as latestKnownIn,
-  raiseLatestKnown as raiseLatestKnownIn,
-} from "./latestKnown.ts";
-import { mergeBySequence, summariesIn, toMessageView, withNewerSummaries } from "./messageViews.ts";
-import { type OpenThread, threadAfterStretch, threadForView } from "./openThread.ts";
+  mergeBySequence,
+  summariesIn,
+  toMessageView,
+  withNewerSummaries,
+  withSummariesKeptFrom,
+} from "./messageViews.ts";
+import { threadAfterStretch, threadForView } from "./openThread.ts";
 import { showsInMainList, unsentRepliesCountsOf } from "./sendQueue.ts";
+import { type StartedThreadLoad, startStaleThreadLoad } from "./threadLists.ts";
 
 /**
  * What the app knows about the messages of the channel on screen, and
  * which of the person's unsent messages are being sent. Plain values and
- * pure functions; `Messages` keeps them in one `Ref` and tells the window
- * after every change. The unsent messages themselves are a queue the local
+ * pure functions over the state (`messagesState.ts`); `Messages` keeps it
+ * in one `Ref` and tells the window after every change. The unsent messages themselves are a queue the local
  * cache keeps (see `sendQueue.ts` for the rules of sending).
  *
  * The rule for this file and every later change to it: messages from the
@@ -69,9 +66,9 @@ import { showsInMainList, unsentRepliesCountsOf } from "./sendQueue.ts";
  *   (the plain replies after it are not in the main list).
  * - The app knows each channel's latest sequence as far as it has heard
  *   (`latestKnown`, for every channel, not only the one on screen; see
- *   `latestKnown.ts`): from the live connection (`noteLatestSequence`),
- *   the latest sequences of a workspace after a reconnect
- *   (`noteLatestSequences`), and every page's `latestSequence`.
+ *   `latestKnown.ts`): from the live connection, the latest sequences of
+ *   a workspace after a reconnect, every page's `latestSequence` and every
+ *   send's answer.
  * - Opening a channel, a refresh and a new token check for newer
  *   messages ({@link startCheckForNewer}): with the `after` route from the
  *   run's `last`, or the newest page when nothing is loaded or the
@@ -87,6 +84,10 @@ import { showsInMainList, unsentRepliesCountsOf } from "./sendQueue.ts";
  *   older page each keep the number of their load still out, and an answer
  *   applies only while it is still that number. Another channel starts
  *   afresh, so a late answer changes nothing.
+ * - Every answer that adds messages may replace the run, which leaves the
+ *   open thread to be asked again (`stale`, see `threadLists.ts`): so the
+ *   functions that record an answer return the thread's load to start
+ *   with the state, as those that start a load do.
  * - A failed load keeps the messages it had and only changes the status: a
  *   failure is not "no messages".
  * - A token the server answered 401 for is not used again by itself
@@ -98,29 +99,6 @@ import { showsInMainList, unsentRepliesCountsOf } from "./sendQueue.ts";
  *   is out, and `offline` the accounts whose last send could not reach the
  *   server: both only for the view (`sendQueue.ts` decides what to send).
  */
-
-/** The messages of the channel on screen. */
-export interface ChannelMessages {
-  /** The channel the messages are for, and the token they are loaded with. */
-  readonly target: ChannelOnScreen;
-  readonly status: MessagesStatus;
-  /**
-   * The loaded main-list messages of `run`, oldest first, each already as
-   * the window gets it (see `messageViews.ts`).
-   */
-  readonly messages: ReadonlyArray<MessageViewEncoded>;
-  /** The span of the run the messages are of (see the top); `undefined` until one is loaded. */
-  readonly run: SequenceSpan | undefined;
-  /** Whether older messages exist before the first one loaded. */
-  readonly hasOlder: boolean;
-  readonly olderStatus: OlderMessagesStatus;
-  /** The number of the newest page's load still out, if any. */
-  readonly load: number | undefined;
-  /** The number of the older page's load still out, if any. */
-  readonly olderLoad: number | undefined;
-  /** The number of the catch-up load still out, if any. */
-  readonly catchUp: number | undefined;
-}
 
 /** How many messages a catch-up asks for at a time: the most a page may hold. */
 export const catchUpPageSize = messagePageMaxLimit;
@@ -137,95 +115,10 @@ export const maxCatchUpPages = 5;
  */
 export const maxCatchUpDistance = catchUpPageSize * maxCatchUpPages;
 
-export interface MessagesState {
-  /** `undefined` when no channel is on screen. */
-  readonly channel: ChannelMessages | undefined;
-  /**
-   * The thread open beside the main list, in the channel on screen; it
-   * closes when the channel changes (see `openThread.ts`).
-   */
-  readonly thread: OpenThread | undefined;
-  /** The number of the last load of any kind, to number the next one. */
-  readonly lastLoad: number;
-  /** The `clientMessageId` of each unsent message whose send is out. */
-  readonly sending: ReadonlySet<string>;
-  /** The accounts whose last send could not reach the server, until one gets an answer. */
-  readonly offline: ReadonlySet<string>;
-  /**
-   * Each channel's latest sequence as far as the app has heard. Ahead of
-   * the run's `last`, it is what `startCatchUp` loads up to. It forgets
-   * the channels found gone.
-   */
-  readonly latestKnown: LatestKnown;
-  /**
-   * The tokens the server answered 401 for, which `followChannel` does not
-   * load with and `Messages` does not send with by itself, each until the
-   * server answers it again or `Accounts` confirms it (`confirmToken`).
-   */
-  readonly refusedTokens: ReadonlySet<string>;
-  readonly notice: string | null;
-}
-
-export const noMessages: MessagesState = {
-  channel: undefined,
-  thread: undefined,
-  lastLoad: 0,
-  sending: new Set(),
-  offline: new Set(),
-  latestKnown: new Map(),
-  refusedTokens: new Set(),
-  notice: null,
-};
-
-/** `key`'s latest sequence as far as the app has heard; 0 when it has heard nothing. */
-const latestKnownOf = (state: MessagesState, key: ChannelKey) =>
-  latestKnownIn(state.latestKnown, key);
-
-/** The state with `key`'s latest sequence raised to `sequence`, if that is higher. */
-export const raiseLatestKnown = (
-  state: MessagesState,
-  key: ChannelKey,
-  sequence: number,
-): MessagesState => {
-  const latestKnown = raiseLatestKnownIn(state.latestKnown, key, sequence);
-  return latestKnown === state.latestKnown ? state : { ...state, latestKnown };
-};
-
-/** The server answered 401 for `token`: `followChannel` stops loading with it. */
-export const refuseToken = (state: MessagesState, token: string): MessagesState =>
-  state.refusedTokens.has(token)
-    ? state
-    : { ...state, refusedTokens: new Set(state.refusedTokens).add(token) };
-
-/**
- * `token` works again: `Accounts` confirmed it with the server after a 401
- * for it, or the server answered a load with it. It may be used again by
- * itself. The very same state for a token that is not refused.
- */
-export const confirmToken = (state: MessagesState, token: string | undefined): MessagesState => {
-  if (token === undefined || !state.refusedTokens.has(token)) {
-    return state;
-  }
-  const refusedTokens = new Set(state.refusedTokens);
-  refusedTokens.delete(token);
-  return { ...state, refusedTokens };
-};
-
-/** Whether `key` is the channel on screen, whatever token it is loaded with. */
-export const isOnScreen = (state: MessagesState, key: ChannelKey) =>
-  state.channel !== undefined && isSameChannel(state.channel.target, key);
-
-/**
- * Whether `key` is still the channel on screen, loaded with `token`: an
- * action's follow-up applies only then.
- */
-const isTarget = (state: MessagesState, key: ChannelKey, token: string) =>
-  isOnScreen(state, key) && state.channel?.target.token === token;
-
 /**
  * Whether a message of `key` at `sequence` would leave a gap after the
- * loaded run, so that {@link addMessages} would replace the run with it:
- * only while `key` is on screen with a run loaded.
+ * loaded run, so that it cannot join it: only while `key` is on screen
+ * with a run loaded.
  */
 const leavesGap = (state: MessagesState, key: ChannelKey, sequence: number) => {
   const last = isOnScreen(state, key) ? state.channel?.run?.last : undefined;
@@ -438,18 +331,27 @@ type MessagesLoadOutcome =
 type OlderLoadOutcome =
   MessagesLoadOutcome | { readonly kind: "cached"; readonly stretch: MessageStretch };
 
-/** Records the answer of the newest page's load number `load`, if it is still the latest. */
+/** What an answer leaves to start: the open thread's newest page, when it turned stale. */
+type AfterAnswer = readonly [StartedThreadLoad | undefined, MessagesState];
+
+/**
+ * Records the answer of the newest page's load number `load`, if it is
+ * still the latest, and says what it leaves to start (see the top).
+ */
 export const finishNewestLoad = (
   state: MessagesState,
   load: number,
   outcome: MessagesLoadOutcome,
-): MessagesState => {
+): AfterAnswer => {
   const { channel } = state;
   if (channel === undefined || channel.load !== load) {
-    return state;
+    return [undefined, state];
   }
   if (outcome.kind === "failed") {
-    return { ...state, channel: { ...channel, status: "unreachable", load: undefined } };
+    return [
+      undefined,
+      { ...state, channel: { ...channel, status: "unreachable", load: undefined } },
+    ];
   }
   const { page } = outcome;
   const stretch = newestPageStretch(page);
@@ -468,12 +370,14 @@ export const finishNewestLoad = (
   );
   // `hasMore` says whether messages exist before this page, so it is the
   // run's `hasOlder` only when the run starts where the page does.
-  if (added.channel?.run !== undefined && added.channel.run.first !== stretch.span.first) {
-    return added;
-  }
-  return added.channel === undefined
-    ? added
-    : { ...added, channel: { ...added.channel, hasOlder: page.hasMore } };
+  const startsHere =
+    added.channel !== undefined &&
+    (added.channel.run === undefined || added.channel.run.first === stretch.span.first);
+  return startStaleThreadLoad(
+    startsHere && added.channel !== undefined
+      ? { ...added, channel: { ...added.channel, hasOlder: page.hasMore } }
+      : added,
+  );
 };
 
 /**
@@ -514,16 +418,16 @@ export const finishOlderLoad = (
   state: MessagesState,
   load: Pick<StartedOlderLoad, "load" | "before">,
   outcome: OlderLoadOutcome,
-): MessagesState => {
+): AfterAnswer => {
   const { channel } = state;
   if (channel === undefined || channel.olderLoad !== load.load) {
-    return state;
+    return [undefined, state];
   }
   if (outcome.kind === "failed") {
-    return {
-      ...state,
-      channel: { ...channel, olderLoad: undefined, olderStatus: "failed" },
-    };
+    return [
+      undefined,
+      { ...state, channel: { ...channel, olderLoad: undefined, olderStatus: "failed" } },
+    ];
   }
   const [stretch, hasOlder] =
     outcome.kind === "cached"
@@ -534,39 +438,10 @@ export const finishOlderLoad = (
     channel.target,
     stretch,
   );
-  if (added.channel === undefined) {
-    return added;
-  }
-  return { ...added, channel: { ...added.channel, hasOlder } };
-};
-
-/**
- * The live connection says `key`'s latest sequence is now at least
- * `sequence`. Kept for every channel, so one opened later knows how far
- * behind it is. A lower or repeated number changes nothing.
- */
-export const noteLatestSequence = (
-  state: MessagesState,
-  key: ChannelKey,
-  sequence: number,
-): MessagesState => raiseLatestKnown(state, key, sequence);
-
-/**
- * The server answered the latest sequence of each channel the person is
- * in in a workspace, as `{ channelId, latestSequence }`: each is noted as
- * {@link noteLatestSequence} does.
- */
-export const noteLatestSequences = (
-  state: MessagesState,
-  accountId: string,
-  workspaceId: string,
-  sequences: ReadonlyArray<{ readonly channelId: string; readonly latestSequence: number }>,
-): MessagesState =>
-  sequences.reduce(
-    (next, { channelId, latestSequence }) =>
-      raiseLatestKnown(next, { accountId, workspaceId, channelId }, latestSequence),
-    state,
+  return startStaleThreadLoad(
+    added.channel === undefined ? added : { ...added, channel: { ...added.channel, hasOlder } },
   );
+};
 
 /**
  * The channel on screen is `key`, the server has just answered how far it
@@ -601,25 +476,31 @@ export const newestLoadedIn = (state: MessagesState, key: ChannelKey): number | 
   isOnScreen(state, key) ? knownThrough(state) : undefined;
 
 /**
- * The sequence of each author's newest loaded message in `key`, in the
- * main list or the open thread, by user id, or `undefined` when `key` is
- * not the channel on screen.
+ * Each author's newest loaded message in a channel, by the text box it was
+ * written in: `null` for the channel's own, else the thread's parent id
+ * (a reply also sent to the main list was written in its thread); then
+ * by user id.
  */
-export const newestPostsIn = (
-  state: MessagesState,
-  key: ChannelKey,
-): ReadonlyMap<string, number> | undefined => {
+export type NewestPosts = ReadonlyMap<string | null, ReadonlyMap<string, number>>;
+
+/**
+ * The {@link NewestPosts} of `key`, from the main list and the open
+ * thread, or `undefined` when `key` is not the channel on screen.
+ */
+export const newestPostsIn = (state: MessagesState, key: ChannelKey): NewestPosts | undefined => {
   if (!isOnScreen(state, key)) {
     return undefined;
   }
-  const newest = new Map<string, number>();
+  const newest = new Map<string | null, Map<string, number>>();
   for (const message of [...(state.channel?.messages ?? []), ...(state.thread?.replies ?? [])]) {
-    if (message.author !== null) {
-      newest.set(
-        message.author.userId,
-        Math.max(message.sequence, newest.get(message.author.userId) ?? 0),
-      );
+    if (message.author === null) {
+      continue;
     }
+    const place = message.reply?.parentMessageId ?? null;
+    const ofPlace = newest.get(place) ?? new Map<string, number>();
+    const { userId } = message.author;
+    ofPlace.set(userId, Math.max(message.sequence, ofPlace.get(userId) ?? 0));
+    newest.set(place, ofPlace);
   }
   return newest;
 };
@@ -656,27 +537,32 @@ export const finishCatchUp = (
   state: MessagesState,
   load: Pick<StartedCatchUp, "load" | "after">,
   outcome: MessagesLoadOutcome,
-): MessagesState => {
+): AfterAnswer => {
   const { channel } = state;
   if (channel === undefined || channel.catchUp !== load.load) {
-    return state;
+    return [undefined, state];
   }
   if (outcome.kind === "failed") {
-    return { ...state, channel: { ...channel, status: "unreachable", catchUp: undefined } };
+    return [
+      undefined,
+      { ...state, channel: { ...channel, status: "unreachable", catchUp: undefined } },
+    ];
   }
   const { page } = outcome;
-  return addMessages(
-    raiseLatestKnown(
-      {
-        // The token works again, so it may be followed again.
-        ...confirmToken(state, channel.target.token),
-        channel: { ...channel, status: "loaded", catchUp: undefined },
-      },
+  return startStaleThreadLoad(
+    addMessages(
+      raiseLatestKnown(
+        {
+          // The token works again, so it may be followed again.
+          ...confirmToken(state, channel.target.token),
+          channel: { ...channel, status: "loaded", catchUp: undefined },
+        },
+        channel.target,
+        page.latestSequence,
+      ),
       channel.target,
-      page.latestSequence,
+      feedPageStretch(page, load.after),
     ),
-    channel.target,
-    feedPageStretch(page, load.after),
   );
 };
 
@@ -690,13 +576,21 @@ export const finishCatchUp = (
  *   starts past 1, and an older page's load still out is forgotten, since
  *   its answer would no longer join the run), or left out;
  * - every summary it tells of reaches the parents loaded, even when it is
- *   left out: a newer summary is newer wherever it comes from;
+ *   left out: a newer summary is newer wherever it comes from; and a run
+ *   replaced keeps the newer summary of a parent it held too, since the
+ *   page that replaces it may have been read before that summary;
  * - the open thread follows (`threadAfterStretch`).
+ *
+ * With `keepRun`, a stretch that would replace a run is left out instead,
+ * as the cache does with it (`saveMessages` in `cacheDatabase.ts`): for
+ * the answer to a send, one message that would otherwise throw away the
+ * run when others posted meanwhile.
  */
 export const addMessages = (
   state: MessagesState,
   key: ChannelKey,
   stretch: MessageStretch | undefined,
+  options: { readonly keepRun: boolean } = { keepRun: false },
 ): MessagesState => {
   const { channel } = state;
   if (stretch === undefined || channel === undefined || !isSameChannel(channel.target, key)) {
@@ -704,14 +598,16 @@ export const addMessages = (
   }
   const inSpan = messagesInSpan(stretch, key.channelId);
   const summaries = summariesIn(inSpan);
-  const change = joinRun(channel.run, stretch);
+  const joined = joinRun(channel.run, stretch);
+  const change =
+    joined === "replace" && channel.run !== undefined && options.keepRun ? "ignore" : joined;
   const run = runAfter(channel.run, stretch.span, change);
   const incoming = inSpan
     .filter(isMainListMessage)
     .map((message) => toMessageView(message, key.accountId));
   const messages = withNewerSummaries(
     change === "replace"
-      ? incoming
+      ? withSummariesKeptFrom(incoming, channel.messages)
       : change === "merge"
         ? mergeBySequence(channel.messages, incoming)
         : channel.messages,
@@ -744,42 +640,6 @@ export const addMessages = (
   };
 };
 
-/** The state with `clientMessageId`'s send out (`sending`), or no longer out. */
-export const markSending = (
-  state: MessagesState,
-  clientMessageId: string,
-  sending: boolean,
-): MessagesState => {
-  if (state.sending.has(clientMessageId) === sending) {
-    return state;
-  }
-  const next = new Set(state.sending);
-  if (sending) {
-    next.add(clientMessageId);
-  } else {
-    next.delete(clientMessageId);
-  }
-  return { ...state, sending: next };
-};
-
-/** The state with `accountId` counted as offline for sending, or no longer. */
-export const markOffline = (
-  state: MessagesState,
-  accountId: string,
-  offline: boolean,
-): MessagesState => {
-  if (state.offline.has(accountId) === offline) {
-    return state;
-  }
-  const next = new Set(state.offline);
-  if (offline) {
-    next.add(accountId);
-  } else {
-    next.delete(accountId);
-  }
-  return { ...state, offline: next };
-};
-
 /** A send the server saved: the message it answered with, for `key`, sent with `token`. */
 export interface SavedSend extends ChannelKey {
   readonly token: string;
@@ -788,98 +648,46 @@ export interface SavedSend extends ChannelKey {
 }
 
 /**
- * What `Messages` does after {@link finishSavedSend}:
- *
- * - `shown`: the message is in the list; run `reload`, if any, without
- *   waiting for it, since others may have posted too: it looks for what
- *   came after the run (a feed page), so it never replaces the run, and
- *   the history loaded and cached, with a page read without replies.
- * - `loadFirst`: others posted since the last load, so the message alone
- *   would replace the list (see {@link addMessages}). Run `load`, which
- *   holds it, then {@link finishSavedSendAfterLoad}.
+ * What `Messages` does after {@link finishSavedSend}: run `reload`, if
+ * any, which looks for what came after the run, since others may have
+ * posted too (a feed page, which never replaces the run). With `leftGap`,
+ * others posted since the run's end, so the message was left out rather
+ * than replacing the run (`keepRun`): the reload brings it with what came
+ * before it, so `Messages` waits for the reload before the queue gives the
+ * message up. A reload that fails keeps the run as it was, and the next
+ * one brings the message.
  */
-type SavedSendStep =
-  | { readonly kind: "shown"; readonly reload: CatchUpStep | undefined }
-  | { readonly kind: "loadFirst"; readonly load: StartedMessagesLoad };
-
-/** The message of `send` added. */
-const addSaved = (state: MessagesState, send: SavedSend) =>
-  addMessages(state, send, sentStretch(send.message));
+export interface SavedSendStep {
+  readonly reload: CatchUpStep | undefined;
+  readonly leftGap: boolean;
+  /** The open thread's newest page, when the message started the run and left it `stale`. */
+  readonly threadLoad: StartedThreadLoad | undefined;
+}
 
 /**
  * Records that the server saved `send`, and says what to do next (see
- * {@link SavedSendStep}). When the message continues the loaded run, or
- * its channel is no longer on screen with that token, it is added at once.
+ * {@link SavedSendStep}). The message is added when it continues the run;
+ * either way its channel is known up to it, and its thread's summary
+ * reaches its parent.
  */
 export const finishSavedSend = (
   state: MessagesState,
   send: SavedSend,
 ): readonly [SavedSendStep, MessagesState] => {
   const onScreen = isTarget(state, send, send.token);
-  if (onScreen && leavesGap(state, send, send.message.sequence)) {
-    const [load, loading] = startNewestLoad(state);
-    if (load !== undefined) {
-      return [{ kind: "loadFirst", load }, loading];
-    }
-  }
-  const saved = addSaved(state, send);
+  const leftGap = onScreen && leavesGap(state, send, send.message.sequence);
+  const [threadLoad, saved] = startStaleThreadLoad(
+    raiseLatestKnown(
+      addMessages(state, send, sentStretch(send.message), { keepRun: true }),
+      send,
+      send.message.sequence,
+    ),
+  );
   if (!onScreen) {
-    return [{ kind: "shown", reload: undefined }, saved];
+    return [{ reload: undefined, leftGap, threadLoad }, saved];
   }
   const [reload, reloading] = startCheckForNewer(saved);
-  return [{ kind: "shown", reload }, reloading];
-};
-
-/**
- * After the `load` that {@link finishSavedSend} asked for has finished,
- * well or not: the message is saved. It is added
- * as `addMessages` decides, unless a newer load of the newest page is still
- * out: that load superseded `load`, whose answer was dropped, and it holds
- * the message, so adding it now would only shrink the list to that one
- * message until the newer answer lands.
- */
-export const finishSavedSendAfterLoad = (
-  state: MessagesState,
-  send: SavedSend,
-  load: number,
-): MessagesState => {
-  const loadOut = isOnScreen(state, send) ? state.channel?.load : undefined;
-  if (loadOut !== undefined && loadOut !== load) {
-    return state;
-  }
-  return addSaved(state, send);
-};
-
-/**
- * Forgets the latest sequence of a channel that is gone for the person.
- * Its unsent messages stay in the queue, marked not sent (`Messages`).
- */
-export const forgetChannel = (state: MessagesState, key: ChannelKey): MessagesState => ({
-  ...state,
-  latestKnown: forgetChannelIn(state.latestKnown, key),
-});
-
-/** Forgets the latest sequences of every channel of a workspace that is gone for the person, likewise. */
-export const forgetWorkspace = (
-  state: MessagesState,
-  accountId: string,
-  workspaceId: string,
-): MessagesState => ({
-  ...state,
-  latestKnown: forgetWorkspaceIn(state.latestKnown, accountId, workspaceId),
-});
-
-/**
- * Forgets the latest sequences noted for every account but `accountIds`:
- * an account that signed out or was removed has no channel to catch up.
- * The very same state when nothing was noted for another account.
- */
-export const keepLatestKnownOf = (
-  state: MessagesState,
-  accountIds: ReadonlySet<string>,
-): MessagesState => {
-  const latestKnown = keepAccountsIn(state.latestKnown, accountIds);
-  return latestKnown === state.latestKnown ? state : { ...state, latestKnown };
+  return [{ reload, leftGap, threadLoad }, reloading];
 };
 
 /**

@@ -123,8 +123,9 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     // primary key.
     //
     // A reply keeps its parent (`parent_message_id`, `parent_sequence`),
-    // the start of the parent's text (`parent_excerpt`) and whether it
-    // shows in the main list too (`also_in_channel`). `reply_count`,
+    // the start of the parent's text (`parent_excerpt`, and whether that
+    // cut the text: `parent_excerpt_cut`) and whether it shows in the main
+    // list too (`also_in_channel`). `reply_count`,
     // `last_reply_at` and `last_reply_sequence` are a thread's summary: a
     // parent's own, kept up to date only forward (a larger
     // `last_reply_sequence`), and on a reply the summary of its parent it
@@ -150,6 +151,7 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE messages ADD COLUMN parent_message_id TEXT;
       ALTER TABLE messages ADD COLUMN parent_sequence INTEGER;
       ALTER TABLE messages ADD COLUMN parent_excerpt TEXT;
+      ALTER TABLE messages ADD COLUMN parent_excerpt_cut INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE messages ADD COLUMN also_in_channel INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE messages ADD COLUMN reply_count INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE messages ADD COLUMN last_reply_at TEXT;
@@ -162,6 +164,7 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
 
       ALTER TABLE unsent_messages ADD COLUMN parent_message_id TEXT;
       ALTER TABLE unsent_messages ADD COLUMN parent_excerpt TEXT NOT NULL DEFAULT '';
+      ALTER TABLE unsent_messages ADD COLUMN parent_excerpt_cut INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE unsent_messages ADD COLUMN also_in_channel INTEGER NOT NULL DEFAULT 0;
     `);
   },

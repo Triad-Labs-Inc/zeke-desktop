@@ -3,31 +3,38 @@ import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import type { MessageStretch } from "../src/main/cache/messageRuns.ts";
 import {
+  forgetChannel,
+  forgetWorkspace,
+  keepLatestKnownOf,
+  raiseLatestKnown,
+  raiseLatestKnownOfWorkspace,
+} from "../src/main/messages/latestKnown.ts";
+import {
   addMessages,
   confirmUpToDate,
   finishNewestLoad,
   finishOlderLoad,
   finishSavedSend,
-  finishSavedSendAfterLoad,
   followChannel,
-  forgetChannel,
-  forgetWorkspace,
   finishCatchUp,
-  keepLatestKnownOf,
-  markOffline,
-  markSending,
   maxCatchUpDistance,
-  type MessagesState,
   messagesForView,
-  noMessages,
-  noteLatestSequence,
-  noteLatestSequences,
-  refuseToken,
+  newestPostsIn,
   startCatchUp,
   startCheckForNewer,
   startNewestLoad,
   startOlderLoad,
 } from "../src/main/messages/messageLists.ts";
+import {
+  markOffline,
+  markSending,
+  type MessagesState,
+  noMessages,
+  refuseToken,
+} from "../src/main/messages/messagesState.ts";
+
+/** The state an answer leaves, whatever load it starts. */
+const stateOf = (step: readonly [unknown, MessagesState]) => step[1];
 
 const general = {
   accountId: "ada",
@@ -104,7 +111,7 @@ const sequencesOf = (state: MessagesState) =>
 /** The state after `general`'s newest page loaded with `loaded`. */
 const loadedWith = (loaded: MessagePage, state: MessagesState = noMessages) => {
   const [started, loading] = followChannel(state, general, undefined);
-  return finishNewestLoad(loading, started?.load ?? 0, { kind: "loaded", page: loaded });
+  return stateOf(finishNewestLoad(loading, started?.load ?? 0, { kind: "loaded", page: loaded }));
 };
 
 describe("followChannel", () => {
@@ -154,10 +161,12 @@ describe("followChannel", () => {
     expect(back.channel?.status).toBe("unreachable");
     // A load the window asks for still runs, and clears the mark once it works.
     const [asked, asking] = startNewestLoad(back);
-    const loaded = finishNewestLoad(asking, asked?.load ?? 0, {
-      kind: "loaded",
-      page: page(range(1, 3), 3, false),
-    });
+    const loaded = stateOf(
+      finishNewestLoad(asking, asked?.load ?? 0, {
+        kind: "loaded",
+        page: page(range(1, 3), 3, false),
+      }),
+    );
     expect(loaded.refusedTokens.size).toBe(0);
   });
 });
@@ -169,13 +178,15 @@ describe("opening from the cache", () => {
     expect(opened.channel?.hasOlder).toBe(true);
     expect(opened.channel?.status).toBe("loading");
     expect(step).toMatchObject({ kind: "after", after: 7, load: 1 });
-    const done = finishCatchUp(
-      opened,
-      { load: step?.load ?? 0, after: 7 },
-      {
-        kind: "loaded",
-        page: page(range(8, 9), 9, false),
-      },
+    const done = stateOf(
+      finishCatchUp(
+        opened,
+        { load: step?.load ?? 0, after: 7 },
+        {
+          kind: "loaded",
+          page: page(range(8, 9), 9, false),
+        },
+      ),
     );
     expect(sequencesOf(done)).toEqual([5, 6, 7, 8, 9]);
     expect(done.channel?.status).toBe("loaded");
@@ -200,11 +211,11 @@ describe("opening from the cache", () => {
   });
 
   it("loads the newest page at once when the channel is known to be far ahead", () => {
-    const known = noteLatestSequence(noMessages, general, 10 + maxCatchUpDistance + 1);
+    const known = raiseLatestKnown(noMessages, general, 10 + maxCatchUpDistance + 1);
     const [step, opened] = followChannel(known, general, cached(range(1, 10)));
     expect(step?.kind).toBe("newest");
     const [near] = followChannel(
-      noteLatestSequence(noMessages, general, 10 + maxCatchUpDistance),
+      raiseLatestKnown(noMessages, general, 10 + maxCatchUpDistance),
       general,
       cached(range(1, 10)),
     );
@@ -216,14 +227,14 @@ describe("opening from the cache", () => {
 describe("latest sequences", () => {
   it("are kept for every channel, so one opened later knows it is behind", () => {
     const loaded = loadedWith(page(range(1, 3), 3, false));
-    const noted = noteLatestSequences(loaded, general.accountId, general.workspaceId, [
+    const noted = raiseLatestKnownOfWorkspace(loaded, general.accountId, general.workspaceId, [
       { channelId: general.channelId, latestSequence: 5 },
       { channelId: design.channelId, latestSequence: 9 },
     ]);
     const [step] = startCatchUp(noted);
     expect(step).toMatchObject({ kind: "after", after: 3 });
     // Lower numbers change nothing.
-    expect(noteLatestSequence(noted, design, 4)).toBe(noted);
+    expect(raiseLatestKnown(noted, design, 4)).toBe(noted);
     // #design remembers its own number once opened.
     const [, onDesign] = followChannel(noted, design, cached(range(1, 2, design.channelId)));
     expect(startCatchUp(onDesign)[0]).toBeUndefined();
@@ -242,7 +253,7 @@ describe("latest sequences", () => {
       channel: loaded.channel && { ...loaded.channel, status: "unreachable" as const },
     };
     expect(confirmUpToDate(failed, general).channel?.status).toBe("loaded");
-    const behind = noteLatestSequence(failed, general, 4);
+    const behind = raiseLatestKnown(failed, general, 4);
     expect(confirmUpToDate(behind, general)).toBe(behind);
   });
 });
@@ -251,7 +262,7 @@ describe("finishNewestLoad", () => {
   it("keeps the messages it had when a load fails", () => {
     const loaded = loadedWith(page(range(1, 3), 3, false));
     const [started, loading] = startNewestLoad(loaded);
-    const failed = finishNewestLoad(loading, started?.load ?? 0, { kind: "failed" });
+    const failed = stateOf(finishNewestLoad(loading, started?.load ?? 0, { kind: "failed" }));
     expect(failed.channel?.status).toBe("unreachable");
     expect(sequencesOf(failed)).toEqual([1, 2, 3]);
   });
@@ -259,20 +270,24 @@ describe("finishNewestLoad", () => {
   it("drops a late answer once another channel is on screen", () => {
     const [started, loading] = followChannel(noMessages, general, undefined);
     const [, other] = followChannel(loading, design, undefined);
-    const late = finishNewestLoad(other, started?.load ?? 0, {
-      kind: "loaded",
-      page: page(range(1, 3), 3, false),
-    });
+    const late = stateOf(
+      finishNewestLoad(other, started?.load ?? 0, {
+        kind: "loaded",
+        page: page(range(1, 3), 3, false),
+      }),
+    );
     expect(late).toBe(other);
   });
 
   it("merges a page that ends where the run ends, and keeps hasOlder", () => {
     const loaded = loadedWith(page(range(51, 100), 100, true));
     const [overlap, overlapping] = startNewestLoad(loaded);
-    const merged = finishNewestLoad(overlapping, overlap?.load ?? 0, {
-      kind: "loaded",
-      page: page(range(61, 100), 100, true),
-    });
+    const merged = stateOf(
+      finishNewestLoad(overlapping, overlap?.load ?? 0, {
+        kind: "loaded",
+        page: page(range(61, 100), 100, true),
+      }),
+    );
     expect(sequencesOf(merged)).toEqual(range(51, 100).map((candidate) => candidate.sequence));
     expect(merged.channel?.hasOlder).toBe(true);
   });
@@ -280,10 +295,12 @@ describe("finishNewestLoad", () => {
   it("replaces the run with a page that reaches past it: it holds no replies", () => {
     const loaded = loadedWith(page(range(51, 100), 100, true));
     const [overlap, overlapping] = startNewestLoad(loaded);
-    const replaced = finishNewestLoad(overlapping, overlap?.load ?? 0, {
-      kind: "loaded",
-      page: page(range(61, 110), 110, true),
-    });
+    const replaced = stateOf(
+      finishNewestLoad(overlapping, overlap?.load ?? 0, {
+        kind: "loaded",
+        page: page(range(61, 110), 110, true),
+      }),
+    );
     expect(sequencesOf(replaced)).toEqual(range(61, 110).map((candidate) => candidate.sequence));
     expect(replaced.channel?.run).toEqual({ first: 61, last: 110 });
     expect(replaced.channel?.hasOlder).toBe(true);
@@ -292,10 +309,12 @@ describe("finishNewestLoad", () => {
   it("replaces the run when the page leaves a gap after it", () => {
     const loaded = loadedWith(page(range(1, 3), 3, false));
     const [started, loading] = startNewestLoad(loaded);
-    const replaced = finishNewestLoad(loading, started?.load ?? 0, {
-      kind: "loaded",
-      page: page(range(71, 120), 120, true),
-    });
+    const replaced = stateOf(
+      finishNewestLoad(loading, started?.load ?? 0, {
+        kind: "loaded",
+        page: page(range(71, 120), 120, true),
+      }),
+    );
     expect(sequencesOf(replaced)).toEqual(range(71, 120).map((candidate) => candidate.sequence));
     expect(replaced.channel?.hasOlder).toBe(true);
   });
@@ -315,10 +334,12 @@ describe("older pages", () => {
     expect(started?.before).toBe(51);
     expect(loading.channel?.olderStatus).toBe("loading");
     expect(startOlderLoad(loading)[0]).toBeUndefined();
-    const older = finishOlderLoad(loading, started ?? { load: 0, before: 0 }, {
-      kind: "loaded",
-      page: page(range(1, 50), 100, false),
-    });
+    const older = stateOf(
+      finishOlderLoad(loading, started ?? { load: 0, before: 0 }, {
+        kind: "loaded",
+        page: page(range(1, 50), 100, false),
+      }),
+    );
     expect(sequencesOf(older)).toEqual(range(1, 100).map((candidate) => candidate.sequence));
     expect(older.channel?.hasOlder).toBe(false);
     expect(older.channel?.olderStatus).toBe("idle");
@@ -328,7 +349,9 @@ describe("older pages", () => {
   it("keeps everything and says failed when the load fails", () => {
     const loaded = loadedWith(page(range(51, 100), 100, true));
     const [started, loading] = startOlderLoad(loaded);
-    const failed = finishOlderLoad(loading, started ?? { load: 0, before: 0 }, { kind: "failed" });
+    const failed = stateOf(
+      finishOlderLoad(loading, started ?? { load: 0, before: 0 }, { kind: "failed" }),
+    );
     expect(failed.channel?.olderStatus).toBe("failed");
     expect(sequencesOf(failed)).toEqual(sequencesOf(loaded));
     // Try again.
@@ -339,14 +362,18 @@ describe("older pages", () => {
     const loaded = loadedWith(page(range(51, 100), 100, true));
     const [older, loadingOlder] = startOlderLoad(loaded);
     const [newest, loadingNewest] = startNewestLoad(loadingOlder);
-    const replaced = finishNewestLoad(loadingNewest, newest?.load ?? 0, {
-      kind: "loaded",
-      page: page(range(201, 250), 250, true),
-    });
-    const late = finishOlderLoad(replaced, older ?? { load: 0, before: 0 }, {
-      kind: "loaded",
-      page: page(range(1, 50), 250, false),
-    });
+    const replaced = stateOf(
+      finishNewestLoad(loadingNewest, newest?.load ?? 0, {
+        kind: "loaded",
+        page: page(range(201, 250), 250, true),
+      }),
+    );
+    const late = stateOf(
+      finishOlderLoad(replaced, older ?? { load: 0, before: 0 }, {
+        kind: "loaded",
+        page: page(range(1, 50), 250, false),
+      }),
+    );
     expect(late).toBe(replaced);
     expect(late.channel?.olderStatus).toBe("idle");
   });
@@ -382,7 +409,7 @@ describe("addMessages", () => {
     // The first load failed, so nothing is loaded; then a send's answer
     // brings sequence 60: sequences 1 to 59 exist before it.
     const [started, loading] = followChannel(noMessages, general, undefined);
-    const failed = finishNewestLoad(loading, started?.load ?? 0, { kind: "failed" });
+    const failed = stateOf(finishNewestLoad(loading, started?.load ?? 0, { kind: "failed" }));
     const sent = addMessages(failed, general, feed([message(60, { author: "ada" })]));
     expect(sequencesOf(sent)).toEqual([60]);
     expect(sent.channel?.hasOlder).toBe(true);
@@ -462,7 +489,7 @@ describe("sending and offline", () => {
   });
 
   it("forgets only the latest sequences of a channel or a workspace that is gone", () => {
-    const noted = noteLatestSequence(noteLatestSequence(noMessages, general, 5), design, 7);
+    const noted = raiseLatestKnown(raiseLatestKnown(noMessages, general, 5), design, 7);
     expect([...forgetChannel(noted, general).latestKnown.values()]).toEqual([7]);
     expect(forgetWorkspace(noted, "ada", general.workspaceId).latestKnown.size).toBe(0);
   });
@@ -477,59 +504,125 @@ const savedSend = (sequence: number) => ({
   message: message(sequence, { author: "ada", clientMessageId: uuid(1) }),
 });
 
+/** A reply of Ada's at `sequence` to the message at `parent`, also sent to the channel or not. */
+const replyAt = (sequence: number, parent: number, alsoInChannel: boolean): Message => ({
+  ...message(sequence, { author: "ada", clientMessageId: uuid(1) }),
+  reply: {
+    parentMessageId: uuid(parent),
+    parentSequence: parent,
+    parentExcerpt: `Message ${parent}`,
+    parentExcerptCut: false,
+    alsoInChannel,
+    thread: {
+      replyCount: 1,
+      lastReplyAt: message(sequence).createdAt,
+      lastReplySequence: sequence,
+    },
+  },
+});
+
 describe("finishSavedSend", () => {
   it("shows a message that continues the list at once, and reloads after", () => {
     const [step, next] = finishSavedSend(sendingHi(), savedSend(4));
-    expect(step.kind).toBe("shown");
+    expect(step.leftGap).toBe(false);
     // It looks for what came after the run, which never replaces it.
-    expect(step.kind === "shown" ? step.reload : undefined).toMatchObject({
-      kind: "after",
-      after: 4,
-    });
-    expect(step.kind === "shown" ? step.reload?.load : undefined).toBe(next.channel?.catchUp);
+    expect(step.reload).toMatchObject({ kind: "after", after: 4 });
+    expect(step.reload?.load).toBe(next.channel?.catchUp);
     expect(sequencesOf(next)).toEqual([1, 2, 3, 4]);
   });
 
   it("adds the message without a reload once its channel is no longer on screen", () => {
     const [, other] = followChannel(sendingHi(), design, undefined);
     const [step, next] = finishSavedSend(other, savedSend(4));
-    expect(step).toEqual({ kind: "shown", reload: undefined });
+    expect(step).toEqual({ reload: undefined, leftGap: false });
     expect(next.channel?.target.channelId).toBe(design.channelId);
   });
 
-  it("loads the newest page first when others posted, keeping the list meanwhile", () => {
-    const [step, loading] = finishSavedSend(sendingHi(), savedSend(6));
-    expect(step.kind).toBe("loadFirst");
-    expect(sequencesOf(loading)).toEqual([1, 2, 3]);
-    expect(loading.sending.has(uuid(1))).toBe(true);
-    const load = step.kind === "loadFirst" ? step.load.load : 0;
-    const loaded = finishNewestLoad(loading, load, {
-      kind: "loaded",
-      page: page([...range(1, 5), savedSend(6).message], 6, false),
-    });
-    const done = finishSavedSendAfterLoad(loaded, savedSend(6), load);
-    expect(sequencesOf(done)).toEqual([1, 2, 3, 4, 5, 6]);
+  it("never replaces the run with an answer that leaves a gap, also when the reload fails", () => {
+    // Loaded through 1; another computer posted 2; the person's message
+    // was saved at 3: a plain reply, a reply also sent, or a message.
+    for (const saved of [
+      replyAt(3, 1, false),
+      replyAt(3, 1, true),
+      message(3, { author: "ada" }),
+    ]) {
+      const loaded = markSending(loadedWith(page(range(1, 1), 1, false)), uuid(1), true);
+      const [step, next] = finishSavedSend(loaded, { ...savedSend(3), message: saved });
+      expect(step.leftGap).toBe(true);
+      expect(step.reload).toMatchObject({ kind: "after", after: 1 });
+      expect(next.channel?.run).toEqual({ first: 1, last: 1 });
+      expect(sequencesOf(next)).toEqual([1]);
+      // Still being sent until the reload brings it.
+      expect(next.sending.has(uuid(1))).toBe(true);
+      const failed = stateOf(
+        finishCatchUp(next, { load: step.reload?.load ?? 0, after: 1 }, { kind: "failed" }),
+      );
+      expect(failed.channel?.run).toEqual({ first: 1, last: 1 });
+      expect(sequencesOf(failed)).toEqual([1]);
+      // The next look asks from the run's end, so the gap comes with it.
+      expect(startCheckForNewer(failed)[0]).toMatchObject({ kind: "after", after: 1 });
+      const caughtUp = stateOf(
+        finishCatchUp(
+          startCheckForNewer(failed)[1],
+          { load: startCheckForNewer(failed)[0]?.load ?? 0, after: 1 },
+          { kind: "loaded", page: page([message(2), saved], 3, false) },
+        ),
+      );
+      expect(caughtUp.channel?.run).toEqual({ first: 1, last: 3 });
+      expect(sequencesOf(caughtUp)).toEqual(
+        saved.reply?.alsoInChannel === false ? [1, 2] : [1, 2, 3],
+      );
+    }
   });
 
-  it("adds the message alone when the load it waited for failed", () => {
-    const [step, loading] = finishSavedSend(sendingHi(), savedSend(6));
-    const load = step.kind === "loadFirst" ? step.load.load : 0;
-    const failed = finishNewestLoad(loading, load, { kind: "failed" });
-    const done = finishSavedSendAfterLoad(failed, savedSend(6), load);
-    expect(sequencesOf(done)).toEqual([6]);
+  it("brings its thread's newer summary to the parent even when it leaves a gap", () => {
+    const loaded = loadedWith(page(range(1, 1), 1, false));
+    const [, next] = finishSavedSend(loaded, { ...savedSend(3), message: replyAt(3, 1, false) });
+    expect(next.channel?.messages[0]?.thread?.replyCount).toBe(1);
   });
+});
 
-  it("leaves the message to a newer load still out, so the list does not shrink to it", () => {
-    const [step, loading] = finishSavedSend(sendingHi(), savedSend(6));
-    const load = step.kind === "loadFirst" ? step.load.load : 0;
-    // The window gets focus: a newer load supersedes the one the send waits for.
-    const [, refreshing] = startNewestLoad(loading);
-    const superseded = finishNewestLoad(refreshing, load, {
-      kind: "loaded",
-      page: page(range(1, 6), 6, false),
-    });
-    const done = finishSavedSendAfterLoad(superseded, savedSend(6), load);
-    expect(sequencesOf(done)).toEqual([1, 2, 3]);
+/** Message `sequence` as a parent whose last reply is at `last`, with `count` replies. */
+const parentWith = (sequence: number, count: number, last: number): Message => ({
+  ...message(sequence),
+  thread: { replyCount: count, lastReplyAt: message(last).createdAt, lastReplySequence: last },
+});
+
+describe("a run replaced", () => {
+  it("keeps a parent's newer summary when a late newest page replaces the run", () => {
+    // The run holds 1 to 3, and its parent at 2 has three replies, the
+    // last at 9 (a thread page told it); a newest page read when it had
+    // two arrives late and reaches past the run.
+    const loaded = loadedWith(page([message(1), parentWith(2, 3, 9), message(3)], 3, false));
+    const [started, loading] = startNewestLoad(loaded);
+    const replaced = stateOf(
+      finishNewestLoad(loading, started?.load ?? 0, {
+        kind: "loaded",
+        page: page([parentWith(2, 2, 8), message(10)], 10, true),
+      }),
+    );
+    expect(replaced.channel?.run).toEqual({ first: 2, last: 10 });
+    expect(replaced.channel?.messages[0]?.thread?.replyCount).toBe(3);
+    // An older summary in the old run gives way to the page's newer one.
+    const [again, reloading] = startNewestLoad(replaced);
+    const newer = stateOf(
+      finishNewestLoad(reloading, again?.load ?? 0, {
+        kind: "loaded",
+        page: page([parentWith(2, 4, 11), message(12)], 12, true),
+      }),
+    );
+    expect(newer.channel?.messages[0]?.thread?.replyCount).toBe(4);
+  });
+});
+
+describe("newestPostsIn", () => {
+  it("names each author's newest message by the text box it was written in", () => {
+    const loaded = loadedWith(page([message(1, { author: "ada" }), replyAt(3, 1, true)], 3, false));
+    const posts = newestPostsIn(loaded, general);
+    expect(posts?.get(null)?.get("ada")).toBe(1);
+    // A reply also sent to the main list was written in its thread.
+    expect(posts?.get(uuid(1))?.get("ada")).toBe(3);
+    expect(newestPostsIn(loaded, design)).toBeUndefined();
   });
 });
 
@@ -554,8 +647,8 @@ describe("messagesForView", () => {
 describe("keepLatestKnownOf", () => {
   it("forgets the latest sequences of accounts that left, and keeps the rest", () => {
     const graceGeneral = { ...general, accountId: "grace" };
-    const noted = noteLatestSequence(
-      noteLatestSequence(noteLatestSequence(noMessages, general, 5), design, 7),
+    const noted = raiseLatestKnown(
+      raiseLatestKnown(raiseLatestKnown(noMessages, general, 5), design, 7),
       graceGeneral,
       9,
     );

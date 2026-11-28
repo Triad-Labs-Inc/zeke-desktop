@@ -6,13 +6,9 @@ import type { Cache } from "../cache/Cache.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import type { Channels } from "../channels/Channels.ts";
 import type { ChannelsCallFailure, SendMessageFailure } from "../ServerApi.ts";
-import {
-  forgetChannel,
-  forgetWorkspace,
-  type MessagesState,
-  refuseToken,
-  type StartedMessagesLoad,
-} from "./messageLists.ts";
+import { forgetChannel, forgetWorkspace } from "./latestKnown.ts";
+import type { StartedMessagesLoad } from "./messageLists.ts";
+import { type MessagesState, refuseToken } from "./messagesState.ts";
 
 /**
  * What a failed call of `Messages` (a load of the main list or of a
@@ -73,7 +69,9 @@ export const makeLoadFailures = (deps: {
    * After a failed load: logs it (`what` names the load), records the
    * failure with `finish`, and repairs what the failure says is out of
    * date. The view changes only if `finish` changed something (the load
-   * was still the latest of its kind).
+   * was still the latest of its kind). `finish` is the function that
+   * records any answer of the load, so it also says what the answer leaves
+   * to start: a failure starts nothing.
    *
    * A workspace or channel found gone is acted on even for a load that is
    * no longer the latest (the person switched channels while it was out),
@@ -97,12 +95,12 @@ export const makeLoadFailures = (deps: {
     load: Omit<StartedMessagesLoad, "load">,
     channelSavesBefore: number,
     failure: ChannelsCallFailure,
-    finish: (current: MessagesState) => MessagesState,
+    finish: (current: MessagesState) => readonly [unknown, MessagesState],
   ) =>
     Effect.gen(function* () {
       yield* Effect.logWarning(`${what} failed: ${describeFailure(failure)}`);
       const wasLatest = yield* modifyState((current) => {
-        const next = finish(current);
+        const [, next] = finish(current);
         return [next !== current, next] as const;
       });
       if (wasLatest) {

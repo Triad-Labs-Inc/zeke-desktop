@@ -1,0 +1,66 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "94033d40-9b2d-4846-b16d-4e06ea544401",
+  "prevIds": [
+    "8083a748-0853-46f6-8800-7f9d7eec0e3d"
+  ],
+  "footprints": [
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "messages",
+        "messages_thread_idx"
+      ],
+      "writes": [
+        "s|idx|public.messages_thread_idx",
+        "n|idx|public.messages_thread_idx",
+        "e|idx|public.messages_thread_idx",
+        "n|rel|public.messages_thread_idx"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.parent_message_id",
+        "n|col|public.messages.channel_id",
+        "n|col|public.messages.sequence"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "b1fa2a654c52ded5"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"messages_thread_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "parent_message_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "channel_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "sequence",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -62,6 +62,7 @@ const replyTo = (parent: Message, sequence: number, count: number, also = false)
     parentMessageId: parent.id,
     parentSequence: parent.sequence,
     parentExcerpt: parent.text,
+    parentExcerptCut: false,
     alsoInChannel: also,
     thread: {
       replyCount: count,
@@ -101,7 +102,7 @@ describe("the statements on message rows", () => {
         if (name === "threadReplies") {
           assert.include(text, "messages_thread_idx", `${name}: ${text}`);
         }
-        if (name === "parent" || name === "summaryForward" || name === "setKnownFrom") {
+        if (["parent", "summaryForward", "setKnownFrom", "summaryIn"].includes(name)) {
           assert.include(
             text,
             "sqlite_autoindex_messages_1 (run_id=? AND sequence=?)",
@@ -261,6 +262,123 @@ describe("a thread in the cache", () => {
       }),
     );
     assert.isUndefined(database.threadPage(engine, generalId, parent, undefined, 50));
+    database.close();
+  });
+
+  it("keeps a parent older than the run, with its replies, outside the main list and the span", () => {
+    const { database } = openFile();
+    // The run holds 50 to 60; an also-sent reply at 55 answers message 3.
+    const old = written(3);
+    const recent = [
+      ...Array.from({ length: 5 }, (_, index) => written(50 + index)),
+      replyTo(old, 55, 2, true),
+      ...Array.from({ length: 5 }, (_, index) => written(56 + index)),
+    ];
+    database.saveMessages(
+      engine,
+      generalId,
+      newestPageStretch({
+        _tag: "MessagePage",
+        messages: recent,
+        latestSequence: 60,
+        hasMore: true,
+      }),
+    );
+    const mainListBefore = cachedMessages(database.newestMessages(engine, generalId, 50));
+    // Its thread page, read from the server, carries the old parent.
+    const page = {
+      _tag: "ThreadPage" as const,
+      parent: { ...old, thread: replyTo(old, 55, 2, true).reply?.thread ?? null },
+      replies: [replyTo(old, 4, 1), replyTo(old, 55, 2, true)],
+      latestSequence: 60,
+      hasMore: false,
+    };
+    database.saveThreadPage(engine, generalId, {
+      parent: page.parent,
+      replies: page.replies,
+      claim: threadPageClaim(page, undefined),
+    });
+    // The thread opens from the cache alone, with the reply before the run's span.
+    const thread = database.threadPage(engine, generalId, old, undefined, 50);
+    assert.strictEqual(thread?.parent.id, old.id);
+    assert.deepStrictEqual(
+      thread?.replies.map((entry) => entry.sequence),
+      [4, 55],
+    );
+    assert.deepStrictEqual(thread?.claim, { first: 4, last: 60 });
+    // The main list and the span are as they were: the parent and the
+    // plain reply at 4 are not part of them.
+    const newest = database.newestMessages(engine, generalId, 50);
+    assert.deepStrictEqual(cachedMessages(newest), mainListBefore);
+    assert.deepStrictEqual(newest?.span, { first: 50, last: 60 });
+    assert.isUndefined(database.messagesBefore(engine, generalId, 50, 50));
+    // A run replaced takes them along.
+    database.saveMessages(
+      engine,
+      generalId,
+      newestPageStretch({
+        _tag: "MessagePage",
+        messages: [written(200)],
+        latestSequence: 200,
+        hasMore: true,
+      }),
+    );
+    assert.isUndefined(database.threadPage(engine, generalId, old, undefined, 50));
+    database.close();
+  });
+});
+
+describe("a run replaced", () => {
+  it("keeps a parent's newer summary when the stretch replacing it was read before it", () => {
+    const { database } = openFile();
+    const parent = written(2);
+    const withSummary = (count: number, last: number): Message => ({
+      ...parent,
+      thread: {
+        replyCount: count,
+        lastReplyAt: written(last).createdAt,
+        lastReplySequence: last,
+      },
+    });
+    database.saveMessages(engine, generalId, feed([written(1), withSummary(3, 9)], 0));
+    // A newest page read when the parent had two replies arrives late,
+    // reaching past the run: it replaces it.
+    assert.strictEqual(
+      database.saveMessages(
+        engine,
+        generalId,
+        newestPageStretch({
+          _tag: "MessagePage",
+          messages: [withSummary(2, 8), written(10)],
+          latestSequence: 10,
+          hasMore: true,
+        }),
+      ),
+      "replaced",
+    );
+    const newest = cachedMessages(database.newestMessages(engine, generalId, 50));
+    assert.deepStrictEqual(
+      newest.map((entry) => [entry.sequence, entry.thread?.replyCount ?? null]),
+      [
+        [2, 3],
+        [10, null],
+      ],
+    );
+    // A newer summary on the page wins over the old run's.
+    database.saveMessages(
+      engine,
+      generalId,
+      newestPageStretch({
+        _tag: "MessagePage",
+        messages: [withSummary(4, 11), written(12)],
+        latestSequence: 12,
+        hasMore: true,
+      }),
+    );
+    assert.strictEqual(
+      cachedMessages(database.newestMessages(engine, generalId, 50))[0]?.thread?.replyCount,
+      4,
+    );
     database.close();
   });
 });

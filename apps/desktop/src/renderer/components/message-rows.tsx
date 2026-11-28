@@ -8,7 +8,7 @@ import { memo, type ReactNode, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
 import { initials } from "../lib/initials.ts";
 import { formatTime, layoutMessages } from "../lib/messageGroups.ts";
-import { threadLineWords, withExcerpt } from "../lib/threads.ts";
+import { threadExcerpt, threadLineWords, withExcerpt } from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
 import { MessageText } from "./message-text.tsx";
@@ -34,7 +34,8 @@ export interface RowThread {
   readonly openThreadId: string | null;
   /**
    * For a reply shown in the main list, the start of the message it
-   * answers, for its "replied to a thread" mark; `null` for no mark.
+   * answers as `threadExcerpt` gives it, for its "replied to a thread"
+   * mark; `null` for no mark.
    */
   readonly replyExcerpt: string | null;
   /** How many saved replies the message has. */
@@ -145,7 +146,7 @@ export function UnsentRows({
       canDelete={row.canDelete}
       startsGroup={index === 0}
       replyParentId={marksReplies ? (row.reply?.parentMessageId ?? null) : null}
-      replyExcerpt={row.reply?.parentExcerpt ?? ""}
+      replyExcerpt={row.reply === null ? "" : threadExcerpt(row.reply)}
       onRetry={onRetry}
       onDelete={onDelete}
       onOpenLink={onOpenLink}

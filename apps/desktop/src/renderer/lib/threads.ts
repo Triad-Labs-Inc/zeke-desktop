@@ -1,5 +1,4 @@
 import type { ChannelMessagesViewEncoded, LiveViewEncoded } from "@zeke/shared";
-import { threadExcerptLength } from "@zeke/shared/messageText";
 import { shortWhen } from "./messageGroups.ts";
 
 /**
@@ -15,25 +14,26 @@ export function repliesCount(count: number): string {
 
 /**
  * The start of the message a reply answers, as one line of plain text:
- * whitespace collapsed, and "…" at the end when the server cut it (it
- * sends at most `threadExcerptLength` characters, counted by code points;
- * a message of exactly that length reads as cut too, since nothing tells
- * the two apart). Someone else wrote it: it is drawn as text, never as
- * Markdown or HTML.
+ * whitespace collapsed, and "…" at the end when the parent's text is
+ * longer than the excerpt (`parentExcerptCut`, which the server and the
+ * main process decide). Someone else wrote it: it is drawn as text, never
+ * as Markdown or HTML.
  */
-export function threadExcerpt(parentExcerpt: string): string {
-  const collapsed = parentExcerpt.replaceAll(/\s+/g, " ").trim();
-  const cut = Array.from(parentExcerpt).length >= threadExcerptLength;
-  return cut && collapsed !== "" ? `${collapsed}…` : collapsed;
+export function threadExcerpt(reply: {
+  readonly parentExcerpt: string;
+  readonly parentExcerptCut: boolean;
+}): string {
+  const collapsed = reply.parentExcerpt.replaceAll(/\s+/g, " ").trim();
+  return reply.parentExcerptCut && collapsed !== "" ? `${collapsed}…` : collapsed;
 }
 
 /**
- * `words` followed by the start of the message a reply answers: "replied
- * to a thread: Shall we ship…", or `words` alone when there is no excerpt
- * (the message was not on this computer when the reply was written).
+ * `words` followed by the start of the message a reply answers, as
+ * {@link threadExcerpt} gives it: "replied to a thread: Shall we ship…",
+ * or `words` alone when there is no excerpt (the message was not on this
+ * computer when the reply was written).
  */
-export function withExcerpt(words: string, parentExcerpt: string): string {
-  const excerpt = threadExcerpt(parentExcerpt);
+export function withExcerpt(words: string, excerpt: string): string {
   return excerpt === "" ? words : `${words}: ${excerpt}`;
 }
 

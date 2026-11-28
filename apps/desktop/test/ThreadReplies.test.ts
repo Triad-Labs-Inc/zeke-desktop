@@ -136,7 +136,12 @@ describe("Replies written offline", () => {
         [
           [
             "Kept",
-            { parentMessageId: question.id, parentExcerpt: "A question", alsoInChannel: true },
+            {
+              parentMessageId: question.id,
+              parentExcerpt: "A question",
+              parentExcerptCut: false,
+              alsoInChannel: true,
+            },
           ],
         ],
       );
@@ -195,9 +200,17 @@ describe("Replies written offline", () => {
         assert.strictEqual(toReply?.text, "To a reply");
         assert.isTrue(toReply?.canDelete);
         assert.strictEqual(toReply?.problem, problemSentences["cannot-reply"]);
-        // The channel is not gone for it: no notice, nothing in "Messages not sent".
+        // The channel is not gone for it: no notice. "Messages not sent"
+        // lists both, saying why, with Delete only: a thread that cannot
+        // be replied to may be nowhere on screen.
         assert.isNull(refused.notice);
-        assert.deepStrictEqual(refused.goneUnsent, []);
+        assert.deepStrictEqual(
+          refused.goneUnsent.map((row) => [row.text, row.problem, row.canTryAgain]),
+          [
+            ["To nothing", problemSentences["thread-gone"], false],
+            ["To a reply", problemSentences["cannot-reply"], false],
+          ],
+        );
         // Try again sent the same message with the same id.
         const sends = sendsTo(world, messagesPath(engine, general.id));
         assert.strictEqual(sends[2]?.clientMessageId, sends[1]?.clientMessageId);
@@ -240,6 +253,40 @@ describe("Replies written offline", () => {
       assert.strictEqual(view.channel?.channelId, general.id);
       assert.isNull(view.notice);
     }),
+  );
+
+  it.effect(
+    "let Messages not sent delete a reply its thread refused, once its thread is closed",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general } = threadsWorld();
+        const unknown = crypto.randomUUID();
+        const [listed, after] = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            const messages = yield* Messages;
+            yield* messages.openThread(ada.id, engine, general.id, unknown);
+            yield* messages.send(ada.id, engine, general.id, "To nothing", {
+              parentMessageId: unknown,
+              alsoInChannel: false,
+            });
+            const refused = yield* waitForMessages((current) => current.goneUnsent.length === 1);
+            // The thread is closed: the dialog is the only place that shows it.
+            yield* messages.closeThread(ada.id, engine, general.id);
+            yield* messages.deleteGone(ada.id, [refused.goneUnsent[0]?.clientMessageId ?? ""]);
+            return [
+              refused,
+              yield* waitForMessages((current) => current.goneUnsent.length === 0),
+            ] as const;
+          }),
+        );
+        assert.deepStrictEqual(
+          listed.goneUnsent.map((row) => [row.text, row.problem, row.canTryAgain]),
+          [["To nothing", problemSentences["thread-gone"], false]],
+        );
+        assert.deepStrictEqual(after.unsentCounts, []);
+      }),
   );
 
   it.effect(
@@ -288,6 +335,7 @@ describe("Replies written offline", () => {
         assert.deepStrictEqual(gone.goneUnsent.at(-1)?.reply, {
           parentMessageId: parent.id,
           parentExcerpt: "A plan",
+          parentExcerptCut: false,
           alsoInChannel: false,
         });
         assert.strictEqual(gone.goneUnsent.at(-1)?.text, "Last, a reply");

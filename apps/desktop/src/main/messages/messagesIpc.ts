@@ -6,6 +6,7 @@ import {
   type MessageSendAnswerEncoded,
   MessageText,
   type MessagesViewEncoded,
+  SendReplyRequest,
   WorkspaceId,
 } from "@zeke/shared";
 import { goneDeleteBatch } from "@zeke/shared/unsentMessages";
@@ -34,9 +35,7 @@ const decodeSend = Schema.decodeUnknownOption(
   Schema.Struct({
     ...onChannel,
     text: MessageText,
-    reply: Schema.NullOr(
-      Schema.Struct({ parentMessageId: MessageId, alsoInChannel: Schema.Boolean }),
-    ),
+    reply: Schema.NullOr(SendReplyRequest),
   }),
 );
 /** A thread of the channel on screen, by its parent; `Messages` checks it is the one open where it must be. */

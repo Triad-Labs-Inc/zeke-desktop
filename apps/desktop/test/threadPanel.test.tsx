@@ -171,6 +171,7 @@ const reply = (
         parentMessageId: parent.id,
         parentSequence: parent.sequence,
         parentExcerpt: parent.text.slice(0, 80),
+        parentExcerptCut: parent.text.length > 80,
         alsoInChannel,
       },
     },
@@ -239,6 +240,7 @@ const unsentRow = (
 const replyTo = (parent: MessageEncoded, alsoInChannel = false) => ({
   parentMessageId: parent.id,
   parentExcerpt: parent.text,
+  parentExcerptCut: false,
   alsoInChannel,
 });
 
@@ -545,6 +547,37 @@ describe("The thread panel", () => {
     await waitFor(() => expect(queryPanel()).toBeNull());
   });
 
+  it("shows the person's unsent replies whatever the thread's status, with Try again and Delete", async () => {
+    const refused = unsentRow("u-1", "To nothing", "not-sent", replyTo(shipIt));
+    const zeke = renderThreads({
+      messages: messagesView({
+        thread: openThread(null, { status: "not-found", unsent: [refused] }),
+      }),
+    });
+    const user = userEvent.setup();
+    for (const status of ["not-found", "unreachable", "loading"] as const) {
+      act(() =>
+        zeke.pushMessages(
+          messagesView({ thread: openThread(null, { status, unsent: [refused] }) }),
+        ),
+      );
+      const shown = await findPanel();
+      expect(within(shown).getByText("To nothing")).toBeTruthy();
+      expect(
+        within(shown).getByRole("button", { name: "Try again", description: /To nothing/ }),
+      ).toBeTruthy();
+    }
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ thread: openThread(null, { status: "not-found", unsent: [refused] }) }),
+      ),
+    );
+    await user.click(
+      within(panel()).getByRole("button", { name: "Delete", description: /To nothing/ }),
+    );
+    expect(callsNamed(zeke, "deleteUnsentMessage")).toEqual([[...at, "u-1"]]);
+  });
+
   it("keeps the replies it has when the server cannot be asked, with the quiet line", async () => {
     renderThreads({
       messages: withThread({ status: "unreachable", replies: [reply(5, "Kept", shipIt)] }),
@@ -794,10 +827,40 @@ const gone = (clientMessageId: string, text: string, parentExcerpt: string | nul
   problem: null,
   canTryAgain: false,
   reply:
-    parentExcerpt === null ? null : { parentMessageId: "m-9", parentExcerpt, alsoInChannel: false },
+    parentExcerpt === null
+      ? null
+      : { parentMessageId: "m-9", parentExcerpt, parentExcerptCut: false, alsoInChannel: false },
 });
 
 describe("Messages not sent", () => {
+  it("lists a reply refused because its thread cannot be replied to, saying why, with Delete", async () => {
+    const zeke = renderThreads({
+      messages: {
+        ...messagesView(),
+        goneUnsent: [
+          {
+            ...gone("g-1", "To nothing", "Shall we ship?"),
+            channelId: general.id,
+            channelName: "general",
+            problem: "The message this replies to is not in this channel.",
+          },
+        ],
+      },
+    });
+    await mainList();
+    const user = userEvent.setup();
+    await user.click(
+      within(screen.getByRole("main")).getByRole("button", { name: "See messages not sent" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Messages not sent" });
+    expect(within(dialog).getByText(/not in this channel/)).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Delete", description: /To nothing/ }),
+    );
+    expect(callsNamed(zeke, "deleteGoneUnsent")).toEqual([[adaAccount.id, ["g-1"]]]);
+  });
+
   it("says a gone reply was a reply, with the start of its message", async () => {
     renderThreads({
       messages: {

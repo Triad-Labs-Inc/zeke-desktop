@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Transaction, toDatabaseError } from "./Database.ts";
 import type { ChannelAccess } from "./channels.ts";
@@ -11,38 +11,45 @@ import type { ChannelAccess } from "./channels.ts";
  * threads, with new ids. Call it only in that write's transaction, which
  * holds the original's lock and checked the copy limit.
  *
- * Every row gets its new id first, in a materialized CTE so each id is
- * made once, and each reply's parent is then the new id of its original
- * parent: the CTE is joined twice, once for the row and once for its
- * parent. So no copied reply points at a row of the original conversation,
- * and the composite parent foreign key would refuse one that did (it is
- * checked at the end of the statement, when every parent is in). The
- * thread summaries and `also_in_channel` are copied as they are: the copy
- * holds the same replies.
+ * A copy's id is a name made from the new conversation's id and the
+ * original row's id, so each reply's parent is the copy of its original
+ * parent with no join at all: a join of the copies to themselves is a
+ * nested loop over the whole history whenever Postgres guesses the
+ * conversation small, as it does right after the history was written,
+ * and that takes seconds at the copy limit. No copied reply can point at
+ * a row of the original conversation: the composite parent foreign key
+ * would refuse one (it is checked at the end of the statement, when every
+ * parent is in). The names are not secrets: every read checks access to
+ * the channel, whatever id it names, and a conversation is copied into
+ * once (`md5` only mixes the two ids into one name). The thread summaries and
+ * `also_in_channel` are copied as they are: the copy holds the same
+ * replies.
  */
 export const copyHistory = (tx: Transaction, access: ChannelAccess, channelId: string) =>
   tx
     .execute(
-      sql`with new_ids as materialized (
-        select id as old_id, gen_random_uuid() as new_id
-        from messages
-        where workspace_id = ${access.workspaceId}::uuid and channel_id = ${access.channelId}::uuid
-      )
-      insert into messages (
+      sql`insert into messages (
         id, workspace_id, channel_id, sequence, author_user_id, client_message_id, text,
         created_at, kind, event, parent_message_id, also_in_channel, reply_count,
         last_reply_at, last_reply_sequence
       )
       select
-        row_id.new_id, original.workspace_id, ${channelId}::uuid, original.sequence,
-        original.author_user_id, original.client_message_id, original.text,
-        original.created_at, original.kind, original.event, parent_id.new_id,
+        ${copyIdOf(channelId, sql`original.id`)}, original.workspace_id, ${channelId}::uuid,
+        original.sequence, original.author_user_id, original.client_message_id, original.text,
+        original.created_at, original.kind, original.event,
+        ${copyIdOf(channelId, sql`original.parent_message_id`)},
         original.also_in_channel, original.reply_count, original.last_reply_at,
         original.last_reply_sequence
       from messages as original
-      join new_ids as row_id on row_id.old_id = original.id
-      left join new_ids as parent_id on parent_id.old_id = original.parent_message_id
       where original.workspace_id = ${access.workspaceId}::uuid
         and original.channel_id = ${access.channelId}::uuid`,
     )
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/**
+ * The id of the copy, in `channelId`, of the row `originalId` names; null
+ * for null. A name-based UUID of version 3 (MD5), with its version and
+ * variant set, so it reads as a UUID everywhere one is checked.
+ */
+const copyIdOf = (channelId: string, originalId: SQL) =>
+  sql`overlay(overlay(md5(${channelId}::text || ':' || ${originalId}::text) placing '3' from 13) placing '8' from 17)::uuid`;

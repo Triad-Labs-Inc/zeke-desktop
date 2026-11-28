@@ -1,10 +1,11 @@
 import { Message, MessageEvent, type ThreadSummary } from "@zeke/shared";
 import { DateTime, Schema } from "effect";
 import type { DatabaseSync } from "node:sqlite";
-import { jsonColumn, numberOf, type Row, unusableOnFailure } from "./cacheSql.ts";
+import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
 import {
   knowledgeAfterThreadPage,
   type MessageStretch,
+  repliesInSpan,
   type SequenceSpan,
   type ThreadStretch,
 } from "./messageRuns.ts";
@@ -39,7 +40,7 @@ const mainListRow = "(m.parent_message_id IS NULL OR m.also_in_channel = 1)";
 
 const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_id,
   a.name AS author_name, m.text, m.created_at, m.event, m.parent_message_id, m.parent_sequence,
-  m.parent_excerpt, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence`;
+  m.parent_excerpt, m.parent_excerpt_cut, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -58,14 +59,18 @@ export const messageRowStatements = {
     WHERE m.run_id = ? AND m.sequence = ? AND m.message_id = ? AND m.parent_message_id IS NULL`,
   insert: `INSERT OR IGNORE INTO messages
       (run_id, sequence, message_id, client_message_id, author_id, text, created_at, event,
-       parent_message_id, parent_sequence, parent_excerpt, also_in_channel,
+       parent_message_id, parent_sequence, parent_excerpt, parent_excerpt_cut, also_in_channel,
        reply_count, last_reply_at, last_reply_sequence)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   // Only forward, and only on a parent: a reply keeps the summary it was read with.
   summaryForward: `UPDATE messages SET reply_count = ?, last_reply_at = ?, last_reply_sequence = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
       AND (last_reply_sequence IS NULL OR last_reply_sequence < ?)`,
   setKnownFrom: "UPDATE messages SET thread_known_from = ? WHERE run_id = ? AND sequence = ?",
+  // A parent's summary in a run about to be replaced, to keep the newer one.
+  summaryIn: `SELECT reply_count, last_reply_at, last_reply_sequence FROM messages
+    WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
+      AND reply_count > 0`,
   saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
     ON CONFLICT (user_id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name`,
 } as const;
@@ -113,6 +118,7 @@ const messageOfRow = (channelId: string, row: Row) => ({
           parentMessageId: row["parent_message_id"],
           parentSequence: row["parent_sequence"],
           parentExcerpt: row["parent_excerpt"],
+          parentExcerptCut: row["parent_excerpt_cut"] === 1,
           alsoInChannel: row["also_in_channel"] === 1,
           thread: summaryOf(row),
         },
@@ -150,6 +156,7 @@ export const makeMessageRows = (database: DatabaseSync) => {
     insert: database.prepare(messageRowStatements.insert),
     summaryForward: database.prepare(messageRowStatements.summaryForward),
     setKnownFrom: database.prepare(messageRowStatements.setKnownFrom),
+    summaryIn: database.prepare(messageRowStatements.summaryIn),
     saveAuthor: database.prepare(messageRowStatements.saveAuthor),
   };
 
@@ -168,6 +175,7 @@ export const makeMessageRows = (database: DatabaseSync) => {
       reply?.parentMessageId ?? null,
       reply?.parentSequence ?? null,
       reply?.parentExcerpt ?? null,
+      reply?.parentExcerptCut === true ? 1 : 0,
       reply?.alsoInChannel === true ? 1 : 0,
       ...summaryColumns(reply === null ? message.thread : reply.thread),
     );
@@ -211,6 +219,32 @@ export const makeMessageRows = (database: DatabaseSync) => {
   return {
     /** Moves forward, on the parents the run `runId` holds, every summary `messages` tell of. */
     moveSummariesForward,
+
+    /**
+     * Before the run `oldRunId` is dropped for `newRunId`: each of
+     * `messages`, just written to the new run, that the old run holds too
+     * keeps the newer of the two summaries, since the stretch that
+     * replaces the run may have been read before the old run's summary.
+     * One lookup by sequence per message of the stretch, never a scan of
+     * the old run. Inside a transaction.
+     */
+    keepNewerSummaries: (oldRunId: string, newRunId: string, messages: ReadonlyArray<Message>) => {
+      for (const message of messages) {
+        const row = statements.summaryIn.get(oldRunId, message.sequence, message.id);
+        if (row !== undefined) {
+          const lastReplySequence = numberOf(row["last_reply_sequence"]);
+          statements.summaryForward.run(
+            numberOf(row["reply_count"]),
+            textOf(row["last_reply_at"]),
+            lastReplySequence,
+            newRunId,
+            message.sequence,
+            message.id,
+            lastReplySequence,
+          );
+        }
+      }
+    },
 
     /**
      * The newest `limit` main-list messages of the run `runId`, whose span
@@ -336,13 +370,23 @@ export const makeMessageRows = (database: DatabaseSync) => {
     },
 
     /**
-     * Writes a page of a thread into the run `runId` (span `run`), when
-     * the run holds its parent: the summaries it tells of, and its replies
-     * in `[knownFrom, run.last]` by `knowledgeAfterThreadPage`, or nothing
-     * of them when the page does not join what the run knows. Inside a
-     * transaction.
+     * Writes a page of a thread into the run `runId` (span `run`): its
+     * parent, when the run lacks it, the summaries it tells of, and its
+     * replies in `[knownFrom, run.last]` by `knowledgeAfterThreadPage`, or
+     * nothing of them when the page does not join what the run knows.
+     * Inside a transaction.
+     *
+     * A parent older than the run's span (an old message reached from a
+     * recent reply) is kept in the run all the same, with its replies, so
+     * its thread opens offline and is deleted with the run; the span does
+     * not grow, and every main-list read stays inside the span
+     * (`newestMainList`, `mainListBefore`), so the main list never shows
+     * it. A parent the run holds already is never written again.
      */
     writeThreadPage: (runId: string, run: SequenceSpan, page: ThreadStretch) => {
+      if (parentRow(runId, page.parent) === undefined) {
+        insert(runId, page.parent);
+      }
       const row = parentRow(runId, page.parent);
       if (row === undefined) {
         return;
@@ -356,14 +400,11 @@ export const makeMessageRows = (database: DatabaseSync) => {
       if (knownFrom === undefined) {
         return;
       }
-      for (const reply of page.replies) {
-        if (
-          reply.reply?.parentMessageId === page.parent.id &&
-          reply.sequence >= knownFrom &&
-          reply.sequence <= run.last
-        ) {
-          insert(runId, reply);
-        }
+      for (const reply of repliesInSpan(page.replies, page.parent.id, {
+        first: knownFrom,
+        last: run.last,
+      })) {
+        insert(runId, reply);
       }
       if (knownFrom !== known) {
         statements.setKnownFrom.run(knownFrom, runId, page.parent.sequence);

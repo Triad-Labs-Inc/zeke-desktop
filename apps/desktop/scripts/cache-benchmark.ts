@@ -357,6 +357,7 @@ try {
           parentMessageId: parent.id,
           parentSequence: parent.sequence,
           parentExcerpt: parent.text.slice(0, 80),
+          parentExcerptCut: parent.text.length > 80,
           alsoInChannel: sequence % 50 === 0,
           thread: { replyCount, lastReplyAt: base.createdAt, lastReplySequence: sequence },
         },
@@ -497,7 +498,12 @@ try {
     reply:
       index % 2 === 0
         ? null
-        : { parentMessageId: idOf(8, index), parentExcerpt: "x", alsoInChannel: false },
+        : {
+            parentMessageId: idOf(8, index),
+            parentExcerpt: "x",
+            parentExcerptCut: false,
+            alsoInChannel: false,
+          },
   });
   record(
     `queue: add a message (${messageMaxLength.toLocaleString("en")} characters)`,

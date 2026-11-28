@@ -186,6 +186,7 @@ const toMessage = (message: ChannelMessage): Message => ({
           parentMessageId: message.reply.parentMessageId,
           parentSequence: message.reply.parentSequence,
           parentExcerpt: message.reply.parentExcerpt,
+          parentExcerptCut: message.reply.parentExcerptCut,
           alsoInChannel: message.reply.alsoInChannel,
           thread: toThreadSummary(message.reply.thread),
         },

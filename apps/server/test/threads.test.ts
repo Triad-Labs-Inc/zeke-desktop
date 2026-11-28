@@ -110,6 +110,7 @@ describe("sending a reply", () => {
             parentMessageId: parent.message.id,
             parentSequence: 1,
             parentExcerpt: "parent",
+            parentExcerptCut: false,
             alsoInChannel: false,
             thread: {
               replyCount: 1,
