@@ -770,10 +770,10 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
   Either way it loads the list again, numbered like any load. With an
   entry, its unsent messages keep waiting (it is unlisted, not gone) and
   sending one brings it back; hidden while still empty, it is in neither
-  list, so its waiting messages are marked gone and show in "Messages not
-  sent". One refused there shows in "Messages not sent" with Try again
-  and Delete while the conversation is out of the list on screen, decided
-  from that list alone, so also offline from the cache
+  list, so its unsent messages are marked gone and show in "Messages not
+  sent". With an entry, one refused there shows in "Messages not sent"
+  with Try again and Delete while the conversation is out of the list on
+  screen, decided from that list alone, so also offline from the cache
   (`isNotSentOutOfList` in `sendQueue.ts`).
 - The window shows the two apart: every list of channels in it goes
   through `ordinaryChannels` (`renderer/lib/conversations.ts`), and words

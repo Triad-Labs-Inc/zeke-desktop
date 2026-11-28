@@ -320,8 +320,14 @@ describe("the counts and rows the window gets", () => {
       unsent(9, "general", notSent("invalid")),
       // Refused in a public channel out of the list: it shows there, with Join.
       unsent(10, "news", notSent("not-in-channel")),
+      // Refused in a conversation of the list: its conversation shows it.
+      unsent(11, "listed", { channelName: "@Alan", ...notSent("person-left") }),
     ];
-    const list = { accountId: "ada", workspaceId: "engine", channelIds: ["general"] };
+    const list = {
+      accountId: "ada",
+      workspaceId: "engine",
+      channelIds: ["general", "listed"],
+    };
     expect(
       goneRowsOf(hidden, new Set(["ada"]), list).map((row) => [
         row.clientMessageId,

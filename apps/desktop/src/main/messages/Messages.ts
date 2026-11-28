@@ -1331,8 +1331,7 @@ const makeMessages = Effect.gen(function* () {
       }
       const asked = new Set(clientMessageIds);
       // Read, checked and deleted under the lock a send's start takes, so
-      // a message Try again just sent on is no longer `not-sent` here, and
-      // no send starts for one in between (`drainChannel`).
+      // no send starts for one of them in between (`drainChannel`).
       yield* Effect.gen(function* () {
         const list = yield* channels.listOnScreen;
         const deletable = (yield* cache.unsentMessages(accountId))
