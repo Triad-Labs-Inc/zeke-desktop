@@ -346,7 +346,7 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   send that content type without a CORS preflight, which the server never
   grants.
 - Success is 200, not 201: the desktop app reads a success's body only
-  from a 200. A refusal (400, 403, 404, 409) must carry its tagged JSON
+  from a 200. A route's refusal (400, 403, 404, 409) must carry its tagged JSON
   body (`routeFailures`, statuses in `refusalStatuses`): without it the
   desktop app treats the answer as a proxy's page.
 
@@ -788,8 +788,9 @@ traps:
 - An account checked again after the server confirmed it this run keeps
   its connections until the check answers (`Accounts.liveSessions`,
   `isConfirmed` in `accountChecks.ts`): one 401 checks every account, and
-  closing them all would blink everyone offline. Every other call still
-  waits for `signed-in`.
+  closing them all would blink everyone offline. `Live`'s own calls for
+  such a connection (`checkLive`, and the catch-up after a passed check)
+  use that token too; every other call still waits for `signed-in`.
 - The token goes in the `Authorization` header, never in the address
   (`LiveSocket.ts`). The address comes from `serverAddress.ts`; a run with
   no server opens nothing.
@@ -1034,7 +1035,9 @@ server, fakes for Electron and real SQLite files under Node, and its
 screens only in jsdom: a real laptop
 going offline and back (Wi-Fi off, sleep), quitting with messages
 waiting and starting again, and the whole flow against `pnpm alchemy dev`
-in a real Electron window are for a maintainer to confirm on a Mac.
+in a real Electron window are for a maintainer to confirm on a Mac. So
+are the cost of `fullfsync` on a Mac's disk and a queued message
+surviving a power cut: tests prove only that the settings are applied.
 
 `Messages` has run only with a fake server and fakes for Electron: the
 messages against a real server in a real Electron window, and links
