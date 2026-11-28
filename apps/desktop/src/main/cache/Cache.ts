@@ -22,7 +22,7 @@ import {
   prepareCacheFile,
   settleStagedQueue,
 } from "./cacheFiles.ts";
-import { type MessageStretch, sentStretch, type ThreadStretch } from "./messageRuns.ts";
+import type { MessageStretch, ThreadStretch } from "./messageRuns.ts";
 import { maxKeptFileTries, reduceToQueue } from "./queueFiles.ts";
 import { makePendingRemovals } from "./pendingRemovals.ts";
 import { makeQueueKeeper, type SettleReport } from "./queueKeeper.ts";
@@ -109,7 +109,7 @@ import {
  * gone (`withGone`, `withChannelList`, `withWorkspaceList`), and a channel
  * the person has again brings them back. Only the person's Delete
  * (`deleteUnsent`), leaving (`deleteUnsentOf`), the saved messages the
- * server answered (`saveMessages`, `saveSentMessage`), and signing out or
+ * server answered (`saveMessages`, a send's answer among them), and signing out or
  * Remove (`forgetAccount` without `keepUnsent`) take messages out. When
  * the cache must go without the person choosing it, the files are reduced
  * to the queue (`reduceToQueue` in `queueFiles.ts`), which is shown and
@@ -990,13 +990,6 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           (database) =>
             database.saveMessages(key.workspaceId, key.channelId, stretch) === "replaced",
         ),
-      saveSentMessage: (key, message) =>
-        writeSaved(key, [message], (database) => {
-          database.saveMessages(key.workspaceId, key.channelId, sentStretch(message), {
-            keepRun: true,
-          });
-          return false;
-        }),
       saveThreadPage: (key, page) =>
         writeSaved(key, [page.parent, ...page.replies], (database) => {
           database.saveThreadPage(key.workspaceId, key.channelId, page);
@@ -1324,17 +1317,10 @@ export class Cache extends Context.Service<
      * person only views is not kept. Whatever the channel, an unsent
      * message of the account that one of them shows saved (same channel,
      * same `clientMessageId`, written by the account) leaves the queue, so
-     * one whose send's answer was lost leaves it at the next load.
+     * one whose send's answer was lost leaves it at the next load. A send's
+     * answer is saved here too (`sentStretch`), and leaves the queue the same way.
      */
     saveMessages(key: ChannelKey, stretch: MessageStretch): Effect.Effect<void>;
-    /**
-     * Adds the message the server answered to a send, like `saveMessages`
-     * (it leaves the queue too), except that it never replaces the
-     * channel's cached history: when it would leave a gap after it (others
-     * posted meanwhile), it is left out, and the next catch-up brings it
-     * with the rest.
-     */
-    saveSentMessage(key: ChannelKey, message: Message): Effect.Effect<void>;
     /**
      * Adds a page of a thread the server answered to the saved run, its
      * parent with it, by the rule of `messageRuns.ts`
@@ -1395,8 +1381,7 @@ export class Cache extends Context.Service<
     ): Effect.Effect<void>;
     /**
      * Takes messages out of the account's queue: the person deleted them
-     * (a message the server saved leaves through `saveMessages` and
-     * `saveSentMessage`).
+     * (a message the server saved leaves through `saveMessages`).
      */
     deleteUnsent(accountId: string, clientMessageIds: ReadonlyArray<string>): Effect.Effect<void>;
     /**
@@ -1488,7 +1473,6 @@ export class Cache extends Context.Service<
         messagesBefore: () => Effect.succeed(undefined),
         threadPage: () => Effect.succeed(undefined),
         saveMessages: (key, stretch) => removeSaved(key, stretch.messages),
-        saveSentMessage: (key, message) => removeSaved(key, [message]),
         saveThreadPage: () => Effect.void,
         unsentMessages: (accountId) => Effect.sync(() => keeper.queueOf(accountId)),
         allUnsent: Effect.sync(() => keeper.all()),

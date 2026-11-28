@@ -78,7 +78,9 @@ export function MessagePane({
       </Centered>
     );
   }
-  if (!hasUnsent && view.messages.length === 0) {
+  // Older messages may exist even when none is loaded (the newest are
+  // replies in threads): the list then offers them, never "No messages yet".
+  if (!hasUnsent && view.messages.length === 0 && !view.hasOlder) {
     return (
       <Centered>
         <p className="font-medium">No messages yet.</p>
@@ -187,7 +189,7 @@ function MessageList({
     >
       {/* `mt-auto` keeps a short history at the bottom, next to the text box. */}
       <div ref={content} className="mt-auto pt-4 pb-4">
-        {view.messages.length > 0 || view.status === "loaded" ? (
+        {view.messages.length > 0 || view.status === "loaded" || view.hasOlder ? (
           <OlderMessages
             hasOlder={view.hasOlder}
             olderStatus={view.olderStatus}

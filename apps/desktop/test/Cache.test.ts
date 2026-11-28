@@ -31,6 +31,7 @@ import {
   newestPageStretch,
   runAfter,
   type SequenceSpan,
+  sentStretch,
 } from "../src/main/cache/messageRuns.ts";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
 import {
@@ -528,7 +529,7 @@ describe("messages in the cache", () => {
           // A stretch claiming 1 to 2 with a row 3: only what it claims enters.
           yield* cache.saveMessages(keyOf(generalId), {
             span: { first: 1, last: 2 },
-            holdsReplies: true,
+            kind: "feed",
             messages: range(generalId, 1, 3),
           });
           return [
@@ -816,29 +817,26 @@ describe("saving lists", () => {
     database.close();
   });
 
-  it("keeps a run when a send's answer would replace it", () => {
+  it("never starts or replaces a run with a send's answer", () => {
     const folder = makeCacheFolder();
     const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
     database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
     database.replaceChannels(engine, [channel(generalId, "general")]);
-    const keepRun = { keepRun: true };
-    // Into an empty run, a send's answer starts it.
+    const sent = (sequence: number) =>
+      database.saveMessages(engine, generalId, sentStretch(message(generalId, sequence)));
+    // No history yet: one message alone is not the channel's history.
+    assert.strictEqual(sent(5), "ignored");
+    assert.isUndefined(database.newestMessages(engine, generalId, 50));
     assert.strictEqual(
-      database.saveMessages(engine, generalId, stretchOf([message(generalId, 5)]), keepRun),
+      database.saveMessages(engine, generalId, stretchOf(range(generalId, 1, 5))),
       "replaced",
     );
-    assert.strictEqual(
-      database.saveMessages(engine, generalId, stretchOf([message(generalId, 6)]), keepRun),
-      "merged",
-    );
+    assert.strictEqual(sent(6), "merged");
     // Others posted 7 meanwhile: 8 alone would leave a gap, so it waits.
-    assert.strictEqual(
-      database.saveMessages(engine, generalId, stretchOf([message(generalId, 8)]), keepRun),
-      "kept-run",
-    );
+    assert.strictEqual(sent(8), "ignored");
     assert.deepStrictEqual(
       sequencesOf(cachedMessages(database.newestMessages(engine, generalId, 50))),
-      [5, 6],
+      [1, 2, 3, 4, 5, 6],
     );
     assert.isFalse(database.hasDroppedRuns());
     database.close();

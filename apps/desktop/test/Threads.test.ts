@@ -1,9 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import { afterEach } from "vitest";
 import { maxCatchUpDistance } from "../src/main/messages/messageLists.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
-import { ada, grace } from "./accountsFakes.ts";
+import { ada, grace, requestUrl, settle, type TestWorld } from "./accountsFakes.ts";
 import { removeCacheFolders } from "./cacheFakes.ts";
 import { waitForMessages } from "./messagesFakes.ts";
 import {
@@ -134,7 +134,74 @@ describe("Catching up a thread missed offline", () => {
   );
 });
 
+/**
+ * Holds the fake server's answers to the requests to `path`, each worked
+ * out when its request came, until `releaseAll`: answers that come late.
+ */
+const delayAnswersTo = (world: TestWorld, path: string) => {
+  const answering = world.server.answer;
+  const waiting: Array<() => void> = [];
+  let holding = true;
+  world.server.answer = async (input, init) => {
+    const response = await answering(input, init);
+    if (holding && requestUrl(input).pathname === path) {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    }
+    return response;
+  };
+  return {
+    held: () => waiting.length,
+    releaseAll: () => {
+      for (const release of waiting.splice(0)) release();
+    },
+    stop: () => {
+      holding = false;
+    },
+  };
+};
+
 describe("Opening a thread", () => {
+  it.effect("takes its page in a busy channel, however far other messages moved it on", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, question, messageRoutes } = threadsWorld();
+      messageRoutes.reply(question, grace, "First");
+      const path = repliesPath(engine, general.id, question.id);
+      const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+      const view = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          const answers = delayAnswersTo(world, path);
+          const messages = yield* Messages;
+          const opening = yield* Effect.forkChild(openThread(engine, question));
+          for (let round = 0; round < 5; round += 1) {
+            // A page of the thread on its way, worked out already (if one was asked).
+            for (let wait = 0; wait < 20 && answers.held() === 0; wait += 1) yield* settle;
+            // Meanwhile a message that is no reply of it moves the channel on.
+            const busy = messageRoutes.post(general, grace, `Busy ${round}`);
+            yield* messages.channelAdvanced(key, busy.sequence);
+            answers.releaseAll();
+          }
+          answers.stop();
+          answers.releaseAll();
+          yield* Fiber.join(opening);
+          return yield* waitForMessages(
+            (current) =>
+              current.channel?.thread?.status === "loaded" &&
+              current.channel.thread.replies.length === 1,
+          );
+        }),
+      );
+      assert.deepStrictEqual(
+        view.channel?.thread?.replies.map((reply) => reply.text),
+        ["First"],
+      );
+      assert.deepStrictEqual(sequencesOf(view), [1, 2, 4, 5, 6, 7, 8]);
+      // Its first page was taken: never asked again.
+      assert.deepStrictEqual(queriesTo(world, path), ["limit=50"]);
+    }),
+  );
+
   it.effect(
     "shows the parent and the replies, then opens from the cache offline with no hole",
     () =>

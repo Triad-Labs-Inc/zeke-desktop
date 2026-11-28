@@ -27,6 +27,7 @@ import {
   renameCacheFile,
 } from "../src/main/cache/cacheFiles.ts";
 import { maxKeptFileTries, reduceToQueue, writeQueueFile } from "../src/main/cache/queueFiles.ts";
+import { sentStretch } from "../src/main/cache/messageRuns.ts";
 import { keptFileRetryPause } from "../src/main/cache/queueKeeper.ts";
 import {
   mergeQueues,
@@ -276,7 +277,7 @@ describe("the send queue", () => {
             stretchOf([{ ...savedCopy(unsent(3), 1), channelId: generalId }]),
           );
           yield* cache.saveMessages(key, stretchOf([savedCopy(unsent(1), 1)]));
-          yield* cache.saveSentMessage(key, savedCopy(unsent(2), 2));
+          yield* cache.saveMessages(key, sentStretch(savedCopy(unsent(2), 2)));
           return yield* cache.unsentMessages(ada);
         }),
       );

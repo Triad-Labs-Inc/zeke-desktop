@@ -183,9 +183,9 @@ describe("a thread's pages", () => {
     expect(stateOf(finishThreadLoad(elsewhere, started, answer)).thread).toBeUndefined();
   });
 
-  it("ignores a page read before the run reached further, with nothing known, and asks again", () => {
+  it("joins a page read before the feed moved the run on, with no reply of it in the feed", () => {
     const { started, state } = opened();
-    // The run moved on to 12 while the page was out.
+    // The run moved on to 12 while the page was out, with no reply of this thread.
     const moved = stateOf(
       finishCatchUp(
         { ...state, channel: state.channel && { ...state.channel, catchUp: 99 } },
@@ -193,10 +193,24 @@ describe("a thread's pages", () => {
         { kind: "loaded", page: page([message(11), message(12)], 12) },
       ),
     );
-    // The answer that turned it stale starts its newest page again.
-    const [again, late] = finishThreadLoad(moved, started, {
+    expect(moved.thread?.knownFrom).toBe(11);
+    const [again, joined] = finishThreadLoad(moved, started, {
       kind: "loaded",
       page: threadPage(message(2, summary(1, 4)), [reply(4, 2, summary(1, 4))], 10),
+    });
+    expect(again).toBeUndefined();
+    expect(joined.thread?.replies.map((entry) => entry.sequence)).toEqual([4]);
+    expect(joined.thread?.knownFrom).toBe(3);
+    expect(joined.thread?.stale).toBe(false);
+  });
+
+  it("ignores a page with a real gap before what the feed covered, and asks again", () => {
+    const { started, state } = opened();
+    // A page that says the channel was at 8, when the run was at 10 as the
+    // thread opened: the replies of 9 and 10 are known to neither.
+    const [again, late] = finishThreadLoad(state, started, {
+      kind: "loaded",
+      page: threadPage(message(2, summary(1, 4)), [reply(4, 2, summary(1, 4))], 8),
     });
     expect(late.thread?.replies).toEqual([]);
     expect(again?.before).toBeUndefined();
@@ -260,6 +274,13 @@ describe("a thread's pages", () => {
 });
 
 describe("what the main list's stretches do to the open thread", () => {
+  it("knows the thread from where a feed page read, even with no reply of it", () => {
+    const { state } = opened();
+    const fed = addMessages(state, general, feedPageStretch(page([message(11)], 11), 10));
+    expect(fed.thread?.knownFrom).toBe(11);
+    expect(fed.thread?.replies).toEqual([]);
+  });
+
   it("adds a feed page's replies, known from where it read, with the parent's count", () => {
     const { state } = opened();
     const fed = addMessages(
@@ -298,21 +319,32 @@ describe("what the main list's stretches do to the open thread", () => {
     expect(startStaleThreadLoad(replaced)[0]).toBeUndefined();
   });
 
-  it("asks for the thread when a send's answer starts the run, as any answer that leaves it stale", () => {
+  it("asks for the thread once the newest page a send's answer started brings the run", () => {
     // The first load failed: no run, and the thread opened from a reply's mark.
     const [first, loading] = followChannel(noMessages, general, undefined);
     const failed = stateOf(finishNewestLoad(loading, first?.load ?? 0, { kind: "failed" }));
     const [threadLoad, withLoad] = startThreadLoad(openThread(failed, general, uuid(2)));
     const unknown = stateOf(
-      finishThreadLoad(withLoad, threadLoad ?? opened().started, { kind: "failed" }),
+      finishThreadLoad(withLoad, threadLoad ?? opened().started, {
+        kind: "loaded",
+        page: threadPage(message(2, summary(1, 11)), [reply(11, 2, summary(1, 11))], 11),
+      }),
     );
+    // With no run to measure it by, the page waits to be asked again.
+    expect(unknown.thread?.stale).toBe(true);
     const [step, saved] = finishSavedSend(unknown, {
       ...general,
       clientMessageId: uuid(100_011),
-      message: message(11),
+      message: reply(11, 2, summary(1, 11)),
     });
-    expect(saved.channel?.run).toEqual({ first: 11, last: 11 });
-    expect(step.threadLoad).toMatchObject({ parentMessageId: uuid(2), before: undefined });
-    expect(saved.thread?.load).toBe(step.threadLoad?.load);
+    // It starts no run, so no thread load; the newest page does.
+    expect(saved.channel?.run).toBeUndefined();
+    if (step.kind !== "left-out" || step.load === undefined) throw new Error("No load");
+    const [again, brought] = finishNewestLoad(saved, step.load.load, {
+      kind: "loaded",
+      page: page([message(1), message(2, summary(1, 11))], 11),
+    });
+    expect(brought.channel?.run).toEqual({ first: 1, last: 11 });
+    expect(again).toMatchObject({ parentMessageId: uuid(2), before: undefined });
   });
 });

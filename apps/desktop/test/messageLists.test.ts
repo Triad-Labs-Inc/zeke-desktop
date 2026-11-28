@@ -6,6 +6,7 @@ import {
   forgetChannel,
   forgetWorkspace,
   keepLatestKnownOf,
+  latestKnownOf,
   raiseLatestKnown,
   raiseLatestKnownOfWorkspace,
 } from "../src/main/messages/latestKnown.ts";
@@ -91,7 +92,7 @@ const page = (
 /** `messages` as the cache answers them: a stretch read without replies, from the first to the last. */
 const cached = (messages: ReadonlyArray<Message>): MessageStretch => ({
   span: { first: messages[0]?.sequence ?? 1, last: messages.at(-1)?.sequence ?? 0 },
-  holdsReplies: false,
+  kind: "page",
   messages,
 });
 
@@ -100,7 +101,7 @@ const feed = (messages: ReadonlyArray<Message>): MessageStretch => {
   const sequences = messages.map((entry) => entry.sequence);
   return {
     span: { first: Math.min(...sequences), last: Math.max(...sequences) },
-    holdsReplies: true,
+    kind: "feed",
     messages,
   };
 };
@@ -524,18 +525,76 @@ const replyAt = (sequence: number, parent: number, alsoInChannel: boolean): Mess
 describe("finishSavedSend", () => {
   it("shows a message that continues the list at once, and reloads after", () => {
     const [step, next] = finishSavedSend(sendingHi(), savedSend(4));
-    expect(step.leftGap).toBe(false);
+    if (step.kind !== "done") throw new Error("Not shown");
     // It looks for what came after the run, which never replaces it.
     expect(step.reload).toMatchObject({ kind: "after", after: 4 });
     expect(step.reload?.load).toBe(next.channel?.catchUp);
     expect(sequencesOf(next)).toEqual([1, 2, 3, 4]);
+    expect(next.sending.has(uuid(1))).toBe(false);
   });
 
   it("adds the message without a reload once its channel is no longer on screen", () => {
     const [, other] = followChannel(sendingHi(), design, undefined);
     const [step, next] = finishSavedSend(other, savedSend(4));
-    expect(step).toEqual({ reload: undefined, leftGap: false });
+    expect(step).toEqual({ kind: "done", reload: undefined });
     expect(next.channel?.target.channelId).toBe(design.channelId);
+  });
+
+  it("never starts a run: with none, it loads the newest page, which brings the message", () => {
+    // The first load failed: no run. The saved message is a plain reply,
+    // a reply also sent, or a message.
+    for (const saved of [
+      replyAt(3, 1, false),
+      replyAt(3, 1, true),
+      message(3, { author: "ada", clientMessageId: uuid(1) }),
+    ]) {
+      const [first, loading] = followChannel(noMessages, general, undefined);
+      const failed = markSending(
+        stateOf(finishNewestLoad(loading, first?.load ?? 0, { kind: "failed" })),
+        uuid(1),
+        true,
+      );
+      const [step, next] = finishSavedSend(failed, { ...savedSend(3), message: saved });
+      if (step.kind !== "left-out") throw new Error("Not left out");
+      expect(next.channel?.run).toBeUndefined();
+      expect(sequencesOf(next)).toEqual([]);
+      expect(next.channel?.hasOlder).toBe(false);
+      expect(latestKnownOf(next, general)).toBe(3);
+      // Still being sent until the newest page brings it.
+      expect(next.sending.has(uuid(1))).toBe(true);
+      expect(step.load).toMatchObject({ kind: "newest" });
+      expect(step.load?.load).toBe(next.channel?.load);
+      const parent = {
+        ...message(1),
+        thread: { replyCount: 1, lastReplyAt: message(3).createdAt, lastReplySequence: 3 },
+      };
+      const loaded = stateOf(
+        finishNewestLoad(next, step.load?.load ?? 0, {
+          kind: "loaded",
+          page: page(
+            saved.reply?.alsoInChannel === false
+              ? [parent, message(2)]
+              : [parent, message(2), saved],
+            3,
+            false,
+          ),
+        }),
+      );
+      expect(loaded.channel?.run).toEqual({ first: 1, last: 3 });
+      expect(sequencesOf(loaded)).toEqual(
+        saved.reply?.alsoInChannel === false ? [1, 2] : [1, 2, 3],
+      );
+      // A plain reply shows as its parent's summary.
+      expect(loaded.channel?.messages[0]?.thread?.replyCount).toBe(1);
+    }
+  });
+
+  it("waits for the load out already when there is no run, and starts none of its own", () => {
+    const [, loading] = followChannel(noMessages, general, undefined);
+    const [step, next] = finishSavedSend(loading, savedSend(3));
+    expect(step).toEqual({ kind: "left-out", load: undefined });
+    expect(next.channel?.run).toBeUndefined();
+    expect(next.channel?.load).toBe(loading.channel?.load);
   });
 
   it("never replaces the run with an answer that leaves a gap, also when the reload fails", () => {
@@ -548,14 +607,14 @@ describe("finishSavedSend", () => {
     ]) {
       const loaded = markSending(loadedWith(page(range(1, 1), 1, false)), uuid(1), true);
       const [step, next] = finishSavedSend(loaded, { ...savedSend(3), message: saved });
-      expect(step.leftGap).toBe(true);
-      expect(step.reload).toMatchObject({ kind: "after", after: 1 });
+      if (step.kind !== "left-out") throw new Error("Not left out");
+      expect(step.load).toMatchObject({ kind: "after", after: 1 });
       expect(next.channel?.run).toEqual({ first: 1, last: 1 });
       expect(sequencesOf(next)).toEqual([1]);
       // Still being sent until the reload brings it.
       expect(next.sending.has(uuid(1))).toBe(true);
       const failed = stateOf(
-        finishCatchUp(next, { load: step.reload?.load ?? 0, after: 1 }, { kind: "failed" }),
+        finishCatchUp(next, { load: step.load?.load ?? 0, after: 1 }, { kind: "failed" }),
       );
       expect(failed.channel?.run).toEqual({ first: 1, last: 1 });
       expect(sequencesOf(failed)).toEqual([1]);

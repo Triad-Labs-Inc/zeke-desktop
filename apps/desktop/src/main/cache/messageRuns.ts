@@ -32,22 +32,25 @@ export interface SequenceSpan {
 }
 
 /**
- * Messages read from the server, or the cache, with the span they cover:
+ * Messages read from the server, or the cache, with the span they cover,
+ * and what kind of read they come from:
  *
- * - `holdsReplies: false`: every main-list message in the span, and no
- *   plain reply. The newest page (`[its first message, latestSequence]`),
- *   a `before X` page (`[its first message, X - 1]`), and a page of the
- *   cache.
- * - `holdsReplies: true`: every message in the span, replies included. A
- *   feed page `after A` (`[A + 1, its last message]`), and the answer to
- *   a send (`[s, s]`).
+ * - `page`: every main-list message in the span, and no plain reply. The
+ *   newest page (`[its first message, latestSequence]`), a `before X` page
+ *   (`[its first message, X - 1]`), and a page of the cache.
+ * - `feed`: every message in the span, replies included. A feed page
+ *   `after A` (`[A + 1, its last message]`).
+ * - `sent`: the answer to a send (`[s, s]`), the one message saved, so
+ *   every message in its span too; but it says nothing of the messages
+ *   around it, so it never stands for the channel's history alone (see
+ *   {@link joinRun}).
  *
  * A stretch with no message claims nothing (`last < first`), and changes
  * no run.
  */
 export interface MessageStretch {
   readonly span: SequenceSpan;
-  readonly holdsReplies: boolean;
+  readonly kind: "page" | "feed" | "sent";
   readonly messages: ReadonlyArray<Message>;
 }
 
@@ -64,65 +67,76 @@ export const newestPageStretch = (page: MessagePage): MessageStretch => ({
     first: firstSequenceOf(page.messages, page.latestSequence + 1),
     last: page.latestSequence,
   },
-  holdsReplies: false,
+  kind: "page",
   messages: page.messages,
 });
 
 /** The stretch of a page read before sequence `before`: from its first message to `before - 1`. */
 export const beforePageStretch = (page: MessagePage, before: number): MessageStretch => ({
   span: { first: firstSequenceOf(page.messages, before), last: before - 1 },
-  holdsReplies: false,
+  kind: "page",
   messages: page.messages,
 });
 
 /** The stretch of a feed page read after sequence `after`: from `after + 1` to its last message. */
 export const feedPageStretch = (page: MessagePage, after: number): MessageStretch => ({
   span: { first: after + 1, last: page.messages.at(-1)?.sequence ?? after },
-  holdsReplies: true,
+  kind: "feed",
   messages: page.messages,
 });
 
 /** The stretch of the answer to a send: the one message saved. */
 export const sentStretch = (message: Message): MessageStretch => ({
   span: { first: message.sequence, last: message.sequence },
-  holdsReplies: true,
+  kind: "sent",
   messages: [message],
 });
+
+/** Whether `span` lies past `run` with a gap between them: it cannot join the run. */
+export const liesPastRun = (run: SequenceSpan, span: SequenceSpan) => span.first > run.last + 1;
 
 /**
  * What a stretch of messages does to a run:
  *
  * - `merge`: it overlaps the run or touches either end, so together they
  *   are still one run.
- * - `replace`: it is all newer, with a gap after the run, so it becomes the
- *   run, and the old one is dropped. The newest messages matter most, and
- *   the gap cannot be shown as if it were not there. Also a stretch read
- *   without replies that reaches past the run's `last`: merging it would
- *   claim the app holds the replies between the run's `last` and the
- *   stretch's, and it does not. So only a stretch that holds replies (a
- *   feed page, a send's answer) extends a run's `last`.
+ * - `replace`: it is all newer, with a gap after the run
+ *   ({@link liesPastRun}), so it becomes the run, and the old one is
+ *   dropped. The newest messages matter most, and the gap cannot be shown
+ *   as if it were not there. Also a page read without replies that
+ *   reaches past the run's `last`: merging it would claim the app holds
+ *   the replies between the run's `last` and the page's, and it does not.
+ *   So only a stretch that holds replies (a feed page, a send's answer)
+ *   extends a run's `last`.
  * - `ignore`: it is all older, with a gap before the run, so it is left
  *   out; or it claims nothing.
  *
- * With no run yet, the stretch starts one (`replace`).
+ * With no run yet, a page or a feed page starts one (`replace`).
+ *
+ * A send's answer never replaces a run, and never starts one: one message
+ * is not the channel's history, and a run of it alone would read as the
+ * channel's newest messages while the history before it is missing. So it
+ * merges where it touches the run and is otherwise left out (`ignore`);
+ * the load that follows it brings it with what came before it (see
+ * `finishSavedSend` in `messageLists.ts`).
  */
 export type RunChange = "merge" | "replace" | "ignore";
 
 export const joinRun = (
   run: SequenceSpan | undefined,
-  incoming: Pick<MessageStretch, "span" | "holdsReplies">,
+  incoming: Pick<MessageStretch, "span" | "kind">,
 ): RunChange => {
   const { span } = incoming;
   if (span.last < span.first) {
     return "ignore";
   }
-  if (run === undefined || span.first > run.last + 1) {
-    return "replace";
+  if (run === undefined || liesPastRun(run, span)) {
+    return incoming.kind === "sent" ? "ignore" : "replace";
   }
   if (span.last < run.first - 1) {
     return "ignore";
   }
-  if (!incoming.holdsReplies && span.last > run.last) {
+  if (incoming.kind === "page" && span.last > run.last) {
     return "replace";
   }
   return "merge";
@@ -173,11 +187,22 @@ export const messagesInSpan = (
  * span in which it holds every reply of that thread. Only `knownFrom` is
  * kept (for the open thread in the state, on the parent's row in the
  * cache), so the knowledge lives as long as the run: a run replaced takes
- * it along. A reply of a thread with no `knownFrom` that arrives in a
- * stretch holding replies sets `knownFrom` to the stretch's first
- * sequence. A page of a thread, from the server or the cache, claims a
- * span too ({@link threadPageClaim}), and {@link knowledgeAfterThreadPage}
- * decides, the same in the state and in the cache, what it does.
+ * it along, and a stretch that extends the run's `last` (it holds every
+ * reply in its span) extends it too. A page of a thread, from the server
+ * or the cache, claims a span ({@link threadPageClaim}), and so does a
+ * stretch holding replies that joins the run; {@link knowledgeAfterThreadPage}
+ * decides, the same in the state and in the cache, what either does.
+ *
+ * Which threads a stretch holding replies is applied to differs, and only
+ * that: the open thread takes every one that joins the run, with or
+ * without its replies, so its knowledge starts where the feed started
+ * covering it (a page of it read meanwhile then joins, however much the
+ * channel moved on: see `threadAfterStretch` in `openThread.ts`); the
+ * cache takes it only for the threads whose replies it carries, since
+ * every parent of a run is too many rows to touch per page. A thread the
+ * cache knows nothing of then misses a late page of it, which loses
+ * nothing: the cache holds no page waiting for it, and the next page that
+ * reaches the run's end, or a reply in the feed, sets it.
  */
 
 /**
@@ -212,7 +237,9 @@ export const threadPageClaim = (page: ThreadPage, before: number | undefined): S
  *
  * - it reaches the run's end: `knownFrom` is the smaller of the two;
  * - it ends earlier (a late answer, or an older page): it joins only what
- *   is known and touches (`knownFrom <= claim.last + 1`);
+ *   is known and touches (`knownFrom <= claim.last + 1`); for the open
+ *   thread, what the feed covered since it opened counts as known, so a
+ *   page read before the channel moved on still joins;
  * - otherwise, with nothing known or a gap between, `undefined`: the page
  *   is ignored, and the thread asked again.
  */

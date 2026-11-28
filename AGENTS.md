@@ -852,9 +852,9 @@ explained in the file named:
   as a stretch with the span it covers; feed a new source through it
   (`messageLists.ts`). It feeds the open thread in the same step; a page
   of a thread enters through `threadAfterPage` (`openThread.ts`). Every
-  function that records an answer returns the open thread's load to
-  start with the state (an answer can leave it `stale`), and `Messages`
-  starts it where it starts the other loads (`threads.start`).
+  function that records a load's answer returns the open thread's load
+  to start with the state (an answer can leave it `stale`), and
+  `Messages` starts it where it starts the other loads (`threads.start`).
 - A run is a span within which the app holds every main-list message
   (all but the plain replies), stored, not read off the messages: the
   main list has gaps, and the run's `last` can be past its last message.
@@ -863,9 +863,11 @@ explained in the file named:
   replaces the run (`joinRun` in `messageRuns.ts`). "How far the app
   knows" is the run's `last` (`knownThrough`), never the last message's
   sequence; a reload after a send looks after `last` (a feed page) so it
-  never drops the history. A send's answer never replaces the run, in
-  the state as in the cache (`keepRun`): one that would leave a gap is
-  left out, stays shown as being sent, and the reload brings it.
+  never drops the history. A send's answer never replaces or starts a
+  run, in the state as in the cache (`joinRun`): one the run cannot take
+  (there is none yet, or it would leave a gap) is left out, stays shown
+  as being sent, and the load after it brings it (the newest page when
+  there is no run).
 - A channel opens with its cached newest page, then asks for what came
   after it (`startCheckForNewer`); so does the window's focus. Between
   those, `channelAdvanced` is the one way in for what the live connection
@@ -876,8 +878,11 @@ explained in the file named:
 - A thread's knowledge is `[knownFrom, run.last]`, decided the same in
   the state and the cache by `knowledgeAfterThreadPage`: a page that
   ends before the run's end joins only what is known, else it is
-  ignored and the thread asks again (`stale`). A run replaced forgets
-  it. A thread's summary moves only forward (a larger
+  ignored and the thread asks again (`stale`). For the open thread,
+  every feed page that joins the run is known from where it read, with
+  or without a reply of it, so a page read while the channel moved on
+  still joins; the cache sets it only for the threads whose replies a
+  page carries. A run replaced forgets it. A thread's summary moves only forward (a larger
   `lastReplySequence`), from any reply read, and a run replaced keeps the
   newer summary of a parent the old run held too (`withSummariesKeptFrom`,
   `keepNewerSummaries`): never take a summary because it arrived later.
@@ -1112,9 +1117,9 @@ Each file's header has the details; the traps:
   cancelling a removal. A truncation of
   the write-ahead log that a reader held up (`busy = 1`), or that waits
   for a deletion a passing failure stopped, waits the same way. Nothing pending survives a restart (`PendingRemovals` says why).
-- A send's answer never replaces a channel's cached history
-  (`saveSentMessage`): alone it would leave a gap, so it waits for the
-  next catch-up. A thread page takes the replies it shows saved out of
+- A send's answer never replaces or starts a channel's cached run
+  (`joinRun`): alone it would leave a gap, or stand for history that is
+  not there, so it waits for the next load. A thread page takes the replies it shows saved out of
   the queue in the same write, as `saveMessages` does.
 - A conversation is a `channels` row whose `conversation` column holds
   its people as JSON, and a history line keeps its `event` as JSON

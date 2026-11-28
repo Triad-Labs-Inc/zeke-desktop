@@ -25,7 +25,7 @@ import { newThread, threadAfterPage, threadHasOlder } from "./openThread.ts";
  * - A thread left `stale` (its run replaced, or a page that could not join
  *   what is known) loads its newest page again once nothing is out and
  *   the channel has a run ({@link startStaleThreadLoad}): every function
- *   that records an answer returns that load with the state, here and in
+ *   that records a load's answer returns that load with the state, here and in
  *   `messageLists.ts`, for `Messages` to start.
  */
 

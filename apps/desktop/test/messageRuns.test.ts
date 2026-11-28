@@ -6,6 +6,7 @@ import {
   feedPageStretch,
   joinRun,
   knowledgeAfterThreadPage,
+  liesPastRun,
   messagesInSpan,
   newestPageStretch,
   runAfter,
@@ -38,12 +39,12 @@ const page = (sequences: ReadonlyArray<number>, latestSequence: number): Message
 
 const mainList = (first: number, last: number) => ({
   span: { first, last },
-  holdsReplies: false,
+  kind: "page" as const,
 });
 
 const everything = (first: number, last: number) => ({
   span: { first, last },
-  holdsReplies: true,
+  kind: "feed" as const,
 });
 
 describe("joinRun", () => {
@@ -81,7 +82,7 @@ describe("the stretch of each page", () => {
     // Rows 41 to 59 are plain replies the page leaves out.
     const stretch = newestPageStretch(page([30, 35, 60], 75));
     expect(stretch.span).toEqual({ first: 30, last: 75 });
-    expect(stretch.holdsReplies).toBe(false);
+    expect(stretch.kind).toBe("page");
     const change = joinRun(run, stretch);
     expect(change).toBe("replace");
     expect(runAfter(run, stretch.span, change)).toEqual({ first: 30, last: 75 });
@@ -100,7 +101,7 @@ describe("the stretch of each page", () => {
     const run = { first: 30, last: 75 };
     const stretch = feedPageStretch(page([76, 77, 78], 90), 75);
     expect(stretch.span).toEqual({ first: 76, last: 78 });
-    expect(stretch.holdsReplies).toBe(true);
+    expect(stretch.kind).toBe("feed");
     const change = joinRun(run, stretch);
     expect(change).toBe("merge");
     expect(runAfter(run, stretch.span, change)).toEqual({ first: 30, last: 78 });
@@ -108,19 +109,32 @@ describe("the stretch of each page", () => {
     expect(joinRun(run, feedPageStretch(page([], 75), 75))).toBe("ignore");
   });
 
-  it("a send's answer at last + 1 merges, and one further on does not", () => {
+  it("a send's answer merges where it touches the run, and never replaces or starts one", () => {
     const run = { first: 30, last: 75 };
     expect(joinRun(run, sentStretch(message(76)))).toBe("merge");
     expect(runAfter(run, { first: 76, last: 76 }, "merge")).toEqual({ first: 30, last: 76 });
     expect(joinRun(run, sentStretch(message(50)))).toBe("merge");
     expect(runAfter(run, { first: 50, last: 50 }, "merge")).toBe(run);
-    expect(joinRun(run, sentStretch(message(78)))).toBe("replace");
+    // Past the run with a gap: left out, where a feed page would replace it.
+    expect(liesPastRun(run, { first: 78, last: 78 })).toBe(true);
+    expect(joinRun(run, sentStretch(message(78)))).toBe("ignore");
+    expect(joinRun(run, everything(78, 78))).toBe("replace");
+    // No run yet: left out, where a page would start one.
+    expect(joinRun(undefined, sentStretch(message(5)))).toBe("ignore");
+    expect(joinRun(undefined, mainList(5, 5))).toBe("replace");
+  });
+
+  it("tells a span past the run with a gap from one that touches it", () => {
+    const run = { first: 30, last: 75 };
+    expect(liesPastRun(run, { first: 76, last: 80 })).toBe(false);
+    expect(liesPastRun(run, { first: 50, last: 80 })).toBe(false);
+    expect(liesPastRun(run, { first: 77, last: 77 })).toBe(true);
   });
 
   it("keeps only the rows inside the span a stretch claims, each once, in order", () => {
     const stretch = {
       span: { first: 5, last: 8 },
-      holdsReplies: true,
+      kind: "feed" as const,
       messages: [message(9), message(6), message(5), message(6), message(4)],
     };
     expect(messagesInSpan(stretch, channelId).map((entry) => entry.sequence)).toEqual([5, 6]);
@@ -173,5 +187,19 @@ describe("what a thread page does to what is known of a thread", () => {
     expect(knowledgeAfterThreadPage(40, 60, { first: 20, last: 30 })).toBeUndefined();
     // Nothing known, and it does not reach the run's end (a late answer).
     expect(knowledgeAfterThreadPage(undefined, 60, { first: 20, last: 55 })).toBeUndefined();
+  });
+
+  it("a late page joins what the feed covered since the thread opened, with no reply in it", () => {
+    // The thread opened with the run at 50; feed pages brought 51 to 70,
+    // none a reply of it, so it is known from 51 (`threadAfterStretch`).
+    const coveredByFeed = knowledgeAfterThreadPage(undefined, 60, { first: 51, last: 60 });
+    expect(coveredByFeed).toBe(51);
+    expect(knowledgeAfterThreadPage(coveredByFeed, 70, { first: 61, last: 70 })).toBe(51);
+    // Its first page, read when the channel was at 55: it touches, and joins.
+    expect(knowledgeAfterThreadPage(51, 70, { first: 11, last: 55 })).toBe(11);
+    // One read at 50, as the thread opened, touches too.
+    expect(knowledgeAfterThreadPage(51, 70, { first: 11, last: 50 })).toBe(11);
+    // One read before that has a real gap: ignored, and asked again.
+    expect(knowledgeAfterThreadPage(51, 70, { first: 11, last: 45 })).toBeUndefined();
   });
 });

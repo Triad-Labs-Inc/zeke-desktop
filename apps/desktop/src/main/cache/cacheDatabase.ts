@@ -218,12 +218,8 @@ const migrate = (database: DatabaseSync) => {
   }
 };
 
-/**
- * What {@link CacheDatabase.saveMessages} did; for tests and the benchmark.
- * `kept-run` is a stretch that would have replaced the run, refused
- * because the caller asked to keep it (see `keepRun`).
- */
-export type SaveOutcome = "merged" | "replaced" | "ignored" | "kept-run" | "no-channel";
+/** What {@link CacheDatabase.saveMessages} did; for tests and the benchmark. */
+export type SaveOutcome = "merged" | "replaced" | "ignored" | "no-channel";
 
 /**
  * How many messages {@link CacheDatabase.deleteDroppedChunk} deletes at a
@@ -635,18 +631,10 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      * the thread summaries it tells of move forward on the parents the run
      * holds. Only for a channel in the cached list, so a channel the
      * person only views, or one a clean-up removed, is never written.
-     *
-     * With `keepRun`, a stretch that would replace a run that has a span
-     * is left out instead (`kept-run`): for the answer to a send, one
-     * message that would otherwise throw away the cached history when
-     * others posted meanwhile. The next catch-up brings it with the rest.
+     * A send's answer is never more than merged (`joinRun`): left out, the
+     * next load brings it with the rest.
      */
-    saveMessages: (
-      workspaceId: string,
-      channelId: string,
-      stretch: MessageStretch,
-      options: { readonly keepRun: boolean } = { keepRun: false },
-    ): SaveOutcome =>
+    saveMessages: (workspaceId: string, channelId: string, stretch: MessageStretch): SaveOutcome =>
       inTransaction(database, () => {
         const current = runOf(workspaceId, channelId);
         if (current === undefined) {
@@ -654,10 +642,9 @@ const makeCacheDatabase = (database: DatabaseSync) => {
         }
         const messages = messagesInSpan(stretch, channelId);
         const change = joinRun(current.span, stretch);
-        const kept = change === "replace" && current.span !== undefined && options.keepRun;
-        if (change === "ignore" || kept) {
+        if (change === "ignore") {
           rows.moveSummariesForward(current.runId, messages);
-          return kept ? "kept-run" : "ignored";
+          return "ignored";
         }
         const span = runAfter(current.span, stretch.span, change) ?? stretch.span;
         // An empty run is simply filled; a run with a span is dropped.

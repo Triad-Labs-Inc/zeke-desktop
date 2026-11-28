@@ -118,10 +118,14 @@ const forgotten = (thread: OpenThread): OpenThread => ({
  * the open thread: its parent takes the newest summary any message told
  * of (and the parent itself, if the thread lacked it); a run replaced
  * forgets the replies; a stretch that holds replies and joined the run
- * adds this thread's, by `knowledgeAfterThreadPage`, as a page of the
- * thread would. A stretch read without replies adds none: its replies
- * sent "also" to the channel are already known, or outside what is known.
- * The very same thread when nothing changed.
+ * extends what is known by `knowledgeAfterThreadPage`, as a page of the
+ * thread would, and adds this thread's replies in it. It does so with or
+ * without such a reply: it proves the thread got none elsewhere in its
+ * span, so a page of the thread read before it still joins (otherwise,
+ * in a busy channel, every page would come late and be asked again). A
+ * stretch read without replies adds none: its replies sent "also" to the
+ * channel are already known, or outside what is known. The very same
+ * thread when nothing changed.
  */
 export const threadAfterStretch = (
   thread: OpenThread | undefined,
@@ -156,15 +160,15 @@ export const threadAfterStretch = (
   if (change === "replace") {
     return forgotten(updated);
   }
-  if (change !== "merge" || !stretch.holdsReplies || run === undefined) {
+  if (change !== "merge" || stretch.kind === "page" || run === undefined) {
     return updated;
   }
   const knownFrom = knowledgeAfterThreadPage(updated.knownFrom, run.last, stretch.span);
-  const replies =
-    knownFrom === undefined
-      ? []
-      : repliesIn(updated, messages, { first: knownFrom, last: run.last }, accountId);
-  if (knownFrom === undefined || replies.length === 0) {
+  if (knownFrom === undefined) {
+    return updated;
+  }
+  const replies = repliesIn(updated, messages, { first: knownFrom, last: run.last }, accountId);
+  if (knownFrom === updated.knownFrom && replies.length === 0) {
     return updated;
   }
   return { ...updated, knownFrom, replies: mergeBySequence(updated.replies, replies) };

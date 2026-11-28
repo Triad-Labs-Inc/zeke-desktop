@@ -12,6 +12,7 @@ import {
   feedPageStretch,
   isMainListMessage,
   joinRun,
+  liesPastRun,
   type MessageStretch,
   messagesInSpan,
   newestPageStretch,
@@ -19,7 +20,13 @@ import {
   sentStretch,
 } from "../cache/messageRuns.ts";
 import { latestKnownOf, raiseLatestKnown } from "./latestKnown.ts";
-import { confirmToken, isOnScreen, isTarget, type MessagesState } from "./messagesState.ts";
+import {
+  confirmToken,
+  isOnScreen,
+  isTarget,
+  markSending,
+  type MessagesState,
+} from "./messagesState.ts";
 import {
   mergeBySequence,
   summariesIn,
@@ -47,7 +54,7 @@ import { type StartedThreadLoad, startStaleThreadLoad } from "./threadLists.ts";
  * the same step (`threadAfterStretch`); a page of the thread itself
  * enters through `threadAfterPage` (see `threadLists.ts`). (An unsent
  * message leaves the queue in the same step that saves the server's copy
- * to the cache: `Cache.saveMessages` and `Cache.saveSentMessage`.)
+ * to the cache: `Cache.saveMessages`.)
  *
  * Rules:
  *
@@ -61,7 +68,8 @@ import { type StartedThreadLoad, startStaleThreadLoad } from "./threadLists.ts";
  *   of sequences within which the app holds every one of them, by the
  *   rule of `messageRuns.ts`, which the cache follows too: a stretch that
  *   leaves a gap after the run replaces it, and so does a page read
- *   without replies that reaches past it. The run's `last` is how far the
+ *   without replies that reaches past it; a send's answer never replaces
+ *   or starts a run (`finishSavedSend`). The run's `last` is how far the
  *   app knows the channel, which may be past its newest loaded message
  *   (the plain replies after it are not in the main list).
  * - The app knows each channel's latest sequence as far as it has heard
@@ -84,10 +92,10 @@ import { type StartedThreadLoad, startStaleThreadLoad } from "./threadLists.ts";
  *   older page each keep the number of their load still out, and an answer
  *   applies only while it is still that number. Another channel starts
  *   afresh, so a late answer changes nothing.
- * - Every answer that adds messages may replace the run, which leaves the
- *   open thread to be asked again (`stale`, see `threadLists.ts`): so the
- *   functions that record an answer return the thread's load to start
- *   with the state, as those that start a load do.
+ * - Every load's answer may replace the run, which leaves the open thread
+ *   to be asked again (`stale`, see `threadLists.ts`): so the functions
+ *   that record a load's answer return the thread's load to start with
+ *   the state, as those that start a load do.
  * - A failed load keeps the messages it had and only changes the status: a
  *   failure is not "no messages".
  * - A token the server answered 401 for is not used again by itself
@@ -114,16 +122,6 @@ export const maxCatchUpPages = 5;
  * this it loads the newest page instead (see the rules above).
  */
 export const maxCatchUpDistance = catchUpPageSize * maxCatchUpPages;
-
-/**
- * Whether a message of `key` at `sequence` would leave a gap after the
- * loaded run, so that it cannot join it: only while `key` is on screen
- * with a run loaded.
- */
-const leavesGap = (state: MessagesState, key: ChannelKey, sequence: number) => {
-  const last = isOnScreen(state, key) ? state.channel?.run?.last : undefined;
-  return last !== undefined && sequence > last + 1;
-};
 
 /** A load of the newest page to run with `token`. */
 export interface StartedMessagesLoad extends ChannelKey {
@@ -580,17 +578,11 @@ export const finishCatchUp = (
  *   replaced keeps the newer summary of a parent it held too, since the
  *   page that replaces it may have been read before that summary;
  * - the open thread follows (`threadAfterStretch`).
- *
- * With `keepRun`, a stretch that would replace a run is left out instead,
- * as the cache does with it (`saveMessages` in `cacheDatabase.ts`): for
- * the answer to a send, one message that would otherwise throw away the
- * run when others posted meanwhile.
  */
 export const addMessages = (
   state: MessagesState,
   key: ChannelKey,
   stretch: MessageStretch | undefined,
-  options: { readonly keepRun: boolean } = { keepRun: false },
 ): MessagesState => {
   const { channel } = state;
   if (stretch === undefined || channel === undefined || !isSameChannel(channel.target, key)) {
@@ -598,9 +590,7 @@ export const addMessages = (
   }
   const inSpan = messagesInSpan(stretch, key.channelId);
   const summaries = summariesIn(inSpan);
-  const joined = joinRun(channel.run, stretch);
-  const change =
-    joined === "replace" && channel.run !== undefined && options.keepRun ? "ignore" : joined;
+  const change = joinRun(channel.run, stretch);
   const run = runAfter(channel.run, stretch.span, change);
   const incoming = inSpan
     .filter(isMainListMessage)
@@ -648,25 +638,36 @@ export interface SavedSend extends ChannelKey {
 }
 
 /**
- * What `Messages` does after {@link finishSavedSend}: run `reload`, if
- * any, which looks for what came after the run, since others may have
- * posted too (a feed page, which never replaces the run). With `leftGap`,
- * others posted since the run's end, so the message was left out rather
- * than replacing the run (`keepRun`): the reload brings it with what came
- * before it, so `Messages` waits for the reload before the queue gives the
- * message up. A reload that fails keeps the run as it was, and the next
- * one brings the message.
+ * What `Messages` does after {@link finishSavedSend}, one case per outcome
+ * of the send's answer (`joinRun` decides it: it never replaces or starts
+ * a run):
+ *
+ * - `done`: the message joined the run on screen (or lies in the history
+ *   before it, which older pages bring), or its channel is not on screen:
+ *   nothing waits for it, and it is no longer being sent. `reload`, if
+ *   any, looks for what others posted meanwhile (a feed page, which never
+ *   replaces the run).
+ * - `left-out`: on screen, the run could not take it: there is none yet
+ *   (the first load failed, or is still out), or others posted since its
+ *   end (`liesPastRun`). It stays shown as being sent, and `load` brings
+ *   it with what came before it: the newest page when there is no run, as
+ *   for a channel the app has nothing of, else the page after the run's
+ *   end. `Messages` waits for it before the queue gives the message up.
+ *   `load` is `undefined` while a load of the newest messages is out
+ *   already: that load's caller catches up after it, as far as this
+ *   message, since its channel is now known up to it. A load that fails
+ *   keeps the run as it was, and the next one brings the message.
+ *
+ * A send's answer never leaves the open thread `stale` (only a run
+ * replaced does), so no thread load comes from it.
  */
-export interface SavedSendStep {
-  readonly reload: CatchUpStep | undefined;
-  readonly leftGap: boolean;
-  /** The open thread's newest page, when the message started the run and left it `stale`. */
-  readonly threadLoad: StartedThreadLoad | undefined;
-}
+export type SavedSendStep =
+  | { readonly kind: "done"; readonly reload: CatchUpStep | undefined }
+  | { readonly kind: "left-out"; readonly load: CatchUpStep | undefined };
 
 /**
  * Records that the server saved `send`, and says what to do next (see
- * {@link SavedSendStep}). The message is added when it continues the run;
+ * {@link SavedSendStep}). The message is added when it joins the run;
  * either way its channel is known up to it, and its thread's summary
  * reaches its parent.
  */
@@ -674,20 +675,21 @@ export const finishSavedSend = (
   state: MessagesState,
   send: SavedSend,
 ): readonly [SavedSendStep, MessagesState] => {
+  const stretch = sentStretch(send.message);
   const onScreen = isTarget(state, send, send.token);
-  const leftGap = onScreen && leavesGap(state, send, send.message.sequence);
-  const [threadLoad, saved] = startStaleThreadLoad(
-    raiseLatestKnown(
-      addMessages(state, send, sentStretch(send.message), { keepRun: true }),
-      send,
-      send.message.sequence,
-    ),
-  );
-  if (!onScreen) {
-    return [{ reload: undefined, leftGap, threadLoad }, saved];
+  const run = state.channel?.run;
+  const leftOut = onScreen && (run === undefined || liesPastRun(run, stretch.span));
+  const saved = raiseLatestKnown(addMessages(state, send, stretch), send, send.message.sequence);
+  if (leftOut) {
+    const [load, loading] = startCheckForNewer(saved);
+    return [{ kind: "left-out", load }, loading];
   }
-  const [reload, reloading] = startCheckForNewer(saved);
-  return [{ reload, leftGap, threadLoad }, reloading];
+  const done = markSending(saved, send.clientMessageId, false);
+  if (!onScreen) {
+    return [{ kind: "done", reload: undefined }, done];
+  }
+  const [reload, reloading] = startCheckForNewer(done);
+  return [{ kind: "done", reload }, reloading];
 };
 
 /**

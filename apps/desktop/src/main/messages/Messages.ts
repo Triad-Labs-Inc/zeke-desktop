@@ -16,7 +16,12 @@ import {
   sessionNotices,
 } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
-import { beforePageStretch, feedPageStretch, newestPageStretch } from "../cache/messageRuns.ts";
+import {
+  beforePageStretch,
+  feedPageStretch,
+  newestPageStretch,
+  sentStretch,
+} from "../cache/messageRuns.ts";
 import type { UnsentMessage } from "../cache/unsentMessages.ts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
@@ -389,19 +394,16 @@ const makeMessages = Effect.gen(function* () {
   });
 
   /**
-   * Runs a step that looks for newer messages, then catches up with
-   * anything it found missing, or the live connection reported meanwhile.
+   * Runs a step that looks for newer messages, if any, then catches up
+   * with anything it found missing, or the live connection reported meanwhile.
    */
-  const runCheck = (step: CatchUpStep): Effect.Effect<void> =>
-    runStep(step).pipe(Effect.flatMap((answered) => (answered ? catchUp : Effect.void)));
+  const runCheck = (step: CatchUpStep | undefined): Effect.Effect<void> =>
+    step === undefined
+      ? Effect.void
+      : runStep(step).pipe(Effect.flatMap((answered) => (answered ? catchUp : Effect.void)));
 
   /** Looks for newer messages in the channel on screen, and waits for the answer. */
-  const checkForNewer = Effect.gen(function* () {
-    const started = yield* modifyState(startCheckForNewer);
-    if (started !== undefined) {
-      yield* runCheck(started);
-    }
-  });
+  const checkForNewer = Effect.flatMap(modifyState(startCheckForNewer), runCheck);
 
   const channelAdvanced = (key: ChannelKey, sequence: number) =>
     Effect.gen(function* () {
@@ -644,31 +646,29 @@ const makeMessages = Effect.gen(function* () {
   /**
    * Records the server's answer to the send of `entry` with `token`: the
    * message saved. It leaves the queue in the same step that adds it to
-   * the list (`Cache.saveSentMessage`, then `addMessages` through
-   * `finishSavedSend`), so the window never sees it twice. When others
-   * posted since the run's end, it is left out of the run rather than
-   * replacing it, and stays shown as being sent until the check for newer
-   * messages, which brings it, has answered (`SavedSendStep`).
+   * the list (`Cache.saveMessages`, then `addMessages` through
+   * `finishSavedSend`), so the window never sees it twice. One the run
+   * cannot take is left out, here and in the cache (`joinRun`), and shown
+   * as being sent until the load that brings it answers (`SavedSendStep`).
    */
   const recordSaved = (key: ChannelKey, entry: UnsentMessage, token: string, message: Message) =>
     Effect.gen(function* () {
       const saved = { ...key, token, clientMessageId: entry.clientMessageId, message };
-      const sent = (current: MessagesState) => markSending(current, entry.clientMessageId, false);
       // Not told to the window until the queue gave the message up too.
-      const step = yield* Ref.modify(state, (current) => {
-        const [next, updated] = finishSavedSend(current, saved);
-        return [next, next.leftGap ? updated : sent(updated)] as const;
-      });
-      yield* threads.start(step.threadLoad);
-      if (step.leftGap && step.reload !== undefined) {
-        yield* publish;
-        yield* runCheck(step.reload);
-      }
-      // Never in place of the cached history: the next catch-up brings it there.
-      yield* cache.saveSentMessage(key, message);
-      yield* updateState(sent);
-      if (!step.leftGap && step.reload !== undefined) {
-        yield* Effect.forkIn(runCheck(step.reload), scope);
+      const step = yield* Ref.modify(state, (current) => finishSavedSend(current, saved));
+      const leaveQueue = Effect.andThen(
+        cache.saveMessages(key, sentStretch(message)),
+        updateState((current) => markSending(current, entry.clientMessageId, false)),
+      );
+      switch (step.kind) {
+        case "done":
+          yield* leaveQueue;
+          yield* Effect.forkIn(runCheck(step.reload), scope);
+          return;
+        case "left-out":
+          yield* publish;
+          yield* runCheck(step.load);
+          yield* leaveQueue;
       }
     });
 

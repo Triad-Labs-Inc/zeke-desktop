@@ -56,7 +56,7 @@ export const stretchOf = (messages: ReadonlyArray<Message>): MessageStretch => {
       sequences.length === 0
         ? { first: 1, last: 0 }
         : { first: Math.min(...sequences), last: Math.max(...sequences) },
-    holdsReplies: true,
+    kind: "feed",
     messages,
   };
 };

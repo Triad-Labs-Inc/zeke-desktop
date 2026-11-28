@@ -264,7 +264,7 @@ export const makeMessageRows = (database: DatabaseSync) => {
         channelId,
         statements.newestMainList.all(runId, run.first, run.last, limit),
       );
-      return { span: claimOf(messages, limit, run.first, run.last), holdsReplies: false, messages };
+      return { span: claimOf(messages, limit, run.first, run.last), kind: "page", messages };
     },
 
     /**
@@ -289,7 +289,7 @@ export const makeMessageRows = (database: DatabaseSync) => {
       );
       return {
         span: claimOf(messages, limit, run.first, before - 1),
-        holdsReplies: false,
+        kind: "page",
         messages,
       };
     },
@@ -312,7 +312,7 @@ export const makeMessageRows = (database: DatabaseSync) => {
         insert(runId, message);
       }
       moveSummariesForward(runId, messages);
-      if (!stretch.holdsReplies) {
+      if (stretch.kind === "page") {
         return;
       }
       const parents = new Map<string, number>();

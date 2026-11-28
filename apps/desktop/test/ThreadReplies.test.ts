@@ -7,7 +7,7 @@ import { Cache } from "../src/main/cache/Cache.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
 import { firstSendRetryPause, problemSentences } from "../src/main/messages/sendQueue.ts";
-import { ada, grace, settle } from "./accountsFakes.ts";
+import { ada, grace, requestUrl, settle, type TestWorld } from "./accountsFakes.ts";
 import { removeCacheFolders } from "./cacheFakes.ts";
 import { waitForMessages } from "./messagesFakes.ts";
 import {
@@ -15,8 +15,10 @@ import {
   messagesPath,
   openThread,
   sendsTo,
+  sequencesOf,
   shownOffline,
   start,
+  summaryOf,
   threadLoaded,
   threadsWorld,
 } from "./threadsFakes.ts";
@@ -382,6 +384,83 @@ describe("Replies written offline", () => {
       assert.strictEqual(messageRoutes.repliesOf(question).length, 2);
     }),
   );
+});
+
+/** Fails every load of the messages at `path`, not a send, until `stop` is called. */
+const failLoadsOf = (world: TestWorld, path: string) => {
+  const answering = world.server.answer;
+  let failing = true;
+  world.server.answer = async (input, init) => {
+    if (failing && (init?.method ?? "GET") === "GET" && requestUrl(input).pathname === path) {
+      throw new TypeError("fetch failed");
+    }
+    return answering(input, init);
+  };
+  return {
+    stop: () => {
+      failing = false;
+    },
+  };
+};
+
+describe("A send saved while nothing of its channel is on this computer", () => {
+  for (const [what, alsoInChannel] of [
+    ["a plain reply", false],
+    ["a reply also sent", true],
+    ["a message", undefined],
+  ] as const) {
+    it.effect(`brings the channel's history with ${what}, also after a restart`, () =>
+      Effect.gen(function* () {
+        const { world, engine, general, question } = threadsWorld();
+        const path = messagesPath(engine, general.id);
+        const loads = failLoadsOf(world, path);
+        const shown = yield* start(
+          world,
+          Effect.gen(function* () {
+            // The first load fails: no history, in the state or the cache.
+            yield* waitForMessages((view) => view.channel?.status === "unreachable");
+            const messages = yield* Messages;
+            if (alsoInChannel !== undefined) {
+              yield* openThread(engine, question);
+              yield* threadLoaded;
+            }
+            // Written offline, sent once the server answers again.
+            world.server.mode = "down";
+            yield* messages.send(
+              ada.id,
+              engine,
+              general.id,
+              "Sent",
+              alsoInChannel === undefined ? null : { parentMessageId: question.id, alsoInChannel },
+            );
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+            world.server.mode = "up";
+            yield* messages.refresh;
+            // Saved, while the channel's loads still fail.
+            yield* waitForMessages((view) => view.unsentCounts.length === 0);
+            loads.stop();
+            yield* messages.refresh;
+            return yield* waitForMessages(
+              (view) =>
+                view.channel?.status === "loaded" && (view.channel.messages.length ?? 0) > 0,
+            );
+          }),
+        );
+        const expected = alsoInChannel === false ? [1, 2] : [1, 2, 3];
+        assert.deepStrictEqual(sequencesOf(shown), expected);
+        assert.isFalse(shown.channel?.hasOlder);
+        assert.strictEqual(summaryOf(shown, question), alsoInChannel === undefined ? undefined : 1);
+        world.server.mode = "down";
+        const offline = yield* start(world, shownOffline);
+        assert.deepStrictEqual(sequencesOf(offline), expected);
+        assert.isFalse(offline.channel?.hasOlder);
+        assert.strictEqual(
+          summaryOf(offline, question),
+          alsoInChannel === undefined ? undefined : 1,
+        );
+      }),
+    );
+  }
 });
 
 describe("Logging", () => {
