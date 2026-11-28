@@ -132,12 +132,20 @@ export {
 export {
   ChannelMessagesView,
   type ChannelMessagesViewEncoded,
+  MessageSendAnswer,
+  type MessageSendAnswerEncoded,
+  MessageSendOutcome,
   MessagesView,
   MessagesStatus,
   type MessagesViewEncoded,
   MessageView,
   type MessageViewEncoded,
   OlderMessagesStatus,
+  SendQueueStatus,
+  QueueFullView,
+  GoneUnsentView,
+  UnsentCount,
+  UnsentMessageStatus,
   UnsentMessageView,
 } from "./DesktopMessages.ts";
 export {

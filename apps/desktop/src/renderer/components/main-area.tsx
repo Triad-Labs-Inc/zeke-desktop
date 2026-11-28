@@ -8,6 +8,7 @@ import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelPage } from "./channel-page.tsx";
 import { MembersPage } from "./members.tsx";
+import { MessagesNotSentButton } from "./messages-not-sent.tsx";
 import { Notice } from "./notice.tsx";
 import { SignInPanel } from "./sign-in.tsx";
 import { Button } from "./ui/button.tsx";
@@ -57,6 +58,11 @@ export function MainArea({
       <Notice text={members.notice} />
       <Notice text={channels.notice} />
       <Notice text={messages.notice} />
+      {/*
+       * The way to the messages whose channel or workspace is gone, which no
+       * channel shows: there while there are any (it renders nothing otherwise).
+       */}
+      <MessagesNotSentButton messages={messages} label="See messages not sent" />
     </>
   ) : null;
   if (signedIn && selected !== undefined && pages.page === "channel") {
@@ -79,7 +85,15 @@ export function MainArea({
         <div className="flex-1 overflow-y-auto px-6 py-6">
           <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
             {notice}
-            <MembersPage entry={selected} members={members} live={live} />
+            <MembersPage
+              entry={selected}
+              members={members}
+              live={live}
+              unsentCounts={messages.view?.unsentCounts}
+              unsentUnchecked={
+                messages.view?.uncheckedAccounts.includes(selected.accountId) ?? false
+              }
+            />
           </div>
         </div>
       </main>

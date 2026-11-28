@@ -14,17 +14,19 @@ import { type ChannelOnScreen, statusWithoutToken } from "../channels/channelLis
 import { joinRun } from "../cache/messageRuns.ts";
 
 /**
- * What the app knows about the messages of the channel on screen, and the
- * messages the person wrote that are not saved yet. Plain values and pure
- * functions; `Messages` keeps them in one `Ref` and tells the window after
- * every change.
+ * What the app knows about the messages of the channel on screen, and
+ * which of the person's unsent messages are being sent. Plain values and
+ * pure functions; `Messages` keeps them in one `Ref` and tells the window
+ * after every change. The unsent messages themselves are a queue the local
+ * cache keeps (see `sendQueue.ts` for the rules of sending).
  *
  * The rule for this file and every later change to it: messages from the
  * server enter the state through {@link addMessages} and nothing else,
- * whatever their source: a loaded page, the answer to a send, and later
- * the live feed and the local cache. It is the one place that keeps the
- * list in order, free of duplicates and without a gap, and that clears an
- * unsent message once the server shows it saved.
+ * whatever their source: a loaded page, the answer to a send, the live
+ * feed and the local cache. It is the one place that keeps the list in
+ * order, free of duplicates and without a gap. (An unsent message leaves
+ * the queue in the same step that saves the server's copy to the cache:
+ * `Cache.saveMessages` and `Cache.saveSentMessage`.)
  *
  * Rules:
  *
@@ -60,20 +62,13 @@ import { joinRun } from "../cache/messageRuns.ts";
  * - A failed load keeps the messages it had and only changes the status: a
  *   failure is not "no messages".
  * - A token the server answered 401 for is not used again by itself
- *   (`refusedToken`): `Messages` asks `Accounts` to check it, and while
+ *   (`refusedTokens`): `Messages` asks `Accounts` to check it, and while
  *   it is checked the token leaves and comes back, which would otherwise
  *   load again, be refused again, and loop when the server disagrees with
  *   itself. Only the window's refresh and the person's actions use it.
- * - A message being sent is the channel's unsent message, kept per channel
- *   (account, workspace and channel), at most {@link maxUnsentMessages}.
- *   One send at a time per channel. A failed one keeps its text and its
- *   `clientMessageId`. Trying again is the one way to send it again: its
- *   own request, which carries no text ({@link startRetry}). It sends the
- *   failed message with its id, so the server saves it at most once, even
- *   when the first send was saved and only its answer was lost, and does
- *   nothing once a load showed it saved. Any send of text
- *   ({@link startSend}) is a new message with a new id, even the same
- *   text, and replaces the failed one.
+ * - `sending` holds the `clientMessageId` of each unsent message whose send
+ *   is out, and `offline` the accounts whose last send could not reach the
+ *   server: both only for the view (`sendQueue.ts` decides what to send).
  */
 
 /** The messages of the channel on screen. */
@@ -97,22 +92,6 @@ export interface ChannelMessages {
   /** The number of the catch-up load still out, if any. */
   readonly catchUp: number | undefined;
 }
-
-/** A message the person wrote that is not saved yet. */
-export interface UnsentMessage extends ChannelKey {
-  readonly clientMessageId: string;
-  readonly text: string;
-  readonly status: "sending" | "failed";
-  /** Why it failed, for people; `null` while sending. */
-  readonly problem: string | null;
-}
-
-/**
- * How many channels' unsent messages are kept, the most recent first. Each
- * is at most one message, so this bounds the memory whatever someone does;
- * the oldest is dropped first.
- */
-export const maxUnsentMessages = 50;
 
 /** How many messages a catch-up asks for at a time: the most a page may hold. */
 export const catchUpPageSize = messagePageMaxLimit;
@@ -149,8 +128,10 @@ export interface MessagesState {
   readonly channel: ChannelMessages | undefined;
   /** The number of the last load of any kind, to number the next one. */
   readonly lastLoad: number;
-  /** The unsent messages, the most recent first. */
-  readonly unsent: ReadonlyArray<UnsentMessage>;
+  /** The `clientMessageId` of each unsent message whose send is out. */
+  readonly sending: ReadonlySet<string>;
+  /** The accounts whose last send could not reach the server, until one gets an answer. */
+  readonly offline: ReadonlySet<string>;
   /**
    * Each channel's latest sequence as far as the app has heard, by
    * {@link keyOf}. Ahead of the newest loaded message, it is what
@@ -158,17 +139,22 @@ export interface MessagesState {
    * (and any viewed), and forgets those found gone.
    */
   readonly latestKnown: ReadonlyMap<string, number>;
-  /** The last token the server answered 401 for, which `followChannel` does not load with. */
-  readonly refusedToken: string | undefined;
+  /**
+   * The tokens the server answered 401 for, which `followChannel` does not
+   * load with and `Messages` does not send with by itself, each until the
+   * server answers it again or `Accounts` confirms it (`confirmToken`).
+   */
+  readonly refusedTokens: ReadonlySet<string>;
   readonly notice: string | null;
 }
 
 export const noMessages: MessagesState = {
   channel: undefined,
   lastLoad: 0,
-  unsent: [],
+  sending: new Set(),
+  offline: new Set(),
   latestKnown: new Map(),
-  refusedToken: undefined,
+  refusedTokens: new Set(),
   notice: null,
 };
 
@@ -187,10 +173,24 @@ const raiseLatestKnown = (
     : { ...state, latestKnown: new Map(state.latestKnown).set(keyOf(key), sequence) };
 
 /** The server answered 401 for `token`: `followChannel` stops loading with it. */
-export const refuseToken = (state: MessagesState, token: string): MessagesState => ({
-  ...state,
-  refusedToken: token,
-});
+export const refuseToken = (state: MessagesState, token: string): MessagesState =>
+  state.refusedTokens.has(token)
+    ? state
+    : { ...state, refusedTokens: new Set(state.refusedTokens).add(token) };
+
+/**
+ * `token` works again: `Accounts` confirmed it with the server after a 401
+ * for it, or the server answered a load with it. It may be used again by
+ * itself. The very same state for a token that is not refused.
+ */
+export const confirmToken = (state: MessagesState, token: string | undefined): MessagesState => {
+  if (token === undefined || !state.refusedTokens.has(token)) {
+    return state;
+  }
+  const refusedTokens = new Set(state.refusedTokens);
+  refusedTokens.delete(token);
+  return { ...state, refusedTokens };
+};
 
 /** Whether `key` is the channel on screen, whatever token it is loaded with. */
 export const isOnScreen = (state: MessagesState, key: ChannelKey) =>
@@ -332,7 +332,7 @@ export const followChannel = (
     return [undefined, state.channel === undefined ? state : { ...state, channel: undefined }];
   }
   const current = state.channel;
-  const isRefused = target.token !== undefined && target.token === state.refusedToken;
+  const isRefused = target.token !== undefined && state.refusedTokens.has(target.token);
   const checkUnlessRefused = (next: MessagesState) =>
     isRefused ? ([undefined, next] as const) : startCheckForNewer(next);
   if (current === undefined || !isSameChannel(current.target, target)) {
@@ -435,9 +435,8 @@ export const finishNewestLoad = (
   const added = addMessages(
     raiseLatestKnown(
       {
-        ...state,
         // The token works again, so it may be followed again.
-        refusedToken: state.refusedToken === channel.target.token ? undefined : state.refusedToken,
+        ...confirmToken(state, channel.target.token),
         channel: { ...channel, status: "loaded", load: undefined },
       },
       channel.target,
@@ -616,7 +615,8 @@ export const startCatchUp = (
   const { channel } = state;
   if (
     channel === undefined ||
-    channel.target.token === state.refusedToken ||
+    channel.target.token === undefined ||
+    state.refusedTokens.has(channel.target.token) ||
     channel.status === "loading"
   ) {
     return [undefined, state];
@@ -645,9 +645,8 @@ export const finishCatchUp = (
   return addMessages(
     raiseLatestKnown(
       {
-        ...state,
         // The token works again, so it may be followed again.
-        refusedToken: state.refusedToken === channel.target.token ? undefined : state.refusedToken,
+        ...confirmToken(state, channel.target.token),
         channel: { ...channel, status: "loaded", catchUp: undefined },
       },
       channel.target,
@@ -731,29 +730,15 @@ const mergeRuns = (
  *   older page's load still out is forgotten, since its answer would no
  *   longer join the run. Messages older than the run with a gap before it
  *   are left out.
- * - Whatever channel is on screen, an unsent message of `key` whose
- *   `clientMessageId` one of them has, written by this account, is saved:
- *   it is no longer unsent. So a message whose answer was lost is cleared
- *   by the next load that shows it.
  */
 export const addMessages = (
   state: MessagesState,
   key: ChannelKey,
   messages: ReadonlyArray<Message>,
 ): MessagesState => {
-  const ownClientIds = new Set(
-    messages
-      .filter((message) => message.author?.userId === key.accountId)
-      .map((message) => message.clientMessageId),
-  );
-  const unsent = state.unsent.filter(
-    (entry) => !(isSameChannel(entry, key) && ownClientIds.has(entry.clientMessageId)),
-  );
-  const next = unsent.length === state.unsent.length ? state : { ...state, unsent };
-
-  const { channel } = next;
+  const { channel } = state;
   if (channel === undefined || !isSameChannel(channel.target, key)) {
-    return next;
+    return state;
   }
   const incoming: Array<MessageViewEncoded> = [];
   let previous = 0;
@@ -768,7 +753,7 @@ export const addMessages = (
   const first = incoming[0]?.sequence;
   const last = incoming.at(-1)?.sequence;
   if (first === undefined || last === undefined) {
-    return next;
+    return state;
   }
   const loadedFirst = channel.messages[0]?.sequence;
   const loadedLast = channel.messages.at(-1)?.sequence;
@@ -778,17 +763,17 @@ export const addMessages = (
       : { first: loadedFirst, last: loadedLast };
   const change = joinRun(run, { first, last });
   if (change === "ignore") {
-    return next;
+    return state;
   }
   if (change === "merge") {
-    return { ...next, channel: { ...channel, messages: mergeRuns(channel.messages, incoming) } };
+    return { ...state, channel: { ...channel, messages: mergeRuns(channel.messages, incoming) } };
   }
   // Sequences start at 1 with no gaps, so older messages exist exactly
   // when the first is later than 1. A page that says otherwise (its
   // `hasMore`) overrides this in `finishNewestLoad` and `finishOlderLoad`.
   // An older page's load still out would no longer join the new run.
   return {
-    ...next,
+    ...state,
     channel: {
       ...channel,
       messages: incoming,
@@ -799,68 +784,40 @@ export const addMessages = (
   };
 };
 
-/** The unsent message of `key`, if any. */
-const unsentOf = (state: MessagesState, key: ChannelKey) =>
-  state.unsent.find((entry) => isSameChannel(entry, key));
-
-/** A send to run: the message, with the id that makes it happen once. */
-export interface StartedSend extends ChannelKey {
-  readonly clientMessageId: string;
-  readonly text: string;
-}
-
-/**
- * Makes `text` the unsent message of `key`, being sent with
- * `clientMessageId`, and returns the send to run; `undefined` while a send
- * of `key` is out already. A failed unsent message of `key` is replaced.
- * A new message passes a new id; only {@link startRetry} passes the failed
- * message's own (see the top of this file).
- */
-export const startSend = (
+/** The state with `clientMessageId`'s send out (`sending`), or no longer out. */
+export const markSending = (
   state: MessagesState,
-  key: ChannelKey,
-  text: string,
   clientMessageId: string,
-): readonly [StartedSend | undefined, MessagesState] => {
-  if (unsentOf(state, key)?.status === "sending") {
-    return [undefined, state];
+  sending: boolean,
+): MessagesState => {
+  if (state.sending.has(clientMessageId) === sending) {
+    return state;
   }
-  const entry: UnsentMessage = {
-    accountId: key.accountId,
-    workspaceId: key.workspaceId,
-    channelId: key.channelId,
-    clientMessageId,
-    text,
-    status: "sending",
-    problem: null,
-  };
-  return [
-    { ...key, clientMessageId, text },
-    {
-      ...state,
-      unsent: [entry, ...state.unsent.filter((other) => !isSameChannel(other, key))].slice(
-        0,
-        maxUnsentMessages,
-      ),
-    },
-  ];
+  const next = new Set(state.sending);
+  if (sending) {
+    next.add(clientMessageId);
+  } else {
+    next.delete(clientMessageId);
+  }
+  return { ...state, sending: next };
 };
 
-/**
- * Sends the failed unsent message of `key` again, with its own text and
- * id, and returns the send to run. `undefined` when `key` has no failed
- * message: none (a load showed it saved, so a retry that lost that race
- * does nothing), or one being sent already.
- */
-export const startRetry = (
+/** The state with `accountId` counted as offline for sending, or no longer. */
+export const markOffline = (
   state: MessagesState,
-  key: ChannelKey,
-): readonly [StartedSend | undefined, MessagesState] => {
-  const current = unsentOf(state, key);
-  if (current?.status !== "failed") {
-    return [undefined, state];
+  accountId: string,
+  offline: boolean,
+): MessagesState => {
+  if (state.offline.has(accountId) === offline) {
+    return state;
   }
-  return startSend(state, key, current.text, current.clientMessageId);
+  const next = new Set(state.offline);
+  if (offline) {
+    next.add(accountId);
+  } else {
+    next.delete(accountId);
+  }
+  return { ...state, offline: next };
 };
 
 /** A send the server saved: the message it answered with, for `key`, sent with `token`. */
@@ -873,9 +830,8 @@ export interface SavedSend extends ChannelKey {
 /**
  * What `Messages` does after {@link finishSavedSend}:
  *
- * - `shown`: the message is in the list and no longer unsent; run
- *   `reload`, if any, without waiting for it, since others may have posted
- *   too.
+ * - `shown`: the message is in the list; run `reload`, if any, without
+ *   waiting for it, since others may have posted too.
  * - `loadFirst`: others posted since the last load, so the message alone
  *   would replace the list (see {@link addMessages}). Run `load`, which
  *   holds it, then {@link finishSavedSendAfterLoad}.
@@ -884,15 +840,14 @@ type SavedSendStep =
   | { readonly kind: "shown"; readonly reload: StartedMessagesLoad | undefined }
   | { readonly kind: "loadFirst"; readonly load: StartedMessagesLoad };
 
-/** The message of `send` added, and its unsent message cleared. */
+/** The message of `send` added. */
 const addSaved = (state: MessagesState, send: SavedSend) =>
-  finishSend(addMessages(state, send, [send.message]), send, send.clientMessageId);
+  addMessages(state, send, [send.message]);
 
 /**
  * Records that the server saved `send`, and says what to do next (see
  * {@link SavedSendStep}). When the message continues the loaded run, or
- * its channel is no longer on screen with that token, it is added at once
- * and the text box clears.
+ * its channel is no longer on screen with that token, it is added at once.
  */
 export const finishSavedSend = (
   state: MessagesState,
@@ -915,7 +870,7 @@ export const finishSavedSend = (
 
 /**
  * After the `load` that {@link finishSavedSend} asked for has finished,
- * well or not: the message is saved, so it is no longer unsent. It is added
+ * well or not: the message is saved. It is added
  * as `addMessages` decides, unless a newer load of the newest page is still
  * out: that load superseded `load`, whose answer was dropped, and it holds
  * the message, so adding it now would only shrink the list to that one
@@ -928,57 +883,22 @@ export const finishSavedSendAfterLoad = (
 ): MessagesState => {
   const loadOut = isOnScreen(state, send) ? state.channel?.load : undefined;
   if (loadOut !== undefined && loadOut !== load) {
-    return finishSend(state, send, send.clientMessageId);
+    return state;
   }
   return addSaved(state, send);
 };
 
-/** The send of `clientMessageId` to `key` was saved: it is no longer unsent. */
-export const finishSend = (
-  state: MessagesState,
-  key: ChannelKey,
-  clientMessageId: string,
-): MessagesState => ({
-  ...state,
-  unsent: state.unsent.filter(
-    (entry) => !(isSameChannel(entry, key) && entry.clientMessageId === clientMessageId),
-  ),
-});
-
 /**
- * The send of `clientMessageId` to `key` failed: it stays unsent, with its
- * text, its id and `problem`. Nothing changes when it is no longer the
- * unsent message of `key` (a load showed it saved meanwhile).
+ * Forgets the latest sequence of a channel that is gone for the person.
+ * Its unsent messages stay in the queue, marked not sent (`Messages`).
  */
-export const failSend = (
-  state: MessagesState,
-  key: ChannelKey,
-  clientMessageId: string,
-  problem: string,
-): MessagesState => ({
-  ...state,
-  unsent: state.unsent.map((entry) =>
-    isSameChannel(entry, key) && entry.clientMessageId === clientMessageId
-      ? { ...entry, status: "failed", problem }
-      : entry,
-  ),
-});
-
-/** Forgets the unsent message and the latest sequence of a channel that is gone for the person. */
 export const forgetChannel = (state: MessagesState, key: ChannelKey): MessagesState => {
   const latestKnown = new Map(state.latestKnown);
   latestKnown.delete(keyOf(key));
-  return {
-    ...state,
-    unsent: state.unsent.filter((entry) => !isSameChannel(entry, key)),
-    latestKnown,
-  };
+  return { ...state, latestKnown };
 };
 
-/**
- * Forgets the unsent messages and the latest sequences of every channel of
- * a workspace that is gone for the person.
- */
+/** Forgets the latest sequences of every channel of a workspace that is gone for the person, likewise. */
 export const forgetWorkspace = (
   state: MessagesState,
   accountId: string,
@@ -987,9 +907,6 @@ export const forgetWorkspace = (
   const prefix = workspacePrefixOf(accountId, workspaceId);
   return {
     ...state,
-    unsent: state.unsent.filter(
-      (entry) => entry.accountId !== accountId || entry.workspaceId !== workspaceId,
-    ),
     latestKnown: new Map([...state.latestKnown].filter(([key]) => !key.startsWith(prefix))),
   };
 };
@@ -1010,14 +927,20 @@ export const keepLatestKnownOf = (
 /**
  * The messages as the window sees them: no token, no load numbers, and no
  * id the window has no use for. `null` when no channel is on screen. The
- * messages are the stored array itself, already as the window gets it.
+ * messages are the stored array itself, already as the window gets it;
+ * `sending` holds what the send queue says of the channel (see `sendQueue.ts`).
  */
-export const messagesForView = (state: MessagesState): ChannelMessagesViewEncoded | null => {
+export const messagesForView = (
+  state: MessagesState,
+  sending: Pick<
+    ChannelMessagesViewEncoded,
+    "unsent" | "sendQueueStatus" | "queueFull" | "savedOnComputer"
+  >,
+): ChannelMessagesViewEncoded | null => {
   const { channel } = state;
   if (channel === undefined) {
     return null;
   }
-  const unsent = unsentOf(state, channel.target);
   return {
     accountId: channel.target.accountId,
     workspaceId: channel.target.workspaceId,
@@ -1026,9 +949,6 @@ export const messagesForView = (state: MessagesState): ChannelMessagesViewEncode
     messages: channel.messages,
     hasOlder: channel.hasOlder,
     olderStatus: channel.olderStatus,
-    unsent:
-      unsent === undefined
-        ? null
-        : { text: unsent.text, status: unsent.status, problem: unsent.problem },
+    ...sending,
   };
 };

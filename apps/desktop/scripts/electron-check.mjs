@@ -39,6 +39,7 @@ const cacheTestFiles = [
   "test/Cache.test.ts",
   "test/localCache.test.ts",
   "test/messageRuns.test.ts",
+  "test/unsentMessages.test.ts",
 ];
 
 /**

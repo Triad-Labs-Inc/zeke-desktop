@@ -2,38 +2,62 @@ import type { Channel, Message, WorkspaceView } from "@zeke/shared";
 import { Clock, Context, Effect, Layer } from "effect";
 import type { ChannelKey } from "../channelKey.ts";
 import {
+  attempt,
+  type Attempt,
   type CacheDatabase,
-  type CacheFailureKind,
   classifyCacheFailure,
+  describeCacheError,
   openCacheDatabase,
 } from "./cacheDatabase.ts";
 import {
+  accountFileNamesIn,
   cacheFileExists,
   cacheFileName,
-  deleteFilesMovedAside,
-  discardUnusableCacheFile,
-  moveCacheFileAside,
-  moveCacheFilesAsideExcept,
+  deleteFilesMovedToDeletion,
+  keepUnusableCacheFile,
+  keptCacheFiles,
+  moveAccountFilesToDeletion,
+  nextKeptName,
   prepareCacheFile,
+  settleStagedQueue,
 } from "./cacheFiles.ts";
+import { maxKeptFileTries, reduceToQueue } from "./queueFiles.ts";
+import { makeQueueKeeper, type SettleReport } from "./queueKeeper.ts";
+import {
+  isSavedIn,
+  isUnsentIn,
+  ownClientIds,
+  type UnsentMessage,
+  type UnsentProblem,
+  type UnsentStatus,
+  withChannelList,
+  withGone,
+  withoutUnsent,
+  withStatus,
+  withUnsent,
+  withWorkspaceList,
+} from "./unsentMessages.ts";
 
 /**
  * The local cache: what the server last answered each signed-in account
  * (workspaces, channels, messages and their authors), kept on this
  * computer so the window can show it at once, even offline, and the app
- * asks the server only for what it missed. One SQLite file per account,
- * per server (see `cacheFiles.ts` and `cacheDatabase.ts`).
+ * asks the server only for what it missed; and the send queue, the
+ * messages the person wrote that the server has not saved yet. The files,
+ * and every state each can be in, are in the table at the top of
+ * `cacheFiles.ts`; what one file holds is in `cacheDatabase.ts`.
  *
  * Who writes what, and who deletes it:
  *
  * - `Workspaces`, `Channels` and `Messages` save what the server answered
  *   them, and read it back to show before the server answers.
- * - `Accounts` deletes an account's file when the account signs out, when
- *   the server rejects its token, when its token answers for someone else,
- *   and, at start-up, for every account that is not saved with a token.
- *   An account whose file was deleted this run gets no new file until
- *   `Accounts` allows it at a new sign-in (`allowAccount`), so a late
- *   answer can never build the file of someone who signed out.
+ * - `Accounts` deletes an account's files when the account signs out or
+ *   is removed, and reduces them to the send queue when the server
+ *   rejects its token, when its token answers for someone else, and, at
+ *   start-up, for every account that is not saved with a token. An
+ *   account forgotten this run gets no new file, and its file is not
+ *   opened, until `Accounts` allows it at a new sign-in (`allowAccount`),
+ *   so a late answer can never build the file of someone who signed out.
  * - `Workspaces` and `Channels` take a workspace's or a channel's rows
  *   away when the person leaves it or the server says it is gone for them;
  *   `Messages` does too, after an answer of the latest sequences, which
@@ -44,20 +68,20 @@ import {
  * of runs that were dropped, runs in the background a chunk at a time
  * with a pause between chunks (`deleteDroppedRuns`), then truncates the
  * write-ahead log so what was deleted leaves every file (see
- * `openCacheDatabase`). A deleted account's file is moved aside at once,
+ * `openCacheDatabase`). A file to delete is moved to deletion at once,
  * and deleted in a background fiber; a move that fails is tried again on
  * a timer, and the file is never opened meanwhile.
  *
  * Nothing here fails. A failure is classified (`classifyCacheFailure`):
  *
  * - A file that is damaged, not a database, or of a layout this app cannot
- *   use is thrown away and built again (`discardUnusableCacheFile`, the
- *   one recovery seam); the next loads fill it. If building it fails for
- *   good, the account has no cache for the rest of the run: reads find
- *   nothing and writes do nothing, and the app works as it did without a
- *   cache. If it fails for a passing reason (the old file could not be
- *   deleted), nothing is tried again for a minute, so a call does not
- *   reopen, fail and log every time.
+ *   use is kept aside (`keepUnusableCacheFile`, the one recovery seam),
+ *   and a new file is built; the next loads fill it. If building it fails
+ *   for good, the account has no cache for the rest of the run: reads
+ *   find nothing and writes do nothing, and the app works as it did
+ *   without a cache. If it fails for a passing reason (a full disk),
+ *   nothing is tried again for a minute, so a call does not reopen, fail
+ *   and log every time.
  * - Anything else (busy, locked, a full disk, an input/output error)
  *   skips that one call and keeps the file, which nothing says is
  *   damaged; the next call tries again. It is logged at most once a
@@ -71,6 +95,22 @@ import {
  * account's file tries it again first, and a timer tries it again, with a
  * growing pause, until it is done. So is a truncation of the write-ahead
  * log that another connection held up (see `checkpoint`).
+ *
+ * The send queue (`unsentMessages.ts`) is the one thing here that only
+ * this computer has: it is the person's own writing. The queue keeper
+ * (`queueKeeper.ts`) holds it in memory for the run, says where it stands
+ * against the file, and is settled with the open file before any other
+ * work on it; every change is made in memory at once and written through
+ * in the same call (`changeQueue`). No removal of server copies deletes
+ * it: a channel or a workspace the server says is gone marks its messages
+ * gone (`withGone`, `withChannelList`, `withWorkspaceList`), and a channel
+ * the person has again brings them back. Only the person's Delete
+ * (`deleteUnsent`), leaving (`deleteUnsentOf`), the saved messages the
+ * server answered (`saveMessages`, `saveSentMessage`), and signing out or
+ * Remove (`forgetAccount` without `keepUnsent`) take messages out. When
+ * the cache must go without the person choosing it, the files are reduced
+ * to the queue (`reduceToQueue` in `queueFiles.ts`), which is shown and
+ * sent again only once the same account signs in.
  *
  * Logs are fixed sentences with at most SQLite's generic name for the
  * error (`errstr`), or the class of the error and a short system code
@@ -116,39 +156,8 @@ const pauseBetweenChunks = "2 millis";
 const firstRetryPause = 500;
 const longestRetryPause = 60_000;
 
-/**
- * A failure as a log line may name it: SQLite's generic name for the
- * error, which never holds a value; else the error's class, and its
- * system code when it is a short one such as `ENOSPC`.
- */
-export const describeCacheError = (error: unknown) => {
-  if (typeof error === "object" && error !== null && "errstr" in error) {
-    return String(error.errstr);
-  }
-  const name = error instanceof Error ? error.name : "unknown error";
-  const code =
-    typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
-  return typeof code === "string" && /^E[A-Z0-9]{1,15}$/.test(code) ? `${name} ${code}` : name;
-};
-
-type Attempt<A> =
-  { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: unknown };
-
-const attempt = <A>(work: () => A): Attempt<A> => {
-  try {
-    return { ok: true, value: work() };
-  } catch (error) {
-    return { ok: false, error };
-  }
-};
-
-/** What a call on an account's file reports, for `withFile` to log after it. */
-interface Problems {
-  /** Fixed sentences, logged as they are. */
-  readonly lines: Array<string>;
-  /** A failure that skipped the call and kept the file, if any. */
-  passing: unknown;
-}
+/** What a call on an account's file reports, for `withFile` to act on and log after it. */
+type Problems = SettleReport;
 
 /**
  * Removals of one account that could not be done yet, kept in memory for
@@ -162,6 +171,14 @@ interface Problems {
  * server replaces them, or a removal there succeeds. That is accepted:
  * they are what the server showed this same person, on their own
  * computer, and the window treats the cache as a copy the server corrects.
+ *
+ * The same holds for the kept files whose queue memory holds already
+ * (`held` and `heldOnFile` in `queueKeeper.ts`): those sets live in
+ * memory only. A kept file whose move to deletion failed is carried over
+ * again at the next start, which can bring back a message the person
+ * deleted in between, waiting to send again. Accepted: it takes a failed
+ * move and a restart in that same window, and a message the server saved
+ * already is harmless, since the server keeps one per `clientMessageId`.
  */
 interface PendingRemovals {
   /**
@@ -182,6 +199,37 @@ interface PendingRemovals {
   checkpoint: boolean;
 }
 
+/**
+ * An account forgotten this run (`forgetAccount`): its file is never
+ * opened or created until a new sign-in allows it (`allowAccount`) and its
+ * old files are cleared.
+ */
+interface Forgotten {
+  /**
+   * What becomes of its files: all of them deleted (the person signed out
+   * or removed the account), or reduced to the queue (the cache went
+   * without the person choosing it: `reduceToQueue`).
+   */
+  clear: "delete" | "reduce";
+  /**
+   * A deletion not done yet was followed by a reduction (signed out, then
+   * signed in again and the token dropped): the old files are deleted
+   * first, then what memory holds now is reduced to the disk, so nothing
+   * the person deleted by signing out comes back.
+   */
+  reduceAfterDelete: boolean;
+  /** Whether that is done; until then a timer tries again (`clearAccountFiles`). */
+  cleared: boolean;
+  /** How many tries to clear the files failed, for `maxKeptFileTries`. */
+  failedTries: number;
+  /** A new sign-in allowed the account meanwhile: it is allowed once the files are cleared. */
+  allowWhenCleared: boolean;
+}
+
+/** The ids of a list the server answered (workspaces or channels). */
+const idsOf = (rows: ReadonlyArray<{ readonly id: string }>): ReadonlySet<string> =>
+  new Set(rows.map((row) => row.id));
+
 /** The key of a workspace in `channelSaves`. */
 const channelSavesKey = (accountId: string, workspaceId: string) => `${accountId} ${workspaceId}`;
 
@@ -189,11 +237,12 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
   Effect.gen(function* () {
     // The background deletions and retries run in the layer's scope.
     const scope = yield* Effect.scope;
+    const keeper = yield* makeQueueKeeper;
     const connections = new Map<string, Connection>();
     /** The accounts whose dropped messages are being deleted now. */
     const deleting = new Set<string>();
-    /** The accounts whose file was deleted this run, until a new sign-in allows them again. */
-    const forgotten = new Set<string>();
+    /** The accounts forgotten this run (see {@link Forgotten}), until a new sign-in allows them again. */
+    const forgotten = new Map<string, Forgotten>();
     /** When a passing failure was last logged, by account, for {@link passingLogInterval}. */
     const passingLogged = new Map<string, number>();
     /**
@@ -206,12 +255,8 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
     const pending = new Map<string, PendingRemovals>();
     /** The accounts whose pending removals a timer is trying again. */
     const retrying = new Set<string>();
-    /** The forgotten accounts whose file could not be moved aside yet: a timer tries again. */
-    const unmoved = new Set<string>();
-    /** Of those, the ones a new sign-in allowed meanwhile: allowed once their old file is moved. */
-    const allowWhenMoved = new Set<string>();
-    /** The accounts whose file a timer is trying to move aside. */
-    const retryingMove = new Set<string>();
+    /** The forgotten accounts whose files a timer is trying to clear. */
+    const retryingClear = new Set<string>();
 
     const pendingOf = (accountId: string): PendingRemovals => {
       const known = pending.get(accountId);
@@ -229,15 +274,26 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       return created;
     };
 
+    /**
+     * Whether the account's queue waits to be written to its file
+     * (`QueueKeeper.waitsForFile`), while the account may have a file
+     * (not forgotten, not broken for the run).
+     */
+    const queueWaits = (accountId: string) =>
+      keeper.waitsForFile(accountId) &&
+      !forgotten.has(accountId) &&
+      connections.get(accountId)?.kind !== "broken";
+
     const hasPending = (accountId: string) => {
       const removals = pending.get(accountId);
       return (
-        removals !== undefined &&
-        (removals.keepOnlyWorkspaces !== undefined ||
-          removals.workspaces.size > 0 ||
-          removals.channels.size > 0 ||
-          removals.keepOnly.size > 0 ||
-          removals.checkpoint)
+        queueWaits(accountId) ||
+        (removals !== undefined &&
+          (removals.keepOnlyWorkspaces !== undefined ||
+            removals.workspaces.size > 0 ||
+            removals.channels.size > 0 ||
+            removals.keepOnly.size > 0 ||
+            removals.checkpoint))
       );
     };
 
@@ -334,25 +390,34 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
     };
 
     /**
-     * Throws the account's closed file away (`discardUnusableCacheFile`)
-     * and builds a new one. Returns the connection to keep: when building
-     * it failed for a passing reason, one paused until a minute from
-     * `now`.
+     * Keeps the account's closed file aside (`keepUnusableCacheFile`), and
+     * builds a new one. Returns the connection to keep: when building it
+     * failed for a passing reason, one paused until a minute from `now`.
+     * The unsent messages are not lost with the old file: the keeper holds
+     * them or carries them over (`QueueKeeper.keptAside`).
      */
     const rebuild = (
       accountId: string,
-      kind: Exclude<CacheFailureKind, "passing">,
+      kind: "unusable" | "newer",
       now: number,
       problems: Problems,
     ): Connection => {
       const fileName = cacheFileName(accountId);
       const built = attempt(() => {
-        discardUnusableCacheFile(folder, fileName, kind);
+        // Noted before the move, which can stop halfway with the file
+        // renamed already: a kept file memory holds is never merged again.
+        const kept = nextKeptName(folder, fileName, now);
+        keeper.keptAside(accountId, kept, kind);
+        keepUnusableCacheFile(folder, fileName, kept);
         return openCacheDatabase(prepareCacheFile(folder, fileName), { maxPageCount });
       });
       if (built.ok) {
         // A new, empty file: nothing is left to remove.
         pending.delete(accountId);
+        const settled = attempt(() => keeper.settle(accountId, built.value, folder, now, problems));
+        if (!settled.ok) {
+          problems.passing = settled.error;
+        }
         return { kind: "open", database: built.value };
       }
       if (classifyCacheFailure(built.error) === "passing") {
@@ -377,12 +442,13 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
 
     /**
      * What there is to work on for an account: its open file; `none` when
-     * it has no file (nothing on the disk to read or remove); `skipped`
+     * there is no file to use, and why (the account is forgotten, its file
+     * is broken for the run, or it has no file on the disk); `skipped`
      * when a file may be there but cannot be used now.
      */
     type Target =
       | { readonly kind: "open"; readonly database: CacheDatabase }
-      | { readonly kind: "none" }
+      | { readonly kind: "none"; readonly reason: "forgotten" | "broken" | "no-file" }
       | { readonly kind: "skipped" };
 
     /**
@@ -397,10 +463,10 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       problems: Problems,
     ): Target => {
       // A forgotten account's file is never opened, even while it could
-      // not be moved aside yet: a late answer or a timer must not read
-      // it, or write into it (see `forgetAccount`).
+      // not be cleared yet: a late answer or a timer must not read it, or
+      // write into it (see `forgetAccount`).
       if (forgotten.has(accountId)) {
-        return { kind: "none" };
+        return { kind: "none", reason: "forgotten" };
       }
       const held = connections.get(accountId);
       if (held?.kind === "open") {
@@ -412,7 +478,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         connections.delete(accountId);
       }
       if (held?.kind === "broken") {
-        return { kind: "none" };
+        return { kind: "none", reason: "broken" };
       }
       if (held?.kind === "paused") {
         if (now < held.until) {
@@ -421,10 +487,27 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         connections.delete(accountId);
       }
       const fileName = cacheFileName(accountId);
+      // A reduction to the queue that stopped halfway is finished first,
+      // so its queue is neither missed nor shadowed by a new file.
+      const settled = attempt(() => settleStagedQueue(folder, fileName, now));
+      if (!settled.ok) {
+        problems.passing = settled.error;
+        return { kind: "skipped" };
+      }
       // A read never creates a file, so an account that never saved
-      // anything leaves none behind.
+      // anything leaves none behind. But a kept file may be the only copy
+      // of a queue (Zeke stopped after keeping a file aside and before
+      // building its replacement): then the file is built, and the kept
+      // files are carried over into it at the settle.
       if (!create && !cacheFileExists(folder, fileName)) {
-        return { kind: "none" };
+        const kept = attempt(() => keptCacheFiles(folder, fileName));
+        if (!kept.ok) {
+          problems.passing = kept.error;
+          return { kind: "skipped" };
+        }
+        if (kept.value.length === 0) {
+          return { kind: "none", reason: "no-file" };
+        }
       }
       const opened = attempt(() =>
         openCacheDatabase(prepareCacheFile(folder, fileName), { maxPageCount }),
@@ -432,6 +515,9 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       let connection: Connection;
       if (opened.ok) {
         connection = { kind: "open", database: opened.value };
+        // A file kept aside earlier (in this run or an earlier one) may
+        // hold unsent messages: carried over at the settle.
+        keeper.opened(accountId);
       } else {
         const kind = classifyCacheFailure(opened.error);
         if (kind === "passing") {
@@ -447,11 +533,14 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       if (connection.kind === "open") {
         return connection;
       }
-      return connection.kind === "broken" ? { kind: "none" } : { kind: "skipped" };
+      return connection.kind === "broken"
+        ? { kind: "none", reason: "broken" }
+        : { kind: "skipped" };
     };
 
     /**
-     * Runs `work` on the account's file, after its pending removals, and
+     * Runs `work` on the account's file, after the queue is settled with
+     * it (`QueueKeeper.settle`) and its pending removals are done, and
      * logs what went wrong, if anything; `fallback` is the answer when
      * there is no file to use or the call failed. Only a write that may
      * start the file passes `create: true`. A pending removal that fails
@@ -465,20 +554,33 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
     ): Effect.Effect<A> =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        const problems: Problems = { lines: [], passing: undefined };
+        const problems: Problems = {
+          lines: [],
+          passing: undefined,
+          movedToDeletion: false,
+          rowsRemoved: false,
+        };
         const outcome = { removed: false };
         const result = yield* Effect.sync((): A => {
           const target = connect(accountId, options.create, now, problems);
           if (target.kind === "none") {
             // No file holds anything to remove.
             pending.delete(accountId);
+            // Only a file that is not there makes memory the whole queue:
+            // a forgotten account's file may hold one this run never read.
+            if (target.reason === "no-file") {
+              keeper.noFile(accountId);
+            }
             return options.fallback;
           }
           if (target.kind === "skipped") {
             return options.fallback;
           }
           const { database } = target;
-          const applied = attempt(() => applyPending(accountId, database, outcome));
+          const applied = attempt(() => {
+            keeper.settle(accountId, database, folder, now, problems);
+            applyPending(accountId, database, outcome);
+          });
           let done: Attempt<A>;
           if (applied.ok) {
             done = attempt(() => work(database));
@@ -505,6 +607,10 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           connections.set(accountId, rebuild(accountId, kind, now, problems));
           return options.fallback;
         });
+        if (problems.rowsRemoved) {
+          // Queued text left the file: it leaves the write-ahead log too.
+          pendingOf(accountId).checkpoint = true;
+        }
         if (problems.passing !== undefined) {
           const last = passingLogged.get(accountId);
           if (last === undefined || now - last >= passingLogInterval) {
@@ -517,17 +623,27 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         for (const line of problems.lines) {
           yield* Effect.logWarning(line);
         }
+        if (problems.movedToDeletion) {
+          yield* deleteInBackground("a file it kept aside");
+        }
         // A pending removal done here, by a read or the timer as much as
         // by a write, may have dropped runs: their messages must be
         // deleted, or the truncation that waits for that never runs.
         if (outcome.removed) {
           yield* startDeletingIfDropped(accountId);
         }
+        yield* retryIfPending(accountId);
+        yield* keeper.tell;
+        return result;
+      });
+
+    /** Starts the retry timer of the account (`retryPending`) when something waits and none runs. */
+    const retryIfPending = (accountId: string) =>
+      Effect.gen(function* () {
         if (hasPending(accountId) && !retrying.has(accountId)) {
           retrying.add(accountId);
           yield* Effect.forkIn(retryPending(accountId), scope);
         }
-        return result;
       });
 
     /**
@@ -547,8 +663,11 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         let pause = firstRetryPause;
         while (true) {
           yield* Effect.sleep(pause);
-          yield* withFile(accountId, { create: false, fallback: undefined }, (database) =>
-            checkpointIfDue(accountId, database),
+          // A queue that waits to be written may need the file made again.
+          yield* withFile(
+            accountId,
+            { create: queueWaits(accountId), fallback: undefined },
+            (database) => checkpointIfDue(accountId, database),
           );
           yield* startDeletingIfDropped(accountId);
           const done = yield* Effect.sync(() => {
@@ -644,8 +763,26 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       });
 
     /**
-     * Moves files aside with `move` now, and deletes them in a background
-     * fiber. Returns whether the move worked.
+     * Deletes, in a background fiber, every file moved to deletion (`what`
+     * names them in the log line when that fails). Anything left over (the
+     * app quit first) is deleted at the next start (`keepOnlyAccounts`).
+     */
+    const deleteInBackground = (what: string) =>
+      Effect.forkIn(
+        Effect.tryPromise(() => deleteFilesMovedToDeletion(folder)).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `The local cache could not delete ${what} (${describeCacheError(error.cause)}).`,
+            ),
+          ),
+        ),
+        scope,
+      ).pipe(Effect.asVoid);
+
+    /**
+     * Runs `move`, which moves files to deletion, now, and deletes what it
+     * moved in the background. Returns whether `move` worked; when it did
+     * not, logs it, with `what` naming the files.
      */
     const deleteFiles = (what: string, move: () => void) =>
       Effect.gen(function* () {
@@ -655,72 +792,236 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             `The local cache could not delete ${what} (${describeCacheError(moved.error)}).`,
           );
         }
-        // Anything left over (the app quit first) is deleted by the next
-        // start's `keepOnlyAccounts`, which deletes every file moved aside.
-        yield* Effect.forkIn(
-          Effect.tryPromise(() => deleteFilesMovedAside(folder)).pipe(
-            Effect.catch((error) =>
-              Effect.logWarning(
-                `The local cache could not delete ${what} (${describeCacheError(error.cause)}).`,
-              ),
-            ),
-          ),
-          scope,
-        );
+        yield* deleteInBackground(what);
         return moved.ok;
       });
 
     /**
-     * Moves a forgotten account's closed file aside. When that fails, the
-     * account stays in `unmoved` and a timer tries again, with a growing
-     * pause, until it works. Once moved, an account a new sign-in allowed
-     * meanwhile (`allowWhenMoved`) may have a file again.
+     * Clears a forgotten account's closed files (see {@link Forgotten}):
+     * deletes them all, or reduces them to the queue (`reduceToQueue`),
+     * and then memory holds the queue the disk holds. When that fails, a
+     * timer tries again, with a growing pause, until it works. Once done,
+     * an account a new sign-in allowed meanwhile may use its file again.
      */
-    const moveAccountFileAside = (accountId: string): Effect.Effect<void> =>
+    const clearAccountFiles = (accountId: string): Effect.Effect<void> =>
       Effect.gen(function* () {
-        const moved = yield* deleteFiles("an account's file", () =>
-          moveCacheFileAside(folder, cacheFileName(accountId)),
-        );
-        if (moved) {
-          unmoved.delete(accountId);
-          if (allowWhenMoved.delete(accountId)) {
-            forgotten.delete(accountId);
-          }
+        const entry = forgotten.get(accountId);
+        if (entry === undefined) {
           return;
         }
-        unmoved.add(accountId);
-        if (!retryingMove.has(accountId)) {
-          retryingMove.add(accountId);
-          yield* Effect.forkIn(retryMovingAside(accountId), scope);
+        if (!entry.cleared) {
+          yield* clearOnce(accountId, entry);
+        }
+        if (entry.cleared && forgotten.get(accountId) === entry) {
+          // Kept files whose queue the reduction wrote but could not move
+          // to deletion: never opened for a forgotten account, so deleted
+          // from here (`QueueKeeper.deleteHeldKeptFiles`).
+          if (keeper.deleteHeldKeptFiles(accountId, folder).moved) {
+            yield* deleteInBackground("a file it kept aside");
+          }
+        }
+        if (needsClearing(accountId) && !retryingClear.has(accountId)) {
+          retryingClear.add(accountId);
+          yield* Effect.forkIn(retryClearing(accountId), scope);
+        }
+        yield* keeper.tell;
+      });
+
+    /**
+     * Whether a forgotten account's files are still to be cleared, or kept
+     * files the reduction read are still to be deleted. Once a new sign-in
+     * allowed the account, its file's settle deletes those.
+     */
+    const needsClearing = (accountId: string) => {
+      const entry = forgotten.get(accountId);
+      return entry !== undefined && (!entry.cleared || keeper.holdsKeptFiles(accountId));
+    };
+
+    /** One try of {@link clearAccountFiles} at deleting or reducing the files. */
+    const clearOnce = (accountId: string, entry: Forgotten) =>
+      Effect.gen(function* () {
+        const fileName = cacheFileName(accountId);
+        const now = yield* Clock.currentTimeMillis;
+        let stuck: ReadonlyArray<string> = [];
+        const moved = yield* deleteFiles(
+          entry.clear === "reduce" ? "the server copies of an account's file" : "an account's file",
+          () => {
+            if (entry.clear === "delete") {
+              moveAccountFilesToDeletion(folder, fileName);
+              if (!entry.reduceAfterDelete) {
+                return;
+              }
+              // The old files are gone: what memory holds now (written
+              // since the sign-in) is reduced to the disk.
+              entry.clear = "reduce";
+              entry.reduceAfterDelete = false;
+            }
+            const reduced = reduceToQueue({
+              folder,
+              maxPageCount,
+              now,
+              fileName,
+              accountId,
+              ...keeper.reductionInputs(accountId),
+              skipBusyKept: entry.failedTries >= maxKeptFileTries,
+            });
+            // At once: the disk holds this queue now (see `reduceToQueue`).
+            keeper.adoptReduced(accountId, reduced.queue, reduced.leftover);
+            stuck = reduced.stuck;
+          },
+        );
+        if (stuck.length > 0) {
+          yield* Effect.logWarning(
+            "The local cache left a file it kept aside in place, since it could not read it; it tries it again later.",
+          );
+        }
+        if (!moved) {
+          entry.failedTries += 1;
+          return;
+        }
+        entry.cleared = true;
+        if (entry.allowWhenCleared) {
+          forgotten.delete(accountId);
         }
       });
 
     /**
-     * The timer of {@link moveAccountFileAside}. One per account; it
-     * leaves `retryingMove` in the same step that finds the file moved,
-     * so a move that fails right after starts a new one.
+     * The timer of {@link clearAccountFiles}. One per account; it leaves
+     * `retryingClear` in the same step that finds nothing left to clear
+     * (`needsClearing`), so a clearing that fails right after starts a new
+     * one.
      */
-    const retryMovingAside = (accountId: string): Effect.Effect<void> =>
+    const retryClearing = (accountId: string): Effect.Effect<void> =>
       Effect.gen(function* () {
         let pause = firstRetryPause;
         while (true) {
           yield* Effect.sleep(pause);
           const done = yield* Effect.sync(() => {
-            if (unmoved.has(accountId)) {
+            if (needsClearing(accountId)) {
               return false;
             }
-            retryingMove.delete(accountId);
+            retryingClear.delete(accountId);
             return true;
           });
           if (done) {
             return;
           }
-          yield* moveAccountFileAside(accountId);
+          yield* clearAccountFiles(accountId);
           pause = Math.min(pause * 2, longestRetryPause);
         }
-      }).pipe(Effect.ensuring(Effect.sync(() => retryingMove.delete(accountId))));
+      }).pipe(Effect.ensuring(Effect.sync(() => retryingClear.delete(accountId))));
 
     const read = { create: false } as const;
+
+    /**
+     * A change to the account's queue: made in memory at once, then on the
+     * file by `onFile` in one write, which returns whether it removed rows
+     * (so the write-ahead log is truncated). `update` runs again on the
+     * file's turn, after the keeper's settle may have merged the file's
+     * queue in, so it must give the same result when run twice. When the
+     * file could not take it, the queue waits to be written whole
+     * (`QueueKeeper.markDirty`) and the retry timer starts, so it is
+     * written once the disk recovers, even if no other call comes. Every
+     * change to a queue on a real file goes through here.
+     */
+    const changeQueue = (
+      accountId: string,
+      options: { readonly create: boolean },
+      update: (queue: ReadonlyArray<UnsentMessage>) => ReadonlyArray<UnsentMessage>,
+      onFile: (database: CacheDatabase) => boolean,
+    ) =>
+      Effect.gen(function* () {
+        keeper.change(accountId, update);
+        let written = false;
+        yield* write(accountId, options.create, (database) => {
+          keeper.change(accountId, update);
+          const removed = onFile(database);
+          written = true;
+          return removed;
+        });
+        if (!written) {
+          keeper.markDirty(accountId);
+          yield* retryIfPending(accountId);
+        }
+        yield* keeper.tell;
+      });
+
+    /**
+     * Writes the statuses of the queued messages `update` changed: for
+     * marking messages gone, or back, after the server said what the person
+     * is in. Nothing is written when it changes nothing in memory. A row
+     * the file lacks (a write that failed before) gets the whole queue
+     * written, once memory is the whole queue; while the file is unread,
+     * its own rows are left as they are, and a send of one finds out.
+     */
+    const changeStatuses = (
+      accountId: string,
+      update: (queue: ReadonlyArray<UnsentMessage>) => ReadonlyArray<UnsentMessage>,
+    ) =>
+      Effect.gen(function* () {
+        // A late answer for a forgotten account changes nothing of it.
+        if (forgotten.has(accountId)) {
+          return;
+        }
+        const before = new Set(keeper.queueOf(accountId));
+        if (update(keeper.queueOf(accountId)) === keeper.queueOf(accountId)) {
+          return;
+        }
+        yield* changeQueue(accountId, { create: false }, update, (database) => {
+          const queue = keeper.queueOf(accountId);
+          const changed = queue.filter((entry) => !before.has(entry));
+          if (!database.setUnsentStatuses(changed) && keeper.isWhole(accountId)) {
+            return database.replaceUnsent(queue);
+          }
+          return false;
+        });
+      });
+
+    /**
+     * The ids of the account's queued messages of `key` that `messages`
+     * (from the server) show saved: written by the account, in that
+     * channel, with the same `clientMessageId`. While the file's queue has
+     * not been read, any of the account's own ids may be on the file.
+     */
+    const savedIds = (key: ChannelKey, messages: ReadonlyArray<Message>) => {
+      const saved = ownClientIds(key, messages);
+      if (saved.size === 0 || !keeper.isWhole(key.accountId)) {
+        return saved;
+      }
+      return new Set(
+        keeper
+          .queueOf(key.accountId)
+          .filter((entry) => isSavedIn(entry, key, saved))
+          .map((entry) => entry.clientMessageId),
+      );
+    };
+
+    /**
+     * A write of messages the server answered (`work`), which also takes
+     * the queued messages they show saved out of the queue, in memory at
+     * once and on the file in the same write (`changeQueue`).
+     */
+    const writeSaved = (
+      key: ChannelKey,
+      messages: ReadonlyArray<Message>,
+      work: (database: CacheDatabase) => boolean,
+    ) =>
+      Effect.gen(function* () {
+        const ids = savedIds(key, messages);
+        if (ids.size === 0) {
+          yield* write(key.accountId, false, work);
+          return;
+        }
+        yield* changeQueue(
+          key.accountId,
+          { create: false },
+          (queue) => withoutUnsent(queue, (entry) => isSavedIn(entry, key, ids)),
+          (database) => {
+            database.deleteUnsent([...ids]);
+            return work(database);
+          },
+        );
+      });
 
     return Cache.of({
       workspaces: (accountId) =>
@@ -757,6 +1058,8 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             }
             return removed;
           });
+          // The messages of a workspace the list leaves out cannot be sent.
+          yield* changeStatuses(accountId, (queue) => withWorkspaceList(queue, kept));
         }),
       channels: (accountId, workspaceId) =>
         withFile(accountId, { ...read, fallback: [] }, (database) =>
@@ -795,6 +1098,9 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             }
             return removed;
           });
+          // The messages of a channel the list leaves out cannot be sent;
+          // those of a channel it names are the person's again.
+          yield* changeStatuses(accountId, (queue) => withChannelList(queue, workspaceId, kept));
         }),
       channelSaves: (accountId, workspaceId) =>
         Effect.sync(() => channelSaves.get(channelSavesKey(accountId, workspaceId)) ?? 0),
@@ -805,9 +1111,9 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           if ((channelSaves.get(channelSavesKey(accountId, workspaceId)) ?? 0) !== savesBefore) {
             return;
           }
-          yield* remove(accountId, (removals) =>
-            removals.keepOnly.set(workspaceId, new Set(channelIds)),
-          );
+          const kept: ReadonlySet<string> = new Set(channelIds);
+          yield* remove(accountId, (removals) => removals.keepOnly.set(workspaceId, kept));
+          yield* changeStatuses(accountId, (queue) => withChannelList(queue, workspaceId, kept));
         }),
       newestMessages: (key, limit) =>
         withFile(key.accountId, { ...read, fallback: [] }, (database) =>
@@ -826,62 +1132,230 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           ),
         ),
       saveMessages: (key, messages) =>
-        write(
-          key.accountId,
-          false,
+        writeSaved(
+          key,
+          messages,
           (database) =>
             database.saveMessages(key.workspaceId, key.channelId, messages) === "replaced",
         ),
       saveSentMessage: (key, message) =>
-        write(key.accountId, false, (database) => {
+        writeSaved(key, [message], (database) => {
           database.saveMessages(key.workspaceId, key.channelId, [message], { keepRun: true });
           return false;
         }),
+      unsentMessages: (accountId) =>
+        keeper.isWhole(accountId)
+          ? Effect.sync(() => keeper.queueOf(accountId))
+          : // A call on the file reads its queue (`QueueKeeper.settle`).
+            withFile(accountId, { ...read, fallback: undefined }, () => undefined).pipe(
+              Effect.map(() => keeper.queueOf(accountId)),
+            ),
+      allUnsent: Effect.sync(() => keeper.all()),
+      // A broken file has nothing more to read this run.
+      queueUnread: (accountId) =>
+        Effect.sync(
+          () => !keeper.isWhole(accountId) && connections.get(accountId)?.kind !== "broken",
+        ),
+      unsentNotSaved: Effect.sync(
+        (): ReadonlySet<string> =>
+          new Set(
+            keeper
+              .accounts()
+              .filter(
+                (accountId) =>
+                  keeper.waitsForFile(accountId) || connections.get(accountId)?.kind === "broken",
+              ),
+          ),
+      ),
+      followUnsent: keeper.follow,
+      queueUnsent: (message) =>
+        changeQueue(
+          message.accountId,
+          { create: true },
+          (queue) => withUnsent(queue, message),
+          (database) => {
+            database.saveUnsent(message);
+            return false;
+          },
+        ),
+      setUnsentStatus: (accountId, clientMessageId, status, problem) =>
+        changeQueue(
+          accountId,
+          { create: true },
+          (queue) => withStatus(queue, clientMessageId, status, problem),
+          (database) => {
+            const entry = keeper
+              .queueOf(accountId)
+              .find((candidate) => candidate.clientMessageId === clientMessageId);
+            if (
+              entry !== undefined &&
+              !database.setUnsentStatuses([entry]) &&
+              keeper.isWhole(accountId)
+            ) {
+              // Not on the file (a write that failed before): the whole
+              // queue is written, so it keeps its place. While the file is
+              // unread, memory is not the whole queue, so it waits for the
+              // file to be read, which merges it in.
+              return database.replaceUnsent(keeper.queueOf(accountId));
+            }
+            return false;
+          },
+        ),
+      deleteUnsent: (accountId, clientMessageIds) =>
+        changeQueue(
+          accountId,
+          { create: true },
+          (queue) =>
+            withoutUnsent(queue, (entry) => clientMessageIds.includes(entry.clientMessageId)),
+          (database) => {
+            database.deleteUnsent(clientMessageIds);
+            // Deleted text leaves the write-ahead log too.
+            return true;
+          },
+        ),
+      deleteUnsentOf: (accountId, workspaceId, channelId) =>
+        changeQueue(
+          accountId,
+          { create: true },
+          (queue) => withoutUnsent(queue, (entry) => isUnsentIn(entry, workspaceId, channelId)),
+          (database) => database.deleteUnsentOf(workspaceId, channelId),
+        ),
       forgetChannel: (key) =>
-        remove(key.accountId, (removals) => {
-          const channelIds = removals.channels.get(key.workspaceId) ?? new Set<string>();
-          channelIds.add(key.channelId);
-          removals.channels.set(key.workspaceId, channelIds);
+        Effect.gen(function* () {
+          yield* remove(key.accountId, (removals) => {
+            const channelIds = removals.channels.get(key.workspaceId) ?? new Set<string>();
+            channelIds.add(key.channelId);
+            removals.channels.set(key.workspaceId, channelIds);
+          });
+          yield* changeStatuses(key.accountId, (queue) =>
+            withGone(queue, key.workspaceId, key.channelId),
+          );
         }),
       forgetWorkspace: (accountId, workspaceId) =>
-        remove(accountId, (removals) => removals.workspaces.add(workspaceId)),
-      forgetAccount: (accountId) =>
         Effect.gen(function* () {
-          // All of this before the move, which can fail: from here on
-          // nothing opens the file (`connect`) and nothing is pending for it.
+          yield* remove(accountId, (removals) => removals.workspaces.add(workspaceId));
+          yield* changeStatuses(accountId, (queue) => withGone(queue, workspaceId));
+        }),
+      forgetAccount: (accountId, options) =>
+        Effect.gen(function* () {
+          const keepUnsent = options?.keepUnsent === true;
+          if (keepUnsent) {
+            // Read the file's queue first, if this run has not, and carry
+            // over its kept files, so memory holds the queue the files are
+            // reduced to. When that is skipped (a busy file), the reduction
+            // reads the files itself.
+            yield* withFile(accountId, { ...read, fallback: undefined }, () => undefined);
+          } else {
+            keeper.forget(accountId);
+          }
+          // All of this before the files are cleared, which can fail: from
+          // here on nothing opens the file (`connect`) and nothing is
+          // pending for it.
           pending.delete(accountId);
-          allowWhenMoved.delete(accountId);
-          forgotten.add(accountId);
+          const before = forgotten.get(accountId);
+          if (keepUnsent && before !== undefined && !before.cleared && before.clear === "delete") {
+            // The files of a sign-out are not deleted yet: they go first,
+            // or the reduction would read back what signing out deleted.
+            before.reduceAfterDelete = true;
+            before.allowWhenCleared = false;
+          } else {
+            forgotten.set(accountId, {
+              clear: keepUnsent ? "reduce" : "delete",
+              reduceAfterDelete: false,
+              cleared: false,
+              failedTries: 0,
+              allowWhenCleared: false,
+            });
+          }
           close(accountId);
-          yield* moveAccountFileAside(accountId);
+          yield* clearAccountFiles(accountId);
         }),
       allowAccount: (accountId) =>
         Effect.gen(function* () {
-          if (!unmoved.has(accountId)) {
+          const entry = forgotten.get(accountId);
+          if (entry !== undefined && !entry.cleared) {
+            // The old files must be cleared before the name is used again:
+            // try now, else the timer allows the account once it has.
+            entry.allowWhenCleared = true;
+            yield* clearAccountFiles(accountId);
+          } else {
             forgotten.delete(accountId);
-            return;
           }
-          // The old file must be gone before the name is used again: try
-          // now, else the timer allows the account once it has moved it.
-          allowWhenMoved.add(accountId);
-          yield* moveAccountFileAside(accountId);
+          // Unsent messages that memory holds and the file does not (changed
+          // while the account was forgotten) go into its file now.
+          if (!forgotten.has(accountId) && queueWaits(accountId)) {
+            yield* withFile(accountId, { create: true, fallback: undefined }, () => undefined);
+          }
         }),
       keepOnlyAccounts: (accountIds) =>
-        deleteFiles("the files of accounts that are not saved", () => {
-          const keep = new Set(accountIds);
-          // Deleting the entry being visited is safe while iterating a Map.
-          for (const accountId of connections.keys()) {
-            if (!keep.has(accountId)) {
-              close(accountId);
+        Effect.gen(function* () {
+          const keep = new Set(accountIds.map(cacheFileName));
+          const now = yield* Clock.currentTimeMillis;
+          const failed = yield* Effect.sync(() => {
+            // Accounts this run knows by id (none at start-up, usually).
+            const known = new Map<string, string>();
+            for (const accountId of [...connections.keys(), ...keeper.accounts()]) {
+              known.set(cacheFileName(accountId), accountId);
             }
-          }
-          moveCacheFilesAsideExcept(folder, new Set(accountIds.map(cacheFileName)));
-          for (const accountId of pending.keys()) {
-            if (!keep.has(accountId)) {
-              pending.delete(accountId);
+            let failures = 0;
+            let lastError: unknown;
+            for (const fileName of accountFileNamesIn(folder)) {
+              if (keep.has(fileName)) {
+                // Its file opens at its first call, which finishes a
+                // reduction left halfway too; done here as well, so a
+                // queue-only file waits on the disk under one name only.
+                const settled = attempt(() => settleStagedQueue(folder, fileName, now));
+                if (!settled.ok) {
+                  failures += 1;
+                  lastError = settled.error;
+                }
+                continue;
+              }
+              const accountId = known.get(fileName);
+              if (accountId !== undefined) {
+                close(accountId);
+                pending.delete(accountId);
+              }
+              const reduced = attempt(() =>
+                reduceToQueue({
+                  folder,
+                  maxPageCount,
+                  now,
+                  fileName,
+                  accountId: accountId ?? "",
+                  ...(accountId === undefined
+                    ? { inMemory: [], inMemoryIsWhole: false, alreadyHeld: new Set<string>() }
+                    : keeper.reductionInputs(accountId)),
+                  // One try per start: a busy kept file waits for the next.
+                  skipBusyKept: false,
+                }),
+              );
+              if (!reduced.ok) {
+                // Its server copies stay until a later start manages it;
+                // nothing shows them for an account with no token.
+                failures += 1;
+                lastError = reduced.error;
+                continue;
+              }
+              // Kept files left over: for an account this run knows, held
+              // (never merged again) and deleted at its file's next
+              // settle; for one known by its hash alone, read again by
+              // the next reduction or carry-over, which only finds copies
+              // of messages in this queue, since nothing changes it before.
+              if (accountId !== undefined) {
+                keeper.adoptReduced(accountId, reduced.value.queue, reduced.value.leftover);
+              }
             }
+            return failures === 0 ? undefined : lastError;
+          });
+          if (failed !== undefined) {
+            yield* Effect.logWarning(
+              `The local cache could not delete the files of accounts that are not saved (${describeCacheError(failed)}).`,
+            );
           }
-        }).pipe(Effect.asVoid),
+          yield* deleteInBackground("the files of accounts that are not saved");
+          yield* keeper.tell;
+        }),
       startDeletingDropped: (accountIds) =>
         Effect.forEach(accountIds, startDeletingIfDropped, { discard: true }),
     });
@@ -894,7 +1368,8 @@ export class Cache extends Context.Service<
     workspaces(accountId: string): Effect.Effect<ReadonlyArray<WorkspaceView>>;
     /**
      * Makes the account's workspaces a list the server just answered. A
-     * workspace no longer in it loses its channels and messages. The one
+     * workspace no longer in it loses its channels and messages, and its
+     * unsent messages are marked gone. The one
      * write that creates the account's file, except for an account whose
      * file was deleted this run and not allowed again (`allowAccount`).
      */
@@ -906,8 +1381,10 @@ export class Cache extends Context.Service<
     channels(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<Channel>>;
     /**
      * Makes the workspace's channels a list the server just answered; a
-     * channel no longer in it loses its messages. Only for a workspace in
-     * the saved list, so nothing a clean-up removed comes back.
+     * channel no longer in it loses its messages, and its unsent messages
+     * are marked gone, while those of a listed channel marked gone are
+     * the person's again (`withChannelList`). Only for a workspace in the
+     * saved list, so nothing a clean-up removed comes back.
      */
     saveChannels(
       accountId: string,
@@ -946,28 +1423,115 @@ export class Cache extends Context.Service<
     /**
      * Adds messages the server answered for the channel, by the rule of
      * `messageRuns.ts`. Only for a channel in the saved list: a channel the
-     * person only views is not kept.
+     * person only views is not kept. Whatever the channel, an unsent
+     * message of the account that one of them shows saved (same channel,
+     * same `clientMessageId`, written by the account) leaves the queue, so
+     * one whose send's answer was lost leaves it at the next load.
      */
     saveMessages(key: ChannelKey, messages: ReadonlyArray<Message>): Effect.Effect<void>;
     /**
-     * Adds the message the server answered to a send, like `saveMessages`,
-     * except that it never replaces the channel's cached history: when it
-     * would leave a gap after it (others posted meanwhile), it is left
-     * out, and the next catch-up brings it with the rest.
+     * Adds the message the server answered to a send, like `saveMessages`
+     * (it leaves the queue too), except that it never replaces the
+     * channel's cached history: when it would leave a gap after it (others
+     * posted meanwhile), it is left out, and the next catch-up brings it
+     * with the rest.
      */
     saveSentMessage(key: ChannelKey, message: Message): Effect.Effect<void>;
-    /** Takes a channel and its messages away: the person left it, or it is gone for them. */
+    /**
+     * The account's unsent messages, in the order written. The first call
+     * for an account reads them from its file; later calls answer from
+     * memory.
+     */
+    unsentMessages(accountId: string): Effect.Effect<ReadonlyArray<UnsentMessage>>;
+    /** Every account's unsent messages this run has read or queued, from memory. */
+    readonly allUnsent: Effect.Effect<ReadonlyArray<UnsentMessage>>;
+    /**
+     * Whether the account's file may hold unsent messages this run has
+     * not read yet (it was busy, or its account is forgotten and not
+     * cleared): its queue in memory is not the whole queue. Sending waits
+     * meanwhile, so the older messages go first, and the window does not
+     * say there is nothing unsent.
+     *
+     * Only the account's own file counts. A kept file that is busy while
+     * its queue is carried over (`QueueKeeper.settle`) does not stop
+     * sending: it is read again later, so its older messages can go after
+     * newer ones of the same channel. Accepted: one stuck kept file would
+     * otherwise hold up every message of the account.
+     */
+    queueUnread(accountId: string): Effect.Effect<boolean>;
+    /**
+     * The accounts whose queue in memory is not all on the disk: a write
+     * failed (a full disk) and waits to be tried again, or the account has
+     * no usable file this run. Quitting now would lose what is not saved.
+     */
+    readonly unsentNotSaved: Effect.Effect<ReadonlySet<string>>;
+    /**
+     * Runs `follower` after every change to a queue, or to what
+     * `unsentNotSaved` says, whoever made it (a message queued, sent or
+     * deleted, a channel left, an account forgotten, a write that failed or
+     * came through), like `Workspaces.follow`: for `Messages`, which tells
+     * the window. It runs inside the change, so it must not wait for the
+     * server.
+     */
+    followUnsent(follower: Effect.Effect<void>): Effect.Effect<void>;
+    /**
+     * Adds a message to the end of its account's queue (or updates the one
+     * with its id), in memory at once and on the file. While the account
+     * has no usable file it lives in memory for the run.
+     */
+    queueUnsent(message: UnsentMessage): Effect.Effect<void>;
+    /** Changes a queued message's status: not sent (`not-sent`), or waiting again (Try again). */
+    setUnsentStatus(
+      accountId: string,
+      clientMessageId: string,
+      status: UnsentStatus,
+      problem: UnsentProblem | null,
+    ): Effect.Effect<void>;
+    /**
+     * Takes messages out of the account's queue: the person deleted them
+     * (a message the server saved leaves through `saveMessages` and
+     * `saveSentMessage`).
+     */
+    deleteUnsent(accountId: string, clientMessageIds: ReadonlyArray<string>): Effect.Effect<void>;
+    /**
+     * Takes a channel's unsent messages out of the queue, or a whole
+     * workspace's without `channelId`: the person left it, after the
+     * window warned them. Not for a channel or workspace found gone: those
+     * keep theirs, marked gone (`forgetChannel`, `forgetWorkspace`).
+     */
+    deleteUnsentOf(accountId: string, workspaceId: string, channelId?: string): Effect.Effect<void>;
+    /**
+     * Takes a channel and its messages away: the person left it, or it is
+     * gone for them. Its unsent messages stay, marked gone (`withGone`),
+     * and come back to the channel if a later list names it.
+     */
     forgetChannel(key: ChannelKey): Effect.Effect<void>;
-    /** Takes a workspace, its channels and their messages away, likewise. */
+    /** Takes a workspace, its channels and their messages away, likewise, marking its unsent messages gone. */
     forgetWorkspace(accountId: string, workspaceId: string): Effect.Effect<void>;
     /**
-     * Deletes the account's file, and opens or creates none for it again
-     * until `allowAccount`, and until the old file is out of the way.
+     * Deletes the account's files (its file, and every file kept aside for
+     * it), and opens or creates none for it again until `allowAccount`,
+     * and until the old files are out of the way: the person signed out,
+     * or removed the account. With `keepUnsent`, for a token the app
+     * dropped without the person choosing it (see `Accounts`), only the
+     * server copies go: a non-empty queue stays on the disk, in a file
+     * that holds only it, and in memory, until the same account signs in
+     * again (`reduceToQueue`).
      */
-    forgetAccount(accountId: string): Effect.Effect<void>;
+    forgetAccount(
+      accountId: string,
+      options?: { readonly keepUnsent: boolean },
+    ): Effect.Effect<void>;
     /** The account signed in again: its file may be created again. */
     allowAccount(accountId: string): Effect.Effect<void>;
-    /** Deletes the files of every account but these. */
+    /**
+     * For start-up, before anything reads a file: deletes the server
+     * copies of every account but these (the accounts saved with a token),
+     * keeping each one's unsent messages in a file that holds only them,
+     * or no file when it has none (`reduceToQueue`). Also finishes what a
+     * run that stopped midway left behind, and deletes what was moved to
+     * deletion.
+     */
     keepOnlyAccounts(accountIds: ReadonlyArray<string>): Effect.Effect<void>;
     /**
      * Finishes, in the background, deleting what an earlier run dropped
@@ -980,28 +1544,71 @@ export class Cache extends Context.Service<
   static readonly layer = (settings: CacheSettings) => Layer.effect(Cache, makeCache(settings));
 
   /**
-   * No cache: reads find nothing and writes do nothing, so the app works
-   * from the server alone. For tests that are not about the cache.
+   * No cache file: reads find nothing and writes do nothing, so the app
+   * works from the server alone, and the send queue lives in memory for
+   * the run, in the same keeper as the real cache's (`queueKeeper.ts`),
+   * with the same rules for what the server says. For tests that are not
+   * about the cache.
    */
-  static readonly disabled = Layer.succeed(
+  static readonly disabled = Layer.effect(
     Cache,
-    Cache.of({
-      workspaces: () => Effect.succeed([]),
-      saveWorkspaces: () => Effect.void,
-      channels: () => Effect.succeed([]),
-      saveChannels: () => Effect.void,
-      channelSaves: () => Effect.succeed(0),
-      keepOnlyChannels: () => Effect.void,
-      newestMessages: () => Effect.succeed([]),
-      messagesBefore: () => Effect.succeed([]),
-      saveMessages: () => Effect.void,
-      saveSentMessage: () => Effect.void,
-      forgetChannel: () => Effect.void,
-      forgetWorkspace: () => Effect.void,
-      forgetAccount: () => Effect.void,
-      allowAccount: () => Effect.void,
-      keepOnlyAccounts: () => Effect.void,
-      startDeletingDropped: () => Effect.void,
+    Effect.gen(function* () {
+      const keeper = yield* makeQueueKeeper;
+      const change = (
+        accountId: string,
+        update: (queue: ReadonlyArray<UnsentMessage>) => ReadonlyArray<UnsentMessage>,
+      ) => Effect.sync(() => keeper.change(accountId, update)).pipe(Effect.andThen(keeper.tell));
+      const removeSaved = (key: ChannelKey, messages: ReadonlyArray<Message>) => {
+        const saved = ownClientIds(key, messages);
+        return change(key.accountId, (queue) =>
+          withoutUnsent(queue, (entry) => isSavedIn(entry, key, saved)),
+        );
+      };
+      return Cache.of({
+        workspaces: () => Effect.succeed([]),
+        saveWorkspaces: (accountId, workspaces) =>
+          change(accountId, (queue) => withWorkspaceList(queue, idsOf(workspaces))),
+        channels: () => Effect.succeed([]),
+        saveChannels: (accountId, workspaceId, channels) =>
+          change(accountId, (queue) => withChannelList(queue, workspaceId, idsOf(channels))),
+        channelSaves: () => Effect.succeed(0),
+        keepOnlyChannels: (accountId, workspaceId, channelIds) =>
+          change(accountId, (queue) => withChannelList(queue, workspaceId, new Set(channelIds))),
+        newestMessages: () => Effect.succeed([]),
+        messagesBefore: () => Effect.succeed([]),
+        saveMessages: removeSaved,
+        saveSentMessage: (key, message) => removeSaved(key, [message]),
+        unsentMessages: (accountId) => Effect.sync(() => keeper.queueOf(accountId)),
+        allUnsent: Effect.sync(() => keeper.all()),
+        queueUnread: () => Effect.succeed(false),
+        // Nothing is ever on a disk here, but that is the test's choice, not
+        // a failure to tell the person about.
+        unsentNotSaved: Effect.succeed(new Set<string>()),
+        followUnsent: keeper.follow,
+        queueUnsent: (message) => change(message.accountId, (queue) => withUnsent(queue, message)),
+        setUnsentStatus: (accountId, clientMessageId, status, problem) =>
+          change(accountId, (queue) => withStatus(queue, clientMessageId, status, problem)),
+        deleteUnsent: (accountId, clientMessageIds) =>
+          change(accountId, (queue) =>
+            withoutUnsent(queue, (entry) => clientMessageIds.includes(entry.clientMessageId)),
+          ),
+        deleteUnsentOf: (accountId, workspaceId, channelId) =>
+          change(accountId, (queue) =>
+            withoutUnsent(queue, (entry) => isUnsentIn(entry, workspaceId, channelId)),
+          ),
+        forgetChannel: (key) =>
+          change(key.accountId, (queue) => withGone(queue, key.workspaceId, key.channelId)),
+        forgetWorkspace: (accountId, workspaceId) =>
+          change(accountId, (queue) => withGone(queue, workspaceId)),
+        // Kept in memory with `keepUnsent`, as the real cache keeps it on the disk.
+        forgetAccount: (accountId, options) =>
+          options?.keepUnsent === true
+            ? Effect.void
+            : Effect.sync(() => keeper.forget(accountId)).pipe(Effect.andThen(keeper.tell)),
+        allowAccount: () => Effect.void,
+        keepOnlyAccounts: () => Effect.void,
+        startDeletingDropped: () => Effect.void,
+      });
     }),
   );
 }

@@ -1,6 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { ChannelsView, MessagesViewEncoded, WorkspacesView } from "@zeke/shared";
-import { Effect, Fiber, Logger, Random } from "effect";
+import {
+  type ChannelsView,
+  type MessagesViewEncoded,
+  SendMessageRequest,
+  type WorkspacesView,
+} from "@zeke/shared";
+import { Effect, Fiber, Logger, Random, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -8,7 +13,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
-import { cacheFileName } from "../src/main/cache/cacheFiles.ts";
+import { cacheFileName, queueFileName, renameCacheFile } from "../src/main/cache/cacheFiles.ts";
+import { writeQueueFile } from "../src/main/cache/queueFiles.ts";
 import { firstRecheckPause } from "../src/main/accounts/accountChecks.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
 import { maxCatchUpDistance } from "../src/main/messages/messageLists.ts";
@@ -26,11 +32,12 @@ import {
   type TestWorld,
   waitForView,
 } from "./accountsFakes.ts";
-import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { countCachedRows, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
 import { liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
 import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
 import {
+  answerSendsWith,
   installMessageRoutes,
   makeMessagesWorld,
   messagesLayer,
@@ -1033,6 +1040,332 @@ describe("Answers that say something is gone", () => {
         cached.map((message) => message.text),
         ["Hello from Grace", "Hello from Ada"],
       );
+    }),
+  );
+});
+
+const decodeSent = Schema.decodeUnknownSync(Schema.fromJsonString(SendMessageRequest));
+
+/** The `clientMessageId`s sent to `requestPath`, in order. */
+/** Whether Ada's cache file holds unsent messages and no server copy. */
+const holdsOnlyItsQueue = (folder: string) =>
+  existsSync(cacheFileOf(folder)) &&
+  countCachedRows(folder, ada.id, "unsent_messages") > 0 &&
+  ["workspaces", "channels", "messages", "authors"].every(
+    (table) => countCachedRows(folder, ada.id, table) === 0,
+  );
+
+const sentIds = (world: TestWorld, requestPath: string) =>
+  world.server.requests
+    .filter((request) => request.method === "POST" && request.path === requestPath)
+    .map((request) => decodeSent(request.body).clientMessageId);
+
+describe("Offline sending with the cache", () => {
+  it.effect("keeps what was written offline across a restart, and sends it in order", () =>
+    Effect.gen(function* () {
+      const { folder, world, general, messageRoutes } = cachedWorld();
+      yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          world.server.mode = "down";
+          const messages = yield* Messages;
+          const key = (yield* messages.view).channel;
+          yield* messages.send(ada.id, key?.workspaceId ?? "", general.id, "Written offline");
+          yield* messages.send(ada.id, key?.workspaceId ?? "", general.id, "And this too");
+          yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+        }),
+      );
+      assert.isTrue(existsSync(cacheFileOf(folder)));
+      // The app quit; the server is back when it starts again.
+      world.server.mode = "up";
+      const [first, after] = yield* start(
+        world,
+        Effect.gen(function* () {
+          const shown = yield* waitForMessages((view) => view.unsentCounts.length > 0);
+          return [shown, yield* waitForMessages((view) => view.unsentCounts.length === 0)] as const;
+        }),
+      );
+      assert.deepStrictEqual(
+        first.unsentCounts.map((count) => count.waiting),
+        [2],
+      );
+      assert.deepStrictEqual(
+        messageRoutes.messagesOf(general.id).map((message) => message.text),
+        ["Hello from Grace", "Hello from Ada", "Written offline", "And this too"],
+      );
+      assert.deepStrictEqual(textsOf(after)?.slice(-2), ["Written offline", "And this too"]);
+    }),
+  );
+
+  it.effect(
+    "sends a queue an earlier run left by itself once an account that started offline is reachable",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = cachedWorld();
+        yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            world.server.mode = "down";
+            yield* (yield* Messages).send(ada.id, engine, general.id, "Written offline");
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+          }),
+        );
+        // Zeke starts again with no connection; the window does nothing.
+        const view = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* waitForView((current) => current.accounts[0]?.status === "unreachable");
+            yield* waitForMessages((current) => current.unsentCounts[0]?.waiting === 1);
+            world.server.mode = "up";
+            // `Accounts` checks an unreachable account again by itself.
+            yield* TestClock.adjust(firstRecheckPause);
+            yield* waitForView((current) => current.accounts[0]?.status === "signed-in");
+            return yield* waitForMessages((current) => current.unsentCounts.length === 0);
+          }),
+        ).pipe(
+          // No randomness: the first pause is exactly `firstRecheckPause`.
+          Effect.provideService(Random.Random, {
+            nextDoubleUnsafe: () => 0.5,
+            nextIntUnsafe: () => 0,
+          }),
+        );
+        assert.deepStrictEqual(view.unsentCounts, []);
+        assert.deepStrictEqual(
+          messageRoutes.messagesOf(general.id).map((message) => message.text),
+          ["Hello from Grace", "Hello from Ada", "Written offline"],
+        );
+      }),
+  );
+
+  it.effect(
+    "sends nothing while the file holding older unsent messages cannot be read, then sends in order",
+    () =>
+      Effect.gen(function* () {
+        const { folder, world, engine, general, messageRoutes } = cachedWorld();
+        // An earlier run left one unsent message in Ada's file.
+        const fileName = cacheFileName(ada.id);
+        writeQueueFile(
+          folder,
+          fileName,
+          [
+            {
+              accountId: ada.id,
+              workspaceId: engine,
+              channelId: general.id,
+              clientMessageId: crypto.randomUUID(),
+              text: "Older",
+              status: "waiting",
+              problem: null,
+              workspaceName: "Analytical Engine",
+              channelName: "general",
+            },
+          ],
+          undefined,
+        );
+        renameCacheFile(folder, queueFileName(fileName), fileName);
+        // Another program holds the file as Zeke starts.
+        const raw = new DatabaseSync(cacheFileOf(folder));
+        // An exclusive lock keeps even readers out, in WAL mode too.
+        raw.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
+        raw.exec("UPDATE unsent_messages SET status = status");
+        const [unchecked, sentWhileBusy] = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* waitForView((view) => view.accounts[0]?.status === "signed-in");
+            yield* waitForChannels((view) => view.workspace?.status === "loaded");
+            yield* waitForMessages((view) => view.channel?.channelId === general.id);
+            yield* (yield* Messages).send(ada.id, engine, general.id, "Newer");
+            const busyView = yield* waitForMessages((view) => view.uncheckedAccounts.length > 0);
+            yield* settleMany;
+            const sent = messageRoutes.messagesOf(general.id).length;
+            raw.exec("COMMIT");
+            raw.close();
+            // The file is read again after the pause, and both go.
+            yield* TestClock.adjust("2 seconds");
+            yield* waitForMessages(
+              (view) => view.unsentCounts.length === 0 && view.uncheckedAccounts.length === 0,
+            );
+            return [busyView.uncheckedAccounts, sent] as const;
+          }),
+        );
+        assert.deepStrictEqual(unchecked, [ada.id]);
+        // Only the two messages there were before.
+        assert.strictEqual(sentWhileBusy, 2);
+        assert.deepStrictEqual(
+          messageRoutes.messagesOf(general.id).map((message) => message.text),
+          ["Hello from Grace", "Hello from Ada", "Older", "Newer"],
+        );
+      }),
+  );
+
+  it.effect("sends nothing twice when the app quit between the server saving and the answer", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = cachedWorld();
+      const requestPath = messagesPath(engine, general.id);
+      const answering = world.server.answer;
+      yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          // The server saves the send, but its answer never arrives.
+          world.server.answer = async (input, init) => {
+            const response = await answering(input, init);
+            if (init?.method === "POST" && requestUrl(input).pathname === requestPath) {
+              throw new TypeError("fetch failed");
+            }
+            return response;
+          };
+          yield* (yield* Messages).send(ada.id, engine, general.id, "Saved, unheard");
+          yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+        }),
+      );
+      world.server.answer = answering;
+      const view = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          yield* waitForMessages((current) => current.unsentCounts.length === 0);
+          return yield* waitForMessages((current) =>
+            (textsOf(current) ?? []).includes("Saved, unheard"),
+          );
+        }),
+      );
+      assert.deepStrictEqual(
+        messageRoutes.messagesOf(general.id).map((message) => message.text),
+        ["Hello from Grace", "Hello from Ada", "Saved, unheard"],
+      );
+      assert.deepStrictEqual(
+        textsOf(view)?.filter((text) => text === "Saved, unheard"),
+        ["Saved, unheard"],
+      );
+      // Any send again carried the same id.
+      assert.strictEqual(new Set(sentIds(world, requestPath)).size, 1);
+    }),
+  );
+
+  it.effect(
+    "keeps unsent messages on the disk, and nothing else, when the server ends the session, across a restart, until a new sign-in sends them",
+    () =>
+      Effect.gen(function* () {
+        const { folder, world, token, engine, general, messageRoutes } = cachedWorld();
+        const whileSignedOut = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            world.server.mode = "down";
+            const messages = yield* Messages;
+            yield* messages.send(ada.id, engine, general.id, "Before the 401");
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+            // The session ended on the server meanwhile.
+            world.server.sessions.delete(token);
+            world.server.mode = "up";
+            const accounts = yield* Accounts;
+            yield* accounts.checkAccounts;
+            yield* waitForView((view) => view.accounts[0]?.status === "signed-out");
+            yield* waitForMessages(() => holdsOnlyItsQueue(folder));
+            return yield* waitForMessages((current) => current.channel === null);
+          }),
+        );
+        assert.deepStrictEqual(
+          whileSignedOut.unsentCounts.map((count) => count.waiting),
+          [1],
+        );
+        // The server copies left the disk; the unsent message did not.
+        assert.strictEqual(countCachedRows(folder, ada.id, "unsent_messages"), 1);
+        for (const table of ["workspaces", "channels", "messages", "authors"]) {
+          assert.strictEqual(countCachedRows(folder, ada.id, table), 0, table);
+        }
+        // Zeke quits and starts again, the account still signed out: the
+        // message waits, counted for the account, and is not sent.
+        const requestPath = messagesPath(engine, general.id);
+        const sendsBefore = sentIds(world, requestPath).length;
+        yield* start(
+          world,
+          Effect.gen(function* () {
+            const view = yield* waitForMessages((current) => current.unsentCounts.length === 1);
+            assert.strictEqual(view.channel, null);
+            assert.strictEqual(sentIds(world, requestPath).length, sendsBefore);
+            const accounts = yield* Accounts;
+            yield* accounts.startSignIn;
+            yield* accounts.completeSignIn(
+              contentsOf(world.server.issueCode(world.browser.opened.at(-1) ?? "", ada)),
+            );
+            yield* waitForMessages((current) => current.unsentCounts.length === 0);
+          }),
+        );
+        assert.deepStrictEqual(
+          messageRoutes
+            .messagesOf(general.id)
+            .map((message) => message.text)
+            .slice(-1),
+          ["Before the 401"],
+        );
+      }),
+  );
+
+  it.effect(
+    "keeps unsent messages at a start where sign-ins are not remembered, and sends them after a new sign-in",
+    () =>
+      Effect.gen(function* () {
+        const { folder, world, engine, general, messageRoutes } = cachedWorld();
+        yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            world.server.mode = "down";
+            yield* (yield* Messages).send(ada.id, engine, general.id, "Written on Linux");
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+          }),
+        );
+        // The next run remembers no account (Linux, or an accounts file
+        // that cannot be read): the sweep keeps only the unsent message.
+        world.server.mode = "up";
+        world.file.contents = undefined;
+        yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* waitForView((view) => view.accounts.length === 0);
+            assert.isTrue(holdsOnlyItsQueue(folder));
+            assert.strictEqual(countCachedRows(folder, ada.id, "unsent_messages"), 1);
+            assert.strictEqual(countCachedRows(folder, ada.id, "messages"), 0);
+            const accounts = yield* Accounts;
+            yield* accounts.startSignIn;
+            yield* accounts.completeSignIn(
+              contentsOf(world.server.issueCode(world.browser.opened.at(-1) ?? "", ada)),
+            );
+            yield* waitForMessages(
+              (current) =>
+                current.unsentCounts.length === 0 &&
+                messageRoutes.messagesOf(general.id).some((m) => m.text === "Written on Linux"),
+            );
+          }),
+        );
+      }),
+  );
+
+  it.effect("deletes a channel's unsent messages when the person leaves it", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = cachedWorld();
+      const view = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          yield* openChannel(engine, design.id);
+          answerSendsWith(world.server, 403);
+          yield* (yield* Messages).send(ada.id, engine, design.id, "Refused");
+          yield* waitForMessages((current) => current.unsentCounts[0]?.notSent === 1);
+          yield* (yield* Channels).leave(ada.id, engine, design.id);
+          return yield* waitForMessages((current) => current.unsentCounts.length === 0);
+        }),
+      );
+      assert.deepStrictEqual(view.unsentCounts, []);
+      const cache = yield* start(
+        world,
+        Effect.flatMap(Cache, (found) => found.allUnsent),
+      );
+      assert.deepStrictEqual(cache, []);
     }),
   );
 });

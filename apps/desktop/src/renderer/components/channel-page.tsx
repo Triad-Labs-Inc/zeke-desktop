@@ -16,6 +16,7 @@ import {
 } from "../lib/useChannels.ts";
 import { namesOf, typingLine } from "../lib/typing.ts";
 import { liveOf } from "../lib/useLive.ts";
+import { leaveUnsentWarning, sendQueueLine, unsentCountOf } from "../lib/sendQueueLine.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
@@ -87,6 +88,13 @@ export function ChannelPage({
       : undefined;
   const leavable =
     channel !== undefined && channel.isInChannel && canLeaveChannel(channel) ? channel : undefined;
+  const canPost = channel !== undefined && canPostInChannel(channel);
+  // Worked out once: the text box shows it, and while it says the app is
+  // offline the list leaves out its own "some may be missing" line.
+  const queueLine =
+    channel !== undefined && canPost
+      ? sendQueueLine(messagesOf(messages, entry, channel), messages.view?.unsentCounts)
+      : null;
 
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
@@ -127,6 +135,7 @@ export function ChannelPage({
           entry={entry}
           channel={leavable}
           channels={channels}
+          messages={messages}
           focusWhenGone={focusHeading}
         />
       </header>
@@ -146,15 +155,17 @@ export function ChannelPage({
             entry={entry}
             channel={channel}
             messages={messages}
-            canPost={canPostInChannel(channel)}
+            canPost={canPost}
+            offlineLineShown={queueLine?.kind === "offline"}
           />
-          {canPostInChannel(channel) ? (
+          {canPost ? (
             <MessageComposer
               key={`text box ${channelKey(entry, channel)}`}
               entry={entry}
               channel={channel}
               messages={messages}
               typing={whoIsTyping(entry, channel, { channels, members, messages, live })}
+              queueLine={queueLine}
             />
           ) : (
             <ReadingBar entry={entry} channel={channel} channels={channels} />
@@ -304,15 +315,26 @@ function LeaveChannelButton({
   entry,
   channel,
   channels,
+  messages,
   focusWhenGone,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry | undefined;
   channels: ChannelsController;
+  messages: MessagesController;
   focusWhenGone: () => HTMLElement | null;
 }) {
   const [open, setOpen] = useState(false);
   const [target, setTarget] = useState<ChannelEntry | undefined>(undefined);
+  // Leaving deletes what the person wrote there and the server never saved.
+  const unsent =
+    target === undefined
+      ? 0
+      : unsentCountOf(messages.view?.unsentCounts, entry.accountId, entry.workspace.id, target.id);
+  const warning = leaveUnsentWarning(
+    unsent,
+    messages.view?.uncheckedAccounts.includes(entry.accountId) ?? false,
+  );
 
   const changeOpen = (next: boolean) => {
     if (!next) {
@@ -339,6 +361,7 @@ function LeaveChannelButton({
             canJoinChannel({ role: entry.workspace.role, visibility: target.visibility })
               ? "You can join it again from Browse channels."
               : "You will need someone in it to add you back."}
+            {warning === null ? null : ` ${warning}`}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -352,7 +375,7 @@ function LeaveChannelButton({
                   )
             }
           >
-            Leave
+            {warning === null ? "Leave" : "Leave anyway"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

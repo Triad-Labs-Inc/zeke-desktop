@@ -27,10 +27,56 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
   ],
   hasOlder: false,
   olderStatus: "idle",
-  unsent: { text: "Not sent yet", status: "failed", problem: "Zeke could not reach the server." },
+  unsent: [
+    {
+      clientMessageId: "40000000-0000-4000-8000-000000000001",
+      text: "Not sent yet",
+      status: "not-sent",
+      problem: "Join this channel to post in it.",
+      canDelete: true,
+      authorName: "Ada",
+    },
+    {
+      clientMessageId: "40000000-0000-4000-8000-000000000002",
+      text: "Waiting",
+      status: "waiting",
+      problem: null,
+      canDelete: false,
+      authorName: "Ada",
+    },
+  ],
+  sendQueueStatus: "offline",
+  queueFull: { scope: "channel", count: 100 },
+  savedOnComputer: false,
 };
 
-const view: MessagesViewEncoded = { _tag: "MessagesView", channel, notice: null };
+const view: MessagesViewEncoded = {
+  _tag: "MessagesView",
+  channel,
+  unsentCounts: [
+    {
+      accountId: "ada",
+      workspaceId: channel.workspaceId,
+      channelId: channel.channelId,
+      waiting: 1,
+      notSent: 1,
+      gone: 0,
+    },
+  ],
+  goneUnsent: [
+    {
+      accountId: "ada",
+      workspaceId: channel.workspaceId,
+      workspaceName: "Analytical Engine",
+      channelId: "20000000-0000-4000-8000-000000000002",
+      channelName: "plans",
+      clientMessageId: "40000000-0000-4000-8000-000000000003",
+      text: "Gone with its channel",
+    },
+  ],
+  uncheckedAccounts: ["grace"],
+  notice: null,
+};
 
 describe("MessagesView", () => {
   it("crosses IPC unchanged, with each date as an ISO string", () => {
@@ -38,19 +84,35 @@ describe("MessagesView", () => {
     const sentAt = decoded.channel?.messages[0]?.sentAt;
     assert.isTrue(sentAt !== undefined && DateTime.isDateTime(sentAt));
     assert.deepStrictEqual(Schema.encodeSync(MessagesView)(decoded), view);
-    assert.deepStrictEqual(Schema.decodeSync(MessagesView)({ ...view, channel: null }), {
-      _tag: "MessagesView",
-      channel: null,
-      notice: null,
-    });
+    assert.deepStrictEqual(
+      Schema.decodeSync(MessagesView)({
+        ...view,
+        channel: null,
+        unsentCounts: [],
+        goneUnsent: [],
+        uncheckedAccounts: [],
+      }),
+      {
+        _tag: "MessagesView",
+        channel: null,
+        unsentCounts: [],
+        goneUnsent: [],
+        uncheckedAccounts: [],
+        notice: null,
+      },
+    );
   });
 
-  it("refuses a status, an older status or an unsent status it does not know", () => {
+  it("refuses a status, an older status, an unsent or send queue status it does not know", () => {
     const decode = Schema.decodeUnknownOption(MessagesView);
     for (const changed of [
       { ...channel, status: "failed" },
       { ...channel, olderStatus: "done" },
-      { ...channel, unsent: { text: "x", status: "queued", problem: null } },
+      { ...channel, unsent: [{ ...channel.unsent[0], status: "queued" }] },
+      { ...channel, unsent: [{ ...channel.unsent[0], clientMessageId: undefined }] },
+      { ...channel, sendQueueStatus: "unknown" },
+      { ...channel, sendQueueStatus: "sending" },
+      { ...channel, queueFull: { scope: "workspace", count: 1 } },
       { ...channel, messages: [{ ...channel.messages[0], sentAt: "yesterday" }] },
     ]) {
       assert.isTrue(Option.isNone(decode({ ...view, channel: changed })));

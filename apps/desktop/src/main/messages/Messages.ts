@@ -1,32 +1,30 @@
 import {
   ChannelNotFound,
-  InvalidWorkspaceRequest,
-  formatCharacterCount,
-  messageMaxLength,
+  type Message,
   messagePageSize,
+  type MessageSendOutcome,
   type MessagesViewEncoded,
   NotSignedIn,
-  WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
-import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
+import { Clock, Context, Effect, FiberMap, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession, SystemBrowser } from "../accounts/Accounts.ts";
 import {
   describeFailure,
-  findSession,
   isCurrentSession as isCurrent,
   sessionNotices,
 } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
+import { isGone, type UnsentMessage } from "../cache/unsentMessages.ts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
-import { type ChannelsCallFailure, RequestNotEncoded, ServerApi } from "../ServerApi.ts";
+import { type ChannelsCallFailure, ServerApi } from "../ServerApi.ts";
 import {
   type CatchUpStep,
   catchUpPageSize,
+  confirmToken,
   confirmUpToDate,
-  failSend,
   finishCatchUp,
   finishNewestLoad,
   finishOlderLoad,
@@ -37,6 +35,8 @@ import {
   forgetWorkspace,
   isOnScreen,
   keepLatestKnownOf,
+  markOffline,
+  markSending,
   type MessagesState,
   messagesForView,
   newestLoadedIn,
@@ -48,19 +48,40 @@ import {
   refuseToken,
   type StartedCatchUp,
   type StartedMessagesLoad,
-  type StartedSend,
   startCatchUp,
   startCheckForNewer,
   startOlderLoad,
-  startRetry,
-  startSend,
 } from "./messageLists.ts";
+import {
+  canDeleteUnsent,
+  channelsWaiting,
+  classifySendFailure,
+  followRefusals,
+  goneNotice,
+  goneRowsOf,
+  maxUnexpectedAnswers,
+  nextToSend,
+  notGoneCountIn,
+  noTokenDoubts,
+  probeChannel,
+  queueFull,
+  refusedOnSend,
+  sendQueueStatusOf,
+  sendRetryPause,
+  succeededRecently,
+  type TokenDoubts,
+  tokenWorked,
+  unexpectedAnswerCounts,
+  unsentCountsOf,
+  unsentRowsFor,
+} from "./sendQueue.ts";
 
 /**
  * The messages of the channel on screen, as the window may know them. It
  * follows the channel on screen (`Channels.follow`; see `messageLists.ts`
  * for which token is used and which answers count), sends what the person
- * writes, and opens the links in messages.
+ * writes through the send queue the local cache keeps (see `sendQueue.ts` for
+ * the rules), and opens the links in messages.
  *
  * The local cache sits behind `messageLists.ts`: a channel opens with the
  * newest page the cache holds, older pages come from the cache before the
@@ -75,7 +96,8 @@ import {
  * workspace's latest sequences in one request (`catchUpWorkspace`); the
  * messages the channel on screen lacks are fetched with the `after` route
  * (see `messageLists.ts`), and the other channels are caught up when they
- * are opened. There is no timer.
+ * are opened. No timer looks for newer messages; the one timer here tries
+ * sending again after a failure (`scheduleRetry`).
  *
  * When the server answers that the person is not in the workspace or the
  * channel, `Channels` takes it away and its notice says so
@@ -92,37 +114,24 @@ export class MessagesListener extends Context.Service<
   { changed(view: MessagesViewEncoded): Effect.Effect<void> }
 >()("@zeke/desktop/MessagesListener") {}
 
-/** What people read when sending or loading goes wrong. No ids, codes or jargon. */
+/**
+ * What people read when loading goes wrong or a link does not open. No
+ * ids, codes or jargon. Why a message was not sent is on its row
+ * (`problemSentences` in `sendQueue.ts`).
+ */
 export const notices = {
   ...sessionNotices,
-  joinToPost: "Join this channel to post in it.",
-  invalidText: `A message needs 1 to ${formatCharacterCount(messageMaxLength)} characters, and not only spaces.`,
-  notDone: "Zeke could not do that. Try again.",
   linkNotOpened: "Zeke could not open that link.",
 } as const;
 
-/** Why a send failed, for the unsent message. */
-const problemFor = (failure: ChannelsCallFailure) => {
-  if (failure instanceof NotSignedIn) {
-    return notices.signInAgain;
-  }
-  if (failure instanceof WorkspaceActionNotAllowed) {
-    return notices.joinToPost;
-  }
-  if (failure instanceof InvalidWorkspaceRequest) {
-    return notices.invalidText;
-  }
-  if (failure instanceof RequestNotEncoded) {
-    return notices.notDone;
-  }
-  if (failure instanceof WorkspaceNotFound || failure instanceof ChannelNotFound) {
-    // Only a refusal sent with a token the account no longer holds gets
-    // here (`repairAfter` acts on the others): it may be stale, so the
-    // person can try again with the account's current session.
-    return notices.notDone;
-  }
-  return notices.unreachable;
-};
+/** A channel in an account's set of running sending loops (`draining`); ids hold no space. */
+const slotOf = (key: ChannelKey) => `${key.workspaceId} ${key.channelId}`;
+
+/**
+ * How a channel's sending loop ended: nothing left, the server could not
+ * be reached, an answer to try again later, or no session to send with.
+ */
+type DrainEnd = "done" | "offline" | "later" | "stopped";
 
 const makeMessages = Effect.gen(function* () {
   const accounts = yield* Accounts;
@@ -139,18 +148,109 @@ const makeMessages = Effect.gen(function* () {
   // channel. Nothing that holds it calls another service's actions.
   const followLock = yield* Semaphore.make(1);
 
+  // The sending loop's own bookkeeping, not in the view (see the entry
+  // points below `flushAccount`):
+  // - the channels whose loop runs, by account;
+  const draining = new Map<string, Set<string>>();
+  // - each account's failed tries in a row, for the pause, and one timer
+  //   per account that tries again after a failure (`sendQueue.ts`);
+  const failedTries = new Map<string, number>();
+  const retryTimers = yield* FiberMap.make<string>();
+  // - each message's answers the app did not expect, by id, that count
+  //   against it (`unexpectedAnswerCounts`), and how many calls of its
+  //   account had succeeded at the last one; forgotten once it is saved,
+  //   not sent, sent again with Try again, after a failure that keeps it
+  //   waiting, or once out of the queue (`forgetLeftAnswers`);
+  const unexpectedAnswers = new Map<string, { count: number; successesThen: number }>();
+  // - the messages sent again with Try again whose answer has not come
+  //   yet: that answer always counts (`unexpectedAnswerCounts`);
+  const askedByPerson = new Set<string>();
+  // - the messages a try of which failed this run, which the person may
+  //   then delete while they wait (`canDeleteUnsent`); both sets forget a
+  //   message once out of the queue (`forgetLeftAnswers`);
+  const failedOnce = new Set<string>();
+  // - for each account, how many calls succeeded this run (with any of its
+  //   sessions), and the session and the clock's time of the last one, so
+  //   an unexpected answer knows whether the server answers other calls
+  //   of the session it was sent with (`noteSuccess`);
+  const successes = new Map<string, { count: number; token: string; at: number }>();
+  // - the token each `signed-in` account was last seen with, so its
+  //   confirmation by `Accounts` counts as one success (`accountsChanged`);
+  const confirmedTokens = new Map<string, string>();
+  // - each account's next turn of the try while offline (`probeChannel`);
+  const probeTurns = new Map<string, number>();
+  // - while an account's file may hold unsent messages not read yet
+  //   (`Cache.queueUnread`), one timer per account that looks again, with
+  //   its own count of tries, so that wait never lengthens the pause after
+  //   a failed send (`waitForQueueRead`);
+  const unreadTries = new Map<string, number>();
+  const unreadTimers = yield* FiberMap.make<string>();
+  // - one lock around choosing a channel's next message and marking it as
+  //   being sent, and around Delete of a waiting one, so Delete never
+  //   takes a message a send is starting for (`drainChannel`, `deleteUnsent`).
+  const sendStartLock = yield* Semaphore.make(1);
+  // - what is known of the tokens refused with a 401, per token
+  //   (`TokenDoubts`: when sending goes on by itself again).
+  let tokenDoubts: TokenDoubts = noTokenDoubts;
+
   // The messages in the view are stored already encoded (see
   // `messageLists.ts`), so the view is built without encoding thousands of
   // messages again after every change.
-  const view: Effect.Effect<MessagesViewEncoded> = Ref.get(state).pipe(
-    Effect.map((current) => ({
+  const view: Effect.Effect<MessagesViewEncoded> = Effect.gen(function* () {
+    const current = yield* Ref.get(state);
+    const unsent = yield* cache.allUnsent;
+    const { accounts: listed } = yield* accounts.view;
+    const target = current.channel?.target;
+    let channel: MessagesViewEncoded["channel"] = null;
+    if (target !== undefined) {
+      const queue = unsent.filter((entry) => entry.accountId === target.accountId);
+      const authorName = listed.find((account) => account.id === target.accountId)?.name ?? "";
+      // Waiting for the account's sign-in to be confirmed: being checked,
+      // or refused with a 401 and not confirmed again yet.
+      const unconfirmed =
+        (target.token === undefined && target.accountChecking) ||
+        (target.token !== undefined &&
+          (current.refusedTokens.has(target.token) || tokenDoubts.doubted.has(target.token)));
+      // Offline: the last send got no answer, or the account could not be
+      // confirmed with the server (not while its check is still out).
+      const offline =
+        current.offline.has(target.accountId) ||
+        (target.token === undefined && !target.accountChecking);
+      channel = messagesForView(current, {
+        unsent: unsentRowsFor(queue, target, current.sending, failedOnce, authorName),
+        sendQueueStatus: sendQueueStatusOf({
+          offline,
+          unconfirmed,
+          queueUnread: yield* cache.queueUnread(target.accountId),
+        }),
+        queueFull: queueFull(queue, target),
+        savedOnComputer: !(yield* cache.unsentNotSaved).has(target.accountId),
+      });
+    }
+    // A queue kept for an account that lost its sign-in is never shown
+    // until that account signs in again.
+    const shown = new Set(
+      listed.filter((account) => account.status !== "signed-out").map((account) => account.id),
+    );
+    const uncheckedAccounts: Array<string> = [];
+    for (const account of listed) {
+      if (yield* cache.queueUnread(account.id)) {
+        uncheckedAccounts.push(account.id);
+      }
+    }
+    return {
       _tag: "MessagesView",
-      channel: messagesForView(current),
+      channel,
+      unsentCounts: unsentCountsOf(unsent),
+      goneUnsent: goneRowsOf(unsent, shown),
+      uncheckedAccounts,
       notice: current.notice,
-    })),
-  );
+    };
+  });
 
-  const publish = view.pipe(Effect.flatMap((current) => listener.changed(current)));
+  const publish = Effect.gen(function* () {
+    yield* listener.changed(yield* view);
+  });
 
   // Every change goes through these, which tell the window.
   const modifyState = <A>(modify: (current: MessagesState) => readonly [A, MessagesState]) =>
@@ -165,16 +265,15 @@ const makeMessages = Effect.gen(function* () {
   const isCurrentSession = (session: SignedInSession) => isCurrent(accounts, session);
 
   /**
-   * What a failed call on `key`, sent with `token`, says is out of date: a
-   * workspace or channel that is gone for the person is taken away, with
-   * its unsent messages, and a 401 asks for the accounts to be checked
-   * again. Returns whether the failure was one of these.
+   * What a failed load of `key`, sent with `token`, says is out of date: a
+   * workspace or channel that is gone for the person is taken away (its
+   * unsent messages stay queued, and are marked not sent when their send
+   * is refused), and a 401 asks for the accounts to be checked again.
+   * Returns whether the failure was one of these.
    *
    * A workspace or channel is taken away only while `token` is still the
    * token the account holds, checked before anything changes: a refusal
-   * sent before a new sign-in says nothing about the newer session, and
-   * must not erase a message the person wrote. It then returns `false`,
-   * so a send records the failure and keeps the text for Try again.
+   * sent before a new sign-in says nothing about the newer session.
    */
   const repairAfter = (key: ChannelKey, token: string, failure: ChannelsCallFailure) =>
     Effect.gen(function* () {
@@ -272,6 +371,8 @@ const makeMessages = Effect.gen(function* () {
         yield* updateState((current) =>
           finishNewestLoad(current, load.load, { kind: "loaded", page: answer.success }),
         );
+        yield* noteSuccess(load.accountId, load.token);
+        yield* serverAnswered(load.accountId);
         return true;
       }
       yield* loadFailed("Loading messages", load, channelSavesBefore, answer.failure, (current) =>
@@ -299,6 +400,8 @@ const makeMessages = Effect.gen(function* () {
         yield* updateState((current) =>
           finishCatchUp(current, load.load, { kind: "loaded", page: answer.success }),
         );
+        yield* noteSuccess(load.accountId, load.token);
+        yield* serverAnswered(load.accountId);
         return true;
       }
       yield* loadFailed(
@@ -396,6 +499,10 @@ const makeMessages = Effect.gen(function* () {
         }
         return;
       }
+      // The live connection opened or passed a check, and the server
+      // answered: whatever waits to be sent goes now.
+      yield* noteSuccess(session.accountId, session.token);
+      yield* connectionReturned(session.accountId);
       const sequences = answer.success.channels;
       // The answer lists every channel the person is in there, so a cached
       // channel it leaves out is gone for them: removed from a private
@@ -474,9 +581,15 @@ const makeMessages = Effect.gen(function* () {
       return false;
     });
 
-  // The window calls this whenever it gets focus, so it shows no notice.
-  // `startCheckForNewer` does nothing when there is no channel or no token.
-  const refresh = checkForNewer;
+  // The window calls this whenever it gets focus, and for Try again, so it
+  // shows no notice. `startCheckForNewer` does nothing when there is no
+  // channel or no token. Every account's waiting messages try again now.
+  const refresh = Effect.gen(function* () {
+    for (const session of yield* accounts.signedInSessions) {
+      yield* tryNow(session.accountId);
+    }
+    yield* checkForNewer;
+  });
 
   const loadOlder = (accountId: string, workspaceId: string, channelId: string) =>
     Effect.gen(function* () {
@@ -522,6 +635,7 @@ const makeMessages = Effect.gen(function* () {
         yield* updateState((current) =>
           finishOlderLoad(current, started.load, { kind: "loaded", page: answer.success }),
         );
+        yield* noteSuccess(started.accountId, token);
         return;
       }
       yield* loadFailed(
@@ -534,102 +648,667 @@ const makeMessages = Effect.gen(function* () {
     });
 
   /**
-   * Runs a send that `startSend` or `startRetry` made the channel's unsent
-   * message, and records the answer: the message saved, or why it failed.
+   * The account's session to send with: only while it is `signed-in`, and
+   * not with a token the server answered 401 for (`refusedTokens`, or
+   * doubted: `TokenDoubts`) unless the person asked (`byPerson`: a send, Try
+   * again, the window's focus), so a server that disagrees with itself is
+   * not asked again and again.
    */
-  const runSend = (started: StartedSend) =>
+  const sendingSession = (accountId: string, byPerson: boolean) =>
     Effect.gen(function* () {
-      const key: ChannelKey = {
-        accountId: started.accountId,
-        workspaceId: started.workspaceId,
-        channelId: started.channelId,
-      };
-      const { clientMessageId, text } = started;
-      const lookup = yield* findSession(accounts, key.accountId);
-      if (!lookup.found) {
-        yield* updateState((current) => failSend(current, key, clientMessageId, lookup.notice));
-        return;
+      const session = (yield* accounts.signedInSessions).find(
+        (candidate) => candidate.accountId === accountId,
+      );
+      if (session === undefined) {
+        return undefined;
       }
-      const { token } = lookup.session;
-      const answer = yield* server
-        .sendMessage(token, key.workspaceId, key.channelId, { clientMessageId, text })
-        .pipe(Effect.result);
-      if (Result.isSuccess(answer)) {
-        const { message } = answer.success;
-        const saved = { ...key, token, clientMessageId, message };
-        const step = yield* modifyState((current) => finishSavedSend(current, saved));
+      if (
+        !byPerson &&
+        ((yield* Ref.get(state)).refusedTokens.has(session.token) ||
+          tokenDoubts.doubted.has(session.token))
+      ) {
+        return undefined;
+      }
+      return session;
+    });
+
+  /**
+   * Records the server's answer to the send of `entry` with `token`: the
+   * message saved. It leaves the queue in the same step that adds it to
+   * the list (`Cache.saveSentMessage`, then `addMessages` through
+   * `finishSavedSend`), so the window never sees it twice.
+   */
+  const recordSaved = (key: ChannelKey, entry: UnsentMessage, token: string, message: Message) =>
+    Effect.gen(function* () {
+      const saved = { ...key, token, clientMessageId: entry.clientMessageId, message };
+      // Not told to the window until the queue gave the message up too.
+      const step = yield* Ref.modify(state, (current) => {
+        const [next, updated] = finishSavedSend(current, saved);
+        return [
+          next,
+          next.kind === "shown" ? markSending(updated, entry.clientMessageId, false) : updated,
+        ] as const;
+      });
+      if (step.kind === "shown") {
         // The message alone, saved with `saveSentMessage`: when others
         // posted since the cached history (the person may have switched
         // channels before this answer came), it is left out rather than
         // replacing that history, and catching up brings it later.
-        if (step.kind === "shown") {
-          yield* cache.saveSentMessage(key, message);
-          if (step.reload !== undefined) {
-            yield* Effect.forkIn(runCheck({ kind: "newest", ...step.reload }), scope);
-          }
-          return;
-        }
-        // Only this load: `finishSavedSendAfterLoad` must follow its answer.
-        // The message is saved in the cache after the page, which joins
-        // the cached run.
-        yield* loadNewest(step.load);
         yield* cache.saveSentMessage(key, message);
-        yield* updateState((current) => finishSavedSendAfterLoad(current, saved, step.load.load));
-        yield* catchUp;
+        yield* publish;
+        if (step.reload !== undefined) {
+          yield* Effect.forkIn(runCheck({ kind: "newest", ...step.reload }), scope);
+        }
         return;
+      }
+      // Others posted since the last load, so the message alone would
+      // replace the list: the newest page, which holds it, loads first.
+      // Meanwhile the message stays queued, shown as being sent. The page
+      // takes it out of the queue as it is saved (`Cache.saveMessages`),
+      // and `saveSentMessage` does, whatever the page brought.
+      yield* publish;
+      yield* loadNewest(step.load);
+      yield* cache.saveSentMessage(key, message);
+      yield* updateState((current) =>
+        markSending(
+          finishSavedSendAfterLoad(current, saved, step.load.load),
+          entry.clientMessageId,
+          false,
+        ),
+      );
+      yield* catchUp;
+    });
+
+  /**
+   * The server answered a call of the account, so it is reachable: it no
+   * longer counts as offline for sending, and the retry timer stops (a
+   * caller that still needs one sets it again after). Returns whether it
+   * counted as offline.
+   */
+  const markReachable = (accountId: string) =>
+    Effect.gen(function* () {
+      const wasOffline = yield* Ref.modify(state, (current) => [
+        current.offline.has(accountId),
+        markOffline(current, accountId, false),
+      ]);
+      if (wasOffline) {
+        failedTries.delete(accountId);
+        yield* FiberMap.remove(retryTimers, accountId);
+        yield* publish;
+      }
+      return wasOffline;
+    });
+
+  /**
+   * A call of the account with `token` succeeded, or `Accounts` confirmed
+   * the token: a sign that the server answers that session's calls (see
+   * `unexpectedAnswerCounts`).
+   */
+  const noteSuccess = (accountId: string, token: string) =>
+    Effect.gen(function* () {
+      const at = yield* Clock.currentTimeMillis;
+      const count = (successes.get(accountId)?.count ?? 0) + 1;
+      successes.set(accountId, { count, token, at });
+    });
+
+  /**
+   * A send with `session` succeeded (`noteSuccess`). For the session the
+   * account holds now, the server takes the token for sending again:
+   * whatever a 401 left on it (refused, resumed once, doubted:
+   * `TokenDoubts`) is forgotten, so sending goes on by itself again, and
+   * the window stops saying the sign-in is being checked. Only a send: a
+   * load that succeeds while sends get 401 is the server disagreeing with
+   * itself, which the doubts are there for; forgetting them then would
+   * bring back the loop they stop.
+   */
+  const sendSucceeded = (session: SignedInSession) =>
+    Effect.gen(function* () {
+      yield* noteSuccess(session.accountId, session.token);
+      if (!(yield* isCurrentSession(session))) {
+        return;
+      }
+      // Read and written with no `yield*` between, so no other fiber's
+      // change to the doubts is lost.
+      const doubts = tokenWorked(tokenDoubts, session.token);
+      const wasDoubted = doubts !== tokenDoubts;
+      tokenDoubts = doubts;
+      const wasRefused = yield* Ref.modify(state, (current) => {
+        const next = confirmToken(current, session.token);
+        return [next !== current, next] as const;
+      });
+      if (wasDoubted || wasRefused) {
+        yield* publish;
+        yield* flushAccount(session.accountId, false);
+      }
+    });
+
+  /**
+   * A load or a send of the account got an answer, of any kind: when the
+   * account counted as offline, every waiting message goes now, in every
+   * channel whose loop is not running (while it did not count as offline,
+   * the channels' loops are running already). A probe's channel is still
+   * running when its own answer comes, so this starts the others.
+   */
+  const serverAnswered = (accountId: string) =>
+    Effect.gen(function* () {
+      if (yield* markReachable(accountId)) {
+        yield* flushAccount(accountId, false);
+      }
+    });
+
+  /**
+   * A send of the account must be tried again later: one timer tries again
+   * after a pause that grows with each failed try in a row
+   * (`sendRetryPause`). With `offline`, the server could not be reached:
+   * the account counts as offline, and the window says so. A timer already
+   * set is left as it is, so channels failing together count as one try.
+   * The timer only starts a flush, in its own fiber: stopping the timer
+   * never stops a send.
+   */
+  const scheduleRetry = (accountId: string, offline: boolean) =>
+    Effect.gen(function* () {
+      if (offline) {
+        yield* updateState((current) => markOffline(current, accountId, true));
+      }
+      if (yield* FiberMap.has(retryTimers, accountId)) {
+        return;
+      }
+      const failures = (failedTries.get(accountId) ?? 0) + 1;
+      failedTries.set(accountId, failures);
+      yield* FiberMap.run(
+        retryTimers,
+        accountId,
+        Effect.sleep(sendRetryPause(failures)).pipe(
+          Effect.andThen(Effect.forkIn(flushAccount(accountId, false), scope)),
+        ),
+        { onlyIfMissing: true },
+      );
+    });
+
+  /**
+   * The account's file may hold unsent messages this run could not read
+   * yet: one timer tries the account again (`flushAccount` reads the file
+   * again) after a pause that grows with each try, counted apart from the
+   * failed sends (`failedTries`), so this wait never lengthens the pause
+   * after the next failed send. A timer already set is left as it is.
+   */
+  const waitForQueueRead = (accountId: string) =>
+    Effect.gen(function* () {
+      if (yield* FiberMap.has(unreadTimers, accountId)) {
+        return;
+      }
+      const tries = (unreadTries.get(accountId) ?? 0) + 1;
+      unreadTries.set(accountId, tries);
+      yield* FiberMap.run(
+        unreadTimers,
+        accountId,
+        Effect.sleep(sendRetryPause(tries)).pipe(
+          Effect.andThen(Effect.forkIn(flushAccount(accountId, false), scope)),
+        ),
+        { onlyIfMissing: true },
+      );
+    });
+
+  /**
+   * The server said, to the send of `entry`, that its channel, or its
+   * whole workspace, is gone for the person: the message, and every other
+   * one there that is not gone yet, waiting or not sent for another
+   * reason, is marked gone (the cache does that for the rest when it takes
+   * the channel or workspace away: `withGone`), so none is sent only to be
+   * refused too. It is taken away as a load would, quietly: the one notice
+   * says what is gone and how many messages were not sent, and the window
+   * offers the "Messages not sent" dialog beside it.
+   */
+  const refuseAllIn = (
+    key: ChannelKey,
+    entry: UnsentMessage,
+    gone: "channel" | "workspace",
+    session: SignedInSession,
+  ) =>
+    Effect.gen(function* () {
+      const count = notGoneCountIn(
+        yield* cache.unsentMessages(key.accountId),
+        key.workspaceId,
+        gone === "channel" ? key.channelId : undefined,
+      );
+      // At once, so this channel's loop goes no further with it.
+      yield* cache.setUnsentStatus(key.accountId, entry.clientMessageId, "not-sent", "gone");
+      const name = gone === "channel" ? entry.channelName : entry.workspaceName;
+      yield* updateState((current) => ({
+        ...(gone === "channel"
+          ? forgetChannel(current, key)
+          : forgetWorkspace(current, key.accountId, key.workspaceId)),
+        notice: goneNotice(Math.max(count, 1), gone, name),
+      }));
+      yield* gone === "channel"
+        ? channels.channelGone(session, key.workspaceId, key.channelId, { quiet: true })
+        : channels.workspaceGone(session, key.workspaceId, { quiet: true });
+    });
+
+  /**
+   * Sends one queued message with `session` and records the answer. The
+   * caller has marked it as being sent (`drainChannel`). Returns
+   * `answered` when the server answered for good (saved or not sent: the
+   * channel's next message may go), `offline` when it could not be
+   * reached, `later` for an answer to try again later, and `stopped` when
+   * the session cannot send (401).
+   */
+  const sendOne = (
+    key: ChannelKey,
+    entry: UnsentMessage,
+    session: SignedInSession,
+    byPerson: boolean,
+  ): Effect.Effect<"answered" | Exclude<DrainEnd, "done">> =>
+    Effect.gen(function* () {
+      const { clientMessageId } = entry;
+      const answer = yield* server
+        .sendMessage(session.token, key.workspaceId, key.channelId, {
+          clientMessageId,
+          text: entry.text,
+        })
+        .pipe(Effect.result);
+      // Whether this send was the person's Try again: only its own answer says.
+      const askedNow = askedByPerson.delete(clientMessageId);
+      if (Result.isSuccess(answer)) {
+        unexpectedAnswers.delete(clientMessageId);
+        failedOnce.delete(clientMessageId);
+        yield* recordSaved(key, entry, session.token, answer.success.message);
+        yield* sendSucceeded(session);
+        yield* serverAnswered(key.accountId);
+        return "answered";
       }
       const failure = answer.failure;
       yield* Effect.logWarning(`Sending a message failed: ${describeFailure(failure)}`);
-      if (yield* repairAfter(key, token, failure)) {
-        return;
+      // From now on the person may delete it while it waits (`canDeleteUnsent`).
+      failedOnce.add(clientMessageId);
+      const outcome = classifySendFailure(failure);
+      const sendEnded = updateState((current) => markSending(current, clientMessageId, false));
+      if (outcome.kind === "keep-waiting") {
+        // The server is down or busy: says nothing against this message.
+        unexpectedAnswers.delete(clientMessageId);
+        yield* sendEnded;
+        yield* scheduleRetry(key.accountId, true);
+        return "offline";
       }
-      yield* updateState((current) => failSend(current, key, clientMessageId, problemFor(failure)));
-      if (failure instanceof WorkspaceActionNotAllowed) {
+      if (outcome.kind === "unexpected") {
+        // It counts against the message only while the server answers
+        // other calls of this session (`unexpectedAnswerCounts`), or when
+        // the person asked with Try again.
+        const now = yield* Clock.currentTimeMillis;
+        const success = successes.get(key.accountId);
+        const ofSession = success?.token === session.token ? success : undefined;
+        const recentSuccess = succeededRecently(ofSession?.at, now);
+        const successesNow = ofSession?.count ?? 0;
+        const previous = unexpectedAnswers.get(clientMessageId);
+        const counted = unexpectedAnswerCounts({
+          byPerson: askedNow,
+          recentSuccess,
+          previous,
+          successesNow,
+        });
+        const answers = (previous?.count ?? 0) + (counted ? 1 : 0);
+        unexpectedAnswers.set(clientMessageId, { count: answers, successesThen: successesNow });
+        if (!counted) {
+          // Nothing else of the session succeeded recently, or since its
+          // last one: as far as the app can tell the server is failing,
+          // not this message, so it is treated as down (the offline probe,
+          // the growing pause). The account counts as offline only with
+          // no recent success, which a counted answer would have had.
+          yield* sendEnded;
+          yield* scheduleRetry(key.accountId, !recentSuccess);
+          return "offline";
+        }
+        // The server answered, so it is reachable: the account's other
+        // channels go now if it counted as offline. But not as the app
+        // expects: a few may pass; more, and the message is not sent, so
+        // it stops holding up its channel. The person's Try again is
+        // answered at once: they are waiting for it. The retry this
+        // channel needs is set after, since being reachable stops the timer.
+        yield* serverAnswered(key.accountId);
+        if (answers < maxUnexpectedAnswers && !askedNow) {
+          yield* sendEnded;
+          yield* scheduleRetry(key.accountId, false);
+          return "later";
+        }
+        unexpectedAnswers.delete(clientMessageId);
+        yield* cache.setUnsentStatus(key.accountId, clientMessageId, "not-sent", "not-done");
+        yield* sendEnded;
+        return "answered";
+      }
+      if (outcome.kind === "sign-in") {
+        // `Accounts` decides what the 401 means; the message waits for it.
+        // A token `Accounts` confirmed once after a 401 is refused again:
+        // asked again only when the person sends (see `TokenDoubts`).
+        const refusal = refusedOnSend(tokenDoubts, session.token);
+        tokenDoubts = refusal.doubts;
+        const { doubted } = refusal;
+        yield* updateState((current) =>
+          refuseToken(markSending(current, clientMessageId, false), session.token),
+        );
+        if (!doubted || byPerson) {
+          yield* checkAccountsLater;
+        }
+        return "stopped";
+      }
+      if (outcome.gone !== undefined && !(yield* isCurrentSession(session))) {
+        // Sent with a token the account no longer holds (a new sign-in
+        // meanwhile): it says nothing about the newer session, which sends
+        // the message again.
+        yield* sendEnded;
+        return "answered";
+      }
+      unexpectedAnswers.delete(clientMessageId);
+      if (outcome.gone !== undefined) {
+        yield* refuseAllIn(key, entry, outcome.gone, session);
+      } else {
+        yield* cache.setUnsentStatus(key.accountId, clientMessageId, "not-sent", outcome.problem);
+      }
+      yield* sendEnded;
+      if (outcome.problem === "not-in-channel") {
         // The person is not in the channel (any more): the channels view
         // learns it, and the window offers Join.
         yield* channels.refresh;
       }
+      yield* serverAnswered(key.accountId);
+      return "answered";
     });
 
-  const send = (accountId: string, workspaceId: string, channelId: string, text: string) =>
+  /**
+   * Sends the channel's waiting messages, one at a time in the order
+   * written, until none is left, the server cannot be reached, or the
+   * account cannot send. Each turn reads the queue again, so a message
+   * written meanwhile, or sent again with Try again, takes its turn.
+   */
+  const drainChannel = (key: ChannelKey, byPerson: boolean): Effect.Effect<DrainEnd> =>
+    Effect.gen(function* () {
+      while (true) {
+        const session = yield* sendingSession(key.accountId, byPerson);
+        if (session === undefined) {
+          return "stopped";
+        }
+        // Chosen and marked as being sent under the lock Delete takes, so
+        // a message is never deleted as its send starts.
+        const next = yield* Effect.gen(function* () {
+          const queue = yield* cache.unsentMessages(key.accountId);
+          const chosen = nextToSend(queue, key, (yield* Ref.get(state)).sending);
+          if (chosen !== undefined) {
+            yield* updateState((current) => markSending(current, chosen.clientMessageId, true));
+          }
+          return chosen;
+        }).pipe(Semaphore.withPermit(sendStartLock));
+        if (next === undefined) {
+          return "done";
+        }
+        const end = yield* sendOne(key, next, session, byPerson);
+        if (end !== "answered") {
+          return end;
+        }
+      }
+    });
+
+  /**
+   * Starts sending the account's waiting messages: a loop per channel with
+   * one waiting (`drainChannel`), unless one runs already. While the
+   * account is offline, only one channel tries (a probe, a different one
+   * each time: `probeChannel`), and only when no loop runs: its answer
+   * sends the rest (`serverAnswered`). It does not wait for the server.
+   *
+   * Who calls it, and why:
+   *
+   * - the person (a send, Try again, the window's focus): `tryNow`, which
+   *   may use a token the server refused (`byPerson`) and starts the
+   *   pause again from the shortest;
+   * - the live connection opened or passed a check: `connectionReturned`;
+   * - a load or a send got an answer while the account was offline:
+   *   `serverAnswered`;
+   * - the accounts changed (start-up, a sign-in, an account confirmed
+   *   again): `accountsChanged`;
+   * - the retry timer: `scheduleRetry`.
+   */
+  const flushAccount = (
+    accountId: string,
+    byPerson: boolean,
+    preferred?: ChannelKey,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const running = draining.get(accountId) ?? new Set<string>();
+      const queue = yield* cache.unsentMessages(accountId);
+      if ((yield* sendingSession(accountId, byPerson)) === undefined) {
+        return;
+      }
+      if (yield* cache.queueUnread(accountId)) {
+        // The file may hold older messages this run could not read yet (it
+        // was busy): sending a newer one first would break the order of
+        // its channel. Tried again, the file read again, after a pause.
+        yield* waitForQueueRead(accountId);
+        return;
+      }
+      unreadTries.delete(accountId);
+      yield* FiberMap.remove(unreadTimers, accountId);
+      const waiting = channelsWaiting(queue).filter((key) => !running.has(slotOf(key)));
+      if (waiting.length === 0) {
+        return;
+      }
+      let toStart: ReadonlyArray<ChannelKey> = waiting;
+      if ((yield* Ref.get(state)).offline.has(accountId)) {
+        // The channel the person just acted in goes first; otherwise the
+        // channels take turns.
+        const turn = probeTurns.get(accountId) ?? 0;
+        const wanted = waiting.find(
+          (key) => preferred !== undefined && isSameChannel(key, preferred),
+        );
+        const probe = running.size > 0 ? undefined : (wanted ?? probeChannel(waiting, turn));
+        if (probe !== undefined && wanted === undefined) {
+          probeTurns.set(accountId, turn + 1);
+        }
+        toStart = probe === undefined ? [] : [probe];
+      }
+      for (const key of toStart) {
+        // Marked and started in one step that cannot be interrupted, so a
+        // channel is never left marked with no loop to clear it.
+        yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            running.add(slotOf(key));
+            draining.set(accountId, running);
+            yield* Effect.forkIn(runDrain(key, byPerson), scope);
+          }),
+        );
+      }
+    });
+
+  /** Takes the channel's loop out of `draining`. */
+  const loopEnded = (key: ChannelKey) =>
+    Effect.sync(() => {
+      const running = draining.get(key.accountId);
+      running?.delete(slotOf(key));
+      if (running?.size === 0) {
+        draining.delete(key.accountId);
+      }
+    });
+
+  /**
+   * One channel's loop, then: when it ended with nothing left, a message
+   * written just as it ended (after its last look at the queue) is not left
+   * behind; otherwise the retry timer, or what stopped it, takes over.
+   */
+  const runDrain = (key: ChannelKey, byPerson: boolean) =>
+    drainChannel(key, byPerson).pipe(
+      Effect.ensuring(loopEnded(key)),
+      Effect.flatMap((end) =>
+        end === "done"
+          ? Effect.gen(function* () {
+              const queue = yield* cache.unsentMessages(key.accountId);
+              if (nextToSend(queue, key, (yield* Ref.get(state)).sending) !== undefined) {
+                yield* flushAccount(key.accountId, byPerson);
+              }
+            })
+          : Effect.void,
+      ),
+    );
+
+  /**
+   * Tries the account's waiting messages now, as the person asked (a send,
+   * Try again, the window's focus): the pause starts again from the
+   * shortest, and `preferred`, the channel they acted in, goes first.
+   */
+  const tryNow = (accountId: string, preferred?: ChannelKey) =>
+    Effect.gen(function* () {
+      failedTries.delete(accountId);
+      yield* FiberMap.remove(retryTimers, accountId);
+      yield* flushAccount(accountId, true, preferred);
+    });
+
+  /**
+   * The live connection to the server is back for the account (it opened,
+   * or passed a check, and the server answered): no longer offline, and
+   * every waiting message goes, also those an earlier run left.
+   */
+  const connectionReturned = (accountId: string) =>
+    Effect.gen(function* () {
+      yield* markReachable(accountId);
+      yield* flushAccount(accountId, false);
+    });
+
+  /**
+   * The queued message `clientMessageId` of `key`, if the window may act
+   * on it: it must be in the channel on screen. Logs when it is not.
+   */
+  const queuedOnScreen = (key: ChannelKey, clientMessageId: string, what: string) =>
+    Effect.gen(function* () {
+      if (!(yield* onScreenOrLog(key, what))) {
+        return undefined;
+      }
+      const entry = (yield* cache.unsentMessages(key.accountId)).find(
+        (candidate) =>
+          candidate.clientMessageId === clientMessageId && isSameChannel(candidate, key),
+      );
+      if (entry === undefined) {
+        // Usually it was saved, or deleted, just before the click arrived.
+        yield* Effect.logInfo(
+          `The window asked to ${what}, but no such message is queued in that channel; nothing was done.`,
+        );
+      }
+      return entry;
+    });
+
+  const send = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    text: string,
+  ): Effect.Effect<MessageSendOutcome> =>
     Effect.gen(function* () {
       yield* setNotice(null);
       const key = { accountId, workspaceId, channelId };
       if (!(yield* onScreenOrLog(key, "send a message"))) {
-        return;
+        return "not-on-screen";
+      }
+      if (queueFull(yield* cache.unsentMessages(accountId), key) !== null) {
+        // The text box stops at the caps itself and says why; this is the
+        // backstop.
+        yield* Effect.logWarning(
+          "The window sent a message past the queue's cap; nothing was done.",
+        );
+        return "queue-full";
       }
       // The main process makes the id, never the window: it is what keeps a
-      // retry from posting the message twice.
-      const newClientMessageId = yield* Effect.sync(() => crypto.randomUUID());
-      const started = yield* modifyState((current) =>
-        startSend(current, key, text, newClientMessageId),
-      );
-      if (started === undefined) {
-        yield* Effect.logWarning(
-          "The window sent a message while another was being sent in that channel; nothing was done.",
-        );
-        return;
-      }
-      yield* runSend(started);
+      // message from being saved twice, however often it is sent.
+      const clientMessageId = yield* Effect.sync(() => crypto.randomUUID());
+      const names = yield* channels.namesOf(key);
+      // The window hears of it from the cache (`followUnsent`).
+      yield* cache.queueUnsent({
+        ...key,
+        clientMessageId,
+        text,
+        status: "waiting",
+        problem: null,
+        workspaceName: names?.workspaceName ?? "",
+        channelName: names?.channelName ?? "",
+      });
+      yield* tryNow(accountId, key);
+      return "queued";
     });
 
-  const retryUnsent = (accountId: string, workspaceId: string, channelId: string) =>
+  const retryUnsent = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    clientMessageId: string,
+  ) =>
     Effect.gen(function* () {
       yield* setNotice(null);
       const key = { accountId, workspaceId, channelId };
-      if (!(yield* onScreenOrLog(key, "send a message again"))) {
+      const entry = yield* queuedOnScreen(key, clientMessageId, "send a message again");
+      if (entry === undefined || entry.status !== "not-sent") {
         return;
       }
-      const started = yield* modifyState((current) => startRetry(current, key));
-      if (started === undefined) {
-        // Usually a load showed the message saved just before the click
-        // arrived: there is nothing left to send.
-        yield* Effect.logInfo(
-          "The window asked to send a message again, but none had failed in that channel; nothing was done.",
+      // The same message with the same id: the server saves it at most
+      // once. The person asked, so its unexpected answers start again, and
+      // the answer to this try counts whatever else succeeded.
+      unexpectedAnswers.delete(clientMessageId);
+      askedByPerson.add(clientMessageId);
+      yield* cache.setUnsentStatus(accountId, clientMessageId, "waiting", null);
+      yield* tryNow(accountId, key);
+    });
+
+  const deleteUnsent = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    clientMessageId: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      // Checked and deleted under the lock a send's start takes, so no
+      // send starts for it in between (`drainChannel`).
+      const deletedWaiting = yield* Effect.gen(function* () {
+        const entry = yield* queuedOnScreen(key, clientMessageId, "delete an unsent message");
+        if (entry === undefined) {
+          return false;
+        }
+        // Not one being sent: the server may save it all the same. Nor one
+        // waiting that has not failed a try yet (`canDeleteUnsent`).
+        if (!canDeleteUnsent(entry, (yield* Ref.get(state)).sending, failedOnce)) {
+          yield* Effect.logInfo(
+            "The window asked to delete an unsent message that may not be deleted now; nothing was done.",
+          );
+          return false;
+        }
+        yield* cache.deleteUnsent(accountId, [clientMessageId]);
+        return entry.status === "waiting";
+      }).pipe(Semaphore.withPermit(sendStartLock));
+      if (deletedWaiting) {
+        // It may have held up its channel: the ones after it go now.
+        yield* tryNow(accountId, key);
+      }
+    });
+
+  const deleteGone = (accountId: string, clientMessageIds: ReadonlyArray<string>) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const listed = (yield* accounts.view).accounts.find((account) => account.id === accountId);
+      if (listed === undefined || listed.status === "signed-out") {
+        // A queue kept for an account that lost its sign-in is not shown,
+        // so it is not deleted from here either.
+        yield* Effect.logWarning(
+          "The window asked to delete messages of an account that is not shown; nothing was done.",
         );
         return;
       }
-      yield* runSend(started);
+      const asked = new Set(clientMessageIds);
+      const deletable = (yield* cache.unsentMessages(accountId))
+        .filter((entry) => asked.has(entry.clientMessageId) && isGone(entry))
+        .map((entry) => entry.clientMessageId);
+      if (deletable.length < asked.size) {
+        // Usually sent again with Try again, or deleted, just before.
+        yield* Effect.logInfo(
+          "The window asked to delete messages that are not unsent in a channel that is gone; those were left alone.",
+        );
+      }
+      if (deletable.length > 0) {
+        yield* cache.deleteUnsent(accountId, deletable);
+      }
     });
 
   const openLink = (url: string) =>
@@ -652,10 +1331,18 @@ const makeMessages = Effect.gen(function* () {
     });
 
   /**
-   * Follows the accounts: what is noted about an account that is gone or
+   * Follows the accounts. What is noted about an account that is gone or
    * signed out (each channel's latest sequence) is forgotten, so it does
-   * not grow with every account that ever signed in this run. Not told to
-   * the window: the numbers are not in the view.
+   * not grow with every account that ever signed in this run. Every listed
+   * account has its queue read (the cache reads it from the file once),
+   * signed out ones too: the Accounts dialog counts a queue kept for an
+   * account that lost its sign-in, which Remove deletes; nothing of it is
+   * shown in a channel, or sent, without a `signed-in` session. A token
+   * refused with a 401 that `Accounts` has since confirmed may send by
+   * itself again, once (`followRefusals`). Each `signed-in` account sends what waits: an account
+   * confirmed again is a connection back. It runs inside the accounts'
+   * change, so it only starts the sending, and tells the window (the
+   * names and statuses in the view may have changed).
    */
   const accountsChanged = Effect.gen(function* () {
     const { accounts: listed } = yield* accounts.view;
@@ -663,12 +1350,82 @@ const makeMessages = Effect.gen(function* () {
       listed.filter((account) => account.status !== "signed-out").map((account) => account.id),
     );
     yield* Ref.update(state, (current) => keepLatestKnownOf(current, kept));
+    for (const account of listed) {
+      yield* cache.unsentMessages(account.id);
+    }
+    const sessions = yield* accounts.signedInSessions;
+    // An account `signed-in` with a token not seen so before was just
+    // confirmed by `Accounts`' own check with the server: a success.
+    for (const accountId of confirmedTokens.keys()) {
+      if (!sessions.some((session) => session.accountId === accountId)) {
+        confirmedTokens.delete(accountId);
+      }
+    }
+    for (const session of sessions) {
+      if (confirmedTokens.get(session.accountId) !== session.token) {
+        confirmedTokens.set(session.accountId, session.token);
+        yield* noteSuccess(session.accountId, session.token);
+      }
+    }
+    const { refusedTokens } = yield* Ref.get(state);
+    // Read and written with no `yield*` between, so no other fiber's
+    // change to the doubts is lost.
+    const followed = followRefusals(
+      tokenDoubts,
+      refusedTokens,
+      new Set(sessions.map((session) => session.token)),
+    );
+    tokenDoubts = followed.doubts;
+    for (const token of followed.confirmed) {
+      yield* Ref.update(state, (current) => confirmToken(current, token));
+    }
+    if (followed.confirmed.length > 0) {
+      // The channel on screen did not load with it meanwhile.
+      yield* Effect.forkIn(checkForNewer, scope);
+    }
+    for (const session of sessions) {
+      yield* flushAccount(session.accountId, false);
+    }
+    yield* publish;
   });
 
   // Follow every change of the channel on screen from now on, starting with the current one.
   yield* channels.follow(channelChanged);
   yield* channelChanged;
   yield* accounts.follow(accountsChanged);
+  /**
+   * Forgets the unexpected answers, Try agains and failed tries of
+   * messages that left the queue (sent, deleted, a channel left, an
+   * account forgotten), so these hold only messages still queued.
+   */
+  const forgetLeftAnswers = Effect.gen(function* () {
+    if (unexpectedAnswers.size === 0 && askedByPerson.size === 0 && failedOnce.size === 0) {
+      return;
+    }
+    const queued = new Set((yield* cache.allUnsent).map((entry) => entry.clientMessageId));
+    // Deleting the entry being visited is safe while iterating a Map or a Set.
+    for (const clientMessageId of unexpectedAnswers.keys()) {
+      if (!queued.has(clientMessageId)) {
+        unexpectedAnswers.delete(clientMessageId);
+      }
+    }
+    for (const clientMessageId of askedByPerson) {
+      if (!queued.has(clientMessageId)) {
+        askedByPerson.delete(clientMessageId);
+      }
+    }
+    for (const clientMessageId of failedOnce) {
+      if (!queued.has(clientMessageId)) {
+        failedOnce.delete(clientMessageId);
+      }
+    }
+  });
+
+  // Every change of a queue, whoever made it (a channel left, an account
+  // forgotten, a write that failed), reaches the window.
+  yield* cache.followUnsent(forgetLeftAnswers.pipe(Effect.andThen(publish)));
+  // The queues saved by an earlier run, and what can be sent at once.
+  yield* accountsChanged;
 
   return Messages.of({
     view,
@@ -682,6 +1439,8 @@ const makeMessages = Effect.gen(function* () {
     loadOlder,
     send,
     retryUnsent,
+    deleteUnsent,
+    deleteGone,
     openLink,
   });
 });
@@ -693,8 +1452,8 @@ export class Messages extends Context.Service<
     readonly view: Effect.Effect<MessagesViewEncoded>;
     /**
      * Looks for messages newer than the newest loaded in the channel on
-     * screen. It shows no notice, since the window calls it whenever it
-     * gets focus.
+     * screen, and tries every account's waiting messages again now. It
+     * shows no notice, since the window calls it whenever it gets focus.
      */
     readonly refresh: Effect.Effect<void>;
     /**
@@ -709,7 +1468,8 @@ export class Messages extends Context.Service<
     channelAdvanced(key: ChannelKey, sequence: number): Effect.Effect<void>;
     /**
      * A live connection to `workspaceId` with `session` opened, or passed a
-     * check: asks the server, in one request, the latest sequence of every
+     * check: once the server answers, the account's waiting messages go;
+     * and it asks the server, in one request, the latest sequence of every
      * channel the person is in there, notes each, and catches up the
      * channel on screen if it is one of them and behind; any other channel
      * catches up when it is opened. A channel on screen that is not in the
@@ -731,25 +1491,49 @@ export class Messages extends Context.Service<
     /** Loads the page before the first loaded message, if there are older ones. */
     loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
-     * Sends `text` to the channel on screen, as its unsent message until the
-     * server saves it. It is always a new message with a new
-     * `clientMessageId`; only `retryUnsent` sends a failed one again
-     * (`messageLists.ts` says why). A send while one is out in that
-     * channel does nothing.
+     * Puts `text` at the end of the send queue as a new message of the
+     * channel on screen, with a new `clientMessageId` the main process
+     * makes, and starts sending it; it does not wait for the server.
+     * Returns what became of it: nothing is queued for a channel no longer
+     * on screen, or past the queue's caps (`sendQueue.ts`).
      */
     send(
       accountId: string,
       workspaceId: string,
       channelId: string,
       text: string,
+    ): Effect.Effect<MessageSendOutcome>;
+    /**
+     * Try again: sends the not-sent message `clientMessageId` of the channel on
+     * screen again, with its own text and id, so it is saved at most once.
+     * Does nothing for a message that is not queued there, or not refused.
+     */
+    retryUnsent(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      clientMessageId: string,
     ): Effect.Effect<void>;
     /**
-     * Sends the channel's failed unsent message again, with its own text and
-     * `clientMessageId`, so it is saved at most once. Does nothing when the
-     * channel has no failed message, such as when a load has just shown it
-     * saved.
+     * Delete: takes the message `clientMessageId` of the channel on screen
+     * out of the queue for good: one not sent, or one waiting that failed
+     * a try this run and is not being sent (`canDeleteUnsent`); deleting
+     * one waiting lets the channel's next go now. Does nothing for a
+     * message that is not queued there, or may not be deleted now.
      */
-    retryUnsent(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
+    deleteUnsent(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      clientMessageId: string,
+    ): Effect.Effect<void>;
+    /**
+     * Delete in "Messages not sent": takes the account's messages
+     * `clientMessageIds` out of the queue for good, only those not sent
+     * because their channel or workspace is gone (`isGone`), and
+     * only for an account that is not signed out. Others are left alone.
+     */
+    deleteGone(accountId: string, clientMessageIds: ReadonlyArray<string>): Effect.Effect<void>;
     /** Opens a link from a message in the system browser, if `safeLinkUrl` allows it. */
     openLink(url: string): Effect.Effect<void>;
   }

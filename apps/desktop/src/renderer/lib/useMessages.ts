@@ -1,5 +1,6 @@
 import type { ChannelMessagesViewEncoded, MessagesViewEncoded } from "@zeke/shared";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { withPutBack } from "./composerText.ts";
 import type { ChannelEntry } from "./useChannels.ts";
 import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
@@ -20,6 +21,18 @@ export interface MessagesController extends MainProcessView<MessagesViewEncoded>
   readonly draftOf: (entry: AccountWorkspace, channel: ChannelEntry) => string;
   /** Keeps `text` as the channel's draft; an empty text clears it. */
   readonly setDraft: (entry: AccountWorkspace, channel: ChannelEntry, text: string) => void;
+  /**
+   * Puts a text the main process did not queue back into the channel's
+   * draft, before what was typed there since (`withPutBack`). A text box
+   * of that channel on screen takes the new draft (`putBackCountOf`).
+   */
+  readonly putBack: (entry: AccountWorkspace, channel: ChannelEntry, sent: string) => void;
+  /**
+   * How many times a text was put back into the channel's draft: a text
+   * box shows the draft again when it changes. Kept only for channels put
+   * back into, so it stays as small as the drafts.
+   */
+  readonly putBackCountOf: (entry: AccountWorkspace, channel: ChannelEntry) => number;
 }
 
 /**
@@ -46,6 +59,10 @@ export function useMessages(): MessagesController {
   // A ref, not state: a draft changes on every key press and must never
   // render the page again; only the text box reads it.
   const drafts = useRef(new Map<string, string>());
+  // State, unlike the drafts: a text put back must reach a text box of
+  // that channel already on screen (the person came back before the
+  // main process answered). Rare, so rendering again costs nothing.
+  const [putBackCounts, setPutBackCounts] = useState<ReadonlyMap<string, number>>(new Map());
   useEffect(() => {
     const refresh = () => {
       void act(() => window.zeke.refreshMessages());
@@ -82,7 +99,24 @@ export function useMessages(): MessagesController {
     }),
     [],
   );
-  return { ...messages, openLink, ...draftFunctions };
+  const putBack = useCallback(
+    (entry: AccountWorkspace, channel: ChannelEntry, sent: string) => {
+      draftFunctions.setDraft(
+        entry,
+        channel,
+        withPutBack(sent, draftFunctions.draftOf(entry, channel)),
+      );
+      const key = draftKey(entry, channel);
+      setPutBackCounts((current) => new Map(current).set(key, (current.get(key) ?? 0) + 1));
+    },
+    [draftFunctions],
+  );
+  const putBackCountOf = useCallback(
+    (entry: AccountWorkspace, channel: ChannelEntry) =>
+      putBackCounts.get(draftKey(entry, channel)) ?? 0,
+    [putBackCounts],
+  );
+  return { ...messages, openLink, ...draftFunctions, putBack, putBackCountOf };
 }
 
 /**

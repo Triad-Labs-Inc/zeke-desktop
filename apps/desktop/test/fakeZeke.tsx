@@ -5,6 +5,7 @@ import type {
   JoinViewEncoded,
   LiveViewEncoded,
   MembersViewEncoded,
+  MessageSendOutcome,
   MessagesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
@@ -110,6 +111,9 @@ type ChannelsCall =
 export const emptyMessages: MessagesViewEncoded = {
   _tag: "MessagesView",
   channel: null,
+  unsentCounts: [],
+  goneUnsent: [],
+  uncheckedAccounts: [],
   notice: null,
 };
 
@@ -118,6 +122,8 @@ type MessagesCall =
   | "loadOlderMessages"
   | "sendMessage"
   | "retryUnsentMessage"
+  | "deleteUnsentMessage"
+  | "deleteGoneUnsent"
   | "openMessageLink";
 
 type JoinCall = "pasteInviteCode" | "retryInvite" | "joinWorkspace" | "dismissInvite";
@@ -127,7 +133,7 @@ export const emptyLive: LiveViewEncoded = { _tag: "LiveView", workspace: null };
 type LiveCall = "refreshLive" | "reportLiveUse" | "reportTyping";
 
 /** An argument a call was made with, as the window passed it. */
-type CallArgument = string | boolean | null;
+type CallArgument = string | boolean | null | ReadonlyArray<string>;
 
 export function stubZeke(
   options: {
@@ -153,6 +159,8 @@ export function stubZeke(
     messages?: MessagesViewEncoded;
     /** The messages view each call answers with; defaults to the current one. */
     answerMessages?: Partial<Record<MessagesCall, MessagesViewEncoded>>;
+    /** What became of each message sent (`sendMessage`); `queued` by default. */
+    sendOutcome?: MessageSendOutcome;
     join?: JoinViewEncoded;
     /** Answers the first ask for the join view; defaults to the current view. */
     getJoin?: ZekeApi["getJoin"];
@@ -309,9 +317,16 @@ export function stubZeke(
     loadOlderMessages: (accountId, workspaceId, channelId) =>
       respondMessages("loadOlderMessages", accountId, workspaceId, channelId),
     sendMessage: (accountId, workspaceId, channelId, text) =>
-      respondMessages("sendMessage", accountId, workspaceId, channelId, text),
-    retryUnsentMessage: (accountId, workspaceId, channelId) =>
-      respondMessages("retryUnsentMessage", accountId, workspaceId, channelId),
+      respondMessages("sendMessage", accountId, workspaceId, channelId, text).then((view) => ({
+        outcome: options.sendOutcome ?? "queued",
+        view,
+      })),
+    retryUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
+      respondMessages("retryUnsentMessage", accountId, workspaceId, channelId, clientMessageId),
+    deleteUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
+      respondMessages("deleteUnsentMessage", accountId, workspaceId, channelId, clientMessageId),
+    deleteGoneUnsent: (accountId, clientMessageIds) =>
+      respondMessages("deleteGoneUnsent", accountId, clientMessageIds),
     openMessageLink: (url) => respondMessages("openMessageLink", url),
     onMessagesChanged: (listener) => {
       messageListeners.add(listener);

@@ -8,6 +8,7 @@ import { todayInputValue } from "../src/renderer/lib/days.ts";
 import {
   adaAccount,
   emptyMembers,
+  emptyMessages,
   emptyView,
   emptyWorkspaces,
   installDialogShims,
@@ -461,6 +462,69 @@ describe("Managing people", () => {
     ]);
     expect((await within(dialog).findByRole("alert")).textContent).toBe(problem);
     expect(screen.getByRole("dialog", { name: "When access ends" })).toBeTruthy();
+  });
+
+  it("warns that leaving deletes the messages not sent in the workspace", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: engineSelected,
+      members: membersAs("member"),
+      messages: {
+        ...emptyMessages,
+        unsentCounts: [
+          {
+            accountId: adaAccount.id,
+            workspaceId: engine.id,
+            channelId: "c-1",
+            waiting: 2,
+            notSent: 1,
+            gone: 0,
+          },
+          {
+            accountId: adaAccount.id,
+            workspaceId: notes.id,
+            channelId: "c-2",
+            waiting: 5,
+            notSent: 0,
+            gone: 0,
+          },
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await openMembers(user);
+    await user.click(await screen.findByRole("button", { name: "Leave workspace" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Leave Analytical Engine?" });
+    expect(confirm.textContent).toContain("3 messages have not been sent. Leaving deletes them.");
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(zeke.memberCalls).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Leave workspace" }));
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Leave anyway" }),
+    );
+    expect(zeke.memberCalls).toEqual([
+      { name: "leaveWorkspace", arguments: [adaAccount.id, engine.id] },
+    ]);
+  });
+
+  it("warns that leaving deletes any unsent messages when they could not be checked", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: engineSelected,
+      members: membersAs("member"),
+      // The account's file was busy: none counted, but there may be some.
+      messages: { ...emptyMessages, uncheckedAccounts: [adaAccount.id] },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await openMembers(user);
+    await user.click(await screen.findByRole("button", { name: "Leave workspace" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Leave Analytical Engine?" });
+    expect(confirm.textContent).toContain(
+      "Zeke could not check for unsent messages. Leaving deletes any there are.",
+    );
+    expect(within(confirm).getByRole("button", { name: "Leave anyway" })).toBeTruthy();
   });
 
   it("leaves after the confirmation, and follows the selection the main process moves", async () => {
