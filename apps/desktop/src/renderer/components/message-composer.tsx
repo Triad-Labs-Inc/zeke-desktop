@@ -3,35 +3,26 @@ import {
   messageMaxLength,
   messageTextProblem,
 } from "@zeke/shared/messageText";
-import type { MessageSendOutcome } from "@zeke/shared";
+import type { MessageSendOutcome, SendReplyRequest } from "@zeke/shared";
 import { LoaderCircleIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 import { answered, handOver, shownText, startComposer, typeText } from "../lib/composerText.ts";
 import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
-import { isConversation, placeName } from "../lib/conversations.ts";
+import { isConversation } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
-import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
+import { draftKeyOf, type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { Button } from "./ui/button.tsx";
 import { Textarea } from "./ui/textarea.tsx";
-
-/**
- * What the text box is called, and says while empty: "Message #design",
- * "Message Grace Hopper", or "Write a note" in the person's notes.
- */
-function boxLabel(channel: ChannelEntry, viewerId: string) {
-  if (isConversation(channel) && channel.conversation.isNotes) {
-    return "Write a note";
-  }
-  return `Message ${placeName(channel, viewerId)}`;
-}
 
 /** From this many characters on, the text box shows how many there are. */
 const showCountFrom = 9_000;
 
 /**
- * The text box at the bottom of a channel the person is in, with Send.
- * The page that shows it keys it by account, workspace and channel.
+ * The text box at the bottom of a channel the person is in, with Send, and
+ * the same box in a thread's panel, which sends replies (`reply`). The
+ * page that shows it keys it by account, workspace and channel, and the
+ * panel by its thread too.
  *
  * - Enter sends and Shift+Enter starts a new line. An Enter that confirms
  *   a word in an input method (Japanese, Chinese, Korean…) does not send.
@@ -47,11 +38,11 @@ const showCountFrom = 9_000;
  *   message that was not sent is tried again or deleted from its row in
  *   the list, never from the box.
  * - At a cap of the queue, Send is off and a line says why.
- * - What was typed and not sent is kept per channel while the app runs
- *   (`MessagesController.draftOf`).
+ * - What was typed and not sent is kept per channel, and per thread apart
+ *   from the channel, while the app runs (`MessagesController.draftOf`).
  * - It tells the main process while the person types (`reportTyping`), and
- *   when the box empties or the message is sent; the main process decides
- *   how often the room hears it.
+ *   when the box empties or the message is sent, naming the thread for a
+ *   thread's box; the main process decides how often the room hears it.
  * - Under the box, one quiet line, whose height is always kept so the page
  *   never moves: what the send queue has to say (`queueLine`: offline, the
  *   sign-in being checked, or messages not saved on this computer), with
@@ -62,26 +53,48 @@ export function MessageComposer({
   entry,
   channel,
   messages,
+  label,
+  placeholder = label,
+  reply,
+  autoFocus = false,
   typing,
   queueLine,
+  footer = null,
+  onQueued,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   messages: MessagesController;
+  /** What the box is called ("Message #design", `messageBoxLabel`). */
+  label: string;
+  /** What it says while empty; its `label` unless given. */
+  placeholder?: string;
+  /**
+   * For a thread's box: the thread its messages reply in, and whether they
+   * show in the main list too. `undefined` for the channel's own box.
+   */
+  reply?: SendReplyRequest;
+  /** Whether the box takes the focus when it appears. */
+  autoFocus?: boolean;
   /** "Ada is typing…", or `null` when nobody else is. */
   typing: string | null;
   /** What the send queue has to say (`sendQueueLine`), worked out once by the page. */
   queueLine: SendQueueLine | null;
+  /** What shows between the box and its quiet line, such as a thread's "Also send to". */
+  footer?: ReactNode;
+  /** Called once the main process queued a message from this box. */
+  onQueued?: () => void;
 }) {
-  const [state, setState] = useState(() => startComposer(messages.draftOf(entry, channel)));
-  // A text the main process did not queue was put back into this
-  // channel's draft (`MessagesController.putBack`): the box shows the
-  // draft again, which holds it and what was typed here since.
-  const putBackCount = messages.putBackCountOf(entry, channel);
+  const draftKey = draftKeyOf(entry, channel, reply?.parentMessageId);
+  const [state, setState] = useState(() => startComposer(messages.draftOf(draftKey)));
+  // A text the main process did not queue was put back into this box's
+  // draft (`MessagesController.putBack`): the box shows the draft again,
+  // which holds it and what was typed here since.
+  const putBackCount = messages.putBackCountOf(draftKey);
   const [seenPutBack, setSeenPutBack] = useState(putBackCount);
   if (seenPutBack !== putBackCount) {
     setSeenPutBack(putBackCount);
-    setState((current) => typeText(current, messages.draftOf(entry, channel)));
+    setState((current) => typeText(current, messages.draftOf(draftKey)));
   }
   // What the status line last told screen readers: only a change of kind
   // (offline, the sign-in checked, not saved) is announced again, not each
@@ -104,14 +117,20 @@ export function MessageComposer({
 
   const reportTyping = (isTyping: boolean) => {
     window.zeke
-      .reportTyping(entry.accountId, entry.workspace.id, channel.id, isTyping)
+      .reportTyping(
+        entry.accountId,
+        entry.workspace.id,
+        channel.id,
+        isTyping,
+        reply?.parentMessageId,
+      )
       .catch((error: unknown) => console.error("Could not report typing", error));
   };
 
   const changeText = (next: string) => {
     setState((current) => typeText(current, next));
     reportTyping(next !== "");
-    messages.setDraft(entry, channel, next);
+    messages.setDraft(draftKey, next);
   };
 
   const problem = messageTextProblem(text);
@@ -126,7 +145,7 @@ export function MessageComposer({
     setState((current) => handOver(current, sent));
     // No longer a draft from here on: switching away and back while the
     // call is out must not show it again. Put back below if not queued.
-    messages.setDraft(entry, channel, "");
+    messages.setDraft(draftKey, "");
     reportTyping(false);
     // Send moves focus to its button, which turns off: the box takes it
     // back, so the person can write the next message.
@@ -141,6 +160,7 @@ export function MessageComposer({
           entry.workspace.id,
           channel.id,
           sent,
+          reply,
         );
         outcome = answer.outcome;
         return answer.view;
@@ -148,11 +168,13 @@ export function MessageComposer({
       .then(() => {
         const queued = outcome === "queued";
         setState((current) => answered(current, queued));
-        if (!queued) {
-          // Not queued: the text is this channel's draft again, before
+        if (queued) {
+          onQueued?.();
+        } else {
+          // Not queued: the text is this box's draft again, before
           // anything the person wrote there meanwhile, after switching
-          // back. A box of the channel on screen shows it (see above).
-          messages.putBack(entry, channel, sent);
+          // back. A box of the same draft on screen shows it (see above).
+          messages.putBack(draftKey, sent);
         }
       });
   };
@@ -204,8 +226,9 @@ export function MessageComposer({
       <div className="flex items-end gap-2.5 rounded-lg border py-[7px] pr-[7px] pl-3.5 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 has-[[aria-invalid=true]]:border-destructive">
         <Textarea
           ref={textarea}
-          aria-label={boxLabel(channel, entry.accountId)}
-          placeholder={boxLabel(channel, entry.accountId)}
+          aria-label={label}
+          placeholder={placeholder}
+          autoFocus={autoFocus}
           rows={1}
           autoResize
           value={shownText(state)}
@@ -235,6 +258,7 @@ export function MessageComposer({
         </Button>
       </div>
       {line}
+      {footer}
       {/* Its height is kept when empty, so the page does not move when it changes. */}
       <div className="flex h-[18px] min-w-0 items-center gap-2">
         <p

@@ -1,6 +1,11 @@
 import { Schema } from "effect";
 import { ChannelId, channelPath } from "./Channels.ts";
-import { formatCharacterCount, messageMaxLength, messageTextProblem } from "./messageText.ts";
+import {
+  formatCharacterCount,
+  messageMaxLength,
+  messageTextProblem,
+  threadExcerptLength,
+} from "./messageText.ts";
 import { workspacePath } from "./Workspaces.ts";
 
 /**
@@ -167,12 +172,9 @@ export const MessageEvent = Schema.TaggedStruct("PeopleAdded", {
 
 export type MessageEvent = typeof MessageEvent.Type;
 
-/**
- * How many characters of a parent's text a reply carries
- * (`MessageReply.parentExcerpt`). The server cuts by code points, so an
- * excerpt never ends in half a surrogate pair.
- */
-export const threadExcerptLength = 80;
+// How many characters of a parent's text a reply carries: in
+// `messageText.ts`, so the window reads it without bundling Effect.
+export { threadExcerptLength };
 
 /**
  * A thread's state, stored on its parent and written in the same
@@ -313,7 +315,7 @@ export type ThreadPage = typeof ThreadPage.Type;
  * it does not exist, or it is in another channel or workspace. Reading a
  * thread answers the same for a parent that is a reply or a history line,
  * which have no thread (sending a reply to one is 403
- * `WorkspaceActionNotAllowed` instead). The server answers 404 with one
+ * {@link ReplyNotAllowed} instead). The server answers 404 with one
  * body in every case, so nobody learns of a message in a channel they may
  * not see.
  */
@@ -321,6 +323,17 @@ export class MessageNotFound extends Schema.TaggedError<
   MessageNotFound,
   { readonly brand: unique symbol }
 >()("MessageNotFound", { message: Schema.String }) {}
+
+/**
+ * A reply whose parent cannot have a thread: it is itself a reply (a
+ * thread is one level deep), or a history line. The server answers 403.
+ * Someone who only views a public channel is told to join first
+ * (`WorkspaceActionNotAllowed`) before the parent is looked at.
+ */
+export class ReplyNotAllowed extends Schema.TaggedError<
+  ReplyNotAllowed,
+  { readonly brand: unique symbol }
+>()("ReplyNotAllowed", { message: Schema.String }) {}
 
 /**
  * The answer to sending a message: the saved message (the one saved before,

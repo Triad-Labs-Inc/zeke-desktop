@@ -16,6 +16,7 @@ import {
   messagesBeforePath,
   MessageSent,
   NotSignedIn,
+  ReplyNotAllowed,
   SignInUnavailable,
   threadRepliesPath,
   Workspace,
@@ -862,7 +863,7 @@ describe("the text of a message", () => {
           yield* expectJson(
             yield* working(path, reply(sentReply.message.id)),
             403,
-            WorkspaceActionNotAllowed,
+            ReplyNotAllowed,
           );
           yield* expectJson(yield* working(path, reply(crypto.randomUUID())), 404, MessageNotFound);
           const thread = yield* working(threadRepliesPath(team.workspaceId, generalId, parentId), {

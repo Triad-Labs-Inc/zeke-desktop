@@ -50,7 +50,7 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * carries its thread's summary and every reply its mark with the parent's
  * summary now; `…/messages/<id>/replies` answers a thread's page; a reply
  * to an unknown message is 404 `MessageNotFound`, to a reply or a history
- * line 403.
+ * line 403 `ReplyNotAllowed`.
  */
 
 /** A message on the fake server. */
@@ -438,10 +438,7 @@ export const installMessageRoutes = (
         return json(404, { _tag: "MessageNotFound", message: "No such message." });
       }
       if (parent !== null && (parent.parent !== null || parent.event !== null)) {
-        return json(403, {
-          _tag: "WorkspaceActionNotAllowed",
-          message: "You can't reply to this message.",
-        });
+        return json(403, { _tag: "ReplyNotAllowed", message: "You cannot reply to this message." });
       }
     }
     const saved =

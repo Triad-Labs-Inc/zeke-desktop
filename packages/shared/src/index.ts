@@ -75,6 +75,7 @@ export {
   MessageSent,
   MessageReply,
   MessageText,
+  ReplyNotAllowed,
   SendMessageRequest,
   threadExcerptLength,
   ThreadPage,

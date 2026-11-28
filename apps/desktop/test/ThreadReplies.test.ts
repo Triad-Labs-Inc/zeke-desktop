@@ -194,7 +194,7 @@ describe("Replies written offline", () => {
         const toReply = refused.channel?.thread?.unsent[0];
         assert.strictEqual(toReply?.text, "To a reply");
         assert.isTrue(toReply?.canDelete);
-        assert.strictEqual(toReply?.problem, problemSentences["not-in-channel"]);
+        assert.strictEqual(toReply?.problem, problemSentences["cannot-reply"]);
         // The channel is not gone for it: no notice, nothing in "Messages not sent".
         assert.isNull(refused.notice);
         assert.deepStrictEqual(refused.goneUnsent, []);

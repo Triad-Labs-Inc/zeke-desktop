@@ -2,6 +2,7 @@ import type { GoneUnsentView } from "@zeke/shared";
 import { placeOfRememberedName } from "@zeke/shared/conversationTitles";
 import { goneDeleteBatch, messagesCount } from "@zeke/shared/unsentMessages";
 import { useId, useState } from "react";
+import { withExcerpt } from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { MessageText } from "./message-text.tsx";
 import {
@@ -80,6 +81,7 @@ export function deleteBatchesOf(
  * show in no channel (`goneUnsent` in the messages view): those Zeke could
  * not send because their channel or workspace is gone for them, and those
  * refused in a conversation they hid, which say why and offer Try again.
+ * A reply says so, with the start of the message it answered.
  * Grouped by workspace and channel, each with Delete, and Delete all,
  * which asks once more in an alert dialog, like every other destructive
  * confirmation. Their text can be selected and copied by hand (the window
@@ -238,6 +240,11 @@ function NotSentRow({
   return (
     <li className="flex items-start gap-3 py-2">
       <div className="min-w-0 flex-1">
+        {row.reply === null ? null : (
+          <p className="text-xs/[18px] text-muted-foreground wrap-anywhere">
+            {withExcerpt("A reply in a thread", row.reply.parentExcerpt)}
+          </p>
+        )}
         <div id={textId} className="select-text">
           <MessageText text={row.text} onOpenLink={onOpenLink} />
         </div>

@@ -44,11 +44,20 @@ export type UnsentStatus = "waiting" | "not-sent";
  * - `thread-gone`: 404 `MessageNotFound` to a reply: the server finds no
  *   message of that channel to reply to. Only that reply is refused; the
  *   channel is not gone.
+ * - `cannot-reply`: 403 `ReplyNotAllowed` to a reply: the message it
+ *   replies to is itself a reply, or a history line, which have no thread.
  *
  * An older app reads a problem it does not know as `not-done`.
  */
 export type UnsentProblem =
-  "not-in-channel" | "invalid" | "gone" | "was-gone" | "not-done" | "person-left" | "thread-gone";
+  | "not-in-channel"
+  | "invalid"
+  | "gone"
+  | "was-gone"
+  | "not-done"
+  | "person-left"
+  | "thread-gone"
+  | "cannot-reply";
 
 export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "not-in-channel",
@@ -58,6 +67,7 @@ export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "not-done",
   "person-left",
   "thread-gone",
+  "cannot-reply",
 ];
 
 /**

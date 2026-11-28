@@ -5,6 +5,7 @@ import {
   InvalidWorkspaceRequest,
   MemberNotFound,
   MessageNotFound,
+  ReplyNotAllowed,
   NotSignedIn,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
@@ -88,6 +89,11 @@ describe("classifySendFailure", () => {
       "a 404 for a reply whose parent the server does not find, which says nothing of the channel",
       new MessageNotFound({ message: "" }),
       { kind: "refused", problem: "thread-gone", gone: undefined },
+    ],
+    [
+      "a 403 for a reply to a message that cannot have a thread",
+      new ReplyNotAllowed({ message: "" }),
+      { kind: "refused", problem: "cannot-reply", gone: undefined },
     ],
     [
       "a 403 for a one-to-one whose other person left",

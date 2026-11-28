@@ -58,6 +58,7 @@ import {
   publicChannelsPath,
   type RefusalTag,
   refusalStatuses,
+  ReplyNotAllowed,
   RenameChannelRequest,
   SendMessageRequest,
   signOutPath,
@@ -78,7 +79,21 @@ import {
 } from "@zeke/shared";
 import { Context, type DateTime, Effect, Layer, Schema } from "effect";
 import type { SignInCodeContents } from "./accounts/signInCode.ts";
-import { isRefusalStatus, refusalTagOf, withSentence } from "./serverRefusals.ts";
+import {
+  cannotReply,
+  invalidRequest,
+  isRefusalStatus,
+  nameTaken,
+  noSuchChannel,
+  noSuchInvite,
+  noSuchMember,
+  noSuchMessage,
+  noSuchWorkspace,
+  notAllowedOrInvalid,
+  personGone,
+  refusalTagOf,
+  withSentence,
+} from "./serverRefusals.ts";
 
 /**
  * The server calls the main process makes for accounts, their workspaces,
@@ -201,7 +216,8 @@ export type ChannelsCallFailure =
  * one-to-one whose other person left, which only a send answers, and a
  * reply whose parent is not a message of the channel.
  */
-export type SendMessageFailure = ChannelsCallFailure | ConversationPersonGone | MessageNotFound;
+export type SendMessageFailure =
+  ChannelsCallFailure | ConversationPersonGone | MessageNotFound | ReplyNotAllowed;
 
 /**
  * Every way reading a thread can fail: a channel call's failures, and a
@@ -564,31 +580,6 @@ const bodylessJsonRequest = (
 });
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
-
-/**
- * Our server's refusals, one value each. A call lists the ones its route
- * can answer, and a refusal fails with the one whose tag is in its body
- * (see `failureFor`).
- */
-// Without the server's sentence: see `refusalSentence` in `serverRefusals.ts`.
-const notAllowed = new WorkspaceActionNotAllowed({ message: "" });
-const invalidRequest = new InvalidWorkspaceRequest({ message: "Not a valid request." });
-const noSuchWorkspace = new WorkspaceNotFound({ message: "No such workspace." });
-const noSuchMember = new MemberNotFound({ message: "No such member." });
-const noSuchInvite = new InviteNotFound({ message: "No such invite." });
-const noSuchChannel = new ChannelNotFound({ message: "No such channel." });
-
-/** Only a send answers it: the other person of a one-to-one left the workspace. */
-const personGone = new ConversationPersonGone({ message: "This person left." });
-
-/** Only a reply's send and a thread's read answer it: no such message to reply to. */
-const noSuchMessage = new MessageNotFound({ message: "No such message." });
-
-/** Only creating and renaming a channel answer it: another channel has the name. */
-const nameTaken = new ChannelNameTaken({ message: "Another channel has this name." });
-
-/** What every route under a workspace can refuse with: a role that may not, or a bad request. */
-const notAllowedOrInvalid = [notAllowed, invalidRequest] as const;
 
 const unexpectedAnswer = new ServerUnreachable({ reason: "unexpected-answer" });
 
@@ -1009,7 +1000,7 @@ const makeServerApi = ({
         return yield* sendReadingRefusals(
           channelMessagesPath(workspaceId, channelId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace, noSuchChannel, personGone, noSuchMessage],
+          [noSuchWorkspace, noSuchChannel, personGone, noSuchMessage, cannotReply],
           decodeMessageSent,
         );
       }),

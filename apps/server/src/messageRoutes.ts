@@ -35,7 +35,7 @@ import { tellMessageSent } from "./tellRooms.ts";
  *   a written one: other fields in the body are ignored, so no request can
  *   write a conversation's history line. A parent that is not a message of
  *   this channel is the one 404 `MessageNotFound`; a parent that is a
- *   reply or a history line is 403.
+ *   reply or a history line is 403 `ReplyNotAllowed`.
  * - `GET messages` and `GET messages?before=<sequence>`, and
  *   `GET messages?after=<sequence>`, each with an optional `limit`: answer
  *   a `MessagePage`. The first two hold main-list messages only (no plain

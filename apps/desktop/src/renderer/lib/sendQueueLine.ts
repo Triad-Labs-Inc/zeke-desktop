@@ -39,7 +39,11 @@ export function sendQueueLine(
   if (channel === undefined) {
     return null;
   }
-  const here = channel.unsent.filter((row) => row.status !== "not-sent").length;
+  // Replies count too, each once, from its thread's count: the main
+  // list's unsent rows also hold those sent with "Also send to".
+  const here =
+    channel.unsent.filter((row) => row.reply === null && row.status !== "not-sent").length +
+    channel.unsentReplies.reduce((total, count) => total + count.waiting, 0);
   if (!channel.savedOnComputer && channel.sendQueueStatus === "reading") {
     return {
       kind: "not-saved",

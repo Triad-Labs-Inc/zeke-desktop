@@ -1,0 +1,343 @@
+import type { ChannelMessagesViewEncoded } from "@zeke/shared";
+import { XIcon } from "lucide-react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { alsoSendLabel, isConversation, placeName } from "../lib/conversations.ts";
+import type { SendQueueLine } from "../lib/sendQueueLine.ts";
+import { repliesCount } from "../lib/threads.ts";
+import type { ChannelEntry } from "../lib/useChannels.ts";
+import { useListScroll } from "../lib/useListScroll.ts";
+import { type MessagesController, useMessageActions } from "../lib/useMessages.ts";
+import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { MessageComposer } from "./message-composer.tsx";
+import {
+  CouldNotLoadMessages,
+  MessageRows,
+  OlderMessages,
+  offersNoThread,
+  UnsentRows,
+} from "./message-rows.tsx";
+import { Button } from "./ui/button.tsx";
+import { Checkbox } from "./ui/checkbox.tsx";
+
+type OpenThread = NonNullable<ChannelMessagesViewEncoded["thread"]>;
+
+/**
+ * The thread open beside the main list (`channel.thread` in the messages
+ * view, the only state about it; the window keeps no copy): a header
+ * saying where it is, with Close; the message the thread hangs under; how
+ * many replies it has; the replies, oldest first, drawn by the main list's
+ * own rows (`message-rows.tsx`) and scrolled by the same rule
+ * (`useListScroll`); the person's unsent replies after them, with Try
+ * again and Delete; who is typing in this thread; and its own text box
+ * (`MessageComposer` with `reply`), with "Also send to" under it, unchecked
+ * for each thread and again after each send.
+ *
+ * The page keys it by thread, so opening another starts afresh. It takes
+ * the focus when it opens (its text box, or its heading when there is
+ * none) and Escape closes it, giving the focus back to whatever opened it,
+ * or `focusWhenClosed` when that is gone. When the channel changes, the
+ * main process closes the thread and the page shows none.
+ */
+export function ThreadPanel({
+  entry,
+  channel,
+  messages,
+  thread,
+  postingBar,
+  queueLine,
+  typing,
+  focusWhenClosed,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry;
+  messages: MessagesController;
+  thread: OpenThread;
+  /**
+   * What stands in place of the text box when the person cannot post
+   * here ("Join to post"), as under the main list; `null` when they can.
+   */
+  postingBar: ReactNode;
+  /** The send queue's line, the same as the channel's box shows (`sendQueueLine`). */
+  queueLine: SendQueueLine | null;
+  /** "Ada is typing…" in this thread, or `null`. */
+  typing: string | null;
+  focusWhenClosed: () => HTMLElement | null;
+}) {
+  const titleId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  // What had the focus when the panel opened: the button that opened it.
+  const [opener] = useState(() => document.activeElement);
+  const [alsoInChannel, setAlsoInChannel] = useState(false);
+  const { parent } = thread;
+  const canReply = parent !== null && thread.status !== "not-found";
+  const hasTextBox = canReply && postingBar === null;
+
+  // The text box takes the focus by itself (`autoFocus`); without one
+  // when the panel opens, the heading does. Decided once: a text box that
+  // appears later (the thread loaded) takes it itself.
+  const [focusHeading] = useState(!hasTextBox);
+  useEffect(() => {
+    if (focusHeading) {
+      heading.current?.focus();
+    }
+  }, [focusHeading]);
+
+  const close = () => {
+    const back =
+      opener instanceof HTMLElement && opener.isConnected && opener !== document.body
+        ? opener
+        : focusWhenClosed();
+    back?.focus();
+    return messages.act(() =>
+      window.zeke.closeThread(entry.accountId, entry.workspace.id, channel.id),
+    );
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    // Escape while an input method composes a word cancels the word only.
+    if (event.key !== "Escape" || event.nativeEvent.isComposing) {
+      return;
+    }
+    event.preventDefault();
+    void close();
+  };
+
+  return (
+    <aside
+      aria-labelledby={titleId}
+      onKeyDown={onKeyDown}
+      // A fixed width, but never more than 45% of the page, so the main
+      // list keeps the rest at a narrow window.
+      className="flex w-[min(400px,45%)] shrink-0 flex-col border-l bg-background"
+    >
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4">
+        <h2
+          id={titleId}
+          ref={heading}
+          tabIndex={-1}
+          className="font-display text-base/5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
+          Thread
+        </h2>
+        <span className="min-w-0 flex-1 truncate text-[13px]/5 text-muted-foreground">
+          {placeName(channel, entry.accountId)}
+        </span>
+        <Button variant="ghost" size="icon" aria-label="Close thread" onClick={close}>
+          <XIcon aria-hidden="true" />
+        </Button>
+      </header>
+      <ThreadBody
+        entry={entry}
+        channel={channel}
+        messages={messages}
+        thread={thread}
+        queueLine={queueLine}
+        onClose={close}
+      />
+      {!canReply
+        ? null
+        : (postingBar ?? (
+            <MessageComposer
+              entry={entry}
+              channel={channel}
+              messages={messages}
+              label="Reply in thread"
+              placeholder="Reply…"
+              reply={{ parentMessageId: thread.parentMessageId, alsoInChannel }}
+              autoFocus
+              typing={typing}
+              queueLine={queueLine}
+              onQueued={() => setAlsoInChannel(false)}
+              footer={
+                <label className="flex w-fit items-center gap-2 text-[13px]/5 text-muted-foreground">
+                  <Checkbox
+                    checked={alsoInChannel}
+                    onCheckedChange={(next) => setAlsoInChannel(next === true)}
+                  />
+                  {alsoSendLabel(channel)}
+                </label>
+              }
+            />
+          ))}
+    </aside>
+  );
+}
+
+/** What the panel shows between its header and its text box, by the thread's status. */
+function ThreadBody({
+  entry,
+  channel,
+  messages,
+  thread,
+  queueLine,
+  onClose,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry;
+  messages: MessagesController;
+  thread: OpenThread;
+  queueLine: SendQueueLine | null;
+  onClose: () => Promise<unknown>;
+}) {
+  if (thread.status === "not-found") {
+    return (
+      <Centered>
+        <p>
+          This thread is not in{" "}
+          <span className="wrap-anywhere">{placeName(channel, entry.accountId)}</span>.
+        </p>
+        <Button variant="outline" onClick={onClose}>
+          Close thread
+        </Button>
+      </Centered>
+    );
+  }
+  if (thread.parent === null && thread.status === "unreachable") {
+    return (
+      <Centered>
+        <p role="alert">
+          This thread is not on this computer yet, and Zeke could not reach the server to load it.
+        </p>
+        <Button
+          variant="outline"
+          pendingAnnouncement="Loading"
+          onClick={() => messages.act(() => window.zeke.refreshMessages())}
+        >
+          Try again
+        </Button>
+      </Centered>
+    );
+  }
+  if (thread.parent === null) {
+    return (
+      <Centered>
+        <p role="status" className="text-muted-foreground">
+          Loading the thread…
+        </p>
+      </Centered>
+    );
+  }
+  return (
+    <ThreadReplies
+      entry={entry}
+      channel={channel}
+      messages={messages}
+      thread={thread}
+      parent={thread.parent}
+      offlineLineShown={queueLine?.kind === "offline"}
+    />
+  );
+}
+
+function Centered({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-6 text-center">
+      {children}
+    </div>
+  );
+}
+
+/**
+ * The message the thread hangs under and its replies, in a scrolling
+ * region: it opens at the newest reply, keeps its place when older
+ * replies load, and goes to the bottom for the person's own new reply, as
+ * the main list does (`useListScroll`).
+ */
+function ThreadReplies({
+  entry,
+  channel,
+  messages,
+  thread,
+  parent,
+  offlineLineShown,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry;
+  messages: MessagesController;
+  thread: OpenThread;
+  parent: NonNullable<OpenThread["parent"]>;
+  /** The text box's line says the app is offline: it stands in for the "may be missing" line. */
+  offlineLineShown: boolean;
+}) {
+  const actions = useMessageActions(messages, entry, channel);
+  const loadOlder = () =>
+    messages.act(() =>
+      window.zeke.loadOlderReplies(
+        entry.accountId,
+        entry.workspace.id,
+        channel.id,
+        thread.parentMessageId,
+      ),
+    );
+  const last = thread.replies.at(-1);
+  const lastUnsent = thread.unsent.at(-1);
+  const { scroller, content, onScroll } = useListScroll({
+    messages: thread.replies,
+    lastId: lastUnsent?.clientMessageId ?? last?.id,
+    lastIsOwn: lastUnsent !== undefined || (last?.isOwn ?? false),
+    older: { hasOlder: thread.hasOlder, status: thread.olderStatus, load: loadOlder },
+  });
+  const replyCount = parent.thread?.replyCount ?? 0;
+
+  return (
+    <section
+      ref={scroller}
+      onScroll={onScroll}
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto [overflow-anchor:none]"
+    >
+      <div ref={content} className="pb-4">
+        <ol>
+          <MessageRows
+            messages={[parent]}
+            viewerId={entry.accountId}
+            threadOf={offersNoThread}
+            onOpenLink={messages.openLink}
+            onOpenThread={actions.openThread}
+          />
+        </ol>
+        {replyCount === 0 ? null : (
+          <p className="flex items-center gap-3 px-6 pt-4 text-xs/[18px] text-muted-foreground">
+            {repliesCount(replyCount)}
+            <span aria-hidden="true" className="h-px flex-1 bg-muted" />
+          </p>
+        )}
+        <OlderMessages
+          hasOlder={thread.hasOlder}
+          olderStatus={thread.olderStatus}
+          noun="replies"
+          start={null}
+          onLoad={loadOlder}
+        />
+        {thread.status === "loading" && thread.replies.length === 0 && replyCount > 0 ? (
+          <p role="status" className="px-6 pt-2 text-muted-foreground">
+            Loading the replies…
+          </p>
+        ) : null}
+        <ol aria-label="Replies">
+          <MessageRows
+            messages={thread.replies}
+            viewerId={entry.accountId}
+            threadOf={offersNoThread}
+            onOpenLink={messages.openLink}
+            onOpenThread={actions.openThread}
+          />
+          <UnsentRows
+            rows={thread.unsent}
+            marksReplies={false}
+            onRetry={actions.retryUnsent}
+            onDelete={actions.deleteUnsent}
+            onOpenLink={messages.openLink}
+            onOpenThread={actions.openThread}
+          />
+        </ol>
+        {thread.status === "unreachable" && !offlineLineShown ? (
+          <CouldNotLoadMessages
+            messages={messages}
+            inConversation={isConversation(channel)}
+            quiet
+          />
+        ) : null}
+      </div>
+    </section>
+  );
+}

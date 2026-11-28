@@ -24,6 +24,14 @@
 /** The longest message, in UTF-16 code units. */
 export const messageMaxLength = 10_000;
 
+/**
+ * How many characters of a parent's text a reply carries
+ * (`MessageReply.parentExcerpt`). The server cuts by code points, so an
+ * excerpt never ends in half a surrogate pair, and the window counts the
+ * same way to tell whether an excerpt was cut.
+ */
+export const threadExcerptLength = 80;
+
 /** Why a text cannot be sent: see the top of this file. */
 export type MessageTextProblem = "empty" | "too-long" | "not-storable";
 

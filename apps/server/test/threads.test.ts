@@ -13,6 +13,7 @@ import {
   messagesBeforePath,
   MessageSent,
   OpenedConversation,
+  ReplyNotAllowed,
   ThreadPage,
   threadRepliesPath,
   WorkspaceActionNotAllowed,
@@ -235,7 +236,7 @@ describe("sending a reply", () => {
   );
 
   it.live(
-    "answers one 404 body for a parent elsewhere or nowhere, and 403 for a reply or a viewer",
+    "answers one 404 body for a parent elsewhere or nowhere, 403 ReplyNotAllowed for a reply or a history line, and join first to a viewer",
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
@@ -300,13 +301,54 @@ describe("sending a reply", () => {
             text: "reply",
             parentMessageId: parent.message.id,
           });
-          yield* expectJson(
+          const deeper = yield* expectJson(
             yield* sendRaw(team, team.linus, generalId, {
               text: "deeper",
               parentMessageId: reply.message.id,
             }),
             403,
-            WorkspaceActionNotAllowed,
+            ReplyNotAllowed,
+          );
+          assert.strictEqual(deeper.message, "You cannot reply to this message.");
+          // A reply to a history line.
+          const opened = yield* expectJson(
+            yield* team.fetch(
+              conversationsPath(team.workspaceId),
+              jsonRequest("POST", team.linus.token, { userIds: [team.grace.user.id] }),
+            ),
+            200,
+            OpenedConversation,
+          );
+          yield* send(team, team.linus, opened.conversation.id, { text: "hello" });
+          yield* expectJson(
+            yield* team.fetch(
+              conversationPeoplePath(team.workspaceId, opened.conversation.id),
+              jsonRequest("POST", team.linus.token, {
+                userIds: [team.ada.user.id],
+                history: "none",
+              }),
+            ),
+            200,
+            OpenedConversation,
+          );
+          const feed = yield* expectJson(
+            yield* read(
+              team,
+              team.linus,
+              messagesAfterPath(team.workspaceId, opened.conversation.id, { after: 1 }),
+            ),
+            200,
+            MessagePage,
+          );
+          const line = feed.messages[0];
+          assert.isNotNull(line?.event);
+          yield* expectJson(
+            yield* sendRaw(team, team.linus, opened.conversation.id, {
+              text: "reply",
+              parentMessageId: line?.id ?? "",
+            }),
+            403,
+            ReplyNotAllowed,
           );
           // Linus only views #news: he reads its thread but cannot reply.
           yield* expectJson(
@@ -327,6 +369,21 @@ describe("sending a reply", () => {
             WorkspaceActionNotAllowed,
           );
           assert.include(refused.message, "Join this channel");
+          // Joining first is checked before the parent: a viewer replying to
+          // a reply is still told to join.
+          const newsReply = yield* send(team, team.ada, news.id, {
+            text: "reply",
+            parentMessageId: newsMessage.message.id,
+          });
+          const refusedDeeper = yield* expectJson(
+            yield* sendRaw(team, team.linus, news.id, {
+              text: "deeper",
+              parentMessageId: newsReply.message.id,
+            }),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          assert.include(refusedDeeper.message, "Join this channel");
         }),
       ),
     timeout,

@@ -1218,16 +1218,34 @@ describe("ServerApi message calls", () => {
   );
 
   it.effect(
-    "read MessageNotFound by its tag, for a send and a thread, and a 404 page as unexpected",
+    "read MessageNotFound and ReplyNotAllowed by their tags, and a 404 page as unexpected",
     () =>
       Effect.gen(function* () {
         const { server, token, id, design } = messagesServer();
         const missing = "00000000-0000-4000-8000-00000000ffff";
         const refused = yield* withFetch(server.fetch, (api) =>
+          Effect.gen(function* () {
+            const [parent] = (yield* api.listMessagesBefore(token, id, design.id, {})).messages;
+            const reply = yield* api.sendMessage(token, id, design.id, {
+              clientMessageId,
+              text: "A reply",
+              parentMessageId: parent?.id ?? "",
+            });
+            return yield* api
+              .sendMessage(token, id, design.id, {
+                clientMessageId: "7b6a5948-3726-4154-8a3b-2c1d0e9f8a7c",
+                text: "To a reply",
+                parentMessageId: reply.message.id,
+              })
+              .pipe(Effect.flip);
+          }),
+        );
+        assert.deepInclude(refused, { _tag: "ReplyNotAllowed" });
+        const missingRefused = yield* withFetch(server.fetch, (api) =>
           Effect.all([
             api
               .sendMessage(token, id, design.id, {
-                clientMessageId,
+                clientMessageId: "7b6a5948-3726-4154-8a3b-2c1d0e9f8a7d",
                 text: "To nothing",
                 parentMessageId: missing,
               })
@@ -1236,7 +1254,7 @@ describe("ServerApi message calls", () => {
           ]),
         );
         assert.deepStrictEqual(
-          refused.map((failure) => failure.name),
+          missingRefused.map((failure) => failure.name),
           ["MessageNotFound", "MessageNotFound"],
         );
         const page = yield* withFetch(answeringPage(404), (api) =>

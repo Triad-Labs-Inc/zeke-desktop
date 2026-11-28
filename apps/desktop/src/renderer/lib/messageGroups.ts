@@ -110,3 +110,23 @@ export function dayLabel(date: Date, now: Date): string {
 export function formatTime(iso: string): string {
   return formatFor("time", { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
 }
+
+/**
+ * When something happened, short, for a line that says so: the time
+ * ("14:05") on the day of `now`, "yesterday at 14:05" the day before,
+ * else the day ("23 Nov"), with the year when it is not this year.
+ */
+export function shortWhen(iso: string, now: Date): string {
+  const date = new Date(iso);
+  const day = dayNumber(date);
+  if (day === dayNumber(now)) {
+    return formatTime(iso);
+  }
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (day === dayNumber(yesterday)) {
+    return `yesterday at ${formatTime(iso)}`;
+  }
+  return date.getFullYear() === now.getFullYear()
+    ? formatFor("short-day", { day: "numeric", month: "short" }).format(date)
+    : formatFor("short-day-year", { day: "numeric", month: "short", year: "numeric" }).format(date);
+}

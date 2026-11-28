@@ -17,6 +17,7 @@ import {
   type ChannelNotFound,
   ConversationPersonGone,
   MessageNotFound,
+  ReplyNotAllowed,
   WorkspaceActionNotAllowed,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
@@ -54,7 +55,7 @@ const messageNotFound = new MessageNotFound({
 });
 
 /** The answer to a reply whose parent is itself a reply, or a history line. */
-const cannotReply = new WorkspaceActionNotAllowed({
+const cannotReply = new ReplyNotAllowed({
   message: "You cannot reply to this message.",
 });
 
@@ -77,7 +78,7 @@ export class Messages extends Context.Service<
      * other person left the workspace 403 `ConversationPersonGone`. A reply
      * whose parent is not a message of this channel gets 404
      * {@link messageNotFound}, and one whose parent is a reply or a history
-     * line 403 `WorkspaceActionNotAllowed`.
+     * line 403 `ReplyNotAllowed`, both after the "join first" check.
      */
     readonly send: (
       access: ChannelAccess,
@@ -86,7 +87,10 @@ export class Messages extends Context.Service<
         readonly text: string;
         readonly reply: ReplyTo | null;
       },
-    ) => Effect.Effect<SentMessage, ChannelWriteFailure | ConversationPersonGone | MessageNotFound>;
+    ) => Effect.Effect<
+      SentMessage,
+      ChannelWriteFailure | ConversationPersonGone | MessageNotFound | ReplyNotAllowed
+    >;
 
     /** The page just before sequence `before`, or the newest page. */
     readonly listBefore: (

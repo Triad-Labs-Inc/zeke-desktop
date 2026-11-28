@@ -6,6 +6,7 @@ import {
   messageMaxLength,
   MessageNotFound,
   NotSignedIn,
+  ReplyNotAllowed,
   type SendQueueStatus,
   type QueueFullView,
   type GoneUnsentView,
@@ -197,7 +198,8 @@ export type SendFailureOutcome =
  * its own refusal (`ConversationPersonGone`); a `WorkspaceActionNotAllowed`
  * is a channel the person must join to post in; a reply whose parent the
  * server does not find has its own (`MessageNotFound`), which says
- * nothing of the channel or the workspace.
+ * nothing of the channel or the workspace, and so does a reply to a
+ * message that cannot have a thread (`ReplyNotAllowed`).
  */
 export const classifySendFailure = (failure: SendMessageFailure): SendFailureOutcome => {
   if (failure instanceof ServerUnreachable) {
@@ -218,6 +220,9 @@ export const classifySendFailure = (failure: SendMessageFailure): SendFailureOut
   }
   if (failure instanceof MessageNotFound) {
     return { kind: "refused", problem: "thread-gone", gone: undefined };
+  }
+  if (failure instanceof ReplyNotAllowed) {
+    return { kind: "refused", problem: "cannot-reply", gone: undefined };
   }
   if (failure instanceof InvalidWorkspaceRequest) {
     return { kind: "refused", problem: "invalid", gone: undefined };
@@ -300,6 +305,7 @@ export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
   "not-done": "Zeke could not send it.",
   "person-left": "This person is no longer in the workspace.",
   "thread-gone": "The message this replies to is not in this channel.",
+  "cannot-reply": "This message can't be replied to.",
 };
 
 /** Why `entry` was not sent, on its row: as `problemSentences`, in a conversation's words. */

@@ -129,7 +129,11 @@ A pnpm workspace run by Turborepo.
   cache benchmark (see Commands).
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
-  from them. See "The window's components and tokens" below.
+  from them. See "The window's components and tokens" below. The messages
+  are `message-list.tsx` (the main list), `thread-panel.tsx` (the open
+  thread) and `message-rows.tsx`, the rows both draw;
+  `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
+  words about threads.
 - `docker-compose.yml`: the local Postgres, on `127.0.0.1:54320`.
 - `apps/server`: the Cloudflare Worker. `src/Server.ts` declares it for the
   Stack; tests call its handlers without Cloudflare. `src/Auth.ts` is the
@@ -464,7 +468,9 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 - A parent that is not a message of this channel (another channel's,
   another workspace's, none, and for the thread route a reply or a
   history line too) is one 404 `MessageNotFound` with one body
-  (`messageNotFound` in `Messages.ts`). Never tell them apart.
+  (`messageNotFound` in `Messages.ts`). Never tell them apart. A reply
+  to a reply or a history line is 403 `ReplyNotAllowed`, checked after
+  the "join first" 403 for someone only viewing the channel.
 - The newest and `before` pages hold main-list rows only (no plain
   replies), through the partial index `messages_main_list_idx`: every
   such query must repeat its condition through `isMainListRow` in
@@ -821,7 +827,7 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
 - The window shows the two apart: every list of channels in it goes
   through `ordinaryChannels` (`renderer/lib/conversations.ts`), and words
   about either through `placeName` there. A history line is drawn by
-  `HistoryLine` in `message-list.tsx`, never as a person's message, and
+  `HistoryLine` in `message-rows.tsx`, never as a person's message, and
   breaks message grouping (`messageGroups.ts`). The window offers
   "Message" only for people in `candidates`; the server still decides.
 
@@ -871,8 +877,16 @@ explained in the file named:
   `test/Messages.test.ts` and `test/Threads.test.ts` check the captured
   logs.
 - Message text reaches the page only through `MessageText`, never as
-  HTML; rows are `memo` components of plain values, with no virtual list
-  (`message-list.tsx`).
+  HTML, and a parent's excerpt only as a text node (`withExcerpt` in
+  `renderer/lib/threads.ts`); rows are `memo` components of plain values,
+  with no virtual list (`message-rows.tsx`).
+- The window keeps no state about the open thread: the panel draws
+  `channel.thread` and is keyed by it, so the checkbox and the text box
+  start afresh per thread, and a view about another channel shows none.
+  The main list and the panel draw the same rows (`message-rows.tsx`);
+  what differs is passed in (`RowThread`, `noThread`), never a check of
+  which list a row is in. A thread's text box is `MessageComposer` with
+  `reply`, its draft kept apart (`draftKeyOf`).
 - A history line ("Ada added Linus") is a message with `event` set and
   empty text, with a sequence of its own: it enters through
   `addMessages` like any other. Copied history keeps each
@@ -931,7 +945,7 @@ account with an explicit state). The traps that cross files:
   is gone. Why a send was refused comes from the answer's tag alone
   (`classifySendFailure`): `ConversationPersonGone` is `person-left`,
   `MessageNotFound` is `thread-gone` (the reply's parent, never the
-  channel or the workspace).
+  channel or the workspace), `ReplyNotAllowed` is `cannot-reply`.
 - A reply is a queued message with `reply` (its parent, the parent's
   excerpt, "also send to"), in the same queue, order, caps and statuses
   as the channel's messages; it is queued only while its thread is open,
@@ -998,7 +1012,8 @@ traps:
   thread (`ThreadTyping`) is kept by its place (`TypingPlace`) apart
   from the channel's, and the view lists it per thread; its parent id is
   only what the typist's app named, so the window shows it only for the
-  thread it has open.
+  thread it has open (`threadTypers`), in that panel's line, and the
+  channel's line shows `userIds` alone.
 - Names for the typing line come from the window's views
   (`renderer/lib/typing.ts`); the main process sends user ids, and an
   account id is the person's user id.
@@ -1254,8 +1269,12 @@ surviving a power cut: tests prove only that the settings are applied.
 The desktop side of threads (the run spans, the open thread and its
 loads, replies in the send queue, layout 5 of the cache and its
 migration, thread typing in `Live`, and the IPC calls) has run only with
-the fake server, fakes for Electron and real SQLite files under Node;
-its screens are not written yet. The thread pages and replies against
+the fake server, fakes for Electron and real SQLite files under Node,
+and its screens ("Reply in thread", the line under a message, the mark
+on a reply, the panel and its text box) only in jsdom: the panel's width
+beside the list at a narrow window, hover and focus showing "Reply in
+thread", scrolling in the panel, and the dark theme are for a
+maintainer to confirm on a Mac. The thread pages and replies against
 the real server under `pnpm alchemy dev`, and the whole flow in a real
 Electron window, are for a maintainer to confirm, and so is the
 one-time migration of a large cache file to layout 5 (it builds two
