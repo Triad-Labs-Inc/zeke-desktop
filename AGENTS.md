@@ -773,9 +773,17 @@ header has the details; the traps:
   (upserts), so a channel row and its run survive every save that lists it.
 - Whatever the server says is gone leaves the cache, even when it is not
   on screen: a `ChannelNotFound` or `WorkspaceNotFound` to a load the
-  person switched away from (while its token is still the account's), and
-  a channel the latest sequences no longer list (`keepOnlyChannels`, which
-  gives way to a channel list saved since its request went out).
+  person switched away from, and a channel the latest sequences no longer
+  list (`keepOnlyChannels`). A refusal counts only while its token is
+  still the account's signed-in token, checked where it is acted on
+  (`Workspaces.workspaceGone`, `Channels`); a late `ChannelNotFound`, like
+  `keepOnlyChannels`, gives way to a channel list saved since its request
+  went out (`Cache.channelSaves`).
+- A removal that cannot be done now (busy, a full disk) is not skipped:
+  `Cache` keeps it pending in memory for the run, reads leave out what it
+  names, and every call and a backoff timer try it again. A truncation of
+  the write-ahead log that a reader held up (`busy = 1`) waits the same
+  way. Nothing pending survives a restart (`PendingRemovals` says why).
 - A send's answer never replaces a channel's cached history
   (`saveSentMessage`): alone it would leave a gap, so it waits for the
   next catch-up.
@@ -786,12 +794,17 @@ header has the details; the traps:
 - Deleted text leaves the files only after `PRAGMA wal_checkpoint(TRUNCATE)`
   (`secure_delete` covers the main file, not older pages in `-wal`):
   `Cache.ts` runs it when the chunked deletion ends, or right after a
-  removal that left nothing to delete.
+  removal that left nothing to delete, and reads its `busy` column: it
+  does not throw when it could not truncate.
 - Failures are classified (`classifyCacheFailure`): a damaged file, not a
   database, or a layout it cannot bring up to date is thrown away and
-  built again through one seam, `discardUnusableCacheFile`; busy, locked,
-  a full disk or an input/output error skips the call and keeps the file
-  (logged at most once a minute). Raise `cacheLayoutVersion` and add a
+  built again through one seam, `discardUnusableCacheFile` (if that fails
+  for a passing reason, not tried again for a minute); busy, locked, a
+  full disk or an input/output error skips the call and keeps the file
+  (logged at most once a minute). SQLite may roll a transaction back by
+  itself on such errors, so `inTransaction` rolls back only one still
+  open and always rethrows the first error: a failed `ROLLBACK` reads as
+  SQLITE_ERROR, which would delete the file. Raise `cacheLayoutVersion` and add a
   step to `migrations` for any table change. A table only this computer
   has (the next layer's send queue) is migrated, never dropped, and no
   recovery path may delete it: that seam must then move the file aside

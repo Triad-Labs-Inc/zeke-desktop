@@ -165,7 +165,7 @@ describe("selectedChannelId", () => {
       [channel("general"), channel("design")],
       [{ accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-design" }],
     );
-    expect(selectedChannelId(removeChannel(state, "id-design"))).toBe("id-general");
+    expect(selectedChannelId(removeChannel(state, "id-design")[1])).toBe("id-general");
   });
 });
 
@@ -241,32 +241,51 @@ describe("the lists", () => {
     expect(loaded.channels.map((candidate) => candidate.name)).toEqual(["general", "lounge"]);
   });
 
-  it("drops a list load that started before a channel was found gone, unless it is the first", () => {
+  it("drops a list load that started before a channel was found gone, and sends a new one", () => {
     const state = loadedWith([channel("general"), channel("plans")]);
     const [refresh, refreshing] = startLoad(state);
-    const gone = removeChannel(refreshing, "id-plans");
+    const [, gone] = removeChannel(refreshing, "id-plans");
     const late = finishLoad(gone, refresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general"), channel("plans")],
     });
     expect(late.channels.map((candidate) => candidate.name)).toEqual(["general"]);
+    // No load out, no new one.
+    const [none] = removeChannel(state, "id-plans");
+    expect(none).toBeUndefined();
+  });
 
-    const [first, loading] = followSelection(noChannels([]), engine, []);
-    const firstAnswer = finishLoad(removeChannel(loading, "id-plans"), first?.load ?? 0, {
+  it("does not let the first load of a workspace opened from the cache bring a gone channel back", () => {
+    // Opened from the cache: the list is loading, and its first load is
+    // out. That load was answered just before the person lost "plans",
+    // which a messages call then finds gone.
+    const cached = [channel("general"), channel("plans")];
+    const [first, loading] = followSelection(noChannels([]), engine, cached);
+    expect(loading.status).toBe("loading");
+    const [fresh, gone] = removeChannel(loading, "id-plans");
+    const stale = finishLoad(gone, first?.load ?? 0, { kind: "loaded", list: cached });
+    expect(stale.channels.map((candidate) => candidate.name)).toEqual(["general"]);
+    expect(stale.status).toBe("loading");
+    // The new load, sent after the refusal, marks the list loaded.
+    expect(fresh).toBeDefined();
+    const answer = finishLoad(stale, fresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
     });
-    expect(firstAnswer.status).toBe("loaded");
+    expect(answer.status).toBe("loaded");
+    expect(answer.channels.map((candidate) => candidate.name)).toEqual(["general"]);
   });
 
-  it("keeps a list load out after a failed one when a channel is found gone", () => {
+  it("sends a new list load after a failed one when a channel is found gone", () => {
     const state = loadedWith([channel("general"), channel("plans")]);
     const [failedLoad, failing] = startLoad(state);
     const failed = finishLoad(failing, failedLoad?.load ?? 0, { kind: "failed" });
     expect(failed.status).toBe("unreachable");
     // "Try again" starts a load, and a channel is found gone while it is out.
     const [retry, retrying] = startLoad(failed);
-    const answer = finishLoad(removeChannel(retrying, "id-plans"), retry?.load ?? 0, {
+    const [fresh, gone] = removeChannel(retrying, "id-plans");
+    expect(finishLoad(gone, retry?.load ?? 0, { kind: "loaded", list: [] })).toBe(gone);
+    const answer = finishLoad(gone, fresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
     });
@@ -383,7 +402,7 @@ describe("viewing a channel without joining it", () => {
   });
 
   it("stops when the channel is found gone, or Browse no longer lists it", () => {
-    const gone = removeChannel(viewingLounge(), "id-lounge");
+    const [, gone] = removeChannel(viewingLounge(), "id-lounge");
     expect(gone.viewedChannel).toBeNull();
     expect(selectedChannelId(gone)).toBe("id-general");
     const unlisted = browsing(viewingLounge(), [channel("general")]);

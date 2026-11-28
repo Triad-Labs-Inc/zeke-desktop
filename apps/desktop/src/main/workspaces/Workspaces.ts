@@ -15,6 +15,7 @@ import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import {
   describeFailure,
   findSession,
+  isCurrentSession,
   isUnconfirmed,
   sessionNotices,
 } from "../accounts/accountSessions.ts";
@@ -394,8 +395,14 @@ const makeWorkspaces = Effect.gen(function* () {
 
   const workspaceGone = (session: SignedInSession, workspaceId: string) =>
     Effect.gen(function* () {
-      // Whatever the list on screen follows: the server said so about this
-      // account, through its own token.
+      // Only while the refusal's token is still the account's signed-in
+      // token, as for an answer that applies: one sent before a new
+      // sign-in must not take the workspace, or its cache, from the newer
+      // session. Then whatever the list on screen follows: the server said
+      // so about this account, through its current token.
+      if (!(yield* isCurrentSession(accounts, session))) {
+        return;
+      }
       yield* cache.forgetWorkspace(session.accountId, workspaceId);
       const started = yield* withAccounts((state, _accountsView, sessions) =>
         startLoads(
@@ -458,7 +465,8 @@ export class Workspaces extends Context.Service<
      * Takes a workspace out of `session`'s account's list at once and loads
      * that list again: the person left it, was removed, or their guest
      * access ended. The selection then moves on by itself (see
-     * `selectedWorkspace`).
+     * `selectedWorkspace`). Nothing happens, in the list or the cache,
+     * unless `session`'s token is still the account's signed-in token.
      */
     workspaceGone(session: SignedInSession, workspaceId: string): Effect.Effect<void>;
     /**

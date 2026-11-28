@@ -18,6 +18,7 @@ import {
   grace,
   holdRequests,
   makeWorld,
+  requestUrl,
   sealForTest,
   settle,
   type TestWorld,
@@ -156,6 +157,36 @@ const openChannel = (workspaceId: string, channelId: string) =>
       (view) => view.channel?.channelId === channelId && view.channel.status === "loaded",
     );
   });
+
+/**
+ * Answers the first `GET` to `requestPath` at once, as the server is now,
+ * but hands the answer to the app only when `release` is called: an
+ * answer that arrives late, older than what happened meanwhile.
+ */
+const delayAnswer = (world: TestWorld, requestPath: string) => {
+  const answering = world.server.answer;
+  const gate = Promise.withResolvers<void>();
+  let answered = false;
+  let used = false;
+  world.server.answer = async (input, init) => {
+    if (used || requestUrl(input).pathname !== requestPath || (init?.method ?? "GET") !== "GET") {
+      return answering(input, init);
+    }
+    used = true;
+    const response = await answering(input, init);
+    answered = true;
+    await gate.promise;
+    return response;
+  };
+  return { release: () => gate.resolve(), answered: () => answered };
+};
+
+/** Lets background work run for a while, for checks that something did not happen. */
+const settleMany = Effect.gen(function* () {
+  for (let round = 0; round < 20; round += 1) {
+    yield* settle;
+  }
+});
 
 describe("Opening from the cache", () => {
   it.effect("shows the rail, the channels and the messages before the server answers", () =>
@@ -664,6 +695,125 @@ describe("Answers that say something is gone", () => {
         );
         assert.notInclude(cached, removal === "channel" ? "secret" : compilers, removal);
       }
+    }),
+  );
+
+  it.effect("a channel list answered before a channel was refused does not bring it back", () =>
+    Effect.gen(function* () {
+      const { world, routes, token, engine, compilers, general, messageRoutes } = cachedWorld();
+      const compilersWorkspace = world.server.workspaces.find(
+        (candidate) => candidate.id === compilers,
+      );
+      if (compilersWorkspace === undefined) throw new Error("No workspace");
+      const compilersGeneral = routes.generalOf(compilersWorkspace);
+      const plans = routes.addChannel(engine, "plans", "private", [ada, grace], grace);
+      messageRoutes.post(plans, grace, "Plans 1");
+      const [shown, cached] = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          yield* openChannel(engine, plans.id);
+          yield* openChannel(engine, general.id);
+          yield* openChannel(compilers, compilersGeneral.id);
+          // Back to the Analytical Engine: it opens from the cache with its
+          // channel list loading. That list is answered with #plans just
+          // before Ada loses it, and arrives late.
+          const list = delayAnswer(world, `/api/workspaces/${engine}/channels`);
+          yield* (yield* Workspaces).select(ada.id, engine);
+          yield* waitForChannels(() => list.answered());
+          const channels = yield* Channels;
+          assert.strictEqual((yield* channels.view).workspace?.status, "loading");
+          // A call on #plans (a catch-up, say) is refused meanwhile.
+          plans.members.delete(ada.id);
+          yield* channels.channelGone({ accountId: ada.id, token }, engine, plans.id);
+          yield* waitForChannels(
+            (view) => view.workspace?.channels.every((channel) => channel.id !== plans.id) ?? false,
+          );
+          list.release();
+          yield* settleMany;
+          return [
+            yield* waitForChannels((view) => view.workspace?.status === "loaded"),
+            yield* cachedChannelNames(engine),
+          ] as const;
+        }),
+      );
+      assert.notInclude(channelNamesOf(shown) ?? [], "plans");
+      assert.notInclude(cached, "plans");
+      assert.include(cached, "general");
+    }),
+  );
+
+  it.effect("a refusal sent with a token from before a new sign-in changes nothing", () =>
+    Effect.gen(function* () {
+      const { world, token, engine, general } = cachedWorld();
+      const [rail, channelNames, cachedWorkspaces, cachedChannels] = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          // Ada signs in again: the old token is no longer hers here.
+          const accounts = yield* Accounts;
+          yield* accounts.startSignIn;
+          const opened = world.browser.opened.at(-1) ?? "";
+          yield* accounts.completeSignIn(contentsOf(world.server.issueCode(opened, ada)));
+          yield* waitForChannels((view) => view.workspace?.status === "loaded");
+          // Late refusals of calls sent with the old token.
+          const oldSession = { accountId: ada.id, token };
+          const channels = yield* Channels;
+          yield* channels.channelGone(oldSession, engine, general.id);
+          yield* channels.workspaceGone(oldSession, engine);
+          yield* (yield* Workspaces).workspaceGone(oldSession, engine);
+          yield* settleMany;
+          return [
+            yield* (yield* Workspaces).view,
+            channelNamesOf(yield* channels.view),
+            yield* (yield* Cache).workspaces(ada.id),
+            yield* cachedChannelNames(engine),
+          ] as const;
+        }),
+      );
+      assert.include(workspaceNamesOf(rail), "Analytical Engine");
+      assert.include(channelNames ?? [], "general");
+      assert.include(
+        cachedWorkspaces.map((workspace) => workspace.id),
+        engine,
+      );
+      assert.include(cachedChannels, "general");
+    }),
+  );
+
+  it.effect("a late channel refusal gives way to a channel list saved since it was sent", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine, general, messageRoutes } = cachedWorld();
+      const plans = routes.addChannel(engine, "plans", "private", [ada, grace], grace);
+      messageRoutes.post(plans, grace, "Plans 1");
+      const [shown, cached] = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          yield* openChannel(engine, plans.id);
+          yield* openChannel(engine, general.id);
+          // #plans opens again; its request is refused (Ada was removed for
+          // a moment), and the refusal arrives late.
+          plans.members.delete(ada.id);
+          const refusal = delayAnswer(world, messagesPath(engine, plans.id));
+          const channels = yield* Channels;
+          yield* channels.select(ada.id, engine, plans.id);
+          yield* waitForMessages(() => refusal.answered());
+          // Added back, and a channel list with #plans is saved meanwhile.
+          plans.members.add(ada.id);
+          yield* channels.select(ada.id, engine, general.id);
+          yield* waitForChannels(
+            (view) =>
+              view.workspace?.status === "loaded" &&
+              view.workspace.selectedChannelId === general.id,
+          );
+          refusal.release();
+          yield* settleMany;
+          return [channelNamesOf(yield* channels.view), yield* cachedChannelNames(engine)] as const;
+        }),
+      );
+      assert.include(shown ?? [], "plans");
+      assert.include(cached, "plans");
     }),
   );
 

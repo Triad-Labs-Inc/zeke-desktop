@@ -32,7 +32,10 @@ import { readSignInCode, type SignInCodeContents } from "../src/main/accounts/si
 export const serverAddress = "http://localhost:1337";
 export const scheme = desktopLinkScheme.development;
 
-/** An in-memory accounts file. */
+/**
+ * An in-memory accounts file. A test can set `beforeWrite` to hold the
+ * next writes until the promise it returns settles, as a slow disk would.
+ */
 export const makeMemoryFile = (contents?: string) => {
   const file = {
     contents,
@@ -41,6 +44,7 @@ export const makeMemoryFile = (contents?: string) => {
     failSetAside: false,
     writes: 0,
     setAside: [] as Array<string>,
+    beforeWrite: undefined as (() => Promise<void>) | undefined,
   };
   const layer = Layer.succeed(
     AccountFile,
@@ -52,13 +56,20 @@ export const makeMemoryFile = (contents?: string) => {
       ),
       write: (text) =>
         Effect.suspend(() => {
-          if (file.failWrite) {
-            return Effect.fail(new AccountFileFailed({ operation: "write" }));
-          }
-          file.contents = text;
-          file.writes += 1;
-          return Effect.void;
-        }),
+          const { beforeWrite } = file;
+          return beforeWrite === undefined ? Effect.void : Effect.promise(beforeWrite);
+        }).pipe(
+          Effect.andThen(
+            Effect.suspend(() => {
+              if (file.failWrite) {
+                return Effect.fail(new AccountFileFailed({ operation: "write" }));
+              }
+              file.contents = text;
+              file.writes += 1;
+              return Effect.void;
+            }),
+          ),
+        ),
       setAside: Effect.suspend(() => {
         if (file.failSetAside) {
           return Effect.fail(new AccountFileFailed({ operation: "set-aside" }));

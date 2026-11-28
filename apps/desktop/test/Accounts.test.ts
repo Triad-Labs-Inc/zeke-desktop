@@ -1,8 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, Fiber } from "effect";
+import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { Accounts, afterFailedExchange, notices } from "../src/main/accounts/Accounts.ts";
 import { type ServerChoice, serverAddressFor } from "../src/main/accounts/serverAddress.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
 import { ServerUnreachable, SignInCodeRejected } from "../src/main/ServerApi.ts";
 import {
   accountsLayer,
@@ -886,4 +887,61 @@ describe("afterFailedExchange", () => {
   ] as const)("%s", (_name, error, expired, notice, keepWaiting) => {
     assert.deepStrictEqual(afterFailedExchange(error, expired), { notice, keepWaiting });
   });
+});
+
+describe("The local cache of a sign-in", () => {
+  it.effect("is allowed after a 401 that read the store before the sign-in saved", () =>
+    Effect.gen(function* () {
+      // A cache that only records which accounts it may not build.
+      const forgotten = new Set<string>();
+      const cache = Layer.effect(
+        Cache,
+        Effect.gen(function* () {
+          const disabled = yield* Cache;
+          return Cache.of({
+            ...disabled,
+            forgetAccount: (accountId) => Effect.sync(() => forgotten.add(accountId)),
+            allowAccount: (accountId) => Effect.sync(() => forgotten.delete(accountId)),
+          });
+        }),
+      ).pipe(Layer.provide(Cache.disabled));
+      const world = makeWorld({ cache });
+      const oldToken = world.server.addSession(ada);
+      world.file.contents = JSON.stringify({
+        version: 1,
+        accounts: [{ ...ada, encryptedToken: sealForTest(oldToken) }],
+      });
+      const check = holdRequests(world, "/api/me", { count: 1 });
+      const exchange = holdRequests(world, "/api/auth/electron/token");
+      yield* Effect.gen(function* () {
+        const accounts = yield* Accounts;
+        yield* waitForView(() => check.held() === 1);
+        const signingIn = yield* Effect.forkChild(
+          accounts.completeSignIn(yield* signInAs(world, accounts, ada)),
+        );
+        yield* waitForView(() => exchange.held() === 1);
+        // The old session ends; its 401 drops the token and saves the
+        // file, which the disk holds up.
+        const disk = Promise.withResolvers<void>();
+        let writing = false;
+        world.file.beforeWrite = () => {
+          writing = true;
+          return disk.promise;
+        };
+        world.server.sessions.delete(oldToken);
+        check.release();
+        yield* waitForView(() => writing);
+        // Meanwhile the new sign-in is answered, and waits to save.
+        world.file.beforeWrite = undefined;
+        exchange.release();
+        yield* settle;
+        yield* settle;
+        disk.resolve();
+        yield* Fiber.join(signingIn);
+        yield* waitForView((view) => view.accounts[0]?.status === "signed-in");
+        yield* settle;
+      }).pipe(Effect.provide(accountsLayer(world)));
+      assert.isFalse(forgotten.has(ada.id));
+    }),
+  );
 });

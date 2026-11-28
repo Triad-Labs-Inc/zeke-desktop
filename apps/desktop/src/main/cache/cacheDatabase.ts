@@ -189,7 +189,18 @@ const decodeWorkspaces = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array
 const decodeChannels = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(Channel)));
 const decodeMessages = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(Message)));
 
-/** Runs `work` in one transaction: all of it is written, or none. */
+/**
+ * Runs `work` in one transaction: all of it is written, or none. Always
+ * throws the error that stopped it.
+ *
+ * After some failures (a full disk, an input/output error, out of memory)
+ * SQLite rolls the transaction back by itself. A `ROLLBACK` then fails
+ * with "no transaction is active", SQLITE_ERROR, which would replace the
+ * real error and make a full disk look like a damaged file, which is
+ * deleted (see {@link classifyCacheFailure}). So it rolls back only a
+ * transaction that is still open, and a failed rollback is not reported
+ * in place of the error.
+ */
 const inTransaction = <A>(database: DatabaseSync, work: () => A): A => {
   database.exec("BEGIN IMMEDIATE");
   try {
@@ -197,7 +208,14 @@ const inTransaction = <A>(database: DatabaseSync, work: () => A): A => {
     database.exec("COMMIT");
     return result;
   } catch (error) {
-    database.exec("ROLLBACK");
+    if (database.isTransaction) {
+      try {
+        database.exec("ROLLBACK");
+      } catch {
+        // `error` says what went wrong; the connection is closed or
+        // reused as it is, and SQLite ends the transaction either way.
+      }
+    }
     throw error;
   }
 };
@@ -306,14 +324,24 @@ const busyTimeoutMillis = 100;
  * index). Until then it is still in the `-wal` file, and, as for any
  * deleted file, the file system may keep the freed blocks on the disk
  * until it reuses them.
+ *
+ * `maxPageCount` is for tests only: the most pages the file may grow to,
+ * so a test can fill it as a full disk would. The app never passes it.
  */
-export const openCacheDatabase = (filePath: string) => {
+export const openCacheDatabase = (
+  filePath: string,
+  options: { readonly maxPageCount?: number | undefined } = {},
+) => {
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMillis}`);
     database.exec("PRAGMA journal_mode = WAL");
     database.exec("PRAGMA synchronous = NORMAL");
     database.exec("PRAGMA secure_delete = ON");
+    if (options.maxPageCount !== undefined) {
+      // A whole number from a test, never from outside.
+      database.exec(`PRAGMA max_page_count = ${Math.trunc(options.maxPageCount)}`);
+    }
     migrate(database);
     return makeCacheDatabase(database);
   } catch (error) {
@@ -408,6 +436,8 @@ const makeCacheDatabase = (database: DatabaseSync) => {
          (SELECT rowid FROM messages WHERE run_id = ? LIMIT ${droppedChunkSize})`,
     ),
     forgetDroppedRun: database.prepare("DELETE FROM dropped_runs WHERE run_id = ?"),
+
+    checkpoint: database.prepare("PRAGMA wal_checkpoint(TRUNCATE)"),
   };
 
   /** The channel's current run, when the channel is in the workspace's cached list. */
@@ -458,10 +488,11 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      * Copies everything written into the main file and truncates the
      * write-ahead log to nothing, so what was deleted is in none of the
      * files (see {@link openCacheDatabase}). Outside any transaction.
+     * Returns whether it did: while another connection reads the file,
+     * SQLite cannot truncate the log and answers `busy = 1` without
+     * throwing, and the caller tries again later.
      */
-    checkpoint: () => {
-      database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    },
+    checkpoint: (): boolean => numberOf(statements.checkpoint.get()?.["busy"]) === 0,
 
     /** The account's workspaces, in the server's order; empty when none are cached. */
     workspaces: (): ReadonlyArray<WorkspaceView> => decodeWorkspaces(statements.workspaces.all()),

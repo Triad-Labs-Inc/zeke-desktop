@@ -29,7 +29,8 @@ import type { ChannelKey } from "../channelKey.ts";
  *   changes nothing. An action's answer applies only while the target is
  *   still the workspace and token it was sent with (`isTarget`). An answer
  *   that changes the person's channels forgets the list's load still out,
- *   which may predate it (`setChannels`, `removeChannel`).
+ *   which may predate it (`setChannels`; `removeChannel` sends a new one
+ *   in its place).
  * - A failed load keeps the list it had and only changes the status: a
  *   failure is not "no channels".
  * - The channel on screen is computed, never stored: the channel being
@@ -406,27 +407,35 @@ export const replaceChannel = (state: ChannelsState, channel: Channel): Channels
 
 /**
  * Takes a channel the person can no longer see out of every list at once:
- * they left it, were removed from it, or it no longer exists.
+ * they were removed from it, or it no longer exists. Returns the load to
+ * start, if any.
+ *
+ * The channel list's load still out is forgotten, as in `setChannels`, so
+ * an answer sent before the channel went cannot bring it back, on screen
+ * or in the cache. Its answer was also what would have marked the list
+ * loaded (a workspace just opened from the cache is `loading`), so a new
+ * load takes its place, sent after the server refused the channel.
  */
-export const removeChannel = (state: ChannelsState, channelId: string): ChannelsState => ({
-  ...state,
-  channels: state.channels.filter((channel) => channel.id !== channelId),
-  // The load still out is forgotten, as in `setChannels`, so an answer
-  // sent before the channel went cannot bring it back. A load still out
-  // while the list is not loaded is kept, because its answer is what marks
-  // the list loaded: forgetting it would leave the list loading or
-  // unreachable.
-  load: state.status === "loaded" ? undefined : state.load,
-  people: state.people?.channelId === channelId ? null : state.people,
-  viewedChannel: state.viewedChannel?.id === channelId ? null : state.viewedChannel,
-  browse:
-    state.browse === null
-      ? null
-      : {
-          ...state.browse,
-          channels: state.browse.channels.filter((channel) => channel.id !== channelId),
-        },
-});
+export const removeChannel = (
+  state: ChannelsState,
+  channelId: string,
+): readonly [StartedChannelsLoad | undefined, ChannelsState] => {
+  const removed: ChannelsState = {
+    ...state,
+    channels: state.channels.filter((channel) => channel.id !== channelId),
+    load: undefined,
+    people: state.people?.channelId === channelId ? null : state.people,
+    viewedChannel: state.viewedChannel?.id === channelId ? null : state.viewedChannel,
+    browse:
+      state.browse === null
+        ? null
+        : {
+            ...state.browse,
+            channels: state.browse.channels.filter((channel) => channel.id !== channelId),
+          },
+  };
+  return state.load === undefined ? [undefined, removed] : startLoad(removed);
+};
 
 /**
  * Puts `channelId`'s people in place, if they are the ones on screen, and

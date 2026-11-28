@@ -12,7 +12,12 @@ import {
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession, SystemBrowser } from "../accounts/Accounts.ts";
-import { describeFailure, findSession, sessionNotices } from "../accounts/accountSessions.ts";
+import {
+  describeFailure,
+  findSession,
+  isCurrentSession as isCurrent,
+  sessionNotices,
+} from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
@@ -151,19 +156,7 @@ const makeMessages = Effect.gen(function* () {
   /** Asks `Accounts`, the one place that drops a token, to check the accounts again. */
   const checkAccountsLater = Effect.forkIn(accounts.checkAccounts, scope).pipe(Effect.asVoid);
 
-  /**
-   * Whether `session`'s token is still its account's signed-in token: an
-   * answer sent with it still speaks for the person as they are now.
-   */
-  const isCurrentSession = (session: SignedInSession) =>
-    accounts.signedInSessions.pipe(
-      Effect.map((sessions) =>
-        sessions.some(
-          (candidate) =>
-            candidate.accountId === session.accountId && candidate.token === session.token,
-        ),
-      ),
-    );
+  const isCurrentSession = (session: SignedInSession) => isCurrent(accounts, session);
 
   /**
    * What a failed call on `key`, sent with `token`, says is out of date: a
@@ -195,16 +188,23 @@ const makeMessages = Effect.gen(function* () {
    * After a failed load: logs it (`what` names the load), records the
    * failure with `finish`, and repairs what the failure says is out of
    * date. The view changes only if `finish` changed something (the load
-   * was still the latest of its kind). A workspace or channel found gone
-   * is acted on even for a load that is no longer the latest (the person
-   * switched channels while it was out), so the cache keeps nothing the
-   * server just refused; but only while the load's token is still the
-   * account's signed-in token, so a denial from before a new sign-in
-   * cannot take away access the newer session has.
+   * was still the latest of its kind).
+   *
+   * A workspace or channel found gone is acted on even for a load that is
+   * no longer the latest (the person switched channels while it was out),
+   * so the cache keeps nothing the server just refused. Only while the
+   * load's token is still the account's signed-in token (`Channels` and
+   * `Workspaces` check that too), so a denial from before a new sign-in
+   * cannot take away access the newer session has. And a channel is not
+   * taken away when its workspace's channel list was saved since the load
+   * was sent (`channelSavesBefore`): that list may be newer than the
+   * refusal (the person was added back), and the next list load settles
+   * it either way.
    */
   const loadFailed = (
     what: string,
     load: StartedMessagesLoad,
+    channelSavesBefore: number,
     failure: ChannelsCallFailure,
     finish: (current: MessagesState) => MessagesState,
   ) =>
@@ -214,11 +214,15 @@ const makeMessages = Effect.gen(function* () {
         const next = finish(current);
         return [next !== current, next] as const;
       });
-      const isGone = failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound;
-      if (
-        wasLatest ||
-        (isGone && (yield* isCurrentSession({ accountId: load.accountId, token: load.token })))
-      ) {
+      if (wasLatest) {
+        yield* repairAfter(load, load.token, failure);
+        return;
+      }
+      const lateGone =
+        failure instanceof WorkspaceNotFound ||
+        (failure instanceof ChannelNotFound &&
+          (yield* cache.channelSaves(load.accountId, load.workspaceId)) === channelSavesBefore);
+      if (lateGone && (yield* isCurrentSession({ accountId: load.accountId, token: load.token }))) {
         yield* repairAfter(load, load.token, failure);
       }
     });
@@ -234,6 +238,7 @@ const makeMessages = Effect.gen(function* () {
    */
   const loadNewest = (load: StartedMessagesLoad): Effect.Effect<boolean> =>
     Effect.gen(function* () {
+      const channelSavesBefore = yield* cache.channelSaves(load.accountId, load.workspaceId);
       const answer = yield* server
         .listMessagesBefore(load.token, load.workspaceId, load.channelId, {
           limit: messagePageSize,
@@ -246,7 +251,7 @@ const makeMessages = Effect.gen(function* () {
         );
         return true;
       }
-      yield* loadFailed("Loading messages", load, answer.failure, (current) =>
+      yield* loadFailed("Loading messages", load, channelSavesBefore, answer.failure, (current) =>
         finishNewestLoad(current, load.load, { kind: "failed" }),
       );
       return false;
@@ -259,6 +264,7 @@ const makeMessages = Effect.gen(function* () {
    */
   const loadAfter = (load: StartedCatchUp): Effect.Effect<boolean> =>
     Effect.gen(function* () {
+      const channelSavesBefore = yield* cache.channelSaves(load.accountId, load.workspaceId);
       const answer = yield* server
         .listMessagesAfter(load.token, load.workspaceId, load.channelId, {
           after: load.after,
@@ -272,8 +278,12 @@ const makeMessages = Effect.gen(function* () {
         );
         return true;
       }
-      yield* loadFailed("Catching up messages", load, answer.failure, (current) =>
-        finishCatchUp(current, load.load, { kind: "failed" }),
+      yield* loadFailed(
+        "Catching up messages",
+        load,
+        channelSavesBefore,
+        answer.failure,
+        (current) => finishCatchUp(current, load.load, { kind: "failed" }),
       );
       return false;
     });
@@ -343,8 +353,13 @@ const makeMessages = Effect.gen(function* () {
           `Loading the channels' latest messages failed: ${describeFailure(failure)}`,
         );
         if (failure instanceof WorkspaceNotFound) {
-          yield* updateState((current) => forgetWorkspace(current, session.accountId, workspaceId));
-          yield* channels.workspaceGone(session, workspaceId);
+          // Only for the session the answer speaks for, as below.
+          if (yield* isCurrentSession(session)) {
+            yield* updateState((current) =>
+              forgetWorkspace(current, session.accountId, workspaceId),
+            );
+            yield* channels.workspaceGone(session, workspaceId);
+          }
           return;
         }
         if (failure instanceof NotSignedIn) {
@@ -472,6 +487,7 @@ const makeMessages = Effect.gen(function* () {
         yield* updateState((current) => finishOlderLoad(current, started.load, { kind: "failed" }));
         return;
       }
+      const channelSavesBefore = yield* cache.channelSaves(started.accountId, workspaceId);
       const answer = yield* server
         .listMessagesBefore(token, workspaceId, channelId, {
           before: started.before,
@@ -488,6 +504,7 @@ const makeMessages = Effect.gen(function* () {
       yield* loadFailed(
         "Loading older messages",
         { ...started, token },
+        channelSavesBefore,
         answer.failure,
         (current) => finishOlderLoad(current, started.load, { kind: "failed" }),
       );

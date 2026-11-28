@@ -51,13 +51,24 @@ import {
  *
  * - A file that is damaged, not a database, or of a layout this app cannot
  *   use is thrown away and built again (`discardUnusableCacheFile`, the
- *   one recovery seam); the next loads fill it. If even that fails, the
- *   account has no cache for the rest of the run: reads find nothing and
- *   writes do nothing, and the app works as it did without a cache.
+ *   one recovery seam); the next loads fill it. If building it fails for
+ *   good, the account has no cache for the rest of the run: reads find
+ *   nothing and writes do nothing, and the app works as it did without a
+ *   cache. If it fails for a passing reason (the old file could not be
+ *   deleted), nothing is tried again for a minute, so a call does not
+ *   reopen, fail and log every time.
  * - Anything else (busy, locked, a full disk, an input/output error)
  *   skips that one call and keeps the file, which nothing says is
  *   damaged; the next call tries again. It is logged at most once a
  *   minute per account, so a failing disk does not log every write.
+ *
+ * A removal (`forgetChannel`, `forgetWorkspace`, `keepOnlyChannels`) is
+ * not skipped like that: it takes away what the person may no longer
+ * read. One that cannot be done yet is remembered for the run
+ * (`PendingRemovals`): reads leave out what it names, every call on the
+ * account's file tries it again first, and a timer tries it again, with a
+ * growing pause, until it is done. So is a truncation of the write-ahead
+ * log that another connection held up (see `checkpoint`).
  *
  * Logs are fixed sentences with at most SQLite's generic name for the
  * error (`errstr`), or the class of the error and a short system code
@@ -67,23 +78,41 @@ import {
 export interface CacheSettings {
   /** The folder that holds the files: `cache` in the run's storage folder. */
   readonly folder: string;
+  /**
+   * For tests only: the most pages a file may grow to, to fill it as a
+   * full disk would (see `openCacheDatabase`). The app leaves it unset.
+   */
+  readonly maxPageCount?: number | undefined;
 }
 
 /** An account's file as this run holds it. */
 type Connection =
   | { readonly kind: "open"; readonly database: CacheDatabase }
   /** It could not be used, nor built again; the account has no cache until the app starts again. */
-  | { readonly kind: "broken" };
+  | { readonly kind: "broken" }
+  /**
+   * It could not be used, and building it again failed for a passing
+   * reason: nothing is tried until `until` (milliseconds of the clock).
+   */
+  | { readonly kind: "paused"; readonly until: number };
 
 /**
  * How often, at most, a failure that skips calls is logged per account, in
  * milliseconds: a full or failing disk fails every write, and a log line
- * per write would flood the log.
+ * per write would flood the log. Also how long a file that could not be
+ * built again waits before the next try.
  */
 const passingLogInterval = 60_000;
 
 /** The pause between two chunks of deleting dropped messages, so other work runs between. */
 const pauseBetweenChunks = "2 millis";
+
+/**
+ * The pauses, in milliseconds, before the timer tries a pending removal
+ * again: the first, doubled after each failed try up to the last.
+ */
+const firstRetryPause = 500;
+const longestRetryPause = 60_000;
 
 /**
  * A failure as a log line may name it: SQLite's generic name for the
@@ -120,40 +149,34 @@ interface Problems {
 }
 
 /**
- * Throws the account's closed file away (`discardUnusableCacheFile`)
- * and builds a new one. Returns the connection to keep, or `undefined`
- * when building it failed for a passing reason, to try again next call.
+ * Removals of one account that could not be done yet, kept in memory for
+ * the run (see `Cache` above). Each entry leaves only once its own
+ * transaction has committed, or once the whole file is gone.
+ *
+ * What survives a restart: nothing here is written down, since the disk
+ * that failed the removal would likely fail that write too. If the disk
+ * stays broken until the app quits, the rows are still in the file at the
+ * next start and can show again offline until the first load from the
+ * server replaces them, or a removal there succeeds. That is accepted:
+ * they are what the server showed this same person, on their own
+ * computer, and the window treats the cache as a copy the server corrects.
  */
-const rebuild = (
-  folder: string,
-  accountId: string,
-  kind: Exclude<CacheFailureKind, "passing">,
-  problems: Problems,
-): Connection | undefined => {
-  const fileName = cacheFileName(accountId);
-  const built = attempt(() => {
-    discardUnusableCacheFile(folder, fileName, kind);
-    return openCacheDatabase(prepareCacheFile(folder, fileName));
-  });
-  if (built.ok) {
-    return { kind: "open", database: built.value };
-  }
-  if (classifyCacheFailure(built.error) === "passing") {
-    problems.passing = built.error;
-    return undefined;
-  }
-  problems.lines.push(
-    `The local cache could not be built (${describeCacheError(built.error)}); this account has none until Zeke starts again.`,
-  );
-  return { kind: "broken" };
-};
+interface PendingRemovals {
+  readonly workspaces: Set<string>;
+  /** Channels to take away, by workspace. */
+  readonly channels: Map<string, Set<string>>;
+  /** The only channels to keep, by workspace (`keepOnlyChannels`). */
+  readonly keepOnly: Map<string, ReadonlySet<string>>;
+  /** Removed rows may still be in the write-ahead log: truncate it. */
+  checkpoint: boolean;
+}
 
 /** The key of a workspace in `channelSaves`. */
 const channelSavesKey = (accountId: string, workspaceId: string) => `${accountId} ${workspaceId}`;
 
-const makeCache = ({ folder }: CacheSettings) =>
+const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
   Effect.gen(function* () {
-    // The background deletions run in the layer's scope.
+    // The background deletions and retries run in the layer's scope.
     const scope = yield* Effect.scope;
     const connections = new Map<string, Connection>();
     /** The accounts whose dropped messages are being deleted now. */
@@ -168,6 +191,142 @@ const makeCache = ({ folder }: CacheSettings) =>
      * was saved since its request was sent.
      */
     const channelSaves = new Map<string, number>();
+    /** Removals not done yet, by account. */
+    const pending = new Map<string, PendingRemovals>();
+    /** The accounts whose pending removals a timer is trying again. */
+    const retrying = new Set<string>();
+
+    const pendingOf = (accountId: string): PendingRemovals => {
+      const known = pending.get(accountId);
+      if (known !== undefined) {
+        return known;
+      }
+      const created: PendingRemovals = {
+        workspaces: new Set(),
+        channels: new Map(),
+        keepOnly: new Map(),
+        checkpoint: false,
+      };
+      pending.set(accountId, created);
+      return created;
+    };
+
+    const hasPending = (accountId: string) => {
+      const removals = pending.get(accountId);
+      return (
+        removals !== undefined &&
+        (removals.workspaces.size > 0 ||
+          removals.channels.size > 0 ||
+          removals.keepOnly.size > 0 ||
+          removals.checkpoint)
+      );
+    };
+
+    /** Whether a pending removal names the workspace, or the channel in it. */
+    const isHidden = (accountId: string, workspaceId: string, channelId?: string) => {
+      const removals = pending.get(accountId);
+      if (removals === undefined) {
+        return false;
+      }
+      if (removals.workspaces.has(workspaceId)) {
+        return true;
+      }
+      if (channelId === undefined) {
+        return false;
+      }
+      const kept = removals.keepOnly.get(workspaceId);
+      return (
+        removals.channels.get(workspaceId)?.has(channelId) === true ||
+        (kept !== undefined && !kept.has(channelId))
+      );
+    };
+
+    /**
+     * Does the account's pending removals, each in its own transaction,
+     * and forgets each once done. Throws at the first that fails; the
+     * rest stay pending.
+     */
+    const applyPending = (accountId: string, database: CacheDatabase) => {
+      const removals = pending.get(accountId);
+      if (removals === undefined) {
+        return;
+      }
+      // Deleting the entry being visited is safe while iterating a Set or a Map.
+      for (const workspaceId of removals.workspaces) {
+        if (database.forgetWorkspace(workspaceId)) {
+          removals.checkpoint = true;
+        }
+        removals.workspaces.delete(workspaceId);
+      }
+      for (const [workspaceId, channelIds] of removals.channels) {
+        for (const channelId of channelIds) {
+          if (database.forgetChannel(workspaceId, channelId)) {
+            removals.checkpoint = true;
+          }
+          channelIds.delete(channelId);
+        }
+        removals.channels.delete(workspaceId);
+      }
+      for (const [workspaceId, channelIds] of removals.keepOnly) {
+        if (database.keepOnlyChannels(workspaceId, Array.from(channelIds))) {
+          removals.checkpoint = true;
+        }
+        removals.keepOnly.delete(workspaceId);
+      }
+    };
+
+    /**
+     * Truncates the write-ahead log when a removal asked for it and
+     * nothing waits to be deleted (the deletion job truncates it when it
+     * ends). It stays pending while another connection holds it up.
+     */
+    const checkpointIfDue = (accountId: string, database: CacheDatabase) => {
+      const removals = pending.get(accountId);
+      if (
+        removals === undefined ||
+        !removals.checkpoint ||
+        deleting.has(accountId) ||
+        database.hasDroppedRuns()
+      ) {
+        return;
+      }
+      if (database.checkpoint()) {
+        removals.checkpoint = false;
+      }
+    };
+
+    /**
+     * Throws the account's closed file away (`discardUnusableCacheFile`)
+     * and builds a new one. Returns the connection to keep: when building
+     * it failed for a passing reason, one paused until a minute from
+     * `now`.
+     */
+    const rebuild = (
+      accountId: string,
+      kind: Exclude<CacheFailureKind, "passing">,
+      now: number,
+      problems: Problems,
+    ): Connection => {
+      const fileName = cacheFileName(accountId);
+      const built = attempt(() => {
+        discardUnusableCacheFile(folder, fileName, kind);
+        return openCacheDatabase(prepareCacheFile(folder, fileName), { maxPageCount });
+      });
+      if (built.ok) {
+        // A new, empty file: nothing is left to remove.
+        pending.delete(accountId);
+        return { kind: "open", database: built.value };
+      }
+      if (classifyCacheFailure(built.error) === "passing") {
+        problems.passing = built.error;
+        return { kind: "paused", until: now + passingLogInterval };
+      }
+      pending.delete(accountId);
+      problems.lines.push(
+        `The local cache could not be built (${describeCacheError(built.error)}); this account has none until Zeke starts again.`,
+      );
+      return { kind: "broken" };
+    };
 
     /** Closes the account's file, if this run has it open, and forgets the connection. */
     const close = (accountId: string) => {
@@ -179,53 +338,77 @@ const makeCache = ({ folder }: CacheSettings) =>
     };
 
     /**
-     * The account's open file: the one this run holds, else the file on
-     * disk opened (and rebuilt if it cannot be used), else a new file when
-     * `create` allows it. `undefined` when there is nothing to use.
+     * What there is to work on for an account: its open file; `none` when
+     * it has no file (nothing on the disk to read or remove); `skipped`
+     * when a file may be there but cannot be used now.
+     */
+    type Target =
+      | { readonly kind: "open"; readonly database: CacheDatabase }
+      | { readonly kind: "none" }
+      | { readonly kind: "skipped" };
+
+    /**
+     * The account's file: the one this run holds, else the file on disk
+     * opened (and rebuilt if it cannot be used), else a new file when
+     * `create` allows it.
      */
     const connect = (
       accountId: string,
       create: boolean,
+      now: number,
       problems: Problems,
-    ): CacheDatabase | undefined => {
+    ): Target => {
       const held = connections.get(accountId);
-      if (held !== undefined) {
-        return held.kind === "open" ? held.database : undefined;
+      if (held?.kind === "open") {
+        return held;
+      }
+      if (held?.kind === "broken") {
+        return { kind: "none" };
+      }
+      if (held?.kind === "paused") {
+        if (now < held.until) {
+          return { kind: "skipped" };
+        }
+        connections.delete(accountId);
       }
       const fileName = cacheFileName(accountId);
       // A read never creates a file, so an account that never saved
       // anything leaves none behind; and nothing creates one for an
       // account whose file was deleted this run.
       if (!cacheFileExists(folder, fileName) && (!create || forgotten.has(accountId))) {
-        return undefined;
+        return { kind: "none" };
       }
-      const opened = attempt(() => openCacheDatabase(prepareCacheFile(folder, fileName)));
-      let connection: Connection | undefined;
+      const opened = attempt(() =>
+        openCacheDatabase(prepareCacheFile(folder, fileName), { maxPageCount }),
+      );
+      let connection: Connection;
       if (opened.ok) {
         connection = { kind: "open", database: opened.value };
       } else {
         const kind = classifyCacheFailure(opened.error);
         if (kind === "passing") {
           problems.passing = opened.error;
-          return undefined;
+          return { kind: "skipped" };
         }
         problems.lines.push(
           `The local cache could not be opened (${describeCacheError(opened.error)}); it is built again.`,
         );
-        connection = rebuild(folder, accountId, kind, problems);
-      }
-      if (connection === undefined) {
-        return undefined;
+        connection = rebuild(accountId, kind, now, problems);
       }
       connections.set(accountId, connection);
-      return connection.kind === "open" ? connection.database : undefined;
+      if (connection.kind === "open") {
+        return connection;
+      }
+      return connection.kind === "broken" ? { kind: "none" } : { kind: "skipped" };
     };
 
     /**
-     * Runs `work` on the account's file and logs what went wrong, if
-     * anything; `fallback` is the answer when there is no file to use or
-     * the call failed. Only a write that may start the file passes
-     * `create: true`.
+     * Runs `work` on the account's file, after its pending removals, and
+     * logs what went wrong, if anything; `fallback` is the answer when
+     * there is no file to use or the call failed. Only a write that may
+     * start the file passes `create: true`. A pending removal that fails
+     * for a passing reason does not stop `work`: reads leave out what it
+     * names, so the rest of the cache still shows.
      */
     const withFile = <A>(
       accountId: string,
@@ -233,13 +416,29 @@ const makeCache = ({ folder }: CacheSettings) =>
       work: (database: CacheDatabase) => A,
     ): Effect.Effect<A> =>
       Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
         const problems: Problems = { lines: [], passing: undefined };
         const result = yield* Effect.sync((): A => {
-          const database = connect(accountId, options.create, problems);
-          if (database === undefined) {
+          const target = connect(accountId, options.create, now, problems);
+          if (target.kind === "none") {
+            // No file holds anything to remove.
+            pending.delete(accountId);
             return options.fallback;
           }
-          const done = attempt(() => work(database));
+          if (target.kind === "skipped") {
+            return options.fallback;
+          }
+          const { database } = target;
+          const applied = attempt(() => applyPending(accountId, database));
+          let done: Attempt<A>;
+          if (applied.ok) {
+            done = attempt(() => work(database));
+          } else if (classifyCacheFailure(applied.error) === "passing") {
+            problems.passing = applied.error;
+            done = attempt(() => work(database));
+          } else {
+            done = applied;
+          }
           if (done.ok) {
             return done.value;
           }
@@ -254,14 +453,10 @@ const makeCache = ({ folder }: CacheSettings) =>
             `The local cache failed (${describeCacheError(done.error)}); it is built again.`,
           );
           close(accountId);
-          const rebuilt = rebuild(folder, accountId, kind, problems);
-          if (rebuilt !== undefined) {
-            connections.set(accountId, rebuilt);
-          }
+          connections.set(accountId, rebuild(accountId, kind, now, problems));
           return options.fallback;
         });
         if (problems.passing !== undefined) {
-          const now = yield* Clock.currentTimeMillis;
           const last = passingLogged.get(accountId);
           if (last === undefined || now - last >= passingLogInterval) {
             passingLogged.set(accountId, now);
@@ -273,8 +468,41 @@ const makeCache = ({ folder }: CacheSettings) =>
         for (const line of problems.lines) {
           yield* Effect.logWarning(line);
         }
+        if (hasPending(accountId) && !retrying.has(accountId)) {
+          retrying.add(accountId);
+          yield* Effect.forkIn(retryPending(accountId), scope);
+        }
         return result;
       });
+
+    /**
+     * Tries the account's pending removals again, and the truncation of
+     * the log, after a pause that doubles after each try, until nothing is
+     * pending. One such timer per account; it leaves `retrying` in the
+     * same step that finds nothing pending, so a removal that fails right
+     * after starts a new one.
+     */
+    const retryPending = (accountId: string): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        let pause = firstRetryPause;
+        while (true) {
+          yield* Effect.sleep(pause);
+          yield* withFile(accountId, { create: false, fallback: undefined }, (database) =>
+            checkpointIfDue(accountId, database),
+          );
+          const done = yield* Effect.sync(() => {
+            if (hasPending(accountId)) {
+              return false;
+            }
+            retrying.delete(accountId);
+            return true;
+          });
+          if (done) {
+            return;
+          }
+          pause = Math.min(pause * 2, longestRetryPause);
+        }
+      }).pipe(Effect.ensuring(Effect.sync(() => retrying.delete(accountId))));
 
     /**
      * Deletes the messages of the account's dropped runs, a chunk at a
@@ -294,7 +522,8 @@ const makeCache = ({ folder }: CacheSettings) =>
               return true;
             }
             deleting.delete(accountId);
-            database.checkpoint();
+            pendingOf(accountId).checkpoint = true;
+            checkpointIfDue(accountId, database);
             return false;
           });
           if (more) {
@@ -319,11 +548,12 @@ const makeCache = ({ folder }: CacheSettings) =>
       });
 
     /**
-     * A write on the account's file, then the deletion of whatever it
-     * dropped. `work` returns whether it removed rows: when nothing waits
-     * to be deleted after it, the write-ahead log is truncated at once, so
-     * what it removed (a workspace's or a channel's name) leaves the
-     * files; otherwise the deletion job does that when it ends.
+     * A write on the account's file, then the deletion of whatever it, or
+     * a pending removal, dropped. `work` returns whether it removed rows:
+     * when nothing waits to be deleted after it, the write-ahead log is
+     * truncated at once, so what it removed (a workspace's or a channel's
+     * name) leaves the files; otherwise the deletion job does that when it
+     * ends.
      */
     const write = (
       accountId: string,
@@ -331,10 +561,23 @@ const makeCache = ({ folder }: CacheSettings) =>
       work: (database: CacheDatabase) => boolean,
     ) =>
       withFile(accountId, { create, fallback: undefined }, (database) => {
-        if (work(database) && !database.hasDroppedRuns()) {
-          database.checkpoint();
+        if (work(database)) {
+          pendingOf(accountId).checkpoint = true;
         }
+        checkpointIfDue(accountId, database);
       }).pipe(Effect.andThen(startDeletingIfDropped(accountId)));
+
+    /**
+     * A removal: remembered as pending first (`note`), then done by the
+     * write that follows, which does every pending removal before its own
+     * work. If it cannot be done now, it stays pending (see
+     * `PendingRemovals`).
+     */
+    const remove = (accountId: string, note: (removals: PendingRemovals) => void) =>
+      Effect.gen(function* () {
+        note(pendingOf(accountId));
+        yield* write(accountId, false, () => false);
+      });
 
     /** Moves files aside with `move` now, and deletes them in a background fiber. */
     const deleteFiles = (what: string, move: () => void) =>
@@ -363,20 +606,40 @@ const makeCache = ({ folder }: CacheSettings) =>
 
     return Cache.of({
       workspaces: (accountId) =>
-        withFile(accountId, { ...read, fallback: [] }, (database) => database.workspaces()),
+        withFile(accountId, { ...read, fallback: [] }, (database) => database.workspaces()).pipe(
+          Effect.map((workspaces) =>
+            workspaces.filter((workspace) => !isHidden(accountId, workspace.id)),
+          ),
+        ),
       saveWorkspaces: (accountId, workspaces) =>
-        write(accountId, true, (database) => database.replaceWorkspaces(workspaces)),
+        write(accountId, true, (database) => {
+          const removed = database.replaceWorkspaces(workspaces);
+          // The server's newer list: a workspace it names is the person's
+          // again, and one it leaves out was just removed.
+          pending.get(accountId)?.workspaces.clear();
+          return removed;
+        }),
       channels: (accountId, workspaceId) =>
         withFile(accountId, { ...read, fallback: [] }, (database) =>
           database.channels(workspaceId),
+        ).pipe(
+          Effect.map((channels) =>
+            channels.filter((channel) => !isHidden(accountId, workspaceId, channel.id)),
+          ),
         ),
       saveChannels: (accountId, workspaceId, channels) =>
         Effect.gen(function* () {
           const key = channelSavesKey(accountId, workspaceId);
           channelSaves.set(key, (channelSaves.get(key) ?? 0) + 1);
-          yield* write(accountId, false, (database) =>
-            database.replaceChannels(workspaceId, channels),
-          );
+          yield* write(accountId, false, (database) => {
+            const removed = database.replaceChannels(workspaceId, channels);
+            // Likewise for the workspace's channels: a removal still
+            // pending would otherwise take away a channel this list
+            // names, the person's again.
+            pending.get(accountId)?.channels.delete(workspaceId);
+            pending.get(accountId)?.keepOnly.delete(workspaceId);
+            return removed;
+          });
         }),
       channelSaves: (accountId, workspaceId) =>
         Effect.sync(() => channelSaves.get(channelSavesKey(accountId, workspaceId)) ?? 0),
@@ -387,17 +650,25 @@ const makeCache = ({ folder }: CacheSettings) =>
           if ((channelSaves.get(channelSavesKey(accountId, workspaceId)) ?? 0) !== savesBefore) {
             return;
           }
-          yield* write(accountId, false, (database) =>
-            database.keepOnlyChannels(workspaceId, channelIds),
+          yield* remove(accountId, (removals) =>
+            removals.keepOnly.set(workspaceId, new Set(channelIds)),
           );
         }),
       newestMessages: (key, limit) =>
         withFile(key.accountId, { ...read, fallback: [] }, (database) =>
           database.newestMessages(key.workspaceId, key.channelId, limit),
+        ).pipe(
+          Effect.map((messages) =>
+            isHidden(key.accountId, key.workspaceId, key.channelId) ? [] : messages,
+          ),
         ),
       messagesBefore: (key, before, limit) =>
         withFile(key.accountId, { ...read, fallback: [] }, (database) =>
           database.messagesBefore(key.workspaceId, key.channelId, before, limit),
+        ).pipe(
+          Effect.map((messages) =>
+            isHidden(key.accountId, key.workspaceId, key.channelId) ? [] : messages,
+          ),
         ),
       saveMessages: (key, messages) =>
         write(
@@ -412,16 +683,19 @@ const makeCache = ({ folder }: CacheSettings) =>
           return false;
         }),
       forgetChannel: (key) =>
-        write(key.accountId, false, (database) =>
-          database.forgetChannel(key.workspaceId, key.channelId),
-        ),
+        remove(key.accountId, (removals) => {
+          const channelIds = removals.channels.get(key.workspaceId) ?? new Set<string>();
+          channelIds.add(key.channelId);
+          removals.channels.set(key.workspaceId, channelIds);
+        }),
       forgetWorkspace: (accountId, workspaceId) =>
-        write(accountId, false, (database) => database.forgetWorkspace(workspaceId)),
+        remove(accountId, (removals) => removals.workspaces.add(workspaceId)),
       forgetAccount: (accountId) =>
         deleteFiles("an account's file", () => {
           forgotten.add(accountId);
           close(accountId);
           moveCacheFileAside(folder, cacheFileName(accountId));
+          pending.delete(accountId);
         }),
       allowAccount: (accountId) =>
         Effect.sync(() => {
@@ -437,6 +711,11 @@ const makeCache = ({ folder }: CacheSettings) =>
             }
           }
           moveCacheFilesAsideExcept(folder, new Set(accountIds.map(cacheFileName)));
+          for (const accountId of pending.keys()) {
+            if (!keep.has(accountId)) {
+              pending.delete(accountId);
+            }
+          }
         }),
       startDeletingDropped: (accountIds) =>
         Effect.forEach(accountIds, startDeletingIfDropped, { discard: true }),

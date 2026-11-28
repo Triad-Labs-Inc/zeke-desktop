@@ -429,10 +429,15 @@ const makeAccounts = ({
         }
 
         const { token, user } = exchanged.success;
-        // Before anyone hears of the sign-in: an account whose cache was
-        // deleted earlier this run may have one again.
-        yield* cache.allowAccount(user.id);
         const { replacedToken, persisted } = yield* store.save(user, token);
+        // An account whose cache was deleted earlier this run may have one
+        // again. After the save: a 401 or a sign-out that read the store
+        // before it saw no token and may still delete the cache, which must
+        // not then block the account for the run; one that reads it after
+        // sees the new token and deletes nothing. Before anyone hears of the
+        // sign-in (`markSignedIn` tells the followers), so their first loads
+        // can save.
+        yield* cache.allowAccount(user.id);
         // Signing in again as the same person replaced a token: end its
         // session in the background, and forget it.
         if (replacedToken !== undefined) {
