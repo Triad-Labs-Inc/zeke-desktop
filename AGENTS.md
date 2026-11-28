@@ -749,8 +749,9 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   It must pass the server's own rule for `ZEKE_PUBLIC_URL`
   (`packages/shared/src/serverOrigins.ts`); a value that does not leaves the
   app with no server and a notice saying why, never with `localhost` in its
-  place. An installed build ignores it: it talks to `https://work.zeke.so`
-  and nothing else, so it cannot be pointed elsewhere at all.
+  place. An installed build ignores it: it talks to
+  `productionServerOrigin` and nothing else, so it cannot be pointed
+  elsewhere at all.
   `serverAddress.ts` is the one place that decides. The address never comes
   from the window, a link or pasted text.
 - `accounts.json`, `workspace-selection.json`, `channel-selection.json`
@@ -1347,11 +1348,10 @@ folder, macOS handing it `zeke-desktop://` links, and such a link reaching
 the running app's code. The Intel app has not been started.
 Opening a downloaded build past Gatekeeper, a link that starts the app
 cold, the Keychain prompt and the menu are for a maintainer to confirm on
-a Mac. The installed app can
-sign in only once `https://work.zeke.so` is deployed with its database and
-Google sign-in (issue #10 and the production-server work); until then it
-opens, but the sign-in page it opens in the browser does not load or
-answers 503.
+a Mac. The installed app can sign in only once production is deployed
+and answers at `https://work.zeke.so`
+(`docs/operations/production-deploy.md`); until then it opens, but the
+sign-in page it opens in the browser does not load.
 
 CI proves, inside the real Electron 45 binary on Linux, that the local
 cache's own tests pass under Electron's Node, that `node:sqlite` loads in

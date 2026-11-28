@@ -11,11 +11,9 @@ Nothing outside the app can change that, `ZEKE_SERVER_URL` included. To
 use another server, run the app from the repository instead (see
 `two-computer-test.md`).
 
-So the installed app can sign in only once the production server at
-`https://work.zeke.so` is deployed with its database and Google sign-in,
-which is separate work (issue #10 and the production server's pull
-request). Until then the app opens, but the sign-in page it opens in the
-browser does not load or answers 503.
+So the installed app can sign in only once production is deployed and
+answers at that address (`production-deploy.md`). Until then the app
+opens, but the sign-in page it opens in the browser does not load.
 
 ## Build on a Mac
 

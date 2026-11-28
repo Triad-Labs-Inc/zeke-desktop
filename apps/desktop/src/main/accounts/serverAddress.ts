@@ -1,4 +1,9 @@
-import { type DesktopBuild, localServerOrigin, serverOriginProblem } from "@zeke/shared";
+import {
+  type DesktopBuild,
+  localServerOrigin,
+  productionServerOrigin,
+  serverOriginProblem,
+} from "@zeke/shared";
 import { createHash } from "node:crypto";
 
 /**
@@ -27,7 +32,7 @@ import { createHash } from "node:crypto";
  * checked against this run's server at start-up, and another server would
  * answer 401, which drops the account.
  */
-export const installedServerAddress = "https://work.zeke.so";
+export const installedServerAddress = productionServerOrigin;
 
 /** The environment variable that points a development run at another server. */
 export const serverAddressSetting = "ZEKE_SERVER_URL";
