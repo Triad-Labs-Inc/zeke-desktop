@@ -24,12 +24,15 @@ import { activeMember, NotAWorkspaceMember, type WorkspaceMember } from "./works
  * `channels.ts` and `messages.ts` again. So these are plain reads, without
  * locks.
  *
- * Every read says when it was taken, by Postgres' clock (`readAt`): two
- * reads can reach the room in the other order, and the room keeps the
- * newer one (`roomRouting.ts`).
+ * Every read says when it was taken, by Postgres' clock
+ * (`readAtMicros`): two reads can reach the room in the other order, and
+ * the room keeps the newer one (`roomRouting.ts`). The time keeps
+ * Postgres' full precision, microseconds, as a plain integer (about
+ * 1.8e15 today, far below `Number.MAX_SAFE_INTEGER`): milliseconds would
+ * make two reads a moment apart look equal.
  */
 
-/** One person's routing note, as our rows said at `readAt`. */
+/** One person's routing note, as our rows said at `readAtMicros`. */
 export interface RoutingNote {
   readonly userId: string;
   readonly role: WorkspaceRole;
@@ -38,17 +41,17 @@ export interface RoutingNote {
   /** The channels the person is in. */
   readonly channelIds: ReadonlyArray<string>;
   /** When the read that made this note was taken (see {@link RoutingNotesRead}). */
-  readonly readAt: Date;
+  readonly readAtMicros: number;
 }
 
 /**
- * The notes one read found, and when it was taken: every write committed
- * before `readAt` shows in them. `readAt` is there even when no note was
- * found, since "no note" (the person left) is an answer that has a time
- * too.
+ * The notes one read found, and when it was taken, in epoch microseconds
+ * by Postgres' clock: every write committed before `readAtMicros` shows in
+ * them. It is there even when no note was found, since "no note" (the
+ * person left) is an answer that has a time too.
  */
 export interface RoutingNotesRead {
-  readonly readAt: Date;
+  readonly readAtMicros: number;
   readonly notes: ReadonlyArray<RoutingNote>;
 }
 
@@ -62,8 +65,8 @@ export interface RoutingNotesRead {
  *
  * The reads run in one read-only transaction at repeatable read, which
  * takes its snapshot at its first statement. That statement reads the
- * clock, so `readAt` is no later than the snapshot: whatever committed
- * before `readAt` is in the notes.
+ * clock, so `readAtMicros` is no later than the snapshot: whatever
+ * committed before it is in the notes.
  */
 export const listRoutingNotes = (
   scope: WorkspaceMember | ChannelAccess,
@@ -78,14 +81,16 @@ export const listRoutingNotes = (
       drizzle,
       (tx) =>
         Effect.gen(function* () {
+          // `extract` answers an exact numeric; as text, so no step through
+          // a float loses the microseconds.
           const clock = yield* tx
-            .execute<{ read_at_ms: number | string }>(
-              sql`select extract(epoch from statement_timestamp())::float8 * 1000 as read_at_ms`,
+            .execute<{ read_at_micros: string }>(
+              sql`select (extract(epoch from statement_timestamp()) * 1000000)::bigint::text as read_at_micros`,
             )
             .pipe(Effect.mapError(toDatabaseError));
-          const readAt = new Date(Number(clock.rows[0]?.read_at_ms));
+          const readAtMicros = Number(clock.rows[0]?.read_at_micros);
           if (storableUserIds.length === 0) {
-            return { readAt, notes: [] };
+            return { readAtMicros, notes: [] };
           }
           const memberRows = yield* tx
             .select({
@@ -104,7 +109,7 @@ export const listRoutingNotes = (
             .orderBy(asc(workspaceMembers.userId))
             .pipe(Effect.mapError(toDatabaseError));
           if (memberRows.length === 0) {
-            return { readAt, notes: [] };
+            return { readAtMicros, notes: [] };
           }
           const channelRows = yield* tx
             .select({ userId: channelMembers.userId, channelId: channelMembers.channelId })
@@ -126,9 +131,9 @@ export const listRoutingNotes = (
             channelIds: channelRows
               .filter((channelRow) => channelRow.userId === row.userId)
               .map((channelRow) => channelRow.channelId),
-            readAt,
+            readAtMicros,
           }));
-          return { readAt, notes };
+          return { readAtMicros, notes };
         }),
       { isolationLevel: "repeatable read", accessMode: "read only" },
     );

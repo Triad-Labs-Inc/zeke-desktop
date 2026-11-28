@@ -2,13 +2,12 @@ import {
   type LiveClientMessage,
   type LiveNotice,
   type LivePersonPresence,
+  type LivePresenceChange,
+  liveAwayAfterSeconds,
   liveCheckDeadlineSeconds,
-  liveClientMessageLimit,
-  liveClientMessageMaxBytes,
-  liveClientMessageWindowSeconds,
   liveCloseCodes,
+  liveHeartbeatSeconds,
   liveProtocolVersion,
-  readLiveClientMessage,
 } from "@zeke/shared";
 import { Option, Predicate } from "effect";
 import {
@@ -18,8 +17,11 @@ import {
   memberKeyPrefix,
   removalKey,
   removalKeyPrefix,
+  type RoomCheck,
+  type RoomCommand,
   type RoomConnection,
   type RoomMember,
+  type RoomNotesRead,
   type RoomRemoval,
 } from "./roomProtocol.ts";
 
@@ -29,14 +31,16 @@ export type { RoomConnection, RoomMember, RoomRemoval } from "./roomProtocol.ts"
  * The rules of a workspace's room, as pure functions: plain values in,
  * "send these notices to these connections, close these" out. `Room.ts`
  * holds the state, applies what these functions answer, and stores it so it
- * survives hibernation; these functions never touch Cloudflare, so the tests
- * run them directly.
+ * survives hibernation ({@link stateWrites}, {@link rebuildRoom}); these
+ * functions never touch Cloudflare, so the tests run them directly. How
+ * the room reads an app's raw messages and limits their rate is in
+ * `clientMessages.ts`.
  *
  * Every function returns the very same object for anything it did not
- * change: the state itself, a note, a connection, a removal. `Room.ts`
- * (`applyOutcome`) compares by identity to decide what to write to storage
- * and to attachments, so a copy of something unchanged costs a write, and a
- * changed thing that keeps its identity would never be saved.
+ * change: the state itself, a note, a connection, a removal.
+ * {@link stateWrites} compares by identity to decide what to write to
+ * storage and to attachments, so a copy of something unchanged costs a
+ * write, and a changed thing that keeps its identity would never be saved.
  *
  * What the room knows about a person (a {@link RoomMember}, the "routing
  * note") comes from Postgres through the Worker, and may be up to
@@ -49,15 +53,22 @@ export type { RoomConnection, RoomMember, RoomRemoval } from "./roomProtocol.ts"
  * Notes are read by different requests and can arrive out of order: a
  * connect or a check reads a note and then calls the room, and a write's
  * newer note or removal can land in between. Each note carries when it was
- * read (`readAt`, Postgres' clock), and:
+ * read (`readAtMicros`, Postgres' clock, in microseconds), and:
  *
  * - an older note never replaces a newer one, whichever path brings it
  *   (connect, check, or a write's `NotesRefreshed`);
- * - `AccessEnded` closes only the connections whose note is older than
- *   its read, and the room remembers the removal (a {@link RoomRemoval})
- *   for `liveCheckDeadlineSeconds`, so a connect carrying a note read
+ * - a write's read that finds someone with no note closes only the
+ *   connections whose note was read at or before it, and the room
+ *   remembers the removal (a {@link RoomRemoval}) for
+ *   `liveCheckDeadlineSeconds`, so a connect carrying a note read at or
  *   before it is closed at once with `checkAgain`: the app connects again,
- *   and the Worker's fresh read refuses it.
+ *   and the Worker's fresh read refuses it, or lets someone invited back
+ *   since in with a newer note.
+ *
+ * A tie goes to the removal: a note read in the same microsecond as the
+ * removal's read is treated as stale. Being wrong that way costs one
+ * reconnect; the other way, notices for someone who left until the next
+ * check.
  *
  * A timestamp is enough here, rather than a version number in our rows:
  * the note only routes hints, Postgres' one clock orders reads well enough,
@@ -81,11 +92,19 @@ export type { RoomConnection, RoomMember, RoomRemoval } from "./roomProtocol.ts"
  *   everyone, a guest only about people who share a channel with them (and
  *   themselves). A person's presence comes from all of their connections
  *   the room holds, one past its deadline included: that is what the
- *   others were told last, and closing it tells them anew.
+ *   others were told last, and closing it tells them anew. Someone a
+ *   viewer may no longer see is `hidden` to them, not `offline`.
  *
  * Every function delivers only to a connection that is still live (see
  * {@link closingDue}), so a connection past its deadline hears nothing even
  * before the alarm closes it.
+ *
+ * A connection whose app went to sleep or lost its network sends no close
+ * and stops pinging. The runtime answers the pings, and notes when each
+ * socket last pinged; {@link expire} closes a connection silent for
+ * {@link heartbeatSilenceMilliseconds}, and the room sweeps at least every
+ * {@link sweepIntervalMilliseconds} while it holds a connection
+ * ({@link nextAlarmAt}).
  */
 
 /** Everything the room knows. Members are kept only while they have a connection. */
@@ -122,68 +141,34 @@ export interface RoomOutcome {
   readonly closings: ReadonlyArray<Closing>;
 }
 
-/**
- * What the Worker tells a room after a write. Plain values: they cross the
- * Worker's RPC call to the room as they are.
- *
- * - `ChannelMessage`: a message was saved; `sequence` is the channel's
- *   latest, `isPublic` from the sender's `ChannelAccess`.
- * - `ChannelsChanged`: tell `userIds`, and everyone in `inChannel` (a
- *   renamed channel), that their channel list changed.
- * - `NotesRefreshed`: newer notes, read from Postgres; tell
- *   `channelsChangedFor`, and everyone in `inChannel` (someone joined or
- *   left it), that their channel list changed, and everyone that the
- *   members changed when `membersChanged`.
- * - `AccessEnded`: these people left or were removed, as a read at
- *   `readAt` found (`null` when that read failed): close their connections
- *   and tell everyone else the members changed.
- * - `SessionEnded`: this session signed out: close its connections.
- */
-export type RoomCommand =
-  | {
-      readonly kind: "ChannelMessage";
-      readonly channelId: string;
-      readonly sequence: number;
-      readonly isPublic: boolean;
-    }
-  | {
-      readonly kind: "ChannelsChanged";
-      readonly userIds: ReadonlyArray<string>;
-      readonly inChannel: string | null;
-    }
-  | {
-      readonly kind: "NotesRefreshed";
-      readonly notes: ReadonlyArray<RoomMember>;
-      readonly channelsChangedFor: ReadonlyArray<string>;
-      readonly inChannel: string | null;
-      readonly membersChanged: boolean;
-    }
-  | {
-      readonly kind: "AccessEnded";
-      readonly userIds: ReadonlyArray<string>;
-      readonly readAt: number | null;
-    }
-  | { readonly kind: "SessionEnded"; readonly sessionId: string };
-
-/** What the check route hands the room: the person's note, read again, and the session it checked. */
-export interface RoomCheck {
-  readonly note: RoomMember;
-  readonly sessionId: string;
-  readonly sessionExpiresAt: number;
-}
-
 const checkDeadlineMilliseconds = liveCheckDeadlineSeconds * 1000;
 
 /**
  * The most connections one person may hold in a room. Ten is more apps
- * than anyone runs at once; past it, the room closes the one checked
- * longest ago (see {@link connect}).
+ * than anyone runs at once; past it, the room closes one of theirs (see
+ * {@link connect}).
  */
 export const maxConnectionsPerPerson = 10;
+
+/**
+ * How long a connection may go without a ping before the room counts its
+ * app as gone: three heartbeats, so one ping lost or late on a slow
+ * network is not enough.
+ */
+export const heartbeatSilenceMilliseconds = 3 * liveHeartbeatSeconds * 1000;
+
+/**
+ * The longest the room goes without looking for silent connections while
+ * it holds any. It is the time after which a live app that is not used
+ * shows as away, so an app that died never shows as online much longer
+ * than one left idle. Each sweep wakes the room, so it is not shorter.
+ */
+export const sweepIntervalMilliseconds = liveAwayAfterSeconds * 1000;
 
 const closeReasons = {
   accessEnded: "access ended",
   checkAgain: "check again",
+  noHeartbeat: "no heartbeat",
   sessionEnded: "session ended",
   policyViolation: "message not allowed",
   tooManyConnections: "too many connections",
@@ -215,15 +200,45 @@ export const closingDue = (
 };
 
 /**
- * When the room must next look at its state: the earliest guest end date,
- * session expiry or check deadline of any connection, or time to forget a
- * removal; `undefined` when there is none. The room sets its alarm to it.
+ * The connections whose app has not pinged for longer than
+ * {@link heartbeatSilenceMilliseconds} at `now`, to close with
+ * `checkAgain`. `lastPingAt` holds when each connection last pinged, by
+ * connection id; one that has not pinged yet counts from when it opened.
  */
-export const nextAlarmAt = (state: RoomState): number | undefined => {
+export const silentConnections = (
+  state: RoomState,
+  lastPingAt: ReadonlyMap<string, number>,
+  now: number,
+): Array<Closing> =>
+  [...state.connections.values()]
+    .filter((connection) => {
+      const heardAt = Math.max(
+        connection.connectedAt,
+        lastPingAt.get(connection.connectionId) ?? Number.NEGATIVE_INFINITY,
+      );
+      return now - heardAt > heartbeatSilenceMilliseconds;
+    })
+    .map((connection) => ({
+      connectionId: connection.connectionId,
+      code: liveCloseCodes.checkAgain,
+      reason: closeReasons.noHeartbeat,
+    }));
+
+/**
+ * When the room must next look at its state: the earliest guest end date,
+ * session expiry or check deadline of any connection, time to forget a
+ * removal, or, while it holds a connection, {@link sweepIntervalMilliseconds}
+ * after its last sweep for silent connections (`sweptAt`); `undefined` when
+ * there is none. The room sets its alarm to it.
+ */
+export const nextAlarmAt = (state: RoomState, sweptAt: number): number | undefined => {
   let earliest: number | undefined;
   const consider = (time: number) => {
     earliest = earliest === undefined ? time : Math.min(earliest, time);
   };
+  if (state.connections.size > 0) {
+    consider(sweptAt + sweepIntervalMilliseconds);
+  }
   for (const connection of state.connections.values()) {
     consider(connection.sessionExpiresAt);
     consider(connection.checkedAt + checkDeadlineMilliseconds);
@@ -310,7 +325,8 @@ const presenceSeen = (
  * only `people` changed (their connections, their presence, or their note).
  * Each connection live in `after` that was there `before` (a new one gets
  * `Hello` instead) hears about each of `people` whose presence it may see
- * changed, `offline` when it may no longer see them.
+ * changed: `offline` when they have no connection left, `hidden` when it
+ * may no longer see them.
  *
  * A person whose note changed may also see others differently now (a
  * guest added to a channel): their own connections compare everyone. So
@@ -348,9 +364,13 @@ const presenceChanges = (
       const was = presenceSeen(before, presenceBefore, memberBefore, subjectId);
       const is = presenceSeen(after, presenceAfter, member, subjectId);
       if (was !== is) {
+        // A note is kept only while its person has a connection: with a
+        // note and nothing seen, the viewer may not see them.
+        const presence: LivePresenceChange =
+          is ?? (after.members.has(subjectId) ? "hidden" : "offline");
         deliveries.push({
           connectionId: connection.connectionId,
-          notice: { _tag: "Presence", userId: subjectId, presence: is ?? "offline" },
+          notice: { _tag: "Presence", userId: subjectId, presence },
         });
       }
     }
@@ -400,30 +420,35 @@ const closeConnections = (
 /** Nothing happens. */
 const unchanged = (state: RoomState): RoomOutcome => ({ state, deliveries: [], closings: [] });
 
-/** Whether `note` was read before `userId`'s access ended, as far as the room remembers. */
+/**
+ * Whether `note` was read at or before the read that found `userId`'s
+ * access ended, as far as the room remembers: a tie goes to the removal.
+ */
 const readBeforeRemoval = (state: RoomState, note: RoomMember) => {
   const removal = state.removals.get(note.userId);
-  return removal !== undefined && note.readAt < removal.readAt;
+  return removal !== undefined && note.readAtMicros <= removal.readAtMicros;
 };
 
 /** The newer of the held note and `note`: an older note never replaces a newer one. */
 const newerNote = (held: RoomMember | undefined, note: RoomMember) =>
-  held !== undefined && held.readAt > note.readAt ? held : note;
+  held !== undefined && held.readAtMicros > note.readAtMicros ? held : note;
 
 /**
  * A connection opens, with the person's note as the Worker read it. It
  * gets `Hello` with everyone it may see; the others hear that the person
  * came online.
  *
- * A note read before the person's access ended (a removal the room still
- * remembers) closes the connection at once with `checkAgain`.
+ * A note read at or before the person's access ended (a removal the room
+ * still remembers) closes the connection at once with `checkAgain`.
  *
- * Past {@link maxConnectionsPerPerson}, the person's connection checked
- * longest ago is closed with `policyViolation`. Closing the oldest rather
- * than refusing the new one: an app that lost its network leaves its old
- * socket open on this side until the check deadline, and its reconnect
- * must win over that dead socket. The dead one stops checking, so it is
- * the one checked longest ago.
+ * Past {@link maxConnectionsPerPerson}, one of the person's other
+ * connections is closed with `tooManyConnections`, which the app does not
+ * reconnect by itself: one past its deadline first, else the one checked
+ * longest ago. `Room.ts` closes silent connections ({@link expire}) just
+ * before, so an app that went to sleep makes room first. Closing an old
+ * one rather than refusing the new one: an app that lost its network
+ * leaves its old socket open on this side for a while, and its reconnect
+ * must win over that dead socket.
  */
 export const connect = (
   state: RoomState,
@@ -446,14 +471,18 @@ export const connect = (
   }
   const held = state.members.get(connection.userId);
   const note = newerNote(held, input.member);
+  const isDue = (other: RoomConnection) => closingDue(state, other, now) !== undefined;
   const theirs = [...state.connections.values()]
     .filter((other) => other.userId === connection.userId)
-    .toSorted((first, second) => first.checkedAt - second.checkedAt);
+    .toSorted(
+      (first, second) =>
+        Number(isDue(second)) - Number(isDue(first)) || first.checkedAt - second.checkedAt,
+    );
   const evicted: Array<Closing> = theirs
     .slice(0, Math.max(0, theirs.length + 1 - maxConnectionsPerPerson))
     .map((other) => ({
       connectionId: other.connectionId,
-      code: liveCloseCodes.policyViolation,
+      code: liveCloseCodes.tooManyConnections,
       reason: closeReasons.tooManyConnections,
     }));
   const withRoom = withoutConnections(state, evicted);
@@ -494,6 +523,13 @@ export const disconnect = (state: RoomState, connectionId: string, now: number):
   };
 };
 
+/** The close for a connection that broke the message rules (see `clientMessages.ts`). */
+export const policyClosing = (connectionId: string): Closing => ({
+  connectionId,
+  code: liveCloseCodes.policyViolation,
+  reason: closeReasons.policyViolation,
+});
+
 /** The room closes one connection itself: it broke the message rules, or its attachment is unreadable. */
 export const closeConnection = (state: RoomState, closing: Closing, now: number): RoomOutcome =>
   state.connections.has(closing.connectionId)
@@ -502,12 +538,25 @@ export const closeConnection = (state: RoomState, closing: Closing, now: number)
 
 /**
  * Connections past their guest end date, session expiry or check deadline
- * at `now` are closed, and removals past their time are forgotten.
+ * at `now`, and connections silent for too long ({@link silentConnections},
+ * with `lastPingAt`), are closed, and removals past their time are
+ * forgotten.
  */
-export const expire = (state: RoomState, now: number): RoomOutcome => {
-  const closings = [...state.connections.values()]
+export const expire = (
+  state: RoomState,
+  lastPingAt: ReadonlyMap<string, number>,
+  now: number,
+): RoomOutcome => {
+  const due = [...state.connections.values()]
     .map((connection) => closingDue(state, connection, now))
     .filter((closing) => closing !== undefined);
+  const dueIds = new Set(due.map((closing) => closing.connectionId));
+  const closings = [
+    ...due,
+    ...silentConnections(state, lastPingAt, now).filter(
+      (closing) => !dueIds.has(closing.connectionId),
+    ),
+  ];
   const outcome = closings.length === 0 ? unchanged(state) : closeConnections(state, closings, now);
   const kept = [...outcome.state.removals].filter(([, removal]) => removal.forgetAt > now);
   if (kept.length === outcome.state.removals.size) {
@@ -570,20 +619,84 @@ const channelsChangedFor = (
   );
 };
 
-/** Newer notes from Postgres. */
+/** The connections of `users` opened with a note read at or before `readAtMicros`, to close. */
+const endedAccessClosings = (
+  state: RoomState,
+  users: ReadonlySet<string>,
+  readAtMicros: number | null,
+): Array<Closing> =>
+  [...state.connections.values()]
+    .filter((connection) => {
+      if (!users.has(connection.userId)) {
+        return false;
+      }
+      const member = state.members.get(connection.userId);
+      return readAtMicros === null || member === undefined || member.readAtMicros <= readAtMicros;
+    })
+    .map((connection) => ({
+      connectionId: connection.connectionId,
+      code: liveCloseCodes.accessEnded,
+      reason: closeReasons.accessEnded,
+    }));
+
+/** `removals` with `users`' access remembered as ended by the read at `readAtMicros`, until `forgetAt`. */
+const withRemovals = (
+  removals: ReadonlyMap<string, RoomRemoval>,
+  users: ReadonlyArray<string>,
+  readAtMicros: number,
+  forgetAt: number,
+): ReadonlyMap<string, RoomRemoval> => {
+  let next: Map<string, RoomRemoval> | undefined;
+  for (const userId of users) {
+    const held = (next ?? removals).get(userId);
+    if (held === undefined || held.readAtMicros < readAtMicros) {
+      next ??= new Map(removals);
+      next.set(userId, { userId, readAtMicros, forgetAt });
+    }
+  }
+  return next ?? removals;
+};
+
+/**
+ * Notes read again after a write (see `RoomCommand` in `roomProtocol.ts`).
+ * The newer notes replace the held ones. Whoever the read found with no
+ * note has their connections opened with a note read at or before it
+ * closed (one opened with a newer note, after they were invited back,
+ * stays), and the removal is remembered until `liveCheckDeadlineSeconds`
+ * from now, so a connect that read its note before it is refused. With no
+ * read (the Worker's read failed), the held notes stay until the next
+ * check, and only the reload notices go out.
+ */
 const notesRefreshed = (
   state: RoomState,
   command: Extract<RoomCommand, { readonly kind: "NotesRefreshed" }>,
   now: number,
 ): RoomOutcome => {
-  const after = withNotes(state, command.notes);
-  const replaced = command.notes
+  const read: RoomNotesRead | null = command.read;
+  const withNewNotes = read === null ? state : withNotes(state, read.notes);
+  const replaced = (read?.notes ?? [])
     .map((note) => note.userId)
-    .filter((userId) => state.members.get(userId) !== after.members.get(userId));
+    .filter((userId) => state.members.get(userId) !== withNewNotes.members.get(userId));
+  const closings =
+    read === null
+      ? []
+      : endedAccessClosings(withNewNotes, new Set(read.withoutNote), read.readAtMicros);
+  const withoutClosed = withoutConnections(withNewNotes, closings);
+  const removals =
+    read === null
+      ? withoutClosed.removals
+      : withRemovals(
+          withoutClosed.removals,
+          read.withoutNote,
+          read.readAtMicros,
+          now + checkDeadlineMilliseconds,
+        );
+  const after: RoomState =
+    removals === withoutClosed.removals ? withoutClosed : { ...withoutClosed, removals };
   return {
     state: after,
     deliveries: [
-      ...presenceChanges(state, after, now, replaced),
+      ...presenceChanges(state, after, now, [...replaced, ...usersOf(state, closings)]),
       // In the channel as the newer notes say: someone who just left it
       // is named in `channelsChangedFor`.
       ...channelsChangedFor(after, now, command.channelsChangedFor, command.inChannel),
@@ -591,53 +704,26 @@ const notesRefreshed = (
         ? deliverTo(after, now, { _tag: "MembersChanged" }, () => true)
         : []),
     ],
-    closings: [],
+    closings,
   };
 };
 
 /**
- * Some people's access ended, as a read at `readAt` found. Their
- * connections opened with a note older than that read close; one opened
- * with a newer note (they were invited again since) stays. The room
- * remembers the removal until `forgetAt`, so a connect that read its note
- * before it is refused. With no `readAt` (the Worker's read failed), every
- * connection of theirs closes and nothing is remembered.
+ * Some people left or were removed, and the Worker could not read when:
+ * every connection of theirs closes, everyone else hears the members
+ * changed, and nothing is remembered.
  */
 const accessEnded = (
   state: RoomState,
   command: Extract<RoomCommand, { readonly kind: "AccessEnded" }>,
   now: number,
-): RoomOutcome => {
-  const { readAt } = command;
-  const users = new Set(command.userIds);
-  const closings = [...state.connections.values()]
-    .filter((connection) => {
-      if (!users.has(connection.userId)) {
-        return false;
-      }
-      const member = state.members.get(connection.userId);
-      return readAt === null || member === undefined || member.readAt < readAt;
-    })
-    .map((connection) => ({
-      connectionId: connection.connectionId,
-      code: liveCloseCodes.accessEnded,
-      reason: closeReasons.accessEnded,
-    }));
-  const outcome = closeConnections(state, closings, now, (after) =>
-    deliverTo(after, now, { _tag: "MembersChanged" }, () => true),
+): RoomOutcome =>
+  closeConnections(
+    state,
+    endedAccessClosings(state, new Set(command.userIds), null),
+    now,
+    (after) => deliverTo(after, now, { _tag: "MembersChanged" }, () => true),
   );
-  if (readAt === null) {
-    return outcome;
-  }
-  const removals = new Map(outcome.state.removals);
-  for (const userId of users) {
-    const held = removals.get(userId);
-    if (held === undefined || held.readAt < readAt) {
-      removals.set(userId, { userId, readAt, forgetAt: now + checkDeadlineMilliseconds });
-    }
-  }
-  return { ...outcome, state: { ...outcome.state, removals } };
-};
 
 /** What the room does with a command from the Worker. */
 export const applyCommand = (state: RoomState, command: RoomCommand, now: number): RoomOutcome => {
@@ -701,6 +787,55 @@ export const check = (state: RoomState, input: RoomCheck, now: number): RoomOutc
 };
 
 /**
+ * What `Room.ts` writes so a change of state survives hibernation: storage
+ * entries to put (notes under `memberKey`, removals under `removalKey`)
+ * and to delete, and the connections whose attachment to set.
+ * {@link rebuildRoom} reads it all back.
+ */
+export interface StateWrites {
+  readonly put: ReadonlyArray<{ readonly key: string; readonly value: RoomMember | RoomRemoval }>;
+  readonly delete: ReadonlyArray<string>;
+  readonly attachments: ReadonlyArray<RoomConnection>;
+}
+
+/**
+ * The writes that take storage and the attachments from `before` to
+ * `after`, found by identity (see the top of this file). A closed
+ * connection needs no write: its socket and attachment are gone.
+ */
+export const stateWrites = (before: RoomState, after: RoomState): StateWrites => {
+  if (before === after) {
+    return { put: [], delete: [], attachments: [] };
+  }
+  const put: Array<{ readonly key: string; readonly value: RoomMember | RoomRemoval }> = [];
+  const deleted: Array<string> = [];
+  for (const [userId, member] of after.members) {
+    if (before.members.get(userId) !== member) {
+      put.push({ key: memberKey(userId), value: member });
+    }
+  }
+  for (const userId of before.members.keys()) {
+    if (!after.members.has(userId)) {
+      deleted.push(memberKey(userId));
+    }
+  }
+  for (const [userId, removal] of after.removals) {
+    if (before.removals.get(userId) !== removal) {
+      put.push({ key: removalKey(userId), value: removal });
+    }
+  }
+  for (const userId of before.removals.keys()) {
+    if (!after.removals.has(userId)) {
+      deleted.push(removalKey(userId));
+    }
+  }
+  const attachments = [...after.connections.values()].filter(
+    (connection) => before.connections.get(connection.connectionId) !== connection,
+  );
+  return { put, delete: deleted, attachments };
+};
+
+/**
  * The state a room rebuilds when it wakes from hibernation: from each
  * socket's attachment (in the order of `attachments`, `undefined` when it
  * cannot be read) and from what its storage holds under the member and
@@ -761,9 +896,9 @@ export const rebuildRoom = (
 };
 
 /**
- * A message from an app, already read and admitted
- * ({@link readClientMessage}). `typingAllowed` says whether the rate limit
- * lets a `typing: true` through.
+ * A message from an app, already read and admitted (`readClientMessage`
+ * in `clientMessages.ts`). `typingAllowed` says whether the rate limit
+ * lets a typing message through.
  */
 export const receive = (
   state: RoomState,
@@ -803,11 +938,8 @@ export const receive = (
   }
   if (Predicate.isTagged(message, "Typing")) {
     // Only someone in the channel may type in it, as far as the room
-    // knows; a typing:true over the rate limit is dropped.
-    if (
-      !member.channelIds.includes(message.channelId) ||
-      (message.typing && !input.typingAllowed)
-    ) {
+    // knows; typing the rate limit holds back is dropped.
+    if (!member.channelIds.includes(message.channelId) || !input.typingAllowed) {
       return unchanged(state);
     }
     return {
@@ -846,133 +978,4 @@ export const receive = (
     deliveries: presenceChanges(state, after, now, [connection.userId]),
     closings: [],
   };
-};
-
-/**
- * One connection's rate limit. It lives in the room's memory only: losing
- * it when the room hibernates just starts a fresh window.
- */
-export interface MessageLimiter {
-  readonly windowStartedAt: number;
-  readonly messagesInWindow: number;
-  /** When a `typing: true` was last forwarded, per channel. */
-  readonly typingForwardedAt: ReadonlyMap<string, number>;
-}
-
-/** The shortest time between two forwarded `typing: true` of one connection in one channel. */
-export const typingForwardIntervalMilliseconds = 2_000;
-
-const messageWindowMilliseconds = liveClientMessageWindowSeconds * 1000;
-
-/** The close for a connection that broke the rules: too long, binary, not JSON, or too many. */
-export const policyClosing = (connectionId: string): Closing => ({
-  connectionId,
-  code: liveCloseCodes.policyViolation,
-  reason: closeReasons.policyViolation,
-});
-
-/**
- * Counts one message against the limit of `liveClientMessageLimit` per
- * `liveClientMessageWindowSeconds`. `allowed: false` means close the
- * connection.
- */
-export const admitMessage = (
-  limiter: MessageLimiter | undefined,
-  now: number,
-): { readonly limiter: MessageLimiter; readonly allowed: boolean } => {
-  const fresh = limiter === undefined || now - limiter.windowStartedAt >= messageWindowMilliseconds;
-  const next: MessageLimiter = fresh
-    ? {
-        windowStartedAt: now,
-        messagesInWindow: 1,
-        typingForwardedAt: limiter?.typingForwardedAt ?? new Map(),
-      }
-    : { ...limiter, messagesInWindow: limiter.messagesInWindow + 1 };
-  return { limiter: next, allowed: next.messagesInWindow <= liveClientMessageLimit };
-};
-
-/**
- * Whether a typing message may be forwarded: a `typing: true` at most once
- * per `typingForwardIntervalMilliseconds` per channel; a `typing: false`
- * always, and it lets the next `typing: true` through at once.
- */
-export const admitTyping = (
-  limiter: MessageLimiter,
-  input: { readonly channelId: string; readonly typing: boolean },
-  now: number,
-): { readonly limiter: MessageLimiter; readonly allowed: boolean } => {
-  // Keep only recent entries, so the map stays small.
-  const recent = new Map(
-    [...limiter.typingForwardedAt].filter(([, at]) => now - at < typingForwardIntervalMilliseconds),
-  );
-  if (!input.typing) {
-    recent.delete(input.channelId);
-    return { limiter: { ...limiter, typingForwardedAt: recent }, allowed: true };
-  }
-  if (recent.has(input.channelId)) {
-    return { limiter: { ...limiter, typingForwardedAt: recent }, allowed: false };
-  }
-  recent.set(input.channelId, now);
-  return { limiter: { ...limiter, typingForwardedAt: recent }, allowed: true };
-};
-
-/**
- * What the room does with one raw message from an app: `close` the
- * connection (too many messages, binary, too long, or not JSON), `ignore`
- * it (JSON it does not know, such as a newer app's kind), or `receive` it
- * (see {@link receive}). The limiter counts every message.
- */
-export const readClientMessage = (
-  limiter: MessageLimiter | undefined,
-  raw: string | ArrayBuffer,
-  now: number,
-): {
-  readonly limiter: MessageLimiter;
-  readonly verdict:
-    | { readonly kind: "close" }
-    | { readonly kind: "ignore" }
-    | {
-        readonly kind: "receive";
-        readonly message: LiveClientMessage;
-        readonly typingAllowed: boolean;
-      };
-} => {
-  const admitted = admitMessage(limiter, now);
-  const text = messageText(raw);
-  const read = text === undefined ? "not-json" : readLiveClientMessage(text);
-  if (!admitted.allowed || read === "not-json") {
-    return { limiter: admitted.limiter, verdict: { kind: "close" } };
-  }
-  if (read === "ignored") {
-    return { limiter: admitted.limiter, verdict: { kind: "ignore" } };
-  }
-  if (!Predicate.isTagged(read, "Typing")) {
-    return {
-      limiter: admitted.limiter,
-      verdict: { kind: "receive", message: read, typingAllowed: false },
-    };
-  }
-  const typing = admitTyping(admitted.limiter, read, now);
-  return {
-    limiter: typing.limiter,
-    verdict: { kind: "receive", message: read, typingAllowed: typing.allowed },
-  };
-};
-
-/**
- * A raw WebSocket message as text, or `undefined` when it breaks the size
- * rule: binary, or over `liveClientMessageMaxBytes` bytes of UTF-8.
- */
-export const messageText = (message: string | ArrayBuffer): string | undefined => {
-  if (typeof message !== "string") {
-    return undefined;
-  }
-  // A UTF-16 code unit takes at most 3 bytes in UTF-8, so a short text
-  // needs no encoding to be measured.
-  if (message.length * 3 <= liveClientMessageMaxBytes) {
-    return message;
-  }
-  return new TextEncoder().encode(message).length <= liveClientMessageMaxBytes
-    ? message
-    : undefined;
 };

@@ -421,21 +421,23 @@ export interface ZekeApi {
   /**
    * The person used the app (a click or a key press). The window sends it
    * at most every 30 seconds; the main process tells the rooms when the
-   * person comes back or goes away.
+   * person comes back or goes away. It answers nothing: a change arrives
+   * through `onLiveChanged`.
    */
-  reportLiveUse(): Promise<LiveViewEncoded>;
+  reportLiveUse(): Promise<void>;
   /**
    * The person is typing in the channel on screen (`typing: true`, on
    * every change of the text box while it holds text), or stopped (the box
    * emptied, or the message was sent). The main process decides how often
-   * the room hears it. Nothing typed crosses here.
+   * the room hears it. Nothing typed crosses here. It answers nothing: a
+   * change arrives through `onLiveChanged`.
    */
   reportTyping(
     accountId: string,
     workspaceId: string,
     channelId: string,
     typing: boolean,
-  ): Promise<LiveViewEncoded>;
+  ): Promise<void>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onLiveChanged(listener: (view: LiveViewEncoded) => void): () => void;
 }

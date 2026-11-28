@@ -4,8 +4,7 @@ import * as Headers from "effect/http/Headers";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import type * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { connectionHeader, encodeConnectRequest } from "./live/roomProtocol.ts";
-import type { RoomMember } from "./live/roomProtocol.ts";
-import type { RoomCheck, RoomCommand } from "./live/roomRouting.ts";
+import type { RoomCheck, RoomCommand, RoomMember } from "./live/roomProtocol.ts";
 
 /**
  * The answer when a room cannot be reached: 503, like any other part of
@@ -23,6 +22,13 @@ const checkTimeout = Duration.seconds(2);
 
 /** How long the room may take to accept a WebSocket. */
 const connectTimeout = Duration.seconds(10);
+
+/**
+ * How long a write's background work (reading notes again, then telling
+ * the room) may take before it is given up: the same lost notice as any
+ * other failure, healed at the app's next check.
+ */
+const backgroundTimeout = Duration.seconds(10);
 
 /**
  * How a {@link Rooms} reaches the rooms: `Server.ts` builds one over the
@@ -111,6 +117,17 @@ export class Rooms extends Context.Service<
      * at its next notice, reload or check.
      */
     readonly tell: (workspaceId: string, command: RoomCommand) => Effect.Effect<void>;
+
+    /**
+     * Runs `work` after the current request, without delaying its answer:
+     * what a write does for the rooms once it is saved (`tellRooms.ts`).
+     * It returns at once and never fails; `work` has ten seconds, and
+     * anything that goes wrong in it, a defect included, is logged as a
+     * fixed sentence and dropped, so a committed write never answers 500
+     * because of it. A server without rooms does not run it: there is
+     * nobody to tell.
+     */
+    readonly inBackground: (work: Effect.Effect<void>) => Effect.Effect<void>;
   }
 >()("@zeke/server/Rooms") {
   /**
@@ -121,6 +138,7 @@ export class Rooms extends Context.Service<
     connect: () => Effect.fail(liveUnavailable),
     check: () => Effect.fail(liveUnavailable),
     tell: () => Effect.void,
+    inBackground: () => Effect.void,
   });
 
   /** The rooms `transport` reaches, with the timeouts, the logging and the background work. */
@@ -167,6 +185,20 @@ export class Rooms extends Context.Service<
                 : Effect.void,
             ),
             Effect.catchCause(() => Effect.logWarning("Telling a room about a change failed.")),
+          ),
+        ),
+
+      inBackground: (work) =>
+        transport.inBackground(
+          work.pipe(
+            Effect.timeoutOption(backgroundTimeout),
+            Effect.flatMap((done) =>
+              Option.isNone(done)
+                ? Effect.logWarning("Live work after a write failed: it timed out.")
+                : Effect.void,
+            ),
+            // A fixed sentence, never the cause: it could hold an id.
+            Effect.catchCause(() => Effect.logWarning("Live work after a write failed.")),
           ),
         ),
     });

@@ -377,6 +377,42 @@ describe("Losing the connection", () => {
     }),
   );
 
+  it.effect("loads the channels, the channel's people and the members again at every check", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, engine, plans } = adaWorld();
+      const loadsOf = (path: string) =>
+        world.server.requests.filter((request) => request.method === "GET" && request.path === path)
+          .length;
+      const paths = [
+        `/api/workspaces/${engine}/channels`,
+        `/api/workspaces/${engine}/channels/${plans.id}/members`,
+        `/api/workspaces/${engine}/members`,
+        "/api/workspaces",
+      ];
+      const [before, after] = yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          yield* channels.select(ada.id, engine, plans.id);
+          yield* channels.loadPeople(ada.id, engine, plans.id);
+          yield* settleALot;
+          const first = paths.map(loadsOf);
+          // The first check, with no notice at all meanwhile.
+          yield* advance(540_000);
+          yield* waitUntil("reloaded", () =>
+            paths.every((path, index) => loadsOf(path) > (first[index] ?? 0)),
+          );
+          yield* settleALot;
+          return [first, paths.map(loadsOf)] as const;
+        }),
+      );
+      const more = after.map((count, index) => count - (before[index] ?? 0));
+      // What is on screen, once more: only the selected workspace's check loads it.
+      assert.deepStrictEqual(more.slice(0, 3), [1, 1, 1]);
+      // The workspaces, for each connection's check, coalesced: once or twice.
+      assert.include([1, 2], more[3]);
+    }),
+  );
+
   it.effect("counts a connection lost when no pong comes after a ping", () =>
     Effect.gen(function* () {
       const { world, liveWorld, room, engine } = adaWorld();
@@ -418,6 +454,29 @@ describe("Losing the connection", () => {
         2,
       );
     }),
+  );
+
+  it.effect(
+    "stays stopped when the room closes it to make room for another, until the window gets focus",
+    () =>
+      Effect.gen(function* () {
+        const { world, liveWorld, room, engine } = adaWorld();
+        yield* run(world, liveWorld, (live) =>
+          Effect.gen(function* () {
+            room.openSockets(engine)[0]?.close(4004);
+            yield* settleALot;
+            // Not by itself, however long: two apps would push each other out.
+            yield* advance(120_000);
+            assert.lengthOf(room.openSockets(engine), 0);
+            assert.lengthOf(
+              room.sockets.filter((socket) => socket.url.includes(engine)),
+              1,
+            );
+            yield* live.refresh;
+            yield* waitUntil("reconnected", () => room.openSockets(engine).length === 1);
+          }),
+        );
+      }),
   );
 
   it.effect("tries again at once when the window gets focus", () =>
@@ -598,6 +657,29 @@ describe("What the room says", () => {
         assert.lengthOf(changed.workspace?.presence ?? [], 2);
         assert.isFalse(dropped.workspace?.othersOffline);
       }),
+  );
+
+  it.effect("forgets someone the room says the person may no longer see", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      const hidden = yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          const socket = room.openSockets(engine)[0];
+          socket?.notify({
+            _tag: "Hello",
+            protocolVersion: 1,
+            people: [
+              { userId: ada.id, presence: "online" },
+              { userId: grace.id, presence: "online" },
+            ],
+          });
+          yield* waitForLive((view) => view.workspace?.presence?.length === 2);
+          socket?.notify({ _tag: "Presence", userId: grace.id, presence: "hidden" });
+          return yield* waitForLive((view) => view.workspace?.presence?.length === 1);
+        }),
+      );
+      assert.deepStrictEqual(hidden.workspace?.presence, [{ userId: ada.id, presence: "online" }]);
+    }),
   );
 
   it.effect("fetches a new message of the channel on screen, and ends its author's typing", () =>

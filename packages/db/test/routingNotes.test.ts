@@ -83,9 +83,20 @@ describe("routing notes", () => {
           // One read, one time, on every note: Postgres' clock, close to ours.
           const [firstNote] = notes;
           for (const note of notes) {
-            assert.strictEqual(note.readAt.getTime(), firstNote?.readAt.getTime());
+            assert.strictEqual(note.readAtMicros, firstNote?.readAtMicros);
           }
-          assert.isBelow(Math.abs((firstNote?.readAt.getTime() ?? 0) - Date.now()), 60_000);
+          assert.isBelow(Math.abs((firstNote?.readAtMicros ?? 0) / 1000 - Date.now()), 60_000);
+          // Microseconds, not milliseconds rounded up: of several reads, at
+          // least one falls between two milliseconds (all five on exact
+          // milliseconds would be a one in 10^15 chance).
+          const times: Array<number> = [];
+          for (let read = 0; read < 5; read += 1) {
+            times.push((yield* listRoutingNotes(ownerMember, [owner])).readAtMicros);
+          }
+          for (const time of times) {
+            assert.isTrue(Number.isSafeInteger(time));
+          }
+          assert.isTrue(times.some((time) => time % 1000 !== 0));
 
           // A ChannelAccess scopes the read the same way.
           const access = yield* findChannelAccess(ownerMember, secret.id);
@@ -104,7 +115,7 @@ describe("routing notes", () => {
           assert.instanceOf(yield* Effect.flip(findRoutingNote(memberMember)), NotAWorkspaceMember);
           const after = yield* listRoutingNotes(ownerMember, [member]);
           assert.deepStrictEqual(after.notes, []);
-          assert.isAbove(after.readAt.getTime(), before.readAt.getTime());
+          assert.isAbove(after.readAtMicros, before.readAtMicros);
         }),
       ),
     timeout,

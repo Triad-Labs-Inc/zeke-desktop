@@ -2,7 +2,9 @@ import {
   type LiveHello,
   liveCheckIntervalSeconds,
   liveCloseCodes,
+  liveHeartbeatSeconds,
   type LivePresence,
+  type LivePresenceChange,
   liveTypingExpirySeconds,
   type WorkspaceLiveView,
   type WorkspacesView,
@@ -37,8 +39,9 @@ import type { SignedInSession } from "../accounts/Accounts.ts";
  *   refused again, and loop when the server disagrees with itself. Only the
  *   window's refresh (when it gets focus) uses it again.
  * - Presence is what the room said last: the `Hello` snapshot, then each
- *   `Presence` change. It is forgotten whenever the connection drops, so
- *   the window never shows a stale dot.
+ *   `Presence` change; someone the room says is `hidden` is forgotten. It
+ *   is all forgotten whenever the connection drops, so the window never
+ *   shows a stale dot.
  * - Typing lasts `liveTypingExpirySeconds` after the last `typing: true`,
  *   until `typing: false`, or until a message from that person lands after
  *   it started. It is never stored anywhere else, nor logged.
@@ -104,8 +107,8 @@ export const reconnectDelayMillis = (attempt: number, random: number) =>
 export const checkDelayMillis = (random: number) =>
   Math.round(liveCheckIntervalSeconds * 1000 * (0.8 + 0.2 * random));
 
-/** How often the app sends `ping`. */
-export const heartbeatMillis = 30_000;
+/** How often the app sends `ping`: the room counts an app silent for a few of these as gone. */
+export const heartbeatMillis = liveHeartbeatSeconds * 1000;
 
 /**
  * How long the app waits for anything after a `ping` before it counts the
@@ -136,10 +139,15 @@ export const viewingSettleMillis = 300;
  *   workspace is still there.
  * - `session-ended`: the session ended. `Accounts` checks it; the token is
  *   not used again by itself.
+ * - `stopped`: the room closed it to make room for another connection of
+ *   the person's. Do not reconnect by itself, or two apps of the same
+ *   person would push each other out in a loop, each reload of the screen
+ *   after the other; the window's refresh (it got focus) tries again.
  * - `reconnect-later`: anything else, a policy violation included (a bug
  *   in the app): reconnect after the growing pause.
  */
-export type CloseReaction = "reconnect-now" | "access-ended" | "session-ended" | "reconnect-later";
+export type CloseReaction =
+  "reconnect-now" | "access-ended" | "session-ended" | "stopped" | "reconnect-later";
 
 export const reactionToClose = (code: number): CloseReaction => {
   switch (code) {
@@ -149,6 +157,8 @@ export const reactionToClose = (code: number): CloseReaction => {
       return "access-ended";
     case liveCloseCodes.sessionEnded:
       return "session-ended";
+    case liveCloseCodes.tooManyConnections:
+      return "stopped";
     default:
       return "reconnect-later";
   }
@@ -164,6 +174,13 @@ export const pauseBeforeReconnect = (
   random: number,
 ) => (reaction === "reconnect-now" && attempt === 0 ? 0 : reconnectDelayMillis(attempt, random));
 
+/** `map` without `key`. */
+export const withoutKey = <V>(map: ReadonlyMap<string, V>, key: string): ReadonlyMap<string, V> => {
+  const next = new Map(map);
+  next.delete(key);
+  return next;
+};
+
 /** Each person's presence, by user id. */
 export type PresenceMap = ReadonlyMap<string, LivePresence>;
 
@@ -171,12 +188,24 @@ export type PresenceMap = ReadonlyMap<string, LivePresence>;
 export const presenceFromHello = (hello: LiveHello): PresenceMap =>
   new Map(hello.people.map((person) => [person.userId, person.presence]));
 
-/** `presence` with one person's new presence. */
+/**
+ * `presence` with one person's new presence, or without them when the room
+ * says the person may no longer see them (`hidden`): a dot of any colour
+ * would still say something about them.
+ */
 export const withPresence = (
   presence: PresenceMap,
   userId: string,
-  value: LivePresence,
-): PresenceMap => new Map(presence).set(userId, value);
+  value: LivePresenceChange,
+): PresenceMap => {
+  const next = new Map(presence);
+  if (value === "hidden") {
+    next.delete(userId);
+  } else {
+    next.set(userId, value);
+  }
+  return next;
+};
 
 /** Someone typing in a channel. Times are epoch milliseconds. */
 export interface TypingEntry {
@@ -226,25 +255,20 @@ export const withoutExpired = (
   now: number,
 ): ReadonlyArray<TypingEntry> => entries.filter((entry) => entry.expiresAt > now);
 
-/** A loaded message, as far as typing cares. */
-export interface LoadedMessage {
-  readonly sequence: number;
-  readonly author: { readonly userId: string } | null;
-}
-
-/** The entries of `channelId` whose person has not posted in it since they started typing. */
+/**
+ * The entries of `channelId` whose person has not posted in it since they
+ * started typing. `newestPosts` is each author's newest loaded message
+ * there, by user id (`Messages.newestPostsIn`).
+ */
 export const withoutTypersWhoPosted = (
   entries: ReadonlyArray<TypingEntry>,
   channelId: string,
-  messages: ReadonlyArray<LoadedMessage>,
+  newestPosts: ReadonlyMap<string, number>,
 ): ReadonlyArray<TypingEntry> =>
   entries.filter(
     (entry) =>
       entry.channelId !== channelId ||
-      !messages.some(
-        (message) =>
-          message.author?.userId === entry.userId && message.sequence > entry.sinceSequence,
-      ),
+      (newestPosts.get(entry.userId) ?? Number.NEGATIVE_INFINITY) <= entry.sinceSequence,
   );
 
 /** Who is typing in `channelId`, oldest first, never the person themselves (`selfId`). */

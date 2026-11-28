@@ -5,9 +5,9 @@ import {
   writeLiveClientMessage,
 } from "@zeke/shared";
 import { Clock, Effect, FiberHandle, Ref } from "effect";
-import type { ChannelKey } from "../channels/channelLists.ts";
+import { type ChannelKey, isSameChannel } from "../channels/channelLists.ts";
 import type { Channels } from "../channels/Channels.ts";
-import { connectionKey, viewingSettleMillis } from "./liveLists.ts";
+import { connectionKey, viewingSettleMillis, withoutKey } from "./liveLists.ts";
 import type { LiveSocketConnection } from "./LiveSocket.ts";
 
 /**
@@ -26,17 +26,6 @@ import type { LiveSocketConnection } from "./LiveSocket.ts";
  * must not exceed the room's message limit.
  */
 const typingRestartMillis = 1000;
-
-const isSameChannel = (left: ChannelKey, right: ChannelKey) =>
-  left.accountId === right.accountId &&
-  left.workspaceId === right.workspaceId &&
-  left.channelId === right.channelId;
-
-const withoutKey = <V>(map: ReadonlyMap<string, V>, key: string): ReadonlyMap<string, V> => {
-  const next = new Map(map);
-  next.delete(key);
-  return next;
-};
 
 /** Sends `message` on `socket`. One the shared Schema refuses is a bug: it is logged, not sent. */
 const sendOn = (socket: LiveSocketConnection, message: LiveClientMessage) =>
@@ -215,5 +204,3 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
       channelOnScreenChanged,
     };
   });
-
-export type OwnSignals = Effect.Success<ReturnType<typeof makeOwnSignals>>;

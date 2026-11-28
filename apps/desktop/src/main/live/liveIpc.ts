@@ -1,6 +1,6 @@
 import { AccountId, ChannelId, LiveView, type LiveViewEncoded, WorkspaceId } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
-import { IpcChannel, type LiveChannel } from "../../ipc.ts";
+import { IpcChannel } from "../../ipc.ts";
 import { Live } from "./Live.ts";
 
 /**
@@ -9,7 +9,9 @@ import { Live } from "./Live.ts";
  * them directly.
  *
  * The window is not trusted. Its arguments are decoded before use; a bad
- * one changes nothing. Every answer is the encoded `LiveView`.
+ * one changes nothing. Getting and refreshing answer the encoded
+ * `LiveView`; the reports of use and typing answer nothing, since they
+ * come on every click and keystroke and the pushes carry the view anyway.
  */
 
 /** The view as it crosses IPC, for answers and for pushes. */
@@ -24,10 +26,12 @@ const decodeTyping = Schema.decodeUnknownOption(
   }),
 );
 
-export type LiveIpcHandlers = Record<
-  LiveChannel,
-  (input: unknown) => Effect.Effect<LiveViewEncoded>
->;
+export interface LiveIpcHandlers {
+  readonly [IpcChannel.getLive]: (input: unknown) => Effect.Effect<LiveViewEncoded>;
+  readonly [IpcChannel.refreshLive]: (input: unknown) => Effect.Effect<LiveViewEncoded>;
+  readonly [IpcChannel.reportLiveUse]: (input: unknown) => Effect.Effect<void>;
+  readonly [IpcChannel.reportTyping]: (input: unknown) => Effect.Effect<void>;
+}
 
 export const makeLiveIpcHandlers = Effect.gen(function* () {
   const live = yield* Live;
@@ -38,21 +42,17 @@ export const makeLiveIpcHandlers = Effect.gen(function* () {
   const handlers: LiveIpcHandlers = {
     [IpcChannel.getLive]: () => answer(Effect.void),
     [IpcChannel.refreshLive]: () => answer(live.refresh),
-    [IpcChannel.reportLiveUse]: () => answer(live.reportUse),
+    [IpcChannel.reportLiveUse]: () => live.reportUse,
     [IpcChannel.reportTyping]: (input) => {
       const request = decodeTyping(input);
-      return answer(
-        Option.isSome(request)
-          ? live.reportTyping(
-              request.value.accountId,
-              request.value.workspaceId,
-              request.value.channelId,
-              request.value.typing,
-            )
-          : Effect.logWarning(
-              "The window sent a typing report that is not valid; nothing was done.",
-            ),
-      );
+      return Option.isSome(request)
+        ? live.reportTyping(
+            request.value.accountId,
+            request.value.workspaceId,
+            request.value.channelId,
+            request.value.typing,
+          )
+        : Effect.logWarning("The window sent a typing report that is not valid; nothing was done.");
     },
   };
   return handlers;

@@ -3,13 +3,14 @@ import { liveCloseCodes, livePing, livePong, writeLiveNotice } from "@zeke/share
 import { Clock, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { type MessageLimiter, readClientMessage } from "./clientMessages.ts";
 import {
   connectionHeader,
   decodeConnectRequest,
-  memberKey,
   memberKeyPrefix,
-  removalKey,
   removalKeyPrefix,
+  type RoomCheck,
+  type RoomCommand,
   RoomConnection,
 } from "./roomProtocol.ts";
 import {
@@ -19,16 +20,13 @@ import {
   connect,
   disconnect,
   expire,
-  type MessageLimiter,
   nextAlarmAt,
   policyClosing,
-  readClientMessage,
   rebuildRoom,
   receive,
-  type RoomCheck,
-  type RoomCommand,
   type RoomOutcome,
   type RoomState,
+  stateWrites,
 } from "./roomRouting.ts";
 
 /**
@@ -51,7 +49,9 @@ import {
  *   it, and notes without a connection are dropped on construction
  *   (`rebuildRoom`).
  *
- * The rate limits live in memory only; hibernation just resets them.
+ * The rate limits live in memory only; hibernation just resets them. So
+ * does `sweptAt`, the time of the last sweep for silent connections: each
+ * wake sweeps first.
  *
  * Only the Worker reaches a room: the upgrade it forwards, and the `tell`
  * and `check` RPC methods. Nothing here logs a message's text, an id or a
@@ -135,46 +135,38 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
         yield* Effect.logDebug(`A room woke up with ${state.connections.size} open connections.`);
       }
 
+      // When the room last looked for silent connections (see `sweep`).
+      let sweptAt = yield* Clock.currentTimeMillis;
+
+      /** Sets the alarm for the next deadline, or deletes it when there is none. */
+      const armAlarm = Effect.gen(function* () {
+        const alarmAt = nextAlarmAt(state, sweptAt);
+        yield* alarmAt === undefined
+          ? roomState.storage.deleteAlarm()
+          : roomState.storage.setAlarm(alarmAt);
+      });
+
       /**
-       * Makes `outcome` real: stores what changed (notes and removals in
-       * storage, connections in their attachments), sends the notices,
-       * closes the connections, and sets the alarm for the next deadline.
-       * What changed is found by identity: the rules in `roomRouting.ts`
-       * return the same object for anything unchanged.
+       * Makes `outcome` real: stores what changed (`stateWrites`), sends
+       * the notices, closes the connections, and sets the alarm for the
+       * next deadline when the state changed.
        */
       const applyOutcome = (outcome: RoomOutcome) =>
         Effect.gen(function* () {
           const before = state;
           state = outcome.state;
-          if (state !== before) {
-            for (const [userId, member] of state.members) {
-              if (before.members.get(userId) !== member) {
-                yield* roomState.storage.put(memberKey(userId), member);
-              }
-            }
-            for (const userId of before.members.keys()) {
-              if (!state.members.has(userId)) {
-                yield* roomState.storage.delete(memberKey(userId));
-              }
-            }
-            for (const [userId, removal] of state.removals) {
-              if (before.removals.get(userId) !== removal) {
-                yield* roomState.storage.put(removalKey(userId), removal);
-              }
-            }
-            for (const userId of before.removals.keys()) {
-              if (!state.removals.has(userId)) {
-                yield* roomState.storage.delete(removalKey(userId));
-              }
-            }
-            for (const [connectionId, connection] of state.connections) {
-              if (before.connections.get(connectionId) !== connection) {
-                yield* (
-                  sockets.get(connectionId)?.setAttachment(RoomConnection, connection) ??
-                  Effect.void
-                ).pipe(Effect.ignore);
-              }
-            }
+          const writes = stateWrites(before, state);
+          for (const { key, value } of writes.put) {
+            yield* roomState.storage.put(key, value);
+          }
+          for (const key of writes.delete) {
+            yield* roomState.storage.delete(key);
+          }
+          for (const connection of writes.attachments) {
+            yield* (
+              sockets.get(connection.connectionId)?.setAttachment(RoomConnection, connection) ??
+              Effect.void
+            ).pipe(Effect.ignore);
           }
           for (const delivery of outcome.deliveries) {
             const socket = sockets.get(delivery.connectionId);
@@ -196,12 +188,36 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             }
           }
           if (state !== before) {
-            const alarmAt = nextAlarmAt(state);
-            yield* alarmAt === undefined
-              ? roomState.storage.deleteAlarm()
-              : roomState.storage.setAlarm(alarmAt);
+            yield* armAlarm;
           }
         });
+
+      /** When each open socket last pinged, by connection id, as the runtime noted it. */
+      const lastPings = Effect.gen(function* () {
+        const pings = new Map<string, number>();
+        for (const [connectionId, socket] of sockets) {
+          const pingedAt = yield* roomState.getWebSocketAutoResponseTimestamp(socket.ws);
+          if (pingedAt !== null) {
+            pings.set(connectionId, pingedAt.getTime());
+          }
+        }
+        return pings;
+      });
+
+      /**
+       * Closes what is due now: connections past a deadline, and those
+       * whose app stopped pinging (`expire`), so presence stops showing
+       * a sleeping laptop as online.
+       */
+      const sweep = Effect.gen(function* () {
+        const pings = yield* lastPings;
+        const now = yield* Clock.currentTimeMillis;
+        sweptAt = now;
+        yield* applyOutcome(expire(state, pings, now));
+      });
+
+      // A wake from hibernation can come long after the last sweep.
+      yield* sweep;
 
       /** The connection closed by itself: forget it. */
       const forget = (socket: Cloudflare.WebSocket) =>
@@ -231,10 +247,14 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             userId: note.userId,
             sessionId,
             sessionExpiresAt,
+            connectedAt: now,
             checkedAt: now,
             viewing: null,
             presence: "online",
           };
+          // Silent connections go first, so a person's apps that went to
+          // sleep make room before a live one is closed (see `connect`).
+          yield* sweep;
           const [response, socket] = yield* Cloudflare.upgrade();
           sockets.set(connection.connectionId, socket);
           yield* applyOutcome(connect(state, { connection, member: note }, now));
@@ -253,10 +273,13 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             yield* applyOutcome(check(state, input, yield* Clock.currentTimeMillis));
           }),
 
-        /** The earliest guest end date, session expiry or check deadline came. */
+        /** A deadline came, or it is time to look for silent connections. */
         alarm: () =>
           Effect.gen(function* () {
-            yield* applyOutcome(expire(state, yield* Clock.currentTimeMillis));
+            yield* sweep;
+            // Always, even when nothing changed: the alarm that just fired
+            // is spent, and the next sweep needs one.
+            yield* armAlarm;
           }),
 
         webSocketMessage: Effect.fn(function* (

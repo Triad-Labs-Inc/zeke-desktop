@@ -33,9 +33,12 @@ import { Channels } from "../src/Channels.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
-import { connectionHeader, decodeConnectRequest } from "../src/live/roomProtocol.ts";
-import type { RoomMember } from "../src/live/roomProtocol.ts";
-import type { RoomCommand } from "../src/live/roomRouting.ts";
+import {
+  connectionHeader,
+  decodeConnectRequest,
+  type RoomCommand,
+  type RoomMember,
+} from "../src/live/roomProtocol.ts";
 import { Members } from "../src/Members.ts";
 import { Messages } from "../src/Messages.ts";
 import { Rooms } from "../src/Rooms.ts";
@@ -108,26 +111,36 @@ const takeTold = (team: Team): Array<RoomCommand> => {
   return told.map((entry) => entry.command);
 };
 
-/** The time a command's read was taken, to compare it whole with what a test expects. */
+/**
+ * The time a `NotesRefreshed` command's read was taken (epoch
+ * microseconds), to compare the command whole with what a test expects.
+ */
 const readAtOf = (command: RoomCommand | undefined): number => {
-  if (command?.kind === "AccessEnded") {
-    assert.isNotNull(command.readAt);
-    return command.readAt ?? 0;
-  }
-  const readAt = command?.kind === "NotesRefreshed" ? command.notes[0]?.readAt : undefined;
-  assert.isDefined(readAt);
+  const readAtMicros = command?.kind === "NotesRefreshed" ? command.read?.readAtMicros : undefined;
+  assert.isDefined(readAtMicros);
   // Postgres' clock, close to ours.
-  assert.isBelow(Math.abs((readAt ?? 0) - Date.now()), 60_000);
-  return readAt ?? 0;
+  assert.isBelow(Math.abs((readAtMicros ?? 0) / 1000 - Date.now()), 60_000);
+  return readAtMicros ?? 0;
 };
 
-/** A `NotesRefreshed` command's notes, by user, with their channels sorted. */
+/** A `NotesRefreshed` command's notes, by user. */
 const notesOf = (command: RoomCommand | undefined) => {
   assert.strictEqual(command?.kind, "NotesRefreshed");
   return new Map<string, RoomMember>(
-    command?.kind === "NotesRefreshed" ? command.notes.map((note) => [note.userId, note]) : [],
+    command?.kind === "NotesRefreshed"
+      ? (command.read?.notes ?? []).map((note) => [note.userId, note])
+      : [],
   );
 };
+
+/** What the room hears when the read after a removal finds `userId` with no note. */
+const ended = (userId: string, readAtMicros: number): RoomCommand => ({
+  kind: "NotesRefreshed",
+  read: { readAtMicros, notes: [], withoutNote: [userId] },
+  channelsChangedFor: [userId],
+  inChannel: null,
+  membersChanged: true,
+});
 
 describe("the live routes on a server without a database", () => {
   it.effect("answer 503: SignInUnavailable first, then WorkspacesUnavailable", () =>
@@ -250,11 +263,11 @@ describe("GET live", () => {
                 role: "owner",
                 accessEndsAt: null,
                 channelIds: [generalId, secret.id].toSorted(),
-                readAt: request.value.note.readAt,
+                readAtMicros: request.value.note.readAtMicros,
               },
             );
-            // When Postgres read it: close to our clock.
-            assert.isBelow(Math.abs(request.value.note.readAt - Date.now()), 60_000);
+            // When Postgres read it, in microseconds: close to our clock.
+            assert.isBelow(Math.abs(request.value.note.readAtMicros / 1000 - Date.now()), 60_000);
           }
           // A guest's note carries their end date.
           const guestEnd = new Date(Date.now() + 60 * 60_000);
@@ -401,7 +414,11 @@ describe("every write tells the workspace's room", () => {
           assert.deepStrictEqual(adaNote?.channelIds.toSorted(), [generalId, secret.id].toSorted());
           assert.deepStrictEqual(created[0], {
             kind: "NotesRefreshed",
-            notes: adaNote === undefined ? [] : [adaNote],
+            read: {
+              readAtMicros: readAtOf(created[0]),
+              notes: adaNote === undefined ? [] : [adaNote],
+              withoutNote: [],
+            },
             channelsChangedFor: [team.ada.user.id],
             inChannel: null,
             membersChanged: false,
@@ -484,11 +501,15 @@ describe("every write tells the workspace's room", () => {
             role: "member",
             accessEndsAt: null,
             channelIds: [generalId],
-            readAt: readAtOf(told[0]),
+            readAtMicros: readAtOf(told[0]),
           });
           assert.deepStrictEqual(told[0], {
             kind: "NotesRefreshed",
-            notes: maryNote === undefined ? [] : [maryNote],
+            read: {
+              readAtMicros: readAtOf(told[0]),
+              notes: maryNote === undefined ? [] : [maryNote],
+              withoutNote: [],
+            },
             channelsChangedFor: [team.mary.user.id],
             inChannel: null,
             membersChanged: true,
@@ -501,10 +522,8 @@ describe("every write tells the workspace's room", () => {
           assert.strictEqual(removed.status, 200);
           const removal = takeTold(team);
           // The read that found Linus gone came after the note that had him.
-          assert.isAtLeast(readAtOf(removal[0]), maryNote?.readAt ?? Number.POSITIVE_INFINITY);
-          assert.deepStrictEqual(removal, [
-            { kind: "AccessEnded", userIds: [team.linus.user.id], readAt: readAtOf(removal[0]) },
-          ]);
+          assert.isAbove(readAtOf(removal[0]), maryNote?.readAtMicros ?? Number.POSITIVE_INFINITY);
+          assert.deepStrictEqual(removal, [ended(team.linus.user.id, readAtOf(removal[0]))]);
 
           const left = yield* team.fetch(leaveWorkspacePath(team.workspaceId), {
             method: "POST",
@@ -512,9 +531,7 @@ describe("every write tells the workspace's room", () => {
           });
           assert.strictEqual(left.status, 200);
           const departure = takeTold(team);
-          assert.deepStrictEqual(departure, [
-            { kind: "AccessEnded", userIds: [team.grace.user.id], readAt: readAtOf(departure[0]) },
-          ]);
+          assert.deepStrictEqual(departure, [ended(team.grace.user.id, readAtOf(departure[0]))]);
         }),
       ),
     timeout,
@@ -542,15 +559,19 @@ describe("every write tells the workspace's room", () => {
           assert.deepStrictEqual(told, [
             {
               kind: "NotesRefreshed",
-              notes: [
-                {
-                  userId: team.eve.user.id,
-                  role: "member",
-                  accessEndsAt: null,
-                  channelIds: [generalId],
-                  readAt: readAtOf(told[0]),
-                },
-              ],
+              read: {
+                readAtMicros: readAtOf(told[0]),
+                notes: [
+                  {
+                    userId: team.eve.user.id,
+                    role: "member",
+                    accessEndsAt: null,
+                    channelIds: [generalId],
+                    readAtMicros: readAtOf(told[0]),
+                  },
+                ],
+                withoutNote: [],
+              },
               channelsChangedFor: [team.eve.user.id],
               inChannel: null,
               membersChanged: true,
@@ -606,7 +627,12 @@ describe("every write tells the workspace's room", () => {
  * The Worker's handler with `rooms`, every log it writes collected in
  * `logLines`.
  */
-const fetchWithRooms = (team: Team, rooms: Rooms["Service"], logLines: Array<string>) => {
+const fetchWithRooms = (
+  team: Team,
+  rooms: Rooms["Service"],
+  logLines: Array<string>,
+  routingNotes: RoutingNotes["Service"] = RoutingNotes.fromDatabase(team.database),
+) => {
   const collectLogs = Logger.make((options) => {
     logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
   });
@@ -615,11 +641,11 @@ const fetchWithRooms = (team: Team, rooms: Rooms["Service"], logLines: Array<str
       Effect.provideService(DatabaseHealth, DatabaseHealth.none),
       Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
       Effect.provideService(Workspaces, team.workspaces),
-      Effect.provideService(Members, Members.unavailable),
+      Effect.provideService(Members, team.members),
       Effect.provideService(Invites, Invites.unavailable),
       Effect.provideService(Channels, team.channels),
       Effect.provideService(Messages, team.messages),
-      Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
+      Effect.provideService(RoutingNotes, routingNotes),
       Effect.provideService(Rooms, rooms),
       Effect.provide(Logger.layer([collectLogs])),
     ),
@@ -680,6 +706,131 @@ describe("a room that fails or hangs", () => {
           assert.include(everything, "Telling a room about a change failed: it timed out.");
           assert.notInclude(everything, team.workspaceId);
           assert.notInclude(everything, generalId);
+          assert.notInclude(everything, "exploded");
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the work after a write", () => {
+  it.live(
+    "keeps a person invited back before the removal's read ran: their note, not a removal",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          // Background work waits here until the test runs it, as a slow
+          // Worker might run it after the next request.
+          const waiting: Array<Effect.Effect<void>> = [];
+          const recorded = makeRecordingRooms({
+            inBackground: (effect) => Effect.sync(() => void waiting.push(effect)),
+          });
+          const fetch = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+            workspaces: team.workspaces,
+            members: team.members,
+            routingNotes: team.routingNotes,
+            rooms: recorded.rooms,
+          });
+          const removed = yield* fetch(workspaceMemberPath(team.workspaceId, team.linus.user.id), {
+            method: "DELETE",
+            headers: jsonHeaders(team.ada.token),
+          });
+          assert.strictEqual(removed.status, 200);
+          // The route answered before anything was read or told.
+          assert.deepStrictEqual(recorded.told, []);
+          assert.lengthOf(waiting, 1);
+          // Linus is invited back, then the removal's work runs.
+          yield* team.add(team.linus, "member");
+          while (waiting.length > 0) {
+            yield* waiting.shift() ?? Effect.void;
+          }
+          const [told] = recorded.told.map((entry) => entry.command);
+          assert.strictEqual(told?.kind, "NotesRefreshed");
+          if (told?.kind !== "NotesRefreshed") return;
+          assert.deepStrictEqual(told.read?.withoutNote, []);
+          assert.deepStrictEqual(
+            told.read?.notes.map((note) => note.userId),
+            [team.linus.user.id],
+          );
+          assert.isTrue(told.membersChanged);
+          assert.lengthOf(recorded.told, 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a notes read that fails, dies or hangs neither fails nor slows the write, and is logged without ids",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const logLines: Array<string> = [];
+          const realNotes = RoutingNotes.fromDatabase(team.database);
+          /** Changes Mary's role to `role` with `forUsers` in place of the real read, and times it. */
+          const changeRole = (
+            role: "member" | "guest",
+            forUsers: RoutingNotes["Service"]["forUsers"],
+            inBackground?: (effect: Effect.Effect<void>) => Effect.Effect<void>,
+          ) =>
+            Effect.gen(function* () {
+              const recorded = makeRecordingRooms(
+                inBackground === undefined ? {} : { inBackground },
+              );
+              const fetch = fetchWithRooms(
+                team,
+                recorded.rooms,
+                logLines,
+                RoutingNotes.of({ forMember: realNotes.forMember, forUsers }),
+              );
+              const started = Date.now();
+              const response = yield* fetch(
+                workspaceMemberPath(team.workspaceId, team.mary.user.id),
+                jsonRequest("PATCH", team.ada.token, { role }),
+              );
+              return {
+                status: response.status,
+                milliseconds: Date.now() - started,
+                told: recorded.told,
+              };
+            });
+
+          const dying = yield* changeRole("member", () =>
+            Effect.die(new Error(`notes of ${team.mary.user.id} exploded`)),
+          );
+          assert.strictEqual(dying.status, 200);
+          assert.deepStrictEqual(dying.told, []);
+
+          // A failed read still tells the room to reload, keeping its notes.
+          const failing = yield* changeRole("guest", () =>
+            Effect.fail(new WorkspacesUnavailable({ message: "Not now." })),
+          );
+          assert.strictEqual(failing.status, 200);
+          assert.deepStrictEqual(
+            failing.told.map((entry) => entry.command),
+            [
+              {
+                kind: "NotesRefreshed",
+                read: null,
+                channelsChangedFor: [team.mary.user.id],
+                inChannel: null,
+                membersChanged: true,
+              },
+            ],
+          );
+
+          // As in a Worker: the work runs in the background.
+          const hanging = yield* changeRole(
+            "member",
+            () => Effect.never,
+            (effect) => Effect.forkDetach(effect).pipe(Effect.asVoid),
+          );
+          assert.strictEqual(hanging.status, 200);
+          assert.isBelow(hanging.milliseconds, 1_000);
+
+          const everything = logLines.join("\n");
+          assert.include(everything, "Live work after a write failed.");
+          assert.notInclude(everything, team.mary.user.id);
+          assert.notInclude(everything, team.workspaceId);
           assert.notInclude(everything, "exploded");
         }),
       ),

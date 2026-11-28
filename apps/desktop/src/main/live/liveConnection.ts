@@ -251,6 +251,12 @@ export const makeConnectionRunner = (options: {
           yield* hooks.refused;
           return;
         }
+        if (reaction === "stopped") {
+          // `Live.refresh` starts it again when the window gets focus.
+          yield* Effect.logInfo("The room closed a live connection to make room for another.");
+          yield* hooks.down("stopped");
+          return;
+        }
         if (reaction === "access-ended") {
           yield* hooks.down("stopped");
           if (!(yield* hooks.stillWanted)) {

@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type * as Headers from "effect/http/Headers";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import type { RoomCheck, RoomCommand } from "../src/live/roomRouting.ts";
+import type { RoomCheck, RoomCommand } from "../src/live/roomProtocol.ts";
 import { Rooms, type RoomTransport } from "../src/Rooms.ts";
 
 /**

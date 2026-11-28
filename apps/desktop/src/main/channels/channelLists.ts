@@ -532,6 +532,12 @@ export interface ChannelKey {
   readonly channelId: string;
 }
 
+/** Whether two keys name the same channel through the same account. */
+export const isSameChannel = (left: ChannelKey, right: ChannelKey) =>
+  left.accountId === right.accountId &&
+  left.workspaceId === right.workspaceId &&
+  left.channelId === right.channelId;
+
 /**
  * The channel on screen, with the token to read it with. `Messages` keeps
  * it as the channel its messages are for.

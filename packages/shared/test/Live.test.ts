@@ -43,6 +43,7 @@ describe("readLiveNotice", () => {
       { _tag: "ChannelsChanged" },
       { _tag: "MembersChanged" },
       { _tag: "Presence", userId: "user-1", presence: "offline" },
+      { _tag: "Presence", userId: "user-1", presence: "hidden" },
       { _tag: "Typing", channelId, userId: "user-1", typing: true },
     ] as const;
     for (const notice of notices) {

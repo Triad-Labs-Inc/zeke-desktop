@@ -319,9 +319,9 @@ export function stubZeke(
     },
     getLive: () => Promise.resolve(currentLive),
     refreshLive: () => respondLive("refreshLive"),
-    reportLiveUse: () => respondLive("reportLiveUse"),
+    reportLiveUse: () => respondLive("reportLiveUse").then(() => undefined),
     reportTyping: (accountId, workspaceId, channelId, typing) =>
-      respondLive("reportTyping", accountId, workspaceId, channelId, typing),
+      respondLive("reportTyping", accountId, workspaceId, channelId, typing).then(() => undefined),
     onLiveChanged: (listener) => {
       liveListeners.add(listener);
       return () => liveListeners.delete(listener);

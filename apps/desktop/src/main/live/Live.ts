@@ -18,6 +18,7 @@ import {
   Semaphore,
 } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
+import type { ChannelKey } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { Members } from "../members/Members.ts";
 import { Messages } from "../messages/Messages.ts";
@@ -39,6 +40,7 @@ import {
   type WantedConnection,
   wantedConnections,
   withoutExpired,
+  withoutKey,
   withoutTypersWhoPosted,
   withPresence,
 } from "./liveLists.ts";
@@ -66,18 +68,22 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   new in the channel on screen.
  * - `ChannelsChanged` → `Channels.refresh` and
  *   `Channels.refreshPeopleQuietly` (who is in the channel on screen may
- *   be what changed); `MembersChanged` → `Members.refreshQuietly`,
- *   `Channels.refreshPeopleQuietly`, and `Workspaces.reload` (the
- *   person's own role may be what changed). Only for the selected
- *   workspace; others load again when selected. A burst of notices starts
- *   at most one more load of each (`coalesced.ts`).
+ *   be what changed), for the selected workspace only; others load again
+ *   when selected.
+ * - `MembersChanged` → `Workspaces.reload` of the connection's account,
+ *   for any workspace (the person's own role may be what changed, and the
+ *   rail shows every workspace), and, for the selected workspace,
+ *   `Members.refreshQuietly` and `Channels.refreshPeopleQuietly`.
  * - `Hello`, `Presence` and `Typing` are kept here, for the window.
+ *
+ * A burst of notices starts at most one more load of each (`coalesced.ts`).
  *
  * A notice is only a hint, and one can be lost: sent before the socket
  * opened, or dropped on the way while the socket stays open. So every time
- * a socket opens (the first time included) what is on screen loads again,
- * every passed check catches up the messages on screen, and the window
- * still reloads when it gets focus.
+ * a socket opens (the first time included), and after every passed check,
+ * everything a notice could have changed loads again, quietly
+ * (`reloadAll`); and the window still reloads when it gets focus. A lost
+ * notice is so put right within a check interval at most.
  *
  * Each connection is one fiber that runs `liveConnection.ts`. Calls into
  * the other services run in fibers of their own (`runApart`, `coalesced`),
@@ -113,11 +119,12 @@ interface LiveState {
   readonly refusedTokens: ReadonlySet<string>;
 }
 
-const withoutKey = <V>(map: ReadonlyMap<string, V>, key: string): ReadonlyMap<string, V> => {
-  const next = new Map(map);
-  next.delete(key);
-  return next;
-};
+/** `channelId` in `connection`'s workspace, through its account. */
+const channelOf = (connection: WantedConnection, channelId: string): ChannelKey => ({
+  accountId: connection.accountId,
+  workspaceId: connection.workspaceId,
+  channelId,
+});
 
 const makeLive = ({ serverAddress }: LiveSettings) =>
   Effect.gen(function* () {
@@ -247,15 +254,24 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const reloadChannelPeople = coalesced("channel people", channels.refreshPeopleQuietly);
     const reloadMembers = coalesced("members", members.refreshQuietly);
     const reloadMessages = coalesced("messages", messages.refresh);
+    const reloadWorkspaces = (accountId: string) =>
+      coalesced(`workspaces ${accountId}`, workspaces.reload(accountId));
 
     /**
-     * Loads again everything on screen that a lost notice could have left
-     * behind, each at most once more if a load is out already.
+     * Loads again everything a lost notice of `running`'s could have left
+     * behind, each at most once more if a load is out already: the
+     * account's workspaces (a role), and for the selected workspace what is
+     * on screen. All of these show no notice.
      */
-    const reloadOnScreen = Effect.all(
-      [reloadChannels, reloadChannelPeople, reloadMembers, reloadMessages],
-      { discard: true },
-    );
+    const reloadAll = (running: RunningConnection) =>
+      Effect.gen(function* () {
+        yield* reloadWorkspaces(running.accountId);
+        if (yield* isSelected(running)) {
+          yield* Effect.all([reloadChannels, reloadChannelPeople, reloadMembers, reloadMessages], {
+            discard: true,
+          });
+        }
+      });
 
     /**
      * Marks the connection down with `status`, and starts the grace after
@@ -291,37 +307,16 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         );
       });
 
-    /**
-     * The newest message the app holds in `channelId` of `connection`'s
-     * workspace, when that is the channel on screen; Infinity otherwise.
-     */
-    const newestLoadedIn = (connection: WantedConnection, channelId: string) =>
-      messages.view.pipe(
-        Effect.map(({ channel }) =>
-          channel !== null &&
-          channel.accountId === connection.accountId &&
-          channel.workspaceId === connection.workspaceId &&
-          channel.channelId === channelId
-            ? (channel.messages.at(-1)?.sequence ?? 0)
-            : Number.POSITIVE_INFINITY,
-        ),
-      );
-
     /** Ends the typing of whoever posted in `channelId` since they started, now that it landed. */
     const endTypingOfPosters = (running: RunningConnection, channelId: string) =>
       Effect.gen(function* () {
-        const { channel } = yield* messages.view;
-        if (
-          channel === null ||
-          channel.accountId !== running.accountId ||
-          channel.workspaceId !== running.workspaceId ||
-          channel.channelId !== channelId
-        ) {
+        const newestPosts = yield* messages.newestPostsIn(channelOf(running, channelId));
+        if (newestPosts === undefined) {
           return;
         }
         yield* updateConnection(running, (connection) => ({
           ...connection,
-          typing: withoutTypersWhoPosted(connection.typing, channelId, channel.messages),
+          typing: withoutTypersWhoPosted(connection.typing, channelId, newestPosts),
         }));
       });
 
@@ -343,7 +338,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
           return;
         }
         const now = yield* Clock.currentTimeMillis;
-        const since = yield* newestLoadedIn(running, notice.channelId);
+        // Not the channel on screen: only time or `typing: false` ends it.
+        const since =
+          (yield* messages.newestLoadedIn(channelOf(running, notice.channelId))) ??
+          Number.POSITIVE_INFINITY;
         yield* updateConnection(running, (connection) => ({
           ...connection,
           typing: startTyping(connection.typing, notice.channelId, notice.userId, now, since),
@@ -365,11 +363,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       });
 
     const channelMessage = (running: RunningConnection, notice: LiveChannelMessage) => {
-      const key = {
-        accountId: running.accountId,
-        workspaceId: running.workspaceId,
-        channelId: notice.channelId,
-      };
+      const key = channelOf(running, notice.channelId);
       // In the background, so the socket keeps being read meanwhile.
       // `Messages` ignores a channel that is not on screen.
       return Effect.forkIn(
@@ -416,7 +410,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
           return;
         }
         if (Predicate.isTagged(notice, "MembersChanged")) {
-          yield* coalesced(`workspaces ${running.accountId}`, workspaces.reload(running.accountId));
+          yield* reloadWorkspaces(running.accountId);
           if (yield* isSelected(running)) {
             yield* reloadMembers;
             yield* reloadChannelPeople;
@@ -476,18 +470,12 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
           // Every open, the first one included: a notice sent before this
           // socket opened was never heard, and the screen's first loads
           // may have run before the change it was about.
-          if (yield* isSelected(running)) {
-            yield* reloadOnScreen;
-          }
+          yield* reloadAll(running);
         }),
       heard: (notice) => handleNotice(running, notice),
       // A notice lost while the socket stays open leaves no other trace,
-      // so each passed check catches up the messages on screen.
-      checked: Effect.gen(function* () {
-        if (yield* isSelected(running)) {
-          yield* reloadMessages;
-        }
-      }),
+      // so each passed check loads again what any notice could change.
+      checked: reloadAll(running),
       refused: refuse(running),
       stillWanted: stillWanted(running),
     });
@@ -613,8 +601,9 @@ export class Live extends Context.Service<
     readonly view: Effect.Effect<LiveView>;
     /**
      * The window got focus: connections waiting before their next try, or
-     * stopped after a refusal, try again now, and the connections are
-     * brought in line with the workspaces.
+     * stopped (after a refusal, or closed by the room to make room for
+     * another), try again now, and the connections are brought in line
+     * with the workspaces.
      */
     readonly refresh: Effect.Effect<void>;
     /**

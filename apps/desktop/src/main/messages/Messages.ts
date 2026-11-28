@@ -29,7 +29,9 @@ import {
   isOnScreen,
   type MessagesState,
   messagesForView,
+  newestLoadedIn,
   newestLoadedSequence,
+  newestPostsIn,
   noMessages,
   noteLatestSequence,
   refuseToken,
@@ -456,7 +458,19 @@ const makeMessages = Effect.gen(function* () {
   yield* channels.follow(channelChanged);
   yield* channelChanged;
 
-  return Messages.of({ view, refresh, channelAdvanced, loadOlder, send, retryUnsent, openLink });
+  return Messages.of({
+    view,
+    refresh,
+    channelAdvanced,
+    newestLoadedIn: (key) =>
+      Ref.get(state).pipe(Effect.map((current) => newestLoadedIn(current, key))),
+    newestPostsIn: (key) =>
+      Ref.get(state).pipe(Effect.map((current) => newestPostsIn(current, key))),
+    loadOlder,
+    send,
+    retryUnsent,
+    openLink,
+  });
 });
 
 export class Messages extends Context.Service<
@@ -478,6 +492,18 @@ export class Messages extends Context.Service<
      * channel not on screen, or a number already reached, does nothing.
      */
     channelAdvanced(key: ChannelKey, sequence: number): Effect.Effect<void>;
+    /**
+     * The newest loaded message's sequence in `key` (0 when none is
+     * loaded), or `undefined` when `key` is not the channel on screen.
+     * For `Live`, which marks where someone's typing started.
+     */
+    newestLoadedIn(key: ChannelKey): Effect.Effect<number | undefined>;
+    /**
+     * The sequence of each author's newest loaded message in `key`, by
+     * user id, or `undefined` when `key` is not the channel on screen. For
+     * `Live`, which ends the typing of someone whose message landed.
+     */
+    newestPostsIn(key: ChannelKey): Effect.Effect<ReadonlyMap<string, number> | undefined>;
     /** Loads the page before the first loaded message, if there are older ones. */
     loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**

@@ -8,23 +8,21 @@ import {
 } from "@zeke/db";
 import type { WorkspaceNotFound, WorkspacesUnavailable } from "@zeke/shared";
 import { Context, Effect } from "effect";
-import type { RoomMember } from "./live/roomProtocol.ts";
+import type { RoomMember, RoomNotesRead } from "./live/roomProtocol.ts";
 import { databaseFailures, runOn, workspaceNotFound, workspacesUnavailable } from "./Workspaces.ts";
 
-/** A note from `@zeke/db` as the room holds it, with times in epoch milliseconds. */
+/**
+ * A note from `@zeke/db` as the room holds it: a guest's end date in epoch
+ * milliseconds, and the read time in epoch microseconds, as Postgres keeps
+ * it.
+ */
 const toRoomMember = (note: RoutingNote): RoomMember => ({
   userId: note.userId,
   role: note.role,
   accessEndsAt: note.accessEndsAt === null ? null : note.accessEndsAt.getTime(),
   channelIds: note.channelIds,
-  readAt: note.readAt.getTime(),
+  readAtMicros: note.readAtMicros,
 });
-
-/** One read of several people's notes: when it was taken (epoch milliseconds), and the notes found. */
-export interface RoomNotesRead {
-  readonly readAt: number;
-  readonly notes: ReadonlyArray<RoomMember>;
-}
 
 /**
  * The routing notes live delivery hands to a workspace's room: each
@@ -47,7 +45,7 @@ export class RoutingNotes extends Context.Service<
     /**
      * The notes of those of `userIds` who are active members of the
      * workspace `scope` belongs to, and when they were read. Anyone else is
-     * left out: their access ended before `readAt`.
+     * named in `withoutNote`: their access had ended by `readAtMicros`.
      */
     readonly forUsers: (
       scope: WorkspaceMember | ChannelAccess,
@@ -77,10 +75,14 @@ export class RoutingNotes extends Context.Service<
 
       forUsers: (scope, userIds) =>
         run(listRoutingNotes(scope, userIds)).pipe(
-          Effect.map((read) => ({
-            readAt: read.readAt.getTime(),
-            notes: read.notes.map(toRoomMember),
-          })),
+          Effect.map((read): RoomNotesRead => {
+            const withNote = new Set(read.notes.map((note) => note.userId));
+            return {
+              readAtMicros: read.readAtMicros,
+              notes: read.notes.map(toRoomMember),
+              withoutNote: [...new Set(userIds)].filter((userId) => !withNote.has(userId)),
+            };
+          }),
           Effect.catchTags(databaseFailures),
         ),
     });

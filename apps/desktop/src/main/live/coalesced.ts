@@ -15,39 +15,45 @@ export const makeCoalesced = (scope: Scope.Scope) =>
     /** The names running, and whether one more run was asked for meanwhile. */
     const running = yield* Ref.make<ReadonlyMap<string, "running" | "again">>(new Map());
 
+    // Uninterruptible from marking the name running to forking its loop:
+    // interrupted between the two, the name would stay running with no
+    // loop to clear it, and that load would never run again this run.
     return (name: string, work: Effect.Effect<void>): Effect.Effect<void> =>
-      Effect.gen(function* () {
-        const start = yield* Ref.modify(running, (current) =>
-          current.has(name)
-            ? ([false, new Map(current).set(name, "again")] as const)
-            : ([true, new Map(current).set(name, "running")] as const),
-        );
-        if (!start) {
-          return;
-        }
-        const loop = Effect.gen(function* () {
-          for (;;) {
-            yield* work.pipe(
-              // A fixed sentence, never the cause: it could hold an id or a token.
-              Effect.catchCause(() =>
-                Effect.logError("A load after a live notice failed unexpectedly."),
-              ),
-            );
-            // Decided and cleared in one step, so an ask that comes in
-            // meanwhile either runs here once more or starts a new loop.
-            const again = yield* Ref.modify(running, (current) => {
-              if (current.get(name) === "again") {
-                return [true, new Map(current).set(name, "running")] as const;
-              }
-              const next = new Map(current);
-              next.delete(name);
-              return [false, next] as const;
-            });
-            if (!again) {
-              return;
-            }
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          const start = yield* Ref.modify(running, (current) =>
+            current.has(name)
+              ? ([false, new Map(current).set(name, "again")] as const)
+              : ([true, new Map(current).set(name, "running")] as const),
+          );
+          if (!start) {
+            return;
           }
-        });
-        yield* Effect.forkIn(loop, scope);
-      });
+          const loop = Effect.gen(function* () {
+            for (;;) {
+              yield* work.pipe(
+                // A fixed sentence, never the cause: it could hold an id or a token.
+                Effect.catchCause(() =>
+                  Effect.logError("A load after a live notice failed unexpectedly."),
+                ),
+              );
+              // Decided and cleared in one step, so an ask that comes in
+              // meanwhile either runs here once more or starts a new loop.
+              const again = yield* Ref.modify(running, (current) => {
+                if (current.get(name) === "again") {
+                  return [true, new Map(current).set(name, "running")] as const;
+                }
+                const next = new Map(current);
+                next.delete(name);
+                return [false, next] as const;
+              });
+              if (!again) {
+                return;
+              }
+            }
+          });
+          // The loop itself stays interruptible, so closing `scope` stops it.
+          yield* Effect.forkIn(loop, scope);
+        }),
+      );
   });

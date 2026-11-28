@@ -59,11 +59,17 @@ export const liveSocketUrl = (serverOrigin: string, workspaceId: string) => {
 };
 
 /**
- * The heartbeat. Send the text `ping` (not JSON) as often as every 30
- * seconds; the runtime answers `pong` without waking the room, so it costs
- * nothing while the workspace is idle.
+ * The heartbeat. Send the text `ping` (not JSON) every
+ * {@link liveHeartbeatSeconds}; the runtime answers `pong` without waking
+ * the room, so it costs nothing while the workspace is idle. The room
+ * notes when each connection last pinged, and closes one that has been
+ * silent for several heartbeats with `liveCloseCodes.checkAgain`: that is
+ * how an app that went to sleep stops showing as online.
  */
 export const livePing = "ping";
+
+/** How often a connected app sends {@link livePing}. */
+export const liveHeartbeatSeconds = 30;
 
 /** The runtime's answer to {@link livePing}. */
 export const livePong = "pong";
@@ -97,7 +103,8 @@ export const liveClientMessageWindowSeconds = 10;
 /**
  * While the person types, the app sends `{ typing: true }` for the channel
  * at most this often. The room forwards at most one every two seconds per
- * connection and channel anyway; `{ typing: false }` always goes through.
+ * connection and channel anyway, and a `{ typing: false }` only after a
+ * forwarded `{ typing: true }`.
  */
 export const liveTypingRepeatSeconds = 3;
 
@@ -121,8 +128,15 @@ export const liveAwayAfterSeconds = 5 * 60;
  *   gone from them) and do not reconnect to it.
  * - `checkAgain`: the connection was not checked in time
  *   ({@link liveCheckDeadlineSeconds}). Reconnect; connecting checks again.
+ *   The room also uses it for a connection that stopped pinging
+ *   ({@link livePing}): an app that hears it was alive after all.
  * - `sessionEnded`: the session was signed out or expired. Check the
  *   account (`/api/me`) before anything else.
+ * - `tooManyConnections`: the person opened more connections to this
+ *   workspace than the room keeps, and this one had to make room. Do not
+ *   reconnect by itself: two healthy apps would push each other out in a
+ *   loop. Try again only when the person comes back to the app (the
+ *   window gets focus).
  * - `policyViolation` (1008, the WebSocket standard's): the app sent a
  *   message that is too long, binary, not JSON, or too many messages.
  *   Reconnect after a pause; it is a bug in the app.
@@ -134,6 +148,7 @@ export const liveCloseCodes = {
   accessEnded: 4001,
   checkAgain: 4002,
   sessionEnded: 4003,
+  tooManyConnections: 4004,
   policyViolation: 1008,
 } as const;
 
@@ -196,12 +211,24 @@ export const LiveMembersChanged = Schema.TaggedStruct("MembersChanged", {});
 export type LiveMembersChanged = typeof LiveMembersChanged.Type;
 
 /**
- * Someone the person may see came online, went away or went offline. A
- * guest hears only about people who share a channel with them.
+ * A change of someone's presence, as {@link LivePresenceNotice} tells it:
+ * a {@link LivePresence}, or `hidden` when the person may no longer see
+ * them at all (a guest who no longer shares a channel with them). On
+ * `hidden`, forget what was known of them and show no dot: "offline" would
+ * still say something about someone the person may not see.
+ */
+export const LivePresenceChange = Schema.Literals(["online", "away", "offline", "hidden"]);
+
+export type LivePresenceChange = typeof LivePresenceChange.Type;
+
+/**
+ * Someone the person may see came online, went away or went offline, or
+ * is no longer someone they may see (`hidden`). A guest hears only about
+ * people who share a channel with them.
  */
 export const LivePresenceNotice = Schema.TaggedStruct("Presence", {
   userId: Schema.String,
-  presence: LivePresence,
+  presence: LivePresenceChange,
 });
 
 export type LivePresenceNotice = typeof LivePresenceNotice.Type;

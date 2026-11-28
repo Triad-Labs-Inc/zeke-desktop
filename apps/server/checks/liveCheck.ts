@@ -10,6 +10,7 @@ import {
   type LiveNotice,
   liveCheckPath,
   liveCloseCodes,
+  liveHeartbeatSeconds,
   livePing,
   livePong,
   liveSocketUrl,
@@ -33,20 +34,28 @@ import {
 
 /**
  * Proves live delivery against a running `pnpm alchemy dev`: real routes,
- * the real Durable Object, the real local runtime.
+ * the real Durable Object, the real local runtime. A developer-only
+ * test-support tool, never shipped or deployed, which is why it may import
+ * the tests' helpers.
  *
  * 1. Ada, Grace and Linus join one workspace through the routes; Ada
  *    creates #secret, a private channel, and adds Grace.
- * 2. All three open the live WebSocket and get `Hello`.
+ * 2. All three open the live WebSocket and get `Hello`, and ping every
+ *    `liveHeartbeatSeconds` as the app does. Ada also opens a second
+ *    socket that never pings: a laptop that went to sleep.
  * 3. A message in general reaches all three as `ChannelMessage`; a message
  *    in #secret reaches Grace and not Linus; so does Ada typing there.
- * 4. Every socket stays open and silent long enough for the runtime to
- *    evict the room (hibernation). The room logs "A room woke up with 3
+ * 4. Every socket stays open and idle (only pinging, which the runtime
+ *    answers by itself) long enough for the runtime to evict the room
+ *    (hibernation). The room logs "A room woke up with 3
  *    open connections." at debug level when the next event arrives (see
  *    `docs/operations/live-check.md` for how to see it).
  * 5. The same routing holds after the wake, which rebuilt the room from
  *    the sockets' attachments and its storage; `ping` is still answered.
- * 6. A check succeeds, and removing Linus closes his socket with 4001.
+ * 6. With at least 90 idle seconds, a new connection makes the room sweep,
+ *    and the sleeping socket, silent past three heartbeats, closes with
+ *    4002; the pinging ones stay open.
+ * 7. A check succeeds, and removing Linus closes his socket with 4001.
  *
  * The users and sessions are made as the tests make them, through Better
  * Auth's internal adapter on the local Postgres (`test/testBetterAuth.ts`):
@@ -100,17 +109,30 @@ interface Client {
   closeCode: number | undefined;
 }
 
+/** How long a socket must stay silent before the room counts it gone: three heartbeats. */
+const silenceSeconds = 3 * liveHeartbeatSeconds;
+
 /**
  * Opens `session`'s live connection, with the token in the Authorization
- * header as the desktop app sends it. Node's WebSocket (undici) takes
- * `headers` as an extension the standard type does not declare.
+ * header as the desktop app sends it, and pings every
+ * `liveHeartbeatSeconds` unless `pings` is false. Node's WebSocket
+ * (undici) takes `headers` as an extension the standard type does not
+ * declare.
  */
-const connect = (name: string, session: TestSession, workspaceId: string): Promise<Client> =>
+const connect = (
+  name: string,
+  session: TestSession,
+  workspaceId: string,
+  options: { readonly pings: boolean } = { pings: true },
+): Promise<Client> =>
   new Promise((resolve, reject) => {
     const init: unknown = { headers: { authorization: `Bearer ${session.token}` } };
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- undici's own extension
     const socket = new WebSocket(liveSocketUrl(origin, workspaceId), init as string[]);
     const client: Client = { name, socket, notices: [], texts: [], closeCode: undefined };
+    const heartbeat = options.pings
+      ? setInterval(() => socket.send(livePing), liveHeartbeatSeconds * 1000)
+      : undefined;
     socket.addEventListener("message", (event) => {
       const text = String(event.data);
       client.texts.push(text);
@@ -120,6 +142,7 @@ const connect = (name: string, session: TestSession, workspaceId: string): Promi
       }
     });
     socket.addEventListener("close", (event) => {
+      clearInterval(heartbeat);
       client.closeCode = event.code;
       log(`${name}: socket closed (code ${event.code}, reason "${event.reason}")`);
     });
@@ -213,8 +236,9 @@ const main = async () => {
     const a = await connect("Ada", ada, workspace.id);
     const g = await connect("Grace", grace, workspace.id);
     const l = await connect("Linus", linus, workspace.id);
-    clients.push(a, g, l);
-    for (const client of [a, g, l]) {
+    const sleeper = await connect("Ada's sleeping laptop", ada, workspace.id, { pings: false });
+    clients.push(a, g, l, sleeper);
+    for (const client of [a, g, l, sleeper]) {
       await expectNotice(client, "Hello", (notice) => Predicate.isTagged(notice, "Hello"));
     }
 
@@ -245,16 +269,41 @@ const main = async () => {
 
     await checkRouting("before idling");
 
-    log(`every socket stays open and silent for ${idleSeconds} s, so the room can hibernate`);
+    log(`every socket stays open and idle for ${idleSeconds} s, so the room can hibernate`);
     await sleep(idleSeconds * 1000);
 
     await checkRouting("after idling");
+    const pongsBefore = a.texts.filter((text) => text === livePong).length;
     a.socket.send(livePing);
-    for (let waited = 0; !a.texts.includes(livePong); waited += 50) {
+    for (
+      let waited = 0;
+      a.texts.filter((text) => text === livePong).length === pongsBefore;
+      waited += 50
+    ) {
       if (waited > 5_000) throw new Error("Ada got no pong");
       await sleep(50);
     }
     log("PASS Ada got pong for ping");
+
+    if (idleSeconds >= silenceSeconds) {
+      // Connecting makes the room sweep for silent sockets first.
+      const another = await connect("Ada again", ada, workspace.id);
+      clients.push(another);
+      // Under `alchemy dev` the close event comes about ten seconds late (see below).
+      for (let waited = 0; sleeper.closeCode === undefined; waited += 50) {
+        if (waited > 15_000) throw new Error("The sleeping socket was not closed");
+        await sleep(50);
+      }
+      if (sleeper.closeCode !== liveCloseCodes.checkAgain) {
+        throw new Error(`The sleeping socket closed with ${sleeper.closeCode}, not 4002`);
+      }
+      if ([a, g, l, another].some((client) => client.closeCode !== undefined)) {
+        throw new Error("A socket that pings was closed");
+      }
+      log("PASS the socket that never pinged closed with 4002; those that ping stayed open");
+    } else {
+      log(`SKIP the sweep for silent sockets: it needs at least ${silenceSeconds} idle seconds`);
+    }
 
     await call(linus, "POST", liveCheckPath(workspace.id), Schema.Unknown);
     log("PASS Linus's check answered 200");

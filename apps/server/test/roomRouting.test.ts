@@ -1,14 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Predicate } from "effect";
+import { type LiveNotice, liveCheckDeadlineSeconds, liveCloseCodes } from "@zeke/shared";
+import type { RoomCommand } from "../src/live/roomProtocol.ts";
 import {
-  type LiveNotice,
-  liveCheckDeadlineSeconds,
-  liveClientMessageLimit,
-  liveCloseCodes,
-  writeLiveClientMessage,
-} from "@zeke/shared";
-import {
-  admitTyping,
   applyCommand,
   check,
   closingDue,
@@ -16,18 +10,18 @@ import {
   disconnect,
   emptyRoom,
   expire,
+  heartbeatSilenceMilliseconds,
   maxConnectionsPerPerson,
-  messageText,
   nextAlarmAt,
-  readClientMessage,
   rebuildRoom,
   receive,
-  type RoomCommand,
   type RoomConnection,
   type RoomMember,
   type RoomOutcome,
   type RoomState,
-  typingForwardIntervalMilliseconds,
+  silentConnections,
+  stateWrites,
+  sweepIntervalMilliseconds,
 } from "../src/live/roomRouting.ts";
 
 /**
@@ -51,8 +45,11 @@ const secret = "00000000-0000-4000-8000-000000000002";
 const news = "00000000-0000-4000-8000-000000000003";
 const guests = "00000000-0000-4000-8000-000000000004";
 
-/** When the Worker read the notes below, by Postgres' clock: a second before `now`. */
-const readAt = now - 1000;
+/**
+ * When the Worker read the notes below, by Postgres' clock in epoch
+ * microseconds: a second before `now`.
+ */
+const readAtMicros = (now - 1000) * 1000;
 
 const members: Record<string, RoomMember> = {
   ada: {
@@ -60,24 +57,30 @@ const members: Record<string, RoomMember> = {
     role: "owner",
     accessEndsAt: null,
     channelIds: [general, secret, news],
-    readAt,
+    readAtMicros,
   },
   grace: {
     userId: "grace",
     role: "admin",
     accessEndsAt: null,
     channelIds: [general, secret],
-    readAt,
+    readAtMicros,
   },
   linus: {
     userId: "linus",
     role: "member",
     accessEndsAt: null,
     channelIds: [general, guests],
-    readAt,
+    readAtMicros,
   },
-  mary: { userId: "mary", role: "guest", accessEndsAt: now + hour, channelIds: [guests], readAt },
-  quinn: { userId: "quinn", role: "guest", accessEndsAt: null, channelIds: [], readAt },
+  mary: {
+    userId: "mary",
+    role: "guest",
+    accessEndsAt: now + hour,
+    channelIds: [guests],
+    readAtMicros,
+  },
+  quinn: { userId: "quinn", role: "guest", accessEndsAt: null, channelIds: [], readAtMicros },
 };
 
 /** `name`'s connection, opened at `now` with session `<name>-session`. */
@@ -86,6 +89,7 @@ const connectionOf = (name: string, overrides: Partial<RoomConnection> = {}): Ro
   userId: name,
   sessionId: `${name}-session`,
   sessionExpiresAt: now + day,
+  connectedAt: now,
   checkedAt: now,
   viewing: null,
   presence: "online",
@@ -127,6 +131,25 @@ const message = (channelId: string, isPublic: boolean): RoomCommand => ({
   channelId,
   sequence: 7,
   isPublic,
+});
+
+/**
+ * `expire` at `at`, with every connection having pinged at `at`: only
+ * deadlines close anything.
+ */
+const expireAt = (state: RoomState, at: number) =>
+  expire(state, new Map([...state.connections.keys()].map((id) => [id, at])), at);
+
+/** A time far past every deadline below, for the last sweep, so only deadlines set the alarm. */
+const sweptLongAfter = now + 30 * day;
+
+/** The Worker's read after a write found `userIds` with no note, at `at` (microseconds). */
+const accessEndedAt = (userIds: ReadonlyArray<string>, at: number): RoomCommand => ({
+  kind: "NotesRefreshed",
+  read: { readAtMicros: at, notes: [], withoutNote: userIds },
+  channelsChangedFor: userIds,
+  inChannel: null,
+  membersChanged: true,
 });
 
 const typing = (state: RoomState, from: string, channelId: string, at = now) =>
@@ -265,24 +288,26 @@ describe("typing", () => {
     ]);
   });
 
-  it("drops a typing:true over the rate limit, but always lets typing:false through", () => {
+  it("drops typing the rate limit holds back, true or false", () => {
     const state = fullRoom();
-    const over = receive(
-      state,
-      {
-        connectionId: "ada-1",
-        message: { _tag: "Typing", channelId: secret, typing: true },
-        typingAllowed: false,
-      },
-      now,
-    );
-    assert.deepStrictEqual(over.deliveries, []);
+    for (const isTyping of [true, false]) {
+      const held = receive(
+        state,
+        {
+          connectionId: "ada-1",
+          message: { _tag: "Typing", channelId: secret, typing: isTyping },
+          typingAllowed: false,
+        },
+        now,
+      );
+      assert.deepStrictEqual(held.deliveries, []);
+    }
     const stop = receive(
       state,
       {
         connectionId: "ada-1",
         message: { _tag: "Typing", channelId: secret, typing: false },
-        typingAllowed: false,
+        typingAllowed: true,
       },
       now,
     );
@@ -322,6 +347,21 @@ describe("presence", () => {
     assert.deepStrictEqual(presenceSeenBy(awayOnOne, "ada-1"), []);
   });
 
+  it("says hidden, not offline, to a guest who no longer shares a channel with someone", () => {
+    // Linus leaves #guests, the one channel he shared with Mary.
+    const outcome = applyCommand(
+      fullRoom(),
+      refreshed({ ...members.linus!, channelIds: [general], readAtMicros: readAtMicros + 1 }),
+      now,
+    );
+    assert.deepStrictEqual(presenceSeenBy(outcome, "mary-1"), ["linus:hidden"]);
+    // Non-guests still see him, unchanged.
+    assert.deepStrictEqual(presenceSeenBy(outcome, "ada-1"), []);
+    // When someone Mary may still see disconnects, she hears offline.
+    const left = disconnect(fullRoom(), "linus-1", now);
+    assert.deepStrictEqual(presenceSeenBy(left, "mary-1"), ["linus:offline"]);
+  });
+
   it("says offline when someone's last connection closes", () => {
     const outcome = disconnect(fullRoom(), "grace-1", now);
     assert.deepStrictEqual(presenceSeenBy(outcome, "ada-1"), ["grace:offline"]);
@@ -332,11 +372,7 @@ describe("presence", () => {
 
 describe("commands from the Worker", () => {
   it("closes a removed person's connections, and they get nothing after", () => {
-    const outcome = applyCommand(
-      fullRoom(),
-      { kind: "AccessEnded", userIds: ["linus"], readAt: now },
-      now,
-    );
+    const outcome = applyCommand(fullRoom(), accessEndedAt(["linus"], now * 1000), now);
     assert.deepStrictEqual(outcome.closings, [
       { connectionId: "linus-1", code: liveCloseCodes.accessEnded, reason: "access ended" },
     ]);
@@ -375,14 +411,14 @@ describe("commands from the Worker", () => {
     const maryInGeneral: RoomMember = {
       ...members.mary!,
       channelIds: [guests, general],
-      readAt: now,
+      readAtMicros: now * 1000,
     };
     const stranger: RoomMember = { ...members.quinn!, userId: "stranger" };
     const outcome = applyCommand(
       fullRoom(),
       {
         kind: "NotesRefreshed",
-        notes: [maryInGeneral, stranger],
+        read: { readAtMicros: now * 1000, notes: [maryInGeneral, stranger], withoutNote: [] },
         channelsChangedFor: ["mary"],
         inChannel: null,
         membersChanged: true,
@@ -427,7 +463,7 @@ describe("deadlines and the alarm", () => {
       halfway,
     ).state;
     const atDeadline = now + checkDeadline;
-    const outcome = expire(state, atDeadline);
+    const outcome = expireAt(state, atDeadline);
     const closedWithCheckAgain = outcome.closings
       .filter((closing) => closing.code === liveCloseCodes.checkAgain)
       .map((closing) => closing.connectionId)
@@ -449,19 +485,19 @@ describe("deadlines and the alarm", () => {
       },
       now,
     ).state;
-    assert.strictEqual(nextAlarmAt(state), now + 5 * 60_000);
-    const sessionEnd = expire(state, now + 5 * 60_000);
+    assert.strictEqual(nextAlarmAt(state, sweptLongAfter), now + 5 * 60_000);
+    const sessionEnd = expireAt(state, now + 5 * 60_000);
     assert.deepStrictEqual(sessionEnd.closings, [
       { connectionId: "grace-2", code: liveCloseCodes.sessionEnded, reason: "session ended" },
     ]);
-    assert.strictEqual(nextAlarmAt(sessionEnd.state), now + checkDeadline);
+    assert.strictEqual(nextAlarmAt(sessionEnd.state, sweptLongAfter), now + checkDeadline);
     const refreshed = check(
       sessionEnd.state,
       { note: members.mary!, sessionId: "mary-session", sessionExpiresAt: now + day },
       now + 10 * 60_000,
     ).state;
     // Mary's end date (an hour from now) comes after everyone's check deadline.
-    const guestEnd = expire(
+    const guestEnd = expireAt(
       check(
         refreshed,
         { note: members.ada!, sessionId: "ada-session", sessionExpiresAt: now + day },
@@ -473,7 +509,7 @@ describe("deadlines and the alarm", () => {
       guestEnd.closings.find((closing) => closing.connectionId === "mary-1"),
       { connectionId: "mary-1", code: liveCloseCodes.accessEnded, reason: "access ended" },
     );
-    assert.isUndefined(nextAlarmAt(emptyRoom));
+    assert.isUndefined(nextAlarmAt(emptyRoom, now));
   });
 
   it("delivers nothing to a connection past its deadline, even before the alarm closes it", () => {
@@ -495,7 +531,7 @@ describe("presence when a deadline closes a connection", () => {
         now + checkDeadline / 2,
       ).state;
     }
-    const outcome = expire(state, now + checkDeadline);
+    const outcome = expireAt(state, now + checkDeadline);
     assert.deepStrictEqual(
       outcome.closings.map((closing) => closing.connectionId),
       ["grace-1"],
@@ -533,7 +569,7 @@ describe("presence when a deadline closes a connection", () => {
         connectionOf("grace", { sessionExpiresAt: now + 60_000 }),
       ),
     };
-    const outcome = expire(state, now + 60_000);
+    const outcome = expireAt(state, now + 60_000);
     assert.deepStrictEqual(
       outcome.closings.map((closing) => closing.connectionId),
       ["grace-1"],
@@ -546,16 +582,16 @@ describe("presence when a deadline closes a connection", () => {
 const older = (name: string, channelIds: ReadonlyArray<string>): RoomMember => ({
   ...members[name]!,
   channelIds,
-  readAt: readAt - 500,
+  readAtMicros: readAtMicros - 500,
 });
 const newer = (name: string, channelIds: ReadonlyArray<string>): RoomMember => ({
   ...members[name]!,
   channelIds,
-  readAt: readAt + 500,
+  readAtMicros: readAtMicros + 500,
 });
 const refreshed = (note: RoomMember): RoomCommand => ({
   kind: "NotesRefreshed",
-  notes: [note],
+  read: { readAtMicros: note.readAtMicros, notes: [note], withoutNote: [] },
   channelsChangedFor: [note.userId],
   inChannel: null,
   membersChanged: false,
@@ -610,7 +646,7 @@ describe("notes arriving out of order", () => {
     // Read after Linus's note in the room, before `newer`.
     const removed = applyCommand(
       fullRoom(),
-      { kind: "AccessEnded", userIds: ["linus"], readAt: readAt + 100 },
+      accessEndedAt(["linus"], readAtMicros + 100),
       now,
     ).state;
     assert.isFalse(removed.connections.has("linus-1"));
@@ -653,17 +689,81 @@ describe("notes arriving out of order", () => {
       },
       now,
     ).state;
-    const outcome = applyCommand(state, { kind: "AccessEnded", userIds: ["linus"], readAt }, now);
+    const outcome = applyCommand(state, accessEndedAt(["linus"], readAtMicros), now);
     assert.deepStrictEqual(outcome.closings, []);
     assert.isTrue(outcome.state.connections.has("linus-2"));
   });
 
-  it("closes every connection when the removal's read failed, and remembers nothing", () => {
+  it("keeps the new connection of someone the write's read found back with a note", () => {
+    // Linus was removed, invited again, and reconnected, all before the
+    // removal's follow-up read ran; that read finds his new note.
+    const back = newer("linus", [general]);
+    const reconnected = connect(
+      disconnect(fullRoom(), "linus-1", now).state,
+      { connection: connectionOf("linus", { connectionId: "linus-2" }), member: back },
+      now,
+    ).state;
+    const readAfterRejoin = back.readAtMicros + 10;
+    const noteAfterRejoin = { ...back, readAtMicros: readAfterRejoin };
     const outcome = applyCommand(
-      fullRoom(),
-      { kind: "AccessEnded", userIds: ["linus"], readAt: null },
+      reconnected,
+      {
+        kind: "NotesRefreshed",
+        read: { readAtMicros: readAfterRejoin, notes: [noteAfterRejoin], withoutNote: [] },
+        channelsChangedFor: ["linus"],
+        inChannel: null,
+        membersChanged: true,
+      },
       now,
     );
+    assert.deepStrictEqual(outcome.closings, []);
+    assert.isTrue(outcome.state.connections.has("linus-2"));
+    assert.strictEqual(outcome.state.members.get("linus"), noteAfterRejoin);
+    assert.strictEqual(outcome.state.removals.size, 0);
+    // A connect his app read before that still gets in.
+    const another = connect(
+      outcome.state,
+      { connection: connectionOf("linus", { connectionId: "linus-3" }), member: back },
+      now,
+    );
+    assert.deepStrictEqual(another.closings, []);
+  });
+
+  it("gives a tie to the removal: a note read in the same microsecond is stale", () => {
+    const removedAt = readAtMicros;
+    // A connection whose note was read in the removal's microsecond closes.
+    const outcome = applyCommand(fullRoom(), accessEndedAt(["linus"], removedAt), now);
+    assert.deepStrictEqual(
+      outcome.closings.map((closing) => closing.connectionId),
+      ["linus-1"],
+    );
+    // A connect whose note was read then is refused with checkAgain.
+    const late = connect(
+      outcome.state,
+      {
+        connection: connectionOf("linus", { connectionId: "linus-2" }),
+        member: { ...members.linus!, readAtMicros: removedAt },
+      },
+      now,
+    );
+    assert.deepStrictEqual(late.closings, [
+      { connectionId: "linus-2", code: liveCloseCodes.checkAgain, reason: "check again" },
+    ]);
+    // The app reconnects; its fresh read, a microsecond later, gets in.
+    const fresh = connect(
+      outcome.state,
+      {
+        connection: connectionOf("linus", { connectionId: "linus-3" }),
+        member: { ...members.linus!, readAtMicros: removedAt + 1 },
+      },
+      now,
+    );
+    assert.deepStrictEqual(fresh.closings, []);
+    assert.isTrue(fresh.state.connections.has("linus-3"));
+  });
+
+  it("closes every connection when the removal's read failed, and remembers nothing", () => {
+    const outcome = applyCommand(fullRoom(), { kind: "AccessEnded", userIds: ["linus"] }, now);
     assert.deepStrictEqual(
       outcome.closings.map((closing) => closing.connectionId),
       ["linus-1"],
@@ -672,16 +772,12 @@ describe("notes arriving out of order", () => {
   });
 
   it("forgets a removal after the check deadline, by the alarm", () => {
-    const removed = applyCommand(
-      emptyRoom,
-      { kind: "AccessEnded", userIds: ["linus"], readAt },
-      now,
-    ).state;
-    assert.strictEqual(nextAlarmAt(removed), now + checkDeadline);
-    assert.strictEqual(expire(removed, now + checkDeadline - 1).state, removed);
-    const forgotten = expire(removed, now + checkDeadline).state;
+    const removed = applyCommand(emptyRoom, accessEndedAt(["linus"], readAtMicros), now).state;
+    assert.strictEqual(nextAlarmAt(removed, now), now + checkDeadline);
+    assert.strictEqual(expireAt(removed, now + checkDeadline - 1).state, removed);
+    const forgotten = expireAt(removed, now + checkDeadline).state;
     assert.strictEqual(forgotten.removals.size, 0);
-    assert.isUndefined(nextAlarmAt(forgotten));
+    assert.isUndefined(nextAlarmAt(forgotten, now));
   });
 });
 
@@ -692,7 +788,11 @@ describe("a channel's people changing", () => {
       fullRoom(),
       {
         kind: "NotesRefreshed",
-        notes: [{ ...members.grace!, channelIds: [general], readAt: now }],
+        read: {
+          readAtMicros: now * 1000,
+          notes: [{ ...members.grace!, channelIds: [general], readAtMicros: now * 1000 }],
+          withoutNote: [],
+        },
         channelsChangedFor: ["grace"],
         inChannel: secret,
         membersChanged: false,
@@ -704,7 +804,7 @@ describe("a channel's people changing", () => {
 });
 
 describe("connections per person", () => {
-  it(`closes the one checked longest ago past ${maxConnectionsPerPerson}`, () => {
+  it(`closes the one checked longest ago past ${maxConnectionsPerPerson}, with its own code`, () => {
     let state = fullRoom();
     for (let index = 2; index <= maxConnectionsPerPerson; index += 1) {
       state = connect(
@@ -731,7 +831,7 @@ describe("connections per person", () => {
     assert.deepStrictEqual(outcome.closings, [
       {
         connectionId: "ada-1",
-        code: liveCloseCodes.policyViolation,
+        code: liveCloseCodes.tooManyConnections,
         reason: "too many connections",
       },
     ]);
@@ -739,6 +839,35 @@ describe("connections per person", () => {
     assert.isFalse(outcome.state.connections.has("ada-1"));
     // Ada is still online: nobody hears a change.
     assert.deepStrictEqual(recipients(outcome, "Presence"), []);
+  });
+
+  it("makes room with a connection past its deadline before a healthy one", () => {
+    let state = fullRoom();
+    for (let index = 2; index <= maxConnectionsPerPerson; index += 1) {
+      state = connect(
+        state,
+        {
+          connection: connectionOf("ada", {
+            connectionId: `ada-${index}`,
+            checkedAt: now + index,
+            // The last one's session has ended: it is due to close.
+            sessionExpiresAt: index === maxConnectionsPerPerson ? now + 50 : now + day,
+          }),
+          member: members.ada!,
+        },
+        now + index,
+      ).state;
+    }
+    const outcome = connect(
+      state,
+      { connection: connectionOf("ada", { connectionId: "ada-new" }), member: members.ada! },
+      now + 100,
+    );
+    assert.deepStrictEqual(
+      outcome.closings.map((closing) => closing.connectionId),
+      [`ada-${maxConnectionsPerPerson}`],
+    );
+    assert.isTrue(outcome.state.connections.has("ada-1"));
   });
 
   it("tells the others only about the person who changed", () => {
@@ -761,7 +890,7 @@ describe("waking from hibernation", () => {
   it("rebuilds the state from the attachments and the stored notes and removals", () => {
     const ada = connectionOf("ada");
     const grace = connectionOf("grace");
-    const removal = { userId: "linus", readAt, forgetAt: now + checkDeadline };
+    const removal = { userId: "linus", readAtMicros, forgetAt: now + checkDeadline };
     const rebuilt = rebuildRoom(
       [ada, undefined, grace, connectionOf("quinn")],
       stored([
@@ -798,60 +927,103 @@ describe("waking from hibernation", () => {
   });
 });
 
-describe("messages from an app", () => {
-  const raw = writeLiveClientMessage({ _tag: "Typing", channelId: general, typing: true });
+describe("connections whose app stopped pinging", () => {
+  it("are silent past three heartbeats, counted from the last ping or the connect", () => {
+    const state = fullRoom();
+    const pings = new Map([
+      ["ada-1", now + 60_000],
+      ["grace-1", now + 1000],
+    ]);
+    const at = now + heartbeatSilenceMilliseconds + 2000;
+    // Ada pinged recently; Grace and everyone who never pinged did not.
+    assert.deepStrictEqual(
+      silentConnections(state, pings, at)
+        .map((closing) => closing.connectionId)
+        .toSorted(),
+      ["grace-1", "linus-1", "mary-1", "quinn-1"],
+    );
+    assert.deepStrictEqual(silentConnections(state, pings, now + heartbeatSilenceMilliseconds), []);
+    const outcome = expire(state, pings, at);
+    assert.deepStrictEqual(
+      outcome.closings.find((closing) => closing.connectionId === "grace-1"),
+      {
+        connectionId: "grace-1",
+        code: liveCloseCodes.checkAgain,
+        reason: "no heartbeat",
+      },
+    );
+    assert.deepStrictEqual([...outcome.state.connections.keys()], ["ada-1"]);
+    // The others hear that Grace went offline.
+    assert.deepStrictEqual(presenceSeenBy(outcome, "ada-1"), [
+      "grace:offline",
+      "linus:offline",
+      "mary:offline",
+      "quinn:offline",
+    ]);
+  });
 
-  it(`allows ${liveClientMessageLimit} messages per window and closes on the next`, () => {
-    let limiter: Parameters<typeof readClientMessage>[0];
-    for (let index = 0; index < liveClientMessageLimit; index += 1) {
-      const read = readClientMessage(limiter, writeLiveClientMessage({ _tag: "Active" }), now);
-      assert.strictEqual(read.verdict.kind, "receive");
-      limiter = read.limiter;
+  it("are looked for at least every sweep interval while the room holds a connection", () => {
+    const state = fullRoom();
+    assert.strictEqual(nextAlarmAt(state, now), now + sweepIntervalMilliseconds);
+    // An earlier deadline still comes first.
+    const removed = applyCommand(emptyRoom, accessEndedAt(["linus"], readAtMicros), now).state;
+    assert.strictEqual(nextAlarmAt(removed, now - day), now + checkDeadline);
+  });
+});
+
+describe("what survives hibernation", () => {
+  it("writes what changed, and a rebuild from the writes gives the same state", () => {
+    const storage = new Map<string, unknown>();
+    const attachments = new Map<string, RoomConnection>();
+    /** Applies the writes from `before` to `after`, as `Room.ts` does. */
+    const apply = (before: RoomState, after: RoomState) => {
+      const writes = stateWrites(before, after);
+      for (const { key, value } of writes.put) storage.set(key, value);
+      for (const key of writes.delete) storage.delete(key);
+      for (const connection of writes.attachments) {
+        attachments.set(connection.connectionId, connection);
+      }
+      // A closed connection's socket, and its attachment, are gone.
+      for (const connectionId of attachments.keys()) {
+        if (!after.connections.has(connectionId)) attachments.delete(connectionId);
+      }
+      return writes;
+    };
+    let state = emptyRoom;
+    const steps: Array<(current: RoomState) => RoomState> = [
+      () => fullRoom(),
+      (current) =>
+        receive(
+          current,
+          { connectionId: "ada-1", message: { _tag: "Away" }, typingAllowed: false },
+          now,
+        ).state,
+      (current) => applyCommand(current, refreshed(newer("grace", [general])), now).state,
+      (current) => applyCommand(current, accessEndedAt(["linus"], readAtMicros + 1000), now).state,
+      (current) => disconnect(current, "quinn-1", now).state,
+    ];
+    for (const step of steps) {
+      const next = step(state);
+      apply(state, next);
+      state = next;
+      const rebuilt = rebuildRoom([...attachments.values()], storage);
+      assert.deepStrictEqual(rebuilt.state, state);
+      assert.deepStrictEqual(rebuilt.socketsToClose, []);
+      assert.deepStrictEqual(rebuilt.staleKeys, []);
     }
-    assert.strictEqual(readClientMessage(limiter, raw, now + 1).verdict.kind, "close");
-    // A new window starts afresh.
-    assert.strictEqual(readClientMessage(limiter, raw, now + 10_000).verdict.kind, "receive");
-  });
-
-  it("closes on binary, too long or garbage, and ignores a kind it does not know", () => {
-    assert.strictEqual(readClientMessage(undefined, new ArrayBuffer(4), now).verdict.kind, "close");
-    assert.strictEqual(readClientMessage(undefined, "x".repeat(1025), now).verdict.kind, "close");
-    assert.strictEqual(readClientMessage(undefined, "not json", now).verdict.kind, "close");
-    assert.strictEqual(
-      readClientMessage(undefined, JSON.stringify({ _tag: "Wave" }), now).verdict.kind,
-      "ignore",
-    );
-    // 400 characters of 3 bytes each are over 1 KiB, 300 are not.
-    assert.isUndefined(messageText("€".repeat(400)));
-    assert.strictEqual(messageText("€".repeat(300)), "€".repeat(300));
-  });
-
-  it("forwards typing:true at most once per interval per channel; typing:false resets it", () => {
-    const first = readClientMessage(undefined, raw, now);
-    assert.deepStrictEqual(first.verdict, {
-      kind: "receive",
-      message: { _tag: "Typing", channelId: general, typing: true },
-      typingAllowed: true,
-    });
-    const again = readClientMessage(first.limiter, raw, now + 500);
-    assert.isTrue(again.verdict.kind === "receive" && !again.verdict.typingAllowed);
-    const otherChannel = admitTyping(again.limiter, { channelId: secret, typing: true }, now + 600);
-    assert.isTrue(otherChannel.allowed);
-    const stop = admitTyping(
-      otherChannel.limiter,
-      { channelId: general, typing: false },
-      now + 700,
-    );
-    assert.isTrue(stop.allowed);
-    assert.isTrue(
-      admitTyping(stop.limiter, { channelId: general, typing: true }, now + 800).allowed,
-    );
-    assert.isTrue(
-      admitTyping(
-        again.limiter,
-        { channelId: general, typing: true },
-        now + typingForwardIntervalMilliseconds,
-      ).allowed,
+    // Nothing changed: nothing to write.
+    assert.deepStrictEqual(apply(state, state), { put: [], delete: [], attachments: [] });
+    // Only Ada's attachment changes when she comes back.
+    const back = receive(
+      state,
+      { connectionId: "ada-1", message: { _tag: "Active" }, typingAllowed: false },
+      now,
+    ).state;
+    const writes = stateWrites(state, back);
+    assert.deepStrictEqual(writes.put, []);
+    assert.deepStrictEqual(
+      writes.attachments.map((connection) => connection.connectionId),
+      ["ada-1"],
     );
   });
 });

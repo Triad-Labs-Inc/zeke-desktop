@@ -114,10 +114,13 @@ A pnpm workspace run by Turborepo.
   Stack; tests call its handlers without Cloudflare. `src/Auth.ts` is the
   service that says who a request is, `src/betterAuth.ts` the one module that
   wraps Better Auth, `src/signInPage` the page a browser sees. See "Sign-in on
-  the server" below. `src/live` is the room (`Room.ts`, the Durable Object;
-  `roomRouting.ts`, its rules as pure functions); `src/Rooms.ts`,
-  `src/RoutingNotes.ts`, `src/tellRooms.ts` and `src/liveRoutes.ts` are the
-  Worker's side. `checks/liveCheck.ts` proves it against `pnpm alchemy dev`
+  the server" below. `src/live` is the room: `Room.ts`, the Durable Object;
+  `roomRouting.ts`, its rules as pure functions; `clientMessages.ts`, how
+  it reads an app's messages and limits their rate; `roomProtocol.ts`,
+  what the Worker and the room exchange and what the room stores; and
+  `cloudflareRooms.ts`, the `Rooms` service over the Durable Object
+  namespace. `src/Rooms.ts`, `src/RoutingNotes.ts`, `src/tellRooms.ts` and
+  `src/liveRoutes.ts` are the Worker's side. `checks/liveCheck.ts` proves it against `pnpm alchemy dev`
   (`docs/operations/live-check.md`). See "Live delivery on the server"
   below.
 - `packages/shared`: the event Schemas both apps import, and the permission
@@ -426,21 +429,41 @@ touching either side.
   person is read from Postgres (`listRoutingNotes`) on connect, after each
   write that changes it, and at every `live/check`, and the room closes a
   connection not checked within `liveCheckDeadlineSeconds`.
-- Those reads race each other, so every note and `AccessEnded` carries
-  `readAt`, the read's time by Postgres' clock: the room keeps the newest
-  note per person and remembers a removal for a while. Anything new that
-  hands the room a note must carry its `readAt` through.
+- Those reads race each other, so every note and every read after a
+  write carries `readAtMicros`, the read's time by Postgres' clock in
+  microseconds (milliseconds would make near reads look equal): the room
+  keeps the newest note per person and remembers a removal for a while,
+  and a tie goes to the removal. Anything new that hands the room a note
+  must carry its `readAtMicros` through.
+- A write's read is the only judge of who lost access: someone it finds
+  with a note gets the note, even after a removal (they were invited back
+  meanwhile). Notes and removals travel in one `NotesRefreshed`, so their
+  order of arrival cannot matter; `AccessEnded` is only for a removal
+  whose read failed.
 - The rules are pure functions in `roomRouting.ts`, tested in
   `test/roomRouting.test.ts`. They return the same object for anything
-  unchanged: `Room.ts` decides what to write to storage by identity.
+  unchanged: `stateWrites` decides what `Room.ts` writes by identity.
 - The room hibernates. `rebuildRoom` rebuilds it from each socket's
   attachment (2,048 bytes at most: no channel list there) and its storage.
   Rate limits are memory-only on purpose.
+- The runtime answers `ping` without waking the room and notes when each
+  socket last pinged (`getWebSocketAutoResponseTimestamp`). The room closes
+  a socket silent for three heartbeats (`liveHeartbeatSeconds`) with
+  `checkAgain` whenever it wakes, before each connect, and at an alarm it
+  keeps at most five minutes ahead while it holds a connection; the alarm
+  handler always sets the next alarm. That is how a sleeping laptop stops
+  showing as online.
+- A person's eleventh connection makes room by closing one of theirs with
+  `tooManyConnections` (4004), which the app does not reconnect by itself:
+  two healthy apps would otherwise push each other out in a loop.
 - Only pass the room a workspace id read from our rows: an id names a room,
   and one from a request would create rooms at will.
 - After a write, routes call `tellRooms.ts`, which never fails or delays
-  the write (`Rooms.tell` runs in the background with a timeout). Never log
-  an id or a notice there.
+  the write: the reads it needs and the telling run together in the
+  background (`Rooms.inBackground`, with a timeout, every failure and
+  defect logged as a fixed sentence). Give that work only the services it
+  uses, never the request's whole context: the request's scope may be
+  closed by the time it runs. Never log an id or a notice there.
 - The live routes take the session from `Authorization: Bearer` only, and
   drop cookies: a page on another site can open a WebSocket with them. The
   Worker strips credentials and any `x-zeke-*` header before forwarding the
@@ -609,9 +632,9 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
   without a notice. A `WorkspaceNotFound` is handled as for the members.
 - The list loads again when the workspace is selected, a channel is
   selected, Browse opens, after every action, whenever the window gets
-  focus (`useChannels`), and when `Live` says the room reported a change
-  or a live connection opened. Keep the focus reload: it heals a notice
-  lost while the computer slept.
+  focus (`useChannels`), and when `Live` says the room reported a change,
+  a live connection opened or a live check passed. Keep the focus reload:
+  it heals a notice lost while the computer slept.
 - The channels notice shows above every page, beside the members notice.
 
 ### Messages in the desktop app
@@ -646,39 +669,36 @@ explained in the file named:
 ### Live delivery in the desktop app
 
 `Live` (`src/main/live`) holds one WebSocket per `signed-in` account per
-workspace in the rail, follows `Workspaces` and `Channels`, and calls
-`Channels`, `Members`, `Messages` and `Workspaces`; none of them depends
-on it. `Live.ts` decides which connections to hold and acts on notices,
-`liveConnection.ts` runs one connection's life, `ownSignals.ts` sends
-typing, away and `Viewing`, and `liveLists.ts` holds the rules and their
-numbers as pure functions.
+workspace in the rail; each file's header says its part. It follows
+`Workspaces` and `Channels` and calls `Channels`, `Members`, `Messages`
+and `Workspaces`; none of them depends on it. The traps:
 
 - The token goes in the `Authorization` header, never in the address
-  (`LiveSocket.ts`). The address comes from `serverAddress.ts` through
-  `liveSocketUrl`; a run with no server opens nothing.
+  (`LiveSocket.ts`). The address comes from `serverAddress.ts`; a run with
+  no server opens nothing.
 - A WebSocket does not say why its handshake failed: after a try that
-  never opened, the check route is asked, whose 401 and 404 say what the
-  room would have said.
-- A 401, from the check route or the room's `sessionEnded`, goes to
-  `Accounts` and the token is not used again by itself
-  (`refusedTokens`); the window's focus (`refreshLive`) tries it again.
-  `accessEnded` loads the workspaces again and reconnects only if the
-  workspace is still listed.
+  never opened, the check route is asked (`liveConnection.ts`).
+- Each close code has its answer (`reactionToClose` in `liveLists.ts`).
+  A refused token is not used again by itself (`refusedTokens`), and
+  `tooManyConnections` stops the connection; the window's focus
+  (`refreshLive`) tries both again.
 - A notice can be lost before a socket opens or while it stays open. So
-  every open, the first one included, reloads what is on screen, and every
-  passed check catches up the messages on screen. Reloads after notices go
-  through `coalesced.ts`.
+  every open and every passed check reload, quietly, everything a notice
+  could have changed (`reloadAll` in `Live.ts`); keep both.
+- `Live` asks `Messages` only through its narrow queries
+  (`newestLoadedIn`, `newestPostsIn`), never its view: a cache goes
+  behind `Messages` next.
 - Calls into other services run in their own fiber (`runApart`), and each
-  connection's updates name its `generation`: stopping a connection must
-  never stop another service halfway or touch the connection that
-  replaced it. Stop a fiber by the fiber, never by its key in a
-  `FiberMap` from a forked effect: the key may already hold its
-  replacement (`stopFiberOf`).
-- A close the server starts can reach Node's `close` event late, so a
-  silent connection is found by the heartbeat (`heartbeatMillis`,
-  `pongWithinMillis`), not by waiting for `close`.
-- Presence and typing are dropped whenever the socket is down: the window
-  shows no dot rather than a stale one. Typing is never stored or logged.
+  connection's updates name its `generation`. Stop a fiber by the fiber,
+  never by its key in a `FiberMap` from a forked effect: the key may
+  already hold its replacement (`stopFiberOf`).
+- The app's heartbeat (`liveHeartbeatSeconds`) is also how the room tells
+  a live app from a sleeping one; and since a close the server starts can
+  reach Node's `close` event late, the app finds a dead socket by the
+  missing `pong`, not by waiting for `close`.
+- Presence and typing are dropped whenever the socket is down, and a
+  person the room says is `hidden` is forgotten: no dot rather than a
+  stale or a leaking one. Typing is never stored or logged.
 - Names for the typing line come from the window's views
   (`renderer/lib/typing.ts`); the main process sends user ids, and an
   account id is the person's user id.
@@ -760,12 +780,14 @@ server in a real Electron window are for a maintainer to confirm on a Mac.
 The message routes have run only in tests, against the local Postgres.
 
 Live delivery has run under `pnpm alchemy dev` (`checks/liveCheck.ts`,
-2026-11-27, and again on 2026-11-28 after the routing-note timestamps):
-routing for a private channel and typing, before and after the room
-hibernated and woke, `ping`, a check, and removal closing with 4001. It has
-not run on a deployed stage. Under `alchemy dev` a socket the room
-closes gets its close frame at once, but Node's `close` event (with the
-code) about ten seconds later; not yet seen on Cloudflare.
+2026-11-27, and again on 2026-11-28 after the routing-note timestamps and
+after the heartbeat sweep): routing for a private channel and typing,
+before and after the room hibernated and woke, `ping`, a socket that never
+pinged closing with 4002 while those that ping stay open, a check, and
+removal closing with 4001. It has not run on a deployed stage. Under
+`alchemy dev` a socket the room closes gets its close frame at once, but
+Node's `close` event (with the code) sometimes only about ten seconds
+later; not yet seen on Cloudflare.
 
 The desktop half of live delivery (`src/main/live`, the dots, the
 typing line and "Reconnecting…") has run only with a fake server, a fake

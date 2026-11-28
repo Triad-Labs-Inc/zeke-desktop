@@ -124,6 +124,8 @@ describe("Reconnecting", () => {
     expect(reactionToClose(4002)).toBe("reconnect-now");
     expect(reactionToClose(4001)).toBe("access-ended");
     expect(reactionToClose(4003)).toBe("session-ended");
+    // Made room for another of the person's connections: no reconnect by itself.
+    expect(reactionToClose(4004)).toBe("stopped");
     for (const code of [1008, 1000, 1001, 1006, 1011, 4999]) {
       expect(reactionToClose(code)).toBe("reconnect-later");
     }
@@ -155,9 +157,21 @@ describe("Presence", () => {
     // The snapshot itself is not changed.
     expect(hello.get("grace")).toBe("away");
   });
-});
 
-const author = (userId: string) => ({ userId });
+  it("forgets someone the room says is hidden, rather than showing them offline", () => {
+    const hello = presenceFromHello({
+      _tag: "Hello",
+      protocolVersion: 1,
+      people: [
+        { userId: "mary", presence: "online" },
+        { userId: "linus", presence: "online" },
+      ],
+    });
+    expect([...withPresence(hello, "linus", "hidden")]).toEqual([["mary", "online"]]);
+    // Someone not known stays unknown.
+    expect([...withPresence(hello, "grace", "hidden")]).toEqual([...hello]);
+  });
+});
 
 describe("Typing", () => {
   it("lasts six seconds after the last typing: true, keeping where it started", () => {
@@ -179,20 +193,22 @@ describe("Typing", () => {
     const entries = startTyping(startTyping([], general, "grace", 0, 5), general, "linus", 0, 5);
     expect(
       typersIn(
-        withoutTypersWhoPosted(entries, general, [
-          { sequence: 5, author: author("linus") },
-          { sequence: 6, author: author("grace") },
-          { sequence: 7, author: null },
-        ]),
+        // Each author's newest loaded message: Linus's is from before he started.
+        withoutTypersWhoPosted(
+          entries,
+          general,
+          new Map([
+            ["linus", 5],
+            ["grace", 6],
+          ]),
+        ),
         general,
         "ada",
       ),
     ).toEqual(["linus"]);
     // Not known where they started: only time or typing: false ends it.
     const unknown = startTyping([], general, "grace", 0, Number.POSITIVE_INFINITY);
-    expect(
-      withoutTypersWhoPosted(unknown, general, [{ sequence: 99, author: author("grace") }]),
-    ).toEqual(unknown);
+    expect(withoutTypersWhoPosted(unknown, general, new Map([["grace", 99]]))).toEqual(unknown);
   });
 
   it("never lists the person themselves, and keeps the order they started in", () => {

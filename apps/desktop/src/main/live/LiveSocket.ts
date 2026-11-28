@@ -3,8 +3,9 @@ import { Context, Effect, Layer, Queue, type Scope } from "effect";
 /**
  * The live connection's transport: one WebSocket to a workspace's room,
  * signed in with an account's token. It is the only module that touches the
- * global `WebSocket`, so another transport later changes this file only;
- * `Live` decides when to open, what to send and what an event means.
+ * global `WebSocket`, so another transport later changes this file only.
+ * `liveConnection.ts` decides when to open and what an event means, and
+ * `ownSignals.ts` what to send about the person.
  *
  * The token travels in the `Authorization` header, never in the address:
  * an address ends up in logs and in the room's request. Node's built-in
