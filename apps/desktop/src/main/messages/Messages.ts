@@ -14,7 +14,7 @@ import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession, SystemBrowser } from "../accounts/Accounts.ts";
 import { describeFailure, findSession, sessionNotices } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
-import { type ChannelKey, isSameChannel } from "../channels/channelLists.ts";
+import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { type ChannelsCallFailure, RequestNotEncoded, ServerApi } from "../ServerApi.ts";
 import {
@@ -31,6 +31,7 @@ import {
   forgetChannel,
   forgetWorkspace,
   isOnScreen,
+  keepLatestKnownOf,
   type MessagesState,
   messagesForView,
   newestLoadedIn,
@@ -151,6 +152,20 @@ const makeMessages = Effect.gen(function* () {
   const checkAccountsLater = Effect.forkIn(accounts.checkAccounts, scope).pipe(Effect.asVoid);
 
   /**
+   * Whether `session`'s token is still its account's signed-in token: an
+   * answer sent with it still speaks for the person as they are now.
+   */
+  const isCurrentSession = (session: SignedInSession) =>
+    accounts.signedInSessions.pipe(
+      Effect.map((sessions) =>
+        sessions.some(
+          (candidate) =>
+            candidate.accountId === session.accountId && candidate.token === session.token,
+        ),
+      ),
+    );
+
+  /**
    * What a failed call on `key`, sent with `token`, says is out of date: a
    * workspace or channel that is gone for the person is taken away, with
    * its unsent messages, and a 401 asks for the accounts to be checked
@@ -178,9 +193,14 @@ const makeMessages = Effect.gen(function* () {
 
   /**
    * After a failed load: logs it (`what` names the load), records the
-   * failure with `finish`, and, only if `finish` changed something (the
-   * load was still the latest of its kind), repairs what the failure says
-   * is out of date.
+   * failure with `finish`, and repairs what the failure says is out of
+   * date. The view changes only if `finish` changed something (the load
+   * was still the latest of its kind). A workspace or channel found gone
+   * is acted on even for a load that is no longer the latest (the person
+   * switched channels while it was out), so the cache keeps nothing the
+   * server just refused; but only while the load's token is still the
+   * account's signed-in token, so a denial from before a new sign-in
+   * cannot take away access the newer session has.
    */
   const loadFailed = (
     what: string,
@@ -194,7 +214,11 @@ const makeMessages = Effect.gen(function* () {
         const next = finish(current);
         return [next !== current, next] as const;
       });
-      if (wasLatest) {
+      const isGone = failure instanceof ChannelNotFound || failure instanceof WorkspaceNotFound;
+      if (
+        wasLatest ||
+        (isGone && (yield* isCurrentSession({ accountId: load.accountId, token: load.token })))
+      ) {
         yield* repairAfter(load, load.token, failure);
       }
     });
@@ -303,6 +327,8 @@ const makeMessages = Effect.gen(function* () {
 
   const catchUpWorkspace = (session: SignedInSession, workspaceId: string) =>
     Effect.gen(function* () {
+      // Read before the request goes out: see `keepOnlyChannels` below.
+      const channelSavesBefore = yield* cache.channelSaves(session.accountId, workspaceId);
       const answer = yield* server
         .listChannelSequences(session.token, workspaceId)
         .pipe(Effect.result);
@@ -333,6 +359,19 @@ const makeMessages = Effect.gen(function* () {
         return;
       }
       const sequences = answer.success.channels;
+      // The answer lists every channel the person is in there, so a cached
+      // channel it leaves out is gone for them: removed from a private
+      // channel while another workspace was on screen, where no channel
+      // list loads. Only for the session the answer speaks for, and the
+      // cache gives way to a channel list saved since the request went out.
+      if (yield* isCurrentSession(session)) {
+        yield* cache.keepOnlyChannels(
+          session.accountId,
+          workspaceId,
+          sequences.map((channel) => channel.channelId),
+          channelSavesBefore,
+        );
+      }
       // Not told to the window: the numbers are not in the view.
       yield* Ref.update(state, (current) =>
         noteLatestSequences(current, session.accountId, workspaceId, sequences),
@@ -419,13 +458,10 @@ const makeMessages = Effect.gen(function* () {
       if (firstCached !== undefined && cached.at(-1)?.sequence === started.before - 1) {
         yield* updateState((current) =>
           finishOlderLoad(current, started.load, {
-            kind: "loaded",
-            page: {
-              _tag: "MessagePage",
-              messages: cached,
-              latestSequence: 0,
-              hasMore: firstCached > 1,
-            },
+            kind: "cached",
+            messages: cached,
+            // Sequences start at 1 with no gaps.
+            hasOlder: firstCached > 1,
           }),
         );
         return;
@@ -482,8 +518,12 @@ const makeMessages = Effect.gen(function* () {
         const { message } = answer.success;
         const saved = { ...key, token, clientMessageId, message };
         const step = yield* modifyState((current) => finishSavedSend(current, saved));
+        // The message alone, saved with `saveSentMessage`: when others
+        // posted since the cached history (the person may have switched
+        // channels before this answer came), it is left out rather than
+        // replacing that history, and catching up brings it later.
         if (step.kind === "shown") {
-          yield* cache.saveMessages(key, [message]);
+          yield* cache.saveSentMessage(key, message);
           if (step.reload !== undefined) {
             yield* Effect.forkIn(runCheck({ kind: "newest", ...step.reload }), scope);
           }
@@ -491,9 +531,9 @@ const makeMessages = Effect.gen(function* () {
         }
         // Only this load: `finishSavedSendAfterLoad` must follow its answer.
         // The message is saved in the cache after the page, which joins
-        // the cached run; alone, it would leave a gap and replace it.
+        // the cached run.
         yield* loadNewest(step.load);
-        yield* cache.saveMessages(key, [message]);
+        yield* cache.saveSentMessage(key, message);
         yield* updateState((current) => finishSavedSendAfterLoad(current, saved, step.load.load));
         yield* catchUp;
         return;
@@ -571,9 +611,24 @@ const makeMessages = Effect.gen(function* () {
       }
     });
 
+  /**
+   * Follows the accounts: what is noted about an account that is gone or
+   * signed out (each channel's latest sequence) is forgotten, so it does
+   * not grow with every account that ever signed in this run. Not told to
+   * the window: the numbers are not in the view.
+   */
+  const accountsChanged = Effect.gen(function* () {
+    const { accounts: listed } = yield* accounts.view;
+    const kept = new Set(
+      listed.filter((account) => account.status !== "signed-out").map((account) => account.id),
+    );
+    yield* Ref.update(state, (current) => keepLatestKnownOf(current, kept));
+  });
+
   // Follow every change of the channel on screen from now on, starting with the current one.
   yield* channels.follow(channelChanged);
   yield* channelChanged;
+  yield* accounts.follow(accountsChanged);
 
   return Messages.of({
     view,

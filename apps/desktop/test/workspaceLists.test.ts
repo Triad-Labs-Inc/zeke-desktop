@@ -26,6 +26,7 @@ const adaLoaded = (token = "ada-token", workspaces: ReadonlyArray<WorkspaceView>
     noLists,
     [account("ada", "signed-in")],
     [{ accountId: "ada", token }],
+    new Map(),
   );
   const load = started[0]?.load ?? -1;
   return finishLoad(lists, "ada", load, { kind: "loaded", workspaces });
@@ -82,6 +83,7 @@ describe("followAccounts", () => {
         { accountId: "ada", token: "ada-token" },
         { accountId: "grace", token: "grace-token" },
       ],
+      new Map(),
     );
     assert.deepStrictEqual(
       started.map(({ accountId, token }) => [accountId, token]),
@@ -101,6 +103,7 @@ describe("followAccounts", () => {
       noLists,
       [account("ada", "checking"), account("grace", "unreachable"), account("alan", "signed-out")],
       [],
+      new Map(),
     );
     assert.deepStrictEqual(started, []);
     assert.deepStrictEqual(listsForView(lists), [
@@ -115,12 +118,14 @@ describe("followAccounts", () => {
       lists,
       [account("ada", "signed-in")],
       [{ accountId: "ada", token: "ada-token" }],
+      new Map(),
     );
     assert.deepStrictEqual(again, []);
     const [newToken, next] = followAccounts(
       lists,
       [account("ada", "signed-in")],
       [{ accountId: "ada", token: "ada-token-2" }],
+      new Map(),
     );
     assert.strictEqual(newToken[0]?.token, "ada-token-2");
     // The list is the same person's, so it stays while the new load runs.
@@ -129,18 +134,24 @@ describe("followAccounts", () => {
   });
 
   it("keeps the list of an account that is merely checking, and loads again once it is signed in", () => {
-    const [none, checking] = followAccounts(adaLoaded(), [account("ada", "checking")], []);
+    const [none, checking] = followAccounts(
+      adaLoaded(),
+      [account("ada", "checking")],
+      [],
+      new Map(),
+    );
     assert.deepStrictEqual(none, []);
     // The window sees the list, but not as one it can act on.
     assert.deepStrictEqual(listsForView(checking), [
       { accountId: "ada", status: "unconfirmed", workspaces: [engine] },
     ]);
-    const unreachable = followAccounts(checking, [account("ada", "unreachable")], [])[1];
+    const unreachable = followAccounts(checking, [account("ada", "unreachable")], [], new Map())[1];
     assert.strictEqual(listsForView(unreachable)[0]?.status, "unconfirmed");
     const [started, back] = followAccounts(
       unreachable,
       [account("ada", "signed-in")],
       [{ accountId: "ada", token: "ada-token" }],
+      new Map(),
     );
     assert.strictEqual(started.length, 1);
     // Signed in again: the last load's status, while the new load runs.
@@ -150,10 +161,10 @@ describe("followAccounts", () => {
   it("drops the list of a signed-out or removed account", () => {
     const lists = adaLoaded();
     assert.deepStrictEqual(
-      listsForView(followAccounts(lists, [account("ada", "signed-out")], [])[1]),
+      listsForView(followAccounts(lists, [account("ada", "signed-out")], [], new Map())[1]),
       [],
     );
-    assert.deepStrictEqual(listsForView(followAccounts(lists, [], [])[1]), []);
+    assert.deepStrictEqual(listsForView(followAccounts(lists, [], [], new Map())[1]), []);
   });
 });
 
@@ -163,6 +174,7 @@ describe("Late answers", () => {
       noLists,
       [account("ada", "signed-in")],
       [{ accountId: "ada", token: "ada-token" }],
+      new Map(),
     );
     const [second, reloading] = startLoads(lists, [{ accountId: "ada", token: "ada-token" }]);
     const firstLoad = first[0]?.load ?? -1;
@@ -181,20 +193,22 @@ describe("Late answers", () => {
       noLists,
       [account("ada", "signed-in")],
       [{ accountId: "ada", token: "ada-token" }],
+      new Map(),
     );
     const load = started[0]?.load ?? -1;
     const answer = { kind: "loaded", workspaces: [engine] } as const;
 
-    const signedOut = followAccounts(lists, [account("ada", "signed-out")], [])[1];
+    const signedOut = followAccounts(lists, [account("ada", "signed-out")], [], new Map())[1];
     assert.strictEqual(finishLoad(signedOut, "ada", load, answer), signedOut);
 
-    const checking = followAccounts(lists, [account("ada", "checking")], [])[1];
+    const checking = followAccounts(lists, [account("ada", "checking")], [], new Map())[1];
     assert.strictEqual(finishLoad(checking, "ada", load, answer), checking);
 
     const replaced = followAccounts(
       lists,
       [account("ada", "signed-in")],
       [{ accountId: "ada", token: "ada-token-2" }],
+      new Map(),
     )[1];
     assert.strictEqual(finishLoad(replaced, "ada", load, answer), replaced);
   });
@@ -218,11 +232,12 @@ describe("A failed load", () => {
     const refused = finishLoad(reloading, "ada", started[0]?.load ?? -1, { kind: "refused" });
     assert.strictEqual(statusOf(refused, "ada"), "unreachable");
     // Accounts checks the account, which then comes back signed in.
-    const checking = followAccounts(refused, [account("ada", "checking")], [])[1];
+    const checking = followAccounts(refused, [account("ada", "checking")], [], new Map())[1];
     const [none, back] = followAccounts(
       checking,
       [account("ada", "signed-in")],
       [{ accountId: "ada", token: "ada-token" }],
+      new Map(),
     );
     assert.deepStrictEqual(none, []);
     assert.deepStrictEqual(back.byAccount.get("ada")?.workspaces, [engine]);
@@ -231,6 +246,7 @@ describe("A failed load", () => {
       back,
       [account("ada", "signed-in")],
       [{ accountId: "ada", token: "ada-token-2" }],
+      new Map(),
     );
     assert.strictEqual(newToken.length, 1);
     assert.strictEqual(startLoads(back, [{ accountId: "ada", token: "ada-token" }])[0].length, 1);
@@ -238,14 +254,19 @@ describe("A failed load", () => {
 
   it("after a 401 on a list that never loaded, shows unreachable once the token is confirmed", () => {
     const ada = { accountId: "ada", token: "ada-token" };
-    const [first, loading] = followAccounts(noLists, [account("ada", "signed-in")], [ada]);
+    const [first, loading] = followAccounts(
+      noLists,
+      [account("ada", "signed-in")],
+      [ada],
+      new Map(),
+    );
     const refused = finishLoad(loading, "ada", first[0]?.load ?? -1, { kind: "refused" });
     // Accounts checks the account; the list has nothing to show meanwhile.
-    const checking = followAccounts(refused, [account("ada", "checking")], [])[1];
+    const checking = followAccounts(refused, [account("ada", "checking")], [], new Map())[1];
     assert.strictEqual(listsForView(checking)[0]?.status, "loading");
     // The same token is confirmed: no load by itself, and not stuck on
     // `loading`, so the window offers "Try again".
-    const [none, back] = followAccounts(checking, [account("ada", "signed-in")], [ada]);
+    const [none, back] = followAccounts(checking, [account("ada", "signed-in")], [ada], new Map());
     assert.deepStrictEqual(none, []);
     assert.deepStrictEqual(listsForView(back), [
       { accountId: "ada", status: "unreachable", workspaces: [] },
@@ -268,12 +289,12 @@ describe("A failed load", () => {
       [],
       lists,
     ]);
-    const checking = followAccounts(lists, [account("ada", "checking")], [])[1];
+    const checking = followAccounts(lists, [account("ada", "checking")], [], new Map())[1];
     assert.deepStrictEqual(startLoads(checking, [{ accountId: "ada", token: "ada-token" }]), [
       [],
       checking,
     ]);
-    const signedOut = followAccounts(lists, [], [])[1];
+    const signedOut = followAccounts(lists, [], [], new Map())[1];
     assert.deepStrictEqual(startLoads(signedOut, [{ accountId: "ada", token: "ada-token" }]), [
       [],
       signedOut,
@@ -328,7 +349,12 @@ describe("Putting a create or rename answer", () => {
   });
 
   it("replaces a load still out, which may have been answered before the change", () => {
-    const [first, loading] = followAccounts(noLists, [account("ada", "signed-in")], [ada]);
+    const [first, loading] = followAccounts(
+      noLists,
+      [account("ada", "signed-in")],
+      [ada],
+      new Map(),
+    );
     const [{ started }, next] = addCreatedWorkspace(loading, ada, compilers);
     assert.strictEqual(started.length, 1);
     const late = finishLoad(next, "ada", first[0]?.load ?? -1, {
@@ -341,8 +367,8 @@ describe("Putting a create or rename answer", () => {
   it("changes nothing for an answer to a token the account no longer holds", () => {
     const lists = adaLoaded();
     const notPut = { applied: false, started: [] };
-    const signedOut = followAccounts(lists, [], [])[1];
-    const checking = followAccounts(lists, [account("ada", "checking")], [])[1];
+    const signedOut = followAccounts(lists, [], [], new Map())[1];
+    const checking = followAccounts(lists, [account("ada", "checking")], [], new Map())[1];
     const renamed = { ...engine, name: "Difference Engine" };
     for (const [put, workspace] of [
       [addCreatedWorkspace, compilers],
@@ -378,7 +404,7 @@ describe("removeWorkspace", () => {
       removeWorkspace(lists, { accountId: "grace", token: "grace-token" }, engine.id),
       lists,
     );
-    const checking = followAccounts(lists, [account("ada", "checking")], [])[1];
+    const checking = followAccounts(lists, [account("ada", "checking")], [], new Map())[1];
     assert.strictEqual(removeWorkspace(checking, ada, engine.id), checking);
   });
 });

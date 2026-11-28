@@ -57,13 +57,13 @@ const person = (userId: string): ChannelMember => ({
 
 /** The state after `engine`'s list loaded with `channels`. */
 const loadedWith = (channels: ReadonlyArray<Channel>, remembered = noChannels([]).remembered) => {
-  const [started, loading] = followSelection(noChannels(remembered), engine);
+  const [started, loading] = followSelection(noChannels(remembered), engine, []);
   return finishLoad(loading, started?.load ?? 0, { kind: "loaded", list: channels });
 };
 
 describe("followSelection", () => {
   it("starts a load for a newly selected workspace, and none without a token", () => {
-    const [started, state] = followSelection(noChannels([]), engine);
+    const [started, state] = followSelection(noChannels([]), engine, []);
     expect(started).toEqual({
       accountId: "ada",
       workspaceId: engine.workspaceId,
@@ -72,15 +72,19 @@ describe("followSelection", () => {
     });
     expect(state.status).toBe("loading");
 
-    const [none, unconfirmed] = followSelection(noChannels([]), { ...engine, token: undefined });
+    const [none, unconfirmed] = followSelection(
+      noChannels([]),
+      { ...engine, token: undefined },
+      [],
+    );
     expect(none).toBeUndefined();
     expect(unconfirmed.status).toBe("unreachable");
   });
 
   it("drops a late answer after the selection moved on, and keeps what is remembered", () => {
     const remembered = [{ accountId: "ada", workspaceId: "other", channelId: "id-x" }];
-    const [first, loading] = followSelection(noChannels(remembered), engine);
-    const [, other] = followSelection(loading, { ...engine, workspaceId: "other" });
+    const [first, loading] = followSelection(noChannels(remembered), engine, []);
+    const [, other] = followSelection(loading, { ...engine, workspaceId: "other" }, []);
     const late = finishLoad(other, first?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
@@ -109,7 +113,7 @@ describe("followSelection", () => {
 
   it("starts from empty lists and no notice for another workspace", () => {
     const state = { ...loadedWith([channel("general")]), notice: "Something" };
-    const [, other] = followSelection(state, { ...engine, workspaceId: "other" });
+    const [, other] = followSelection(state, { ...engine, workspaceId: "other" }, []);
     expect(other.channels).toEqual([]);
     expect(other.notice).toBeNull();
   });
@@ -118,7 +122,7 @@ describe("followSelection", () => {
 describe("finishLoad", () => {
   it("keeps the list it had when a load fails", () => {
     const state = loadedWith([channel("general")]);
-    const [started, reloading] = followSelection(state, { ...engine, token: "token-2" });
+    const [started, reloading] = followSelection(state, { ...engine, token: "token-2" }, []);
     const failed = finishLoad(reloading, started?.load ?? 0, { kind: "failed" });
     expect(failed.status).toBe("unreachable");
     expect(failed.channels).toEqual([channel("general")]);
@@ -247,7 +251,7 @@ describe("the lists", () => {
     });
     expect(late.channels.map((candidate) => candidate.name)).toEqual(["general"]);
 
-    const [first, loading] = followSelection(noChannels([]), engine);
+    const [first, loading] = followSelection(noChannels([]), engine, []);
     const firstAnswer = finishLoad(removeChannel(loading, "id-plans"), first?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
@@ -371,10 +375,10 @@ describe("viewing a channel without joining it", () => {
     });
     expect(chosen.viewedChannel).toBeNull();
     expect(selectedChannelId(chosen)).toBe("id-design");
-    const [, other] = followSelection(state, { ...engine, workspaceId: "other" });
+    const [, other] = followSelection(state, { ...engine, workspaceId: "other" }, []);
     expect(other.viewedChannel).toBeNull();
     // The same workspace with a new token keeps it.
-    const [, reloading] = followSelection(state, { ...engine, token: "token-2" });
+    const [, reloading] = followSelection(state, { ...engine, token: "token-2" }, []);
     expect(selectedChannelId(reloading)).toBe("id-lounge");
   });
 

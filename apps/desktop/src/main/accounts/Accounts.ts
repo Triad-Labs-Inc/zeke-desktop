@@ -429,6 +429,9 @@ const makeAccounts = ({
         }
 
         const { token, user } = exchanged.success;
+        // Before anyone hears of the sign-in: an account whose cache was
+        // deleted earlier this run may have one again.
+        yield* cache.allowAccount(user.id);
         const { replacedToken, persisted } = yield* store.save(user, token);
         // Signing in again as the same person replaced a token: end its
         // session in the background, and forget it.
@@ -475,11 +478,20 @@ const makeAccounts = ({
           // Never used again this run, whatever later checks say; kept in
           // the file, because only a 401 says a token is dead.
           yield* Effect.logWarning("A saved sign-in answered for another account.");
-          yield* updateChecks((state) => markWrongAccount(state, account.token));
+          const marked = yield* modifyChecks((state) => {
+            const next = markWrongAccount(state, account.token);
+            return [next !== state, next] as const;
+          });
           // What it shows was saved for this account, but nothing it shows
           // may be trusted now: the followers took it off the screen when
-          // the account turned signed out just above.
-          yield* cache.forgetAccount(account.id);
+          // the account turned signed out just above. Only if this token
+          // was still the account's: a newer sign-in meanwhile (a token
+          // forgotten here, or another token in the store) is the right
+          // person, whose cache stays.
+          const stored = (yield* store.accounts).find((candidate) => candidate.id === account.id);
+          if (marked && stored?.token === account.token) {
+            yield* cache.forgetAccount(account.id);
+          }
           return;
         }
         if (answer.failure instanceof NotSignedIn) {
@@ -527,7 +539,9 @@ const makeAccounts = ({
     // A cache lives only as long as the saved sign-in it belongs to: an
     // account that is not saved with a token (signed out, or every account
     // on a computer that keeps sign-ins for one run only) has nobody to
-    // show it to or to delete it later. Before any follower reads one.
+    // show it to or to delete it later. Before any follower reads one. A
+    // saved token that cannot be decrypted this run counts as not saved, so
+    // its cache goes too: safe, and it costs only a rebuild from the server.
     const savedWithToken = (yield* store.accounts)
       .filter((account) => account.token !== undefined)
       .map((account) => account.id);

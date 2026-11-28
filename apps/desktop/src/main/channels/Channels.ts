@@ -365,7 +365,7 @@ const makeChannels = Effect.gen(function* () {
         : [];
     const started = yield* modifyState((current) => {
       if (selected === null) {
-        return followSelection(current, null);
+        return followSelection(current, null, []);
       }
       const workspace = workspacesView.accounts
         .find((list) => list.accountId === selected.accountId)

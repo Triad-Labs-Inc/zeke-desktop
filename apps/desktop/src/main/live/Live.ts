@@ -18,7 +18,7 @@ import {
   Semaphore,
 } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
-import type { ChannelKey } from "../channels/channelLists.ts";
+import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { Members } from "../members/Members.ts";
 import { Messages } from "../messages/Messages.ts";

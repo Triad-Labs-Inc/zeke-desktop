@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { joinRun, spanOfStretch } from "../src/main/messages/messageRuns.ts";
+import { joinRun, spanOfStretch } from "../src/main/cache/messageRuns.ts";
 
 describe("joinRun", () => {
   it("merges what overlaps or touches the run, replaces it after a gap, ignores before one", () => {

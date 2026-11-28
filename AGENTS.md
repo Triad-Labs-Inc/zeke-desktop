@@ -96,10 +96,12 @@ A pnpm workspace run by Turborepo.
   `src/main/messages` the messages of the channel on screen,
   `src/main/live` the live connections (`LiveSocket.ts` is the only code
   that touches `WebSocket`), `src/main/cache` the local cache (the only
-  code that imports `node:sqlite`; a lint rule enforces it),
-  `src/main/invites` joining with an invite.
+  code that imports `node:sqlite`; a lint rule enforces it; it imports
+  from no feature folder, so `messageRuns.ts`, the rule of runs it shares
+  with the messages, lives there), `src/main/invites` joining with an
+  invite.
   What they share sits directly in `src/main`: `ServerApi.ts`, the server
-  calls;
+  calls; `channelKey.ts`, the key of a channel through an account;
   `appLinks.ts`, which receives the app's links from the operating system,
   and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
   file only this user can read; `appPage.ts`, which page and frame may call
@@ -176,13 +178,16 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   downloads Electron.
 - `pnpm --filter @zeke/desktop start`: build the desktop app and run the
   production build.
-- `pnpm --filter @zeke/desktop electron-check`: download Electron and run
-  `scripts/electron-check.mjs` inside it, as Node and as the main process:
-  `node:sqlite` and the global `WebSocket`'s `headers`. CI runs it on
+- `pnpm --filter @zeke/desktop electron-check`: download Electron, run
+  the local cache's own tests with vitest under Electron's Node, then
+  `scripts/electron-check.mjs` inside it as Node and as the main process
+  (`node:sqlite` loads, the global `WebSocket`'s `headers`). CI runs it on
   Linux under `xvfb-run`.
 - `pnpm --filter @zeke/desktop cache-benchmark`: time the local cache's
-  statements on a file of a million messages (`--messages`, `--channels`).
-  Not in CI; run it after changing a cache statement.
+  statements on a file of a million messages spread over channels, plus
+  one channel of a million messages in one run (`--messages`,
+  `--channels`, `--huge`). Not in CI; run it after changing a cache
+  statement.
 
 ## Non-negotiable design decisions
 
@@ -746,9 +751,12 @@ folder), so the window opens from it at once, even offline. Each file's
 header has the details; the traps:
 
 - No token ever enters it. An account's file is deleted when it signs
-  out, its token is rejected or answers for someone else (`Accounts`), and
-  at start-up for every account not saved with a token: on Linux, where
-  sign-ins last one run, the cache does too.
+  out, its token is rejected or answers for someone else (`Accounts`, and
+  only while that token is still the account's), and at start-up for
+  every account not saved with a token: on Linux, where sign-ins last one
+  run, the cache does too. Once deleted, no write creates the file again
+  until `Accounts` calls `allowAccount` at a new sign-in, so a late answer
+  cannot rebuild it.
 - Only calls need a `signed-in` token. An account's own cached lists and
   messages show while it is `checking` (lists read `loading`) or
   `unreachable` (lists read `unreachable`, the messages carry a quiet
@@ -761,13 +769,34 @@ header has the details; the traps:
 - Only rows the server answered go in, and only under a workspace and a
   channel already in the file (a channel only viewed is never kept), so a
   late answer cannot bring back what a clean-up removed. `Workspaces`
-  saves its list before telling its followers.
+  saves its list before telling its followers. Lists are saved row by row
+  (upserts), so a channel row and its run survive every save that lists it.
+- Whatever the server says is gone leaves the cache, even when it is not
+  on screen: a `ChannelNotFound` or `WorkspaceNotFound` to a load the
+  person switched away from (while its token is still the account's), and
+  a channel the latest sequences no longer list (`keepOnlyChannels`, which
+  gives way to a channel list saved since its request went out).
+- A send's answer never replaces a channel's cached history
+  (`saveSentMessage`): alone it would leave a gap, so it waits for the
+  next catch-up.
 - Every statement runs on the main process and must stay small and
-  indexed; check it with the cache benchmark.
-- A file it cannot use is deleted and built again; if even that fails,
-  the account has no cache for the run. Raise `cacheLayoutVersion` and add
-  a step to `migrations` for any table change; a table only this computer
-  has (the coming send queue) is migrated, never dropped.
+  indexed: no aggregate over a run (`min()` with `max()` walks all of it;
+  read each end with `ORDER BY ... LIMIT 1`). Check it with
+  `EXPLAIN QUERY PLAN` and the cache benchmark.
+- Deleted text leaves the files only after `PRAGMA wal_checkpoint(TRUNCATE)`
+  (`secure_delete` covers the main file, not older pages in `-wal`):
+  `Cache.ts` runs it when the chunked deletion ends, or right after a
+  removal that left nothing to delete.
+- Failures are classified (`classifyCacheFailure`): a damaged file, not a
+  database, or a layout it cannot bring up to date is thrown away and
+  built again through one seam, `discardUnusableCacheFile`; busy, locked,
+  a full disk or an input/output error skips the call and keeps the file
+  (logged at most once a minute). Raise `cacheLayoutVersion` and add a
+  step to `migrations` for any table change. A table only this computer
+  has (the next layer's send queue) is migrated, never dropped, and no
+  recovery path may delete it: that seam must then move the file aside
+  instead (today it deletes, since everything in it is a server copy,
+  even a newer app's file after a downgrade).
 - Never log SQL, a value or a SQLite error's message; `errstr` is the
   most a log line carries (`test/localCache.test.ts` checks it).
 
@@ -848,9 +877,10 @@ server in a real Electron window are for a maintainer to confirm on a Mac.
 The message routes have run only in tests, against the local Postgres,
 `channel-sequences` included.
 
-CI proves, inside the real Electron 45 binary on Linux, that `node:sqlite`
-does what the local cache relies on and that the global `WebSocket`
-sends the `headers` option, both as Node and as the main process
+CI proves, inside the real Electron 45 binary on Linux, that the local
+cache's own tests pass under Electron's Node, that `node:sqlite` loads in
+the main process, and that the global `WebSocket` sends the `headers`
+option, both as Node and as the main process
 (`scripts/electron-check.mjs`), and that the build keeps `node:sqlite` an
 import. The built app also started in Electron on Linux under `xvfb-run`
 (2026-11-28). The cache in a real window on macOS (the file under the

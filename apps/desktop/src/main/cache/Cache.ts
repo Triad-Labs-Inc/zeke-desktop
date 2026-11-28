@@ -1,13 +1,17 @@
 import type { Channel, Message, WorkspaceView } from "@zeke/shared";
-import { Context, Effect, Layer } from "effect";
-import { existsSync } from "node:fs";
-import path from "node:path";
-import type { ChannelKey } from "../channels/channelLists.ts";
-import { type CacheDatabase, openCacheDatabase } from "./cacheDatabase.ts";
+import { Clock, Context, Effect, Layer } from "effect";
+import type { ChannelKey } from "../channelKey.ts";
 import {
+  type CacheDatabase,
+  type CacheFailureKind,
+  classifyCacheFailure,
+  openCacheDatabase,
+} from "./cacheDatabase.ts";
+import {
+  cacheFileExists,
   cacheFileName,
-  deleteCacheFile,
   deleteFilesMovedAside,
+  discardUnusableCacheFile,
   moveCacheFileAside,
   moveCacheFilesAsideExcept,
   prepareCacheFile,
@@ -27,24 +31,37 @@ import {
  * - `Accounts` deletes an account's file when the account signs out, when
  *   the server rejects its token, when its token answers for someone else,
  *   and, at start-up, for every account that is not saved with a token.
+ *   An account whose file was deleted this run gets no new file until
+ *   `Accounts` allows it at a new sign-in (`allowAccount`), so a late
+ *   answer can never build the file of someone who signed out.
  * - `Workspaces` and `Channels` take a workspace's or a channel's rows
- *   away when the person leaves it or the server says it is gone for them.
+ *   away when the person leaves it or the server says it is gone for them;
+ *   `Messages` does too, after an answer of the latest sequences, which
+ *   lists every channel the person is in (`keepOnlyChannels`).
  *
  * Every call is synchronous underneath and small (see the benchmark in
  * `scripts/cache-benchmark.ts`). The one large job, deleting the messages
  * of runs that were dropped, runs in the background a chunk at a time
- * with a pause between chunks (`deleteDroppedRuns`), and a deleted
- * account's file is moved aside at once and deleted without blocking.
+ * with a pause between chunks (`deleteDroppedRuns`), then truncates the
+ * write-ahead log so what was deleted leaves every file (see
+ * `openCacheDatabase`). A deleted account's file is moved aside at once,
+ * and deleted in a background fiber.
  *
- * Nothing here fails. A file that cannot be opened, is not a SQLite
- * database, or has a layout this app does not know is deleted and built
- * again (the next loads fill it); a statement that fails does the same.
- * If even that fails, the account has no cache for the rest of the run:
- * reads find nothing and writes do nothing, and the app works as it did
- * without a cache.
+ * Nothing here fails. A failure is classified (`classifyCacheFailure`):
+ *
+ * - A file that is damaged, not a database, or of a layout this app cannot
+ *   use is thrown away and built again (`discardUnusableCacheFile`, the
+ *   one recovery seam); the next loads fill it. If even that fails, the
+ *   account has no cache for the rest of the run: reads find nothing and
+ *   writes do nothing, and the app works as it did without a cache.
+ * - Anything else (busy, locked, a full disk, an input/output error)
+ *   skips that one call and keeps the file, which nothing says is
+ *   damaged; the next call tries again. It is logged at most once a
+ *   minute per account, so a failing disk does not log every write.
  *
  * Logs are fixed sentences with at most SQLite's generic name for the
- * error (`errstr`), never an id, a value, SQL or the error's message.
+ * error (`errstr`), or the class of the error and a short system code
+ * such as `ENOSPC`; never an id, a value, SQL or the error's message.
  */
 
 export interface CacheSettings {
@@ -55,18 +72,32 @@ export interface CacheSettings {
 /** An account's file as this run holds it. */
 type Connection =
   | { readonly kind: "open"; readonly database: CacheDatabase }
-  /** It failed twice this run; the account has no cache until the app starts again. */
+  /** It could not be used, nor built again; the account has no cache until the app starts again. */
   | { readonly kind: "broken" };
+
+/**
+ * How often, at most, a failure that skips calls is logged per account, in
+ * milliseconds: a full or failing disk fails every write, and a log line
+ * per write would flood the log.
+ */
+const passingLogInterval = 60_000;
 
 /** The pause between two chunks of deleting dropped messages, so other work runs between. */
 const pauseBetweenChunks = "2 millis";
 
-/** SQLite's generic name for an error, which never holds a value; else the error's class. */
-const describeCacheError = (error: unknown) => {
+/**
+ * A failure as a log line may name it: SQLite's generic name for the
+ * error, which never holds a value; else the error's class, and its
+ * system code when it is a short one such as `ENOSPC`.
+ */
+export const describeCacheError = (error: unknown) => {
   if (typeof error === "object" && error !== null && "errstr" in error) {
     return String(error.errstr);
   }
-  return error instanceof Error ? error.name : "unknown error";
+  const name = error instanceof Error ? error.name : "unknown error";
+  const code =
+    typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  return typeof code === "string" && /^E[A-Z0-9]{1,15}$/.test(code) ? `${name} ${code}` : name;
 };
 
 type Attempt<A> =
@@ -80,50 +111,45 @@ const attempt = <A>(work: () => A): Attempt<A> => {
   }
 };
 
-/** Opens the account's file, deleting it and trying once more when it will not open. */
-const openAccountFile = (
+/** What a call on an account's file reports, for `withFile` to log after it. */
+interface Problems {
+  /** Fixed sentences, logged as they are. */
+  readonly lines: Array<string>;
+  /** A failure that skipped the call and kept the file, if any. */
+  passing: unknown;
+}
+
+/**
+ * Throws the account's closed file away (`discardUnusableCacheFile`)
+ * and builds a new one. Returns the connection to keep, or `undefined`
+ * when building it failed for a passing reason, to try again next call.
+ */
+const rebuild = (
   folder: string,
   accountId: string,
-): { connection: Connection; problems: Array<string> } => {
+  kind: Exclude<CacheFailureKind, "passing">,
+  problems: Problems,
+): Connection | undefined => {
   const fileName = cacheFileName(accountId);
-  const problems: Array<string> = [];
-  const first = attempt(() => openCacheDatabase(prepareCacheFile(folder, fileName)));
-  if (first.ok) {
-    return { connection: { kind: "open", database: first.value }, problems };
-  }
-  problems.push(
-    `The local cache could not be opened (${describeCacheError(first.error)}); it is built again.`,
-  );
-  const second = attempt(() => {
-    deleteCacheFile(folder, fileName);
+  const built = attempt(() => {
+    discardUnusableCacheFile(folder, fileName, kind);
     return openCacheDatabase(prepareCacheFile(folder, fileName));
   });
-  if (second.ok) {
-    return { connection: { kind: "open", database: second.value }, problems };
+  if (built.ok) {
+    return { kind: "open", database: built.value };
   }
-  problems.push(
-    `The local cache could not be built (${describeCacheError(second.error)}); this account has none until Zeke starts again.`,
+  if (classifyCacheFailure(built.error) === "passing") {
+    problems.passing = built.error;
+    return undefined;
+  }
+  problems.lines.push(
+    `The local cache could not be built (${describeCacheError(built.error)}); this account has none until Zeke starts again.`,
   );
-  return { connection: { kind: "broken" }, problems };
+  return { kind: "broken" };
 };
 
-/** Moves files aside with `move`, then deletes them without blocking, logging a failure. */
-const deleteFiles = (folder: string, what: string, move: () => void) =>
-  Effect.gen(function* () {
-    const moved = yield* Effect.sync(() => attempt(move));
-    const deleted = yield* Effect.promise(() =>
-      deleteFilesMovedAside(folder).then(
-        () => undefined,
-        (error: unknown) => error,
-      ),
-    );
-    const error = moved.ok ? deleted : moved.error;
-    if (error !== undefined) {
-      yield* Effect.logWarning(
-        `The local cache could not delete ${what} (${describeCacheError(error)}).`,
-      );
-    }
-  });
+/** The key of a workspace in `channelSaves`. */
+const channelSavesKey = (accountId: string, workspaceId: string) => `${accountId} ${workspaceId}`;
 
 const makeCache = ({ folder }: CacheSettings) =>
   Effect.gen(function* () {
@@ -132,6 +158,16 @@ const makeCache = ({ folder }: CacheSettings) =>
     const connections = new Map<string, Connection>();
     /** The accounts whose dropped messages are being deleted now. */
     const deleting = new Set<string>();
+    /** The accounts whose file was deleted this run, until a new sign-in allows them again. */
+    const forgotten = new Set<string>();
+    /** When a passing failure was last logged, by account, for {@link passingLogInterval}. */
+    const passingLogged = new Map<string, number>();
+    /**
+     * How many times each workspace's channel list was saved this run, by
+     * `accountId workspaceId`: `keepOnlyChannels` acts only when no list
+     * was saved since its request was sent.
+     */
+    const channelSaves = new Map<string, number>();
 
     /** Closes the account's file, if this run has it open, and forgets the connection. */
     const close = (accountId: string) => {
@@ -143,10 +179,53 @@ const makeCache = ({ folder }: CacheSettings) =>
     };
 
     /**
+     * The account's open file: the one this run holds, else the file on
+     * disk opened (and rebuilt if it cannot be used), else a new file when
+     * `create` allows it. `undefined` when there is nothing to use.
+     */
+    const connect = (
+      accountId: string,
+      create: boolean,
+      problems: Problems,
+    ): CacheDatabase | undefined => {
+      const held = connections.get(accountId);
+      if (held !== undefined) {
+        return held.kind === "open" ? held.database : undefined;
+      }
+      const fileName = cacheFileName(accountId);
+      // A read never creates a file, so an account that never saved
+      // anything leaves none behind; and nothing creates one for an
+      // account whose file was deleted this run.
+      if (!cacheFileExists(folder, fileName) && (!create || forgotten.has(accountId))) {
+        return undefined;
+      }
+      const opened = attempt(() => openCacheDatabase(prepareCacheFile(folder, fileName)));
+      let connection: Connection | undefined;
+      if (opened.ok) {
+        connection = { kind: "open", database: opened.value };
+      } else {
+        const kind = classifyCacheFailure(opened.error);
+        if (kind === "passing") {
+          problems.passing = opened.error;
+          return undefined;
+        }
+        problems.lines.push(
+          `The local cache could not be opened (${describeCacheError(opened.error)}); it is built again.`,
+        );
+        connection = rebuild(folder, accountId, kind, problems);
+      }
+      if (connection === undefined) {
+        return undefined;
+      }
+      connections.set(accountId, connection);
+      return connection.kind === "open" ? connection.database : undefined;
+    };
+
+    /**
      * Runs `work` on the account's file and logs what went wrong, if
-     * anything; `fallback` is the answer when there is no file to use. A
-     * read never creates a file (`create: false`), so an account that never
-     * saved anything leaves none behind.
+     * anything; `fallback` is the answer when there is no file to use or
+     * the call failed. Only a write that may start the file passes
+     * `create: true`.
      */
     const withFile = <A>(
       accountId: string,
@@ -154,63 +233,70 @@ const makeCache = ({ folder }: CacheSettings) =>
       work: (database: CacheDatabase) => A,
     ): Effect.Effect<A> =>
       Effect.gen(function* () {
-        const problems: Array<string> = [];
+        const problems: Problems = { lines: [], passing: undefined };
         const result = yield* Effect.sync((): A => {
-          let connection = connections.get(accountId);
-          if (connection === undefined) {
-            if (!options.create && !existsSync(path.join(folder, cacheFileName(accountId)))) {
-              return options.fallback;
-            }
-            const opened = openAccountFile(folder, accountId);
-            problems.push(...opened.problems);
-            connection = opened.connection;
-            connections.set(accountId, connection);
-          }
-          if (connection.kind === "broken") {
+          const database = connect(accountId, options.create, problems);
+          if (database === undefined) {
             return options.fallback;
           }
-          const done = attempt(() => work(connection.database));
+          const done = attempt(() => work(database));
           if (done.ok) {
             return done.value;
           }
-          // A statement that fails means a damaged file, or a disk that
-          // refuses it: start again from an empty file.
-          problems.push(
+          const kind = classifyCacheFailure(done.error);
+          if (kind === "passing") {
+            problems.passing = done.error;
+            return options.fallback;
+          }
+          // A damaged file, or one changed under the app: start again from
+          // an empty file.
+          problems.lines.push(
             `The local cache failed (${describeCacheError(done.error)}); it is built again.`,
           );
           close(accountId);
-          const deleted = attempt(() => deleteCacheFile(folder, cacheFileName(accountId)));
-          if (!deleted.ok) {
-            connections.set(accountId, { kind: "broken" });
-            problems.push(
-              "The local cache could not be deleted; this account has none until Zeke starts again.",
-            );
-            return options.fallback;
+          const rebuilt = rebuild(folder, accountId, kind, problems);
+          if (rebuilt !== undefined) {
+            connections.set(accountId, rebuilt);
           }
-          const reopened = openAccountFile(folder, accountId);
-          problems.push(...reopened.problems);
-          connections.set(accountId, reopened.connection);
           return options.fallback;
         });
-        for (const problem of problems) {
-          yield* Effect.logWarning(problem);
+        if (problems.passing !== undefined) {
+          const now = yield* Clock.currentTimeMillis;
+          const last = passingLogged.get(accountId);
+          if (last === undefined || now - last >= passingLogInterval) {
+            passingLogged.set(accountId, now);
+            problems.lines.push(
+              `The local cache skipped a call (${describeCacheError(problems.passing)}); it keeps the file and tries again.`,
+            );
+          }
+        }
+        for (const line of problems.lines) {
+          yield* Effect.logWarning(line);
         }
         return result;
       });
 
     /**
      * Deletes the messages of the account's dropped runs, a chunk at a
-     * time, pausing between chunks so the main process stays responsive.
-     * One such job per account; it stops when nothing is left, or when the
-     * file is gone.
+     * time, pausing between chunks so the main process stays responsive,
+     * then truncates the write-ahead log, so the deleted text is in none
+     * of the files. One such job per account; it stops when nothing is
+     * left, or when the file is gone. It leaves `deleting` in the same
+     * step that finds nothing left, so a run dropped right after starts a
+     * new job.
      */
     const deleteDroppedRuns = (accountId: string) =>
       Effect.gen(function* () {
         let more = true;
         while (more) {
-          more = yield* withFile(accountId, { create: false, fallback: false }, (database) =>
-            database.deleteDroppedChunk(),
-          );
+          more = yield* withFile(accountId, { create: false, fallback: false }, (database) => {
+            if (database.deleteDroppedChunk()) {
+              return true;
+            }
+            deleting.delete(accountId);
+            database.checkpoint();
+            return false;
+          });
           if (more) {
             yield* Effect.sleep(pauseBetweenChunks);
           }
@@ -232,15 +318,46 @@ const makeCache = ({ folder }: CacheSettings) =>
         }
       });
 
-    /** A write on the account's file, then the deletion of whatever it dropped. */
+    /**
+     * A write on the account's file, then the deletion of whatever it
+     * dropped. `work` returns whether it removed rows: when nothing waits
+     * to be deleted after it, the write-ahead log is truncated at once, so
+     * what it removed (a workspace's or a channel's name) leaves the
+     * files; otherwise the deletion job does that when it ends.
+     */
     const write = (
       accountId: string,
       create: boolean,
-      work: (database: CacheDatabase) => unknown,
+      work: (database: CacheDatabase) => boolean,
     ) =>
       withFile(accountId, { create, fallback: undefined }, (database) => {
-        work(database);
+        if (work(database) && !database.hasDroppedRuns()) {
+          database.checkpoint();
+        }
       }).pipe(Effect.andThen(startDeletingIfDropped(accountId)));
+
+    /** Moves files aside with `move` now, and deletes them in a background fiber. */
+    const deleteFiles = (what: string, move: () => void) =>
+      Effect.gen(function* () {
+        const moved = attempt(move);
+        if (!moved.ok) {
+          yield* Effect.logWarning(
+            `The local cache could not delete ${what} (${describeCacheError(moved.error)}).`,
+          );
+        }
+        // Anything left over (the app quit first) is deleted by the next
+        // start's `keepOnlyAccounts`, which deletes every file moved aside.
+        yield* Effect.forkIn(
+          Effect.tryPromise(() => deleteFilesMovedAside(folder)).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(
+                `The local cache could not delete ${what} (${describeCacheError(error.cause)}).`,
+              ),
+            ),
+          ),
+          scope,
+        );
+      });
 
     const read = { create: false } as const;
 
@@ -254,7 +371,26 @@ const makeCache = ({ folder }: CacheSettings) =>
           database.channels(workspaceId),
         ),
       saveChannels: (accountId, workspaceId, channels) =>
-        write(accountId, false, (database) => database.replaceChannels(workspaceId, channels)),
+        Effect.gen(function* () {
+          const key = channelSavesKey(accountId, workspaceId);
+          channelSaves.set(key, (channelSaves.get(key) ?? 0) + 1);
+          yield* write(accountId, false, (database) =>
+            database.replaceChannels(workspaceId, channels),
+          );
+        }),
+      channelSaves: (accountId, workspaceId) =>
+        Effect.sync(() => channelSaves.get(channelSavesKey(accountId, workspaceId)) ?? 0),
+      keepOnlyChannels: (accountId, workspaceId, channelIds, savesBefore) =>
+        Effect.gen(function* () {
+          // A list saved since the request went out can be newer than its
+          // answer (a channel just joined), so the answer gives way to it.
+          if ((channelSaves.get(channelSavesKey(accountId, workspaceId)) ?? 0) !== savesBefore) {
+            return;
+          }
+          yield* write(accountId, false, (database) =>
+            database.keepOnlyChannels(workspaceId, channelIds),
+          );
+        }),
       newestMessages: (key, limit) =>
         withFile(key.accountId, { ...read, fallback: [] }, (database) =>
           database.newestMessages(key.workspaceId, key.channelId, limit),
@@ -264,9 +400,17 @@ const makeCache = ({ folder }: CacheSettings) =>
           database.messagesBefore(key.workspaceId, key.channelId, before, limit),
         ),
       saveMessages: (key, messages) =>
-        write(key.accountId, false, (database) =>
-          database.saveMessages(key.workspaceId, key.channelId, messages),
+        write(
+          key.accountId,
+          false,
+          (database) =>
+            database.saveMessages(key.workspaceId, key.channelId, messages) === "replaced",
         ),
+      saveSentMessage: (key, message) =>
+        write(key.accountId, false, (database) => {
+          database.saveMessages(key.workspaceId, key.channelId, [message], { keepRun: true });
+          return false;
+        }),
       forgetChannel: (key) =>
         write(key.accountId, false, (database) =>
           database.forgetChannel(key.workspaceId, key.channelId),
@@ -274,12 +418,17 @@ const makeCache = ({ folder }: CacheSettings) =>
       forgetWorkspace: (accountId, workspaceId) =>
         write(accountId, false, (database) => database.forgetWorkspace(workspaceId)),
       forgetAccount: (accountId) =>
-        deleteFiles(folder, "an account's file", () => {
+        deleteFiles("an account's file", () => {
+          forgotten.add(accountId);
           close(accountId);
           moveCacheFileAside(folder, cacheFileName(accountId));
         }),
+      allowAccount: (accountId) =>
+        Effect.sync(() => {
+          forgotten.delete(accountId);
+        }),
       keepOnlyAccounts: (accountIds) =>
-        deleteFiles(folder, "the files of accounts that are not saved", () => {
+        deleteFiles("the files of accounts that are not saved", () => {
           const keep = new Set(accountIds);
           // Deleting the entry being visited is safe while iterating a Map.
           for (const accountId of connections.keys()) {
@@ -300,9 +449,10 @@ export class Cache extends Context.Service<
     /** The account's workspaces as last saved, in the server's order; empty for none. */
     workspaces(accountId: string): Effect.Effect<ReadonlyArray<WorkspaceView>>;
     /**
-     * Replaces the account's workspaces with a list the server just
-     * answered. A workspace no longer in it loses its channels and messages.
-     * The one write that creates the account's file.
+     * Makes the account's workspaces a list the server just answered. A
+     * workspace no longer in it loses its channels and messages. The one
+     * write that creates the account's file, except for an account whose
+     * file was deleted this run and not allowed again (`allowAccount`).
      */
     saveWorkspaces(
       accountId: string,
@@ -311,14 +461,32 @@ export class Cache extends Context.Service<
     /** The person's channels in the workspace as last saved, in the server's order. */
     channels(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<Channel>>;
     /**
-     * Replaces the workspace's channels with a list the server just
-     * answered; a channel no longer in it loses its messages. Only for a
-     * workspace in the saved list, so nothing a clean-up removed comes back.
+     * Makes the workspace's channels a list the server just answered; a
+     * channel no longer in it loses its messages. Only for a workspace in
+     * the saved list, so nothing a clean-up removed comes back.
      */
     saveChannels(
       accountId: string,
       workspaceId: string,
       channels: ReadonlyArray<Channel>,
+    ): Effect.Effect<void>;
+    /**
+     * How many times the workspace's channel list was saved this run: read
+     * it before a request whose answer is passed to `keepOnlyChannels`.
+     */
+    channelSaves(accountId: string, workspaceId: string): Effect.Effect<number>;
+    /**
+     * The server answered that, in the workspace, the person is in exactly
+     * the channels `channelIds` names (the latest sequences): every other
+     * cached channel goes, with its messages. Nothing happens when the
+     * workspace's channel list was saved since `savesBefore` was read
+     * (`channelSaves`), since that list may be newer than this answer.
+     */
+    keepOnlyChannels(
+      accountId: string,
+      workspaceId: string,
+      channelIds: ReadonlyArray<string>,
+      savesBefore: number,
     ): Effect.Effect<void>;
     /** The newest `limit` saved messages of the channel, oldest first. */
     newestMessages(key: ChannelKey, limit: number): Effect.Effect<ReadonlyArray<Message>>;
@@ -337,12 +505,24 @@ export class Cache extends Context.Service<
      * person only views is not kept.
      */
     saveMessages(key: ChannelKey, messages: ReadonlyArray<Message>): Effect.Effect<void>;
+    /**
+     * Adds the message the server answered to a send, like `saveMessages`,
+     * except that it never replaces the channel's cached history: when it
+     * would leave a gap after it (others posted meanwhile), it is left
+     * out, and the next catch-up brings it with the rest.
+     */
+    saveSentMessage(key: ChannelKey, message: Message): Effect.Effect<void>;
     /** Takes a channel and its messages away: the person left it, or it is gone for them. */
     forgetChannel(key: ChannelKey): Effect.Effect<void>;
     /** Takes a workspace, its channels and their messages away, likewise. */
     forgetWorkspace(accountId: string, workspaceId: string): Effect.Effect<void>;
-    /** Deletes the account's file. */
+    /**
+     * Deletes the account's file, and creates none for it again until
+     * `allowAccount`.
+     */
     forgetAccount(accountId: string): Effect.Effect<void>;
+    /** The account signed in again: its file may be created again. */
+    allowAccount(accountId: string): Effect.Effect<void>;
     /** Deletes the files of every account but these. */
     keepOnlyAccounts(accountIds: ReadonlyArray<string>): Effect.Effect<void>;
     /**
@@ -366,12 +546,16 @@ export class Cache extends Context.Service<
       saveWorkspaces: () => Effect.void,
       channels: () => Effect.succeed([]),
       saveChannels: () => Effect.void,
+      channelSaves: () => Effect.succeed(0),
+      keepOnlyChannels: () => Effect.void,
       newestMessages: () => Effect.succeed([]),
       messagesBefore: () => Effect.succeed([]),
       saveMessages: () => Effect.void,
+      saveSentMessage: () => Effect.void,
       forgetChannel: () => Effect.void,
       forgetWorkspace: () => Effect.void,
       forgetAccount: () => Effect.void,
+      allowAccount: () => Effect.void,
       keepOnlyAccounts: () => Effect.void,
       startDeletingDropped: () => Effect.void,
     }),

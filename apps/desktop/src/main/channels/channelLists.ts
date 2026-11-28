@@ -5,6 +5,7 @@ import type {
   ChannelView,
   WorkspaceChannelsView,
 } from "@zeke/shared";
+import type { ChannelKey } from "../channelKey.ts";
 
 /**
  * What the app knows about the channels of the selected workspace. Plain
@@ -206,9 +207,14 @@ export const startBrowseLoad = (state: ChannelsState) =>
         : { ...current.browse, load },
   }));
 
-/** The status of a list that has no token to load with: see {@link ChannelsTarget.accountChecking}. */
-const statusWithoutToken = (target: ChannelsTarget) =>
-  target.accountChecking ? "loading" : "unreachable";
+/**
+ * The status of a list, or of the messages, whose account has no token to
+ * load with now: `loading` while the account is being checked, else
+ * `unreachable` (see {@link ChannelsTarget.accountChecking}).
+ */
+export const statusWithoutToken = (target: {
+  readonly accountChecking: boolean;
+}): "loading" | "unreachable" => (target.accountChecking ? "loading" : "unreachable");
 
 /**
  * Brings the state in line with the selection. Another workspace starts
@@ -220,7 +226,7 @@ const statusWithoutToken = (target: ChannelsTarget) =>
 export const followSelection = (
   state: ChannelsState,
   selection: ChannelsTarget | null,
-  cached: ReadonlyArray<Channel> = [],
+  cached: ReadonlyArray<Channel>,
 ): readonly [StartedChannelsLoad | undefined, ChannelsState] => {
   const empty = { ...noChannels(state.remembered), lastLoad: state.lastLoad };
   if (selection === null) {
@@ -545,19 +551,6 @@ export const adoptViewedChannel = (
   });
   return [next.remembered, next];
 };
-
-/** One channel, reached through one account. */
-export interface ChannelKey {
-  readonly accountId: string;
-  readonly workspaceId: string;
-  readonly channelId: string;
-}
-
-/** Whether two keys name the same channel through the same account. */
-export const isSameChannel = (left: ChannelKey, right: ChannelKey) =>
-  left.accountId === right.accountId &&
-  left.workspaceId === right.workspaceId &&
-  left.channelId === right.channelId;
 
 /**
  * The channel on screen, with the token to read it with. `Messages` keeps

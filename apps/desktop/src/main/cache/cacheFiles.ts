@@ -66,11 +66,36 @@ export const prepareCacheFile = (folder: string, fileName: string) => {
   return filePath;
 };
 
+/** Whether the account's file exists, without creating anything. */
+export const cacheFileExists = (folder: string, fileName: string) =>
+  existsSync(path.join(folder, fileName));
+
 /** Deletes a cache file and its side files. Call it only once the file is closed. */
-export const deleteCacheFile = (folder: string, fileName: string) => {
+const deleteCacheFile = (folder: string, fileName: string) => {
   for (const suffix of sideFileSuffixes) {
     rmSync(path.join(folder, fileName + suffix), { force: true });
   }
+};
+
+/**
+ * Gets a closed file that cannot be used (damaged, not a database, or a
+ * layout this app cannot bring up to date, newer ones included) out of
+ * the way, so a new file can be built in its place. Every recovery path
+ * in `Cache.ts` goes through here and nowhere else.
+ *
+ * Today it deletes the file: it holds only copies of what the server
+ * said, which the next loads bring back. Once a table holds something
+ * only this computer has (the next layer's send queue), this must move
+ * the file aside instead of deleting it, at least for a newer layout
+ * (`kind`), and never lose that table (see `migrations` in
+ * `cacheDatabase.ts`).
+ */
+export const discardUnusableCacheFile = (
+  folder: string,
+  fileName: string,
+  _kind: "unusable" | "newer",
+) => {
+  deleteCacheFile(folder, fileName);
 };
 
 /** The end of the name of a file moved aside to be deleted. */

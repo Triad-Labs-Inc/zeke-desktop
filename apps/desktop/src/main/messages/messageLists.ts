@@ -9,8 +9,9 @@ import {
   type OlderMessagesStatus,
 } from "@zeke/shared";
 import { Schema } from "effect";
-import { type ChannelKey, type ChannelOnScreen, isSameChannel } from "../channels/channelLists.ts";
-import { joinRun } from "./messageRuns.ts";
+import { type ChannelKey, isSameChannel } from "../channelKey.ts";
+import { type ChannelOnScreen, statusWithoutToken } from "../channels/channelLists.ts";
+import { joinRun } from "../cache/messageRuns.ts";
 
 /**
  * What the app knows about the messages of the channel on screen, and the
@@ -128,8 +129,20 @@ export const maxCatchUpPages = 5;
  */
 export const maxCatchUpDistance = catchUpPageSize * maxCatchUpPages;
 
+/**
+ * The start of the {@link keyOf} of every channel of one workspace,
+ * reached through one account. Ids hold no space, so no other
+ * workspace's keys start with it.
+ */
+const workspacePrefixOf = (accountId: string, workspaceId: string) =>
+  `${accountId} ${workspaceId} `;
+
 /** The key of a channel in {@link MessagesState.latestKnown}. */
-const keyOf = (key: ChannelKey) => `${key.accountId} ${key.workspaceId} ${key.channelId}`;
+const keyOf = (key: ChannelKey) =>
+  `${workspacePrefixOf(key.accountId, key.workspaceId)}${key.channelId}`;
+
+/** The account id at the start of a {@link keyOf}. */
+const accountOfKey = (key: string) => key.slice(0, key.indexOf(" "));
 
 export interface MessagesState {
   /** `undefined` when no channel is on screen. */
@@ -245,10 +258,6 @@ export type CatchUpStep =
   | ({ readonly kind: "after" } & StartedCatchUp)
   | ({ readonly kind: "newest" } & StartedMessagesLoad);
 
-/** The status of a channel whose account has no token now: being checked, or not reachable. */
-const statusWithoutToken = (target: ChannelOnScreen): MessagesStatus =>
-  target.accountChecking ? "loading" : "unreachable";
-
 /**
  * The load that looks for messages after the newest loaded one, if a
  * channel with a token is on screen and no load of the newest messages is
@@ -317,7 +326,7 @@ export const startCheckForNewer = (state: MessagesState) => startLookingForNewer
 export const followChannel = (
   state: MessagesState,
   target: ChannelOnScreen | undefined,
-  cached: ReadonlyArray<Message> = [],
+  cached: ReadonlyArray<Message>,
 ): readonly [CatchUpStep | undefined, MessagesState] => {
   if (target === undefined) {
     return [undefined, state.channel === undefined ? state : { ...state, channel: undefined }];
@@ -396,6 +405,19 @@ export const followChannel = (
 type MessagesLoadOutcome =
   { readonly kind: "loaded"; readonly page: MessagePage } | { readonly kind: "failed" };
 
+/**
+ * What an older page's load found: an answer from the server, or a page
+ * from the local cache, which knows no latest sequence, only whether
+ * older messages exist before it (`hasOlder`).
+ */
+type OlderLoadOutcome =
+  | MessagesLoadOutcome
+  | {
+      readonly kind: "cached";
+      readonly messages: ReadonlyArray<Message>;
+      readonly hasOlder: boolean;
+    };
+
 /** Records the answer of the newest page's load number `load`, if it is still the latest. */
 export const finishNewestLoad = (
   state: MessagesState,
@@ -466,13 +488,12 @@ export const startOlderLoad = (
 
 /**
  * Records the answer of the older page's load number `load`, if it is
- * still the latest: a page from the server, or from the local cache, which
- * reports whether older messages exist before it as a page does.
+ * still the latest: a page from the server, or from the local cache.
  */
 export const finishOlderLoad = (
   state: MessagesState,
   load: number,
-  outcome: MessagesLoadOutcome,
+  outcome: OlderLoadOutcome,
 ): MessagesState => {
   const { channel } = state;
   if (channel === undefined || channel.olderLoad !== load) {
@@ -484,15 +505,19 @@ export const finishOlderLoad = (
       channel: { ...channel, olderLoad: undefined, olderStatus: "failed" },
     };
   }
+  const [messages, hasOlder] =
+    outcome.kind === "cached"
+      ? [outcome.messages, outcome.hasOlder]
+      : [outcome.page.messages, outcome.page.hasMore];
   const added = addMessages(
     { ...state, channel: { ...channel, olderLoad: undefined, olderStatus: "idle" } },
     channel.target,
-    outcome.page.messages,
+    messages,
   );
   if (added.channel === undefined) {
     return added;
   }
-  return { ...added, channel: { ...added.channel, hasOlder: outcome.page.hasMore } };
+  return { ...added, channel: { ...added.channel, hasOlder } };
 };
 
 /**
@@ -959,7 +984,7 @@ export const forgetWorkspace = (
   accountId: string,
   workspaceId: string,
 ): MessagesState => {
-  const prefix = `${accountId} ${workspaceId} `;
+  const prefix = workspacePrefixOf(accountId, workspaceId);
   return {
     ...state,
     unsent: state.unsent.filter(
@@ -967,6 +992,19 @@ export const forgetWorkspace = (
     ),
     latestKnown: new Map([...state.latestKnown].filter(([key]) => !key.startsWith(prefix))),
   };
+};
+
+/**
+ * Forgets the latest sequences noted for every account but `accountIds`:
+ * an account that signed out or was removed has no channel to catch up.
+ * The very same state when nothing was noted for another account.
+ */
+export const keepLatestKnownOf = (
+  state: MessagesState,
+  accountIds: ReadonlySet<string>,
+): MessagesState => {
+  const kept = [...state.latestKnown].filter(([key]) => accountIds.has(accountOfKey(key)));
+  return kept.length === state.latestKnown.size ? state : { ...state, latestKnown: new Map(kept) };
 };
 
 /**

@@ -2,15 +2,15 @@ import { Channel, Message, WorkspaceView } from "@zeke/shared";
 import { DateTime, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
-import { joinRun, spanOfStretch } from "../messages/messageRuns.ts";
+import { joinRun, spanOfStretch } from "./messageRuns.ts";
 
 /**
  * One account's local cache file, through the SQLite built into Electron's
  * Node (`node:sqlite`). This file and `cacheFiles.ts` are the only code
  * that touches the file; `Cache.ts` wraps them for the rest of the main
  * process. Everything here is synchronous and throws on any problem:
- * `Cache.ts` decides what a failure means (delete the file and start
- * again), so nothing here logs.
+ * `Cache.ts` decides what a failure means (see {@link classifyCacheFailure}),
+ * so nothing here logs.
  *
  * What the file holds is what the server last answered this account: its
  * workspaces, the channels it is in in each, one run of messages per
@@ -28,7 +28,9 @@ import { joinRun, spanOfStretch } from "../messages/messageRuns.ts";
  * waits.
  *
  * Keep every statement small and indexed: the main process waits while
- * one runs. `scripts/cache-benchmark.ts` measures them on a large file.
+ * one runs. `scripts/cache-benchmark.ts` measures them on a large file;
+ * check a new statement with `EXPLAIN QUERY PLAN` (no `SCAN` of
+ * `messages`, and no aggregate over a whole run).
  *
  * Never put a value in an error, a log or SQL text: values go in as bound
  * parameters only, so a message's text cannot reach a log through a
@@ -50,10 +52,16 @@ export const cacheLayoutVersion = 1;
  *
  * The tables below are copies of what the server said, so a later step
  * may simply drop and rebuild them (the next catch-up fills them again).
- * A table that holds something only this computer has, such as messages
- * still waiting to be sent, must be migrated by its step, never dropped.
- * A file this list cannot bring up to date (a newer layout, or not ours)
- * is deleted and built again by `Cache.ts`.
+ *
+ * A table that holds something only this computer has, such as the
+ * messages still waiting to be sent (the next layer's send queue), must
+ * be migrated by its step, never dropped, and no recovery path may delete
+ * it. Today every table is a server copy, so `Cache.ts` throws away a file
+ * it cannot use (`discardUnusableCacheFile` in `cacheFiles.ts`), even one
+ * with a newer layout left by a newer app. The first local-only table
+ * must change that one function to move the file aside instead, so the
+ * newer app, or a later rescue, can still read what only this computer
+ * had.
  */
 const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
   (database) => {
@@ -106,12 +114,80 @@ const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
   },
 ];
 
+/**
+ * Why a file cannot be used as it is, from this module's own checks. It
+ * carries no value from the file.
+ */
+export class CacheFileUnusable extends Error {
+  readonly reason: "newer-layout" | "unknown-layout" | "missing-step" | "unexpected-value";
+
+  constructor(reason: CacheFileUnusable["reason"]) {
+    super(`The cache file cannot be used (${reason}).`);
+    this.name = "CacheFileUnusable";
+    this.reason = reason;
+  }
+}
+
+/**
+ * What a failure means for the file:
+ *
+ * - `unusable`: the file is damaged, not a database, or a layout this app
+ *   neither made nor can bring up to date. Thrown away and built again.
+ * - `newer`: a newer app's layout, after a downgrade. Thrown away today,
+ *   through the same seam (see {@link migrations} for when that changes).
+ * - `passing`: busy, locked, a full disk, an input/output error, no
+ *   permission, out of memory, or anything else this module cannot tell
+ *   apart. The call is skipped and the file kept, since nothing says it
+ *   is damaged; the next call tries again.
+ */
+export type CacheFailureKind = "unusable" | "newer" | "passing";
+
+/** SQLite's primary result codes that say the file itself is unusable. */
+const unusableSqliteCodes = new Set([
+  // SQLITE_ERROR: a statement this module wrote does not fit the file's
+  // tables (one is missing, or not as this app made it). The SQL is fixed,
+  // so only a file changed by another hand gets here.
+  1,
+  // SQLITE_CORRUPT
+  11,
+  // SQLITE_NOTADB
+  26,
+]);
+
+export const classifyCacheFailure = (error: unknown): CacheFailureKind => {
+  if (error instanceof CacheFileUnusable) {
+    return error.reason === "newer-layout" ? "newer" : "unusable";
+  }
+  if (typeof error === "object" && error !== null && "errcode" in error) {
+    const { errcode } = error;
+    // Extended result codes keep the primary code in the low byte.
+    if (typeof errcode === "number" && unusableSqliteCodes.has(errcode & 0xff)) {
+      return "unusable";
+    }
+  }
+  return "passing";
+};
+
 /** A row as `node:sqlite` returns it. */
 type Row = Record<string, SQLOutputValue>;
 
-const decodeWorkspaces = Schema.decodeUnknownSync(Schema.Array(WorkspaceView));
-const decodeChannels = Schema.decodeUnknownSync(Schema.Array(Channel));
-const decodeMessages = Schema.decodeUnknownSync(Schema.Array(Message));
+/**
+ * `decode`, throwing {@link CacheFileUnusable} in place of the decoder's
+ * error, which would quote the value from the file.
+ */
+const unusableOnFailure =
+  <A>(decode: (input: unknown) => A) =>
+  (input: unknown): A => {
+    try {
+      return decode(input);
+    } catch {
+      throw new CacheFileUnusable("unexpected-value");
+    }
+  };
+
+const decodeWorkspaces = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(WorkspaceView)));
+const decodeChannels = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(Channel)));
+const decodeMessages = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(Message)));
 
 /** Runs `work` in one transaction: all of it is written, or none. */
 const inTransaction = <A>(database: DatabaseSync, work: () => A): A => {
@@ -128,14 +204,14 @@ const inTransaction = <A>(database: DatabaseSync, work: () => A): A => {
 
 const numberOf = (value: SQLOutputValue | undefined) => {
   if (typeof value !== "number") {
-    throw new Error("The cache file holds a value of an unexpected type.");
+    throw new CacheFileUnusable("unexpected-value");
   }
   return value;
 };
 
 const textOf = (value: SQLOutputValue | undefined) => {
   if (typeof value !== "string") {
-    throw new Error("The cache file holds a value of an unexpected type.");
+    throw new CacheFileUnusable("unexpected-value");
   }
   return value;
 };
@@ -163,20 +239,20 @@ const toMessages = (channelId: string, rows: ReadonlyArray<Row>) =>
 const migrate = (database: DatabaseSync) => {
   const version = numberOf(database.prepare("PRAGMA user_version").get()?.["user_version"]);
   if (version > cacheLayoutVersion) {
-    throw new Error("The cache file has a newer layout than this app knows.");
+    throw new CacheFileUnusable("newer-layout");
   }
   if (version === 0) {
     const tables = numberOf(
       database.prepare("SELECT count(*) AS tables FROM sqlite_schema").get()?.["tables"],
     );
     if (tables > 0) {
-      throw new Error("The cache file holds tables this app did not make.");
+      throw new CacheFileUnusable("unknown-layout");
     }
   }
   for (let from = version; from < cacheLayoutVersion; from += 1) {
     const step = migrations[from];
     if (step === undefined) {
-      throw new Error("A cache layout step is missing.");
+      throw new CacheFileUnusable("missing-step");
     }
     inTransaction(database, () => {
       step(database);
@@ -186,8 +262,13 @@ const migrate = (database: DatabaseSync) => {
   }
 };
 
-/** What {@link CacheDatabase.saveMessages} did; for tests and the benchmark. */
-export type SaveOutcome = "merged" | "replaced" | "ignored" | "no-channel" | "not-a-stretch";
+/**
+ * What {@link CacheDatabase.saveMessages} did; for tests and the benchmark.
+ * `kept-run` is a stretch that would have replaced the run, refused
+ * because the caller asked to keep it (see `keepRun`).
+ */
+export type SaveOutcome =
+  "merged" | "replaced" | "ignored" | "kept-run" | "no-channel" | "not-a-stretch";
 
 /**
  * How many messages {@link CacheDatabase.deleteDroppedChunk} deletes at a
@@ -196,21 +277,40 @@ export type SaveOutcome = "merged" | "replaced" | "ignored" | "no-channel" | "no
 export const droppedChunkSize = 1000;
 
 /**
+ * How long a statement waits for another connection's lock before it
+ * fails as busy. Only another copy of the app, or a tool, holds one (the
+ * app holds the single-instance lock), so it is short: the main process
+ * waits while it lasts.
+ */
+const busyTimeoutMillis = 100;
+
+/**
  * Opens one account's cache file, which must exist, and brings its layout
  * up to date. Throws when the file is not a SQLite database, holds a
- * layout this app does not know, or cannot be opened at all: the caller
- * then deletes it and tries once more.
+ * layout this app does not know, or cannot be opened at all; the caller
+ * decides with {@link classifyCacheFailure}.
  *
  * The journal is a write-ahead log (`-wal` and `-shm` beside the file
  * while it is open), with `synchronous = NORMAL`: a write does not wait
  * for the disk, and a power cut can lose only the last writes, which the
- * next catch-up brings back. `secure_delete` overwrites what is deleted,
- * so leaving a workspace removes its messages from the disk, not only from
- * the tables.
+ * next catch-up brings back.
+ *
+ * What is deleted leaves the files in two steps. `secure_delete` makes
+ * SQLite overwrite deleted rows with zeros in the pages it writes, but
+ * with a write-ahead log the older copies of those pages, still holding
+ * the text, stay in the `-wal` file until it is reused. So once a
+ * clean-up has deleted everything it dropped, `Cache.ts` runs
+ * {@link CacheDatabase.checkpoint}, which copies the zeroed pages into
+ * the main file and truncates the `-wal` file to nothing. From then on
+ * the deleted text is in none of the cache's files (`-shm` holds only an
+ * index). Until then it is still in the `-wal` file, and, as for any
+ * deleted file, the file system may keep the freed blocks on the disk
+ * until it reuses them.
  */
 export const openCacheDatabase = (filePath: string) => {
   const database = new DatabaseSync(filePath);
   try {
+    database.exec(`PRAGMA busy_timeout = ${busyTimeoutMillis}`);
     database.exec("PRAGMA journal_mode = WAL");
     database.exec("PRAGMA synchronous = NORMAL");
     database.exec("PRAGMA secure_delete = ON");
@@ -229,9 +329,10 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     ),
     workspaceIds: database.prepare("SELECT workspace_id AS id FROM workspaces"),
     hasWorkspace: database.prepare("SELECT 1 AS found FROM workspaces WHERE workspace_id = ?"),
-    deleteWorkspaces: database.prepare("DELETE FROM workspaces"),
-    insertWorkspace: database.prepare(
-      "INSERT INTO workspaces (workspace_id, position, name, role) VALUES (?, ?, ?, ?)",
+    saveWorkspace: database.prepare(
+      `INSERT INTO workspaces (workspace_id, position, name, role) VALUES (?, ?, ?, ?)
+       ON CONFLICT (workspace_id) DO UPDATE SET
+         position = excluded.position, name = excluded.name, role = excluded.role`,
     ),
     deleteWorkspace: database.prepare("DELETE FROM workspaces WHERE workspace_id = ?"),
 
@@ -250,15 +351,28 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     deleteChannel: database.prepare(
       "DELETE FROM channels WHERE channel_id = ? AND workspace_id = ?",
     ),
-    insertChannel: database.prepare(
+    // A new row gets a new run; a row already there keeps its run, so its
+    // messages stay. The `WHERE` keeps one workspace's list from touching
+    // a row filed under another (a channel belongs to one workspace).
+    saveChannel: database.prepare(
       `INSERT INTO channels (channel_id, workspace_id, position, name, visibility, is_general,
          is_in_channel, is_creator, member_count, run_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (channel_id) DO UPDATE SET
+         position = excluded.position, name = excluded.name, visibility = excluded.visibility,
+         is_general = excluded.is_general, is_in_channel = excluded.is_in_channel,
+         is_creator = excluded.is_creator, member_count = excluded.member_count
+       WHERE channels.workspace_id = excluded.workspace_id`,
     ),
     setRun: database.prepare("UPDATE channels SET run_id = ? WHERE channel_id = ?"),
 
-    runSpan: database.prepare(
-      "SELECT min(sequence) AS first, max(sequence) AS last FROM messages WHERE run_id = ?",
+    // The two ends of a run, each one step down the primary key's index.
+    // One `min()` and `max()` together would walk the whole run.
+    runFirst: database.prepare(
+      "SELECT sequence FROM messages WHERE run_id = ? ORDER BY sequence ASC LIMIT 1",
+    ),
+    runLast: database.prepare(
+      "SELECT sequence FROM messages WHERE run_id = ? ORDER BY sequence DESC LIMIT 1",
     ),
     newestMessages: database.prepare(
       `SELECT m.sequence, m.message_id, m.client_message_id, m.author_id, a.name AS author_name,
@@ -302,39 +416,77 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     return row === undefined ? undefined : textOf(row["runId"]);
   };
 
+  /** The first and last sequence of a run, or `undefined` while it is empty. */
+  const spanOfRun = (runId: string) => {
+    const first = statements.runFirst.get(runId);
+    const last = statements.runLast.get(runId);
+    return first === undefined || last === undefined
+      ? undefined
+      : { first: numberOf(first["sequence"]), last: numberOf(last["sequence"]) };
+  };
+
   /** Deletes a workspace's channels and its row, and drops their runs. Inside a transaction. */
   const deleteWorkspaceRows = (workspaceId: string) => {
     for (const row of statements.runsOf.all(workspaceId)) {
       statements.dropRun.run(textOf(row["runId"]));
     }
     statements.deleteChannelsOf.run(workspaceId);
-    statements.deleteWorkspace.run(workspaceId);
+    return Number(statements.deleteWorkspace.run(workspaceId).changes) > 0;
+  };
+
+  /**
+   * Deletes the workspace's channel rows that `kept` does not name, and
+   * drops their runs. Inside a transaction. Returns whether it deleted any.
+   */
+  const deleteChannelsNotIn = (workspaceId: string, kept: ReadonlySet<string>) => {
+    let removed = false;
+    for (const row of statements.runsOf.all(workspaceId)) {
+      const channelId = textOf(row["id"]);
+      if (!kept.has(channelId)) {
+        statements.dropRun.run(textOf(row["runId"]));
+        statements.deleteChannel.run(channelId, workspaceId);
+        removed = true;
+      }
+    }
+    return removed;
   };
 
   return {
     close: () => database.close(),
 
+    /**
+     * Copies everything written into the main file and truncates the
+     * write-ahead log to nothing, so what was deleted is in none of the
+     * files (see {@link openCacheDatabase}). Outside any transaction.
+     */
+    checkpoint: () => {
+      database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    },
+
     /** The account's workspaces, in the server's order; empty when none are cached. */
     workspaces: (): ReadonlyArray<WorkspaceView> => decodeWorkspaces(statements.workspaces.all()),
 
     /**
-     * Replaces the account's workspaces with `workspaces`, a list the
-     * server just answered. A workspace no longer in it is gone for the
-     * person, so its channels and messages go too.
+     * Makes the account's workspaces `workspaces`, a list the server just
+     * answered: each row is updated in place or added, and a workspace no
+     * longer in it is gone for the person, so its channels and messages go
+     * too. Returns whether it removed anything.
      */
     replaceWorkspaces: (workspaces: ReadonlyArray<WorkspaceView>) =>
       inTransaction(database, () => {
         const kept = new Set(workspaces.map((workspace) => workspace.id));
+        let removed = false;
         for (const row of statements.workspaceIds.all()) {
           const workspaceId = textOf(row["id"]);
           if (!kept.has(workspaceId)) {
             deleteWorkspaceRows(workspaceId);
+            removed = true;
           }
         }
-        statements.deleteWorkspaces.run();
         for (const [position, workspace] of workspaces.entries()) {
-          statements.insertWorkspace.run(workspace.id, position, workspace.name, workspace.role);
+          statements.saveWorkspace.run(workspace.id, position, workspace.name, workspace.role);
         }
+        return removed;
       }),
 
     /** The channels the person is in, in the server's order; empty when none are cached. */
@@ -350,32 +502,24 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       ),
 
     /**
-     * Replaces the channels of `workspaceId` with `channels`, a list the
-     * server just answered; a channel no longer in it goes with its
-     * messages, and one that stays keeps its run. Nothing happens when the
-     * workspace is not cached: it is gone, or its list has not been saved
-     * yet, and a channel list must not bring back what a clean-up removed.
-     * Returns whether it saved.
+     * Makes the channels of `workspaceId` `channels`, a list the server
+     * just answered: each row is updated in place (keeping its run) or
+     * added, and a channel no longer in it goes with its messages. Nothing
+     * happens when the workspace is not cached: it is gone, or its list
+     * has not been saved yet, and a channel list must not bring back what
+     * a clean-up removed. Returns whether it removed anything.
      */
     replaceChannels: (workspaceId: string, channels: ReadonlyArray<Channel>) =>
       inTransaction(database, () => {
         if (statements.hasWorkspace.get(workspaceId) === undefined) {
           return false;
         }
-        const runs = new Map(
-          statements.runsOf
-            .all(workspaceId)
-            .map((row) => [textOf(row["id"]), textOf(row["runId"])] as const),
+        const removed = deleteChannelsNotIn(
+          workspaceId,
+          new Set(channels.map((channel) => channel.id)),
         );
-        const kept = new Set(channels.map((channel) => channel.id));
-        for (const [channelId, runId] of runs) {
-          if (!kept.has(channelId)) {
-            statements.dropRun.run(runId);
-          }
-        }
-        statements.deleteChannelsOf.run(workspaceId);
         for (const [position, channel] of channels.entries()) {
-          statements.insertChannel.run(
+          statements.saveChannel.run(
             channel.id,
             workspaceId,
             position,
@@ -385,11 +529,20 @@ const makeCacheDatabase = (database: DatabaseSync) => {
             channel.isInChannel ? 1 : 0,
             channel.isCreator ? 1 : 0,
             channel.memberCount,
-            runs.get(channel.id) ?? randomUUID(),
+            randomUUID(),
           );
         }
-        return true;
+        return removed;
       }),
+
+    /**
+     * Takes away the workspace's cached channels that `channelIds` does
+     * not name, with their messages: the server just said the person is
+     * in only those. Adds nothing (the ids carry no channel's fields).
+     * Returns whether it removed anything.
+     */
+    keepOnlyChannels: (workspaceId: string, channelIds: ReadonlyArray<string>) =>
+      inTransaction(database, () => deleteChannelsNotIn(workspaceId, new Set(channelIds))),
 
     /** The newest `limit` cached messages of the channel, oldest first. */
     newestMessages: (workspaceId: string, channelId: string, limit: number) => {
@@ -418,11 +571,17 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      * leave a gap before it. Only messages that are a stretch with no gap
      * enter, and only for a channel in the cached list, so a channel the
      * person only views, or one a clean-up removed, is never written.
+     *
+     * With `keepRun`, a stretch that would replace a run that has
+     * messages is left out instead (`kept-run`): for the answer to a send,
+     * one message that would otherwise throw away the cached history when
+     * others posted meanwhile. The next catch-up brings it with the rest.
      */
     saveMessages: (
       workspaceId: string,
       channelId: string,
       messages: ReadonlyArray<Message>,
+      options: { readonly keepRun: boolean } = { keepRun: false },
     ): SaveOutcome =>
       inTransaction(database, () => {
         const currentRun = runOf(workspaceId, channelId);
@@ -440,14 +599,13 @@ const makeCacheDatabase = (database: DatabaseSync) => {
         if (span === undefined) {
           return "not-a-stretch";
         }
-        const stored = statements.runSpan.get(currentRun);
-        const first = stored?.["first"];
-        const last = stored?.["last"];
-        const run =
-          typeof first === "number" && typeof last === "number" ? { first, last } : undefined;
+        const run = spanOfRun(currentRun);
         const change = joinRun(run, span);
         if (change === "ignore") {
           return "ignored";
+        }
+        if (change === "replace" && run !== undefined && options.keepRun) {
+          return "kept-run";
         }
         // An empty run is simply filled; a run with messages is dropped.
         let runId = currentRun;
@@ -473,17 +631,25 @@ const makeCacheDatabase = (database: DatabaseSync) => {
         return change === "replace" ? "replaced" : "merged";
       }),
 
-    /** Takes a channel's row away and drops its run: it is gone for the person. */
+    /**
+     * Takes a channel's row away and drops its run: it is gone for the
+     * person. Returns whether there was a row.
+     */
     forgetChannel: (workspaceId: string, channelId: string) =>
       inTransaction(database, () => {
         const runId = runOf(workspaceId, channelId);
-        if (runId !== undefined) {
-          statements.dropRun.run(runId);
-          statements.deleteChannel.run(channelId, workspaceId);
+        if (runId === undefined) {
+          return false;
         }
+        statements.dropRun.run(runId);
+        statements.deleteChannel.run(channelId, workspaceId);
+        return true;
       }),
 
-    /** Takes a workspace and its channels away, and drops their runs: it is gone for the person. */
+    /**
+     * Takes a workspace and its channels away, and drops their runs: it is
+     * gone for the person. Returns whether there was a row.
+     */
     forgetWorkspace: (workspaceId: string) =>
       inTransaction(database, () => deleteWorkspaceRows(workspaceId)),
 

@@ -104,7 +104,7 @@ export const followAccounts = (
   lists: WorkspaceLists,
   accounts: ReadonlyArray<{ readonly id: string; readonly status: AccountStatus }>,
   sessions: ReadonlyArray<SignedInSession>,
-  cached: ReadonlyMap<string, ReadonlyArray<WorkspaceView>> = new Map(),
+  cached: ReadonlyMap<string, ReadonlyArray<WorkspaceView>>,
 ): readonly [ReadonlyArray<StartedLoad>, WorkspaceLists] => {
   const byAccount = new Map<string, AccountList>();
   let lastLoad = lists.lastLoad;

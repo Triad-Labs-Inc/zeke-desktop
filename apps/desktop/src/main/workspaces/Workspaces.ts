@@ -190,14 +190,20 @@ const makeWorkspaces = Effect.gen(function* () {
           kind: "loaded",
           workspaces: answer.success.workspaces.map(toView),
         } as const;
-        // Saved before the followers hear of it, so the channels and
-        // messages they load next find their workspace in the cache; and
-        // only the latest load's answer, so an older one never overwrites it.
-        const current = yield* Ref.get(lists);
-        if (finishLoad(current, accountId, load, outcome) !== current) {
+        // One step decides whether this is still the latest load and
+        // applies it; the window and the followers hear of it only after
+        // the cache has saved it, so the channels and messages they load
+        // next find their workspace there, and an older answer never
+        // overwrites it. A sign-out between the two cannot bring the file
+        // back: the cache creates none for an account it deleted this run.
+        const applied = yield* Ref.modify(lists, (state) => {
+          const next = finishLoad(state, accountId, load, outcome);
+          return [next !== state, next] as const;
+        });
+        if (applied) {
           yield* cache.saveWorkspaces(accountId, outcome.workspaces);
+          yield* publish;
         }
-        yield* updateLists((state) => finishLoad(state, accountId, load, outcome));
         return;
       }
       yield* Effect.logWarning(`Loading workspaces failed: ${describeFailure(answer.failure)}`);

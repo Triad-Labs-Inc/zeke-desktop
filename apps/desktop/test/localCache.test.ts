@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { ChannelsView, MessagesViewEncoded, WorkspacesView } from "@zeke/shared";
-import { Effect, Logger } from "effect";
+import { Effect, Fiber, Logger } from "effect";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,10 +14,12 @@ import { Messages } from "../src/main/messages/Messages.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
+  contentsOf,
   grace,
   holdRequests,
   makeWorld,
   sealForTest,
+  settle,
   type TestWorld,
   waitForView,
 } from "./accountsFakes.ts";
@@ -119,6 +121,41 @@ const messagesPath = (workspaceId: string, channelId: string) =>
   `/api/workspaces/${workspaceId}/channels/${channelId}/messages`;
 
 const cacheFileOf = (folder: string) => path.join(folder, cacheFileName(ada.id));
+
+/** Waits until `read`, a look at the cache, satisfies `done`, letting background work run. */
+const waitForCache = <A>(read: Effect.Effect<A, never, Cache>, done: (value: A) => boolean) =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      const value = yield* read;
+      if (done(value)) {
+        return value;
+      }
+      yield* settle;
+    }
+    return assert.fail("The cache never reached the expected state.");
+  });
+
+const cachedChannelNames = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const cache = yield* Cache;
+    return (yield* cache.channels(ada.id, workspaceId)).map((channel) => channel.name);
+  });
+
+/**
+ * Opens `channelId` of `workspaceId`, selecting the workspace first, and
+ * waits until its messages loaded from the server.
+ */
+const openChannel = (workspaceId: string, channelId: string) =>
+  Effect.gen(function* () {
+    yield* (yield* Workspaces).select(ada.id, workspaceId);
+    yield* waitForChannels(
+      (view) => view.workspace?.workspaceId === workspaceId && view.workspace.status === "loaded",
+    );
+    yield* (yield* Channels).select(ada.id, workspaceId, channelId);
+    return yield* waitForMessages(
+      (view) => view.channel?.channelId === channelId && view.channel.status === "loaded",
+    );
+  });
 
 describe("Opening from the cache", () => {
   it.effect("shows the rail, the channels and the messages before the server answers", () =>
@@ -336,6 +373,70 @@ describe("Catching up from the cache", () => {
 });
 
 describe("Cleaning up the cache", () => {
+  it.effect("keeps the cache of a newer sign-in when an old token answers for someone else", () =>
+    Effect.gen(function* () {
+      const { folder, world, token } = cachedWorld();
+      yield* start(world, loadedFromServer);
+      const check = holdRequests(world, "/api/me", { count: 1, token });
+      const workspaces = yield* start(
+        world,
+        Effect.gen(function* () {
+          const accounts = yield* Accounts;
+          yield* waitForView(() => check.held() === 1);
+          // Ada signs in again meanwhile, and the old token is now Grace's.
+          yield* accounts.startSignIn;
+          const opened = world.browser.opened.at(-1) ?? "";
+          yield* accounts.completeSignIn(contentsOf(world.server.issueCode(opened, ada)));
+          world.server.sessions.set(token, grace);
+          check.release();
+          yield* waitForView(() =>
+            world.server.requests.some(
+              (request) =>
+                request.path === "/api/me" &&
+                request.headers["authorization"] === `Bearer ${token}`,
+            ),
+          );
+          yield* settle;
+          yield* waitForView((view) => view.accounts[0]?.status === "signed-in");
+          return yield* (yield* Cache).workspaces(ada.id);
+        }),
+      );
+      assert.isTrue(existsSync(cacheFileOf(folder)));
+      assert.deepStrictEqual(
+        workspaces.map((workspace) => workspace.name),
+        ["Analytical Engine", "Compilers"],
+      );
+    }),
+  );
+
+  it.effect("never builds the file again after a sign-out, until the next sign-in", () =>
+    Effect.gen(function* () {
+      const { folder, world, engine } = cachedWorld();
+      const [afterSignOut, afterSignIn] = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          const accounts = yield* Accounts;
+          const cache = yield* Cache;
+          yield* accounts.signOut(ada.id);
+          // The answer of a load sent before the sign-out, saved late.
+          yield* cache.saveWorkspaces(ada.id, [
+            { id: engine, name: "Analytical Engine", role: "owner" },
+          ]);
+          const signedOut = existsSync(cacheFileOf(folder));
+          yield* accounts.startSignIn;
+          const opened = world.browser.opened.at(-1) ?? "";
+          yield* accounts.completeSignIn(contentsOf(world.server.issueCode(opened, ada)));
+          yield* waitForWorkspaces((view) => view.selected !== null);
+          yield* waitForCache(cache.workspaces(ada.id), (list) => list.length === 2);
+          return [signedOut, existsSync(cacheFileOf(folder))] as const;
+        }),
+      );
+      assert.isFalse(afterSignOut);
+      assert.isTrue(afterSignIn);
+    }),
+  );
+
   it.effect("deletes the account's file when it signs out", () =>
     Effect.gen(function* () {
       const { folder, world } = cachedWorld();
@@ -481,6 +582,119 @@ describe("Cleaning up the cache", () => {
       assert.notInclude(cached.workspaces, "Analytical Engine");
       assert.deepStrictEqual(cached.channels, []);
       assert.deepStrictEqual(cached.messages, []);
+    }),
+  );
+});
+
+describe("Answers that say something is gone", () => {
+  it.effect("the latest sequences drop a channel removed in a workspace not on screen", () =>
+    Effect.gen(function* () {
+      const { world, routes, token, engine, compilers, general, messageRoutes } = cachedWorld();
+      const secret = routes.addChannel(compilers, "secret", "private", [ada, grace], grace);
+      messageRoutes.post(secret, grace, "Secret 1");
+      const secretKey = { accountId: ada.id, workspaceId: compilers, channelId: secret.id };
+      const [before, after, messages] = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          yield* openChannel(compilers, secret.id);
+          yield* openChannel(engine, general.id);
+          const listed = yield* cachedChannelNames(compilers);
+          // Removed while the Analytical Engine is on screen: nothing
+          // loads Compilers' channel list.
+          secret.members.delete(ada.id);
+          yield* (yield* Messages).catchUpWorkspace({ accountId: ada.id, token }, compilers);
+          return [
+            listed,
+            yield* cachedChannelNames(compilers),
+            yield* (yield* Cache).newestMessages(secretKey, 50),
+          ] as const;
+        }),
+      );
+      assert.include(before, "secret");
+      assert.notInclude(after, "secret");
+      assert.include(after, "general");
+      assert.deepStrictEqual(messages, []);
+    }),
+  );
+
+  it.effect("a refusal that comes back after switching away still cleans the cache", () =>
+    Effect.gen(function* () {
+      for (const removal of ["channel", "workspace"] as const) {
+        const { world, routes, engine, compilers, general, messageRoutes } = cachedWorld();
+        const compilersWorkspace = world.server.workspaces.find(
+          (candidate) => candidate.id === compilers,
+        );
+        if (compilersWorkspace === undefined) throw new Error("No workspace");
+        const compilersGeneral = routes.generalOf(compilersWorkspace);
+        const secret = routes.addChannel(compilers, "secret", "private", [ada, grace], grace);
+        messageRoutes.post(secret, grace, "Secret 1");
+        const cached = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            yield* openChannel(compilers, secret.id);
+            yield* openChannel(compilers, compilersGeneral.id);
+            // #secret opens again from the cache, and asks the server for
+            // what is newer; that request is held.
+            const held = holdRequests(world, messagesPath(compilers, secret.id));
+            yield* (yield* Channels).select(ada.id, compilers, secret.id);
+            yield* waitForMessages(() => held.held() === 1);
+            // The person switches to the other workspace, then is removed.
+            yield* openChannel(engine, general.id);
+            if (removal === "channel") {
+              secret.members.delete(ada.id);
+            } else {
+              compilersWorkspace.roles.delete(ada.id);
+            }
+            held.release();
+            const cache = yield* Cache;
+            return removal === "channel"
+              ? yield* waitForCache(
+                  cachedChannelNames(compilers),
+                  (names) => !names.includes("secret"),
+                )
+              : yield* waitForCache(
+                  cache
+                    .workspaces(ada.id)
+                    .pipe(Effect.map((workspaces) => workspaces.map((workspace) => workspace.id))),
+                  (ids) => !ids.includes(compilers),
+                );
+          }),
+        );
+        assert.notInclude(cached, removal === "channel" ? "secret" : compilers, removal);
+      }
+    }),
+  );
+
+  it.effect("a send's answer after switching away never replaces the cached history", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, design, messageRoutes } = cachedWorld();
+      const generalKey = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+      const cached = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          const messages = yield* Messages;
+          const held = holdRequests(world, messagesPath(engine, general.id));
+          const sending = yield* Effect.forkChild(
+            messages.send(ada.id, engine, general.id, "Sent while switching"),
+          );
+          yield* waitForMessages(() => held.held() === 1);
+          yield* (yield* Channels).select(ada.id, engine, design.id);
+          yield* waitForMessages((view) => view.channel?.channelId === design.id);
+          // Grace posts before the send reaches the server.
+          messageRoutes.post(general, grace, "Meanwhile");
+          held.release();
+          yield* Fiber.join(sending);
+          return yield* (yield* Cache).newestMessages(generalKey, 50);
+        }),
+      );
+      // The answer alone (sequence 4) would have left a gap after 2.
+      assert.deepStrictEqual(
+        cached.map((message) => message.text),
+        ["Hello from Grace", "Hello from Ada"],
+      );
     }),
   );
 });
