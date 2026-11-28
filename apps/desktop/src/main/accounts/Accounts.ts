@@ -6,16 +6,31 @@ import {
   NotSignedIn,
   signInPagePath,
 } from "@zeke/shared";
-import { Clock, Context, Duration, Effect, Layer, Ref, Result, Schema, Semaphore } from "effect";
+import {
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Random,
+  Ref,
+  Result,
+  Schema,
+  Semaphore,
+} from "effect";
 import {
   type AccountChecks,
   finishCheck,
   forget,
+  isChecking,
   isLatestCheck,
+  isUnreachable,
   isWrongAccount,
   markSignedIn,
   markWrongAccount,
   noChecks,
+  recheckPause,
   startChecks,
   statusOf,
 } from "./accountChecks.ts";
@@ -195,8 +210,18 @@ export class Accounts extends Context.Service<
     readonly cancelSignIn: Effect.Effect<void>;
     /** Finishes the pending sign-in with a code from a link or the window. */
     completeSignIn(code: SignInCodeContents): Effect.Effect<void>;
-    /** Asks the server about every account that has a token. */
+    /**
+     * Asks the server about every account that has a token. The person
+     * asked, so the pauses between checks of unreachable accounts start
+     * again from the shortest.
+     */
     readonly checkAccounts: Effect.Effect<void>;
+    /**
+     * Asks the server again, now, about the accounts it could not be
+     * reached for, and starts the pauses again from the shortest; the
+     * others are left alone. For the window's focus: the person is back.
+     */
+    readonly checkUnreachableAccounts: Effect.Effect<void>;
     /** Signs one account out on the server, if it can, and forgets it here. */
     signOut(accountId: string): Effect.Effect<void>;
     /** Shows a problem found outside this service, such as a bad paste. */
@@ -260,6 +285,15 @@ const makeAccounts = ({
     const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
     // Starting, cancelling, finishing and expiring a sign-in run one at a time.
     const signInLock = yield* Semaphore.make(1);
+    // Checking unreachable accounts again by itself: how many pauses have
+    // passed since an account was last confirmed or the person asked, and
+    // the one timer waiting out the next pause, if any. Changed only under
+    // `recheckLock`, so two changes cannot both start a timer.
+    const rechecks = yield* Ref.make<{
+      readonly attempt: number;
+      readonly timer: Fiber.Fiber<void> | undefined;
+    }>({ attempt: 0, timer: undefined });
+    const recheckLock = yield* Semaphore.make(1);
     // The same sentence `startSignIn` shows.
     const noServerNotice =
       serverAddress === undefined ? (serverProblem ?? notices.noServer) : undefined;
@@ -317,7 +351,10 @@ const makeAccounts = ({
     const updateFlow = (update: (state: SignInFlow) => SignInFlow) =>
       Ref.update(flow, update).pipe(Effect.andThen(publish));
     const modifyChecks = <A>(modify: (state: AccountChecks) => readonly [A, AccountChecks]) =>
-      Ref.modify(checks, modify).pipe(Effect.tap(() => publish));
+      Ref.modify(checks, modify).pipe(
+        Effect.tap(() => publish),
+        Effect.tap(() => planRechecks),
+      );
     const updateChecks = (update: (state: AccountChecks) => AccountChecks) =>
       modifyChecks((state) => [undefined, update(state)] as const);
 
@@ -529,16 +566,95 @@ const makeAccounts = ({
         yield* recordAnswer(account.token, check, "unreachable");
       });
 
-    const checkAccounts = Effect.gen(function* () {
+    /**
+     * Checks the accounts whose token `include` picks, deciding inside the
+     * same change that starts the checks, so it sees the latest answers.
+     */
+    const checkAccountsWhere = (include: (state: AccountChecks, token: string) => boolean) =>
+      Effect.gen(function* () {
+        if (serverAddress === undefined) {
+          return;
+        }
+        const withTokens = (yield* store.accounts).filter(
+          (account): account is AccountWithToken => account.token !== undefined,
+        );
+        const started = yield* modifyChecks((state) =>
+          startChecks(
+            state,
+            withTokens.filter((account) => include(state, account.token)),
+          ),
+        );
+        yield* Effect.forEach(started, checkAccount, { concurrency: 4, discard: true });
+      });
+
+    /** Stops the timer, if one waits, from outside it. Under `recheckLock`. */
+    const stopRecheckTimer = Effect.gen(function* () {
+      const { timer } = yield* Ref.get(rechecks);
+      if (timer !== undefined) {
+        yield* Fiber.interrupt(timer);
+        yield* Ref.update(rechecks, (current) => ({ ...current, timer: undefined }));
+      }
+    });
+
+    /**
+     * Waits out the next pause, then checks the unreachable accounts again.
+     * It leaves `rechecks` before it checks, so the change that records an
+     * answer starts the next timer (`planRechecks`) and never stops this
+     * one from inside it.
+     */
+    const recheckAfterPause = (pause: Duration.Duration) =>
+      Effect.sleep(pause).pipe(
+        Effect.andThen(
+          Ref.update(rechecks, (current) => ({
+            attempt: current.attempt + 1,
+            timer: undefined,
+          })).pipe(Semaphore.withPermit(recheckLock)),
+        ),
+        Effect.andThen(checkAccountsWhere(isUnreachable)),
+      );
+
+    /**
+     * After every change to the checks: while an account is unreachable, a
+     * timer checks it again; once none is, the timer stops, and once every
+     * check has also answered, the pauses start again from the shortest.
+     * A check still out is not unreachable yet: its answer is another
+     * change, which starts the timer then, with the grown pause. Nothing
+     * runs in a run with no server, whose accounts all read unreachable.
+     */
+    const planRechecks: Effect.Effect<void> = Effect.gen(function* () {
       if (serverAddress === undefined) {
         return;
       }
-      const withTokens = (yield* store.accounts).filter(
-        (account): account is AccountWithToken => account.token !== undefined,
+      const known = yield* Ref.get(checks);
+      const tokens = (yield* store.accounts).flatMap((account) =>
+        account.token === undefined ? [] : [account.token],
       );
-      const started = yield* modifyChecks((state) => startChecks(state, withTokens));
-      yield* Effect.forEach(started, checkAccount, { concurrency: 4, discard: true });
-    });
+      const { attempt, timer } = yield* Ref.get(rechecks);
+      if (tokens.some((token) => isUnreachable(known, token))) {
+        if (timer === undefined) {
+          const pause = recheckPause(attempt, yield* Random.next);
+          const started = yield* Effect.forkIn(recheckAfterPause(pause), scope);
+          yield* Ref.update(rechecks, (current) => ({ ...current, timer: started }));
+        }
+        return;
+      }
+      yield* stopRecheckTimer;
+      if (!tokens.some((token) => isChecking(known, token))) {
+        yield* Ref.update(rechecks, (current) => ({ ...current, attempt: 0 }));
+      }
+    }).pipe(Semaphore.withPermit(recheckLock));
+
+    /** The person asked: the next pause, if one is needed, is the shortest. */
+    const resetRechecks = Effect.gen(function* () {
+      yield* stopRecheckTimer;
+      yield* Ref.update(rechecks, (current) => ({ ...current, attempt: 0 }));
+    }).pipe(Semaphore.withPermit(recheckLock));
+
+    const checkAccounts = resetRechecks.pipe(Effect.andThen(checkAccountsWhere(() => true)));
+
+    const checkUnreachableAccounts = resetRechecks.pipe(
+      Effect.andThen(checkAccountsWhere(isUnreachable)),
+    );
 
     const signOut = (accountId: string) =>
       Effect.gen(function* () {
@@ -579,6 +695,7 @@ const makeAccounts = ({
       cancelSignIn,
       completeSignIn,
       checkAccounts,
+      checkUnreachableAccounts,
       signOut,
       showNotice: setNotice,
       noServerNotice,

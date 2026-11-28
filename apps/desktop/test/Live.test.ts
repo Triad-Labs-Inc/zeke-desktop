@@ -526,6 +526,26 @@ describe("Losing the connection", () => {
       );
     }),
   );
+  it.effect("checks an unreachable account again when the window gets focus, then connects", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room } = adaWorld();
+      world.server.mode = "down";
+      yield* run(
+        world,
+        liveWorld,
+        (live) =>
+          Effect.gen(function* () {
+            yield* waitForView((view) => view.accounts[0]?.status === "unreachable");
+            assert.lengthOf(room.sockets, 0);
+            world.server.mode = "up";
+            // No time passes: the focus, not the pause, checks it again.
+            yield* live.refresh;
+            yield* waitUntil("connected", () => room.openSockets().length === 2);
+          }),
+        { ready: false },
+      );
+    }),
+  );
 });
 
 describe("Checking and refusals", () => {

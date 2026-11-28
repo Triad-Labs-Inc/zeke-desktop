@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { ChannelsView, MessagesViewEncoded, WorkspacesView } from "@zeke/shared";
-import { Effect, Fiber, Logger } from "effect";
+import { Effect, Fiber, Logger, Random } from "effect";
+import { TestClock } from "effect/testing";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,6 +9,7 @@ import { afterEach } from "vitest";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { cacheFileName } from "../src/main/cache/cacheFiles.ts";
+import { firstRecheckPause } from "../src/main/accounts/accountChecks.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
 import { maxCatchUpDistance } from "../src/main/messages/messageLists.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
@@ -26,6 +28,7 @@ import {
 } from "./accountsFakes.ts";
 import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
 import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
 import {
   installMessageRoutes,
@@ -248,6 +251,54 @@ describe("Opening from the cache", () => {
       assert.deepStrictEqual(channelNamesOf(channelsView), ["general", "design"]);
       assert.strictEqual(messagesView.channel?.channelId, general.id);
       assert.deepStrictEqual(textsOf(messagesView), ["Hello from Grace", "Hello from Ada"]);
+    }),
+  );
+
+  it.effect("comes back by itself when the server returns, with no click from the window", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = cachedWorld();
+      const liveWorld = makeLiveWorld(world);
+      yield* start(world, loadedFromServer);
+      world.server.mode = "down";
+      const [messagesView, workspacesView] = yield* Effect.gen(function* () {
+        yield* waitForChannels((view) => view.workspace?.status === "unreachable");
+        yield* waitForMessages((view) => view.channel?.status === "unreachable");
+        assert.lengthOf(liveWorld.room.sockets, 0);
+        messageRoutes.post(general, grace, "While offline");
+        world.server.mode = "up";
+        yield* TestClock.adjust(firstRecheckPause);
+        // As after Try again: the lists load, the live connections open,
+        // and the channel on screen catches up.
+        yield* waitForView((view) => view.accounts[0]?.status === "signed-in");
+        yield* waitForChannels((view) => view.workspace?.status === "loaded");
+        yield* waitUntil("both connections open", () => liveWorld.room.openSockets().length === 2);
+        yield* waitForLive((view) => view.workspace?.connection === "connected");
+        return [
+          yield* waitForMessages((view) => textsOf(view)?.at(-1) === "While offline"),
+          yield* waitForWorkspaces((view) =>
+            view.accounts.every((account) => account.status === "loaded"),
+          ),
+        ] as const;
+      }).pipe(
+        Effect.provide(
+          liveLayer(
+            world,
+            makeWorkspacesWorld(),
+            makeMembersWorld(),
+            makeChannelsWorld(),
+            makeMessagesWorld(),
+            liveWorld,
+          ),
+        ),
+        // No randomness: the first pause is exactly `firstRecheckPause`.
+        Effect.provideService(Random.Random, {
+          nextDoubleUnsafe: () => 0.5,
+          nextIntUnsafe: () => 0,
+        }),
+      );
+      assert.strictEqual(messagesView.channel?.status, "loaded");
+      assert.deepStrictEqual(workspaceNamesOf(workspacesView), ["Analytical Engine", "Compilers"]);
+      assert.deepStrictEqual(workspacesView.selected, { accountId: ada.id, workspaceId: engine });
     }),
   );
 

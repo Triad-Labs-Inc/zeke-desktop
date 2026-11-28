@@ -526,7 +526,10 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   sign-in; a saved token that cannot be encrypted again keeps its old
   encrypted value in the file.
 - Only a 401 from `/api/me` drops a token. A 503, a network error or a
-  timeout keeps it and shows the account as not reachable. A token that
+  timeout keeps it and shows the account as not reachable. `Accounts` then
+  checks the unreachable accounts again by itself, after pauses that grow
+  to a minute (`recheckPause`), and at once on the window's focus
+  (`Live.refresh`) or Try again, which restart the pauses. A token that
   answers for a different person shows the account as signed out for the rest
   of the run and is never checked or sent anywhere again; Remove forgets it
   on this computer only.
@@ -594,7 +597,8 @@ holds its rules, and their reasons, as pure functions.
 - A failed load, or an account the server has not confirmed, is not "no
   workspaces": the list it had stays. When no workspace is known, the main
   area then offers "Try again", never the "Create a workspace" screen. Try
-  again first checks again any account the server has not confirmed.
+  again first checks again any account the server has not confirmed;
+  `Accounts` also checks an unreachable one again by itself.
 - A 401 on a workspace call drops nothing here. It asks `Accounts` to check
   again, the one place that drops a token, and the same token is not loaded
   again by itself, so a server that disagrees with itself cannot loop.

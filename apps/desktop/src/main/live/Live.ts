@@ -591,6 +591,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       // The window got focus: the person is back. A refused token may be
       // tried again, and a connection waiting out its pause tries now.
       yield* Ref.update(state, (current) => ({ ...current, refusedTokens: new Set<string>() }));
+      // An account the server could not be reached for is checked again
+      // now rather than at its next pause; once signed in, its connections
+      // open through `reconcile`, which follows the workspaces.
+      yield* Effect.forkIn(accounts.checkUnreachableAccounts, scope);
       if (serverAddress !== undefined) {
         yield* Effect.gen(function* () {
           for (const connection of (yield* Ref.get(state)).connections.values()) {
@@ -629,8 +633,8 @@ export class Live extends Context.Service<
     /**
      * The window got focus: connections waiting before their next try, or
      * stopped (after a refusal, or closed by the room to make room for
-     * another), try again now, and the connections are brought in line
-     * with the workspaces.
+     * another), try again now, unreachable accounts are checked again,
+     * and the connections are brought in line with the workspaces.
      */
     readonly refresh: Effect.Effect<void>;
     /**
