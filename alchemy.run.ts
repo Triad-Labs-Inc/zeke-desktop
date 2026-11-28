@@ -1,36 +1,54 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Infisical from "@alchemy.run/infisical";
+import * as Planetscale from "@alchemy.run/planetscale";
 import * as Alchemy from "alchemy";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
+import { declareProductionDomain } from "./apps/server/src/productionDomain.ts";
 import Server from "./apps/server/src/Server.ts";
+import { chooseDatabaseKind, planDatabaseKind } from "./apps/server/src/serverDatabase.ts";
 
 /**
  * Every cloud resource Zeke Desktop runs on. `alchemy deploy` creates them
  * in the Cloudflare account of the person running it.
+ *
+ * The deployed `prod` stage also gets PlanetScale Postgres
+ * (`apps/server/src/productionDatabase.ts`) and its public address
+ * (`apps/server/src/productionDomain.ts`); see
+ * `docs/operations/production-deploy.md`. No other stage declares a
+ * PlanetScale resource, so only a `prod` deploy asks for PlanetScale
+ * credentials: providers resolve credentials on their first cloud call.
  */
 export default Alchemy.Stack(
   "ZekeDesktop",
   {
-    providers: Cloudflare.providers(),
+    // Each collection brings its own HTTP client; the Stack provides
+    // everything else they need, so neither depends on the other.
+    // @effect-diagnostics-next-line layerMergeAllWithDependencies:off
+    providers: Layer.mergeAll(Cloudflare.providers(), Planetscale.providers()),
     state: Cloudflare.state(),
     // Secrets come from Infisical project `zeke-desktop`: environment `prod`
-    // for the `prod` stage, `dev` for every other stage, `alchemy dev`
+    // exactly when the Worker gets the production database, `dev` for
+    // everything else, so `alchemy dev` reads `dev` on every stage, `prod`
     // included. Alchemy logs in with the machine identity stored in the
-    // Alchemy profile (`alchemy profile edit --add Infisical`). Only the
-    // local Worker under `alchemy dev` binds secrets today: the three
-    // sign-in secrets, read in `apps/server/src/Server.ts`. A deployed stage
-    // has no database and binds none.
-    secrets: ({ stage }) => [
+    // Alchemy profile (`alchemy profile edit --add Infisical`), or, in the
+    // deploy workflow, through GitHub's OIDC token. Only a Worker with a
+    // database binds secrets: the three sign-in secrets, read in
+    // `apps/server/src/Server.ts`.
+    secrets: ({ stage, alchemyContext }) => [
       Infisical.Secrets({
         project: "zeke-desktop",
-        environment: stage === "prod" ? "prod" : "dev",
+        environment:
+          chooseDatabaseKind({ dev: alchemyContext.dev, stage }) === "production" ? "prod" : "dev",
       }),
     ],
   },
   Effect.gen(function* () {
     const server = yield* Server;
-    return {
-      serverUrl: server.url.as<string>(),
-    };
+    if ((yield* planDatabaseKind) !== "production") {
+      return { serverUrl: server.url.as<string>() };
+    }
+    // The `prod` Worker has no `workers.dev` address: its only URL is the
+    // public one, which this domain serves.
+    return yield* declareProductionDomain(server.workerName);
   }),
 );

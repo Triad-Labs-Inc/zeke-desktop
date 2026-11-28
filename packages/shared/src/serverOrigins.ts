@@ -14,6 +14,14 @@
 export const localServerOrigin = "http://localhost:1337";
 
 /**
+ * The production server's origin: the `prod` stage of the Alchemy Stack, and
+ * the server an installed desktop app talks to. The only place the address
+ * is written in code; the Stack derives the hostname it serves from it (see
+ * `docs/operations/production-deploy.md`).
+ */
+export const productionServerOrigin = "https://work.zeke.so";
+
+/**
  * What is wrong with `value` as a server origin, as a sentence for the
  * person who set `settingName`, or `undefined` when it is fine.
  *

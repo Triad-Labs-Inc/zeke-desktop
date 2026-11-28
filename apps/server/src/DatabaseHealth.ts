@@ -29,7 +29,7 @@ export class DatabaseHealth extends Context.Service<
     readonly check: Effect.Effect<DatabaseStatus>;
   }
 >()("@zeke/server/DatabaseHealth") {
-  /** For a server without a database: a deployed stage before launch. */
+  /** For a server without a database: a deployed stage other than `prod`. */
   static readonly none = DatabaseHealth.of({ check: Effect.succeed("none") });
 
   /**

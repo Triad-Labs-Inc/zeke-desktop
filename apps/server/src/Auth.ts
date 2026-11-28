@@ -92,7 +92,7 @@ export class Auth extends Context.Service<
   }
 >()("@zeke/server/Auth") {
   /**
-   * For a server without a database: a deployed stage before launch. Every
+   * For a server without a database: a deployed stage other than `prod`. Every
    * sign-in route answers 503, and the sign-in page says sign-in is not
    * available.
    */

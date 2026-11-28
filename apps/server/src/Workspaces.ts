@@ -131,7 +131,7 @@ export class Workspaces extends Context.Service<
   }
 >()("@zeke/server/Workspaces") {
   /**
-   * For a server without a database: a deployed stage before launch. Sign-in
+   * For a server without a database: a deployed stage other than `prod`. Sign-in
    * answers 503 there before any workspace route gets this far; if one ever
    * did, it answers 503 too.
    */

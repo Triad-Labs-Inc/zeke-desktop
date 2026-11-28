@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { serverOriginProblem } from "../src/index.ts";
+import { productionServerOrigin, serverOriginProblem } from "../src/index.ts";
 
 describe("serverOriginProblem", () => {
   it("accepts an https origin, and http only on this machine", () => {
@@ -17,5 +17,12 @@ describe("serverOriginProblem", () => {
     ]) {
       assert.include(serverOriginProblem("SETTING", value) ?? "", "SETTING must be an origin");
     }
+  });
+});
+
+describe("productionServerOrigin", () => {
+  it("passes the server-origin rule over https", () => {
+    assert.isUndefined(serverOriginProblem("SETTING", productionServerOrigin));
+    assert.strictEqual(new URL(productionServerOrigin).protocol, "https:");
   });
 });

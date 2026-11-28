@@ -295,7 +295,7 @@ export {
   type PersonInWorkspace,
 } from "./workspacePermissions.ts";
 export { type RefusalTag, refusalStatuses } from "./refusalStatuses.ts";
-export { localServerOrigin, serverOriginProblem } from "./serverOrigins.ts";
+export { localServerOrigin, productionServerOrigin, serverOriginProblem } from "./serverOrigins.ts";
 export {
   CreateWorkspaceRequest,
   InvalidWorkspaceRequest,
