@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { ChannelId, channelPath } from "./Channels.ts";
 import { formatCharacterCount, messageMaxLength, messageTextProblem } from "./messageText.ts";
+import { workspacePath } from "./Workspaces.ts";
 
 /**
  * The server path for a channel's messages: `POST` sends one, `GET` reads
@@ -180,3 +181,31 @@ export const MessageSent = Schema.TaggedStruct("MessageSent", {
 });
 
 export type MessageSent = typeof MessageSent.Type;
+
+/**
+ * `GET` the latest sequence of each channel the signed-in person is in, in
+ * one workspace: what the desktop app asks after every reconnect, to learn
+ * which channels moved on while it was away. See {@link ChannelSequences}.
+ */
+export const channelSequencesPath = (workspaceId: string) =>
+  `${workspacePath(workspaceId)}/channel-sequences`;
+
+/** One channel's latest sequence: 0 when it has no message yet. */
+export const ChannelSequence = Schema.Struct({
+  channelId: ChannelId,
+  latestSequence: LatestSequence,
+});
+
+export type ChannelSequence = typeof ChannelSequence.Type;
+
+/**
+ * `GET /api/workspaces/<id>/channel-sequences`: every channel the person
+ * is in, as `GET …/channels` lists them, each with its latest sequence.
+ * Public channels they only see are left out: the app keeps no copy of
+ * those, and reads one again when it is opened.
+ */
+export const ChannelSequences = Schema.TaggedStruct("ChannelSequences", {
+  channels: Schema.Array(ChannelSequence),
+});
+
+export type ChannelSequences = typeof ChannelSequences.Type;

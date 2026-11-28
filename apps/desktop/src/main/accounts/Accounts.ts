@@ -6,19 +6,35 @@ import {
   NotSignedIn,
   signInPagePath,
 } from "@zeke/shared";
-import { Clock, Context, Duration, Effect, Layer, Ref, Result, Schema, Semaphore } from "effect";
+import {
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Random,
+  Ref,
+  Result,
+  Schema,
+  Semaphore,
+} from "effect";
 import {
   type AccountChecks,
   finishCheck,
   forget,
+  isChecking,
   isLatestCheck,
+  isUnreachable,
   isWrongAccount,
   markSignedIn,
   markWrongAccount,
   noChecks,
+  recheckPause,
   startChecks,
   statusOf,
 } from "./accountChecks.ts";
+import { Cache } from "../cache/Cache.ts";
 import { AccountStore, type Persisted, type StoredAccount } from "./AccountStore.ts";
 import { makeSignInSecrets, type SignInSecrets } from "./pkce.ts";
 import { ServerApi, type ServerUnreachable, SignInCodeRejected } from "../ServerApi.ts";
@@ -194,8 +210,18 @@ export class Accounts extends Context.Service<
     readonly cancelSignIn: Effect.Effect<void>;
     /** Finishes the pending sign-in with a code from a link or the window. */
     completeSignIn(code: SignInCodeContents): Effect.Effect<void>;
-    /** Asks the server about every account that has a token. */
+    /**
+     * Asks the server about every account that has a token. The person
+     * asked, so the pauses between checks of unreachable accounts start
+     * again from the shortest.
+     */
     readonly checkAccounts: Effect.Effect<void>;
+    /**
+     * Asks the server again, now, about the accounts it could not be
+     * reached for, and starts the pauses again from the shortest; the
+     * others are left alone. For the window's focus: the person is back.
+     */
+    readonly checkUnreachableAccounts: Effect.Effect<void>;
     /** Signs one account out on the server, if it can, and forgets it here. */
     signOut(accountId: string): Effect.Effect<void>;
     /** Shows a problem found outside this service, such as a bad paste. */
@@ -212,6 +238,14 @@ export class Accounts extends Context.Service<
      * checked, or answered for someone else is left out.
      */
     readonly signedInSessions: Effect.Effect<ReadonlyArray<SignedInSession>>;
+    /**
+     * Whether `session`'s token is still the token its account holds, and
+     * has not answered for someone else. Unlike `signedInSessions`, it
+     * stays true while that token is being checked again or cannot be
+     * reached, since the account still holds it. For answers to calls
+     * sent with the token, which speak for the person only while it is.
+     */
+    holdsToken(session: SignedInSession): Effect.Effect<boolean>;
     /**
      * Runs `follower` after every change, right after the window is told.
      * For main-process services that follow the accounts, such as the
@@ -235,6 +269,7 @@ const makeAccounts = ({
 }: AccountsSettings) =>
   Effect.gen(function* () {
     const store = yield* AccountStore;
+    const cache = yield* Cache;
     const server = yield* ServerApi;
     const browser = yield* SystemBrowser;
     const listener = yield* AccountsListener;
@@ -250,6 +285,15 @@ const makeAccounts = ({
     const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
     // Starting, cancelling, finishing and expiring a sign-in run one at a time.
     const signInLock = yield* Semaphore.make(1);
+    // Checking unreachable accounts again by itself: how many pauses have
+    // passed since an account was last confirmed or the person asked, and
+    // the one timer waiting out the next pause, if any. Changed only under
+    // `recheckLock`, so two changes cannot both start a timer.
+    const rechecks = yield* Ref.make<{
+      readonly attempt: number;
+      readonly timer: Fiber.Fiber<void> | undefined;
+    }>({ attempt: 0, timer: undefined });
+    const recheckLock = yield* Semaphore.make(1);
     // The same sentence `startSignIn` shows.
     const noServerNotice =
       serverAddress === undefined ? (serverProblem ?? notices.noServer) : undefined;
@@ -292,13 +336,25 @@ const makeAccounts = ({
       );
     });
 
+    const holdsToken = (session: SignedInSession) =>
+      Effect.gen(function* () {
+        const known = yield* Ref.get(checks);
+        const account = (yield* store.accounts).find(
+          (candidate) => candidate.id === session.accountId,
+        );
+        return account?.token === session.token && !isWrongAccount(known, session.token);
+      });
+
     // Every change to the sign-in or to the checks goes through these, which
     // tell the window. (`modify…` returns a value, `update…` does not.) A
     // store change is always followed by `reportPersisted`, which does too.
     const updateFlow = (update: (state: SignInFlow) => SignInFlow) =>
       Ref.update(flow, update).pipe(Effect.andThen(publish));
     const modifyChecks = <A>(modify: (state: AccountChecks) => readonly [A, AccountChecks]) =>
-      Ref.modify(checks, modify).pipe(Effect.tap(() => publish));
+      Ref.modify(checks, modify).pipe(
+        Effect.tap(() => publish),
+        Effect.tap(() => planRechecks),
+      );
     const updateChecks = (update: (state: AccountChecks) => AccountChecks) =>
       modifyChecks((state) => [undefined, update(state)] as const);
 
@@ -335,6 +391,21 @@ const makeAccounts = ({
                 ),
         ),
       );
+
+    /**
+     * Deletes the account's local cache, unless the account still holds a
+     * token, which only a newer sign-in can have given it meanwhile: the
+     * same person, whose cache stays. It runs after the change that took
+     * the token away has been told to the followers, so they no longer
+     * save anything for the account.
+     */
+    const forgetCacheUnlessSignedIn = (accountId: string) =>
+      Effect.gen(function* () {
+        const account = (yield* store.accounts).find((stored) => stored.id === accountId);
+        if (account?.token === undefined) {
+          yield* cache.forgetAccount(accountId);
+        }
+      });
 
     /** Clears the pending sign-in `state` when its time is up. */
     const expire = (state: string) =>
@@ -413,6 +484,14 @@ const makeAccounts = ({
 
         const { token, user } = exchanged.success;
         const { replacedToken, persisted } = yield* store.save(user, token);
+        // An account whose cache was deleted earlier this run may have one
+        // again. After the save: a 401 or a sign-out that read the store
+        // before it saw no token and may still delete the cache, which must
+        // not then block the account for the run; one that reads it after
+        // sees the new token and deletes nothing. Before anyone hears of the
+        // sign-in (`markSignedIn` tells the followers), so their first loads
+        // can save.
+        yield* cache.allowAccount(user.id);
         // Signing in again as the same person replaced a token: end its
         // session in the background, and forget it.
         if (replacedToken !== undefined) {
@@ -458,7 +537,20 @@ const makeAccounts = ({
           // Never used again this run, whatever later checks say; kept in
           // the file, because only a 401 says a token is dead.
           yield* Effect.logWarning("A saved sign-in answered for another account.");
-          yield* updateChecks((state) => markWrongAccount(state, account.token));
+          const marked = yield* modifyChecks((state) => {
+            const next = markWrongAccount(state, account.token);
+            return [next !== state, next] as const;
+          });
+          // What it shows was saved for this account, but nothing it shows
+          // may be trusted now: the followers took it off the screen when
+          // the account turned signed out just above. Only if this token
+          // was still the account's: a newer sign-in meanwhile (a token
+          // forgotten here, or another token in the store) is the right
+          // person, whose cache stays.
+          const stored = (yield* store.accounts).find((candidate) => candidate.id === account.id);
+          if (marked && stored?.token === account.token) {
+            yield* cache.forgetAccount(account.id);
+          }
           return;
         }
         if (answer.failure instanceof NotSignedIn) {
@@ -467,22 +559,102 @@ const makeAccounts = ({
           // token (the store checks that).
           yield* reportPersisted(yield* store.dropToken(account.id, account.token));
           yield* updateChecks((state) => forget(state, account.token));
+          yield* forgetCacheUnlessSignedIn(account.id);
           return;
         }
         yield* Effect.logWarning(`Checking an account failed: ${answer.failure.reason}`);
         yield* recordAnswer(account.token, check, "unreachable");
       });
 
-    const checkAccounts = Effect.gen(function* () {
+    /**
+     * Checks the accounts whose token `include` picks, deciding inside the
+     * same change that starts the checks, so it sees the latest answers.
+     */
+    const checkAccountsWhere = (include: (state: AccountChecks, token: string) => boolean) =>
+      Effect.gen(function* () {
+        if (serverAddress === undefined) {
+          return;
+        }
+        const withTokens = (yield* store.accounts).filter(
+          (account): account is AccountWithToken => account.token !== undefined,
+        );
+        const started = yield* modifyChecks((state) =>
+          startChecks(
+            state,
+            withTokens.filter((account) => include(state, account.token)),
+          ),
+        );
+        yield* Effect.forEach(started, checkAccount, { concurrency: 4, discard: true });
+      });
+
+    /** Stops the timer, if one waits, from outside it. Under `recheckLock`. */
+    const stopRecheckTimer = Effect.gen(function* () {
+      const { timer } = yield* Ref.get(rechecks);
+      if (timer !== undefined) {
+        yield* Fiber.interrupt(timer);
+        yield* Ref.update(rechecks, (current) => ({ ...current, timer: undefined }));
+      }
+    });
+
+    /**
+     * Waits out the next pause, then checks the unreachable accounts again.
+     * It leaves `rechecks` before it checks, so the change that records an
+     * answer starts the next timer (`planRechecks`) and never stops this
+     * one from inside it.
+     */
+    const recheckAfterPause = (pause: Duration.Duration) =>
+      Effect.sleep(pause).pipe(
+        Effect.andThen(
+          Ref.update(rechecks, (current) => ({
+            attempt: current.attempt + 1,
+            timer: undefined,
+          })).pipe(Semaphore.withPermit(recheckLock)),
+        ),
+        Effect.andThen(checkAccountsWhere(isUnreachable)),
+      );
+
+    /**
+     * After every change to the checks: while an account is unreachable, a
+     * timer checks it again; once none is, the timer stops, and once every
+     * check has also answered, the pauses start again from the shortest.
+     * A check still out is not unreachable yet: its answer is another
+     * change, which starts the timer then, with the grown pause. Nothing
+     * runs in a run with no server, whose accounts all read unreachable.
+     */
+    const planRechecks: Effect.Effect<void> = Effect.gen(function* () {
       if (serverAddress === undefined) {
         return;
       }
-      const withTokens = (yield* store.accounts).filter(
-        (account): account is AccountWithToken => account.token !== undefined,
+      const known = yield* Ref.get(checks);
+      const tokens = (yield* store.accounts).flatMap((account) =>
+        account.token === undefined ? [] : [account.token],
       );
-      const started = yield* modifyChecks((state) => startChecks(state, withTokens));
-      yield* Effect.forEach(started, checkAccount, { concurrency: 4, discard: true });
-    });
+      const { attempt, timer } = yield* Ref.get(rechecks);
+      if (tokens.some((token) => isUnreachable(known, token))) {
+        if (timer === undefined) {
+          const pause = recheckPause(attempt, yield* Random.next);
+          const started = yield* Effect.forkIn(recheckAfterPause(pause), scope);
+          yield* Ref.update(rechecks, (current) => ({ ...current, timer: started }));
+        }
+        return;
+      }
+      yield* stopRecheckTimer;
+      if (!tokens.some((token) => isChecking(known, token))) {
+        yield* Ref.update(rechecks, (current) => ({ ...current, attempt: 0 }));
+      }
+    }).pipe(Semaphore.withPermit(recheckLock));
+
+    /** The person asked: the next pause, if one is needed, is the shortest. */
+    const resetRechecks = Effect.gen(function* () {
+      yield* stopRecheckTimer;
+      yield* Ref.update(rechecks, (current) => ({ ...current, attempt: 0 }));
+    }).pipe(Semaphore.withPermit(recheckLock));
+
+    const checkAccounts = resetRechecks.pipe(Effect.andThen(checkAccountsWhere(() => true)));
+
+    const checkUnreachableAccounts = resetRechecks.pipe(
+      Effect.andThen(checkAccountsWhere(isUnreachable)),
+    );
 
     const signOut = (accountId: string) =>
       Effect.gen(function* () {
@@ -499,7 +671,20 @@ const makeAccounts = ({
         // Kept only if a sign-in gave the account a different token meanwhile.
         yield* reportPersisted(yield* store.remove(accountId, token));
         yield* updateChecks((state) => forget(state, token));
+        yield* forgetCacheUnlessSignedIn(accountId);
       });
+
+    // A cache lives only as long as the saved sign-in it belongs to: an
+    // account that is not saved with a token (signed out, or every account
+    // on a computer that keeps sign-ins for one run only) has nobody to
+    // show it to or to delete it later. Before any follower reads one. A
+    // saved token that cannot be decrypted this run counts as not saved, so
+    // its cache goes too: safe, and it costs only a rebuild from the server.
+    const savedWithToken = (yield* store.accounts)
+      .filter((account) => account.token !== undefined)
+      .map((account) => account.id);
+    yield* cache.keepOnlyAccounts(savedWithToken);
+    yield* cache.startDeletingDropped(savedWithToken);
 
     // Check the saved accounts as soon as the app starts.
     yield* Effect.forkIn(checkAccounts, scope);
@@ -510,10 +695,12 @@ const makeAccounts = ({
       cancelSignIn,
       completeSignIn,
       checkAccounts,
+      checkUnreachableAccounts,
       signOut,
       showNotice: setNotice,
       noServerNotice,
       signedInSessions,
+      holdsToken,
       follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
     });
   });

@@ -12,16 +12,24 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import { type ChannelAccess, lockChannel, NoChannelAccess } from "./channels.ts";
-import { messages, users } from "./schema.ts";
-import { type NotAWorkspaceMember, uuidShape, WorkspaceRoleNotAllowed } from "./workspaces.ts";
+import { channelMembers, messages, users, workspaceMembers } from "./schema.ts";
+import {
+  activeMember,
+  type NotAWorkspaceMember,
+  uuidShape,
+  type WorkspaceMember,
+  WorkspaceRoleNotAllowed,
+} from "./workspaces.ts";
 
 /**
- * Messages: sending one to a channel, and reading a channel's messages a
- * page at a time.
+ * Messages: sending one to a channel, reading a channel's messages a page
+ * at a time, and the latest sequence of each channel a member is in.
  *
- * Every operation takes the `ChannelAccess` that only `findChannelAccess`
- * builds, never a bare channel id, and every statement is scoped by the
- * workspace id and the channel id it holds. Who may read and who may post
+ * Every operation on one channel takes the `ChannelAccess` that only
+ * `findChannelAccess` builds, never a bare channel id, and every statement
+ * is scoped by the workspace id and the channel id it holds; the one that
+ * reads several channels takes the `WorkspaceMember` that only
+ * `findWorkspaceMember` builds. Who may read and who may post
  * is decided by `canReadChannel` and `canPostInChannel` in
  * `@zeke/shared/workspacePermissions`.
  *
@@ -346,3 +354,55 @@ export const listMessagesAfter = (
     const latestSequence = yield* readLatestSequence(drizzle, access);
     return toPage(rows, input.limit, "ascending", latestSequence);
   }).pipe(Effect.withSpan("listMessagesAfter"));
+
+/** A channel the member is in, with its latest sequence. */
+export interface ChannelSequenceOfMember {
+  readonly channelId: string;
+  /** 0 when the channel has no message yet. */
+  readonly latestSequence: number;
+}
+
+/**
+ * The latest sequence of each channel the member is in, by channel id: one
+ * query for what would otherwise be a page read per channel, for the
+ * desktop app's catch-up after a reconnect.
+ *
+ * Only the channels the member is in, the same channels `listChannelsOf`
+ * lists: every role reads those (`canReadChannel`), and a public channel
+ * the member only sees is left out, since the app keeps no copy of it.
+ * Empty for a person whose member row is no longer active, as
+ * `listChannelsOf` is. Each latest sequence is read from the
+ * `(channel_id, sequence)` unique index, scoped by the workspace.
+ */
+export const listChannelSequences = (
+  member: WorkspaceMember,
+): Effect.Effect<ReadonlyArray<ChannelSequenceOfMember>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select({
+        channelId: channelMembers.channelId,
+        latestSequence: sql`coalesce((
+          select max(${messages.sequence}) from ${messages}
+          where ${messages.workspaceId} = ${channelMembers.workspaceId}
+            and ${messages.channelId} = ${channelMembers.channelId}
+        ), 0)`.mapWith(Number),
+      })
+      .from(channelMembers)
+      .innerJoin(
+        workspaceMembers,
+        and(
+          eq(workspaceMembers.workspaceId, channelMembers.workspaceId),
+          eq(workspaceMembers.userId, channelMembers.userId),
+        ),
+      )
+      .where(
+        and(
+          eq(channelMembers.workspaceId, member.workspaceId),
+          eq(channelMembers.userId, member.userId),
+          activeMember,
+        ),
+      )
+      .orderBy(asc(channelMembers.channelId))
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("listChannelSequences"));

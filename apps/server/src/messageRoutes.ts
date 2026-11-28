@@ -1,5 +1,6 @@
 import type { ChannelMessage, ChannelMessagePage } from "@zeke/db";
 import {
+  ChannelSequences,
   InvalidWorkspaceRequest,
   type Message,
   MessagePage,
@@ -15,7 +16,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { answerFailures, decodeJsonBody, privateResponse } from "./jsonRoutes.ts";
 import { Messages } from "./Messages.ts";
-import { signedInAccess } from "./signedInRequests.ts";
+import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import { tellMessageSent } from "./tellRooms.ts";
 
 /**
@@ -29,6 +30,12 @@ import { tellMessageSent } from "./tellRooms.ts";
  *   `GET messages?after=<sequence>`, each with an optional `limit`: answer
  *   a `MessagePage`. `messagesBeforePath` and `messagesAfterPath` in
  *   `@zeke/shared` build these.
+ * - `GET /api/workspaces/<id>/channel-sequences` (no channel in the path,
+ *   no query): answers `ChannelSequences`, the latest sequence of each
+ *   channel the person is in, so the desktop app learns which channels
+ *   moved on in one request after a reconnect. It checks sign-in, then
+ *   `Workspaces.memberOf`, so a person who is not a member, or a guest
+ *   whose end date passed, gets the one `WorkspaceNotFound`.
  *
  * Both check in the channel routes' order: sign-in, `Workspaces.memberOf`,
  * `Channels.accessTo`, then the body or the query, then the rule inside
@@ -43,6 +50,7 @@ import { tellMessageSent } from "./tellRooms.ts";
  */
 
 const encodeMessagePage = HttpServerResponse.schemaJson(MessagePage);
+const encodeChannelSequences = HttpServerResponse.schemaJson(ChannelSequences);
 const encodeMessageSent = HttpServerResponse.schemaJson(MessageSent);
 
 /**
@@ -171,6 +179,29 @@ const listMessages = (rawWorkspaceId: string, rawChannelId: string) =>
         : yield* messages.listBefore(access, { before: query.before, limit: query.limit });
     return yield* messagePageResponse(page);
   });
+
+const invalidSequencesRequest = new InvalidWorkspaceRequest({
+  message: "Ask for the channels' latest sequences with no query.",
+});
+
+/** `GET /api/workspaces/<id>/channel-sequences`. */
+const listChannelSequences = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    if (new URL(request.originalUrl).search !== "") {
+      return yield* invalidSequencesRequest;
+    }
+    const channels = yield* (yield* Messages).listSequences(member);
+    return yield* encodeChannelSequences(
+      { _tag: "ChannelSequences", channels: [...channels] },
+      privateResponse,
+    );
+  });
+
+/** The route for `method` on `/api/workspaces/<id>/channel-sequences`, or `undefined`. */
+export const routeChannelSequences = (method: string, rawWorkspaceId: string) =>
+  method === "GET" ? answerFailures(listChannelSequences(rawWorkspaceId)) : undefined;
 
 /**
  * The route for `method` on `…/channels/<channelId>/messages`, with its

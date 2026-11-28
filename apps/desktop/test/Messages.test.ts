@@ -1,13 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type MessagesViewEncoded, SendMessageRequest, type WorkspacesView } from "@zeke/shared";
 import { Effect, Fiber, Logger, Schema } from "effect";
-import type { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Channels, notices as channelNotices } from "../src/main/channels/Channels.ts";
 import type { Members } from "../src/main/members/Members.ts";
+import { maxCatchUpDistance } from "../src/main/messages/messageLists.ts";
 import { Messages, notices } from "../src/main/messages/Messages.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
+  contentsOf,
   grace,
   holdRequests,
   makeWorld,
@@ -308,22 +310,46 @@ describe("Loading the messages", () => {
     }),
   );
 
-  it.effect("replaces the loaded messages when more than a page arrived meanwhile", () =>
+  it.effect("keeps the loaded messages and pages forward when more than a page arrived", () =>
     Effect.gen(function* () {
-      const { world, general, messageRoutes } = adaWorld();
+      const { world, engine, general, messageRoutes } = adaWorld();
       const view = yield* run(world, (messages) =>
         Effect.gen(function* () {
-          messageRoutes.postMany(general, grace, 60);
+          messageRoutes.postMany(general, grace, 160);
           yield* messages.refresh;
           return yield* messages.view;
         }),
       );
-      // Sequences 1 and 2 were loaded; 13 to 62 do not reach back to them.
       assert.deepStrictEqual(
         sequencesOf(view),
-        Array.from({ length: 50 }, (_, index) => index + 13),
+        Array.from({ length: 162 }, (_, index) => index + 1),
+      );
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), [
+        "after=2&limit=100",
+        "after=102&limit=100",
+      ]);
+    }),
+  );
+
+  it.effect("replaces the loaded messages with the newest page when far behind", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const view = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          messageRoutes.postMany(general, grace, maxCatchUpDistance + 160);
+          yield* messages.refresh;
+          return yield* messages.view;
+        }),
+      );
+      // The first page after 2 shows how far behind the channel is; the
+      // newest page then does not reach back to the loaded messages.
+      const latest = maxCatchUpDistance + 162;
+      assert.deepStrictEqual(
+        sequencesOf(view),
+        Array.from({ length: 50 }, (_, index) => latest - 49 + index),
       );
       assert.isTrue(view.channel?.hasOlder);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=100"]);
     }),
   );
 
@@ -715,6 +741,68 @@ describe("Sending a message", () => {
     }),
   );
 
+  it.effect("keeps the text of a send refused for a token from before a new sign-in", () =>
+    Effect.gen(function* () {
+      const { world, engine, plans, messageRoutes } = adaWorld();
+      const path = messagesPath(engine, plans.id);
+      const [failed, channelsView, retried] = yield* run(world, (messages, channels) =>
+        Effect.gen(function* () {
+          yield* channels.select(ada.id, engine, plans.id);
+          yield* loadedIn(plans.id);
+          // Ada is out of #plans for a moment: the send is refused, and
+          // its answer arrives only after she has signed in again.
+          plans.members.delete(ada.id);
+          const answering = world.server.answer;
+          const gate = Promise.withResolvers<void>();
+          let held = 0;
+          world.server.answer = async (input, init) => {
+            if (init?.method !== "POST" || requestUrl(input).pathname !== path || held > 0) {
+              return answering(input, init);
+            }
+            held += 1;
+            const response = await answering(input, init);
+            await gate.promise;
+            return response;
+          };
+          const sending = yield* Effect.forkChild(
+            messages.send(ada.id, engine, plans.id, "Still here?"),
+          );
+          yield* waitForMessages(() => held === 1);
+          plans.members.add(ada.id);
+          const accounts = yield* Accounts;
+          yield* accounts.startSignIn;
+          yield* accounts.completeSignIn(
+            contentsOf(world.server.issueCode(world.browser.opened.at(-1) ?? "", ada)),
+          );
+          yield* waitForChannels((view) => view.workspace?.status === "loaded");
+          gate.resolve();
+          yield* Fiber.join(sending);
+          const afterRefusal = yield* messages.view;
+          const channelsAfter = yield* channels.view;
+          // Try again sends it with the new session.
+          yield* messages.retryUnsent(ada.id, engine, plans.id);
+          return [afterRefusal, channelsAfter, yield* messages.view] as const;
+        }),
+      );
+      assert.strictEqual(failed.channel?.channelId, plans.id);
+      assert.deepStrictEqual(failed.channel?.unsent, {
+        text: "Still here?",
+        status: "failed",
+        problem: notices.notDone,
+      });
+      assert.notStrictEqual(channelsView.notice, channelNotices.channelGone("plans"));
+      assert.strictEqual(channelsView.workspace?.selectedChannelId, plans.id);
+      assert.isNull(retried.channel?.unsent);
+      // Both sends carried the same id; the second was saved.
+      const [first, second] = clientIdsSentTo(world, path);
+      assert.strictEqual(second, first);
+      assert.deepStrictEqual(
+        messageRoutes.messagesOf(plans.id).map((message) => message.text),
+        ["Still here?"],
+      );
+    }),
+  );
+
   it.effect("asks the accounts to be checked again on a 401, once", () =>
     Effect.gen(function* () {
       const { world, engine, general } = adaWorld();
@@ -784,7 +872,7 @@ describe("Catching up with the live connection", () => {
       );
       assert.deepStrictEqual(sequencesOf(view), [1, 2, 3, 4]);
       assert.deepStrictEqual(textsOf(view)?.slice(2), ["Third", "Fourth"]);
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=50"]);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=100"]);
     }),
   );
 
@@ -809,7 +897,7 @@ describe("Catching up with the live connection", () => {
       );
       assert.deepStrictEqual(sequencesOf(view), [1, 2, 3, 4]);
       // The held answer was worked out after "Fourth", so one fetch brought both.
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=50"]);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=100"]);
     }),
   );
 
@@ -818,7 +906,7 @@ describe("Catching up with the live connection", () => {
       const { world, engine, general, messageRoutes } = adaWorld();
       const view = yield* run(world, (messages) =>
         Effect.gen(function* () {
-          messageRoutes.postMany(general, grace, 80);
+          messageRoutes.postMany(general, grace, 180);
           yield* messages.channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
             12,
@@ -828,31 +916,32 @@ describe("Catching up with the live connection", () => {
       );
       assert.deepStrictEqual(
         sequencesOf(view),
-        Array.from({ length: 82 }, (_, index) => index + 1),
+        Array.from({ length: 182 }, (_, index) => index + 1),
       );
       assert.deepStrictEqual(afterQueries(world, engine, general.id), [
-        "after=2&limit=50",
-        "after=52&limit=50",
+        "after=2&limit=100",
+        "after=102&limit=100",
       ]);
     }),
   );
 
-  it.effect("loads the newest page instead when more than a page is missing", () =>
+  it.effect(`loads the newest page instead when more than ${maxCatchUpDistance} are missing`, () =>
     Effect.gen(function* () {
       const { world, engine, general, messageRoutes } = adaWorld();
+      const latest = maxCatchUpDistance + 3;
       const view = yield* run(world, (messages) =>
         Effect.gen(function* () {
-          messageRoutes.postMany(general, grace, 60);
+          messageRoutes.postMany(general, grace, maxCatchUpDistance + 1);
           yield* messages.channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
-            62,
+            latest,
           );
           return yield* messages.view;
         }),
       );
       assert.deepStrictEqual(
         sequencesOf(view),
-        Array.from({ length: 50 }, (_, index) => index + 13),
+        Array.from({ length: 50 }, (_, index) => latest - 49 + index),
       );
       assert.isTrue(view.channel?.hasOlder);
       assert.deepStrictEqual(afterQueries(world, engine, general.id), []);
@@ -922,7 +1011,7 @@ describe("Catching up with the live connection", () => {
           .pipe(Effect.andThen(messages.view)),
       );
       assert.deepStrictEqual(sequencesOf(view), [1, 2]);
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=50"]);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=100"]);
     }),
   );
 
@@ -932,7 +1021,7 @@ describe("Catching up with the live connection", () => {
       const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
       const view = yield* run(world, (messages) =>
         Effect.gen(function* () {
-          // The reload's answer is worked out before "Third" is saved.
+          // The refresh's answer is worked out before "Third" is saved.
           const held = holdAnswer(world, messagesPath(engine, general.id));
           const refreshing = yield* Effect.forkChild(messages.refresh);
           yield* waitForMessages(() => held.held() === 1);
@@ -944,7 +1033,12 @@ describe("Catching up with the live connection", () => {
         }),
       );
       assert.deepStrictEqual(sequencesOf(view), [1, 2, 3]);
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=50"]);
+      // The refresh looked after 2 and found nothing yet; the notice it
+      // heard meanwhile is caught up after its answer.
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), [
+        "after=2&limit=100",
+        "after=2&limit=100",
+      ]);
     }),
   );
 });

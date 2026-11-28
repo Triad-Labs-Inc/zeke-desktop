@@ -341,7 +341,7 @@ describe("The message list", () => {
     expect(screen.getByText("Write the first one below.")).toBeTruthy();
   });
 
-  it("keeps the loaded messages when a reload fails, with Try again under them", async () => {
+  it("keeps the messages it has when the server cannot be asked, with a quiet sign and Try again", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("member"),
@@ -353,10 +353,49 @@ describe("The message list", () => {
     const list = await messageList();
     expect(within(list).getAllByRole("listitem")).toHaveLength(2);
     expect(within(list).getByRole("status").textContent).toBe(
-      "Zeke could not load the messages in this channel.",
+      "Zeke could not check for newer messages, so some may be missing.",
     );
+    // Messages on screen are never replaced by an error.
+    expect(screen.queryByRole("alert")).toBeNull();
     await user.click(within(list).getByRole("button", { name: "Try again" }));
     expect(zeke.messageCalls).toEqual([{ name: "refreshMessages", arguments: [] }]);
+  });
+
+  it("shows saved history while the server is out of reach, quietly, and never as the channel's start", async () => {
+    // As at start-up offline: the account is not confirmed, and every list
+    // is the local cache's, a run that begins at message 501.
+    const offline = workspacesAs("member");
+    stubZeke({
+      view: { ...emptyView, accounts: [{ ...adaAccount, status: "unreachable" }] },
+      workspaces: {
+        ...offline,
+        accounts: offline.accounts.map((list) => ({ ...list, status: "unconfirmed" })),
+      },
+      channels: channelsView(general, { status: "unreachable" }),
+      messages: messagesView({
+        status: "unreachable",
+        messages: manyMessages(3, 501),
+        hasOlder: true,
+      }),
+    });
+    render(<App />);
+    const list = await messageList();
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((item) => within(item).getByText(/^Message /).textContent),
+    ).toEqual(["Message 501", "Message 502", "Message 503"]);
+    expect(within(list).getByRole("status").textContent).toBe(
+      "Zeke could not check for newer messages, so some may be missing.",
+    );
+    // Older messages exist before the first one shown: nothing claims this
+    // is where the channel starts.
+    expect(within(list).queryByText(/This is the start of/)).toBeNull();
+    expect(within(list).getByRole("button", { name: "Load older messages" })).toBeTruthy();
+    // The channels say so in the sidebar; nothing stands in front of the history.
+    const sidebar = screen.getByRole("complementary", { name: "Workspace" });
+    expect(within(sidebar).getByText("Zeke could not load the channels.")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("does not invite someone who cannot post to write the first message", async () => {

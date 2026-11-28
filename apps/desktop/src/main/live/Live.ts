@@ -18,7 +18,7 @@ import {
   Semaphore,
 } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
-import type { ChannelKey } from "../channels/channelLists.ts";
+import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { Members } from "../members/Members.ts";
 import { Messages } from "../messages/Messages.ts";
@@ -65,8 +65,8 @@ import { makeOwnSignals } from "./ownSignals.ts";
  * What the rooms say is acted on through the other services, none of
  * which depends on this one:
  *
- * - `ChannelMessage` → `Messages.channelAdvanced`, which fetches what is
- *   new in the channel on screen.
+ * - `ChannelMessage` → `Messages.channelAdvanced`, which notes how far the
+ *   channel has got and fetches what is new in the channel on screen.
  * - `ChannelsChanged` → `Channels.refresh` and
  *   `Channels.refreshPeopleQuietly` (who is in the channel on screen may
  *   be what changed), for the selected workspace only; others load again
@@ -83,8 +83,11 @@ import { makeOwnSignals } from "./ownSignals.ts";
  * opened, or dropped on the way while the socket stays open. So every time
  * a socket opens (the first time included), and after every passed check,
  * everything a notice could have changed loads again, quietly
- * (`reloadAll`); and the window still reloads when it gets focus. A lost
- * notice is so put right within a check interval at most.
+ * (`reloadAll`): for messages, the latest sequence of every channel of the
+ * workspace in one request (`Messages.catchUpWorkspace`), so the app
+ * learns which channels moved on without a request per channel. The
+ * window still looks again when it gets focus. A lost notice is so put
+ * right within a check interval at most.
  *
  * Each connection is one fiber that runs `liveConnection.ts`. Calls into
  * the other services run in fibers of their own (`runApart`, `coalesced`),
@@ -254,21 +257,30 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const reloadChannels = coalesced("channels", channels.refresh);
     const reloadChannelPeople = coalesced("channel people", channels.refreshPeopleQuietly);
     const reloadMembers = coalesced("members", members.refreshQuietly);
-    const reloadMessages = coalesced("messages", messages.refresh);
     const reloadWorkspaces = (accountId: string) =>
       coalesced(`workspaces ${accountId}`, workspaces.reload(accountId));
+    const catchUpMessages = (running: RunningConnection) =>
+      coalesced(
+        `messages ${running.key} ${running.generation}`,
+        messages.catchUpWorkspace(
+          { accountId: running.accountId, token: running.token },
+          running.workspaceId,
+        ),
+      );
 
     /**
      * Loads again everything a lost notice of `running`'s could have left
      * behind, each at most once more if a load is out already: the
-     * account's workspaces (a role), and for the selected workspace what is
-     * on screen. All of these show no notice.
+     * account's workspaces (a role), the latest sequences of the
+     * workspace's channels, and for the selected workspace what is on
+     * screen. All of these show no notice.
      */
     const reloadAll = (running: RunningConnection) =>
       Effect.gen(function* () {
         yield* reloadWorkspaces(running.accountId);
+        yield* catchUpMessages(running);
         if (yield* isSelected(running)) {
-          yield* Effect.all([reloadChannels, reloadChannelPeople, reloadMembers, reloadMessages], {
+          yield* Effect.all([reloadChannels, reloadChannelPeople, reloadMembers], {
             discard: true,
           });
         }
@@ -376,7 +388,8 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const channelMessage = (running: RunningConnection, notice: LiveChannelMessage) => {
       const key = channelOf(running, notice.channelId);
       // In the background, so the socket keeps being read meanwhile.
-      // `Messages` ignores a channel that is not on screen.
+      // `Messages` notes the number for any channel, and fetches only for
+      // the one on screen.
       return Effect.forkIn(
         messages
           .channelAdvanced(key, notice.sequence)
@@ -578,6 +591,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       // The window got focus: the person is back. A refused token may be
       // tried again, and a connection waiting out its pause tries now.
       yield* Ref.update(state, (current) => ({ ...current, refusedTokens: new Set<string>() }));
+      // An account the server could not be reached for is checked again
+      // now rather than at its next pause; once signed in, its connections
+      // open through `reconcile`, which follows the workspaces.
+      yield* Effect.forkIn(accounts.checkUnreachableAccounts, scope);
       if (serverAddress !== undefined) {
         yield* Effect.gen(function* () {
           for (const connection of (yield* Ref.get(state)).connections.values()) {
@@ -616,8 +633,8 @@ export class Live extends Context.Service<
     /**
      * The window got focus: connections waiting before their next try, or
      * stopped (after a refusal, or closed by the room to make room for
-     * another), try again now, and the connections are brought in line
-     * with the workspaces.
+     * another), try again now, unreachable accounts are checked again,
+     * and the connections are brought in line with the workspaces.
      */
     readonly refresh: Effect.Effect<void>;
     /**

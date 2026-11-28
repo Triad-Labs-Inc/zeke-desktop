@@ -53,6 +53,20 @@ export const findSession = (
     };
   });
 
+/**
+ * Whether `session`'s token is still the token its account holds
+ * (`Accounts.holdsToken`): an answer sent with it still speaks for the
+ * person as they are now. A refusal sent with an older token (before a new
+ * sign-in) says nothing about the newer session, which may have been given
+ * access back; one sent with a token that answered for someone else is
+ * never acted on. While the account's own token is being checked again it
+ * is not `signed-in`, but it is still the account's, so its refusals count.
+ */
+export const isCurrentSession = (
+  accounts: Accounts["Service"],
+  session: SignedInSession,
+): Effect.Effect<boolean> => accounts.holdsToken(session);
+
 /** A failed server call, for the log: its reason or its name. Never a token or a body. */
 export const describeFailure = (failure: { readonly name: string } | ServerUnreachable) =>
   failure instanceof ServerUnreachable ? failure.reason : failure.name;

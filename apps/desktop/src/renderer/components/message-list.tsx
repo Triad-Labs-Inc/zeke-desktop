@@ -12,7 +12,10 @@ import { Button } from "./ui/button.tsx";
 /**
  * The messages of the channel on screen, between the page's header and the
  * text box: a quiet line while they load, when they could not load, or
- * when there are none yet, else the list.
+ * when there are none yet, else the list. Messages the main process has,
+ * from this run or from the local cache, are always shown; when the
+ * server could not be asked for newer ones, a quiet line under them says
+ * they may be out of date, never an error in their place.
  *
  * A view about another channel (the main process has not replaced it yet)
  * counts as loading, so it never shows another channel's messages.
@@ -77,7 +80,9 @@ function CouldNotLoadMessages({
     >
       {/* Loaded messages stay on screen, so the quiet line is a status, not an alert. */}
       <p role={quiet ? "status" : "alert"} className={cn(quiet && "text-muted-foreground")}>
-        Zeke could not load the messages in this channel.
+        {quiet
+          ? "Zeke could not check for newer messages, so some may be missing."
+          : "Zeke could not load the messages in this channel."}
       </p>
       <Button
         variant="outline"

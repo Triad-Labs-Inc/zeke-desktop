@@ -302,7 +302,13 @@ describe("Losing the connection", () => {
       const channelsPath = `/api/workspaces/${engine}/channels`;
       const membersPath = `/api/workspaces/${engine}/members`;
       const messagesPath = `/api/workspaces/${engine}/channels/${general.id}/messages`;
-      const counts = () => [loadsOf(channelsPath), loadsOf(membersPath), loadsOf(messagesPath)];
+      const counts = () => [
+        loadsOf(channelsPath),
+        loadsOf(membersPath),
+        loadsOf(messagesPath),
+        loadsOf(`/api/workspaces/${engine}/channel-sequences`),
+        loadsOf(`/api/workspaces/${compilers}/channel-sequences`),
+      ];
       const [first, afterReconnect, otherWorkspace] = yield* run(world, liveWorld, () =>
         Effect.gen(function* () {
           yield* settleALot;
@@ -313,7 +319,8 @@ describe("Losing the connection", () => {
           yield* waitUntil("reloaded", () => loadsOf(channelsPath) > (atStart[0] ?? 0));
           yield* settleALot;
           const second = counts();
-          // A workspace not on screen loads again when it is selected.
+          // A workspace not on screen loads only its channels' latest
+          // sequences again; the rest loads when it is selected.
           room.openSockets(compilers)[0]?.close(1001);
           yield* advance(1000);
           yield* waitUntil("reconnected", () => room.openSockets(compilers).length === 1);
@@ -322,9 +329,11 @@ describe("Losing the connection", () => {
         }),
       );
       // The screen's own first loads, and once more when the socket opened.
-      assert.deepStrictEqual(first, [2, 2, 2]);
-      assert.deepStrictEqual(afterReconnect, [3, 3, 3]);
-      assert.deepStrictEqual(otherWorkspace, afterReconnect);
+      // Messages: the first page only; after that, one request per
+      // workspace says how far each channel has got, and nothing moved on.
+      assert.deepStrictEqual(first, [2, 2, 1, 1, 1]);
+      assert.deepStrictEqual(afterReconnect, [3, 3, 1, 2, 1]);
+      assert.deepStrictEqual(otherWorkspace, [3, 3, 1, 2, 2]);
     }),
   );
 
@@ -514,6 +523,26 @@ describe("Losing the connection", () => {
           yield* live.refresh;
           yield* waitUntil("reconnected", () => room.openSockets(engine).length === 1);
         }),
+      );
+    }),
+  );
+  it.effect("checks an unreachable account again when the window gets focus, then connects", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room } = adaWorld();
+      world.server.mode = "down";
+      yield* run(
+        world,
+        liveWorld,
+        (live) =>
+          Effect.gen(function* () {
+            yield* waitForView((view) => view.accounts[0]?.status === "unreachable");
+            assert.lengthOf(room.sockets, 0);
+            world.server.mode = "up";
+            // No time passes: the focus, not the pause, checks it again.
+            yield* live.refresh;
+            yield* waitUntil("connected", () => room.openSockets().length === 2);
+          }),
+        { ready: false },
       );
     }),
   );

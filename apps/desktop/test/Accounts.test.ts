@@ -1,8 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, Fiber } from "effect";
+import { Duration, Effect, Fiber, Layer, Random } from "effect";
 import { TestClock } from "effect/testing";
 import { Accounts, afterFailedExchange, notices } from "../src/main/accounts/Accounts.ts";
+import {
+  firstRecheckPause,
+  longestRecheckPause,
+  recheckPause,
+} from "../src/main/accounts/accountChecks.ts";
 import { type ServerChoice, serverAddressFor } from "../src/main/accounts/serverAddress.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
 import { ServerUnreachable, SignInCodeRejected } from "../src/main/ServerApi.ts";
 import {
   accountsLayer,
@@ -13,8 +19,10 @@ import {
   makeMemoryFile,
   makeWorld,
   type MemoryFile,
+  requestUrl,
   sealForTest,
   settle,
+  type TestUser,
   type TestWorld,
   waitForView,
 } from "./accountsFakes.ts";
@@ -468,6 +476,213 @@ describe("Checking accounts with GET /api/me", () => {
   );
 });
 
+/** No randomness: every pause is exactly its middle value. */
+const middleRandom: Random.Random = { nextDoubleUnsafe: () => 0.5, nextIntUnsafe: () => 0 };
+
+/** The bearer tokens of every `GET /api/me` so far, in order. */
+const checkedTokens = (world: TestWorld) =>
+  world.server.requests
+    .filter((request) => request.path === "/api/me")
+    .map((request) => request.headers["authorization"]?.replace(/^Bearer /, ""));
+
+/** Moves the test clock on by `millis`, letting the checks it starts answer. */
+const advance = (millis: number) =>
+  Effect.gen(function* () {
+    yield* TestClock.adjust(millis);
+    for (let index = 0; index < 5; index += 1) yield* settle;
+  });
+
+/** `GET /api/me` with `token` fails like a network error; other requests are answered. */
+const failChecksOf = (world: TestWorld, token: string) => {
+  const answering = world.server.answer;
+  world.server.answer = async (input, init) => {
+    const bearer = new Headers(init?.headers).get("authorization");
+    if (requestUrl(input).pathname === "/api/me" && bearer === `Bearer ${token}`) {
+      // Recorded as the fake server records the requests it answers.
+      world.server.requests.push({
+        method: "GET",
+        path: "/api/me",
+        headers: { authorization: bearer },
+        body: undefined,
+      });
+      throw new TypeError("fetch failed");
+    }
+    return answering(input, init);
+  };
+};
+
+/** The pause before check again number `attempt`, in seconds. */
+const pauseSeconds = (attempt: number, random = 0.5) =>
+  Duration.toMillis(recheckPause(attempt, random)) / 1000;
+
+describe("Checking unreachable accounts again by itself", () => {
+  it("pauses twice as long each time, up to the longest, with up to a fifth either way", () => {
+    assert.deepStrictEqual(
+      [0, 1, 2, 3, 4, 5, 6, 40, 5000].map((attempt) => pauseSeconds(attempt)),
+      [2, 4, 8, 16, 32, 60, 60, 60, 60],
+    );
+    assert.strictEqual(pauseSeconds(0, 0), 1.6);
+    assert.strictEqual(pauseSeconds(5, 0.999_999), 72);
+  });
+
+  it.effect("an account unreachable at start-up signs in by itself once the server answers", () =>
+    Effect.gen(function* () {
+      const { world } = signedInWorld();
+      world.server.mode = "down";
+      yield* run(world, (accounts) =>
+        Effect.gen(function* () {
+          assert.deepStrictEqual(
+            (yield* accounts.view).accounts.map((account) => account.status),
+            ["unreachable", "unreachable"],
+          );
+          world.server.mode = "up";
+          yield* advance(Duration.toMillis(firstRecheckPause) - 1);
+          assert.lengthOf(checkedTokens(world), 2);
+          yield* advance(1);
+          yield* waitForView((view) =>
+            view.accounts.every((account) => account.status === "signed-in"),
+          );
+          // Every account is confirmed: nothing checks them again.
+          yield* advance(Duration.toMillis("1 hour"));
+          assert.lengthOf(checkedTokens(world), 4);
+        }),
+      ).pipe(Effect.provideService(Random.Random, middleRandom));
+    }),
+  );
+
+  it.effect("waits longer after each failed check, up to the longest pause", () =>
+    Effect.gen(function* () {
+      const { world } = signedInWorld();
+      world.server.mode = "unavailable";
+      yield* run(world, () =>
+        Effect.gen(function* () {
+          const pauses = [2, 4, 8, 16, 32, 60, 60, 60];
+          for (const [index, pause] of pauses.entries()) {
+            yield* advance(pause * 1000 - 1);
+            assert.lengthOf(checkedTokens(world), 2 + index * 2, `before pause ${index}`);
+            yield* advance(1);
+            yield* waitForView((view) =>
+              view.accounts.every((account) => account.status === "unreachable"),
+            );
+            assert.lengthOf(checkedTokens(world), 4 + index * 2, `after pause ${index}`);
+          }
+          assert.strictEqual(pauses.at(-1), Duration.toSeconds(longestRecheckPause));
+        }),
+      ).pipe(Effect.provideService(Random.Random, middleRandom));
+    }),
+  );
+
+  it.effect("starts again from the shortest pause when the person asks", () =>
+    Effect.gen(function* () {
+      const { world } = signedInWorld();
+      world.server.mode = "down";
+      yield* run(world, (accounts) =>
+        Effect.gen(function* () {
+          // Three pauses pass: the next would be 16 seconds.
+          yield* advance(2000);
+          yield* advance(4000);
+          yield* advance(8000);
+          assert.lengthOf(checkedTokens(world), 8);
+          yield* accounts.checkAccounts;
+          assert.lengthOf(checkedTokens(world), 10);
+          yield* advance(2000);
+          assert.lengthOf(checkedTokens(world), 12);
+          // So does the window's focus, which checks only the unreachable.
+          yield* advance(4000);
+          yield* accounts.checkUnreachableAccounts;
+          assert.lengthOf(checkedTokens(world), 16);
+          yield* advance(2000);
+          assert.lengthOf(checkedTokens(world), 18);
+        }),
+      ).pipe(Effect.provideService(Random.Random, middleRandom));
+    }),
+  );
+
+  it.effect("runs no timer while no account is unreachable", () =>
+    Effect.gen(function* () {
+      const { world } = signedInWorld();
+      yield* run(world, () => advance(Duration.toMillis("1 hour")));
+      assert.lengthOf(checkedTokens(world), 2);
+    }),
+  );
+
+  it.effect("checks again only the unreachable: never a signed-in, wrong or signed-out one", () =>
+    Effect.gen(function* () {
+      const world = makeWorld();
+      const babbage: TestUser = {
+        id: "babbageUserId000000000000000000b",
+        name: "Charles",
+        email: "charles@test.invalid",
+      };
+      const hopper: TestUser = {
+        id: "hopperUserId0000000000000000000h",
+        name: "Grace Hopper",
+        email: "hopper@test.invalid",
+      };
+      // Ada's saved token answers for Babbage.
+      const wrongToken = world.server.addSession(babbage);
+      const graceToken = world.server.addSession(grace);
+      const babbageToken = world.server.addSession(babbage);
+      world.file.contents = JSON.stringify({
+        version: 1,
+        accounts: [
+          { ...ada, encryptedToken: sealForTest(wrongToken) },
+          { ...grace, encryptedToken: sealForTest(graceToken) },
+          { ...babbage, encryptedToken: sealForTest(babbageToken) },
+          { ...hopper, encryptedToken: null },
+        ],
+      });
+      failChecksOf(world, graceToken);
+      yield* run(world, (accounts) =>
+        Effect.gen(function* () {
+          assert.deepStrictEqual(
+            (yield* accounts.view).accounts.map((account) => account.status),
+            ["signed-out", "unreachable", "signed-in", "signed-out"],
+          );
+          // A minute at a time: each pause starts when the last check answers.
+          for (let minute = 0; minute < 10; minute += 1) {
+            yield* advance(Duration.toMillis("1 minute"));
+          }
+          // An outage meanwhile: had the signed-in one been checked, it would
+          // read unreachable now.
+          world.server.mode = "unavailable";
+          for (let minute = 0; minute < 10; minute += 1) {
+            yield* advance(Duration.toMillis("1 minute"));
+          }
+          assert.strictEqual(
+            (yield* accounts.view).accounts[2]?.status,
+            "signed-in",
+            "the signed-in account was not checked again",
+          );
+        }),
+      ).pipe(Effect.provideService(Random.Random, middleRandom));
+      const tokens = checkedTokens(world);
+      assert.sameMembers(tokens.slice(0, 3), [wrongToken, graceToken, babbageToken]);
+      assert.isAbove(tokens.length, 10);
+      assert.deepStrictEqual(
+        tokens.slice(3).filter((token) => token !== graceToken),
+        [],
+      );
+    }),
+  );
+
+  it.effect("a run with no server checks nothing, though its accounts read unreachable", () =>
+    Effect.gen(function* () {
+      const { world } = signedInWorld();
+      yield* run(
+        world,
+        (accounts) =>
+          Effect.gen(function* () {
+            yield* accounts.signOut(grace.id);
+            yield* advance(Duration.toMillis("1 hour"));
+          }),
+        { serverAddress: undefined },
+      );
+      assert.lengthOf(world.server.requests, 0);
+    }),
+  );
+});
+
 /** The user-data folder: one accounts file per storage folder, as `index.ts` joins them. */
 const makeUserData = () => {
   const files = new Map<string, MemoryFile>();
@@ -615,6 +830,43 @@ describe("Answers that arrive late", () => {
       }).pipe(Effect.provide(accountsLayer(world)));
       assert.strictEqual(view.accounts[0]?.status, "signed-out");
       assert.notInclude(world.file.contents ?? "", sealForTest(adaToken));
+    }),
+  );
+});
+
+describe("Whether an account still holds a token", () => {
+  it.effect("holds while it is checked again, and not after a new sign-in", () =>
+    Effect.gen(function* () {
+      const { world, adaToken } = signedInWorld();
+      const session = { accountId: ada.id, token: adaToken };
+      const [signedIn, whileChecking, afterNewSignIn] = yield* run(world, (accounts) =>
+        Effect.gen(function* () {
+          const atFirst = yield* accounts.holdsToken(session);
+          const check = holdRequests(world, "/api/me");
+          const checking = yield* Effect.forkChild(accounts.checkAccounts);
+          yield* waitForView((view) => view.accounts[0]?.status === "checking");
+          // Not `signed-in` now, but the token is still Ada's.
+          const duringCheck = yield* accounts.holdsToken(session);
+          check.release();
+          yield* Fiber.join(checking);
+          yield* accounts.completeSignIn(yield* signInAs(world, accounts, ada));
+          return [atFirst, duringCheck, yield* accounts.holdsToken(session)] as const;
+        }),
+      );
+      assert.isTrue(signedIn);
+      assert.isTrue(whileChecking);
+      assert.isFalse(afterNewSignIn);
+    }),
+  );
+
+  it.effect("does not hold a token that answered for someone else, though it is kept", () =>
+    Effect.gen(function* () {
+      const { world, token } = wrongAccountWorld();
+      const held = yield* run(world, (accounts) =>
+        accounts.holdsToken({ accountId: ada.id, token }),
+      );
+      assert.isFalse(held);
+      assert.include(world.file.contents ?? "", sealForTest(token));
     }),
   );
 });
@@ -886,4 +1138,61 @@ describe("afterFailedExchange", () => {
   ] as const)("%s", (_name, error, expired, notice, keepWaiting) => {
     assert.deepStrictEqual(afterFailedExchange(error, expired), { notice, keepWaiting });
   });
+});
+
+describe("The local cache of a sign-in", () => {
+  it.effect("is allowed after a 401 that read the store before the sign-in saved", () =>
+    Effect.gen(function* () {
+      // A cache that only records which accounts it may not build.
+      const forgotten = new Set<string>();
+      const cache = Layer.effect(
+        Cache,
+        Effect.gen(function* () {
+          const disabled = yield* Cache;
+          return Cache.of({
+            ...disabled,
+            forgetAccount: (accountId) => Effect.sync(() => forgotten.add(accountId)),
+            allowAccount: (accountId) => Effect.sync(() => forgotten.delete(accountId)),
+          });
+        }),
+      ).pipe(Layer.provide(Cache.disabled));
+      const world = makeWorld({ cache });
+      const oldToken = world.server.addSession(ada);
+      world.file.contents = JSON.stringify({
+        version: 1,
+        accounts: [{ ...ada, encryptedToken: sealForTest(oldToken) }],
+      });
+      const check = holdRequests(world, "/api/me", { count: 1 });
+      const exchange = holdRequests(world, "/api/auth/electron/token");
+      yield* Effect.gen(function* () {
+        const accounts = yield* Accounts;
+        yield* waitForView(() => check.held() === 1);
+        const signingIn = yield* Effect.forkChild(
+          accounts.completeSignIn(yield* signInAs(world, accounts, ada)),
+        );
+        yield* waitForView(() => exchange.held() === 1);
+        // The old session ends; its 401 drops the token and saves the
+        // file, which the disk holds up.
+        const disk = Promise.withResolvers<void>();
+        let writing = false;
+        world.file.beforeWrite = () => {
+          writing = true;
+          return disk.promise;
+        };
+        world.server.sessions.delete(oldToken);
+        check.release();
+        yield* waitForView(() => writing);
+        // Meanwhile the new sign-in is answered, and waits to save.
+        world.file.beforeWrite = undefined;
+        exchange.release();
+        yield* settle;
+        yield* settle;
+        disk.resolve();
+        yield* Fiber.join(signingIn);
+        yield* waitForView((view) => view.accounts[0]?.status === "signed-in");
+        yield* settle;
+      }).pipe(Effect.provide(accountsLayer(world)));
+      assert.isFalse(forgotten.has(ada.id));
+    }),
+  );
 });

@@ -1,0 +1,1434 @@
+import { assert, describe, it } from "@effect/vitest";
+import type { Channel, Message, WorkspaceView } from "@zeke/shared";
+import { DateTime, Effect, Layer, Logger } from "effect";
+import { TestClock } from "effect/testing";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach } from "vitest";
+import { Cache, describeCacheError } from "../src/main/cache/Cache.ts";
+import {
+  CacheFileUnusable,
+  cacheLayoutVersion,
+  classifyCacheFailure,
+  inTransaction,
+  openCacheDatabase,
+} from "../src/main/cache/cacheDatabase.ts";
+import { cacheFileName, prepareCacheFile } from "../src/main/cache/cacheFiles.ts";
+import { joinRun, type SequenceSpan, spanOfStretch } from "../src/main/cache/messageRuns.ts";
+import { countCachedRows, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+
+/**
+ * The local cache on real SQLite files in a temporary folder, as the app
+ * runs it: the file's layout and modes, rebuilding a file it cannot use,
+ * keeping accounts apart, every clean-up, the rule that a channel's cached
+ * messages never hold a gap, and authors.
+ */
+
+afterEach(removeCacheFolders);
+
+const ada = "adaUserId0000000000000000000000a";
+const grace = "graceUserId00000000000000000000g";
+const engine = "00000000-0000-4000-8000-000000000001";
+const compilers = "00000000-0000-4000-8000-000000000002";
+const generalId = "20000000-0000-4000-8000-000000000001";
+const designId = "20000000-0000-4000-8000-000000000002";
+const loungeId = "20000000-0000-4000-8000-000000000003";
+
+const workspace = (id: string, name: string): WorkspaceView => ({ id, name, role: "member" });
+
+const channel = (id: string, name: string): Channel => ({
+  _tag: "Channel",
+  id,
+  name,
+  visibility: "public",
+  isGeneral: name === "general",
+  isInChannel: true,
+  isCreator: false,
+  memberCount: 3,
+});
+
+const uuid = (prefix: number, sequence: number) =>
+  `${String(prefix).padStart(8, "0")}-0000-4000-8000-${String(sequence).padStart(12, "0")}`;
+
+/** Message `sequence` of `channelId`, by Grace unless `author` says otherwise. */
+const message = (
+  channelId: string,
+  sequence: number,
+  author: { readonly userId: string; readonly name: string } | null = {
+    userId: grace,
+    name: "Grace",
+  },
+): Message => ({
+  _tag: "Message",
+  id: uuid(3, sequence + Number(channelId.slice(-1)) * 1_000_000),
+  channelId,
+  sequence,
+  clientMessageId: uuid(4, sequence),
+  author: author === null ? null : { _tag: "Person", ...author, image: null },
+  text: `Message ${sequence} in ${channelId.slice(-1)}`,
+  createdAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 12, 0, 0) + sequence * 1000),
+});
+
+const range = (channelId: string, from: number, to: number) =>
+  Array.from({ length: to - from + 1 }, (_, index) => message(channelId, from + index));
+
+const keyOf = (channelId: string, accountId = ada, workspaceId = engine) => ({
+  accountId,
+  workspaceId,
+  channelId,
+});
+
+const sequencesOf = (messages: ReadonlyArray<Message>) =>
+  messages.map((candidate) => candidate.sequence);
+
+/**
+ * Runs `use` with the cache in `folder`, collecting what it logs.
+ * `maxPageCount` makes each file "full" at that many pages.
+ */
+const withCache = <A>(
+  folder: string,
+  use: (cache: Cache["Service"]) => Effect.Effect<A>,
+  logs: Array<string> = [],
+  maxPageCount?: number,
+) =>
+  Effect.gen(function* () {
+    return yield* use(yield* Cache);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Cache.layer({ folder, maxPageCount }),
+        Logger.layer([
+          Logger.make((options) => {
+            logs.push(JSON.stringify(Logger.formatStructured.log(options)));
+          }),
+        ]),
+      ),
+    ),
+    Effect.scoped,
+  );
+
+/** Ada's engine workspace with general and design, as the server listed them. */
+const seed = (cache: Cache["Service"]) =>
+  Effect.gen(function* () {
+    yield* cache.saveWorkspaces(ada, [
+      workspace(engine, "Analytical Engine"),
+      workspace(compilers, "Compilers"),
+    ]);
+    yield* cache.saveChannels(ada, engine, [
+      channel(generalId, "general"),
+      channel(designId, "design"),
+    ]);
+    yield* cache.saveChannels(ada, compilers, [channel(loungeId, "lounge")]);
+  });
+
+/** Opens an account's file directly, to look at what is on the disk. */
+const rawFile = (folder: string, accountId = ada) =>
+  new DatabaseSync(path.join(folder, cacheFileName(accountId)));
+
+const countRows = (folder: string, table: string) => countCachedRows(folder, ada, table);
+
+/**
+ * Waits, on the real clock, until `done` holds; fails after ten seconds.
+ * Tests that wait for background work run with `it.live`.
+ */
+const waitUntil = (done: () => boolean, what: string) =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      if (done()) {
+        return;
+      }
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 5)));
+    }
+    assert.fail(what);
+  });
+
+/**
+ * Waits until the background deletion of dropped messages has finished,
+ * including the checkpoint that follows it (the `-wal` file is empty).
+ */
+const waitForDroppedRuns = (folder: string) =>
+  waitUntil(() => {
+    if (countRows(folder, "dropped_runs") !== 0) {
+      return false;
+    }
+    const wal = path.join(folder, `${cacheFileName(ada)}-wal`);
+    return !existsSync(wal) || statSync(wal).size === 0;
+  }, "The dropped messages were never deleted.");
+
+/** Waits until the files moved aside to be deleted are gone. */
+const waitForFilesMovedAside = (folder: string) =>
+  waitUntil(
+    () => readdirSync(folder).every((name) => !name.endsWith(".deleted")),
+    "The files moved aside were never deleted.",
+  );
+
+describe("the cache file", () => {
+  it.effect("is created with the current layout, readable by this user only", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          // A read creates nothing.
+          assert.deepStrictEqual(yield* cache.workspaces(ada), []);
+          assert.isFalse(existsSync(path.join(folder, cacheFileName(ada))));
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 3));
+          const filePath = path.join(folder, cacheFileName(ada));
+          if (process.platform !== "win32") {
+            assert.strictEqual(statSync(folder).mode & 0o777, 0o700);
+            // The write-ahead log's files exist while the file is open.
+            for (const name of [filePath, `${filePath}-wal`, `${filePath}-shm`]) {
+              assert.strictEqual(statSync(name).mode & 0o777, 0o600, path.basename(name));
+            }
+          }
+        }),
+      );
+      const database = rawFile(folder);
+      assert.strictEqual(
+        database.prepare("PRAGMA user_version").get()?.["user_version"],
+        cacheLayoutVersion,
+      );
+      assert.strictEqual(database.prepare("PRAGMA journal_mode").get()?.["journal_mode"], "wal");
+      database.close();
+      // Named by a hash of the account id: safe on every file system.
+      assert.match(cacheFileName(ada), /^[0-9a-f]{32}\.sqlite$/);
+      assert.notStrictEqual(cacheFileName(ada), cacheFileName(grace));
+    }),
+  );
+
+  it.effect("is built again when it is not a database, newer, or not ours", () =>
+    Effect.gen(function* () {
+      const secret = "zq-distinctive-cached-text-55120";
+      for (const spoil of ["garbage", "newer", "not ours"] as const) {
+        const folder = makeCacheFolder();
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(keyOf(generalId), [
+              { ...message(generalId, 1), text: secret },
+            ]);
+          }),
+        );
+        const filePath = path.join(folder, cacheFileName(ada));
+        if (spoil === "garbage") {
+          for (const suffix of ["-wal", "-shm"]) {
+            rmSync(filePath + suffix, { force: true });
+          }
+          writeFileSync(filePath, `not a database ${"x".repeat(200)}`);
+        } else {
+          const database = rawFile(folder);
+          if (spoil === "newer") {
+            database.exec(`PRAGMA user_version = ${cacheLayoutVersion + 1}`);
+          } else {
+            database.exec("DROP TABLE messages; PRAGMA user_version = 0");
+          }
+          database.close();
+        }
+        const logs: Array<string> = [];
+        const after = yield* withCache(
+          folder,
+          (cache) =>
+            Effect.gen(function* () {
+              const before = yield* cache.workspaces(ada);
+              // Rebuilt and working: it saves and reads again.
+              yield* seed(cache);
+              yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 2));
+              return {
+                before,
+                messages: sequencesOf(yield* cache.newestMessages(keyOf(generalId), 50)),
+              };
+            }),
+          logs,
+        );
+        assert.deepStrictEqual(after.before, [], spoil);
+        assert.deepStrictEqual(after.messages, [1, 2], spoil);
+        assert.isTrue(
+          logs.some((line) => line.includes("The local cache could not be opened")),
+          spoil,
+        );
+        for (const line of logs) {
+          assert.notInclude(line, secret);
+          assert.notInclude(line, generalId);
+        }
+      }
+    }),
+  );
+
+  it.effect("is built again when a statement fails mid-run, without logging any value", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const secret = "zq-distinctive-cached-text-77031";
+      const logs: Array<string> = [];
+      const after = yield* withCache(
+        folder,
+        (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 2));
+            // Another hand breaks the open file under the cache.
+            const database = rawFile(folder);
+            database.exec("DROP TABLE messages");
+            database.close();
+            yield* cache.saveMessages(keyOf(generalId), [
+              { ...message(generalId, 3), text: secret },
+            ]);
+            // Empty, and working again.
+            const rebuilt = yield* cache.workspaces(ada);
+            yield* seed(cache);
+            yield* cache.saveMessages(keyOf(generalId), range(generalId, 7, 8));
+            return { rebuilt, messages: yield* cache.newestMessages(keyOf(generalId), 50) };
+          }),
+        logs,
+      );
+      assert.deepStrictEqual(after.rebuilt, []);
+      assert.deepStrictEqual(sequencesOf(after.messages), [7, 8]);
+      assert.isTrue(logs.some((line) => line.includes("The local cache failed")));
+      for (const line of logs) {
+        assert.notInclude(line, secret);
+        assert.notInclude(line, "INSERT");
+      }
+    }),
+  );
+});
+
+describe("keeping accounts apart", () => {
+  it.effect("keeps each account in its own file, and each server's folder its own", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const otherServer = makeCacheFolder();
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveWorkspaces(grace, [workspace(compilers, "Compilers")]);
+          assert.deepStrictEqual(
+            (yield* cache.workspaces(grace)).map((entry) => entry.id),
+            [compilers],
+          );
+          // Grace has no channels of Ada's workspace, and no messages.
+          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 2));
+          assert.deepStrictEqual(yield* cache.channels(grace, engine), []);
+          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(generalId, grace), 50), []);
+        }),
+      );
+      assert.deepStrictEqual(
+        readdirSync(folder).filter((name) => name.endsWith(".sqlite")).length,
+        2,
+      );
+      const elsewhere = yield* withCache(otherServer, (cache) => cache.workspaces(ada));
+      assert.deepStrictEqual(elsewhere, []);
+    }),
+  );
+});
+
+describe("cleaning up", () => {
+  it.live("forgets a channel, a workspace, and what a newer list leaves out", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 3));
+          yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
+          yield* cache.saveMessages(keyOf(loungeId, ada, compilers), range(loungeId, 1, 3));
+
+          yield* cache.forgetChannel(keyOf(designId));
+          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(designId), 50), []);
+          assert.deepStrictEqual(
+            (yield* cache.channels(ada, engine)).map((entry) => entry.name),
+            ["general"],
+          );
+          // A late page for the forgotten channel writes nothing.
+          yield* cache.saveMessages(keyOf(designId), range(designId, 4, 5));
+          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(designId), 50), []);
+
+          // A channel list without general drops its messages.
+          yield* cache.saveChannels(ada, engine, [channel(designId, "design")]);
+          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(generalId), 50), []);
+          // Back in the list, it starts afresh.
+          yield* cache.saveChannels(ada, engine, [channel(generalId, "general")]);
+          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(generalId), 50), []);
+
+          yield* cache.forgetWorkspace(ada, compilers);
+          assert.deepStrictEqual(yield* cache.channels(ada, compilers), []);
+          assert.deepStrictEqual(
+            yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50),
+            [],
+          );
+          // A channel list for a workspace that is gone writes nothing.
+          yield* cache.saveChannels(ada, compilers, [channel(loungeId, "lounge")]);
+          assert.deepStrictEqual(yield* cache.channels(ada, compilers), []);
+
+          // A workspace list without engine takes everything of it.
+          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 3));
+          yield* cache.saveWorkspaces(ada, []);
+          assert.deepStrictEqual(yield* cache.channels(ada, engine), []);
+          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(generalId), 50), []);
+          yield* waitForDroppedRuns(folder);
+        }),
+      );
+      // Deleted from the file, not only hidden, and nobody's name is left.
+      assert.strictEqual(countRows(folder, "messages"), 0);
+      assert.strictEqual(countRows(folder, "authors"), 0);
+    }),
+  );
+
+  it.live("deletes an account's file, and the files of accounts that are not kept", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 3));
+          yield* cache.saveWorkspaces(grace, [workspace(compilers, "Compilers")]);
+          yield* cache.saveWorkspaces("someone", [workspace(compilers, "Compilers")]);
+
+          yield* cache.forgetAccount(ada);
+          assert.deepStrictEqual(yield* cache.workspaces(ada), []);
+          assert.deepStrictEqual(yield* cache.newestMessages(keyOf(generalId), 50), []);
+          assert.isFalse(existsSync(path.join(folder, cacheFileName(ada))));
+
+          yield* cache.keepOnlyAccounts([grace]);
+          assert.deepStrictEqual(yield* cache.workspaces("someone"), []);
+          assert.strictEqual((yield* cache.workspaces(grace)).length, 1);
+          // Deleted in the background, after the calls have returned.
+          yield* waitForFilesMovedAside(folder);
+        }),
+      );
+      // Only Grace's file, with no side file or copy of anyone else's.
+      assert.deepStrictEqual(
+        readdirSync(folder).filter((name) => !name.startsWith(cacheFileName(grace))),
+        [],
+      );
+    }),
+  );
+
+  it.live("finishes, at the next start, deleting what a run dropped before it quit", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      // Dropped with the file closed straight after, so nothing was deleted yet.
+      const filePath = prepareCacheFile(folder, cacheFileName(ada));
+      const database = openCacheDatabase(filePath);
+      database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+      database.replaceChannels(engine, [channel(generalId, "general")]);
+      database.saveMessages(engine, generalId, range(generalId, 1, 2500));
+      database.forgetChannel(engine, generalId);
+      database.close();
+      assert.strictEqual(countRows(folder, "messages"), 2500);
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* cache.startDeletingDropped([ada]);
+          yield* waitForDroppedRuns(folder);
+        }),
+      );
+      assert.strictEqual(countRows(folder, "messages"), 0);
+    }),
+  );
+});
+
+describe("messages in the cache", () => {
+  it.effect("are read newest first a page at a time, and older pages before a sequence", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const [newest, older, none] = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 120));
+          return [
+            yield* cache.newestMessages(keyOf(generalId), 50),
+            yield* cache.messagesBefore(keyOf(generalId), 71, 50),
+            // Another workspace's key for the same channel finds nothing.
+            yield* cache.newestMessages(keyOf(generalId, ada, compilers), 50),
+          ] as const;
+        }),
+      );
+      assert.deepStrictEqual(
+        sequencesOf(newest),
+        range(generalId, 71, 120).map((m) => m.sequence),
+      );
+      assert.deepStrictEqual(
+        sequencesOf(older),
+        range(generalId, 21, 70).map((m) => m.sequence),
+      );
+      assert.deepStrictEqual(none, []);
+      // Read back exactly as saved, but for the author's picture.
+      assert.deepStrictEqual(newest[0], message(generalId, 71));
+    }),
+  );
+
+  it.effect("keep a channel only the person views out, and a stretch with a hole", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const [viewed, holed] = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          const viewedKey = keyOf("20000000-0000-4000-8000-000000000009");
+          yield* cache.saveMessages(viewedKey, range(viewedKey.channelId, 1, 3));
+          yield* cache.saveMessages(keyOf(generalId), [
+            message(generalId, 1),
+            message(generalId, 3),
+          ]);
+          return [
+            yield* cache.newestMessages(viewedKey, 50),
+            yield* cache.newestMessages(keyOf(generalId), 50),
+          ] as const;
+        }),
+      );
+      assert.deepStrictEqual(viewed, []);
+      assert.deepStrictEqual(holed, []);
+    }),
+  );
+
+  it.effect(
+    "are never read across a row deleted behind the cache's back: the file is rebuilt",
+    () =>
+      Effect.gen(function* () {
+        for (const read of ["newest", "before"] as const) {
+          const folder = makeCacheFolder();
+          const logs: Array<string> = [];
+          const seen = yield* withCache(
+            folder,
+            (cache) =>
+              Effect.gen(function* () {
+                yield* seed(cache);
+                yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 5));
+                // A run that ends before the bound is not a hole.
+                const pastTheEnd = sequencesOf(
+                  yield* cache.messagesBefore(keyOf(generalId), 10, 50),
+                );
+                const database = rawFile(folder);
+                database.exec("DELETE FROM messages WHERE sequence = 3");
+                database.close();
+                const page =
+                  read === "newest"
+                    ? yield* cache.newestMessages(keyOf(generalId), 50)
+                    : // Rows 1 and 2 have no hole among them, but do not reach 4.
+                      yield* cache.messagesBefore(keyOf(generalId), 4, 50);
+                return { pastTheEnd, page, after: yield* cache.workspaces(ada) };
+              }),
+            logs,
+          );
+          assert.deepStrictEqual(seen.pastTheEnd, [1, 2, 3, 4, 5], read);
+          assert.deepStrictEqual(seen.page, [], read);
+          // Built again from nothing.
+          assert.deepStrictEqual(seen.after, [], read);
+          assert.isTrue(
+            logs.some((line) => line.includes("The local cache failed")),
+            read,
+          );
+          for (const line of logs) {
+            assert.notInclude(line, "Message 1 in");
+            assert.notInclude(line, generalId);
+          }
+        }
+      }),
+  );
+
+  it.live("take each author's latest name, and forget authors no message names", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const names = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 2));
+          yield* cache.saveMessages(keyOf(designId), [
+            message(designId, 1, { userId: ada, name: "Ada" }),
+          ]);
+          // Grace renamed herself; the next page says so.
+          yield* cache.saveMessages(keyOf(generalId), [
+            message(generalId, 3, { userId: grace, name: "Grace Hopper" }),
+            message(generalId, 4, null),
+          ]);
+          return (yield* cache.newestMessages(keyOf(generalId), 50)).map(
+            (entry) => entry.author?.name ?? null,
+          );
+        }),
+      );
+      assert.deepStrictEqual(names, ["Grace Hopper", "Grace Hopper", "Grace Hopper", null]);
+      assert.strictEqual(countRows(folder, "authors"), 2);
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* cache.forgetChannel(keyOf(designId));
+          yield* waitForDroppedRuns(folder);
+        }),
+      );
+      assert.strictEqual(countRows(folder, "authors"), 1);
+    }),
+  );
+});
+
+/** A small deterministic random source, so a failure can be replayed. */
+const randomSource = (seedValue: number) => {
+  let state = seedValue;
+  return (below: number) => {
+    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return state % below;
+  };
+};
+
+describe("the no-gap rule", () => {
+  it("never leaves a run with a hole, whatever order pages arrive in", { timeout: 30_000 }, () => {
+    const folder = makeCacheFolder();
+    const filePath = prepareCacheFile(folder, cacheFileName(ada));
+    const database = openCacheDatabase(filePath);
+    database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+    for (let scenario = 0; scenario < 150; scenario += 1) {
+      const random = randomSource(scenario + 1);
+      // Each scenario has its own channel, so they cannot interfere.
+      const channelId = uuid(20, scenario);
+      database.replaceChannels(engine, [channel(channelId, `c${scenario}`)]);
+      // The run the cache must hold, kept by the rule alone.
+      let expected: SequenceSpan | undefined;
+      let latest = 1 + random(40);
+      for (let step = 0; step < 25; step += 1) {
+        // The channel moves on now and then.
+        latest += random(4) === 0 ? random(60) : 0;
+        const limit = 1 + random(12);
+        const kind = random(3);
+        const page: ReadonlyArray<Message> =
+          kind === 0
+            ? // The newest page.
+              range(channelId, Math.max(1, latest - limit + 1), latest)
+            : kind === 1
+              ? // A page after some sequence.
+                (() => {
+                  const after = random(latest + 1);
+                  return range(channelId, after + 1, Math.min(latest, after + limit));
+                })()
+              : // A page before some sequence.
+                (() => {
+                  const before = 1 + random(latest + 1);
+                  return range(channelId, Math.max(1, before - limit), before - 1);
+                })();
+        database.saveMessages(engine, channelId, page);
+        const span = spanOfStretch(sequencesOf(page));
+        if (span !== undefined) {
+          const change = joinRun(expected, span);
+          if (change === "replace" || expected === undefined) {
+            expected = span;
+          } else if (change === "merge") {
+            expected = {
+              first: Math.min(expected.first, span.first),
+              last: Math.max(expected.last, span.last),
+            };
+          }
+        }
+        const cached = database.newestMessages(engine, channelId, 10_000);
+        assert.deepStrictEqual(
+          sequencesOf(cached),
+          expected === undefined
+            ? []
+            : Array.from(
+                { length: expected.last - expected.first + 1 },
+                (_, index) => (expected?.first ?? 0) + index,
+              ),
+          `scenario ${scenario}, step ${step}`,
+        );
+        for (const entry of cached) {
+          assert.strictEqual(entry.text, message(channelId, entry.sequence).text);
+        }
+      }
+    }
+    database.close();
+  });
+
+  it("lets a stretch that leaves a gap after the run replace it, and drops one before it", () => {
+    const folder = makeCacheFolder();
+    const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
+    database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+    database.replaceChannels(engine, [channel(generalId, "general")]);
+    const run = () => sequencesOf(database.newestMessages(engine, generalId, 1000));
+    assert.strictEqual(
+      database.saveMessages(engine, generalId, range(generalId, 10, 12)),
+      "replaced",
+    );
+    assert.strictEqual(
+      database.saveMessages(engine, generalId, range(generalId, 13, 14)),
+      "merged",
+    );
+    assert.strictEqual(database.saveMessages(engine, generalId, range(generalId, 8, 9)), "merged");
+    assert.deepStrictEqual(run(), [8, 9, 10, 11, 12, 13, 14]);
+    assert.strictEqual(database.saveMessages(engine, generalId, range(generalId, 1, 6)), "ignored");
+    assert.strictEqual(
+      database.saveMessages(engine, generalId, range(generalId, 16, 17)),
+      "replaced",
+    );
+    assert.deepStrictEqual(run(), [16, 17]);
+    // The dropped run's messages wait to be deleted, and are never read.
+    assert.isTrue(database.hasDroppedRuns());
+    assert.isFalse(database.deleteDroppedChunk());
+    assert.isFalse(database.hasDroppedRuns());
+    assert.deepStrictEqual(run(), [16, 17]);
+    database.close();
+  });
+});
+
+describe("saving lists", () => {
+  it("updates rows in place and deletes only what a list leaves out", () => {
+    const folder = makeCacheFolder();
+    const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
+    database.replaceWorkspaces([workspace(engine, "Analytical Engine"), workspace(compilers, "C")]);
+    database.replaceChannels(engine, [channel(generalId, "general"), channel(designId, "design")]);
+    database.saveMessages(engine, generalId, range(generalId, 1, 3));
+    const rowIds = () => {
+      const raw = rawFile(folder);
+      try {
+        return {
+          workspaces: raw.prepare("SELECT workspace_id, rowid FROM workspaces").all(),
+          channels: raw.prepare("SELECT channel_id, rowid, run_id FROM channels").all(),
+        };
+      } finally {
+        raw.close();
+      }
+    };
+    const before = rowIds();
+    // The same lists again, one renamed: every row stays where it was.
+    database.replaceWorkspaces([workspace(engine, "Engine"), workspace(compilers, "C")]);
+    database.replaceChannels(engine, [channel(generalId, "general"), channel(designId, "ideas")]);
+    assert.deepStrictEqual(rowIds(), before);
+    assert.deepStrictEqual(
+      database.workspaces().map((entry) => entry.name),
+      ["Engine", "C"],
+    );
+    assert.deepStrictEqual(
+      database.channels(engine).map((entry) => entry.name),
+      ["general", "ideas"],
+    );
+    assert.deepStrictEqual(sequencesOf(database.newestMessages(engine, generalId, 50)), [1, 2, 3]);
+    // A list without one deletes that one only, and says so.
+    assert.isTrue(database.replaceChannels(engine, [channel(generalId, "general")]));
+    assert.isFalse(database.replaceChannels(engine, [channel(generalId, "general")]));
+    assert.isTrue(database.replaceWorkspaces([workspace(engine, "Engine")]));
+    assert.deepStrictEqual(
+      rowIds().channels.map((row) => row["channel_id"]),
+      [generalId],
+    );
+    database.close();
+  });
+
+  it("keeps a run when a send's answer would replace it", () => {
+    const folder = makeCacheFolder();
+    const database = openCacheDatabase(prepareCacheFile(folder, cacheFileName(ada)));
+    database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+    database.replaceChannels(engine, [channel(generalId, "general")]);
+    const keepRun = { keepRun: true };
+    // Into an empty run, a send's answer starts it.
+    assert.strictEqual(
+      database.saveMessages(engine, generalId, [message(generalId, 5)], keepRun),
+      "replaced",
+    );
+    assert.strictEqual(
+      database.saveMessages(engine, generalId, [message(generalId, 6)], keepRun),
+      "merged",
+    );
+    // Others posted 7 meanwhile: 8 alone would leave a gap, so it waits.
+    assert.strictEqual(
+      database.saveMessages(engine, generalId, [message(generalId, 8)], keepRun),
+      "kept-run",
+    );
+    assert.deepStrictEqual(sequencesOf(database.newestMessages(engine, generalId, 50)), [5, 6]);
+    assert.isFalse(database.hasDroppedRuns());
+    database.close();
+  });
+});
+
+/** Whether `marker` is in any file of the account's cache: the database, `-wal` or `-shm`. */
+const markerOnDisk = (folder: string, marker: string) =>
+  readdirSync(folder)
+    .filter((name) => name.startsWith(cacheFileName(ada)))
+    .some((name) => readFileSync(path.join(folder, name)).includes(marker));
+
+describe("what a clean-up leaves on the disk", () => {
+  it.live("leaves no deleted text in any file once the clean-up has finished", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const messageMarker = "zq-deleted-message-marker-80417";
+      const workspaceMarker = "zq-deleted-workspace-marker-80418";
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveWorkspaces(ada, [
+            workspace(engine, "Analytical Engine"),
+            workspace(compilers, "Compilers"),
+            workspace(uuid(1, 9), workspaceMarker),
+          ]);
+          yield* cache.saveMessages(
+            keyOf(loungeId, ada, compilers),
+            range(loungeId, 1, 1500).map((entry) => ({
+              ...entry,
+              text: `${messageMarker} ${entry.sequence}`,
+            })),
+          );
+          assert.isTrue(markerOnDisk(folder, messageMarker));
+          assert.isTrue(markerOnDisk(folder, workspaceMarker));
+
+          // A workspace with no messages: gone from every file at once.
+          yield* cache.saveWorkspaces(ada, [
+            workspace(engine, "Analytical Engine"),
+            workspace(compilers, "Compilers"),
+          ]);
+          assert.isFalse(markerOnDisk(folder, workspaceMarker));
+
+          // Messages: gone once the chunks are deleted, while the file is open.
+          yield* cache.forgetWorkspace(ada, compilers);
+          yield* waitForDroppedRuns(folder);
+          assert.isFalse(markerOnDisk(folder, messageMarker));
+        }),
+      );
+      assert.isFalse(markerOnDisk(folder, messageMarker));
+      assert.isFalse(markerOnDisk(folder, workspaceMarker));
+    }),
+  );
+});
+
+/** An error as `node:sqlite` throws it. */
+const sqliteError = (errcode: number, errstr: string) =>
+  Object.assign(new Error("a message that may hold values"), {
+    code: "ERR_SQLITE_ERROR",
+    errcode,
+    errstr,
+  });
+/** An error as Node's file system throws it. */
+const systemError = (code: string) =>
+  Object.assign(new Error(`${code}: a message with a path`), { code });
+
+describe("failures", () => {
+  it("are classified: the file is rebuilt only when it is unusable", () => {
+    const cases = [
+      [sqliteError(11, "database disk image is malformed"), "unusable"],
+      [sqliteError(26, "file is not a database"), "unusable"],
+      [sqliteError(1, "SQL logic error"), "unusable"],
+      [new CacheFileUnusable("unknown-layout"), "unusable"],
+      [new CacheFileUnusable("missing-step"), "unusable"],
+      [new CacheFileUnusable("unexpected-value"), "unusable"],
+      [new CacheFileUnusable("newer-layout"), "newer"],
+      [sqliteError(5, "database is locked"), "passing"],
+      // SQLITE_BUSY_SNAPSHOT: an extended code, with BUSY in its low byte.
+      [sqliteError(517, "database is locked"), "passing"],
+      [sqliteError(6, "database table is locked"), "passing"],
+      [sqliteError(13, "database or disk is full"), "passing"],
+      [sqliteError(10, "disk I/O error"), "passing"],
+      [sqliteError(14, "unable to open database file"), "passing"],
+      [systemError("ENOSPC"), "passing"],
+      [systemError("EACCES"), "passing"],
+      [new TypeError("anything else"), "passing"],
+    ] as const;
+    for (const [error, kind] of cases) {
+      assert.strictEqual(classifyCacheFailure(error), kind, describeCacheError(error));
+    }
+    // A log line names the failure, never its message.
+    assert.strictEqual(describeCacheError(systemError("ENOSPC")), "Error ENOSPC");
+    assert.strictEqual(
+      describeCacheError(sqliteError(13, "database or disk is full")),
+      "database or disk is full",
+    );
+    assert.strictEqual(
+      describeCacheError(Object.assign(new Error("x"), { code: "ERR_SOMETHING_LONG_HERE" })),
+      "Error",
+    );
+  });
+
+  it.effect("keeps the file while it is busy, logs once, and saves again after", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const logs: Array<string> = [];
+      const after = yield* withCache(
+        folder,
+        (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 2));
+            // Another connection holds the write lock past the busy timeout.
+            const other = rawFile(folder);
+            other.exec("BEGIN IMMEDIATE");
+            for (let page = 0; page < 3; page += 1) {
+              yield* cache.saveMessages(keyOf(generalId), range(generalId, 3 + page, 3 + page));
+            }
+            other.exec("ROLLBACK");
+            other.close();
+            // Kept, and working again.
+            const kept = sequencesOf(yield* cache.newestMessages(keyOf(generalId), 50));
+            yield* cache.saveMessages(keyOf(generalId), range(generalId, 3, 4));
+            return {
+              kept,
+              saved: sequencesOf(yield* cache.newestMessages(keyOf(generalId), 50)),
+            };
+          }),
+        logs,
+      );
+      assert.deepStrictEqual(after.kept, [1, 2]);
+      assert.deepStrictEqual(after.saved, [1, 2, 3, 4]);
+      const skipped = logs.filter((line) => line.includes("The local cache skipped a call"));
+      assert.strictEqual(skipped.length, 1);
+      assert.include(skipped[0] ?? "", "database is locked");
+      assert.isFalse(logs.some((line) => line.includes("built again")));
+    }),
+  );
+
+  it.effect("keeps what it cannot open for a passing reason, and tries again later", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      // Where the file should be stands a folder: SQLite cannot open it.
+      const filePath = path.join(folder, cacheFileName(ada));
+      mkdirSync(filePath, { recursive: true });
+      writeFileSync(path.join(filePath, "keep"), "kept");
+      const logs: Array<string> = [];
+      const found = yield* withCache(
+        folder,
+        (cache) =>
+          Effect.gen(function* () {
+            const first = yield* cache.workspaces(ada);
+            yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+            return first;
+          }),
+        logs,
+      );
+      assert.deepStrictEqual(found, []);
+      // The cache gave it the file's mode (0600); give it back a folder's to look inside.
+      chmodSync(filePath, 0o700);
+      assert.isTrue(existsSync(path.join(filePath, "keep")));
+      assert.strictEqual(
+        logs.filter((line) => line.includes("The local cache skipped a call")).length,
+        1,
+      );
+    }),
+  );
+});
+
+describe("an account deleted this run", () => {
+  it.live("gets no new file until it is allowed again", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const filePath = path.join(folder, cacheFileName(ada));
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.forgetAccount(ada);
+          // A late answer of a load sent before the sign-out.
+          yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+          yield* waitForFilesMovedAside(folder);
+          assert.isFalse(existsSync(filePath));
+          assert.deepStrictEqual(yield* cache.workspaces(ada), []);
+          // Signed in again: the cache works as before.
+          yield* cache.allowAccount(ada);
+          yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+          assert.strictEqual((yield* cache.workspaces(ada)).length, 1);
+        }),
+      );
+    }),
+  );
+
+  it.live("is never opened while its file cannot be moved aside, and is moved later", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const filePath = path.join(folder, cacheFileName(ada));
+      const logs: Array<string> = [];
+      const seen = yield* withCache(
+        folder,
+        (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            // A folder this user cannot write to: renaming the file fails.
+            chmodSync(folder, 0o500);
+            yield* cache.forgetAccount(ada);
+            assert.isTrue(existsSync(filePath));
+            // A late read, and a late write, do not reopen the old file.
+            const late = yield* cache.workspaces(ada);
+            yield* cache.saveWorkspaces(ada, [workspace(uuid(1, 9), "Late")]);
+            // Signed in again while the old file is still there: not used yet.
+            yield* cache.allowAccount(ada);
+            yield* cache.saveWorkspaces(ada, [workspace(uuid(1, 9), "Late")]);
+            const afterSignIn = yield* cache.workspaces(ada);
+            chmodSync(folder, 0o700);
+            // The timer moves it aside and it is deleted, with no other call.
+            yield* waitUntil(
+              () =>
+                !existsSync(filePath) &&
+                readdirSync(folder).every((name) => !name.endsWith(".deleted")),
+              "The forgotten file was never moved aside.",
+            );
+            // Allowed now: a new file, with nothing of the old one.
+            yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+            return { late, afterSignIn, now: yield* cache.workspaces(ada) };
+          }).pipe(Effect.ensuring(Effect.sync(() => chmodSync(folder, 0o700)))),
+        logs,
+      );
+      assert.deepStrictEqual(seen.late, []);
+      assert.deepStrictEqual(seen.afterSignIn, []);
+      assert.deepStrictEqual(
+        seen.now.map((entry) => entry.name),
+        ["Analytical Engine"],
+      );
+      assert.isTrue(logs.some((line) => line.includes("could not delete an account's file")));
+    }),
+  );
+});
+
+describe("keeping only the channels the server listed", () => {
+  it.live("takes the others away, unless a channel list was saved since", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const result = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
+          // A list saved after the request went out (a channel just
+          // joined) wins over the answer.
+          const stale = yield* cache.channelSaves(ada, engine);
+          yield* cache.saveChannels(ada, engine, [
+            channel(generalId, "general"),
+            channel(designId, "design"),
+          ]);
+          yield* cache.keepOnlyChannels(ada, engine, [generalId], stale);
+          const afterStale = (yield* cache.channels(ada, engine)).map((entry) => entry.name);
+          // An answer with no list saved since is the truth.
+          yield* cache.keepOnlyChannels(
+            ada,
+            engine,
+            [generalId],
+            yield* cache.channelSaves(ada, engine),
+          );
+          yield* waitForDroppedRuns(folder);
+          return {
+            afterStale,
+            channels: (yield* cache.channels(ada, engine)).map((entry) => entry.name),
+            design: yield* cache.newestMessages(keyOf(designId), 50),
+            // Another workspace is not touched.
+            lounge: (yield* cache.channels(ada, compilers)).map((entry) => entry.name),
+          };
+        }),
+      );
+      assert.deepStrictEqual(result.afterStale, ["general", "design"]);
+      assert.deepStrictEqual(result.channels, ["general"]);
+      assert.deepStrictEqual(result.design, []);
+      assert.deepStrictEqual(result.lounge, ["lounge"]);
+      assert.strictEqual(countRows(folder, "messages"), 0);
+    }),
+  );
+});
+
+/** Messages long enough to fill a small file quickly. */
+const longMessages = (channelId: string, from: number, to: number) =>
+  range(channelId, from, to).map((entry) => ({ ...entry, text: "y".repeat(4000) }));
+
+/** Whether any log line says the file was, or is being, built again. */
+const rebuiltIn = (logs: ReadonlyArray<string>) =>
+  logs.some((line) => line.includes("built again") || line.includes("could not be built"));
+
+describe("a full disk", () => {
+  it("is reported as a passing failure, not as a damaged file", () => {
+    const folder = makeCacheFolder();
+    const filePath = prepareCacheFile(folder, cacheFileName(ada));
+    // The first open cannot even build the tables.
+    let firstOpen: unknown;
+    try {
+      openCacheDatabase(filePath, { maxPageCount: 1 }).close();
+    } catch (error) {
+      firstOpen = error;
+    }
+    assert.strictEqual(describeCacheError(firstOpen), "database or disk is full");
+    assert.strictEqual(classifyCacheFailure(firstOpen), "passing");
+
+    // A transaction that fills the file: SQLite rolls it back itself.
+    const database = openCacheDatabase(filePath, { maxPageCount: 30 });
+    database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
+    database.replaceChannels(engine, [channel(generalId, "general")]);
+    let full: unknown;
+    try {
+      database.saveMessages(engine, generalId, longMessages(generalId, 1, 200));
+    } catch (error) {
+      full = error;
+    }
+    assert.strictEqual(describeCacheError(full), "database or disk is full");
+    assert.strictEqual(classifyCacheFailure(full), "passing");
+    // Still usable, and nothing of the failed transaction is in it.
+    assert.deepStrictEqual(database.newestMessages(engine, generalId, 50), []);
+    assert.strictEqual(database.workspaces().length, 1);
+    database.close();
+  });
+
+  it.effect("skips the call and keeps the file, on the first open and later", () =>
+    Effect.gen(function* () {
+      const empty = makeCacheFolder();
+      const firstLogs: Array<string> = [];
+      yield* withCache(
+        empty,
+        (cache) => cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]),
+        firstLogs,
+        1,
+      );
+      assert.isFalse(rebuiltIn(firstLogs), firstLogs.join("\n"));
+      assert.isTrue(firstLogs.some((line) => line.includes("database or disk is full")));
+      assert.isTrue(existsSync(path.join(empty, cacheFileName(ada))));
+
+      const folder = makeCacheFolder();
+      yield* withCache(folder, seed);
+      const logs: Array<string> = [];
+      const after = yield* withCache(
+        folder,
+        (cache) =>
+          Effect.gen(function* () {
+            yield* cache.saveMessages(keyOf(generalId), longMessages(generalId, 1, 200));
+            return (yield* cache.channels(ada, engine)).map((entry) => entry.name);
+          }),
+        logs,
+        30,
+      );
+      assert.isFalse(rebuiltIn(logs), logs.join("\n"));
+      assert.isTrue(logs.some((line) => line.includes("database or disk is full")));
+      // The file and what it held are still there.
+      assert.deepStrictEqual(after, ["general", "design"]);
+      assert.strictEqual(countRows(folder, "workspaces"), 2);
+    }),
+  );
+});
+
+describe("a removal that cannot be done at once", () => {
+  it.live("hides what it removes, and is done once the file can be written again", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const seen = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
+          yield* cache.saveMessages(keyOf(loungeId, ada, compilers), range(loungeId, 1, 3));
+          // Another connection holds the write lock: removals are skipped.
+          const other = rawFile(folder);
+          other.exec("BEGIN IMMEDIATE");
+          yield* cache.forgetChannel(keyOf(designId));
+          yield* cache.forgetWorkspace(ada, compilers);
+          const whileLocked = {
+            design: yield* cache.newestMessages(keyOf(designId), 50),
+            channels: (yield* cache.channels(ada, engine)).map((entry) => entry.name),
+            workspaces: (yield* cache.workspaces(ada)).map((entry) => entry.name),
+            lounge: yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50),
+            // Still in the file.
+            rowsLeft: other.prepare("SELECT count(*) AS count FROM channels").get()?.["count"],
+          };
+          other.exec("ROLLBACK");
+          other.close();
+          // The timer does them, with no other call needed.
+          yield* waitUntil(
+            () => countRows(folder, "channels") === 1,
+            "The pending removals were never done.",
+          );
+          return whileLocked;
+        }),
+      );
+      assert.deepStrictEqual(seen.design, []);
+      assert.deepStrictEqual(seen.channels, ["general"]);
+      assert.deepStrictEqual(seen.workspaces, ["Analytical Engine"]);
+      assert.deepStrictEqual(seen.lounge, []);
+      assert.strictEqual(seen.rowsLeft, 3);
+      assert.strictEqual(countRows(folder, "workspaces"), 1);
+    }),
+  );
+
+  it.live(
+    "takes away what a skipped workspace list leaves out, at once and on the disk later",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const seen = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(keyOf(loungeId, ada, compilers), range(loungeId, 1, 3));
+            // Another connection holds the write lock: the list save is skipped.
+            const other = rawFile(folder);
+            other.exec("BEGIN IMMEDIATE");
+            yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+            const whileLocked = {
+              workspaces: (yield* cache.workspaces(ada)).map((entry) => entry.name),
+              channels: (yield* cache.channels(ada, compilers)).map((entry) => entry.name),
+              lounge: yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50),
+              rowsLeft: other.prepare("SELECT count(*) AS count FROM workspaces").get()?.["count"],
+            };
+            other.exec("ROLLBACK");
+            other.close();
+            // The timer removes it once the file can be written again.
+            yield* waitUntil(
+              () => countRows(folder, "workspaces") === 1,
+              "The workspace the list left out was never removed.",
+            );
+            return whileLocked;
+          }),
+        );
+        assert.deepStrictEqual(seen.workspaces, ["Analytical Engine"]);
+        assert.deepStrictEqual(seen.channels, []);
+        assert.deepStrictEqual(seen.lounge, []);
+        assert.strictEqual(seen.rowsLeft, 2);
+        assert.strictEqual(countRows(folder, "channels"), 2);
+      }),
+  );
+
+  it.live("takes away what a skipped channel list leaves out, at once and on the disk later", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const seen = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
+          const other = rawFile(folder);
+          other.exec("BEGIN IMMEDIATE");
+          yield* cache.saveChannels(ada, engine, [channel(generalId, "general")]);
+          const whileLocked = {
+            channels: (yield* cache.channels(ada, engine)).map((entry) => entry.name),
+            design: yield* cache.newestMessages(keyOf(designId), 50),
+            rowsLeft: other.prepare("SELECT count(*) AS count FROM channels").get()?.["count"],
+          };
+          other.exec("ROLLBACK");
+          other.close();
+          yield* waitUntil(
+            () => countRows(folder, "channels") === 2,
+            "The channel the list left out was never removed.",
+          );
+          // A later list that names it again brings it back.
+          yield* cache.saveChannels(ada, engine, [
+            channel(generalId, "general"),
+            channel(designId, "design"),
+          ]);
+          return {
+            ...whileLocked,
+            again: (yield* cache.channels(ada, engine)).map((entry) => entry.name),
+          };
+        }),
+      );
+      assert.deepStrictEqual(seen.channels, ["general"]);
+      assert.deepStrictEqual(seen.design, []);
+      assert.strictEqual(seen.rowsLeft, 3);
+      assert.deepStrictEqual(seen.again, ["general", "design"]);
+    }),
+  );
+
+  it.effect("is cancelled, history kept, by a list that names what it removes", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const seen = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
+          yield* cache.saveMessages(keyOf(loungeId, ada, compilers), range(loungeId, 1, 3));
+          // Another connection holds the write lock: the removals stay pending.
+          const other = rawFile(folder);
+          other.exec("BEGIN IMMEDIATE");
+          yield* cache.forgetWorkspace(ada, compilers);
+          other.exec("ROLLBACK");
+          // The person was added back: the next list names the workspace.
+          yield* cache.saveWorkspaces(ada, [
+            workspace(engine, "Analytical Engine"),
+            workspace(compilers, "Compilers"),
+          ]);
+          other.exec("BEGIN IMMEDIATE");
+          yield* cache.forgetChannel(keyOf(designId));
+          other.exec("ROLLBACK");
+          other.close();
+          // Likewise for a channel and its workspace's next channel list.
+          yield* cache.saveChannels(ada, engine, [
+            channel(generalId, "general"),
+            channel(designId, "design"),
+          ]);
+          return {
+            lounge: sequencesOf(yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50)),
+            design: sequencesOf(yield* cache.newestMessages(keyOf(designId), 50)),
+          };
+        }),
+      );
+      assert.deepStrictEqual(seen.lounge, [1, 2, 3]);
+      assert.deepStrictEqual(seen.design, [1, 2, 3]);
+      assert.strictEqual(countRows(folder, "dropped_runs"), 0);
+    }),
+  );
+
+  it.live("truncates the log once a reader no longer holds it up", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const marker = "zq-pending-checkpoint-marker-61823";
+      const wal = path.join(folder, `${cacheFileName(ada)}-wal`);
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveWorkspaces(ada, [
+            workspace(engine, "Analytical Engine"),
+            workspace(compilers, "Compilers"),
+            // No channels, so no messages wait to be deleted: the log is
+            // truncated right after the removal, not by the deletion job.
+            workspace(uuid(1, 9), marker),
+          ]);
+          // A reader keeps the log from being truncated.
+          const reader = rawFile(folder);
+          reader.exec("BEGIN");
+          reader.prepare("SELECT count(*) AS count FROM workspaces").get();
+          yield* cache.forgetWorkspace(ada, uuid(1, 9));
+          assert.isAbove(statSync(wal).size, 0);
+          assert.isTrue(markerOnDisk(folder, marker));
+          reader.exec("COMMIT");
+          reader.close();
+          yield* waitUntil(
+            () => statSync(wal).size === 0,
+            "The write-ahead log was never truncated.",
+          );
+          assert.isFalse(markerOnDisk(folder, marker));
+        }),
+      );
+    }),
+  );
+
+  it.live("deletes the messages of a removal the timer did, with no other call", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const marker = "zq-timer-removal-marker-27154";
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(
+            keyOf(designId),
+            range(designId, 1, 5).map((entry) => ({
+              ...entry,
+              text: `${marker} ${entry.sequence}`,
+            })),
+          );
+          const other = rawFile(folder);
+          other.exec("BEGIN IMMEDIATE");
+          yield* cache.forgetChannel(keyOf(designId));
+          other.exec("ROLLBACK");
+          other.close();
+          // Only the timer runs from here: it removes the channel, and the
+          // messages of its run must be deleted and the log truncated.
+          yield* waitUntil(
+            () =>
+              countRows(folder, "messages") === 0 &&
+              countRows(folder, "dropped_runs") === 0 &&
+              !markerOnDisk(folder, marker),
+            "The removed channel's messages were left on the disk.",
+          );
+        }),
+      );
+    }),
+  );
+
+  it.live("starts deleting dropped messages again after a chunk fails for a passing reason", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const marker = "zq-failed-chunk-marker-55310";
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(
+            keyOf(designId),
+            range(designId, 1, 5).map((entry) => ({
+              ...entry,
+              text: `${marker} ${entry.sequence}`,
+            })),
+          );
+        }),
+      );
+      // A run dropped by an earlier run of the app, not deleted before it quit.
+      const earlier = openCacheDatabase(path.join(folder, cacheFileName(ada)));
+      earlier.forgetChannel(engine, designId);
+      earlier.close();
+      const logs: Array<string> = [];
+      yield* withCache(
+        folder,
+        (cache) =>
+          Effect.gen(function* () {
+            // Another connection holds the write lock: the first chunk fails.
+            const other = rawFile(folder);
+            other.exec("BEGIN IMMEDIATE");
+            yield* cache.startDeletingDropped([ada]);
+            yield* waitUntil(
+              () => logs.some((line) => line.includes("The local cache skipped a call")),
+              "The first chunk never failed.",
+            );
+            other.exec("ROLLBACK");
+            other.close();
+            yield* waitUntil(
+              () =>
+                countRows(folder, "messages") === 0 &&
+                countRows(folder, "dropped_runs") === 0 &&
+                !markerOnDisk(folder, marker),
+              "The dropped messages were never deleted after the failed chunk.",
+            );
+          }),
+        logs,
+      );
+    }),
+  );
+});
+
+describe("a transaction whose rollback fails", () => {
+  it("closes the connection, so the next call opens the file again cleanly", () => {
+    const folder = makeCacheFolder();
+    const database = new DatabaseSync(prepareCacheFile(folder, cacheFileName(ada)));
+    const exec = database.exec.bind(database);
+    // Only the rollback fails.
+    database.exec = (sql: string) => {
+      if (sql === "ROLLBACK") {
+        throw sqliteError(10, "disk I/O error");
+      }
+      exec(sql);
+    };
+    const failure = sqliteError(13, "database or disk is full");
+    let thrown: unknown;
+    try {
+      inTransaction(database, () => {
+        throw failure;
+      });
+    } catch (error) {
+      thrown = error;
+    }
+    // The real error, not the rollback's, and no transaction left open.
+    assert.strictEqual(thrown, failure);
+    assert.isFalse(database.isOpen);
+  });
+});
+
+describe("a file that cannot be built again", () => {
+  it.effect("is tried again only after a pause, and logged once meanwhile", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const filePath = path.join(folder, cacheFileName(ada));
+      const spoil = () => writeFileSync(filePath, `not a database ${"x".repeat(200)}`);
+      mkdirSync(folder, { recursive: true });
+      spoil();
+      // A folder where the index file goes: deleting the damaged file fails.
+      mkdirSync(`${filePath}-shm`);
+      writeFileSync(path.join(`${filePath}-shm`, "keep"), "kept");
+      const logs: Array<string> = [];
+      const opened = (count: number) =>
+        logs.filter((line) => line.includes("could not be opened")).length === count;
+      yield* withCache(
+        folder,
+        (cache) =>
+          Effect.gen(function* () {
+            yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+            assert.isTrue(opened(1), logs.join("\n"));
+            // The damaged file is still there for the next calls.
+            spoil();
+            yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+            yield* cache.workspaces(ada);
+            assert.isTrue(opened(1), logs.join("\n"));
+            yield* TestClock.adjust("61 seconds");
+            yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+            assert.isTrue(opened(2), logs.join("\n"));
+          }),
+        logs,
+      );
+      // The cache gave it the file's mode (0600); give it back a folder's to clean up.
+      chmodSync(`${filePath}-shm`, 0o700);
+      assert.strictEqual(
+        logs.filter((line) => line.includes("The local cache skipped a call")).length,
+        2,
+      );
+    }),
+  );
+});

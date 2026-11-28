@@ -30,6 +30,7 @@ const engine = {
   workspaceId: "00000000-0000-4000-8000-000000000001",
   workspaceName: "Analytical Engine",
   token: "token-1",
+  accountChecking: false,
 };
 
 const channel = (name: string, extra: Partial<Channel> = {}): Channel => ({
@@ -56,13 +57,13 @@ const person = (userId: string): ChannelMember => ({
 
 /** The state after `engine`'s list loaded with `channels`. */
 const loadedWith = (channels: ReadonlyArray<Channel>, remembered = noChannels([]).remembered) => {
-  const [started, loading] = followSelection(noChannels(remembered), engine);
+  const [started, loading] = followSelection(noChannels(remembered), engine, []);
   return finishLoad(loading, started?.load ?? 0, { kind: "loaded", list: channels });
 };
 
 describe("followSelection", () => {
   it("starts a load for a newly selected workspace, and none without a token", () => {
-    const [started, state] = followSelection(noChannels([]), engine);
+    const [started, state] = followSelection(noChannels([]), engine, []);
     expect(started).toEqual({
       accountId: "ada",
       workspaceId: engine.workspaceId,
@@ -71,15 +72,19 @@ describe("followSelection", () => {
     });
     expect(state.status).toBe("loading");
 
-    const [none, unconfirmed] = followSelection(noChannels([]), { ...engine, token: undefined });
+    const [none, unconfirmed] = followSelection(
+      noChannels([]),
+      { ...engine, token: undefined },
+      [],
+    );
     expect(none).toBeUndefined();
     expect(unconfirmed.status).toBe("unreachable");
   });
 
   it("drops a late answer after the selection moved on, and keeps what is remembered", () => {
     const remembered = [{ accountId: "ada", workspaceId: "other", channelId: "id-x" }];
-    const [first, loading] = followSelection(noChannels(remembered), engine);
-    const [, other] = followSelection(loading, { ...engine, workspaceId: "other" });
+    const [first, loading] = followSelection(noChannels(remembered), engine, []);
+    const [, other] = followSelection(loading, { ...engine, workspaceId: "other" }, []);
     const late = finishLoad(other, first?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
@@ -88,9 +93,27 @@ describe("followSelection", () => {
     expect(other.remembered).toEqual(remembered);
   });
 
+  it("starts another workspace from its cached channels, loading while the account is checked", () => {
+    const cached = [channel("general"), channel("design")];
+    const offline = { ...engine, token: undefined, accountChecking: true };
+    const [none, checking] = followSelection(noChannels([]), offline, cached);
+    expect(none).toBeUndefined();
+    expect(checking.status).toBe("loading");
+    expect(checking.channels).toEqual(cached);
+    expect(channelOnScreen(checking)?.channelId).toBe("id-general");
+    // The check failed: the same channels, now unreachable.
+    const [, unreachable] = followSelection(checking, { ...offline, accountChecking: false }, []);
+    expect(unreachable.status).toBe("unreachable");
+    expect(unreachable.channels).toEqual(cached);
+    // Confirmed: a load starts and the cached channels stay until it answers.
+    const [started, loading] = followSelection(unreachable, engine, []);
+    expect(started?.token).toBe("token-1");
+    expect(loading.channels).toEqual(cached);
+  });
+
   it("starts from empty lists and no notice for another workspace", () => {
     const state = { ...loadedWith([channel("general")]), notice: "Something" };
-    const [, other] = followSelection(state, { ...engine, workspaceId: "other" });
+    const [, other] = followSelection(state, { ...engine, workspaceId: "other" }, []);
     expect(other.channels).toEqual([]);
     expect(other.notice).toBeNull();
   });
@@ -99,7 +122,7 @@ describe("followSelection", () => {
 describe("finishLoad", () => {
   it("keeps the list it had when a load fails", () => {
     const state = loadedWith([channel("general")]);
-    const [started, reloading] = followSelection(state, { ...engine, token: "token-2" });
+    const [started, reloading] = followSelection(state, { ...engine, token: "token-2" }, []);
     const failed = finishLoad(reloading, started?.load ?? 0, { kind: "failed" });
     expect(failed.status).toBe("unreachable");
     expect(failed.channels).toEqual([channel("general")]);
@@ -142,7 +165,7 @@ describe("selectedChannelId", () => {
       [channel("general"), channel("design")],
       [{ accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-design" }],
     );
-    expect(selectedChannelId(removeChannel(state, "id-design"))).toBe("id-general");
+    expect(selectedChannelId(removeChannel(state, "id-design")[1])).toBe("id-general");
   });
 });
 
@@ -218,32 +241,51 @@ describe("the lists", () => {
     expect(loaded.channels.map((candidate) => candidate.name)).toEqual(["general", "lounge"]);
   });
 
-  it("drops a list load that started before a channel was found gone, unless it is the first", () => {
+  it("drops a list load that started before a channel was found gone, and sends a new one", () => {
     const state = loadedWith([channel("general"), channel("plans")]);
     const [refresh, refreshing] = startLoad(state);
-    const gone = removeChannel(refreshing, "id-plans");
+    const [, gone] = removeChannel(refreshing, "id-plans");
     const late = finishLoad(gone, refresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general"), channel("plans")],
     });
     expect(late.channels.map((candidate) => candidate.name)).toEqual(["general"]);
+    // No load out, no new one.
+    const [none] = removeChannel(state, "id-plans");
+    expect(none).toBeUndefined();
+  });
 
-    const [first, loading] = followSelection(noChannels([]), engine);
-    const firstAnswer = finishLoad(removeChannel(loading, "id-plans"), first?.load ?? 0, {
+  it("does not let the first load of a workspace opened from the cache bring a gone channel back", () => {
+    // Opened from the cache: the list is loading, and its first load is
+    // out. That load was answered just before the person lost "plans",
+    // which a messages call then finds gone.
+    const cached = [channel("general"), channel("plans")];
+    const [first, loading] = followSelection(noChannels([]), engine, cached);
+    expect(loading.status).toBe("loading");
+    const [fresh, gone] = removeChannel(loading, "id-plans");
+    const stale = finishLoad(gone, first?.load ?? 0, { kind: "loaded", list: cached });
+    expect(stale.channels.map((candidate) => candidate.name)).toEqual(["general"]);
+    expect(stale.status).toBe("loading");
+    // The new load, sent after the refusal, marks the list loaded.
+    expect(fresh).toBeDefined();
+    const answer = finishLoad(stale, fresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
     });
-    expect(firstAnswer.status).toBe("loaded");
+    expect(answer.status).toBe("loaded");
+    expect(answer.channels.map((candidate) => candidate.name)).toEqual(["general"]);
   });
 
-  it("keeps a list load out after a failed one when a channel is found gone", () => {
+  it("sends a new list load after a failed one when a channel is found gone", () => {
     const state = loadedWith([channel("general"), channel("plans")]);
     const [failedLoad, failing] = startLoad(state);
     const failed = finishLoad(failing, failedLoad?.load ?? 0, { kind: "failed" });
     expect(failed.status).toBe("unreachable");
     // "Try again" starts a load, and a channel is found gone while it is out.
     const [retry, retrying] = startLoad(failed);
-    const answer = finishLoad(removeChannel(retrying, "id-plans"), retry?.load ?? 0, {
+    const [fresh, gone] = removeChannel(retrying, "id-plans");
+    expect(finishLoad(gone, retry?.load ?? 0, { kind: "loaded", list: [] })).toBe(gone);
+    const answer = finishLoad(gone, fresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
     });
@@ -323,6 +365,7 @@ describe("viewing a channel without joining it", () => {
       workspaceId: engine.workspaceId,
       channelId: "id-lounge",
       token: "token-1",
+      accountChecking: false,
     });
   });
 
@@ -351,15 +394,15 @@ describe("viewing a channel without joining it", () => {
     });
     expect(chosen.viewedChannel).toBeNull();
     expect(selectedChannelId(chosen)).toBe("id-design");
-    const [, other] = followSelection(state, { ...engine, workspaceId: "other" });
+    const [, other] = followSelection(state, { ...engine, workspaceId: "other" }, []);
     expect(other.viewedChannel).toBeNull();
     // The same workspace with a new token keeps it.
-    const [, reloading] = followSelection(state, { ...engine, token: "token-2" });
+    const [, reloading] = followSelection(state, { ...engine, token: "token-2" }, []);
     expect(selectedChannelId(reloading)).toBe("id-lounge");
   });
 
   it("stops when the channel is found gone, or Browse no longer lists it", () => {
-    const gone = removeChannel(viewingLounge(), "id-lounge");
+    const [, gone] = removeChannel(viewingLounge(), "id-lounge");
     expect(gone.viewedChannel).toBeNull();
     expect(selectedChannelId(gone)).toBe("id-general");
     const unlisted = browsing(viewingLounge(), [channel("general")]);

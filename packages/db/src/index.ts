@@ -68,6 +68,8 @@ export {
 export {
   type ChannelMessage,
   type ChannelMessagePage,
+  type ChannelSequenceOfMember,
+  listChannelSequences,
   listMessagesAfter,
   listMessagesBefore,
   sendMessage,

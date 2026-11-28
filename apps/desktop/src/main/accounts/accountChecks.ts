@@ -1,4 +1,5 @@
 import type { AccountStatus } from "@zeke/shared";
+import { Duration } from "effect";
 
 /**
  * What the server last said about each session token the app holds, keyed
@@ -17,6 +18,9 @@ import type { AccountStatus } from "@zeke/shared";
  * - `wrong-account` (the token answered for someone else) sticks for the
  *   rest of the run, whatever answers later: such a token is never checked
  *   again or sent anywhere.
+ * - While a token is `unreachable`, `Accounts` checks it again by itself
+ *   after `recheckPause`, which grows with each try, so an app left open
+ *   through an outage comes back without a click.
  */
 
 export type TokenCheck =
@@ -114,4 +118,35 @@ export const statusOf = (
     return hasServer ? "checking" : "unreachable";
   }
   return entry.status === "wrong-account" ? "signed-out" : entry.status;
+};
+
+/** Whether the server could not be reached at the token's last check. */
+export const isUnreachable = (checks: AccountChecks, token: string) =>
+  checks.byToken.get(token)?.status === "unreachable";
+
+/** Whether a check of the token is still waiting for its answer. */
+export const isChecking = (checks: AccountChecks, token: string) =>
+  checks.byToken.get(token)?.status === "checking";
+
+/** The pause before the first check again of an unreachable account. */
+export const firstRecheckPause = Duration.seconds(2);
+/** The longest pause, reached after five tries (2, 4, 8, 16, 32, 60 seconds). */
+export const longestRecheckPause = Duration.seconds(60);
+/**
+ * How far a pause may stray either way, as a share of it, so that copies
+ * of the app that lost the same server do not all come back at once.
+ */
+export const recheckJitter = 0.2;
+
+/**
+ * The pause before check again number `attempt` (from 0): the first pause
+ * doubled each time up to the longest, then moved by up to `recheckJitter`
+ * of itself either way. `random` is in [0, 1).
+ */
+export const recheckPause = (attempt: number, random: number): Duration.Duration => {
+  const first = Duration.toMillis(firstRecheckPause);
+  const longest = Duration.toMillis(longestRecheckPause);
+  // `attempt` is capped before the power, so a long outage cannot overflow it.
+  const doubled = Math.min(first * 2 ** Math.min(attempt, 30), longest);
+  return Duration.millis(Math.round(doubled * (1 + recheckJitter * (2 * random - 1))));
 };

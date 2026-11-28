@@ -20,6 +20,7 @@ import {
   TokenCipherFailed,
 } from "../src/main/accounts/AccountStore.ts";
 import { codeChallengeFor } from "../src/main/accounts/pkce.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { readSignInCode, type SignInCodeContents } from "../src/main/accounts/signInCode.ts";
 
@@ -31,7 +32,10 @@ import { readSignInCode, type SignInCodeContents } from "../src/main/accounts/si
 export const serverAddress = "http://localhost:1337";
 export const scheme = desktopLinkScheme.development;
 
-/** An in-memory accounts file. */
+/**
+ * An in-memory accounts file. A test can set `beforeWrite` to hold the
+ * next writes until the promise it returns settles, as a slow disk would.
+ */
 export const makeMemoryFile = (contents?: string) => {
   const file = {
     contents,
@@ -40,6 +44,7 @@ export const makeMemoryFile = (contents?: string) => {
     failSetAside: false,
     writes: 0,
     setAside: [] as Array<string>,
+    beforeWrite: undefined as (() => Promise<void>) | undefined,
   };
   const layer = Layer.succeed(
     AccountFile,
@@ -51,13 +56,20 @@ export const makeMemoryFile = (contents?: string) => {
       ),
       write: (text) =>
         Effect.suspend(() => {
-          if (file.failWrite) {
-            return Effect.fail(new AccountFileFailed({ operation: "write" }));
-          }
-          file.contents = text;
-          file.writes += 1;
-          return Effect.void;
-        }),
+          const { beforeWrite } = file;
+          return beforeWrite === undefined ? Effect.void : Effect.promise(beforeWrite);
+        }).pipe(
+          Effect.andThen(
+            Effect.suspend(() => {
+              if (file.failWrite) {
+                return Effect.fail(new AccountFileFailed({ operation: "write" }));
+              }
+              file.contents = text;
+              file.writes += 1;
+              return Effect.void;
+            }),
+          ),
+        ),
       setAside: Effect.suspend(() => {
         if (file.failSetAside) {
           return Effect.fail(new AccountFileFailed({ operation: "set-aside" }));
@@ -404,6 +416,8 @@ export const makeFakeListener = () => {
 };
 
 export interface TestWorld {
+  /** The local cache every service shares: none unless a test passes one. */
+  readonly cache: Layer.Layer<Cache>;
   readonly file: MemoryFile;
   readonly cipher: ReturnType<typeof makeTestCipher>;
   readonly server: FakeServer;
@@ -411,7 +425,10 @@ export interface TestWorld {
   readonly listener: ReturnType<typeof makeFakeListener>;
 }
 
-export const makeWorld = (options: { file?: MemoryFile; available?: boolean } = {}): TestWorld => ({
+export const makeWorld = (
+  options: { file?: MemoryFile; available?: boolean; cache?: Layer.Layer<Cache> } = {},
+): TestWorld => ({
+  cache: options.cache ?? Cache.disabled,
   file: options.file ?? makeMemoryFile(),
   cipher: makeTestCipher({ available: options.available ?? true }),
   server: makeFakeServer(),
@@ -441,6 +458,8 @@ export const accountsLayer = (
       world.browser.layer,
       world.listener.layer,
     ]),
+    // As in the app: the cache sits beside the accounts, under every service.
+    Layer.provideMerge(world.cache),
   );
 };
 

@@ -13,7 +13,13 @@ import {
 } from "@zeke/shared";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
-import { describeFailure, findSession, sessionNotices } from "../accounts/accountSessions.ts";
+import {
+  describeFailure,
+  findSession,
+  isCurrentSession,
+  sessionNotices,
+} from "../accounts/accountSessions.ts";
+import { Cache } from "../cache/Cache.ts";
 import { type ChannelsCallFailure, RequestNotEncoded, ServerApi } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
@@ -74,6 +80,12 @@ import {
  * `Messages` follows the channel on screen (`follow` and `onScreen`), and
  * reports through `channelGone` and `workspaceGone` what its own calls
  * found gone, so those notices are shown in one place.
+ *
+ * The local cache holds each workspace's list of the person's channels as
+ * the server last answered it: another workspace starts from it (see
+ * `channelLists.ts`), it is saved after every load and every join or
+ * leave answer, and a channel found gone is taken out of it with its
+ * messages (a list without it does the same).
  */
 
 /** Hears about every change, to pass it on to the window. */
@@ -123,9 +135,23 @@ const noticeFor = (failure: ChannelsCallFailure, badRequest: string) => {
   return notices.unreachable;
 };
 
+/**
+ * Whether a refusal sent with `session` is about the workspace on
+ * screen: the one loaded with that token, or with none while the
+ * account's token is checked again. `channelGone` and `workspaceGone`
+ * then check that the token is still the one the account holds.
+ */
+const isRefusedTarget = (current: ChannelsState, workspaceId: string, session: SignedInSession) =>
+  isTarget(current, workspaceId, session.token) ||
+  (current.target !== undefined &&
+    current.target.token === undefined &&
+    current.target.accountId === session.accountId &&
+    current.target.workspaceId === workspaceId);
+
 const makeChannels = Effect.gen(function* () {
   const accounts = yield* Accounts;
   const workspaces = yield* Workspaces;
+  const cache = yield* Cache;
   const server = yield* ServerApi;
   const listener = yield* ChannelsListener;
   const selectionFile = yield* ChannelSelectionFile;
@@ -168,23 +194,55 @@ const makeChannels = Effect.gen(function* () {
 
   /**
    * The workspace is gone for the person: it leaves the rail, the
-   * selection moves on, and the notice says why.
+   * selection moves on, and the notice says why. Only while `session`'s
+   * token is still the token the account holds (see `isCurrentSession`).
    */
   const workspaceGone = (session: SignedInSession, workspaceId: string, workspaceName: string) =>
     Effect.gen(function* () {
+      if (!(yield* isCurrentSession(accounts, session))) {
+        return;
+      }
       yield* workspaces.workspaceGone(session, workspaceId);
       yield* setNotice(notices.noLongerIn(workspaceName));
     });
 
   /**
-   * The channel is gone for the person: it leaves the lists, the selection
-   * moves on (see `selectedChannelId`), and the notice says why.
+   * The channel is gone for the person: it leaves the lists and the cache,
+   * the selection moves on (see `selectedChannelId`), and the notice says
+   * why. Only while `session`'s token is still the token the account
+   * holds (see `isCurrentSession`).
    */
-  const channelGone = (channelId: string) =>
-    updateState((current) => ({
-      ...removeChannel(current, channelId),
-      notice: notices.channelGone(channelNameOf(current, channelId)),
-    }));
+  const channelGone = (session: SignedInSession, channelId: string) =>
+    Effect.gen(function* () {
+      if (!(yield* isCurrentSession(accounts, session))) {
+        return;
+      }
+      const [target, started] = yield* modifyState((current) => {
+        const [load, removed] = removeChannel(current, channelId);
+        return [
+          [current.target, load] as const,
+          { ...removed, notice: notices.channelGone(channelNameOf(current, channelId)) },
+        ];
+      });
+      if (target !== undefined) {
+        yield* cache.forgetChannel({ ...target, channelId });
+      }
+      // The load that replaces the one `removeChannel` forgot.
+      if (started !== undefined) {
+        yield* Effect.forkIn(runLoad(started), scope);
+      }
+    });
+
+  /**
+   * Saves the person's channels in the cache, when the list on screen is
+   * what the server answered last: after a load, a join or a leave.
+   */
+  const saveToCache = Effect.gen(function* () {
+    const { target, status, channels } = yield* Ref.get(state);
+    if (target !== undefined && status === "loaded") {
+      yield* cache.saveChannels(target.accountId, target.workspaceId, channels);
+    }
+  });
 
   /**
    * What every failed load does besides recording it: a workspace or
@@ -211,7 +269,7 @@ const makeChannels = Effect.gen(function* () {
         );
       }
       if (failure instanceof ChannelNotFound && channelId !== undefined) {
-        yield* channelGone(channelId);
+        yield* channelGone({ accountId: load.accountId, token: load.token }, channelId);
       }
       if (failure instanceof NotSignedIn) {
         yield* checkAccountsLater;
@@ -271,7 +329,7 @@ const makeChannels = Effect.gen(function* () {
         .listChannels(load.token, load.workspaceId)
         .pipe(Effect.map((answer) => answer.channels)),
       finishLoad,
-    ).pipe(Effect.andThen(adoptViewed));
+    ).pipe(Effect.andThen(saveToCache), Effect.andThen(adoptViewed));
 
   /** Loads the person's channels again, and waits for the answer. */
   const reload = Effect.gen(function* () {
@@ -325,20 +383,36 @@ const makeChannels = Effect.gen(function* () {
    */
   const selectionChanged = Effect.gen(function* () {
     const workspacesView = yield* workspaces.view;
+    const accountsView = yield* accounts.view;
     const sessions = yield* accounts.signedInSessions;
     const selected = workspacesView.selected;
+    // Only another workspace starts from the cache; this runs under the
+    // lock, so the state cannot change before `followSelection` reads it.
+    const cached =
+      selected !== null &&
+      !isOnScreen(yield* Ref.get(state), selected.accountId, selected.workspaceId)
+        ? yield* cache.channels(selected.accountId, selected.workspaceId)
+        : [];
     const started = yield* modifyState((current) => {
       if (selected === null) {
-        return followSelection(current, null);
+        return followSelection(current, null, []);
       }
       const workspace = workspacesView.accounts
         .find((list) => list.accountId === selected.accountId)
         ?.workspaces.find((candidate) => candidate.id === selected.workspaceId);
-      return followSelection(current, {
-        ...selected,
-        workspaceName: workspace?.name ?? unnamedWorkspace,
-        token: sessions.find((session) => session.accountId === selected.accountId)?.token,
-      });
+      const status = accountsView.accounts.find(
+        (account) => account.id === selected.accountId,
+      )?.status;
+      return followSelection(
+        current,
+        {
+          ...selected,
+          workspaceName: workspace?.name ?? unnamedWorkspace,
+          token: sessions.find((session) => session.accountId === selected.accountId)?.token,
+          accountChecking: status === "checking",
+        },
+        cached,
+      );
     });
     if (started !== undefined) {
       yield* Effect.forkIn(runLoad(started), scope);
@@ -367,6 +441,41 @@ const makeChannels = Effect.gen(function* () {
       return undefined;
     });
 
+  /**
+   * A call sent with `session` found the channel gone: on screen, as
+   * `channelGone`; otherwise nothing to show, but the cache keeps nothing
+   * of it, unless a newer sign-in holds the account now.
+   */
+  const channelRefused = (session: SignedInSession, workspaceId: string, channelId: string) =>
+    Effect.gen(function* () {
+      if (isRefusedTarget(yield* Ref.get(state), workspaceId, session)) {
+        yield* channelGone(session, channelId);
+        return;
+      }
+      if (yield* isCurrentSession(accounts, session)) {
+        yield* cache.forgetChannel({ accountId: session.accountId, workspaceId, channelId });
+      }
+    });
+
+  /**
+   * A call sent with `session` found the workspace gone: on screen, as
+   * `workspaceGone`; otherwise it leaves the rail and the cache without a
+   * notice (`Workspaces.workspaceGone` checks the session).
+   */
+  const workspaceRefused = (session: SignedInSession, workspaceId: string) =>
+    Effect.gen(function* () {
+      const current = yield* Ref.get(state);
+      if (isRefusedTarget(current, workspaceId, session)) {
+        yield* workspaceGone(
+          session,
+          workspaceId,
+          current.target?.workspaceName ?? unnamedWorkspace,
+        );
+        return;
+      }
+      yield* workspaces.workspaceGone(session, workspaceId);
+    });
+
   /** Shows a refused action, and repairs what the refusal says is out of date. */
   const actionFailed = (
     session: SignedInSession,
@@ -377,21 +486,20 @@ const makeChannels = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       yield* Effect.logWarning(`A channels action failed: ${describeFailure(failure)}`);
-      const current = yield* Ref.get(state);
-      if (!isTarget(current, workspaceId, session.token)) {
-        // Another workspace is on screen by now; its lists are not touched.
-        return;
-      }
+      // Before the check of what is on screen: the person may have
+      // switched workspace, or the token may be checked again, by the time
+      // the refusal arrives, and the cache must still lose what the server
+      // said is gone. The notice shows only for what is on screen.
       if (failure instanceof WorkspaceNotFound) {
-        yield* workspaceGone(
-          session,
-          workspaceId,
-          current.target?.workspaceName ?? unnamedWorkspace,
-        );
+        yield* workspaceRefused(session, workspaceId);
         return;
       }
       if (failure instanceof ChannelNotFound && channelId !== undefined) {
-        yield* channelGone(channelId);
+        yield* channelRefused(session, workspaceId, channelId);
+        return;
+      }
+      if (!isTarget(yield* Ref.get(state), workspaceId, session.token)) {
+        // Another workspace is on screen by now; its lists are not touched.
         return;
       }
       if (failure instanceof NotSignedIn) {
@@ -601,6 +709,7 @@ const makeChannels = Effect.gen(function* () {
       (session, answer) =>
         Effect.gen(function* () {
           if (yield* applyAnswer(session, workspaceId, answer.channels, setChannels)) {
+            yield* saveToCache;
             yield* remember(accountId, workspaceId, channelId);
           }
         }),
@@ -613,10 +722,17 @@ const makeChannels = Effect.gen(function* () {
       channelId,
       (token) => server.leaveChannel(token, workspaceId, channelId),
       // The answer no longer lists the channel, so the selection moves on
-      // by itself. Browse still lists a public one; it loads again when it
-      // next opens.
+      // by itself, and saving it takes the channel's messages out of the
+      // cache. Browse still lists a public one; it loads again when it next
+      // opens.
       (session, answer) =>
-        applyAnswer(session, workspaceId, answer.channels, setChannels).pipe(Effect.asVoid),
+        Effect.gen(function* () {
+          if (yield* applyAnswer(session, workspaceId, answer.channels, setChannels)) {
+            yield* saveToCache;
+          } else {
+            yield* cache.forgetChannel({ accountId, workspaceId, channelId });
+          }
+        }),
     );
 
   const loadPeople = (accountId: string, workspaceId: string, channelId: string) =>
@@ -666,23 +782,8 @@ const makeChannels = Effect.gen(function* () {
     view,
     onScreen: Ref.get(state).pipe(Effect.map(channelOnScreen)),
     follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
-    channelGone: (session, workspaceId, channelId) =>
-      Effect.gen(function* () {
-        if (isTarget(yield* Ref.get(state), workspaceId, session.token)) {
-          yield* channelGone(channelId);
-        }
-      }),
-    workspaceGone: (session, workspaceId) =>
-      Effect.gen(function* () {
-        const current = yield* Ref.get(state);
-        if (isTarget(current, workspaceId, session.token)) {
-          yield* workspaceGone(
-            session,
-            workspaceId,
-            current.target?.workspaceName ?? unnamedWorkspace,
-          );
-        }
-      }),
+    channelGone: channelRefused,
+    workspaceGone: workspaceRefused,
     refresh,
     refreshPeopleQuietly,
     select,
@@ -719,8 +820,9 @@ export class Channels extends Context.Service<
      * The server answered `ChannelNotFound` to a call another service made
      * with `session` on a channel of the workspace on screen: the channel
      * leaves the list (or stops being viewed), the selection moves on, and
-     * the notice says so. Nothing happens once another workspace or token
-     * is on screen.
+     * the notice says so. Once another workspace or token is on screen it
+     * only leaves the cache; and nothing happens at all once `session`'s
+     * token is no longer the account's signed-in token.
      */
     channelGone(
       session: SignedInSession,
@@ -731,7 +833,8 @@ export class Channels extends Context.Service<
      * The server answered `WorkspaceNotFound` to a call another service made
      * with `session`: the workspace leaves the rail
      * (`Workspaces.workspaceGone`), and the notice says "You are no longer
-     * in …". Nothing happens once another workspace or token is on screen.
+     * in …" while it is on screen. Nothing happens once `session`'s token
+     * is no longer the account's signed-in token.
      */
     workspaceGone(session: SignedInSession, workspaceId: string): Effect.Effect<void>;
     /**

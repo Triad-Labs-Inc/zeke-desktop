@@ -9,7 +9,9 @@
     "build": "electron-vite build",
     "start": "install-electron && electron-vite preview",
     "typecheck": "effect-tsgo tsc -p tsconfig.node.json && effect-tsgo tsc -p tsconfig.web.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "electron-check": "install-electron && node scripts/electron-check.mjs",
+    "cache-benchmark": "node scripts/cache-benchmark.ts"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",

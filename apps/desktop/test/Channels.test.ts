@@ -909,6 +909,7 @@ describe("Following the channel on screen", () => {
         workspaceId: engine,
         channelId: design.id,
         token: adaToken,
+        accountChecking: false,
       });
     }),
   );

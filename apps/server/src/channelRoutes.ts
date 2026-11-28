@@ -19,7 +19,7 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
-import { routeMessages } from "./messageRoutes.ts";
+import { routeChannelSequences, routeMessages } from "./messageRoutes.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
 
@@ -40,8 +40,8 @@ import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
  * - `POST channels/<channelId>/members` with `{ "userId": … }` and
  *   `DELETE channels/<channelId>/members/<userId>`: answer the
  *   `ChannelMemberList` after the change.
- * - `GET` and `POST channels/<channelId>/messages`: the message routes, in
- *   `messageRoutes.ts`.
+ * - `GET` and `POST channels/<channelId>/messages`, and
+ *   `GET channel-sequences`: the message routes, in `messageRoutes.ts`.
  *
  * Every route that names a channel checks in this order: sign-in,
  * `Workspaces.memberOf`, `Channels.accessTo`, then the body (or the JSON
@@ -186,8 +186,8 @@ const removeChannelMember = (rawWorkspaceId: string, rawChannelId: string, userI
 
 /**
  * The route for `method` and the segments after `/api/workspaces/<id>/`,
- * which start with `channels` or `public-channels`, with its failures
- * answered, or `undefined` when there is none.
+ * which start with `channels`, `public-channels` or `channel-sequences`,
+ * with its failures answered, or `undefined` when there is none.
  */
 export const routeChannels = (
   method: string,
@@ -197,6 +197,9 @@ export const routeChannels = (
   const [collection, rawChannelId, item, rawUserId, ...rest] = segments;
   if (rest.length > 0) {
     return undefined;
+  }
+  if (collection === "channel-sequences") {
+    return rawChannelId === undefined ? routeChannelSequences(method, workspaceId) : undefined;
   }
   if (collection === "public-channels") {
     return rawChannelId === undefined && method === "GET"

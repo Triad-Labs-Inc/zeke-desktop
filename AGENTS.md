@@ -95,9 +95,13 @@ A pnpm workspace run by Turborepo.
   workspace, `src/main/channels` its channels and the remembered channel,
   `src/main/messages` the messages of the channel on screen,
   `src/main/live` the live connections (`LiveSocket.ts` is the only code
-  that touches `WebSocket`), `src/main/invites` joining with an invite.
+  that touches `WebSocket`), `src/main/cache` the local cache (the only
+  code that imports `node:sqlite`; a lint rule enforces it; it imports
+  from no feature folder, so `messageRuns.ts`, the rule of runs it shares
+  with the messages, lives there), `src/main/invites` joining with an
+  invite.
   What they share sits directly in `src/main`: `ServerApi.ts`, the server
-  calls;
+  calls; `channelKey.ts`, the key of a channel through an account;
   `appLinks.ts`, which receives the app's links from the operating system,
   and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
   file only this user can read; `appPage.ts`, which page and frame may call
@@ -105,7 +109,9 @@ A pnpm workspace run by Turborepo.
   for that sender check and sends views to the window. See "Sign-in in the
   desktop app", "Workspaces in the desktop app", "Members and invites in
   the desktop app", "Channels in the desktop app", "Messages in the
-  desktop app" and "Live delivery in the desktop app" below.
+  desktop app", "Live delivery in the desktop app" and "The local cache
+  in the desktop app" below. `scripts/` holds the Electron check and the
+  cache benchmark (see Commands).
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -172,6 +178,16 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   downloads Electron.
 - `pnpm --filter @zeke/desktop start`: build the desktop app and run the
   production build.
+- `pnpm --filter @zeke/desktop electron-check`: download Electron, run
+  the local cache's own tests with vitest under Electron's Node, then
+  `scripts/electron-check.mjs` inside it as Node and as the main process
+  (`node:sqlite` loads, the global `WebSocket`'s `headers`). CI runs it on
+  Linux under `xvfb-run`.
+- `pnpm --filter @zeke/desktop cache-benchmark`: time the local cache's
+  statements on a file of a million messages spread over channels, plus
+  one channel of a million messages in one run (`--messages`,
+  `--channels`, `--huge`). Not in CI; run it after changing a cache
+  statement.
 
 ## Non-negotiable design decisions
 
@@ -510,7 +526,10 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   sign-in; a saved token that cannot be encrypted again keeps its old
   encrypted value in the file.
 - Only a 401 from `/api/me` drops a token. A 503, a network error or a
-  timeout keeps it and shows the account as not reachable. A token that
+  timeout keeps it and shows the account as not reachable. `Accounts` then
+  checks the unreachable accounts again by itself, after pauses that grow
+  to a minute (`recheckPause`), and at once on the window's focus
+  (`Live.refresh`) or Try again, which restart the pauses. A token that
   answers for a different person shows the account as signed out for the rest
   of the run and is never checked or sent anywhere again; Remove forgets it
   on this computer only.
@@ -537,8 +556,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   place. An installed build ignores it and has no server until issue #10.
   `serverAddress.ts` is the one place that decides. The address never comes
   from the window, a link or pasted text.
-- `accounts.json`, `workspace-selection.json` and `channel-selection.json`
-  are kept per server, so a token only ever goes to the server that issued
+- `accounts.json`, `workspace-selection.json`, `channel-selection.json`
+  and the `cache` folder are kept per server, so a token only ever goes to the server that issued
   it: every saved token is checked at start-up, and another server's 401
   would drop it. The build's own server keeps them in the user-data folder;
   any other origin gets `servers/<hash>` there (`serverAddress.ts`). A run
@@ -569,14 +588,17 @@ holds its rules, and their reasons, as pure functions.
 - A workspace call carries the token of an account that is `signed-in`, and
   no other: the server confirmed this run that the token answers for that
   person. A token that is `checking`, `unreachable` or answered for someone
-  else could show another person's workspaces under this account.
+  else could show another person's workspaces under this account. Showing
+  the account's own cached list meanwhile is allowed: the cache file is
+  the account's own (see "The local cache in the desktop app").
 - `Workspaces` follows the accounts through `Accounts.follow`, called inside
   every accounts change, so it never waits for the server there. `Accounts`
   does not depend on `Workspaces`.
 - A failed load, or an account the server has not confirmed, is not "no
   workspaces": the list it had stays. When no workspace is known, the main
   area then offers "Try again", never the "Create a workspace" screen. Try
-  again first checks again any account the server has not confirmed.
+  again first checks again any account the server has not confirmed;
+  `Accounts` also checks an unreachable one again by itself.
 - A 401 on a workspace call drops nothing here. It asks `Accounts` to check
   again, the one place that drops a token, and the same token is not loaded
   again by itself, so a server that disagrees with itself cannot loop.
@@ -667,13 +689,13 @@ explained in the file named:
 
 - Messages from the server enter the state only through `addMessages`;
   feed a new source through it (`messageLists.ts`).
-- The newest page loads when the channel on screen changes, after a
-  send, when the window gets focus, whenever a live connection opens and
-  after every passed live check. Between those,
-  `channelAdvanced` is the one way in for what the live connection says;
-  it catches up with the `after` route, one load at a time, and loads the
-  newest page instead when more than a page is missing (`Messages.ts`,
-  `messageLists.ts`). The local cache goes behind it too.
+- A channel opens with its cached newest page, then asks for what came
+  after it (`startCheckForNewer`); so does the window's focus. Between
+  those, `channelAdvanced` is the one way in for what the live connection
+  says, and `catchUpWorkspace`, after each open or passed check, for every
+  channel's latest sequence in one request. Catching up pages forward with
+  the `after` route, one load at a time, and loads the newest page instead
+  when more than `maxCatchUpDistance` is missing (`messageLists.ts`).
 - From send until saved or failed, the main process owns a message's text
   and makes its `clientMessageId`. Try again, `retryUnsentMessage`, is the
   only way to send a failed message again with its id; every send of text
@@ -705,9 +727,9 @@ and `Workspaces`; none of them depends on it. The traps:
 - A notice can be lost before a socket opens or while it stays open. So
   every open and every passed check reload, quietly, everything a notice
   could have changed (`reloadAll` in `Live.ts`); keep both.
-- `Live` asks `Messages` only through its narrow queries
-  (`newestLoadedIn`, `newestPostsIn`), never its view: a cache goes
-  behind `Messages` next.
+- `Live` reaches `Messages` only through its narrow calls
+  (`channelAdvanced`, `catchUpWorkspace`, `newestLoadedIn`,
+  `newestPostsIn`), never its view: the local cache sits behind it.
 - Calls into other services run in their own fiber (`runApart`), and each
   connection's updates name its `generation`. Stop a fiber by the fiber,
   never by its key in a `FiberMap` from a forked effect: the key may
@@ -723,6 +745,84 @@ and `Workspaces`; none of them depends on it. The traps:
 - Names for the typing line come from the window's views
   (`renderer/lib/typing.ts`); the main process sends user ids, and an
   account id is the person's user id.
+
+### The local cache in the desktop app
+
+`Cache` (`src/main/cache`) keeps what the server last answered each
+account (workspaces, channels, messages and their authors) in one SQLite
+file per account (`node:sqlite`, unencrypted, mode 0600 in a 0700
+folder), so the window opens from it at once, even offline. Each file's
+header has the details; the traps:
+
+- No token ever enters it. An account's file is deleted when it signs
+  out, its token is rejected or answers for someone else (`Accounts`, and
+  only while that token is still the account's), and at start-up for
+  every account not saved with a token: on Linux, where sign-ins last one
+  run, the cache does too. Once deleted, nothing opens or creates the file
+  again until `Accounts` calls `allowAccount` at a new sign-in, so a late
+  answer cannot rebuild it; a file that could not be moved aside is tried
+  again on a timer, and only once it is gone may the account have one.
+- Only calls need a `signed-in` token. An account's own cached lists and
+  messages show while it is `checking` (lists read `loading`) or
+  `unreachable` (lists read `unreachable`, the messages carry a quiet
+  "may be missing" line), and leave the screen when it turns signed out.
+- One run of messages per channel, by `messageRuns.ts`, which
+  `addMessages` follows too. Rows belong to a run id the channel row
+  names, so two runs can never be read as one. Never delete messages
+  inline: drop the run (`dropped_runs`), and `Cache.ts` deletes it a
+  chunk at a time in the background.
+- Only rows the server answered go in, and only under a workspace and a
+  channel already in the file (a channel only viewed is never kept), so a
+  late answer cannot bring back what a clean-up removed. `Workspaces`
+  saves its list before telling its followers. Lists are saved row by row
+  (upserts), so a channel row and its run survive every save that lists it.
+- Whatever the server says is gone leaves the cache, even when it is not
+  on screen: a `ChannelNotFound` or `WorkspaceNotFound` to a load or a
+  channel action the person switched away from, and a channel the latest sequences no longer
+  list (`keepOnlyChannels`). A refusal counts only while its token is
+  still the one the account holds (`isCurrentSession`, true while that
+  token is checked again), checked before anything changes, also an
+  unsent message (`Messages.repairAfter`, `Workspaces.workspaceGone`,
+  `Channels`); a late `ChannelNotFound`, like
+  `keepOnlyChannels`, gives way to a channel list saved since its request
+  went out (`Cache.channelSaves`).
+- A removal that cannot be done now (busy, a full disk) is not skipped,
+  nor is what a saved workspace or channel list leaves out (noted as
+  pending before the save): `Cache` keeps it pending in memory for the run, reads leave out what it
+  names, and every call and a backoff timer try it again; whichever call
+  does it starts the deletion of the runs it dropped. A truncation of
+  the write-ahead log that a reader held up (`busy = 1`), or that waits
+  for a deletion a passing failure stopped, waits the same way. Nothing pending survives a restart (`PendingRemovals` says why).
+- A send's answer never replaces a channel's cached history
+  (`saveSentMessage`): alone it would leave a gap, so it waits for the
+  next catch-up.
+- Every statement runs on the main process and must stay small and
+  indexed: no aggregate over a run (`min()` with `max()` walks all of it;
+  read each end with `ORDER BY ... LIMIT 1`). Check it with
+  `EXPLAIN QUERY PLAN` and the cache benchmark.
+- Deleted text leaves the files only after `PRAGMA wal_checkpoint(TRUNCATE)`
+  (`secure_delete` covers the main file, not older pages in `-wal`):
+  `Cache.ts` runs it when the chunked deletion ends, or right after a
+  removal that left nothing to delete, and reads its `busy` column: it
+  does not throw when it could not truncate.
+- Failures are classified (`classifyCacheFailure`): a damaged file, not a
+  database, or a layout it cannot bring up to date is thrown away and
+  built again through one seam, `discardUnusableCacheFile` (if that fails
+  for a passing reason, not tried again for a minute); busy, locked, a
+  full disk or an input/output error skips the call and keeps the file
+  (logged at most once a minute). SQLite may roll a transaction back by
+  itself on such errors, so `inTransaction` rolls back only one still
+  open and always rethrows the first error: a failed `ROLLBACK` reads as
+  SQLITE_ERROR, which would delete the file. A page of messages read
+  with a hole in its run is an unusable file too (`continuousPage`). A `ROLLBACK` that fails closes
+  the connection, and the next call opens the file again. Raise `cacheLayoutVersion` and add a
+  step to `migrations` for any table change. A table only this computer
+  has (the next layer's send queue) is migrated, never dropped, and no
+  recovery path may delete it: that seam must then move the file aside
+  instead (today it deletes, since everything in it is a server copy,
+  even a newer app's file after a downgrade).
+- Never log SQL, a value or a SQLite error's message; `errstr` is the
+  most a log line carries (`test/localCache.test.ts` checks it).
 
 ### Guests
 
@@ -798,7 +898,18 @@ have run only in jsdom, and `Channels` only with a fake server: the
 screens, the remembered channel file and the whole flow against a real
 server in a real Electron window are for a maintainer to confirm on a Mac.
 
-The message routes have run only in tests, against the local Postgres.
+The message routes have run only in tests, against the local Postgres,
+`channel-sequences` included.
+
+CI proves, inside the real Electron 45 binary on Linux, that the local
+cache's own tests pass under Electron's Node, that `node:sqlite` loads in
+the main process, and that the global `WebSocket` sends the `headers`
+option, both as Node and as the main process
+(`scripts/electron-check.mjs`), and that the build keeps `node:sqlite` an
+import. The built app also started in Electron on Linux under `xvfb-run`
+(2026-11-28). The cache in a real window on macOS (the file under the
+user-data folder, opening offline, and the clean-ups) is for a maintainer
+to confirm on a Mac.
 
 Live delivery has run under `pnpm alchemy dev` (`checks/liveCheck.ts`,
 2026-11-27, and again on 2026-11-28 after the routing-note timestamps and
@@ -813,11 +924,11 @@ later; not yet seen on Cloudflare.
 The desktop half of live delivery (`src/main/live`, the dots, the
 typing line and "Reconnecting…") has run only with a fake server, a fake
 room behind `LiveSocket.layerWith` and fakes for Electron, and its
-screens only in jsdom. Nothing of it has run in a real Electron window:
-that Electron's global `WebSocket` accepts the `headers` option (Node's
-undici does; Electron 45 bundles Node 24), the reconnects after a laptop
-sleeps, and the whole flow against `pnpm alchemy dev` between two
-computers are for a maintainer to confirm on a Mac. Also to confirm
+screens only in jsdom. Nothing of it has run in a real Electron window
+(that the global `WebSocket` sends the `headers` option is now proven in
+CI): the reconnects after a laptop sleeps, and the whole flow against
+`pnpm alchemy dev` between two computers are for a maintainer to confirm
+on a Mac. Also to confirm
 there: macOS App Nap may delay the timers of an app whose window is
 hidden, and a heartbeat delayed past three intervals would make the
 room's silence sweep close a healthy app (it reconnects, but shows as

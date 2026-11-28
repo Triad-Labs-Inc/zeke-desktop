@@ -6,7 +6,7 @@ import {
   writeLiveClientMessage,
 } from "@zeke/shared";
 import { Clock, Effect, FiberHandle, FiberMap, Ref } from "effect";
-import { type ChannelKey, isSameChannel } from "../channels/channelLists.ts";
+import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { Channels } from "../channels/Channels.ts";
 import { connectionKey, viewingSettleMillis, withoutKey } from "./liveLists.ts";
 import type { LiveSocketConnection } from "./LiveSocket.ts";
