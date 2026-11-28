@@ -41,20 +41,39 @@ const sideFileSuffixes = ["", "-wal", "-shm", "-journal"] as const;
 export const cacheFileName = (accountId: string) =>
   `${createHash("sha256").update(accountId).digest("hex").slice(0, 32)}.sqlite`;
 
-/**
- * Where a file that could not be used is kept (see
- * {@link discardUnusableCacheFile}): beside the account's file, with
- * `.kept` before `.sqlite`, so SQLite names its side files after it too.
- */
-export const keptCacheFileName = (fileName: string) =>
-  fileName.replace(/\.sqlite$/, ".kept.sqlite");
+/** The account's file's name without `.sqlite`: the hash of its id. */
+const hashOf = (fileName: string) => fileName.replace(/\.sqlite$/, "");
 
 /**
- * A cache file, a kept one, or one of their side files, as
- * {@link cacheFileName} and {@link keptCacheFileName} name them; the first
- * group is the account's {@link cacheFileName}'s hash.
+ * The name a file that could not be used gets (see
+ * {@link discardUnusableCacheFile}): beside the account's file, with
+ * `.kept-<time>-<n>` before `.sqlite`, so SQLite names its side files
+ * after it too. The time is the clock's, in milliseconds, 13 digits; `n`
+ * is the first number no kept file of that time has, so two kept files
+ * never share a name, and the time, then `n`, orders them oldest first.
  */
-const cacheFilePattern = /^([0-9a-f]{32})(?:\.kept)?\.sqlite(?:-wal|-shm|-journal)?$/;
+const keptName = (fileName: string, now: number, n: number) =>
+  `${hashOf(fileName)}.kept-${String(Math.trunc(now)).padStart(13, "0")}-${n}.sqlite`;
+
+/** The time and `n` of an account's kept file's name, if it is one. */
+const keptNameParts = (fileName: string, name: string) => {
+  const match = new RegExp(`^${hashOf(fileName)}\\.kept-(\\d{13})-(\\d+)\\.sqlite$`).exec(name);
+  return match === null ? undefined : { time: Number(match[1]), n: Number(match[2]) };
+};
+
+/**
+ * Where a queue-only file is written before it takes the place of the
+ * account's file (see `Cache.ts`, `reduceToQueue`).
+ */
+export const queueFileName = (fileName: string) => `${hashOf(fileName)}.queue.sqlite`;
+
+/**
+ * A cache file, a kept one, a queue file, or one of their side files, as
+ * this module names them; the first group is the account's
+ * {@link cacheFileName}'s hash.
+ */
+const cacheFilePattern =
+  /^([0-9a-f]{32})(?:\.kept-\d{13}-\d+|\.queue)?\.sqlite(?:-wal|-shm|-journal)?$/;
 
 /**
  * Makes the folder, readable by this user only, and the account's file if
@@ -90,7 +109,7 @@ const renameCacheFile = (folder: string, fileName: string, toName: string) => {
     if (existsSync(from)) {
       renameSync(from, to);
     } else {
-      // A side file of an earlier kept file must not pass for this one's.
+      // A side file of an earlier file must not pass for this one's.
       rmSync(to, { force: true });
     }
   }
@@ -100,38 +119,78 @@ const renameCacheFile = (folder: string, fileName: string, toName: string) => {
  * Gets a closed file that cannot be used (damaged, not a database, or a
  * layout this app cannot bring up to date, newer ones included) out of
  * the way, so a new file can be built in its place. Every recovery path
- * in `Cache.ts` goes through here and nowhere else.
+ * in `Cache.ts` goes through here and nowhere else. `kept` is the name it
+ * gets ({@link nextKeptName}).
  *
  * It never deletes the file: it may hold unsent messages, which only this
  * computer has (see `migrations` in `cacheDatabase.ts`). It renames it to
- * {@link keptCacheFileName}, where `Cache.ts` reads its queue to carry it
- * over into the new file, and deletes it once that worked. One kept file
- * per account, the most recent: an older one still there is moved aside to
- * be deleted first. That loses its queue only when two files in a row
- * could not be used and the first could not be read either. A newer
- * layout (`kind`) is kept the same way, and this app never deletes or
- * changes it: the newer app, started again, reads its queue back (see
- * `Cache.ts`). Signing out deletes the kept file with the account's own.
+ * a new kept name, never over another file, so every kept file stays
+ * until `Cache.ts` has carried its queue over into the account's file and
+ * deletes it. A newer layout's file is kept the same way, and this app
+ * never deletes or changes it: the newer app, started again, reads its
+ * queue back (see `Cache.ts`). Signing out or Remove deletes every kept
+ * file with the account's own.
  */
-export const discardUnusableCacheFile = (
-  folder: string,
-  fileName: string,
-  _kind: "unusable" | "newer",
-) => {
-  const kept = keptCacheFileName(fileName);
-  if (existsSync(path.join(folder, kept))) {
-    moveCacheFileAside(folder, kept);
-  }
+export const discardUnusableCacheFile = (folder: string, fileName: string, kept: string) => {
   renameCacheFile(folder, fileName, kept);
 };
 
-/** Whether the account has a kept file (see {@link discardUnusableCacheFile}). */
-export const keptCacheFileExists = (folder: string, fileName: string) =>
-  existsSync(path.join(folder, keptCacheFileName(fileName)));
+/**
+ * The name the account's file gets when it is kept aside now (see
+ * {@link discardUnusableCacheFile}): `now` is the clock's time, in
+ * milliseconds. Asked before the move, so the caller can note the name
+ * even when the move stops halfway.
+ */
+export const nextKeptName = (folder: string, fileName: string, now: number) => {
+  let n = 0;
+  while (existsSync(path.join(folder, keptName(fileName, now, n)))) {
+    n += 1;
+  }
+  return keptName(fileName, now, n);
+};
 
-/** Moves the account's kept file aside to be deleted, once its queue was carried over. */
-export const deleteKeptCacheFile = (folder: string, fileName: string) => {
-  moveCacheFileAside(folder, keptCacheFileName(fileName));
+/** The account's kept files (see {@link discardUnusableCacheFile}), oldest first. */
+export const keptCacheFiles = (folder: string, fileName: string): ReadonlyArray<string> => {
+  if (!existsSync(folder)) {
+    return [];
+  }
+  return readdirSync(folder)
+    .flatMap((name) => {
+      const parts = keptNameParts(fileName, name);
+      return parts === undefined ? [] : [{ name, ...parts }];
+    })
+    .toSorted((left, right) => left.time - right.time || left.n - right.n)
+    .map((kept) => kept.name);
+};
+
+/**
+ * Puts the queue-only file (see {@link queueFileName}), written and
+ * closed, in the place of the account's file, which is moved aside to be
+ * deleted. Between the two steps neither name holds the account's file;
+ * a start that finds the queue file alone finishes the move
+ * ({@link settleQueueFile}).
+ */
+export const replaceWithQueueFile = (folder: string, fileName: string) => {
+  moveCacheFileAside(folder, fileName);
+  renameCacheFile(folder, queueFileName(fileName), fileName);
+};
+
+/**
+ * After a run that stopped while writing a queue-only file: the queue file
+ * alone was complete (it is closed before the account's file is moved),
+ * so it becomes the account's file; beside the account's file, it was not
+ * finished, and goes.
+ */
+export const settleQueueFile = (folder: string, fileName: string) => {
+  const queueFile = queueFileName(fileName);
+  if (!existsSync(path.join(folder, queueFile))) {
+    return;
+  }
+  if (existsSync(path.join(folder, fileName))) {
+    moveCacheFileAside(folder, queueFile);
+  } else {
+    renameCacheFile(folder, queueFile, fileName);
+  }
 };
 
 /** The end of the name of a file moved aside to be deleted. */
@@ -155,32 +214,32 @@ export const moveCacheFileAside = (folder: string, fileName: string) => {
   }
 };
 
-/** Moves an account's file and its kept file aside to be deleted, with their side files. */
+/**
+ * Moves an account's file, its queue file and its kept files aside to be
+ * deleted, with their side files: the person signed out, or removed the
+ * account.
+ */
 export const moveAccountFilesAside = (folder: string, fileName: string) => {
   moveCacheFileAside(folder, fileName);
-  moveCacheFileAside(folder, keptCacheFileName(fileName));
+  moveCacheFileAside(folder, queueFileName(fileName));
+  for (const kept of keptCacheFiles(folder, fileName)) {
+    moveCacheFileAside(folder, kept);
+  }
 };
 
-/**
- * Moves every account's files in the folder aside (its file and its kept
- * file, with their side files), except those of the files `keep` names.
- * Only for files no connection has open.
- */
-export const moveCacheFilesAsideExcept = (folder: string, keep: ReadonlySet<string>) => {
-  if (!existsSync(folder)) {
-    return;
-  }
+/** The {@link cacheFileName} of every account with a file of any kind in the folder. */
+export const accountFileNamesIn = (folder: string): ReadonlySet<string> => {
   const fileNames = new Set<string>();
+  if (!existsSync(folder)) {
+    return fileNames;
+  }
   for (const name of readdirSync(folder)) {
     const hash = cacheFilePattern.exec(name)?.[1];
-    const fileName = hash === undefined ? undefined : `${hash}.sqlite`;
-    if (fileName !== undefined && !keep.has(fileName)) {
-      fileNames.add(fileName);
+    if (hash !== undefined) {
+      fileNames.add(`${hash}.sqlite`);
     }
   }
-  for (const fileName of fileNames) {
-    moveAccountFilesAside(folder, fileName);
-  }
+  return fileNames;
 };
 
 /** Deletes the files moved aside, without holding up the main process. */

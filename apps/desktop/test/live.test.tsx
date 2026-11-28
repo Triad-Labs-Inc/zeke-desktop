@@ -130,7 +130,9 @@ const messagesView = (messages: ReadonlyArray<MessageEncoded>): MessagesViewEnco
     hasOlder: false,
     olderStatus: "idle",
     unsent: [],
-    outbox: "idle",
+    sendQueue: "idle",
+    queueFull: null,
+    savedOnComputer: true,
   },
 });
 

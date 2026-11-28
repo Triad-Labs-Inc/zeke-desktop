@@ -9,7 +9,7 @@ import { type FormEvent, useId, useState } from "react";
 import { dayInputValue, formatDay, todayInputValue } from "../lib/days.ts";
 import { roleName } from "../lib/roles.ts";
 import type { LiveViewEncoded, MessagesViewEncoded } from "@zeke/shared";
-import { unsentCountOf, unsentWarning } from "../lib/outboxLine.ts";
+import { unsentCountOf, unsentWarning } from "../lib/sendQueueLine.ts";
 import { liveOf, type Presence, presenceOf } from "../lib/useLive.ts";
 import type { Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";

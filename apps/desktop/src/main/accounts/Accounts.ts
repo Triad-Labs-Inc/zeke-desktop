@@ -399,11 +399,12 @@ const makeAccounts = ({
      * the token away has been told to the followers, so they no longer
      * save anything for the account.
      *
-     * The unsent messages go with it when the person signed out (the
-     * window warned them). When the app dropped the token by itself (a
-     * 401), nobody could be warned: they leave the disk with the file but
-     * stay in memory until the app quits (`keepUnsent`), and go out once
-     * the person signs in again as the same account.
+     * The unsent messages go with it when the person signed out or
+     * removed the account (the window warned them). When the app dropped
+     * the token by itself (a 401), nobody chose that: only the server
+     * copies go, and the unsent messages stay on this computer
+     * (`keepUnsent`), shown and sent again once the person signs in again
+     * as the same account.
      */
     const forgetCacheUnlessSignedIn = (accountId: string, keepUnsent: boolean) =>
       Effect.gen(function* () {
@@ -555,8 +556,8 @@ const makeAccounts = ({
           // person, whose cache stays.
           const stored = (yield* store.accounts).find((candidate) => candidate.id === account.id);
           // The unsent messages were written on this computer for this
-          // account, never by the other person: kept in memory, as for a
-          // 401, and sent only after a new sign-in proves the account.
+          // account, never by the other person: kept on this computer, as
+          // for a 401, and sent only after a new sign-in proves the account.
           if (marked && stored?.token === account.token) {
             yield* cache.forgetAccount(account.id, { keepUnsent: true });
           }
@@ -687,8 +688,11 @@ const makeAccounts = ({
     // account that is not saved with a token (signed out, or every account
     // on a computer that keeps sign-ins for one run only) has nobody to
     // show it to or to delete it later. Before any follower reads one. A
-    // saved token that cannot be decrypted this run counts as not saved, so
-    // its cache goes too: safe, and it costs only a rebuild from the server.
+    // saved token that cannot be decrypted this run, or an accounts file
+    // that cannot be read, counts as not saved, so its server copies go
+    // too. Its unsent messages do not: nobody chose to lose them, so they
+    // stay on this computer until that account signs in again (see
+    // `Cache.keepOnlyAccounts`).
     const savedWithToken = (yield* store.accounts)
       .filter((account) => account.token !== undefined)
       .map((account) => account.id);

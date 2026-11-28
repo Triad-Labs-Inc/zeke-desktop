@@ -11,8 +11,9 @@ import {
   firstSendRetryPause,
   goneNotice,
   longestSendRetryPause,
+  maxUnexpectedAnswers,
   problemSentences,
-} from "../src/main/messages/outbox.ts";
+} from "../src/main/messages/sendQueue.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
@@ -495,13 +496,13 @@ describe("Sending a message", () => {
             yield* messages.send(ada.id, engine, general.id, "One");
             yield* messages.send(ada.id, engine, general.id, "Two");
             const offlineView = yield* waitForMessages(
-              (view) => view.channel?.outbox === "offline",
+              (view) => view.channel?.sendQueue === "offline",
             );
             yield* channels.select(ada.id, engine, design.id);
             yield* waitForMessages((view) => view.channel?.channelId === design.id);
             yield* messages.send(ada.id, engine, design.id, "Three");
             const designView = yield* waitForMessages(
-              (view) => view.channel?.unsent.length === 1 && view.channel.outbox === "offline",
+              (view) => view.channel?.unsent.length === 1 && view.channel.sendQueue === "offline",
             );
             // Grace writes while Ada is offline.
             messageRoutes.post(general, grace, "Meanwhile");
@@ -542,38 +543,106 @@ describe("Sending a message", () => {
   );
 
   it.effect(
-    "tries again after growing pauses while the server cannot be reached, one channel at a time",
+    "tries again after growing pauses while the server cannot be reached, one channel at a time, in turn",
     () =>
       Effect.gen(function* () {
         const { world, engine, general, design } = adaWorld();
         const generalPath = messagesPath(engine, general.id);
         const designPath = messagesPath(engine, design.id);
-        const sends = () =>
-          requestsTo(world, "POST", generalPath).length +
-          requestsTo(world, "POST", designPath).length;
-        const counts = yield* run(world, (messages, channels) =>
+        /** The channel of each send, in order. */
+        const sent = () =>
+          world.server.requests
+            .filter((request) => request.method === "POST")
+            .flatMap((request) =>
+              request.path === generalPath
+                ? ["general"]
+                : request.path === designPath
+                  ? ["design"]
+                  : [],
+            );
+        const [order, view] = yield* run(world, (messages, channels) =>
           Effect.gen(function* () {
             world.server.mode = "unavailable";
             yield* messages.send(ada.id, engine, general.id, "First");
-            yield* waitForMessages((view) => view.channel?.outbox === "offline");
+            yield* waitForMessages((current) => current.channel?.sendQueue === "offline");
             yield* channels.select(ada.id, engine, design.id);
-            yield* waitForMessages((view) => view.channel?.channelId === design.id);
+            yield* waitForMessages((current) => current.channel?.channelId === design.id);
             yield* messages.send(ada.id, engine, design.id, "Second");
-            yield* waitForMessages((view) => view.channel?.unsent.length === 1);
-            for (let index = 0; index < 10; index += 1) yield* settle;
-            const seen: Array<number> = [sends()];
-            // 2 s, then 4 s, then 8 s: each try sends one message, not one per channel.
-            for (const pause of [1_999, 1, 3_999, 1, 7_999, 1]) {
-              yield* TestClock.adjust(pause);
-              for (let index = 0; index < 10; index += 1) yield* settle;
-              seen.push(sends());
+            yield* waitForMessages(() => sent().length === 2);
+            // 2 s, then 4 s, then 8 s, then 16 s: each try sends one
+            // message, not one per channel, and not always the same
+            // channel's, so one that keeps failing cannot hold up the rest.
+            for (const pause of [2_000, 4_000, 8_000, 16_000]) {
+              const before = sent().length;
+              yield* TestClock.adjust(pause - 1);
+              yield* settle;
+              assert.strictEqual(sent().length, before, `nothing before ${pause} ms`);
+              yield* TestClock.adjust(1);
+              yield* waitForMessages(() => sent().length === before + 1);
             }
-            return seen;
+            return [sent(), yield* messages.view] as const;
           }),
         );
         // One send per channel when written (the first failed, then the
-        // second channel's own), then one per try.
-        assert.deepStrictEqual(counts, [2, 2, 3, 3, 4, 4, 5]);
+        // second channel's own), then one per try, the channels in turn.
+        assert.deepStrictEqual(order, [
+          "general",
+          "design",
+          "general",
+          "design",
+          "general",
+          "design",
+        ]);
+        // A server that says to come back later never makes a message "Not sent".
+        assert.deepStrictEqual(unsentOf(view), [["Second", "waiting"]]);
+      }),
+  );
+
+  it.effect(
+    "marks a message Not sent after a few unexpected answers in a row, and the next one goes",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const path = messagesPath(engine, general.id);
+        const view = yield* run(world, (messages) =>
+          Effect.gen(function* () {
+            // A 500, three times: not a refusal, but not something to wait
+            // for forever either.
+            answerSendsWith(world.server, 500, { count: maxUnexpectedAnswers, path });
+            yield* messages.send(ada.id, engine, general.id, "Unlucky");
+            yield* messages.send(ada.id, engine, general.id, "Next");
+            yield* waitForMessages(() => requestsTo(world, "POST", path).length === 1);
+            const meanwhile = yield* messages.view;
+            // The server answered: the app is not offline.
+            assert.strictEqual(meanwhile.channel?.sendQueue, "idle");
+            assert.deepStrictEqual(unsentOf(meanwhile), [
+              ["Unlucky", "waiting"],
+              ["Next", "waiting"],
+            ]);
+            for (const pause of [firstSendRetryPause, firstSendRetryPause * 2]) {
+              const before = requestsTo(world, "POST", path).length;
+              yield* TestClock.adjust(pause);
+              yield* waitForMessages(() => requestsTo(world, "POST", path).length > before);
+            }
+            return yield* waitForMessages(
+              (current) =>
+                current.channel?.unsent.length === 1 && (textsOf(current) ?? []).includes("Next"),
+            );
+          }),
+        );
+        assert.deepStrictEqual(
+          view.channel?.unsent.map((row) => [row.text, row.status, row.problem]),
+          [["Unlucky", "not-sent", problemSentences["not-done"]]],
+        );
+        assert.deepStrictEqual(
+          messageRoutes
+            .messagesOf(general.id)
+            .map((message) => message.text)
+            .slice(-1),
+          ["Next"],
+        );
+        // Each try carried the same id: Try again would too.
+        assert.strictEqual(new Set(clientIdsSentTo(world, path).slice(0, 3)).size, 1);
       }),
   );
 
@@ -606,7 +675,7 @@ describe("Sending a message", () => {
     }),
   );
 
-  it.effect("Retry sends a refused message again with its own id; Delete takes it away", () =>
+  it.effect("Try again sends a refused message again with its own id; Delete takes it away", () =>
     Effect.gen(function* () {
       const { world, engine, general, messageRoutes } = adaWorld();
       const path = messagesPath(engine, general.id);
@@ -659,7 +728,7 @@ describe("Sending a message", () => {
             return response;
           };
           yield* messages.send(ada.id, engine, general.id, "Only once");
-          yield* waitForMessages((current) => current.channel?.outbox === "offline");
+          yield* waitForMessages((current) => current.channel?.sendQueue === "offline");
           // The next try sends it again with the same id.
           yield* TestClock.adjust(firstSendRetryPause);
           return yield* waitForMessages(
@@ -696,7 +765,7 @@ describe("Sending a message", () => {
             return response;
           };
           yield* messages.send(ada.id, engine, general.id, "Saved anyway");
-          yield* waitForMessages((current) => current.channel?.outbox === "offline");
+          yield* waitForMessages((current) => current.channel?.sendQueue === "offline");
           world.server.answer = answering;
           // A notice from the live connection: the load finds it saved.
           yield* messages.channelAdvanced(
@@ -739,30 +808,67 @@ describe("Sending a message", () => {
   );
 
   it.effect(
-    "keeps a message as Not sent, with a quiet notice, when the server says its channel is gone",
+    "keeps messages as Not sent, with one notice, when the server says their channel is gone, and lists them to delete",
     () =>
       Effect.gen(function* () {
-        const { world, engine, plans } = adaWorld();
-        const [messagesView, channelsView] = yield* run(world, (messages, channels) =>
+        const { world, engine, plans, design } = adaWorld();
+        const [messagesView, channelsView, afterDelete] = yield* run(world, (messages, channels) =>
           Effect.gen(function* () {
             yield* channels.select(ada.id, engine, plans.id);
             yield* loadedIn(plans.id);
-            // Grace removes Ada from the private #plans elsewhere.
-            plans.members.delete(ada.id);
+            // Grace removes Ada from the private #plans elsewhere, while
+            // Ada is offline.
+            world.server.mode = "down";
             yield* messages.send(ada.id, engine, plans.id, "Still here?");
+            yield* messages.send(ada.id, engine, plans.id, "Hello?");
+            yield* waitForMessages((current) => current.channel?.sendQueue === "offline");
+            plans.members.delete(ada.id);
+            world.server.mode = "up";
+            // The next try finds the channel gone.
+            yield* TestClock.adjust(firstSendRetryPause);
             const view = yield* waitForMessages(
-              (current) => current.unsentCounts[0]?.notSent === 1,
+              (current) => current.unsentCounts[0]?.notSent === 2,
             );
-            return [view, yield* channels.view] as const;
+            const channelsNow = yield* channels.view;
+            // Messages refused there do not count toward the caps.
+            yield* channels.select(ada.id, engine, design.id);
+            yield* loadedIn(design.id);
+            // Only those, of an account that is shown, can be deleted here.
+            yield* messages.deleteUnavailable(ada.id, [
+              view.unavailableUnsent[0]?.clientMessageId ?? "",
+            ]);
+            return [view, channelsNow, yield* messages.view] as const;
           }),
         );
-        assert.strictEqual(channelsView.notice, channelNotices.channelGone("plans"));
+        // One notice says it all; the channels' own stays quiet.
+        assert.isNull(channelsView.notice);
         assert.notStrictEqual(channelsView.workspace?.selectedChannelId, plans.id);
         assert.notStrictEqual(messagesView.channel?.channelId, plans.id);
-        assert.strictEqual(messagesView.notice, goneNotice(1, "channel"));
+        assert.strictEqual(messagesView.notice, goneNotice(2, "channel", "plans"));
+        assert.strictEqual(messagesView.notice, "2 messages you wrote in #plans were not sent.");
         assert.deepStrictEqual(
-          messagesView.unsentCounts.map((count) => [count.channelId, count.waiting, count.notSent]),
-          [[plans.id, 0, 1]],
+          messagesView.unsentCounts.map((count) => [
+            count.channelId,
+            count.waiting,
+            count.notSent,
+            count.unavailable,
+          ]),
+          [[plans.id, 0, 2, 2]],
+        );
+        assert.deepStrictEqual(
+          messagesView.unavailableUnsent.map((row) => [
+            row.workspaceName,
+            row.channelName,
+            row.text,
+          ]),
+          [
+            ["Analytical Engine", "plans", "Still here?"],
+            ["Analytical Engine", "plans", "Hello?"],
+          ],
+        );
+        assert.deepStrictEqual(
+          afterDelete.unavailableUnsent.map((row) => row.text),
+          ["Hello?"],
         );
       }),
   );
@@ -820,7 +926,41 @@ describe("Sending a message", () => {
   );
 
   it.effect(
-    "keeps the message waiting on a 401, and asks the accounts to be checked again, once",
+    "keeps the message waiting on a 401, says the sign-in is checked, and sends by itself once Accounts confirms it",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const path = messagesPath(engine, general.id);
+        const [checking, sent] = yield* run(world, (messages) =>
+          Effect.gen(function* () {
+            const checksBefore = requestsTo(world, "GET", "/api/me").length;
+            // The server refuses one send, then confirms the session.
+            answerSendsWith(world.server, 401, { count: 1, path });
+            const gate = holdAnswer(world, "/api/me");
+            yield* messages.send(ada.id, engine, general.id, "Hello?");
+            yield* waitForMessages(() => gate.held() === 1);
+            const whileChecked = yield* waitForMessages(
+              (view) => view.channel?.sendQueue === "unconfirmed",
+            );
+            assert.strictEqual(requestsTo(world, "GET", "/api/me").length - checksBefore, 1);
+            gate.release();
+            return [whileChecked, yield* nothingQueued] as const;
+          }),
+        );
+        assert.deepStrictEqual(unsentOf(checking), [["Hello?", "waiting"]]);
+        assert.deepStrictEqual(sent.channel?.sendQueue, "idle");
+        assert.deepStrictEqual(
+          messageRoutes
+            .messagesOf(general.id)
+            .map((message) => message.text)
+            .slice(-1),
+          ["Hello?"],
+        );
+      }),
+  );
+
+  it.effect(
+    "does not loop when the server refuses sends and confirms the session again and again",
     () =>
       Effect.gen(function* () {
         const { world, engine, general } = adaWorld();
@@ -830,7 +970,8 @@ describe("Sending a message", () => {
             const checksBefore = requestsTo(world, "GET", "/api/me").length;
             answerSendsWith(world.server, 401, { count: Number.POSITIVE_INFINITY, path });
             yield* messages.send(ada.id, engine, general.id, "Hello?");
-            yield* waitForView(() => requestsTo(world, "GET", "/api/me").length > checksBefore);
+            yield* waitForMessages(() => requestsTo(world, "POST", path).length === 2);
+            // Then nothing more happens by itself: give it every chance.
             for (let index = 0; index < 20; index += 1) yield* settle;
             return [
               yield* messages.view,
@@ -840,9 +981,11 @@ describe("Sending a message", () => {
           }),
         );
         assert.deepStrictEqual(unsentOf(view), [["Hello?", "waiting"]]);
-        // `/api/me` still answers for Ada, so nothing is dropped and nothing loops.
+        assert.strictEqual(view.channel?.sendQueue, "unconfirmed");
+        // The person's send, one check, one send by itself once confirmed:
+        // refused again, it waits for the person.
         assert.strictEqual(checks, 1);
-        assert.strictEqual(sends, 1);
+        assert.strictEqual(sends, 2);
       }),
   );
 
@@ -854,7 +997,7 @@ describe("Sending a message", () => {
         Effect.gen(function* () {
           world.server.mode = "down";
           yield* messages.send(ada.id, engine, general.id, "Mine");
-          yield* waitForMessages((current) => current.channel?.outbox === "offline");
+          yield* waitForMessages((current) => current.channel?.sendQueue === "offline");
           const sendsBefore = requestsTo(world, "POST", path).length;
           // The saved token now answers for Grace.
           world.server.sessions.set(adaToken, grace);
@@ -874,7 +1017,7 @@ describe("Sending a message", () => {
         }),
       );
       assert.strictEqual(sends, 0);
-      // Kept in memory until the app quits, for a new sign-in as Ada.
+      // Kept for a new sign-in as Ada (in memory here; on the disk with a real cache).
       assert.deepStrictEqual(
         view.unsentCounts.map((count) => [count.channelId, count.waiting]),
         [[general.id, 1]],

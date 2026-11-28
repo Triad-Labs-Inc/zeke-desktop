@@ -101,11 +101,20 @@ describe("Messages IPC handlers", () => {
         Effect.gen(function* () {
           const onScreen = { accountId: ada.id, workspaceId: engine, channelId: general.id };
           const queued = yield* handlers[IpcChannel.sendMessage]({ ...onScreen, text: "Hi Grace" });
-          // Queued at once, sent in the background.
+          // Queued at once, sent in the background; the answer says so.
+          assert.strictEqual(queued.outcome, "queued");
           assert.deepStrictEqual(
-            queued.channel?.unsent.map((row) => row.text),
+            queued.view.channel?.unsent.map((row) => row.text),
             ["Hi Grace"],
           );
+          // Another channel than the one on screen: nothing is queued, and
+          // the answer says why, so the text box keeps the text.
+          const elsewhere = yield* handlers[IpcChannel.sendMessage]({
+            ...onScreen,
+            channelId: crypto.randomUUID(),
+            text: "Wrong place",
+          });
+          assert.strictEqual(elsewhere.outcome, "not-on-screen");
           yield* waitForMessages((current) => current.unsentCounts.length === 0);
           yield* handlers[IpcChannel.loadOlderMessages](onScreen);
           yield* handlers[IpcChannel.openMessageLink]("https://example.com/");
@@ -179,7 +188,10 @@ describe("Messages IPC handlers", () => {
             { ...onScreen, workspaceId: 7, text: "Hi" },
             { ...onScreen, accountId: "", text: "Hi" },
           ]) {
-            yield* handlers[IpcChannel.sendMessage](input);
+            assert.strictEqual(
+              (yield* handlers[IpcChannel.sendMessage](input)).outcome,
+              "not-valid",
+            );
           }
           for (const input of [undefined, { ...onScreen, channelId: 1 }, "older"]) {
             yield* handlers[IpcChannel.loadOlderMessages](input);
@@ -193,6 +205,18 @@ describe("Messages IPC handlers", () => {
           ]) {
             yield* handlers[IpcChannel.retryUnsentMessage](input);
             yield* handlers[IpcChannel.deleteUnsentMessage](input);
+          }
+          for (const input of [
+            undefined,
+            { accountId: ada.id },
+            { accountId: ada.id, clientMessageIds: ["not-a-uuid"] },
+            { accountId: ada.id, clientMessageIds: crypto.randomUUID() },
+            {
+              accountId: ada.id,
+              clientMessageIds: Array.from({ length: 501 }, () => crypto.randomUUID()),
+            },
+          ]) {
+            yield* handlers[IpcChannel.deleteUnavailableUnsent](input);
           }
           for (const input of [
             undefined,

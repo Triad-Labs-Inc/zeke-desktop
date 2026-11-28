@@ -478,6 +478,7 @@ describe("Managing people", () => {
             channelId: "c-1",
             waiting: 2,
             notSent: 1,
+            unavailable: 0,
           },
           {
             accountId: adaAccount.id,
@@ -485,6 +486,7 @@ describe("Managing people", () => {
             channelId: "c-2",
             waiting: 5,
             notSent: 0,
+            unavailable: 0,
           },
         ],
       },

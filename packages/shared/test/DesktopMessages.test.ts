@@ -43,7 +43,9 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       authorName: "Ada",
     },
   ],
-  outbox: "offline",
+  sendQueue: "offline",
+  queueFull: { scope: "channel", count: 100 },
+  savedOnComputer: false,
 };
 
 const view: MessagesViewEncoded = {
@@ -56,6 +58,18 @@ const view: MessagesViewEncoded = {
       channelId: channel.channelId,
       waiting: 1,
       notSent: 1,
+      unavailable: 0,
+    },
+  ],
+  unavailableUnsent: [
+    {
+      accountId: "ada",
+      workspaceId: channel.workspaceId,
+      workspaceName: "Analytical Engine",
+      channelId: "20000000-0000-4000-8000-000000000002",
+      channelName: "plans",
+      clientMessageId: "40000000-0000-4000-8000-000000000003",
+      text: "Gone with its channel",
     },
   ],
   notice: null,
@@ -68,19 +82,32 @@ describe("MessagesView", () => {
     assert.isTrue(sentAt !== undefined && DateTime.isDateTime(sentAt));
     assert.deepStrictEqual(Schema.encodeSync(MessagesView)(decoded), view);
     assert.deepStrictEqual(
-      Schema.decodeSync(MessagesView)({ ...view, channel: null, unsentCounts: [] }),
-      { _tag: "MessagesView", channel: null, unsentCounts: [], notice: null },
+      Schema.decodeSync(MessagesView)({
+        ...view,
+        channel: null,
+        unsentCounts: [],
+        unavailableUnsent: [],
+      }),
+      {
+        _tag: "MessagesView",
+        channel: null,
+        unsentCounts: [],
+        unavailableUnsent: [],
+        notice: null,
+      },
     );
   });
 
-  it("refuses a status, an older status, an unsent or outbox status it does not know", () => {
+  it("refuses a status, an older status, an unsent or send queue status it does not know", () => {
     const decode = Schema.decodeUnknownOption(MessagesView);
     for (const changed of [
       { ...channel, status: "failed" },
       { ...channel, olderStatus: "done" },
       { ...channel, unsent: [{ ...channel.unsent[0], status: "queued" }] },
       { ...channel, unsent: [{ ...channel.unsent[0], clientMessageId: undefined }] },
-      { ...channel, outbox: "unknown" },
+      { ...channel, sendQueue: "unknown" },
+      { ...channel, sendQueue: "sending" },
+      { ...channel, queueFull: { scope: "workspace", count: 1 } },
       { ...channel, messages: [{ ...channel.messages[0], sentAt: "yesterday" }] },
     ]) {
       assert.isTrue(Option.isNone(decode({ ...view, channel: changed })));

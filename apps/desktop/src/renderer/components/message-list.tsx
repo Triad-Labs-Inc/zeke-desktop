@@ -1,5 +1,5 @@
 import type { ChannelMessagesViewEncoded } from "@zeke/shared";
-import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { initials } from "../lib/initials.ts";
 import { formatTime, layoutMessages } from "../lib/messageGroups.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
@@ -18,8 +18,8 @@ import { Button } from "./ui/button.tsx";
  * they may be out of date, never an error in their place.
  *
  * The person's messages the server has not saved yet follow the loaded
- * ones, marked "Waiting to send", "Sending…" or "Not sent" (with Retry
- * and Delete); they show even before anything else has loaded.
+ * ones, marked "Waiting to send", "Sending…" or "Not sent" (with Try
+ * again and Delete); they show even before anything else has loaded.
  *
  * A view about another channel (the main process has not replaced it yet)
  * counts as loading, so it never shows another channel's messages.
@@ -502,10 +502,12 @@ const unsentStatusLabels = {
 /**
  * One of the person's messages the server has not saved yet, after the
  * loaded ones: its text, dimmed while it waits, and where it stands. One
- * the server refused says why, with Retry, which sends that same message
- * again (the main process keeps its send-once id), and Delete, which
- * takes it off this computer. No confirmation for Delete: the person sees
- * the very text they delete, which the server has refused already.
+ * that was not sent says why, with Try again, which sends that same
+ * message again (the main process keeps its send-once id), and Delete,
+ * which takes it off this computer. No confirmation for Delete: the
+ * person sees the very text they delete. Both buttons are described by
+ * the message's text and its reason, so a screen reader says which
+ * message they act on.
  */
 const UnsentRow = memo(function UnsentRow({
   clientMessageId,
@@ -529,6 +531,8 @@ const UnsentRow = memo(function UnsentRow({
   onOpenLink: (url: string) => void;
 }) {
   const label = unsentStatusLabels[status];
+  const textId = useId();
+  const reasonId = useId();
   return (
     <li className="px-6">
       <div className={cn("flex gap-3", startsGroup && "pt-5")}>
@@ -551,25 +555,27 @@ const UnsentRow = memo(function UnsentRow({
               <span className="truncate font-semibold">{authorName}</span>
             </p>
           ) : null}
-          <div className={cn(status !== "not-sent" && "opacity-70")}>
+          <div id={textId} className={cn(status !== "not-sent" && "opacity-70")}>
             <MessageText text={text} onOpenLink={onOpenLink} />
           </div>
           {status === "not-sent" ? (
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              <p className="text-xs/[18px] text-destructive">
+              <p id={reasonId} className="text-xs/[18px] text-destructive">
                 {label}. {problem}
               </p>
               <Button
                 variant="outline"
                 className="px-2 py-0.5"
+                aria-describedby={`${reasonId} ${textId}`}
                 pendingAnnouncement="Sending"
                 onClick={() => onRetry(clientMessageId)}
               >
-                Retry
+                Try again
               </Button>
               <Button
                 variant="ghost"
                 className="px-2 py-0.5"
+                aria-describedby={`${reasonId} ${textId}`}
                 pendingAnnouncement="Deleting"
                 onClick={() => onDelete(clientMessageId)}
               >

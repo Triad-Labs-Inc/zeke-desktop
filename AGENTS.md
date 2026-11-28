@@ -94,7 +94,7 @@ A pnpm workspace run by Turborepo.
   selection, `src/main/members` the people and invite links of the selected
   workspace, `src/main/channels` its channels and the remembered channel,
   `src/main/messages` the messages of the channel on screen and sending
-  them (`outbox.ts`, the rules of the send queue),
+  them (`sendQueue.ts`, the rules of the send queue),
   `src/main/live` the live connections (`LiveSocket.ts` is the only code
   that touches `WebSocket`), `src/main/cache` the local cache (the only
   code that imports `node:sqlite`; a lint rule enforces it; it imports
@@ -698,10 +698,10 @@ explained in the file named:
   the `after` route, one load at a time, and loads the newest page instead
   when more than `maxCatchUpDistance` is missing (`messageLists.ts`).
 - From send until saved, the main process owns a message's text and
-  makes its `clientMessageId`; the window never gives one. Retry,
-  `retryUnsentMessage`, is the only way to send a refused message again
-  with its id; every send of text is a new message (`outbox.ts`).
-  See "Sending offline in the desktop app".
+  makes its `clientMessageId`; the window never gives one. Try again,
+  `retryUnsentMessage`, is the only way to send a message that was not
+  sent again with its id; every send of text is a new message
+  (`sendQueue.ts`). See "Sending offline in the desktop app".
 - A link opens only if `safeLinkUrl` allows it, asked in the window and
   again in the main process (`messageLinks.ts`).
 - Never log a message's text or a link; `test/Messages.test.ts` checks
@@ -712,59 +712,40 @@ explained in the file named:
 
 ### Sending offline in the desktop app
 
-What the person sends joins a send queue on this computer at once, shown
-after the loaded messages as "Waiting to send", and goes by itself when
-the server can be reached. The rules are at the top of
-`src/main/messages/outbox.ts`; the queue is the `unsent_messages` table of
-the account's cache file, held in memory by `Cache` (`cache/unsentMessages.ts`).
-The traps:
+What the person sends joins the send queue on this computer at once and
+goes by itself when it can. The rules are at the top of
+`src/main/messages/sendQueue.ts`; the queue is the `unsent_messages`
+table of the account's cache file, held in memory by `Cache`
+(`cache/unsentMessages.ts`; `Cache.ts` says how it is kept). The traps
+that cross files:
 
-- Every `ServerApi.sendMessage` failure is classified in one place
-  (`classifySendFailure`): no answer, a timeout, a 503 or any other
-  unexpected answer keeps the message waiting; a 401 keeps it waiting and
-  goes to `Accounts`; 403, 400 and 404 mark it "Not sent" (Retry, Delete),
-  and the messages after it still go. A 404 marks every waiting message of
-  that channel or workspace "Not sent" with a quiet notice, and only for
-  the token the account holds (`isCurrentSession`).
-- One send at a time per channel, in the order written; channels apart.
-  After a failure that keeps messages waiting, the account is offline:
-  one timer per account (`sendRetryPause`, 2 s doubling to 60 s), and a
-  try while offline sends one message (a probe), not one per channel.
-  Anything that shows the server answers sends the rest: a send or load
-  answered, `catchUpWorkspace` answered (the live connection opened or
-  passed a check), the account turning `signed-in`, the window's focus or
-  Try again. Never add a timer per channel.
-- A saved message leaves the queue in the same `Cache` call that saves the
-  server's copy (`saveMessages`, `saveSentMessage`, matched by
-  `clientMessageId` and author), before `addMessages` shows it, so the
-  window never sees it twice; a send answered after the app quit is sent
-  again with the same id at the next start, and the server answers the
-  saved one.
-- The queue is the one thing in the cache only this computer has. No
-  clean-up of server copies touches it (a channel or workspace found gone
-  keeps its messages as "Not sent"); only the person's own actions delete
-  it: Delete, leaving a channel or workspace (`Cache.deleteUnsentOf`, from
-  `Channels.leave` and `Workspaces.left`), signing out or Remove. The
-  window warns before each of those with the counts in the view's
-  `unsentCounts`. A token the app drops by itself (a 401, an answer for
-  someone else) deletes the file but keeps the queue in memory until the
-  app quits (`forgetAccount` with `keepUnsent`); a new sign-in as that
-  account writes it back and sends it.
-- No recovery path deletes a file that may hold the queue:
-  `discardUnusableCacheFile` renames it to `<file>.kept.sqlite` (one per
-  account, the most recent), the queue in memory or the kept file's
-  (`readUnsentFrom`, which reads only that table) goes into the new file,
-  and the kept file is deleted once carried over. A newer layout's file
-  is kept untouched; the newer app reads it back. A change to the table
-  must keep `readUnsentFrom` reading every layout from 2 up.
-- A write of the queue that fails marks it `queueDirty`: the whole queue
-  is written again at the next call or by the pending-removals timer.
-  While an account has no usable file, the queue lives in memory, so
-  sending works for the run. Caps (`@zeke/shared/unsentMessages`: 100 per
-  channel, 500 per account) bound the memory; the text box stops at them.
-- On a computer that keeps sign-ins for one run only (Linux), the start-up
-  sweep deletes the queue with the account's file: unsent messages last
-  the run there.
+- Every `sendMessage` failure is classified in one place
+  (`classifySendFailure`). Only no connection, a timeout, 502, 503, 504
+  and 429 (`ServerApi` reads those as `unavailable`) wait forever; any
+  other unexpected answer counts against the message, and after
+  `maxUnexpectedAnswers` it is "Not sent", so its channel moves on.
+- A saved message leaves the queue in the same `Cache` call that saves
+  the server's copy, before `addMessages` shows it, so the window never
+  sees it twice. `Cache.followUnsent` tells `Messages` of every queue
+  change, whoever made it.
+- A 401 stops automatic sending with that token until `Accounts`
+  confirms it again (`refusedToken`), and that resumes it only once per
+  token (`doubtedTokens`): a server that disagrees with itself must not
+  loop.
+- The queue is the person's own writing and outlives a lost token: a
+  401, a token for someone else, a token that cannot be decrypted, an
+  unreadable accounts file and Linux's one-run sign-ins delete the server
+  copies only (`reduceToQueue`); the queue waits on the disk for the same
+  account's next sign-in. Only the person deletes it: Delete (in the
+  channel, or "Messages not sent" for a channel that is gone), leaving a
+  channel or workspace, signing out, Remove. Leaving, signing out and
+  Remove warn with the view's `unsentCounts`.
+- No recovery path deletes or replaces a file that may hold the queue:
+  each unusable file gets a kept name of its own, and is deleted only
+  once its queue is written into the account's file (`heldKept`); a newer
+  layout's file is never touched. A change to the table needs a
+  migration step, and `readUnsentFrom` (read-only) must read every
+  layout from 2 up.
 
 ### Live delivery in the desktop app
 
@@ -813,14 +794,15 @@ unencrypted, mode 0600 in a 0700 folder), so the window opens from it at
 once, even offline. Each file's header has the details; the traps:
 
 - No token ever enters it. An account's file is deleted when it signs
-  out, its token is rejected or answers for someone else (`Accounts`, and
-  only while that token is still the account's; its unsent messages then
-  stay in memory for the run), and at start-up for every account not
-  saved with a token: on Linux, where sign-ins last one run, the cache
-  does too. Once deleted, nothing opens or creates the file
-  again until `Accounts` calls `allowAccount` at a new sign-in, so a late
-  answer cannot rebuild it; a file that could not be moved aside is tried
-  again on a timer, and only once it is gone may the account have one.
+  out, and its server copies (not its unsent messages, see "Sending
+  offline in the desktop app") when its token is rejected or answers for
+  someone else (`Accounts`, and only while that token is still the
+  account's), and at start-up for every account not saved with a token:
+  on Linux, where sign-ins last one run, the server copies do too. Once
+  deleted, nothing opens or creates the file again until `Accounts` calls
+  `allowAccount` at a new sign-in, so a late answer cannot rebuild it; a
+  file that could not be cleared is tried again on a timer, and only once
+  it is done may the account have one.
 - Only calls need a `signed-in` token. An account's own cached lists and
   messages show while it is `checking` (lists read `loading`) or
   `unreachable` (lists read `unreachable`, the messages carry a quiet
@@ -993,9 +975,10 @@ room's silence sweep close a healthy app (it reconnects, but shows as
 offline meanwhile).
 
 Offline sending (the send queue, its retries, the "Waiting to send" and
-"Not sent" rows, the offline line and the warnings before signing out or
-leaving) has run only with a fake server, fakes for Electron and real
-SQLite files under Node, and its screens only in jsdom: a real laptop
+"Not sent" rows, the line under the text box, "Messages not sent" and
+the warnings before signing out or leaving) has run only with a fake
+server, fakes for Electron and real SQLite files under Node, and its
+screens only in jsdom: a real laptop
 going offline and back (Wi-Fi off, sleep), quitting with messages
 waiting and starting again, and the whole flow against `pnpm alchemy dev`
 in a real Electron window are for a maintainer to confirm on a Mac.

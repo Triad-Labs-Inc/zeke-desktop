@@ -8,6 +8,7 @@ import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelPage } from "./channel-page.tsx";
 import { MembersPage } from "./members.tsx";
+import { MessagesNotSentButton } from "./messages-not-sent.tsx";
 import { Notice } from "./notice.tsx";
 import { SignInPanel } from "./sign-in.tsx";
 import { Button } from "./ui/button.tsx";
@@ -57,6 +58,10 @@ export function MainArea({
       <Notice text={members.notice} />
       <Notice text={channels.notice} />
       <Notice text={messages.notice} />
+      {/* The way to the messages that a channel or workspace found gone took with it. */}
+      {messages.notice === null ? null : (
+        <MessagesNotSentButton messages={messages} label="See messages not sent" />
+      )}
     </>
   ) : null;
   if (signedIn && selected !== undefined && pages.page === "channel") {

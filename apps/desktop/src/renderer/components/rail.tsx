@@ -22,7 +22,7 @@ export function Rail({
   onJoinWithCode,
 }: {
   accounts: AccountsController;
-  /** For the counts of unsent messages, which signing out deletes. */
+  /** For the unsent messages, which signing out deletes, and "Messages not sent". */
   messages: MessagesController;
   workspaces: WorkspacesController;
   pages: WorkspacePageController;
@@ -45,7 +45,7 @@ export function Rail({
         <JoinWithCodeRailButton accounts={accounts} onOpen={onJoinWithCode} />
       </div>
       <div className="flex-1" />
-      <AccountsButton accounts={accounts} unsentCounts={messages.view?.unsentCounts} />
+      <AccountsButton accounts={accounts} messages={messages} />
       <AppStatus />
     </aside>
   );

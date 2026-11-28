@@ -20,6 +20,7 @@ import {
   sessionNotices,
 } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
+import type { ChannelKey } from "../channelKey.ts";
 import { type ChannelsCallFailure, RequestNotEncoded, ServerApi } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
@@ -197,13 +198,20 @@ const makeChannels = Effect.gen(function* () {
    * selection moves on, and the notice says why. Only while `session`'s
    * token is still the token the account holds (see `isCurrentSession`).
    */
-  const workspaceGone = (session: SignedInSession, workspaceId: string, workspaceName: string) =>
+  const workspaceGone = (
+    session: SignedInSession,
+    workspaceId: string,
+    workspaceName: string,
+    quiet = false,
+  ) =>
     Effect.gen(function* () {
       if (!(yield* isCurrentSession(accounts, session))) {
         return;
       }
       yield* workspaces.workspaceGone(session, workspaceId);
-      yield* setNotice(notices.noLongerIn(workspaceName));
+      if (!quiet) {
+        yield* setNotice(notices.noLongerIn(workspaceName));
+      }
     });
 
   /**
@@ -212,7 +220,7 @@ const makeChannels = Effect.gen(function* () {
    * why. Only while `session`'s token is still the token the account
    * holds (see `isCurrentSession`).
    */
-  const channelGone = (session: SignedInSession, channelId: string) =>
+  const channelGone = (session: SignedInSession, channelId: string, quiet = false) =>
     Effect.gen(function* () {
       if (!(yield* isCurrentSession(accounts, session))) {
         return;
@@ -221,7 +229,9 @@ const makeChannels = Effect.gen(function* () {
         const [load, removed] = removeChannel(current, channelId);
         return [
           [current.target, load] as const,
-          { ...removed, notice: notices.channelGone(channelNameOf(current, channelId)) },
+          quiet
+            ? removed
+            : { ...removed, notice: notices.channelGone(channelNameOf(current, channelId)) },
         ];
       });
       if (target !== undefined) {
@@ -446,10 +456,15 @@ const makeChannels = Effect.gen(function* () {
    * `channelGone`; otherwise nothing to show, but the cache keeps nothing
    * of it, unless a newer sign-in holds the account now.
    */
-  const channelRefused = (session: SignedInSession, workspaceId: string, channelId: string) =>
+  const channelRefused = (
+    session: SignedInSession,
+    workspaceId: string,
+    channelId: string,
+    options?: { readonly quiet: boolean },
+  ) =>
     Effect.gen(function* () {
       if (isRefusedTarget(yield* Ref.get(state), workspaceId, session)) {
-        yield* channelGone(session, channelId);
+        yield* channelGone(session, channelId, options?.quiet);
         return;
       }
       if (yield* isCurrentSession(accounts, session)) {
@@ -462,7 +477,11 @@ const makeChannels = Effect.gen(function* () {
    * `workspaceGone`; otherwise it leaves the rail and the cache without a
    * notice (`Workspaces.workspaceGone` checks the session).
    */
-  const workspaceRefused = (session: SignedInSession, workspaceId: string) =>
+  const workspaceRefused = (
+    session: SignedInSession,
+    workspaceId: string,
+    options?: { readonly quiet: boolean },
+  ) =>
     Effect.gen(function* () {
       const current = yield* Ref.get(state);
       if (isRefusedTarget(current, workspaceId, session)) {
@@ -470,6 +489,7 @@ const makeChannels = Effect.gen(function* () {
           session,
           workspaceId,
           current.target?.workspaceName ?? unnamedWorkspace,
+          options?.quiet,
         );
         return;
       }
@@ -786,6 +806,19 @@ const makeChannels = Effect.gen(function* () {
   return Channels.of({
     view,
     onScreen: Ref.get(state).pipe(Effect.map(channelOnScreen)),
+    namesOf: (key) =>
+      Ref.get(state).pipe(
+        Effect.map((current) =>
+          current.target !== undefined &&
+          current.target.accountId === key.accountId &&
+          current.target.workspaceId === key.workspaceId
+            ? {
+                workspaceName: current.target.workspaceName,
+                channelName: channelNameOf(current, key.channelId) ?? "",
+              }
+            : undefined,
+        ),
+      ),
     follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
     channelGone: channelRefused,
     workspaceGone: workspaceRefused,
@@ -815,6 +848,14 @@ export class Channels extends Context.Service<
      */
     readonly onScreen: Effect.Effect<ChannelOnScreen | undefined>;
     /**
+     * The names of the workspace on screen and of its channel `key`, as the
+     * lists know them; `undefined` when `key` is not in the workspace on
+     * screen. For `Messages`, which keeps them with an unsent message.
+     */
+    namesOf(
+      key: ChannelKey,
+    ): Effect.Effect<{ readonly workspaceName: string; readonly channelName: string } | undefined>;
+    /**
      * Runs `follower` after every change, right after the window is told,
      * like `Workspaces.follow`: for main-process services that follow the
      * channel on screen, which `Channels` must not depend on. It runs inside
@@ -827,21 +868,28 @@ export class Channels extends Context.Service<
      * leaves the list (or stops being viewed), the selection moves on, and
      * the notice says so. Once another workspace or token is on screen it
      * only leaves the cache; and nothing happens at all once `session`'s
-     * token is no longer the account's signed-in token.
+     * token is no longer the account's signed-in token. With `quiet`, no
+     * notice: the caller shows its own, which says more.
      */
     channelGone(
       session: SignedInSession,
       workspaceId: string,
       channelId: string,
+      options?: { readonly quiet: boolean },
     ): Effect.Effect<void>;
     /**
      * The server answered `WorkspaceNotFound` to a call another service made
      * with `session`: the workspace leaves the rail
      * (`Workspaces.workspaceGone`), and the notice says "You are no longer
-     * in …" while it is on screen. Nothing happens once `session`'s token
-     * is no longer the account's signed-in token.
+     * in …" while it is on screen (not with `quiet`, as for `channelGone`).
+     * Nothing happens once `session`'s token is no longer the account's
+     * signed-in token.
      */
-    workspaceGone(session: SignedInSession, workspaceId: string): Effect.Effect<void>;
+    workspaceGone(
+      session: SignedInSession,
+      workspaceId: string,
+      options?: { readonly quiet: boolean },
+    ): Effect.Effect<void>;
     /**
      * Loads the person's channels in the selected workspace again. It shows
      * no notice, since the window calls it whenever it gets focus.

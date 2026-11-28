@@ -291,7 +291,7 @@ try {
     raw.close();
   }
 
-  // The send queue at its cap for one account (`outbox.ts`), with texts of
+  // The send queue at its cap for one account (`@zeke/shared/unsentMessages`), with texts of
   // the longest length: the worst the main process can wait on.
   const queueSize = maxUnsentPerAccount;
   const longText = "x".repeat(messageMaxLength);
@@ -303,6 +303,8 @@ try {
     text: longText,
     status: "waiting",
     problem: null,
+    workspaceName: "benchmark",
+    channelName: "benchmark",
   });
   record(
     `queue: add a message (${messageMaxLength.toLocaleString("en")} characters)`,

@@ -135,6 +135,8 @@ const api: ZekeApi = {
       channelId,
       clientMessageId,
     }),
+  deleteUnavailableUnsent: (accountId, clientMessageIds) =>
+    ipcRenderer.invoke(IpcChannel.deleteUnavailableUnsent, { accountId, clientMessageIds }),
   openMessageLink: (url) => ipcRenderer.invoke(IpcChannel.openMessageLink, url),
   onMessagesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: MessagesViewEncoded) => listener(view);

@@ -7,8 +7,6 @@ import {
   MessageView,
   type MessageViewEncoded,
   type OlderMessagesStatus,
-  type OutboxStatus,
-  type UnsentMessageView,
 } from "@zeke/shared";
 import { Schema } from "effect";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
@@ -20,7 +18,7 @@ import { joinRun } from "../cache/messageRuns.ts";
  * which of the person's unsent messages are being sent. Plain values and
  * pure functions; `Messages` keeps them in one `Ref` and tells the window
  * after every change. The unsent messages themselves are a queue the local
- * cache keeps (see `outbox.ts` for the rules of sending).
+ * cache keeps (see `sendQueue.ts` for the rules of sending).
  *
  * The rule for this file and every later change to it: messages from the
  * server enter the state through {@link addMessages} and nothing else,
@@ -70,7 +68,7 @@ import { joinRun } from "../cache/messageRuns.ts";
  *   itself. Only the window's refresh and the person's actions use it.
  * - `sending` holds the `clientMessageId` of each unsent message whose send
  *   is out, and `offline` the accounts whose last send could not reach the
- *   server: both only for the view (`outbox.ts` decides what to send).
+ *   server: both only for the view (`sendQueue.ts` decides what to send).
  */
 
 /** The messages of the channel on screen. */
@@ -175,6 +173,13 @@ export const refuseToken = (state: MessagesState, token: string): MessagesState 
   ...state,
   refusedToken: token,
 });
+
+/**
+ * `Accounts` confirmed `token` with the server after a 401 for it: it may
+ * be used again by itself. The very same state for any other token.
+ */
+export const confirmToken = (state: MessagesState, token: string): MessagesState =>
+  state.refusedToken === token ? { ...state, refusedToken: undefined } : state;
 
 /** Whether `key` is the channel on screen, whatever token it is loaded with. */
 export const isOnScreen = (state: MessagesState, key: ChannelKey) =>
@@ -913,12 +918,14 @@ export const keepLatestKnownOf = (
  * The messages as the window sees them: no token, no load numbers, and no
  * id the window has no use for. `null` when no channel is on screen. The
  * messages are the stored array itself, already as the window gets it;
- * `unsent` and `outbox` are the channel's, from `outbox.ts`.
+ * `sending` holds what the send queue says of the channel (see `sendQueue.ts`).
  */
 export const messagesForView = (
   state: MessagesState,
-  unsent: ReadonlyArray<UnsentMessageView>,
-  outbox: OutboxStatus,
+  sending: Pick<
+    ChannelMessagesViewEncoded,
+    "unsent" | "sendQueue" | "queueFull" | "savedOnComputer"
+  >,
 ): ChannelMessagesViewEncoded | null => {
   const { channel } = state;
   if (channel === undefined) {
@@ -932,7 +939,6 @@ export const messagesForView = (
     messages: channel.messages,
     hasOlder: channel.hasOlder,
     olderStatus: channel.olderStatus,
-    unsent,
-    outbox,
+    ...sending,
   };
 };

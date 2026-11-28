@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { userEvent } from "@testing-library/user-event";
 import type {
   ChannelsViewEncoded,
+  MessageSendOutcome,
   MessagesViewEncoded,
   WorkspaceRole,
   WorkspacesViewEncoded,
@@ -144,7 +145,9 @@ const messagesView = (
     hasOlder: false,
     olderStatus: "idle",
     unsent: [],
-    outbox: "idle",
+    sendQueue: "idle",
+    queueFull: null,
+    savedOnComputer: true,
     ...extra,
   },
   notice,
@@ -183,6 +186,7 @@ const unsentCount = (channelId: string, waiting: number, notSent = 0, workspaceI
   channelId,
   waiting,
   notSent,
+  unavailable: 0,
 });
 
 /**
@@ -190,7 +194,9 @@ const unsentCount = (channelId: string, waiting: number, notSent = 0, workspaceI
  * like the others, and answers with the view passed to `answer`.
  */
 function holdSends(zeke: ReturnType<typeof stubZeke>) {
-  const waiting: Array<(view: MessagesViewEncoded) => void> = [];
+  const waiting: Array<
+    (answer: { outcome: MessageSendOutcome; view: MessagesViewEncoded }) => void
+  > = [];
   window.zeke.sendMessage = (accountId, workspaceId, channelId, text) => {
     zeke.messageCalls.push({
       name: "sendMessage",
@@ -199,8 +205,8 @@ function holdSends(zeke: ReturnType<typeof stubZeke>) {
     return new Promise((resolve) => waiting.push(resolve));
   };
   return {
-    answer: (view: MessagesViewEncoded) => {
-      for (const resolve of waiting.splice(0)) resolve(view);
+    answer: (view: MessagesViewEncoded, outcome: MessageSendOutcome = "queued") => {
+      for (const resolve of waiting.splice(0)) resolve({ outcome, view });
     },
   };
 }
@@ -752,12 +758,13 @@ describe("The text box", () => {
   });
 
   it("keeps the text when the main process did not queue it", async () => {
-    // A cap was reached meanwhile: the answer holds no new message.
+    // A cap was reached meanwhile.
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("member"),
       channels: channelsView(),
       messages: messagesView(),
+      sendOutcome: "queue-full",
     });
     const user = userEvent.setup();
     render(<App />);
@@ -792,13 +799,39 @@ describe("The text box", () => {
     expect(document.activeElement).toBe(box);
   });
 
+  it("clears the draft of the channel a message was queued in, even after switching away", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+      answerChannels: { selectChannel: channelsView(design) },
+    });
+    const held = holdSends(zeke);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await textBox(), "Sent from general{Enter}");
+    // The person moves on before the main process answers; its answer is
+    // about #design, so it holds no row of #general to recognise.
+    const sidebar = screen.getByRole("complementary", { name: "Workspace" });
+    await user.click(within(sidebar).getByRole("button", { name: "design" }));
+    await textBox("design");
+    await act(async () => held.answer(messagesView({}, design)));
+    act(() => zeke.pushChannels(channelsView(general)));
+    expect((await textBox()).value).toBe("");
+    expect(sendCalls(zeke)).toHaveLength(1);
+  });
+
   it("stops at a cap of the queue and says why", async () => {
     const full = Array.from({ length: 100 }, (_, index) => unsentRow(`u-${index}`, "Hi"));
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("member"),
       channels: channelsView(),
-      messages: { ...messagesView({ unsent: full }), unsentCounts: [unsentCount(general.id, 100)] },
+      messages: {
+        ...messagesView({ unsent: full, queueFull: { scope: "channel", count: 100 } }),
+        unsentCounts: [unsentCount(general.id, 100)],
+      },
     });
     const user = userEvent.setup();
     render(<App />);
@@ -809,7 +842,7 @@ describe("The text box", () => {
       true,
     );
     expect(main().textContent).toContain(
-      "100 messages in this channel have not been sent yet. Wait for them to go, or delete some that were not sent.",
+      "100 messages in this channel have not been sent yet. Wait for them to send, or delete some that were not sent.",
     );
   });
 
@@ -884,8 +917,19 @@ describe("The text box", () => {
   });
 });
 
+/** One of Ada's messages not sent because #`channelName` is gone, for "Messages not sent". */
+const gone = (clientMessageId: string, text: string, channelName: string) => ({
+  accountId: adaAccount.id,
+  workspaceId: engineId,
+  workspaceName: "Analytical Engine",
+  channelId: `c-${channelName}`,
+  channelName,
+  clientMessageId,
+  text,
+});
+
 describe("Unsent messages", () => {
-  it("shows waiting, sending and not-sent messages after the loaded ones, with Retry and Delete", async () => {
+  it("shows waiting, sending and not-sent messages after the loaded ones, with Try again and Delete", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("member"),
@@ -897,7 +941,6 @@ describe("Unsent messages", () => {
           unsentRow("u-2", "Going now", "sending"),
           unsentRow("u-3", "Waits its turn"),
         ],
-        outbox: "sending",
       }),
     });
     const user = userEvent.setup();
@@ -913,12 +956,20 @@ describe("Unsent messages", () => {
     expect(rows[1]?.textContent).toContain("Not sent. Join this channel to post in it.");
     expect(rows[2]?.textContent).toContain("Sending…");
     expect(rows[3]?.textContent).toContain("Waiting to send");
-    // Only a refused message offers Retry and Delete.
-    expect(within(list).getAllByRole("button", { name: "Retry" })).toHaveLength(1);
-    expect(main().textContent).toContain("Sending 2 messages…");
+    // Only a message not sent offers Try again and Delete, each described
+    // by the message's reason and text for a screen reader.
+    const tryAgain = within(list).getByRole("button", {
+      name: "Try again",
+      description: /Join this channel to post in it\.\s*Refused one/,
+    });
+    expect(within(list).getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+    // A normal send says nothing under the text box: the row says "Sending…".
+    expect(main().textContent).not.toContain("Sending 2");
 
-    await user.click(within(list).getByRole("button", { name: "Retry" }));
-    await user.click(within(list).getByRole("button", { name: "Delete" }));
+    await user.click(tryAgain);
+    await user.click(
+      within(list).getByRole("button", { name: "Delete", description: /Refused one/ }),
+    );
     expect(retryCalls(zeke).map((call) => call.arguments)).toEqual([
       [adaAccount.id, engineId, general.id, "u-1"],
     ]);
@@ -951,7 +1002,7 @@ describe("Unsent messages", () => {
           status: "unreachable",
           messages: [message(1, now.toISOString())],
           unsent: [unsentRow("u-1", "One"), unsentRow("u-2", "Two")],
-          outbox: "offline",
+          sendQueue: "offline",
         }),
         unsentCounts: [unsentCount(general.id, 2), unsentCount(design.id, 3)],
       },
@@ -969,6 +1020,91 @@ describe("Unsent messages", () => {
     expect(zeke.messageCalls.some((call) => call.name === "refreshMessages")).toBe(true);
   });
 
+  it("says when the sign-in is being checked, and when messages are not saved on this computer", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ unsent: [unsentRow("u-1", "One")], sendQueue: "unconfirmed" }),
+    });
+    render(<App />);
+    await messageList();
+    expect(main().textContent).toContain(
+      "Zeke is checking your sign-in. 1 message is waiting to send.",
+    );
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ unsent: [unsentRow("u-1", "One")], savedOnComputer: false }),
+      ),
+    );
+    expect(main().textContent).toContain(
+      "Zeke could not save your unsent messages on this computer yet. Keep Zeke open until they send.",
+    );
+    // Nothing to try again there: the main process keeps writing by itself.
+    expect(within(main()).queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("lists messages whose channel is gone in Messages not sent, to delete them", async () => {
+    const rows = [
+      gone("g-1", "First plan", "plans"),
+      gone("g-2", "Second plan", "plans"),
+      gone("g-3", "A secret", "secrets"),
+    ];
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: {
+        ...messagesView(
+          {},
+          general,
+          "You are no longer in #plans, or it no longer exists. 2 messages you wrote there were not sent.",
+        ),
+        unavailableUnsent: rows,
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await textBox();
+    await user.click(within(main()).getByRole("button", { name: "See messages not sent" }));
+    const dialog = await screen.findByRole("dialog", { name: "Messages not sent" });
+    const plans = within(dialog).getByRole("region", { name: "Analytical Engine, #plans" });
+    expect(
+      within(plans)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual([expect.stringContaining("First plan"), expect.stringContaining("Second plan")]);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Delete", description: "A secret" }),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Delete all" }));
+    await user.click(within(dialog).getByRole("button", { name: "Delete 3 messages for good" }));
+    expect(
+      zeke.messageCalls
+        .filter((call) => call.name === "deleteUnavailableUnsent")
+        .map((call) => call.arguments),
+    ).toEqual([
+      [adaAccount.id, ["g-3"]],
+      [adaAccount.id, ["g-1", "g-2", "g-3"]],
+    ]);
+  });
+
+  it("opens Messages not sent from the account's row in the Accounts dialog", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: { ...messagesView(), unavailableUnsent: [gone("g-1", "First plan", "plans")] },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Accounts" }));
+    const accounts = await screen.findByRole("dialog", { name: "Accounts" });
+    await user.click(within(accounts).getByRole("button", { name: "See messages not sent" }));
+    const dialog = await screen.findByRole("dialog", { name: "Messages not sent" });
+    expect(dialog.textContent).toContain("First plan");
+  });
+
   it("keeps the list's quiet line when nothing waits", async () => {
     stubZeke({
       view: oneAccount,
@@ -977,7 +1113,7 @@ describe("Unsent messages", () => {
       messages: messagesView({
         status: "unreachable",
         messages: [message(1, now.toISOString())],
-        outbox: "offline",
+        sendQueue: "offline",
       }),
     });
     render(<App />);
@@ -1068,7 +1204,7 @@ describe("Unsent messages", () => {
     await user.click(await screen.findByRole("button", { name: "Accounts" }));
     const dialog = await screen.findByRole("dialog", { name: "Accounts" });
     expect(dialog.textContent).toContain(
-      "1 message not sent yet. Sign in again before you quit Zeke to send it.",
+      "1 message not sent yet. It sends after you sign in again.",
     );
     await user.click(within(dialog).getByRole("button", { name: `Remove ${adaAccount.email}` }));
     const confirm = await screen.findByRole("alertdialog", {

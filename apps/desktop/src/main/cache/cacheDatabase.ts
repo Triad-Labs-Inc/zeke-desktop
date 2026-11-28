@@ -48,7 +48,7 @@ import {
  * every change to the tables, and add the step that brings the layout
  * before it up to date to {@link migrations}.
  */
-export const cacheLayoutVersion = 2;
+export const cacheLayoutVersion = 3;
 
 /**
  * The step from each layout to the next: `migrations[n]` turns layout `n`
@@ -69,7 +69,7 @@ export const cacheLayoutVersion = 2;
  * {@link readUnsentFrom}, which reads that one table of a file of any
  * layout from 2 up to this one, whatever else in it is damaged. So a step
  * that changes the table must teach {@link readUnsentFrom} to read the
- * layouts before it too.
+ * layouts before it too (see {@link unsentQueueQueryFor}).
  */
 const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
   (database) => {
@@ -137,6 +137,15 @@ const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ) STRICT;
       -- Deletes a channel's or a workspace's unsent messages when the person leaves it.
       CREATE INDEX unsent_messages_channel_idx ON unsent_messages (workspace_id, channel_id);
+    `);
+  },
+  (database) => {
+    // The names of a queued message's workspace and channel when it was
+    // written, to name them once they are gone ("Messages not sent").
+    // Rows from layout 2 keep empty names.
+    database.exec(`
+      ALTER TABLE unsent_messages ADD COLUMN workspace_name TEXT NOT NULL DEFAULT '';
+      ALTER TABLE unsent_messages ADD COLUMN channel_name TEXT NOT NULL DEFAULT '';
     `);
   },
 ];
@@ -293,9 +302,18 @@ const toMessages = (channelId: string, rows: ReadonlyArray<Row>) =>
     })),
   );
 
-/** The columns of the queue that every layout from 2 on has, in the order written. */
-const unsentQueueQuery = `SELECT client_message_id, workspace_id, channel_id, text, status, problem
-  FROM unsent_messages ORDER BY position`;
+/**
+ * The query that reads the queue of a file of layout `version` (2 or
+ * more), in the order written. Layout 2 has no names; they read as empty.
+ */
+const unsentQueueQueryFor = (version: number) =>
+  version < 3
+    ? `SELECT client_message_id, workspace_id, channel_id, text, status, problem,
+         '' AS workspace_name, '' AS channel_name
+       FROM unsent_messages ORDER BY position`
+    : `SELECT client_message_id, workspace_id, channel_id, text, status, problem,
+         workspace_name, channel_name
+       FROM unsent_messages ORDER BY position`;
 
 /**
  * Rows of the queue as unsent messages of `accountId`. A row that is not
@@ -315,6 +333,8 @@ const toUnsentMessages = (
     const text = row["text"];
     const status = row["status"];
     const problem = row["problem"];
+    const workspaceName = row["workspace_name"];
+    const channelName = row["channel_name"];
     if (
       typeof clientMessageId !== "string" ||
       typeof workspaceId !== "string" ||
@@ -336,22 +356,27 @@ const toUnsentMessages = (
         // A refused message always says why; one whose reason is not
         // known reads as "not done".
         problem: status === "not-sent" ? (knownProblem ?? "not-done") : null,
+        workspaceName: typeof workspaceName === "string" ? workspaceName : "",
+        channelName: typeof channelName === "string" ? channelName : "",
       },
     ];
   });
 
 /**
  * Reads only the queue of unsent messages from the file at `filePath`, a
- * file kept aside because it could not be used (see `Cache.ts`), and
- * changes nothing in it. Whatever else in the file is damaged, the queue
- * may still be readable. A file of the first layout has no queue (empty);
- * a newer layout than this app's is not read at all (throws
- * {@link CacheFileUnusable} `newer-layout`): its queue may not mean what
- * this app thinks, and the newer app reads it back itself. Throws when
- * the file or the table cannot be read.
+ * file kept aside because it could not be used, or the file of an account
+ * whose cache must go (see `Cache.ts`), and changes nothing in it: it is
+ * opened read-only, so not even closing it can write to it (a read-write
+ * connection may fold the write-ahead log into the file when it closes).
+ * Whatever else in the file is damaged, the queue may still be readable.
+ * A file of the first layout has no queue (empty); a newer layout than
+ * this app's is not read at all (throws {@link CacheFileUnusable}
+ * `newer-layout`): its queue may not mean what this app thinks, and the
+ * newer app reads it back itself. Throws when the file or the table
+ * cannot be read.
  */
 export const readUnsentFrom = (filePath: string, accountId: string) => {
-  const database = new DatabaseSync(filePath);
+  const database = new DatabaseSync(filePath, { readOnly: true });
   try {
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMillis}`);
     const version = numberOf(database.prepare("PRAGMA user_version").get()?.["user_version"]);
@@ -361,7 +386,7 @@ export const readUnsentFrom = (filePath: string, accountId: string) => {
     if (version < 2) {
       return [];
     }
-    return toUnsentMessages(database.prepare(unsentQueueQuery).all(), accountId);
+    return toUnsentMessages(database.prepare(unsentQueueQueryFor(version)).all(), accountId);
   } finally {
     database.close();
   }
@@ -553,13 +578,16 @@ const makeCacheDatabase = (database: DatabaseSync) => {
 
     checkpoint: database.prepare("PRAGMA wal_checkpoint(TRUNCATE)"),
 
-    // The send queue is small (its caps are in `outbox.ts`) and read whole
-    // only once per account and run, so reading it all in order is fine.
-    unsentMessages: database.prepare(unsentQueueQuery),
+    // The send queue is small (its caps are in `@zeke/shared/unsentMessages`)
+    // and read whole only once per account and run, so reading it all in
+    // order is fine.
+    unsentMessages: database.prepare(unsentQueueQueryFor(cacheLayoutVersion)),
     // A message already queued keeps its place and gets the new status.
     saveUnsent: database.prepare(
-      `INSERT INTO unsent_messages (client_message_id, workspace_id, channel_id, text, status, problem)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO unsent_messages
+         (client_message_id, workspace_id, channel_id, text, status, problem,
+          workspace_name, channel_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (client_message_id) DO UPDATE SET
          status = excluded.status, problem = excluded.problem`,
     ),
@@ -583,6 +611,8 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       message.text,
       message.status,
       message.problem,
+      message.workspaceName,
+      message.channelName,
     );
   };
 

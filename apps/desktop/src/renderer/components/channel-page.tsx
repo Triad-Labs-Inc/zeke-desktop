@@ -16,7 +16,7 @@ import {
 } from "../lib/useChannels.ts";
 import { namesOf, typingLine } from "../lib/typing.ts";
 import { liveOf } from "../lib/useLive.ts";
-import { outboxLine, unsentCountOf, unsentWarning } from "../lib/outboxLine.ts";
+import { sendQueueLine, unsentCountOf, unsentWarning } from "../lib/sendQueueLine.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
@@ -88,6 +88,13 @@ export function ChannelPage({
       : undefined;
   const leavable =
     channel !== undefined && channel.isInChannel && canLeaveChannel(channel) ? channel : undefined;
+  const canPost = channel !== undefined && canPostInChannel(channel);
+  // Worked out once: the text box shows it, and while it says the app is
+  // offline the list leaves out its own "some may be missing" line.
+  const queueLine =
+    channel !== undefined && canPost
+      ? sendQueueLine(messagesOf(messages, entry, channel), messages.view?.unsentCounts)
+      : null;
 
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
@@ -148,20 +155,17 @@ export function ChannelPage({
             entry={entry}
             channel={channel}
             messages={messages}
-            canPost={canPostInChannel(channel)}
-            offlineLineShown={
-              canPostInChannel(channel) &&
-              messagesOf(messages, entry, channel)?.outbox === "offline" &&
-              outboxLine(messagesOf(messages, entry, channel), messages.view?.unsentCounts) !== null
-            }
+            canPost={canPost}
+            offlineLineShown={queueLine?.kind === "offline"}
           />
-          {canPostInChannel(channel) ? (
+          {canPost ? (
             <MessageComposer
               key={`text box ${channelKey(entry, channel)}`}
               entry={entry}
               channel={channel}
               messages={messages}
               typing={whoIsTyping(entry, channel, { channels, members, messages, live })}
+              queueLine={queueLine}
             />
           ) : (
             <ReadingBar entry={entry} channel={channel} channels={channels} />

@@ -2,10 +2,12 @@ import {
   AccountId,
   ChannelId,
   ClientMessageId,
+  type MessageSendAnswerEncoded,
   MessageText,
   type MessagesViewEncoded,
   WorkspaceId,
 } from "@zeke/shared";
+import { maxUnsentPerAccount } from "@zeke/shared/unsentMessages";
 import { linkUrlMaxLength } from "@zeke/shared/messageLinks";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type MessagesChannel } from "../../ipc.ts";
@@ -17,8 +19,9 @@ import { Messages } from "./Messages.ts";
  * them directly.
  *
  * The window is not trusted. Its arguments are decoded before use; a bad
- * one changes nothing. Every answer is the encoded `MessagesView`. A log
- * line here never repeats what the window sent: it may be a message's text.
+ * one changes nothing. Every answer is the encoded `MessagesView`, except
+ * a send's, which also says what became of the message. A log line here
+ * never repeats what the window sent: it may be a message's text.
  */
 
 /** The channel an action is for: the one on screen, as the view names it. */
@@ -30,6 +33,17 @@ const decodeSend = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, text
 const decodeUnsent = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, clientMessageId: ClientMessageId }),
 );
+/**
+ * Messages of "Messages not sent" to delete, by the ids the main process
+ * made; `Messages` checks each is such a message of that account. At most
+ * as many as an account may queue: the dialog lists no more at a time.
+ */
+const decodeUnavailable = Schema.decodeUnknownOption(
+  Schema.Struct({
+    accountId: AccountId,
+    clientMessageIds: Schema.Array(ClientMessageId).check(Schema.isMaxLength(maxUnsentPerAccount)),
+  }),
+);
 /** Any text up to the longest link `safeLinkUrl` accepts; `Messages` asks it the rest. */
 const decodeLinkUrl = Schema.decodeUnknownOption(
   Schema.String.check(Schema.isMaxLength(linkUrlMaxLength)),
@@ -39,9 +53,13 @@ const refused = (what: string) =>
   Effect.logWarning(`The window sent ${what} that is not valid; nothing was done.`);
 
 export type MessagesIpcHandlers = Record<
-  MessagesChannel,
+  Exclude<MessagesChannel, typeof IpcChannel.sendMessage>,
   (input: unknown) => Effect.Effect<MessagesViewEncoded>
->;
+> &
+  Record<
+    typeof IpcChannel.sendMessage,
+    (input: unknown) => Effect.Effect<MessageSendAnswerEncoded>
+  >;
 
 export const makeMessagesIpcHandlers = Effect.gen(function* () {
   const messages = yield* Messages;
@@ -69,9 +87,23 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
       "an older messages request",
       (request) => messages.loadOlder(request.accountId, request.workspaceId, request.channelId),
     ),
-    [IpcChannel.sendMessage]: withRequest(decodeSend, "a message to send", (request) =>
-      messages.send(request.accountId, request.workspaceId, request.channelId, request.text),
-    ),
+    [IpcChannel.sendMessage]: (input: unknown) => {
+      const request = decodeSend(input);
+      return Effect.gen(function* () {
+        if (Option.isNone(request)) {
+          yield* refused("a message to send");
+        }
+        const outcome = Option.isSome(request)
+          ? yield* messages.send(
+              request.value.accountId,
+              request.value.workspaceId,
+              request.value.channelId,
+              request.value.text,
+            )
+          : "not-valid";
+        return { outcome, view: yield* messages.view };
+      });
+    },
     [IpcChannel.retryUnsentMessage]: withRequest(
       decodeUnsent,
       "a message to send again",
@@ -93,6 +125,11 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
           request.channelId,
           request.clientMessageId,
         ),
+    ),
+    [IpcChannel.deleteUnavailableUnsent]: withRequest(
+      decodeUnavailable,
+      "messages not sent to delete",
+      (request) => messages.deleteUnavailable(request.accountId, request.clientMessageIds),
     ),
     [IpcChannel.openMessageLink]: withRequest(decodeLinkUrl, "a link to open", (url) =>
       messages.openLink(url),

@@ -76,9 +76,10 @@ export type OlderMessagesStatus = typeof OlderMessagesStatus.Type;
  *   earlier message of the channel goes first. The window shows "Waiting
  *   to send".
  * - `sending`: being sent now.
- * - `not-sent`: the server refused it, for the reason in `problem`. Later
- *   messages still go. The window offers Retry, which sends it again with
- *   the same send-once id, and Delete.
+ * - `not-sent`: the server refused it, or kept answering in a way the app
+ *   does not expect, for the reason in `problem`. Later messages still go.
+ *   The window offers Try again, which sends it again with the same
+ *   send-once id, and Delete.
  */
 export const UnsentMessageStatus = Schema.Literals(["waiting", "sending", "not-sent"]);
 
@@ -88,7 +89,7 @@ export type UnsentMessageStatus = typeof UnsentMessageStatus.Type;
 export const UnsentMessageView = Schema.Struct({
   /**
    * The id the main process made for it, which makes the server save it at
-   * most once. The window names a message by it for Retry and Delete; the
+   * most once. The window names a message by it for Try again and Delete; the
    * main process checks it is a queued message of the channel on screen.
    */
   clientMessageId: Schema.String,
@@ -106,15 +107,17 @@ export type UnsentMessageView = typeof UnsentMessageView.Type;
  * Where sending stands for the channel on screen, for the quiet line by
  * the text box.
  *
- * - `idle`: nothing is being sent, and nothing stops sending.
- * - `sending`: a message of this channel is being sent.
+ * - `idle`: nothing stops sending (a message may be on its way).
  * - `offline`: the server cannot be reached through this account right
- *   now (the last try failed, or the account is not confirmed with the
- *   server): what is written waits, and goes by itself later.
+ *   now (the last try got no answer, or the account could not be
+ *   checked): what is written waits, and goes by itself later.
+ * - `unconfirmed`: the account's sign-in is being checked with the server
+ *   (the server refused it for a send, or the app is checking it): what
+ *   is written waits, and goes by itself once the sign-in is confirmed.
  */
-export const OutboxStatus = Schema.Literals(["idle", "sending", "offline"]);
+export const SendQueueStatus = Schema.Literals(["idle", "offline", "unconfirmed"]);
 
-export type OutboxStatus = typeof OutboxStatus.Type;
+export type SendQueueStatus = typeof SendQueueStatus.Type;
 
 /**
  * How many unsent messages one channel holds, through one account. The
@@ -128,9 +131,45 @@ export const UnsentCount = Schema.Struct({
   /** Waiting or being sent. */
   waiting: Schema.Int,
   notSent: Schema.Int,
+  /**
+   * Of `notSent`, those refused because the channel or the workspace is
+   * gone for the person: the "Messages not sent" dialog lists them.
+   */
+  unavailable: Schema.Int,
 });
 
 export type UnsentCount = typeof UnsentCount.Type;
+
+/**
+ * Why the text box cannot queue another message: the channel, or the
+ * account over all its channels, holds as many unsent messages as it may
+ * (`@zeke/shared/unsentMessages`). `count` is how many it holds. Messages
+ * of a channel that is gone for the person do not count.
+ */
+export const QueueFullView = Schema.Struct({
+  scope: Schema.Literals(["channel", "account"]),
+  count: Schema.Int,
+});
+
+export type QueueFullView = typeof QueueFullView.Type;
+
+/**
+ * A message the server refused because its channel or its workspace is
+ * gone for the person, so it cannot be shown in its channel any more. The
+ * names are the ones the channel and the workspace had when it was
+ * written. The "Messages not sent" dialog lists these, with Delete.
+ */
+export const UnavailableUnsentView = Schema.Struct({
+  accountId: Schema.String,
+  workspaceId: Schema.String,
+  workspaceName: Schema.String,
+  channelId: Schema.String,
+  channelName: Schema.String,
+  clientMessageId: Schema.String,
+  text: Schema.String,
+});
+
+export type UnavailableUnsentView = typeof UnavailableUnsentView.Type;
 
 /** The messages of the channel on screen. */
 export const ChannelMessagesView = Schema.Struct({
@@ -159,7 +198,15 @@ export const ChannelMessagesView = Schema.Struct({
    * `messages`, after whatever others wrote meanwhile.
    */
   unsent: Schema.Array(UnsentMessageView),
-  outbox: OutboxStatus,
+  sendQueue: SendQueueStatus,
+  /** Set when the text box cannot queue another message here; `null` otherwise. */
+  queueFull: Schema.NullOr(QueueFullView),
+  /**
+   * Whether every unsent message of this account is saved on this
+   * computer. `false` after writing them failed (a full disk, say): the
+   * main process keeps trying, and quitting meanwhile would lose them.
+   */
+  savedOnComputer: Schema.Boolean,
 });
 
 export type ChannelMessagesView = typeof ChannelMessagesView.Type;
@@ -175,6 +222,12 @@ export const MessagesView = Schema.TaggedStruct("MessagesView", {
   /** Every channel, of every account on this computer, that holds unsent messages. */
   unsentCounts: Schema.Array(UnsentCount),
   /**
+   * The messages of every account that is not signed out that were not
+   * sent because their channel or workspace is gone for the person, in
+   * the order written. Shown only in the "Messages not sent" dialog.
+   */
+  unavailableUnsent: Schema.Array(UnavailableUnsentView),
+  /**
    * The last problem that is not about one unsent message, as a plain
    * sentence for people, or `null`. "You are no longer in …" is the
    * channels view's notice, not this one.
@@ -184,3 +237,30 @@ export const MessagesView = Schema.TaggedStruct("MessagesView", {
 
 export type MessagesView = typeof MessagesView.Type;
 export type MessagesViewEncoded = typeof MessagesView.Encoded;
+
+/**
+ * What became of a message the window asked to send.
+ *
+ * - `queued`: it is on this computer, waiting or on its way: the text box
+ *   clears that channel's draft.
+ * - `queue-full`: not queued, at a cap of the queue (see `QueueFullView`).
+ * - `not-on-screen`: not queued, the channel is no longer on screen.
+ * - `not-valid`: not queued, the request was not valid.
+ */
+export const MessageSendOutcome = Schema.Literals([
+  "queued",
+  "queue-full",
+  "not-on-screen",
+  "not-valid",
+]);
+
+export type MessageSendOutcome = typeof MessageSendOutcome.Type;
+
+/** The main process's answer to a send: what became of the message, and the view after it. */
+export const MessageSendAnswer = Schema.Struct({
+  outcome: MessageSendOutcome,
+  view: MessagesView,
+});
+
+export type MessageSendAnswer = typeof MessageSendAnswer.Type;
+export type MessageSendAnswerEncoded = typeof MessageSendAnswer.Encoded;

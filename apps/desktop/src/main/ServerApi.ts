@@ -509,7 +509,12 @@ const workspaceFailure = (status: number): WorkspaceCallFailure => {
       return new WorkspaceNotFound({ message: "No such workspace." });
     case 400:
       return new InvalidWorkspaceRequest({ message: "Not a valid request." });
+    // The server, or a proxy in front of it, says to come back later: a
+    // send keeps waiting for as long as it takes (see `sendQueue.ts`).
+    case 429:
+    case 502:
     case 503:
+    case 504:
       return new ServerUnreachable({ reason: "unavailable" });
     default:
       return new ServerUnreachable({ reason: "unexpected-answer" });

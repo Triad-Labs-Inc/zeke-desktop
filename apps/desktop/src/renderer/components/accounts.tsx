@@ -1,7 +1,9 @@
-import type { AccountsViewEncoded, MessagesViewEncoded } from "@zeke/shared";
+import type { AccountsViewEncoded } from "@zeke/shared";
 import { UsersIcon } from "lucide-react";
-import { messagesCount, unsentCountOf, unsentWarning } from "../lib/outboxLine.ts";
+import { messagesCount, unsentCountOf, unsentWarning } from "../lib/sendQueueLine.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
+import type { MessagesController } from "../lib/useMessages.ts";
+import { MessagesNotSentButton } from "./messages-not-sent.tsx";
 import { Notice } from "./notice.tsx";
 import { NotRememberedNote, PendingSignIn } from "./sign-in.tsx";
 import {
@@ -42,15 +44,18 @@ const statusLabel: Record<Account["status"], string> = {
  *
  * Signing out, or removing a signed-out account, deletes the messages it
  * has not sent yet (`unsentCounts`, from the messages view): then Sign out
- * and Remove ask first, saying how many.
+ * and Remove ask first, saying how many. A row also says how many
+ * messages wait for a new sign-in, and opens "Messages not sent" for
+ * those whose channel is gone.
  */
 export function AccountsButton({
   accounts,
-  unsentCounts,
+  messages,
 }: {
   accounts: AccountsController;
-  unsentCounts: MessagesViewEncoded["unsentCounts"] | undefined;
+  messages: MessagesController;
 }) {
+  const unsentCounts = messages.view?.unsentCounts;
   const { view } = accounts;
   const list = view?.accounts ?? [];
   const signInWaiting = view !== undefined && view.signIn !== "idle";
@@ -94,6 +99,7 @@ export function AccountsButton({
                 key={account.id}
                 account={account}
                 accounts={accounts}
+                messages={messages}
                 unsent={unsentCountOf(unsentCounts, account.id)}
               />
             ))}
@@ -127,10 +133,12 @@ export function AccountsButton({
 function AccountRow({
   account,
   accounts,
+  messages,
   unsent,
 }: {
   account: Account;
   accounts: AccountsController;
+  messages: MessagesController;
   /** How many messages of this account have not been sent: signing out deletes them. */
   unsent: number;
 }) {
@@ -142,13 +150,18 @@ function AccountRow({
       <div className="min-w-0 flex-1">
         <p className="truncate font-medium">{account.name}</p>
         <p className="truncate text-xs/[18px] text-muted-foreground">{account.email}</p>
-        {/* After the server ended the session, what was not sent waits in memory for a new sign-in. */}
+        {/* After the server ended the session, what was not sent stays on this computer for a new sign-in. */}
         {signedOut && unsent > 0 ? (
           <p className="text-xs/[18px] text-muted-foreground">
-            {messagesCount(unsent)} not sent yet. Sign in again before you quit Zeke to send{" "}
-            {unsent === 1 ? "it" : "them"}.
+            {messagesCount(unsent)} not sent yet. {unsent === 1 ? "It sends" : "They send"} after
+            you sign in again.
           </p>
         ) : null}
+        <MessagesNotSentButton
+          messages={messages}
+          accountId={account.id}
+          label="See messages not sent"
+        />
       </div>
       <span
         className={

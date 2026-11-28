@@ -933,8 +933,15 @@ describe("ServerApi message calls", () => {
         [401, { _tag: "NotSignedIn" }],
         [403, { _tag: "WorkspaceActionNotAllowed" }],
         [400, { _tag: "InvalidWorkspaceRequest" }],
+        // Come back later: a send keeps waiting for these (`sendQueue.ts`).
         [503, { _tag: "ServerUnreachable", reason: "unavailable" }],
+        [502, { _tag: "ServerUnreachable", reason: "unavailable" }],
+        [504, { _tag: "ServerUnreachable", reason: "unavailable" }],
+        [429, { _tag: "ServerUnreachable", reason: "unavailable" }],
+        // Not what the app expects: a send counts it against the message.
         [500, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
+        [413, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
+        [409, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
       ] as const) {
         const failures = yield* withFetch(answering(status), (api) =>
           Effect.all([

@@ -1,6 +1,3 @@
-import type { ChannelMessagesViewEncoded, MessagesViewEncoded } from "@zeke/shared";
-import { maxUnsentPerAccount, maxUnsentPerChannel } from "@zeke/shared/unsentMessages";
-
 /**
  * What the text box (`message-composer.tsx`) shows, as pure functions, so
  * every case is tested without React.
@@ -11,11 +8,13 @@ import { maxUnsentPerAccount, maxUnsentPerChannel } from "@zeke/shared/unsentMes
  *
  * - From Send until the main process answers, the box shows the text
  *   read-only (`handedOver`), so a second Enter does not send it twice.
- * - When the answer shows the message queued (a new row with that text in
- *   the channel's `unsent`), the box empties. When the main process did
- *   not answer, or did not queue it (a cap was reached meanwhile), the
- *   text stays, editable: nothing says it will be sent.
- * - At a cap of the queue (`queueCap`), Send is off and the box says why.
+ * - The main process answers what became of the message. When it says
+ *   `queued`, the box empties and that channel's draft is cleared, even if
+ *   the person has moved to another channel meanwhile. When it did not
+ *   answer, or did not queue it (a cap was reached meanwhile), the text
+ *   stays, editable: nothing says it will be sent.
+ * - At a cap of the queue (the view's `queueFull`), Send is off and the
+ *   box says why.
  */
 
 /** What the text box keeps between renders. */
@@ -42,22 +41,6 @@ export function handOver(state: ComposerState, text: string): ComposerState {
 }
 
 /**
- * Whether the main process queued `sent`: its answer (`answer`, the
- * channel's view, `undefined` when it did not answer) holds an unsent
- * message with that text that was not there before the call (`before`,
- * the ids of the channel's unsent messages then).
- */
-export function isQueued(
-  sent: string,
-  before: ReadonlyArray<string>,
-  answer: ChannelMessagesViewEncoded | undefined,
-): boolean {
-  return (answer?.unsent ?? []).some(
-    (row) => row.text === sent && !before.includes(row.clientMessageId),
-  );
-}
-
-/**
  * The state once the call that sent the text answered: the box empties
  * when the message was queued, and keeps the text otherwise.
  */
@@ -71,32 +54,4 @@ export function answered(state: ComposerState, queued: boolean): ComposerState {
 /** The text in the box: the handed-over text while the call is out. */
 export function shownText(state: ComposerState): string {
   return state.handedOver ?? state.text;
-}
-
-/** Which cap of the queue stops the text box, if any, and how many messages it counts. */
-export type QueueCap =
-  | { readonly kind: "channel"; readonly count: number }
-  | { readonly kind: "account"; readonly count: number };
-
-/**
- * Whether the queue is at a cap for `channel` (the view of the channel on
- * screen): its own unsent messages, or all of its account's in `counts`.
- */
-export function queueCap(
-  channel: ChannelMessagesViewEncoded | undefined,
-  counts: MessagesViewEncoded["unsentCounts"] | undefined,
-): QueueCap | undefined {
-  if (channel === undefined) {
-    return undefined;
-  }
-  const ofAccount = (counts ?? [])
-    .filter((count) => count.accountId === channel.accountId)
-    .reduce((total, count) => total + count.waiting + count.notSent, 0);
-  if (ofAccount >= maxUnsentPerAccount) {
-    return { kind: "account", count: ofAccount };
-  }
-  if (channel.unsent.length >= maxUnsentPerChannel) {
-    return { kind: "channel", count: channel.unsent.length };
-  }
-  return undefined;
 }

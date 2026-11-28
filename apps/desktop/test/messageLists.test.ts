@@ -349,7 +349,7 @@ describe("addMessages", () => {
     const loaded = loadedWith(
       page([message(1, { author: "ada" }), message(2, { author: null })], 2, false),
     );
-    expect(messagesForView(loaded, [], "idle")?.messages).toEqual([
+    expect(messagesForView(loaded, idleSending)?.messages).toEqual([
       {
         id: uuid(1),
         sequence: 1,
@@ -449,13 +449,21 @@ describe("finishSavedSend", () => {
   });
 });
 
+/** What the send queue says of a channel with nothing unsent. */
+const idleSending = {
+  unsent: [],
+  sendQueue: "idle",
+  queueFull: null,
+  savedOnComputer: true,
+} as const;
+
 describe("messagesForView", () => {
   it("carries no token or load numbers, and is null with no channel on screen", () => {
-    const view = messagesForView(loadedWith(page(range(1, 2), 2, false)), [], "idle");
+    const view = messagesForView(loadedWith(page(range(1, 2), 2, false)), idleSending);
     expect(JSON.stringify(view)).not.toContain("token-1");
     expect(view).not.toHaveProperty("load");
-    expect(view?.outbox).toBe("idle");
-    expect(messagesForView(noMessages, [], "idle")).toBeNull();
+    expect(view?.sendQueue).toBe("idle");
+    expect(messagesForView(noMessages, idleSending)).toBeNull();
   });
 });
 

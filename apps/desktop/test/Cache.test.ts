@@ -23,11 +23,7 @@ import {
   inTransaction,
   openCacheDatabase,
 } from "../src/main/cache/cacheDatabase.ts";
-import {
-  cacheFileName,
-  keptCacheFileName,
-  prepareCacheFile,
-} from "../src/main/cache/cacheFiles.ts";
+import { cacheFileName, keptCacheFiles, prepareCacheFile } from "../src/main/cache/cacheFiles.ts";
 import { joinRun, type SequenceSpan, spanOfStretch } from "../src/main/cache/messageRuns.ts";
 import { countCachedRows, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 
@@ -1404,9 +1400,12 @@ describe("a file that cannot be built again", () => {
       const spoil = () => writeFileSync(filePath, `not a database ${"x".repeat(200)}`);
       mkdirSync(folder, { recursive: true });
       spoil();
-      // A folder where the kept file's index goes: moving the damaged file
-      // aside fails, at its last step.
-      const keptShm = path.join(folder, `${keptCacheFileName(cacheFileName(ada))}-shm`);
+      // A folder where the first kept file's index goes (the test clock
+      // starts at 0): moving the damaged file aside fails, at its last step.
+      const keptShm = path.join(
+        folder,
+        `${cacheFileName(ada).replace(".sqlite", "")}.kept-0000000000000-0.sqlite-shm`,
+      );
       mkdirSync(keptShm);
       writeFileSync(path.join(keptShm, "keep"), "kept");
       const logs: Array<string> = [];
@@ -1437,8 +1436,12 @@ describe("a file that cannot be built again", () => {
         logs.filter((line) => line.includes("The local cache skipped a call")).length,
         1,
       );
-      // Never deleted: the second damaged file is kept aside.
-      assert.isTrue(existsSync(path.join(folder, keptCacheFileName(cacheFileName(ada)))));
+      // Never deleted: both damaged files are kept aside, apart.
+      const kept = keptCacheFiles(folder, cacheFileName(ada));
+      assert.strictEqual(kept.length, 2);
+      for (const name of kept) {
+        assert.isTrue(readFileSync(path.join(folder, name), "utf8").startsWith("not a database"));
+      }
     }),
   );
 });
