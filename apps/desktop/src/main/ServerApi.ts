@@ -28,10 +28,13 @@ import {
   joinChannelPath,
   leaveChannelPath,
   leaveWorkspacePath,
+  LiveChecked,
+  liveCheckPath,
   Member,
   MemberList,
   MemberNotFound,
   MessagePage,
+  messagesAfterPath,
   messagesBeforePath,
   MessageSent,
   channelMessagesPath,
@@ -57,8 +60,8 @@ import type { SignInCodeContents } from "./accounts/signInCode.ts";
 
 /**
  * The server calls the main process makes for accounts, their workspaces,
- * the members, invite links, channels and messages of a workspace, and
- * joining with an invite.
+ * the members, invite links, channels and messages of a workspace, the
+ * live connection's check, and joining with an invite.
  * Each carries at most one account's session token, as
  * `Authorization: Bearer`, and no cookies, so several accounts never share
  * anything.
@@ -126,6 +129,7 @@ const encodeAddChannelMember = Schema.encodeEffect(AddChannelMemberRequest);
 const decodeMessagePage = Schema.decodeUnknownEffect(MessagePage);
 const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
 const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
+const decodeLiveChecked = Schema.decodeUnknownEffect(LiveChecked);
 
 /**
  * The server answers 404 for a workspace, a member, an invite link or a
@@ -366,6 +370,27 @@ export class ServerApi extends Context.Service<
       channelId: string,
       options: { readonly before?: number; readonly limit?: number },
     ): Effect.Effect<MessagePage, ChannelsCallFailure>;
+
+    /**
+     * The page of a channel's messages just after sequence `after`, from
+     * `GET …/channels/<channelId>/messages?after=…`, to catch up from the
+     * newest message the app has. `hasMore` says whether more come after it.
+     */
+    listMessagesAfter(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      options: { readonly after: number; readonly limit?: number },
+    ): Effect.Effect<MessagePage, ChannelsCallFailure>;
+
+    /**
+     * Checks the live connection again, at `POST …/live/check`: the server
+     * reads the person's channels and role again and hands them to the
+     * workspace's room, which keeps the connections of this session open
+     * (`liveCheckPath`). A 404 is `WorkspaceNotFound`: the person is no
+     * longer in the workspace.
+     */
+    checkLive(token: string, workspaceId: string): Effect.Effect<LiveChecked, WorkspaceCallFailure>;
 
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
@@ -882,6 +907,22 @@ const makeServerApi = ({
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace, noSuchChannel],
         decodeMessagePage,
+      ),
+
+    listMessagesAfter: (token, workspaceId, channelId, options) =>
+      sendReadingNotFound(
+        messagesAfterPath(workspaceId, channelId, options),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace, noSuchChannel],
+        decodeMessagePage,
+      ),
+
+    checkLive: (token, workspaceId) =>
+      sendReadingNotFound(
+        liveCheckPath(workspaceId),
+        bodylessJsonRequest("POST", bearer(token)),
+        [noSuchWorkspace],
+        decodeLiveChecked,
       ),
 
     previewInvite: (code) =>

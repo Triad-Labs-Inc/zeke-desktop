@@ -1,0 +1,243 @@
+import {
+  type LiveClientMessage,
+  type LiveNotice,
+  type LiveView,
+  livePing,
+  livePong,
+  readLiveClientMessage,
+  writeLiveNotice,
+} from "@zeke/shared";
+import { Effect, Layer } from "effect";
+import { Live, LiveListener } from "../src/main/live/Live.ts";
+import {
+  LiveSocket,
+  type OpenRawSocket,
+  type RawSocketHandlers,
+} from "../src/main/live/LiveSocket.ts";
+import { ServerApi } from "../src/main/ServerApi.ts";
+import {
+  type FakeServer,
+  isActiveMember,
+  json,
+  notFound,
+  requestUrl,
+  scheme,
+  settle,
+  type TestWorld,
+} from "./accountsFakes.ts";
+import type { ChannelsWorld } from "./channelsFakes.ts";
+import type { MembersWorld } from "./membersFakes.ts";
+import { messagesLayer, type MessagesWorld } from "./messagesFakes.ts";
+import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./workspacesFakes.ts";
+
+/**
+ * Stand-ins for the live side of the server: the check route on the fake
+ * server (`accountsFakes.ts`), with the real one's checks in the real
+ * order (`apps/server/src/liveRoutes.ts`), and a fake room behind
+ * `LiveSocket.layerWith`, which plays the room's part on each socket the
+ * app opens. Also a stand-in for the live view's window.
+ */
+
+/** Adds `POST /api/workspaces/<id>/live/check` to `server`, in front of whatever answers now. */
+export const installLiveCheckRoute = (server: FakeServer) => {
+  const answering = server.answer;
+  server.answer = async (input, init) => {
+    const url = requestUrl(input);
+    const match = /^\/api\/workspaces\/([^/]+)\/live\/check$/.exec(url.pathname);
+    if (match === null) {
+      return answering(input, init);
+    }
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    server.requests.push({ method, path: url.pathname, headers, body });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === match[1] && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return notFound("WorkspaceNotFound");
+    if (method !== "POST") return new Response("Not found", { status: 404 });
+    if (headers["content-type"] !== "application/json") {
+      return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+    }
+    return json(200, { _tag: "LiveChecked" });
+  };
+};
+
+/** One socket the app opened, as the fake room sees it. */
+export interface FakeSocket {
+  readonly url: string;
+  readonly headers: Record<string, string>;
+  /** What the app sent, `ping` included, in order. */
+  readonly sent: Array<string>;
+  /** Whether the room accepted it (the handshake answered 101). */
+  readonly accepted: boolean;
+  /** Whether the app closed it. */
+  closedByApp: boolean;
+  /** Whether the room closed it, or it failed. */
+  closedByRoom: boolean;
+  /** The room sends `notice` on it. */
+  notify(notice: LiveNotice): void;
+  /** The room closes it with `code`. */
+  close(code: number): void;
+}
+
+/**
+ * A fake room for every workspace. A socket opens when its token is a
+ * session of the fake server whose person is an active member of the
+ * workspace in its address, as the real Worker checks before handing the
+ * upgrade to the room; otherwise it fails without opening, as a refused
+ * handshake does. `ping` gets `pong`, unless `silent`. With `hang`, no
+ * socket opens or fails: a network that swallows the handshake.
+ */
+export const makeFakeRoom = (server: FakeServer) => {
+  const room = {
+    sockets: [] as Array<FakeSocket>,
+    silent: false,
+    hang: false,
+  };
+
+  const open: OpenRawSocket = (url, headers, handlers: RawSocketHandlers) => {
+    const workspaceId = /\/api\/workspaces\/([^/]+)\/live$/.exec(new URL(url).pathname)?.[1];
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    const workspace = server.workspaces.find((candidate) => candidate.id === workspaceId);
+    const accepted =
+      !room.hang &&
+      server.mode === "up" &&
+      user !== undefined &&
+      workspace !== undefined &&
+      isActiveMember(workspace, user.id);
+    const socket: FakeSocket = {
+      url,
+      headers,
+      sent: [],
+      accepted,
+      closedByApp: false,
+      closedByRoom: false,
+      notify: (notice) => {
+        if (!socket.closedByApp && !socket.closedByRoom) handlers.received(writeLiveNotice(notice));
+      },
+      close: (code) => {
+        if (socket.closedByApp || socket.closedByRoom) return;
+        socket.closedByRoom = true;
+        handlers.closed(code);
+      },
+    };
+    room.sockets.push(socket);
+    if (!room.hang) {
+      if (accepted) {
+        handlers.opened();
+      } else {
+        socket.closedByRoom = true;
+        handlers.closed(1006);
+      }
+    }
+    return {
+      send: (text) => {
+        if (socket.closedByApp || socket.closedByRoom) return;
+        socket.sent.push(text);
+        if (text === livePing && !room.silent) handlers.received(livePong);
+      },
+      close: () => {
+        socket.closedByApp = true;
+      },
+    };
+  };
+
+  return Object.assign(room, {
+    layer: LiveSocket.layerWith(open),
+    /** The sockets still open, for `workspaceId` if given. */
+    openSockets: (workspaceId?: string) =>
+      room.sockets.filter(
+        (socket) =>
+          socket.accepted &&
+          !socket.closedByApp &&
+          !socket.closedByRoom &&
+          (workspaceId === undefined || socket.url.includes(`/api/workspaces/${workspaceId}/`)),
+      ),
+  });
+};
+
+export type FakeRoom = ReturnType<typeof makeFakeRoom>;
+
+/** The client messages the app sent on `socket`, without `ping`. */
+export const clientMessagesOn = (socket: FakeSocket | undefined): Array<LiveClientMessage> =>
+  (socket?.sent ?? []).flatMap((text) => {
+    const message = readLiveClientMessage(text);
+    return message === "not-json" || message === "ignored" ? [] : [message];
+  });
+
+/** Collects every live view the window would have been sent. */
+export const makeLiveListener = () => {
+  const views: Array<LiveView> = [];
+  const layer = Layer.succeed(
+    LiveListener,
+    LiveListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
+  );
+  return Object.assign(views, { layer });
+};
+
+export interface LiveWorld {
+  readonly room: FakeRoom;
+  readonly liveViews: ReturnType<typeof makeLiveListener>;
+}
+
+/** The live world over `world`'s server; installs the check route on it. */
+export const makeLiveWorld = (world: TestWorld): LiveWorld => {
+  installLiveCheckRoute(world.server);
+  return { room: makeFakeRoom(world.server), liveViews: makeLiveListener() };
+};
+
+/** `Live` on top of every other service, as the app builds them; every service is provided. */
+export const liveLayer = (
+  world: TestWorld,
+  workspacesWorld: WorkspacesWorld,
+  membersWorld: MembersWorld,
+  channelsWorld: ChannelsWorld,
+  messagesWorld: MessagesWorld,
+  liveWorld: LiveWorld,
+  options: { accounts?: AccountsOptions } = {},
+) => {
+  const address = serverAddressOf(options.accounts);
+  const server = ServerApi.layer({ serverAddress: address, scheme, fetch: world.server.fetch });
+  return Live.layer({ serverAddress: address }).pipe(
+    Layer.provide([server, liveWorld.room.layer, liveWorld.liveViews.layer]),
+    Layer.provideMerge(
+      messagesLayer(world, workspacesWorld, membersWorld, channelsWorld, messagesWorld, options),
+    ),
+  );
+};
+
+/** Waits until `done` holds, letting background work run. */
+export const waitUntil = (what: string, done: () => boolean) =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 200 && !done(); attempt += 1) {
+      yield* settle;
+    }
+    return yield* done() ? Effect.void : Effect.die(new Error(`Never happened: ${what}`));
+  });
+
+/** Waits until the live view satisfies `done`, letting background work run. */
+export const waitForLive = (done: (view: LiveView) => boolean) =>
+  Effect.gen(function* () {
+    const live = yield* Live;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const view = yield* live.view;
+      if (done(view)) return view;
+      yield* settle;
+    }
+    return yield* Effect.die(
+      new Error(
+        `The live view never reached the expected state: ${JSON.stringify(yield* live.view)}`,
+      ),
+    );
+  });

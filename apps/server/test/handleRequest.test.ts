@@ -2,7 +2,6 @@ import { assert, describe, it } from "@effect/vitest";
 import { type DatabaseStatus, HealthReport, SignInUnavailable } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../src/Auth.ts";
 import { Channels } from "../src/Channels.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
@@ -10,14 +9,10 @@ import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
 import { Messages } from "../src/Messages.ts";
+import { Rooms } from "../src/Rooms.ts";
+import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Workspaces } from "../src/Workspaces.ts";
-
-/** A signed-in `Auth` that never touches a database. */
-const fakeAvailableAuth = Auth.of({
-  signInAvailable: true,
-  handleAuthRequest: Effect.succeed(HttpServerResponse.text("Better Auth")),
-  currentUser: Effect.succeed({ id: "user-1", name: "Ada", email: "ada@example.com" }),
-});
+import { fakeSignedInAuth as fakeAvailableAuth } from "./testBetterAuth.ts";
 
 /**
  * The Worker's handler with a database that always reports `status`, and
@@ -33,6 +28,8 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
       Effect.provideService(Invites, Invites.unavailable),
       Effect.provideService(Channels, Channels.unavailable),
       Effect.provideService(Messages, Messages.unavailable),
+      Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
+      Effect.provideService(Rooms, Rooms.unavailable),
     ),
   );
 

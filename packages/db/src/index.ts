@@ -20,6 +20,10 @@
 // people in `channels.ts`, its messages in `messages.ts`) takes a
 // `ChannelAccess`, never a bare channel id.
 //
+// The routing notes of live delivery (`routingNotes.ts`) are read with the
+// acting person's `WorkspaceMember` or `ChannelAccess`, which scopes them to
+// that workspace.
+//
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
 // invites, channels or messages asks: a write inside its transaction,
@@ -78,6 +82,7 @@ export {
   type WorkspaceMemberDetails,
   WorkspaceMemberNotFound,
 } from "./members.ts";
+export { findRoutingNote, listRoutingNotes, type RoutingNote } from "./routingNotes.ts";
 export {
   createWorkspace,
   findWorkspaceMember,

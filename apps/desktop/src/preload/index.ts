@@ -2,6 +2,7 @@ import type {
   AccountsViewEncoded,
   ChannelsViewEncoded,
   JoinViewEncoded,
+  LiveViewEncoded,
   MembersViewEncoded,
   MessagesViewEncoded,
   WorkspacesViewEncoded,
@@ -128,6 +129,18 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.messagesChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.messagesChanged, handler);
+    };
+  },
+  getLive: () => ipcRenderer.invoke(IpcChannel.getLive),
+  refreshLive: () => ipcRenderer.invoke(IpcChannel.refreshLive),
+  reportLiveUse: () => ipcRenderer.invoke(IpcChannel.reportLiveUse),
+  reportTyping: (accountId, workspaceId, channelId, typing) =>
+    ipcRenderer.invoke(IpcChannel.reportTyping, { accountId, workspaceId, channelId, typing }),
+  onLiveChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: LiveViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.liveChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.liveChanged, handler);
     };
   },
 };

@@ -34,10 +34,11 @@ const onMessagesChanged = (listener: (view: MessagesViewEncoded) => void) =>
   window.zeke.onMessagesChanged(listener);
 
 /**
- * The messages of the channel on screen (see `useMainProcessView`).
- * Nothing is live yet, so the newest messages are loaded again whenever
- * the window gets focus: coming back to the app shows what others wrote
- * meanwhile. There is no timer.
+ * The messages of the channel on screen (see `useMainProcessView`). New
+ * messages arrive by themselves: the main process pushes the view when the
+ * live connection says the channel moved on. The newest messages are also
+ * loaded again whenever the window gets focus, in case a notice was lost
+ * while the computer slept. There is no timer.
  */
 export function useMessages(): MessagesController {
   const messages = useMainProcessView("messages", getMessages, onMessagesChanged);

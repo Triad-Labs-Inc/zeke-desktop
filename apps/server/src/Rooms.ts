@@ -1,0 +1,172 @@
+import { WorkspacesUnavailable } from "@zeke/shared";
+import { Context, Duration, Effect, Option } from "effect";
+import * as Headers from "effect/http/Headers";
+import { HttpServerRequest } from "effect/http/HttpServerRequest";
+import type * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { connectionHeader, encodeConnectRequest } from "./live/roomProtocol.ts";
+import type { RoomCheck, RoomCommand, RoomMember } from "./live/roomRouting.ts";
+
+/**
+ * The answer when a room cannot be reached: 503, like any other part of
+ * the server that is down.
+ */
+export const liveUnavailable = new WorkspacesUnavailable({
+  message: "Live updates are not available on this server right now.",
+});
+
+/** How long a write's notice to a room may take before it is given up. */
+const tellTimeout = Duration.seconds(2);
+
+/** How long a check may wait for the room: the app is waiting for its answer. */
+const checkTimeout = Duration.seconds(2);
+
+/** How long the room may take to accept a WebSocket. */
+const connectTimeout = Duration.seconds(10);
+
+/**
+ * How a {@link Rooms} reaches the rooms: `Server.ts` builds one over the
+ * Durable Object namespace (`live/cloudflareRooms.ts`), tests build their
+ * own. Every effect may fail or hang in any way; {@link Rooms.make} bounds
+ * and absorbs that.
+ */
+export interface RoomTransport {
+  /** Forwards an upgrade request to the workspace's room and answers its response. */
+  readonly forward: (
+    workspaceId: string,
+    request: HttpServerRequest,
+  ) => Effect.Effect<HttpServerResponse.HttpServerResponse, unknown>;
+  readonly check: (workspaceId: string, input: RoomCheck) => Effect.Effect<void, unknown>;
+  readonly tell: (workspaceId: string, command: RoomCommand) => Effect.Effect<void, unknown>;
+  /**
+   * Runs `effect` after the current request without delaying its response,
+   * and keeps the request alive until it ends (a Worker's `waitUntil`).
+   */
+  readonly inBackground: (effect: Effect.Effect<void>) => Effect.Effect<void>;
+}
+
+/**
+ * The headers of the upgrade request a room gets: the client's, without
+ * its credentials and without anything that could pass for the routing
+ * note, plus the note the Worker read. The room never sees a session token.
+ */
+const forwardedHeaders = (headers: Headers.Headers, connectRequest: string) => {
+  let forwarded = headers;
+  for (const name of Object.keys(headers)) {
+    if (name === "authorization" || name === "cookie" || name.startsWith("x-zeke-")) {
+      forwarded = Headers.remove(forwarded, name);
+    }
+  }
+  return Headers.set(forwarded, connectionHeader, connectRequest);
+};
+
+/**
+ * The workspaces' rooms, which hold the live connections (see "Live
+ * delivery on the server" in AGENTS.md). The live routes and the writes
+ * (through `tellRooms.ts`) use this service; it names no vendor.
+ * `Server.ts` builds it over the Durable Objects, and tests provide their
+ * own.
+ *
+ * Only ever pass a workspace id read from our rows (a `WorkspaceMember`, a
+ * `ChannelAccess`, or the person's list of workspaces): each id names a
+ * room, and an id from a request would create rooms at will.
+ *
+ * Nothing here logs an id or a notice: a failure is logged as a fixed
+ * sentence with at most a category.
+ */
+export class Rooms extends Context.Service<
+  Rooms,
+  {
+    /**
+     * Hands the current request, a WebSocket upgrade, to the workspace's
+     * room with the person's note and session, and answers the room's
+     * response. Fails with `WorkspacesUnavailable` when the room cannot be
+     * reached.
+     */
+    readonly connect: (input: {
+      readonly workspaceId: string;
+      readonly note: RoomMember;
+      readonly sessionId: string;
+      readonly sessionExpiresAt: number;
+    }) => Effect.Effect<
+      HttpServerResponse.HttpServerResponse,
+      WorkspacesUnavailable,
+      HttpServerRequest
+    >;
+
+    /**
+     * Hands the room a person's fresh note after a check, and waits for it
+     * (at most two seconds). Fails with `WorkspacesUnavailable` when the
+     * room cannot be reached.
+     */
+    readonly check: (
+      workspaceId: string,
+      input: RoomCheck,
+    ) => Effect.Effect<void, WorkspacesUnavailable>;
+
+    /**
+     * Tells the room about a write, in the background: it returns at once
+     * and never fails. The room has two seconds; a failure is logged and
+     * dropped, since the message or change is saved and the app catches up
+     * at its next notice, reload or check.
+     */
+    readonly tell: (workspaceId: string, command: RoomCommand) => Effect.Effect<void>;
+  }
+>()("@zeke/server/Rooms") {
+  /**
+   * For a server where live delivery is off. Connecting and checking answer
+   * 503; telling does nothing.
+   */
+  static readonly unavailable = Rooms.of({
+    connect: () => Effect.fail(liveUnavailable),
+    check: () => Effect.fail(liveUnavailable),
+    tell: () => Effect.void,
+  });
+
+  /** The rooms `transport` reaches, with the timeouts, the logging and the background work. */
+  static readonly make = (transport: RoomTransport) =>
+    Rooms.of({
+      connect: (input) =>
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest;
+          const connectRequest = encodeConnectRequest({
+            note: input.note,
+            sessionId: input.sessionId,
+            sessionExpiresAt: input.sessionExpiresAt,
+          });
+          const forwarded = request.modify({
+            headers: forwardedHeaders(request.headers, connectRequest),
+          });
+          return yield* transport.forward(input.workspaceId, forwarded).pipe(
+            Effect.timeout(connectTimeout),
+            Effect.catchCause(() =>
+              Effect.logWarning("Opening a live connection in a room failed.").pipe(
+                Effect.andThen(Effect.fail(liveUnavailable)),
+              ),
+            ),
+          );
+        }),
+
+      check: (workspaceId, input) =>
+        transport.check(workspaceId, input).pipe(
+          Effect.timeout(checkTimeout),
+          Effect.catchCause(() =>
+            Effect.logWarning("Checking live connections in a room failed.").pipe(
+              Effect.andThen(Effect.fail(liveUnavailable)),
+            ),
+          ),
+        ),
+
+      tell: (workspaceId, command) =>
+        transport.inBackground(
+          transport.tell(workspaceId, command).pipe(
+            Effect.timeoutOption(tellTimeout),
+            Effect.flatMap((told) =>
+              Option.isNone(told)
+                ? Effect.logWarning("Telling a room about a change failed: it timed out.")
+                : Effect.void,
+            ),
+            Effect.catchCause(() => Effect.logWarning("Telling a room about a change failed.")),
+          ),
+        ),
+    });
+}

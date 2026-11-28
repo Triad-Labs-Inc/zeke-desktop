@@ -1,3 +1,4 @@
+import type { LiveViewEncoded } from "@zeke/shared";
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
@@ -33,6 +34,7 @@ export function MainArea({
   members,
   channels,
   messages,
+  live,
   pages,
   onJoinWithCode,
 }: {
@@ -41,6 +43,8 @@ export function MainArea({
   members: MembersController;
   channels: ChannelsController;
   messages: MessagesController;
+  /** The live view, for presence and typing; `undefined` until the main process answers. */
+  live: LiveViewEncoded | undefined;
   pages: WorkspacePageController;
   onJoinWithCode: () => void;
 }) {
@@ -62,6 +66,7 @@ export function MainArea({
         channels={channels}
         members={members}
         messages={messages}
+        live={live}
         pages={pages}
         notices={notice}
       />
@@ -74,7 +79,7 @@ export function MainArea({
         <div className="flex-1 overflow-y-auto px-6 py-6">
           <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
             {notice}
-            <MembersPage entry={selected} members={members} />
+            <MembersPage entry={selected} members={members} live={live} />
           </div>
         </div>
       </main>

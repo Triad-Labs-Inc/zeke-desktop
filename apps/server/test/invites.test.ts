@@ -22,11 +22,10 @@ import {
   localServerOrigin,
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Invites, inviteNotFound } from "../src/Invites.ts";
-import { makeTestFetch } from "./testBetterAuth.ts";
+import { fakeSignedInAuth, makeTestFetch } from "./testBetterAuth.ts";
 import {
   bearer,
   bodyText,
@@ -371,13 +370,6 @@ describe("the invite code routes on a server without a database", () => {
       );
     }),
   );
-});
-
-/** A signed-in `Auth` that never touches a database. */
-const fakeSignedInAuth = Auth.of({
-  signInAvailable: true,
-  handleAuthRequest: Effect.succeed(HttpServerResponse.text("Better Auth")),
-  currentUser: Effect.succeed({ id: "user-1", name: "Ada", email: "ada@example.com" }),
 });
 
 describe("paths and methods the invite code routes do not serve", () => {

@@ -1,3 +1,4 @@
+import type { LiveViewEncoded } from "@zeke/shared";
 import { canAddToChannel, canRemoveFromChannel } from "@zeke/shared/workspacePermissions";
 import { UsersRoundIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
@@ -9,10 +10,11 @@ import {
   channelsOf,
   peopleCount,
 } from "../lib/useChannels.ts";
+import { liveOf, presenceOf } from "../lib/useLive.ts";
 import type { MembersController } from "../lib/useMembers.ts";
-import { initialOf } from "../lib/initials.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
+import { PersonAvatar } from "./person-avatar.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,8 +38,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 
 /**
  * The channel header's people count, and the dialog it opens: the people
- * in the channel, Remove for those the person may remove, and Add people
- * when they may add anyone.
+ * in the channel, each with their presence dot when the live connection
+ * knows it, Remove for those the person may remove, and Add people when
+ * they may add anyone.
  *
  * Opening it loads the channel's people and the workspace's members
  * again: those to add are the workspace's members who are not in the
@@ -49,11 +52,13 @@ export function ChannelPeopleButton({
   channel,
   channels,
   members,
+  live,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   channels: ChannelsController;
   members: MembersController;
+  live: LiveViewEncoded | undefined;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -83,7 +88,13 @@ export function ChannelPeopleButton({
           </DialogDescription>
         </DialogHeader>
         <Notice text={channels.notice} />
-        <ChannelPeople entry={entry} channel={channel} channels={channels} members={members} />
+        <ChannelPeople
+          entry={entry}
+          channel={channel}
+          channels={channels}
+          members={members}
+          live={live}
+        />
       </DialogContent>
     </Dialog>
   );
@@ -94,12 +105,15 @@ function ChannelPeople({
   channel,
   channels,
   members,
+  live,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   channels: ChannelsController;
   members: MembersController;
+  live: LiveViewEncoded | undefined;
 }) {
+  const shownLive = liveOf(live, entry);
   const list = useRef<HTMLUListElement>(null);
   // The Remove button that opened the confirmation, to give focus back to.
   const opener = useRef<HTMLElement | null>(null);
@@ -149,12 +163,7 @@ function ChannelPeople({
         >
           {shown.people.map((person) => (
             <li key={person.userId} className="flex items-center gap-3 py-2.5">
-              <span
-                aria-hidden="true"
-                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted font-medium text-muted-foreground"
-              >
-                {initialOf(person.name)}
-              </span>
+              <PersonAvatar name={person.name} presence={presenceOf(shownLive, person.userId)} />
               <div className="min-w-0 flex-1">
                 <p className="flex min-w-0 items-baseline gap-2">
                   <span className="truncate font-medium">{person.name}</span>

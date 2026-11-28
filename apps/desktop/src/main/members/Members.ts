@@ -378,6 +378,14 @@ const makeMembers = ({ build }: MembersSettings) =>
       }
     });
 
+    const refreshQuietly = Effect.gen(function* () {
+      // Live updates show no notice and leave the one on screen alone.
+      const { target } = yield* Ref.get(state);
+      if (target?.token !== undefined) {
+        yield* reload;
+      }
+    });
+
     const changeRole = (
       accountId: string,
       workspaceId: string,
@@ -484,6 +492,7 @@ const makeMembers = ({ build }: MembersSettings) =>
     return Members.of({
       view,
       refresh,
+      refreshQuietly,
       changeRole,
       setGuestAccessEnd,
       remove,
@@ -501,6 +510,11 @@ export class Members extends Context.Service<
     readonly view: Effect.Effect<MembersView>;
     /** Loads the selected workspace's lists again. */
     readonly refresh: Effect.Effect<void>;
+    /**
+     * Loads the selected workspace's lists again without touching the
+     * notice, for `Live` when the room says the members changed.
+     */
+    readonly refreshQuietly: Effect.Effect<void>;
     changeRole(
       accountId: string,
       workspaceId: string,

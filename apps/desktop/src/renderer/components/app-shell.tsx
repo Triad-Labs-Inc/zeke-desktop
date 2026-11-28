@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useAccounts } from "../lib/useAccounts.ts";
 import { useChannels } from "../lib/useChannels.ts";
 import { useJoin } from "../lib/useJoin.ts";
+import { useLive } from "../lib/useLive.ts";
 import { useMembers } from "../lib/useMembers.ts";
 import { useMessages } from "../lib/useMessages.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
@@ -24,6 +25,7 @@ export function AppShell() {
   const channels = useChannels();
   const messages = useMessages();
   const join = useJoin();
+  const live = useLive();
   const pages = useWorkspacePage(findSelectedEntry(workspaces.view));
   const [pastingInvite, setPastingInvite] = useState(false);
   const pasteInvite = () => setPastingInvite(true);
@@ -35,13 +37,14 @@ export function AppShell() {
         pages={pages}
         onJoinWithCode={pasteInvite}
       />
-      <Sidebar workspaces={workspaces} channels={channels} pages={pages} />
+      <Sidebar workspaces={workspaces} channels={channels} pages={pages} live={live} />
       <MainArea
         accounts={accounts}
         workspaces={workspaces}
         members={members}
         channels={channels}
         messages={messages}
+        live={live}
         pages={pages}
         onJoinWithCode={pasteInvite}
       />

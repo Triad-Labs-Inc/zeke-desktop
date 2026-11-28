@@ -1,0 +1,45 @@
+import { Effect } from "effect";
+import type * as Headers from "effect/http/Headers";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import type { RoomCheck, RoomCommand } from "../src/live/roomRouting.ts";
+import { Rooms, type RoomTransport } from "../src/Rooms.ts";
+
+/**
+ * A `Rooms` for route tests: the real `Rooms.make` over a transport that
+ * records what reaches it. Background work runs inline, so a test sees
+ * what a route told the room as soon as the route has answered.
+ */
+
+export interface RecordedRooms {
+  readonly rooms: Rooms["Service"];
+  /** Every command the routes told a room, in order. */
+  readonly told: Array<{ readonly workspaceId: string; readonly command: RoomCommand }>;
+  readonly checks: Array<{ readonly workspaceId: string; readonly input: RoomCheck }>;
+  /** The headers of every upgrade request forwarded to a room. */
+  readonly connects: Array<{ readonly workspaceId: string; readonly headers: Headers.Headers }>;
+}
+
+/**
+ * The status a forwarded upgrade answers with. A real room answers 101,
+ * which a `Response` outside a Worker cannot carry.
+ */
+export const fakeRoomStatus = 299;
+
+/** Records what the routes send to the rooms; `transport` replaces any part of it. */
+export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): RecordedRooms => {
+  const told: RecordedRooms["told"] = [];
+  const checks: RecordedRooms["checks"] = [];
+  const connects: RecordedRooms["connects"] = [];
+  const rooms = Rooms.make({
+    forward: (workspaceId, request) =>
+      Effect.sync(() => {
+        connects.push({ workspaceId, headers: request.headers });
+        return HttpServerResponse.text("room", { status: fakeRoomStatus });
+      }),
+    check: (workspaceId, input) => Effect.sync(() => void checks.push({ workspaceId, input })),
+    tell: (workspaceId, command) => Effect.sync(() => void told.push({ workspaceId, command })),
+    inBackground: (effect) => effect,
+    ...transport,
+  });
+  return { rooms, told, checks, connects };
+};

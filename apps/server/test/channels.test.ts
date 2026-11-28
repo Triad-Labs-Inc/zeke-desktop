@@ -24,9 +24,13 @@ import {
   WorkspacesUnavailable,
 } from "@zeke/shared";
 import { Effect } from "effect";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../src/Auth.ts";
-import { makeSignInServer, makeTestFetch, type TestSession } from "./testBetterAuth.ts";
+import {
+  fakeSignedInAuth,
+  makeSignInServer,
+  makeTestFetch,
+  type TestSession,
+} from "./testBetterAuth.ts";
 import {
   bearer,
   bodyText,
@@ -513,13 +517,6 @@ describe("the changing channel routes", () => {
       ),
     timeout,
   );
-});
-
-/** A signed-in `Auth` that never touches a database. */
-const fakeSignedInAuth = Auth.of({
-  signInAvailable: true,
-  handleAuthRequest: Effect.succeed(HttpServerResponse.text("Better Auth")),
-  currentUser: Effect.succeed({ id: "user-1", name: "Ada", email: "ada@example.com" }),
 });
 
 describe("the channel routes on a server without a database", () => {

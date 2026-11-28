@@ -7,6 +7,7 @@ import { RequestNotEncoded, ServerApi } from "../src/main/ServerApi.ts";
 import { ada, grace, makeFakeServer, scheme, serverAddress } from "./accountsFakes.ts";
 import { installChannelRoutes } from "./channelsFakes.ts";
 import { installMemberRoutes } from "./membersFakes.ts";
+import { installLiveCheckRoute } from "./liveFakes.ts";
 import { installMessageRoutes } from "./messagesFakes.ts";
 
 /**
@@ -1010,6 +1011,70 @@ describe("ServerApi message calls", () => {
       }
       for (const line of logLines) {
         assert.notInclude(line, secret);
+      }
+    }),
+  );
+});
+
+describe("ServerApi live calls", () => {
+  it.effect("catch up with the after query, page by page", () =>
+    Effect.gen(function* () {
+      const { server, token, id, design } = messagesServer();
+      const [first, rest] = yield* withFetch(server.fetch, (api) =>
+        Effect.all([
+          api.listMessagesAfter(token, id, design.id, { after: 0, limit: 2 }),
+          api.listMessagesAfter(token, id, design.id, { after: 2, limit: 2 }),
+        ]),
+      );
+      assert.deepStrictEqual(
+        first.messages.map((message) => message.sequence),
+        [1, 2],
+      );
+      assert.isTrue(first.hasMore);
+      assert.deepStrictEqual(
+        rest.messages.map((message) => message.sequence),
+        [3],
+      );
+      assert.isFalse(rest.hasMore);
+      const path = `/api/workspaces/${id}/channels/${design.id}/messages`;
+      assert.deepStrictEqual(
+        server.requests.map((request) => [request.method, request.path]),
+        [
+          ["GET", `${path}?after=0&limit=2`],
+          ["GET", `${path}?after=2&limit=2`],
+        ],
+      );
+    }),
+  );
+
+  it.effect("check the live connection with a POST, JSON, the bearer token and no body", () =>
+    Effect.gen(function* () {
+      const server = makeFakeServer();
+      installLiveCheckRoute(server);
+      const token = server.addSession(ada);
+      const id = server.addWorkspace("Analytical Engine", [[ada, "owner"]]);
+      const missing = "00000000-0000-4000-8000-00000000ffff";
+      const [checked, gone] = yield* withFetch(server.fetch, (api) =>
+        Effect.all([api.checkLive(token, id), api.checkLive(token, missing).pipe(Effect.flip)]),
+      );
+      assert.deepStrictEqual(checked, { _tag: "LiveChecked" });
+      assert.strictEqual(gone.name, "WorkspaceNotFound");
+      const [request] = server.requests;
+      assert.strictEqual(request?.method, "POST");
+      assert.strictEqual(request?.path, `/api/workspaces/${id}/live/check`);
+      assert.strictEqual(request?.headers["authorization"], `Bearer ${token}`);
+      assert.strictEqual(request?.headers["content-type"], "application/json");
+      assert.isUndefined(request?.headers["cookie"]);
+      assert.isUndefined(request?.body);
+      for (const [status, expected] of [
+        [401, { _tag: "NotSignedIn" }],
+        [503, { _tag: "ServerUnreachable", reason: "unavailable" }],
+        [500, { _tag: "ServerUnreachable", reason: "unexpected-answer" }],
+      ] as const) {
+        const failure = yield* withFetch(answering(status), (api) =>
+          api.checkLive("token", workspaceId).pipe(Effect.flip),
+        );
+        assert.deepInclude(failure, expected);
       }
     }),
   );

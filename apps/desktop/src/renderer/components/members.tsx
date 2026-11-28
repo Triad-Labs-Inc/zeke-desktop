@@ -8,11 +8,13 @@ import {
 import { type FormEvent, useId, useState } from "react";
 import { dayInputValue, formatDay, todayInputValue } from "../lib/days.ts";
 import { roleName } from "../lib/roles.ts";
+import type { LiveViewEncoded } from "@zeke/shared";
+import { liveOf, type Presence, presenceOf } from "../lib/useLive.ts";
 import type { Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
-import { initialOf } from "../lib/initials.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { InviteLinks } from "./invite-links.tsx";
 import { Notice } from "./notice.tsx";
+import { PersonAvatar } from "./person-avatar.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -40,8 +42,9 @@ import { Label } from "./ui/label.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.tsx";
 
 /**
- * The members page of the selected workspace: its people, its invite links
- * for those who may see them, and Leave workspace.
+ * The members page of the selected workspace: its people, each with their
+ * presence dot when the live connection knows it, its invite links for
+ * those who may see them, and Leave workspace.
  *
  * It draws the members view only when that view is about the workspace on
  * screen, so a view the main process has not replaced yet (just after a
@@ -52,11 +55,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 export function MembersPage({
   entry,
   members,
+  live,
 }: {
   entry: AccountWorkspace;
   members: MembersController;
+  live: LiveViewEncoded | undefined;
 }) {
   const peopleTitleId = useId();
+  const shownLive = liveOf(live, entry);
   const current = members.view?.workspace;
   const shown =
     current !== null &&
@@ -88,6 +94,7 @@ export function MembersPage({
               <MemberRow
                 key={member.userId}
                 member={member}
+                presence={presenceOf(shownLive, member.userId)}
                 you={you}
                 workspace={shown}
                 workspaceName={entry.workspace.name}
@@ -135,12 +142,14 @@ function accessLine(member: Member) {
 
 function MemberRow({
   member,
+  presence,
   you,
   workspace,
   workspaceName,
   members,
 }: {
   member: Member;
+  presence: Presence | undefined;
   you: Member | undefined;
   workspace: WorkspaceMembers;
   workspaceName: string;
@@ -162,12 +171,7 @@ function MemberRow({
 
   return (
     <li className="flex items-center gap-3 py-2.5">
-      <span
-        aria-hidden="true"
-        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted font-medium text-muted-foreground"
-      >
-        {initialOf(member.name)}
-      </span>
+      <PersonAvatar name={member.name} presence={presence} />
       <div className="min-w-0 flex-1">
         <p className="flex min-w-0 items-baseline gap-2">
           <span className="truncate font-medium">{member.name}</span>

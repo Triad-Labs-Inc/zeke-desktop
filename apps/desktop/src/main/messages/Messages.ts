@@ -18,6 +18,7 @@ import { Channels } from "../channels/Channels.ts";
 import { type ChannelsCallFailure, RequestNotEncoded, ServerApi } from "../ServerApi.ts";
 import {
   failSend,
+  finishCatchUp,
   finishNewestLoad,
   finishOlderLoad,
   finishSavedSend,
@@ -28,10 +29,13 @@ import {
   isOnScreen,
   type MessagesState,
   messagesForView,
+  newestLoadedSequence,
   noMessages,
+  noteLatestSequence,
   refuseToken,
   type StartedMessagesLoad,
   type StartedSend,
+  startCatchUp,
   startNewestLoad,
   startOlderLoad,
   startRetry,
@@ -44,9 +48,14 @@ import {
  * for which token is used and which answers count), sends what the person
  * writes, and opens the links in messages.
  *
- * Nothing is live yet: the newest messages are loaded again when the
- * channel on screen changes, right after a send, and when the window asks
- * (`refresh`, which it does when it gets focus). There is no timer.
+ * The newest messages are loaded again when the channel on screen
+ * changes, right after a send, and when the window asks (`refresh`, which
+ * it does when it gets focus, and `Live` does after a reconnect). Between
+ * those, `Live` reports what the live connection says about the channel
+ * (`channelAdvanced`), and the messages it lacks are fetched with the
+ * `after` route (see `messageLists.ts`). There is no timer. The local
+ * cache will sit behind `channelAdvanced` too, so keep it the one way in
+ * for what the connection says.
  *
  * When the server answers that the person is not in the workspace or the
  * channel, `Channels` takes it away and its notice says so
@@ -174,8 +183,11 @@ const makeMessages = Effect.gen(function* () {
       }
     });
 
-  /** Loads the newest page with `load`, and records the answer while it is still the latest. */
-  const runNewestLoad = (load: StartedMessagesLoad): Effect.Effect<void> =>
+  /**
+   * Loads the newest page with `load`, and records the answer while it is
+   * still the latest. Returns whether the server answered.
+   */
+  const loadNewest = (load: StartedMessagesLoad): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       const answer = yield* server
         .listMessagesBefore(load.token, load.workspaceId, load.channelId, {
@@ -186,12 +198,64 @@ const makeMessages = Effect.gen(function* () {
         yield* updateState((current) =>
           finishNewestLoad(current, load.load, { kind: "loaded", page: answer.success }),
         );
-        return;
+        return true;
       }
       yield* loadFailed("Loading messages", load, answer.failure, (current) =>
         finishNewestLoad(current, load.load, { kind: "failed" }),
       );
+      return false;
     });
+
+  /**
+   * Catches the channel on screen up to the latest sequence it has heard
+   * of, one load at a time (see `startCatchUp`), and waits for it. It
+   * stops when nothing is missing, when another load is out (whoever runs
+   * that one looks again after it), after a failure, and after a load that
+   * brought nothing newer (a notice ahead of what the server shows), so a
+   * server that keeps failing or disagreeing is not asked again and again:
+   * the next notice, refresh or reconnect tries again.
+   */
+  const catchUp: Effect.Effect<void> = Effect.gen(function* () {
+    let progressed = true;
+    while (progressed) {
+      const newestBefore = newestLoadedSequence(yield* Ref.get(state));
+      const step = yield* modifyState(startCatchUp);
+      if (step === undefined) {
+        return;
+      }
+      if (step.kind === "newest") {
+        if (!(yield* loadNewest(step.load))) {
+          return;
+        }
+        progressed = newestLoadedSequence(yield* Ref.get(state)) > newestBefore;
+        continue;
+      }
+      const { load } = step;
+      const answer = yield* server
+        .listMessagesAfter(load.token, load.workspaceId, load.channelId, {
+          after: load.after,
+          limit: messagePageSize,
+        })
+        .pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* loadFailed("Catching up messages", load, answer.failure, (current) =>
+          finishCatchUp(current, load.load, { kind: "failed" }),
+        );
+        return;
+      }
+      yield* updateState((current) =>
+        finishCatchUp(current, load.load, { kind: "loaded", page: answer.success }),
+      );
+      progressed = newestLoadedSequence(yield* Ref.get(state)) > newestBefore;
+    }
+  });
+
+  /**
+   * Loads the newest page with `load`, then catches up with anything the
+   * live connection reported while it was out.
+   */
+  const runNewestLoad = (load: StartedMessagesLoad): Effect.Effect<void> =>
+    loadNewest(load).pipe(Effect.flatMap((answered) => (answered ? catchUp : Effect.void)));
 
   /** Loads the newest page again, and waits for the answer. */
   const reloadNewest = Effect.gen(function* () {
@@ -200,6 +264,13 @@ const makeMessages = Effect.gen(function* () {
       yield* runNewestLoad(started);
     }
   });
+
+  const channelAdvanced = (key: ChannelKey, sequence: number) =>
+    Effect.gen(function* () {
+      // Not told to the window: the number is not in the view.
+      yield* Ref.update(state, (current) => noteLatestSequence(current, key, sequence));
+      yield* catchUp;
+    });
 
   /**
    * Follows the channel on screen. `Channels` runs it inside each of its
@@ -298,8 +369,10 @@ const makeMessages = Effect.gen(function* () {
           }
           return;
         }
-        yield* runNewestLoad(step.load);
+        // Only this load: `finishSavedSendAfterLoad` must follow its answer.
+        yield* loadNewest(step.load);
         yield* updateState((current) => finishSavedSendAfterLoad(current, saved, step.load.load));
+        yield* catchUp;
         return;
       }
       const failure = answer.failure;
@@ -379,7 +452,7 @@ const makeMessages = Effect.gen(function* () {
   yield* channels.follow(channelChanged);
   yield* channelChanged;
 
-  return Messages.of({ view, refresh, loadOlder, send, retryUnsent, openLink });
+  return Messages.of({ view, refresh, channelAdvanced, loadOlder, send, retryUnsent, openLink });
 });
 
 export class Messages extends Context.Service<
@@ -392,6 +465,15 @@ export class Messages extends Context.Service<
      * notice, since the window calls it whenever it gets focus.
      */
     readonly refresh: Effect.Effect<void>;
+    /**
+     * The live connection says channel `key` has a new message: its latest
+     * sequence is at least `sequence`. When `key` is the channel on screen
+     * and that is past the newest loaded message, what is missing is
+     * fetched, and this waits for it; when a load is out already, it only
+     * notes the number, which that load's caller then catches up to. A
+     * channel not on screen, or a number already reached, does nothing.
+     */
+    channelAdvanced(key: ChannelKey, sequence: number): Effect.Effect<void>;
     /** Loads the page before the first loaded message, if there are older ones. */
     loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**

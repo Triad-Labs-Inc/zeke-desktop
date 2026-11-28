@@ -1,0 +1,99 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  liveCheckPath,
+  liveSocketPath,
+  liveSocketUrl,
+  readLiveClientMessage,
+  readLiveNotice,
+  writeLiveClientMessage,
+  writeLiveNotice,
+} from "../src/index.ts";
+
+const workspaceId = "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e";
+const channelId = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+
+describe("the live routes", () => {
+  it("live under the workspace", () => {
+    assert.strictEqual(liveSocketPath(workspaceId), `/api/workspaces/${workspaceId}/live`);
+    assert.strictEqual(liveCheckPath(workspaceId), `/api/workspaces/${workspaceId}/live/check`);
+    assert.strictEqual(liveSocketPath("a/b"), "/api/workspaces/a%2Fb/live");
+  });
+
+  it("follow the server's origin: ws for http, wss for https", () => {
+    assert.strictEqual(
+      liveSocketUrl("http://localhost:1337", workspaceId),
+      `ws://localhost:1337/api/workspaces/${workspaceId}/live`,
+    );
+    assert.strictEqual(
+      liveSocketUrl("https://example.trycloudflare.com", workspaceId),
+      `wss://example.trycloudflare.com/api/workspaces/${workspaceId}/live`,
+    );
+  });
+});
+
+describe("readLiveNotice", () => {
+  it("reads every notice the room writes", () => {
+    const notices = [
+      {
+        _tag: "Hello",
+        protocolVersion: 1,
+        people: [{ userId: "user-1", presence: "online" }],
+      },
+      { _tag: "ChannelMessage", channelId, sequence: 7 },
+      { _tag: "ChannelsChanged" },
+      { _tag: "MembersChanged" },
+      { _tag: "Presence", userId: "user-1", presence: "offline" },
+      { _tag: "Typing", channelId, userId: "user-1", typing: true },
+    ] as const;
+    for (const notice of notices) {
+      assert.deepStrictEqual(readLiveNotice(writeLiveNotice(notice)), notice);
+    }
+  });
+
+  it("ignores a kind it does not know, a known kind it cannot read, and text that is not JSON", () => {
+    for (const text of [
+      JSON.stringify({ _tag: "SomethingNew", detail: 1 }),
+      JSON.stringify({ _tag: "ChannelMessage", channelId: "not-a-uuid", sequence: 1 }),
+      JSON.stringify({ _tag: "ChannelMessage", channelId, sequence: 0 }),
+      JSON.stringify({ channelId, sequence: 1 }),
+      "pong",
+      "null",
+      "",
+    ]) {
+      assert.isUndefined(readLiveNotice(text), text);
+    }
+  });
+
+  it("drops fields a newer server adds to a known kind", () => {
+    assert.deepStrictEqual(
+      readLiveNotice(JSON.stringify({ _tag: "ChannelMessage", channelId, sequence: 3, extra: 1 })),
+      { _tag: "ChannelMessage", channelId, sequence: 3 },
+    );
+  });
+});
+
+describe("readLiveClientMessage", () => {
+  it("reads every message an app writes", () => {
+    const messages = [
+      { _tag: "Active" },
+      { _tag: "Away" },
+      { _tag: "Viewing", channelId },
+      { _tag: "Viewing", channelId: null },
+      { _tag: "Typing", channelId, typing: false },
+    ] as const;
+    for (const message of messages) {
+      assert.deepStrictEqual(readLiveClientMessage(writeLiveClientMessage(message)), message);
+    }
+  });
+
+  it("tells text that is not JSON from a message it ignores", () => {
+    assert.strictEqual(readLiveClientMessage("{"), "not-json");
+    assert.strictEqual(readLiveClientMessage("hello"), "not-json");
+    assert.strictEqual(readLiveClientMessage(JSON.stringify({ _tag: "Wave" })), "ignored");
+    assert.strictEqual(
+      readLiveClientMessage(JSON.stringify({ _tag: "Typing", channelId: "x", typing: true })),
+      "ignored",
+    );
+    assert.strictEqual(readLiveClientMessage("42"), "ignored");
+  });
+});

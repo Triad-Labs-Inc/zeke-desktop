@@ -16,6 +16,7 @@ import {
   toWorkspace,
 } from "./jsonRoutes.ts";
 import { Members } from "./Members.ts";
+import { tellAccessEnded, tellNotesChanged } from "./tellRooms.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
@@ -32,6 +33,10 @@ import { Workspaces } from "./Workspaces.ts";
  *
  * `DELETE` and `leave` carry no body but still need
  * `content-type: application/json` (see `jsonRoutes.ts`).
+ *
+ * After every write, the workspace's room hears of it (`tellRooms.ts`):
+ * a removed or departed person's connections close, and everyone reloads
+ * the members.
  */
 
 const encodeMember = HttpServerResponse.schemaJson(Member);
@@ -82,6 +87,8 @@ export const changeMember = (rawWorkspaceId: string, targetUserId: string) =>
             targetUserId,
             body.accessEndsAt == null ? null : DateTime.toDate(body.accessEndsAt),
           );
+    // A guest who became a member is now in "general" too.
+    yield* tellNotesChanged(member, [targetUserId], { membersChanged: true });
     return yield* encodeMember(toMember(changed), privateResponse);
   });
 
@@ -93,6 +100,7 @@ export const removeMember = (rawWorkspaceId: string, targetUserId: string) =>
     yield* requireJsonContentType;
     const members = yield* Members;
     yield* members.remove(member, targetUserId);
+    yield* tellAccessEnded(member, targetUserId);
     return yield* memberListResponse(yield* members.list(member));
   });
 
@@ -104,6 +112,7 @@ export const leave = (rawWorkspaceId: string) =>
     const member = yield* workspaces.memberOf(user, rawWorkspaceId);
     yield* requireJsonContentType;
     yield* (yield* Members).leave(member);
+    yield* tellAccessEnded(member, member.userId);
     const remaining = yield* workspaces.list(user);
     return yield* encodeWorkspaceList(
       { _tag: "WorkspaceList", workspaces: remaining.map(toWorkspace) },

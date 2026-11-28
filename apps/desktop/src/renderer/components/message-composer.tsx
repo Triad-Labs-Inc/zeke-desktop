@@ -45,15 +45,23 @@ const showCountFrom = 9_000;
  *   text is a new message (`sendMessage`).
  * - What was typed and not sent is kept per channel while the app runs
  *   (`MessagesController.draftOf`).
+ * - It tells the main process while the person types (`reportTyping`), and
+ *   when the box empties or the message is sent; the main process decides
+ *   how often the room hears it. Under the box, `typing` says who else is
+ *   typing, on a line whose height is always kept, so the page never moves
+ *   when it appears.
  */
 export function MessageComposer({
   entry,
   channel,
   messages,
+  typing,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   messages: MessagesController;
+  /** "Ada is typing…", or `null` when nobody else is. */
+  typing: string | null;
 }) {
   const [state, setState] = useState(() => startComposer(messages.draftOf(entry, channel)));
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -71,8 +79,15 @@ export function MessageComposer({
   const { text } = decision.state;
   const { failed, sending } = decision;
 
+  const reportTyping = (isTyping: boolean) => {
+    window.zeke
+      .reportTyping(entry.accountId, entry.workspace.id, channel.id, isTyping)
+      .catch((error: unknown) => console.error("Could not report typing", error));
+  };
+
   const changeText = (next: string) => {
     setState((current) => typeText(current, next));
+    reportTyping(next !== "");
     // Drafts hold only what the person typed: the text the main process
     // holds comes back from it, and must not outlive it in a draft.
     messages.setDraft(entry, channel, next === decision.heldText ? "" : next);
@@ -89,6 +104,7 @@ export function MessageComposer({
     const sent = text;
     setState((current) => handOver(current, sent));
     messages.setDraft(entry, channel, "");
+    reportTyping(false);
     // Send moves focus to its button, which turns off: the box takes it
     // back, so the person can write the next message.
     textarea.current?.focus();
@@ -153,7 +169,7 @@ export function MessageComposer({
   const invalid = problem === "too-long" || problem === "not-storable";
 
   return (
-    <div className="flex shrink-0 flex-col gap-1.5 px-6 pb-5">
+    <div className="flex shrink-0 flex-col gap-1.5 px-6 pb-1">
       <div className="flex items-end gap-2.5 rounded-lg border py-[7px] pr-[7px] pl-3.5 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 has-[[aria-invalid=true]]:border-destructive">
         <Textarea
           ref={textarea}
@@ -188,6 +204,10 @@ export function MessageComposer({
         </Button>
       </div>
       {line}
+      {/* Its height is kept when empty, so the page does not move when someone starts typing. */}
+      <p aria-live="polite" className="h-[18px] truncate text-xs/[18px] text-muted-foreground">
+        {typing}
+      </p>
     </div>
   );
 }

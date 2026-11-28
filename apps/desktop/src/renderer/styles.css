@@ -19,15 +19,22 @@
 /* Tokens shadcn has no name for. Kept here so a theme.css paste keeps them. */
 :root {
   --font-display: "Manrope Variable", "Manrope", system-ui, sans-serif;
+  /* Presence dots: online is a filled dot, away a ring (person-avatar.tsx). */
+  --online: #2f9e5b;
+  --away: #c98a1b;
   color-scheme: light;
 }
 
 .dark {
+  --online: #4cc47e;
+  --away: #e3a83a;
   color-scheme: dark;
 }
 
 @theme inline {
   --font-display: var(--font-display);
+  --color-online: var(--online);
+  --color-away: var(--away);
 }
 
 @layer base {

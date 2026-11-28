@@ -13,6 +13,18 @@ export const isAuthPath = (pathname: string) =>
 /** The person a request is signed in as. */
 export type SignedInUser = Omit<CurrentUser, "_tag">;
 
+/**
+ * The session a request is signed in with: the person, the session's id
+ * (never its token) and when it expires. Live delivery keeps the id and the
+ * expiry with each WebSocket, so signing out or the session expiring closes
+ * the connections opened with it.
+ */
+export interface SignedInSession {
+  readonly user: SignedInUser;
+  readonly sessionId: string;
+  readonly expiresAt: Date;
+}
+
 export const notSignedIn = new NotSignedIn({ message: "Sign in to continue." });
 
 export const signInUnavailable = new SignInUnavailable({
@@ -67,6 +79,16 @@ export class Auth extends Context.Service<
       NotSignedIn | SignInUnavailable,
       HttpServerRequest | Scope.Scope
     >;
+
+    /**
+     * {@link currentUser} with the session itself. Fails in the same cases,
+     * with the same errors.
+     */
+    readonly currentSession: Effect.Effect<
+      SignedInSession,
+      NotSignedIn | SignInUnavailable,
+      HttpServerRequest | Scope.Scope
+    >;
   }
 >()("@zeke/server/Auth") {
   /**
@@ -78,5 +100,6 @@ export class Auth extends Context.Service<
     signInAvailable: false,
     handleAuthRequest: signInUnavailableResponse,
     currentUser: Effect.fail(signInUnavailable),
+    currentSession: Effect.fail(signInUnavailable),
   });
 }

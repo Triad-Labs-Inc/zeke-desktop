@@ -1,0 +1,326 @@
+import { Option, Schema } from "effect";
+import { ChannelId } from "./Channels.ts";
+import { workspacePath } from "./Workspaces.ts";
+
+/**
+ * Live delivery: the WebSocket each desktop app holds open to a workspace,
+ * and what travels on it.
+ *
+ * The connection carries short notices only, never a message's text: "the
+ * channel is now at sequence N", "your channel list changed", who is online
+ * and who is typing. The app then reads through the ordinary routes
+ * (`messagesAfterPath`, `workspaceChannelsPath`, `workspaceMembersPath`), so
+ * every read still passes the server's checks against Postgres. A notice
+ * can arrive late, out of order, twice, or not at all: the app compares
+ * before it fetches, and catches up on reconnect, on focus and after a
+ * check, so a lost notice heals by itself.
+ *
+ * The server writes notices and decodes the app's messages with the
+ * Schemas here; the app does the reverse. Kinds will be added: an app reads
+ * notices with {@link readLiveNotice}, which ignores a kind it does not
+ * know, and the server ignores a client message of a kind it does not know.
+ */
+
+/**
+ * The version of this protocol, sent in the first notice ({@link LiveHello}).
+ * Adding a notice kind or a field does not change it, since older apps
+ * ignore what they do not know. It changes only for a change an older app
+ * would misread.
+ */
+export const liveProtocolVersion = 1;
+
+/**
+ * The WebSocket route of a workspace: `GET` with `Upgrade: websocket` and
+ * the session token in the `Authorization: Bearer` header, never in the
+ * URL. Build the full address with {@link liveSocketUrl}.
+ */
+export const liveSocketPath = (workspaceId: string) => `${workspacePath(workspaceId)}/live`;
+
+/**
+ * `POST`, with `content-type: application/json` and no body: the server
+ * reads the person's channels and role from Postgres again and hands them to
+ * the workspace's room, which marks the connections opened with this
+ * session as checked. Answers {@link LiveChecked}. Call it every
+ * {@link liveCheckIntervalSeconds} while connected: the room closes a
+ * connection not checked for {@link liveCheckDeadlineSeconds} with
+ * {@link liveCloseCodes}`.checkAgain`.
+ */
+export const liveCheckPath = (workspaceId: string) => `${liveSocketPath(workspaceId)}/check`;
+
+/**
+ * The WebSocket address of a workspace on the server at `serverOrigin` (an
+ * origin like `http://localhost:1337` or `https://example.com`): the same
+ * host, with `ws:` for `http:` and `wss:` for `https:`.
+ */
+export const liveSocketUrl = (serverOrigin: string, workspaceId: string) => {
+  const url = new URL(liveSocketPath(workspaceId), serverOrigin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.toString();
+};
+
+/**
+ * The heartbeat. Send the text `ping` (not JSON) as often as every 30
+ * seconds; the runtime answers `pong` without waking the room, so it costs
+ * nothing while the workspace is idle.
+ */
+export const livePing = "ping";
+
+/** The runtime's answer to {@link livePing}. */
+export const livePong = "pong";
+
+/** How often a connected app calls {@link liveCheckPath}. */
+export const liveCheckIntervalSeconds = 10 * 60;
+
+/**
+ * How long the room keeps a connection after its last check: at the
+ * WebSocket's start, or the last {@link liveCheckPath} with the same
+ * session. Past it the room closes the connection with
+ * `liveCloseCodes.checkAgain`. This bounds how stale the room's view of who
+ * may hear what can get, even if a message from the server to the room is
+ * lost, and it is how a connection whose app died without closing goes away.
+ */
+export const liveCheckDeadlineSeconds = 15 * 60;
+
+/** The most bytes one message from the app may have. A longer one closes the connection. */
+export const liveClientMessageMaxBytes = 1024;
+
+/**
+ * The most messages an app may send in any {@link liveClientMessageWindowSeconds}
+ * (`ping` is answered by the runtime and not counted). One more closes the
+ * connection with `liveCloseCodes.policyViolation`.
+ */
+export const liveClientMessageLimit = 40;
+
+/** The window {@link liveClientMessageLimit} counts in. */
+export const liveClientMessageWindowSeconds = 10;
+
+/**
+ * While the person types, the app sends `{ typing: true }` for the channel
+ * at most this often. The room forwards at most one every two seconds per
+ * connection and channel anyway; `{ typing: false }` always goes through.
+ */
+export const liveTypingRepeatSeconds = 3;
+
+/**
+ * An app shows someone as typing until it gets `typing: false` from them
+ * or this long passes without a new `typing: true`.
+ */
+export const liveTypingExpirySeconds = 6;
+
+/**
+ * After this long without the person using the app, it sends
+ * {@link LiveAway}; when they use it again, {@link LiveActive}.
+ */
+export const liveAwayAfterSeconds = 5 * 60;
+
+/**
+ * The close codes the room uses, and what the app does on each:
+ *
+ * - `accessEnded`: the person left or was removed from the workspace, or
+ *   their guest access ended. Load the workspaces again (the workspace is
+ *   gone from them) and do not reconnect to it.
+ * - `checkAgain`: the connection was not checked in time
+ *   ({@link liveCheckDeadlineSeconds}). Reconnect; connecting checks again.
+ * - `sessionEnded`: the session was signed out or expired. Check the
+ *   account (`/api/me`) before anything else.
+ * - `policyViolation` (1008, the WebSocket standard's): the app sent a
+ *   message that is too long, binary, not JSON, or too many messages.
+ *   Reconnect after a pause; it is a bug in the app.
+ *
+ * Any other close (a deploy, a network change: 1001, 1006) means
+ * reconnect with backoff.
+ */
+export const liveCloseCodes = {
+  accessEnded: 4001,
+  checkAgain: 4002,
+  sessionEnded: 4003,
+  policyViolation: 1008,
+} as const;
+
+/** A person's presence, as the room tells it. `offline`: no connection open. */
+export const LivePresence = Schema.Literals(["online", "away", "offline"]);
+
+export type LivePresence = typeof LivePresence.Type;
+
+/** One person in {@link LiveHello}: someone with a connection open. */
+export const LivePersonPresence = Schema.Struct({
+  userId: Schema.String,
+  presence: LivePresence,
+});
+
+export type LivePersonPresence = typeof LivePersonPresence.Type;
+
+/**
+ * The first notice on every connection. `people` is everyone the person
+ * may see who has a connection open, themselves included; anyone missing is
+ * offline. Later changes arrive as {@link LivePresenceNotice}.
+ */
+export const LiveHello = Schema.TaggedStruct("Hello", {
+  protocolVersion: Schema.Int,
+  people: Schema.Array(LivePersonPresence),
+});
+
+export type LiveHello = typeof LiveHello.Type;
+
+/**
+ * A channel has a new message: its latest sequence is now at least
+ * `sequence`. If that is past the last message the app holds, read
+ * `messagesAfterPath` from there. Sent to the people in the channel, and,
+ * for a public channel, to anyone but a guest whose app says it is viewing
+ * it ({@link LiveViewing}).
+ */
+export const LiveChannelMessage = Schema.TaggedStruct("ChannelMessage", {
+  channelId: ChannelId,
+  sequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+
+export type LiveChannelMessage = typeof LiveChannelMessage.Type;
+
+/**
+ * The person's channel list changed: they were added to or removed from a
+ * channel, created or joined or left one, or one of their channels was
+ * renamed. Load `workspaceChannelsPath` again.
+ */
+export const LiveChannelsChanged = Schema.TaggedStruct("ChannelsChanged", {});
+
+export type LiveChannelsChanged = typeof LiveChannelsChanged.Type;
+
+/**
+ * The workspace's members changed: someone joined, left or was removed, or
+ * a role or a guest's end date changed. Load `workspaceMembersPath` again
+ * if it is on screen, and the workspaces, since the person's own role may
+ * be what changed.
+ */
+export const LiveMembersChanged = Schema.TaggedStruct("MembersChanged", {});
+
+export type LiveMembersChanged = typeof LiveMembersChanged.Type;
+
+/**
+ * Someone the person may see came online, went away or went offline. A
+ * guest hears only about people who share a channel with them.
+ */
+export const LivePresenceNotice = Schema.TaggedStruct("Presence", {
+  userId: Schema.String,
+  presence: LivePresence,
+});
+
+export type LivePresenceNotice = typeof LivePresenceNotice.Type;
+
+/**
+ * Someone in a channel the person is in started or stopped typing there.
+ * See {@link liveTypingExpirySeconds}.
+ */
+export const LiveTypingNotice = Schema.TaggedStruct("Typing", {
+  channelId: ChannelId,
+  userId: Schema.String,
+  typing: Schema.Boolean,
+});
+
+export type LiveTypingNotice = typeof LiveTypingNotice.Type;
+
+/** Every notice the room sends to an app, as JSON text. */
+export const LiveNotice = Schema.Union([
+  LiveHello,
+  LiveChannelMessage,
+  LiveChannelsChanged,
+  LiveMembersChanged,
+  LivePresenceNotice,
+  LiveTypingNotice,
+]);
+
+export type LiveNotice = typeof LiveNotice.Type;
+
+const decodeLiveNotice = Schema.decodeUnknownOption(LiveNotice);
+
+/** Parses JSON text, or answers `undefined` for text that is not JSON. */
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Reads one text message from the room, for the app. A notice of a kind
+ * this version does not know, a known kind it cannot read, and text that
+ * is not JSON (`pong` included) are all `undefined`: ignore them. Fields a
+ * newer server adds to a known kind are dropped, so they do not break it.
+ */
+export const readLiveNotice = (text: string): LiveNotice | undefined => {
+  const decoded = decodeLiveNotice(parseJson(text));
+  return Option.getOrUndefined(decoded);
+};
+
+const encodeLiveNotice = Schema.encodeSync(LiveNotice);
+
+/** A notice as the JSON text the room sends. */
+export const writeLiveNotice = (notice: LiveNotice) => JSON.stringify(encodeLiveNotice(notice));
+
+/**
+ * The person is using the app again (see {@link liveAwayAfterSeconds}).
+ * Presence is reported by the app: someone can only misreport their own.
+ */
+export const LiveActive = Schema.TaggedStruct("Active", {});
+
+export type LiveActive = typeof LiveActive.Type;
+
+/** The person has not used the app for {@link liveAwayAfterSeconds}. */
+export const LiveAway = Schema.TaggedStruct("Away", {});
+
+export type LiveAway = typeof LiveAway.Type;
+
+/**
+ * The channel the person has on screen, or `null` for none. Send it when
+ * it changes. It matters only for a public channel the person is not in:
+ * its {@link LiveChannelMessage} notices reach them while they view it.
+ */
+export const LiveViewing = Schema.TaggedStruct("Viewing", {
+  channelId: Schema.NullOr(ChannelId),
+});
+
+export type LiveViewing = typeof LiveViewing.Type;
+
+/**
+ * The person is typing in a channel, or stopped. The room forwards it only
+ * if they are in that channel. See {@link liveTypingRepeatSeconds}.
+ */
+export const LiveTyping = Schema.TaggedStruct("Typing", {
+  channelId: ChannelId,
+  typing: Schema.Boolean,
+});
+
+export type LiveTyping = typeof LiveTyping.Type;
+
+/** Every message an app may send to the room, as JSON text. */
+export const LiveClientMessage = Schema.Union([LiveActive, LiveAway, LiveViewing, LiveTyping]);
+
+export type LiveClientMessage = typeof LiveClientMessage.Type;
+
+const encodeLiveClientMessage = Schema.encodeSync(LiveClientMessage);
+
+/** A client message as the JSON text the app sends. */
+export const writeLiveClientMessage = (message: LiveClientMessage) =>
+  JSON.stringify(encodeLiveClientMessage(message));
+
+const decodeLiveClientMessage = Schema.decodeUnknownOption(LiveClientMessage);
+
+/**
+ * How the room reads one text message from an app: `not-json` for text
+ * that is not JSON (the room closes the connection), `ignored` for JSON it
+ * cannot read as a message it knows (a newer app's kind, or a known kind
+ * with wrong fields; the room ignores it), else the message.
+ */
+export const readLiveClientMessage = (text: string): LiveClientMessage | "not-json" | "ignored" => {
+  const json = parseJson(text);
+  if (json === undefined) {
+    return "not-json";
+  }
+  const decoded = decodeLiveClientMessage(json);
+  return Option.getOrElse(decoded, () => "ignored" as const);
+};
+
+/** The answer to {@link liveCheckPath}. */
+export const LiveChecked = Schema.TaggedStruct("LiveChecked", {});
+
+export type LiveChecked = typeof LiveChecked.Type;

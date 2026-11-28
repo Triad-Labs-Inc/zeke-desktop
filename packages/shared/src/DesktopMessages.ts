@@ -98,8 +98,8 @@ export const ChannelMessagesView = Schema.Struct({
   status: MessagesStatus,
   /**
    * The loaded messages, oldest first, with no gap: from the oldest loaded
-   * to the newest loaded. Nothing is live yet, so a message someone else
-   * sends appears when the channel loads again.
+   * to the newest loaded. A message someone else sends appears once the
+   * live connection says so and the main process has fetched it.
    */
   messages: Schema.Array(MessageView),
   /** Whether older messages exist before the first one loaded. */

@@ -22,7 +22,6 @@ import {
 } from "@zeke/shared";
 import { Effect, Logger } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { afterEach, vi } from "vitest";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
@@ -32,8 +31,11 @@ import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
 import { Messages } from "../src/Messages.ts";
+import { Rooms } from "../src/Rooms.ts";
+import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 import {
+  fakeSignedInAuth,
   makeSignInServer,
   makeTestDatabase,
   makeTestFetch,
@@ -49,6 +51,7 @@ import {
   timeout,
   withTeam,
 } from "./testRoutes.ts";
+import { makeRecordingRooms } from "./testRooms.ts";
 
 /**
  * The message routes against the real local Postgres, with real Better
@@ -585,13 +588,6 @@ describe("reading messages", () => {
   );
 });
 
-/** A signed-in `Auth` that never touches a database. */
-const fakeSignedInAuth = Auth.of({
-  signInAvailable: true,
-  handleAuthRequest: Effect.succeed(HttpServerResponse.text("Better Auth")),
-  currentUser: Effect.succeed({ id: "user-1", name: "Ada", email: "ada@example.com" }),
-});
-
 /** A request to every message route, with valid bodies. */
 const everyRoute = (workspaceId: string, channelId: string, headers: Record<string, string>) => {
   const path = channelMessagesPath(workspaceId, channelId);
@@ -691,6 +687,15 @@ describe("the text of a message", () => {
           // Port 1 on this machine refuses connections.
           const closedPortUrl = localDatabaseUrl.replace(`:${localDatabase.port}/`, ":1/");
           const failingMessages = Messages.fromDatabase(yield* makeTestDatabase(closedPortUrl));
+          // Rooms that record what they are told, and fail after recording
+          // it, so the room's failure path is logged too.
+          const recorded = makeRecordingRooms();
+          const rooms = makeRecordingRooms({
+            tell: (workspaceId, command) =>
+              recorded.rooms
+                .tell(workspaceId, command)
+                .pipe(Effect.andThen(Effect.die(new Error(JSON.stringify(command))))),
+          }).rooms;
           /** The whole Worker handler, every log it writes collected. */
           const fetchWith = (messages: Messages["Service"]) => {
             const handler = HttpEffect.toWebHandler(
@@ -702,6 +707,8 @@ describe("the text of a message", () => {
                 Effect.provideService(Invites, Invites.unavailable),
                 Effect.provideService(Channels, team.channels),
                 Effect.provideService(Messages, messages),
+                Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
+                Effect.provideService(Rooms, rooms),
                 Effect.provide(Logger.layer([collectLogs])),
               ),
             );
@@ -753,6 +760,11 @@ describe("the text of a message", () => {
 
           const everything = [...logLines, ...consoleLines].join("\n");
           assert.include(everything, "A workspace query failed: connection failed");
+          // The room was told of the saved message, and its failure logged,
+          // without the text on either path.
+          assert.strictEqual(recorded.told.length, 1);
+          assert.include(everything, "Telling a room about a change failed.");
+          assert.notInclude(JSON.stringify(recorded.told), secretText);
           assert.notInclude(everything, secretText);
           assert.notInclude(everything, "zq-distinctive");
         }),

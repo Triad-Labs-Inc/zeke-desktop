@@ -1,3 +1,4 @@
+import type { LiveViewEncoded } from "@zeke/shared";
 import {
   canBrowseChannels,
   canJoinChannel,
@@ -13,8 +14,10 @@ import {
   selectedChannelOf,
   type WorkspaceChannels,
 } from "../lib/useChannels.ts";
+import { namesOf, typingLine } from "../lib/typing.ts";
+import { liveOf } from "../lib/useLive.ts";
 import type { MembersController } from "../lib/useMembers.ts";
-import type { MessagesController } from "../lib/useMessages.ts";
+import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { ChannelPeopleButton } from "./channel-people.tsx";
@@ -39,8 +42,9 @@ import { Button } from "./ui/button.tsx";
  * The selected channel's page: a header with its name, its people, and
  * Rename and Leave channel for those who may; then its messages
  * (`message-list.tsx`) and, for someone in the channel, the text box
- * (`message-composer.tsx`). Someone reading a public channel they have not
- * joined gets "Join to post" in place of the text box. Everything on the
+ * (`message-composer.tsx`), with who is typing under it. Someone reading a
+ * public channel they have not joined gets "Join to post" in place of the
+ * text box. Everything on the
  * page that holds state about one channel is keyed with `channelKey`, so
  * each channel starts afresh.
  *
@@ -55,6 +59,7 @@ export function ChannelPage({
   channels,
   members,
   messages,
+  live,
   pages,
   notices,
 }: {
@@ -62,6 +67,7 @@ export function ChannelPage({
   channels: ChannelsController;
   members: MembersController;
   messages: MessagesController;
+  live: LiveViewEncoded | undefined;
   pages: WorkspacePageController;
   /** The notices to show above the page. */
   notices: ReactNode;
@@ -108,6 +114,7 @@ export function ChannelPage({
             channel={channel}
             channels={channels}
             members={members}
+            live={live}
           />
         )}
         <RenameChannelButton
@@ -147,6 +154,7 @@ export function ChannelPage({
               entry={entry}
               channel={channel}
               messages={messages}
+              typing={whoIsTyping(entry, channel, { channels, members, messages, live })}
             />
           ) : (
             <ReadingBar entry={entry} channel={channel} channels={channels} />
@@ -155,6 +163,38 @@ export function ChannelPage({
       )}
     </main>
   );
+}
+
+/**
+ * The line saying who is typing in `channel`, or `null`. Names come from
+ * what the window already has: the workspace's members, then the
+ * channel's people, then the authors of its loaded messages.
+ */
+function whoIsTyping(
+  entry: AccountWorkspace,
+  channel: ChannelEntry,
+  sources: {
+    channels: ChannelsController;
+    members: MembersController;
+    messages: MessagesController;
+    live: LiveViewEncoded | undefined;
+  },
+) {
+  const typing = liveOf(sources.live, entry)?.typing;
+  if (typing === null || typing === undefined || typing.channelId !== channel.id) {
+    return null;
+  }
+  const membersView = sources.members.view?.workspace;
+  const workspaceMembers =
+    membersView?.accountId === entry.accountId && membersView.workspaceId === entry.workspace.id
+      ? membersView.members
+      : [];
+  const people = channelsOf(sources.channels, entry)?.people;
+  const channelPeople = people?.channelId === channel.id ? people.people : [];
+  const authors = (messagesOf(sources.messages, entry, channel)?.messages ?? []).map(
+    (message) => message.author,
+  );
+  return typingLine(namesOf(typing.userIds, [workspaceMembers, channelPeople, authors]));
 }
 
 /**

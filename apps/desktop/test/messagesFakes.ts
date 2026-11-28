@@ -31,8 +31,9 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * The message routes on the fake server (`accountsFakes.ts`), on the
  * channels of `installChannelRoutes`, with the real server's rules and
  * order (`apps/server/src/messageRoutes.ts`): sign-in, membership, the
- * channel check (`canReadChannel`), the body or query, then the posting
- * rule (`canPostInChannel`). Also a stand-in for the messages' window.
+ * channel check (`canReadChannel`), the body or query (`before`, `after`
+ * and `limit`), then the posting rule (`canPostInChannel`). Also a
+ * stand-in for the messages' window.
  */
 
 /** A message on the fake server. */
@@ -151,12 +152,25 @@ export const installMessageRoutes = (
     if (method === "GET") {
       const names = [...url.searchParams.keys()];
       const before = wholeNumber(url.searchParams.get("before"));
+      const after = wholeNumber(url.searchParams.get("after"));
       const limit = wholeNumber(url.searchParams.get("limit")) ?? 50;
       if (
-        names.some((name) => name !== "before" && name !== "limit") ||
-        (url.searchParams.has("before") && before === undefined)
+        names.some((name) => name !== "before" && name !== "after" && name !== "limit") ||
+        (url.searchParams.has("before") && before === undefined) ||
+        (url.searchParams.has("after") && after === undefined) ||
+        (before !== undefined && after !== undefined)
       ) {
         return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      if (after !== undefined) {
+        const newer = messagesOf(channel.id).filter((message) => message.sequence > after);
+        const page = newer.slice(0, limit);
+        return json(200, {
+          _tag: "MessagePage",
+          messages: page.map(messageJson),
+          latestSequence: latestOf(channel.id),
+          hasMore: newer.length > page.length,
+        });
       }
       const older = messagesOf(channel.id).filter(
         (message) => before === undefined || message.sequence < before,

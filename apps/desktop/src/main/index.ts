@@ -8,6 +8,7 @@ import {
   channelsChannels,
   IpcChannel,
   joinChannels,
+  liveChannels,
   membersChannels,
   messagesChannels,
   workspacesChannels,
@@ -33,6 +34,10 @@ import { makeHealthReport } from "./healthReport.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
 import { Join } from "./invites/Join.ts";
 import { type JoinIpcHandlers, makeJoinIpcHandlers } from "./invites/joinIpc.ts";
+import { electronLiveListener } from "./live/electronServices.ts";
+import { Live } from "./live/Live.ts";
+import { type LiveIpcHandlers, makeLiveIpcHandlers } from "./live/liveIpc.ts";
+import { LiveSocket } from "./live/LiveSocket.ts";
 import { electronClipboard, electronMembersListener } from "./members/electronServices.ts";
 import { Members } from "./members/Members.ts";
 import { makeMembersIpcHandlers, type MembersIpcHandlers } from "./members/membersIpc.ts";
@@ -92,12 +97,13 @@ const startRunner = Effect.sync(() =>
 );
 
 /**
- * Sign-in, accounts, workspaces, members, channels, messages and invites,
- * over Electron, the file system and the server. The workspaces follow the
- * accounts (`Accounts.follow`), the members and channels follow the
- * selected workspace (`Workspaces.follow`), and the messages follow the
- * channel on screen (`Channels.follow`), so each is built on top of the
- * one it follows.
+ * Sign-in, accounts, workspaces, members, channels, messages, invites and
+ * the live connections, over Electron, the file system and the server. The
+ * workspaces follow the accounts (`Accounts.follow`), the members and
+ * channels follow the selected workspace (`Workspaces.follow`), the
+ * messages follow the channel on screen (`Channels.follow`), and the live
+ * connections follow the workspaces and the channel on screen and call the
+ * rest, so each is built on top of the ones it follows.
  */
 const servicesLayer = (
   build: DesktopBuild,
@@ -149,8 +155,15 @@ const servicesLayer = (
     Layer.provide([server, electronSystemBrowser, electronMessagesListener(appPageUrl())]),
   );
   const join = Join.layer.pipe(Layer.provide([server, electronJoinListener(appPageUrl())]));
-  return Layer.mergeAll(members, messages.pipe(Layer.provideMerge(channels)), join).pipe(
-    Layer.provideMerge(workspaces.pipe(Layer.provideMerge(accounts))),
+  const live = Live.layer({ serverAddress }).pipe(
+    Layer.provide([server, LiveSocket.layer, electronLiveListener(appPageUrl())]),
+  );
+  return live.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(members, messages.pipe(Layer.provideMerge(channels)), join).pipe(
+        Layer.provideMerge(workspaces.pipe(Layer.provideMerge(accounts))),
+      ),
+    ),
   );
 };
 
@@ -186,6 +199,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const membersHandlers = Promise.withResolvers<MembersIpcHandlers>();
     const channelsHandlers = Promise.withResolvers<ChannelsIpcHandlers>();
     const messagesHandlers = Promise.withResolvers<MessagesIpcHandlers>();
+    const liveHandlers = Promise.withResolvers<LiveIpcHandlers>();
     const joinHandlers = Promise.withResolvers<JoinIpcHandlers>();
 
     ipcMain.handle(IpcChannel.getHealthReport, () => Effect.runPromise(makeHealthReport));
@@ -194,6 +208,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(membersChannels, membersHandlers.promise);
     answerWindowCalls(channelsChannels, channelsHandlers.promise);
     answerWindowCalls(messagesChannels, messagesHandlers.promise);
+    answerWindowCalls(liveChannels, liveHandlers.promise);
     answerWindowCalls(joinChannels, joinHandlers.promise);
 
     yield* startRunner;
@@ -211,6 +226,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       membersHandlers.resolve(yield* makeMembersIpcHandlers);
       channelsHandlers.resolve(yield* makeChannelsIpcHandlers);
       messagesHandlers.resolve(yield* makeMessagesIpcHandlers);
+      liveHandlers.resolve(yield* makeLiveIpcHandlers);
       joinHandlers.resolve(yield* makeJoinIpcHandlers);
       // Electron calls this outside this Effect; it runs with its services.
       const runFork = Effect.runForkWith(yield* Effect.context<Accounts | Join>());

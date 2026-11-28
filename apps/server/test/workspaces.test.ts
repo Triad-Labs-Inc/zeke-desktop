@@ -15,11 +15,11 @@ import {
   WorkspacesUnavailable,
 } from "@zeke/shared";
 import { Effect, Logger } from "effect";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { workspaceNotFound, Workspaces } from "../src/Workspaces.ts";
 import {
+  fakeSignedInAuth,
   makeSignInServer,
   makeTestDatabase,
   makeTestFetch,
@@ -334,13 +334,6 @@ describe("workspace routes without a usable session", () => {
       }
     }),
   );
-});
-
-/** A signed-in `Auth` that never touches a database. */
-const fakeSignedInAuth = Auth.of({
-  signInAvailable: true,
-  handleAuthRequest: Effect.succeed(HttpServerResponse.text("Better Auth")),
-  currentUser: Effect.succeed({ id: "user-1", name: "Ada", email: "ada@example.com" }),
 });
 
 describe("workspace routes without a working database", () => {

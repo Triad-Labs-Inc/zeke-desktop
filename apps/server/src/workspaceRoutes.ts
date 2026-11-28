@@ -20,6 +20,7 @@ import {
   privateResponse,
   toWorkspace,
 } from "./jsonRoutes.ts";
+import { routeLive } from "./liveRoutes.ts";
 import { changeMember, leave, listMembers, removeMember } from "./memberRoutes.ts";
 import { Workspaces } from "./Workspaces.ts";
 
@@ -37,6 +38,8 @@ import { Workspaces } from "./Workspaces.ts";
  *   <id>/invites`, `DELETE <id>/invites/<inviteId>`.
  * - The channel routes (`channelRoutes.ts`): everything under
  *   `<id>/channels` and `<id>/public-channels`.
+ * - The live routes (`liveRoutes.ts`): `GET <id>/live`, the WebSocket, and
+ *   `POST <id>/live/check`.
  *
  * Success is 200, never 201: the desktop app reads a body only from a 200.
  *
@@ -109,6 +112,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === undefined) {
     return method === "PATCH" ? answerFailures(renameWorkspace(workspaceId)) : undefined;
+  }
+  if (collection === "live") {
+    return routeLive(method, workspaceId, item);
   }
   if (collection === "leave" && item === undefined) {
     return method === "POST" ? answerFailures(leave(workspaceId)) : undefined;
