@@ -94,13 +94,15 @@ A pnpm workspace run by Turborepo.
   selection, `src/main/members` the people and invite links of the selected
   workspace, `src/main/channels` its channels and the remembered channel,
   `src/main/messages` the messages of the channel on screen and sending
-  them (`sendQueue.ts`, the rules of the send queue),
+  them (`sendQueue.ts`, the rules of sending),
   `src/main/live` the live connections (`LiveSocket.ts` is the only code
   that touches `WebSocket`), `src/main/cache` the local cache (the only
   code that imports `node:sqlite`; a lint rule enforces it; it imports
   from no feature folder, so `messageRuns.ts`, the rule of runs it shares
   with the messages, and `unsentMessages.ts`, the send queue, live
-  there), `src/main/invites` joining with an invite.
+  there; `queueKeeper.ts` holds the queue in memory, `queueFiles.ts`
+  reduces an account's files to it), `src/main/invites` joining with an
+  invite.
   What they share sits directly in `src/main`: `ServerApi.ts`, the server
   calls; `channelKey.ts`, the key of a channel through an account;
   `appLinks.ts`, which receives the app's links from the operating system,
@@ -713,11 +715,11 @@ explained in the file named:
 ### Sending offline in the desktop app
 
 What the person sends joins the send queue on this computer at once and
-goes by itself when it can. The rules are at the top of
-`src/main/messages/sendQueue.ts`; the queue is the `unsent_messages`
-table of the account's cache file, held in memory by `Cache`
-(`cache/unsentMessages.ts`; `Cache.ts` says how it is kept). The traps
-that cross files:
+goes by itself when it can. The rules of sending are at the top of
+`src/main/messages/sendQueue.ts`; the send queue is the `unsent_messages`
+table of the account's cache file (`cache/unsentMessages.ts`), held in
+memory by the queue keeper (`cache/queueKeeper.ts`, one record per
+account with an explicit state). The traps that cross files:
 
 - Every `sendMessage` failure is classified in one place
   (`classifySendFailure`). Only no connection, a timeout, 502, 503, 504
@@ -729,9 +731,16 @@ that cross files:
   sees it twice. `Cache.followUnsent` tells `Messages` of every queue
   change, whoever made it.
 - A 401 stops automatic sending with that token until `Accounts`
-  confirms it again (`refusedToken`), and that resumes it only once per
-  token (`doubtedTokens`): a server that disagrees with itself must not
-  loop.
+  confirms it again (`refusedTokens`), and that resumes it only once per
+  token (`TokenDoubts`, kept per token, so two accounts refused at once
+  never mix): a server that disagrees with itself must not loop.
+- An answer of any kind to the try while offline sends every other
+  channel at once (`serverAnswered`), the last unexpected answer too.
+- A channel or workspace the server says is gone for the person (a 404,
+  or a list that leaves it out, see `withGone` and `withChannelList`)
+  marks all its queued messages gone, whatever their status: they show
+  only in "Messages not sent" and do not count toward the caps. A list
+  that names the channel again brings them back to it as "Not sent".
 - The queue is the person's own writing and outlives a lost token: a
   401, a token for someone else, a token that cannot be decrypted, an
   unreadable accounts file and Linux's one-run sign-ins delete the server
@@ -740,12 +749,14 @@ that cross files:
   channel, or "Messages not sent" for a channel that is gone), leaving a
   channel or workspace, signing out, Remove. Leaving, signing out and
   Remove warn with the view's `unsentCounts`.
-- No recovery path deletes or replaces a file that may hold the queue:
-  each unusable file gets a kept name of its own, and is deleted only
-  once its queue is written into the account's file (`heldKept`); a newer
-  layout's file is never touched. A change to the table needs a
-  migration step, and `readUnsentFrom` (read-only) must read every
-  layout from 2 up.
+- No recovery path deletes a file whose queue can be read, and none
+  touches a newer layout's file: every name a cache file can have, who
+  creates and deletes it, and what start-up does with it is the table at
+  the top of `cache/cacheFiles.ts`. Keep that table true when a file
+  state changes. Memory counts as the whole queue only once it was read
+  from the file, or there was no file (`QueueFileState`). A change to the
+  table needs a migration step, and `readUnsentFrom` (read-only) must
+  read every layout from 2 up.
 
 ### Live delivery in the desktop app
 
@@ -791,7 +802,9 @@ and `Workspaces`; none of them depends on it. The traps:
 account (workspaces, channels, messages and their authors), and the
 account's send queue, in one SQLite file per account (`node:sqlite`,
 unencrypted, mode 0600 in a 0700 folder), so the window opens from it at
-once, even offline. Each file's header has the details; the traps:
+once, even offline. The other files an account can have (queue-only,
+kept, moved to deletion) are in the table at the top of `cacheFiles.ts`.
+Each file's header has the details; the traps:
 
 - No token ever enters it. An account's file is deleted when it signs
   out, and its server copies (not its unsent messages, see "Sending
@@ -847,8 +860,8 @@ once, even offline. Each file's header has the details; the traps:
   removal that left nothing to delete, and reads its `busy` column: it
   does not throw when it could not truncate.
 - Failures are classified (`classifyCacheFailure`): a damaged file, not a
-  database, or a layout it cannot bring up to date is moved aside and
-  built again through one seam, `discardUnusableCacheFile` (if that fails
+  database, or a layout it cannot bring up to date is kept aside and
+  built again through one seam, `keepUnusableCacheFile` (if that fails
   for a passing reason, not tried again for a minute); busy, locked, a
   full disk or an input/output error skips the call and keeps the file
   (logged at most once a minute). SQLite may roll a transaction back by
@@ -859,8 +872,10 @@ once, even offline. Each file's header has the details; the traps:
   the connection, and the next call opens the file again. Raise `cacheLayoutVersion` and add a
   step to `migrations` for any table change. `unsent_messages`, the send
   queue, is the table only this computer has: a step migrates it, never
-  drops it, and no recovery path deletes it (see "Sending offline in the
-  desktop app").
+  drops it, and no recovery path deletes it while it can be read (see
+  "Sending offline in the desktop app"). The layout is read through a
+  read-only connection before the file is opened for writing, so a newer
+  app's file is never changed.
 - Never log SQL, a value or a SQLite error's message; `errstr` is the
   most a log line carries (`test/localCache.test.ts` checks it).
 

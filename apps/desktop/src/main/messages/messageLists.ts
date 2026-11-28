@@ -62,7 +62,7 @@ import { joinRun } from "../cache/messageRuns.ts";
  * - A failed load keeps the messages it had and only changes the status: a
  *   failure is not "no messages".
  * - A token the server answered 401 for is not used again by itself
- *   (`refusedToken`): `Messages` asks `Accounts` to check it, and while
+ *   (`refusedTokens`): `Messages` asks `Accounts` to check it, and while
  *   it is checked the token leaves and comes back, which would otherwise
  *   load again, be refused again, and loop when the server disagrees with
  *   itself. Only the window's refresh and the person's actions use it.
@@ -139,8 +139,12 @@ export interface MessagesState {
    * (and any viewed), and forgets those found gone.
    */
   readonly latestKnown: ReadonlyMap<string, number>;
-  /** The last token the server answered 401 for, which `followChannel` does not load with. */
-  readonly refusedToken: string | undefined;
+  /**
+   * The tokens the server answered 401 for, which `followChannel` does not
+   * load with and `Messages` does not send with by itself, each until the
+   * server answers it again or `Accounts` confirms it (`confirmToken`).
+   */
+  readonly refusedTokens: ReadonlySet<string>;
   readonly notice: string | null;
 }
 
@@ -150,7 +154,7 @@ export const noMessages: MessagesState = {
   sending: new Set(),
   offline: new Set(),
   latestKnown: new Map(),
-  refusedToken: undefined,
+  refusedTokens: new Set(),
   notice: null,
 };
 
@@ -169,17 +173,24 @@ const raiseLatestKnown = (
     : { ...state, latestKnown: new Map(state.latestKnown).set(keyOf(key), sequence) };
 
 /** The server answered 401 for `token`: `followChannel` stops loading with it. */
-export const refuseToken = (state: MessagesState, token: string): MessagesState => ({
-  ...state,
-  refusedToken: token,
-});
+export const refuseToken = (state: MessagesState, token: string): MessagesState =>
+  state.refusedTokens.has(token)
+    ? state
+    : { ...state, refusedTokens: new Set(state.refusedTokens).add(token) };
 
 /**
- * `Accounts` confirmed `token` with the server after a 401 for it: it may
- * be used again by itself. The very same state for any other token.
+ * `token` works again: `Accounts` confirmed it with the server after a 401
+ * for it, or the server answered a load with it. It may be used again by
+ * itself. The very same state for a token that is not refused.
  */
-export const confirmToken = (state: MessagesState, token: string): MessagesState =>
-  state.refusedToken === token ? { ...state, refusedToken: undefined } : state;
+export const confirmToken = (state: MessagesState, token: string | undefined): MessagesState => {
+  if (token === undefined || !state.refusedTokens.has(token)) {
+    return state;
+  }
+  const refusedTokens = new Set(state.refusedTokens);
+  refusedTokens.delete(token);
+  return { ...state, refusedTokens };
+};
 
 /** Whether `key` is the channel on screen, whatever token it is loaded with. */
 export const isOnScreen = (state: MessagesState, key: ChannelKey) =>
@@ -321,7 +332,7 @@ export const followChannel = (
     return [undefined, state.channel === undefined ? state : { ...state, channel: undefined }];
   }
   const current = state.channel;
-  const isRefused = target.token !== undefined && target.token === state.refusedToken;
+  const isRefused = target.token !== undefined && state.refusedTokens.has(target.token);
   const checkUnlessRefused = (next: MessagesState) =>
     isRefused ? ([undefined, next] as const) : startCheckForNewer(next);
   if (current === undefined || !isSameChannel(current.target, target)) {
@@ -424,9 +435,8 @@ export const finishNewestLoad = (
   const added = addMessages(
     raiseLatestKnown(
       {
-        ...state,
         // The token works again, so it may be followed again.
-        refusedToken: state.refusedToken === channel.target.token ? undefined : state.refusedToken,
+        ...confirmToken(state, channel.target.token),
         channel: { ...channel, status: "loaded", load: undefined },
       },
       channel.target,
@@ -605,7 +615,8 @@ export const startCatchUp = (
   const { channel } = state;
   if (
     channel === undefined ||
-    channel.target.token === state.refusedToken ||
+    channel.target.token === undefined ||
+    state.refusedTokens.has(channel.target.token) ||
     channel.status === "loading"
   ) {
     return [undefined, state];
@@ -634,9 +645,8 @@ export const finishCatchUp = (
   return addMessages(
     raiseLatestKnown(
       {
-        ...state,
         // The token works again, so it may be followed again.
-        refusedToken: state.refusedToken === channel.target.token ? undefined : state.refusedToken,
+        ...confirmToken(state, channel.target.token),
         channel: { ...channel, status: "loaded", catchUp: undefined },
       },
       channel.target,
@@ -924,7 +934,7 @@ export const messagesForView = (
   state: MessagesState,
   sending: Pick<
     ChannelMessagesViewEncoded,
-    "unsent" | "sendQueue" | "queueFull" | "savedOnComputer"
+    "unsent" | "sendQueueStatus" | "queueFull" | "savedOnComputer"
   >,
 ): ChannelMessagesViewEncoded | null => {
   const { channel } = state;

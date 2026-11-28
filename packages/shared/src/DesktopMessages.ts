@@ -132,10 +132,10 @@ export const UnsentCount = Schema.Struct({
   waiting: Schema.Int,
   notSent: Schema.Int,
   /**
-   * Of `notSent`, those refused because the channel or the workspace is
-   * gone for the person: the "Messages not sent" dialog lists them.
+   * Of `notSent`, those whose channel or workspace is gone for the
+   * person: the "Messages not sent" dialog lists them.
    */
-  unavailable: Schema.Int,
+  gone: Schema.Int,
 });
 
 export type UnsentCount = typeof UnsentCount.Type;
@@ -154,12 +154,12 @@ export const QueueFullView = Schema.Struct({
 export type QueueFullView = typeof QueueFullView.Type;
 
 /**
- * A message the server refused because its channel or its workspace is
+ * A message that was not sent because its channel or its workspace is
  * gone for the person, so it cannot be shown in its channel any more. The
  * names are the ones the channel and the workspace had when it was
  * written. The "Messages not sent" dialog lists these, with Delete.
  */
-export const UnavailableUnsentView = Schema.Struct({
+export const GoneUnsentView = Schema.Struct({
   accountId: Schema.String,
   workspaceId: Schema.String,
   workspaceName: Schema.String,
@@ -169,7 +169,7 @@ export const UnavailableUnsentView = Schema.Struct({
   text: Schema.String,
 });
 
-export type UnavailableUnsentView = typeof UnavailableUnsentView.Type;
+export type GoneUnsentView = typeof GoneUnsentView.Type;
 
 /** The messages of the channel on screen. */
 export const ChannelMessagesView = Schema.Struct({
@@ -198,7 +198,7 @@ export const ChannelMessagesView = Schema.Struct({
    * `messages`, after whatever others wrote meanwhile.
    */
   unsent: Schema.Array(UnsentMessageView),
-  sendQueue: SendQueueStatus,
+  sendQueueStatus: SendQueueStatus,
   /** Set when the text box cannot queue another message here; `null` otherwise. */
   queueFull: Schema.NullOr(QueueFullView),
   /**
@@ -226,7 +226,7 @@ export const MessagesView = Schema.TaggedStruct("MessagesView", {
    * sent because their channel or workspace is gone for the person, in
    * the order written. Shown only in the "Messages not sent" dialog.
    */
-  unavailableUnsent: Schema.Array(UnavailableUnsentView),
+  goneUnsent: Schema.Array(GoneUnsentView),
   /**
    * The last problem that is not about one unsent message, as a plain
    * sentence for people, or `null`. "You are no longer in …" is the

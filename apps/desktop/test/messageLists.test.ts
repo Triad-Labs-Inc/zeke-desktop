@@ -133,7 +133,7 @@ describe("followChannel", () => {
       kind: "loaded",
       page: page(range(1, 3), 3, false),
     });
-    expect(loaded.refusedToken).toBeUndefined();
+    expect(loaded.refusedTokens.size).toBe(0);
   });
 });
 
@@ -452,7 +452,7 @@ describe("finishSavedSend", () => {
 /** What the send queue says of a channel with nothing unsent. */
 const idleSending = {
   unsent: [],
-  sendQueue: "idle",
+  sendQueueStatus: "idle",
   queueFull: null,
   savedOnComputer: true,
 } as const;
@@ -462,7 +462,7 @@ describe("messagesForView", () => {
     const view = messagesForView(loadedWith(page(range(1, 2), 2, false)), idleSending);
     expect(JSON.stringify(view)).not.toContain("token-1");
     expect(view).not.toHaveProperty("load");
-    expect(view?.sendQueue).toBe("idle");
+    expect(view?.sendQueueStatus).toBe("idle");
     expect(messagesForView(noMessages, idleSending)).toBeNull();
   });
 });

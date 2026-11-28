@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { cacheFileName } from "../src/main/cache/cacheFiles.ts";
+import { cacheFileName, keptFileName } from "../src/main/cache/cacheFiles.ts";
 
 /**
  * Temporary folders for tests that run the real local cache (`Cache.ts`)
@@ -34,3 +34,10 @@ export const countCachedRows = (folder: string, accountId: string, table: string
     database.close();
   }
 };
+
+/**
+ * The name of the account's kept file number `n` of the time `time` (the
+ * test clock's milliseconds; it starts at 0), as the cache names it.
+ */
+export const keptFileOf = (accountId: string, time = 0, n = 0) =>
+  keptFileName(cacheFileName(accountId), time, n);

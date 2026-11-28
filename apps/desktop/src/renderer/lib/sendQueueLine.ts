@@ -1,4 +1,5 @@
 import type { ChannelMessagesViewEncoded, MessagesViewEncoded, QueueFullView } from "@zeke/shared";
+import { messagesCount } from "@zeke/shared/unsentMessages";
 
 /**
  * What the window says about the send queue (the messages the main
@@ -41,7 +42,7 @@ export function sendQueueLine(
       text: "Zeke could not save your unsent messages on this computer yet. Keep Zeke open until they send.",
     };
   }
-  if (channel.sendQueue === "idle") {
+  if (channel.sendQueueStatus === "idle") {
     return null;
   }
   const elsewhere = (counts ?? [])
@@ -52,10 +53,11 @@ export function sendQueueLine(
     )
     .reduce((total, count) => total + count.waiting, 0);
   const why =
-    channel.sendQueue === "offline" ? "You are offline." : "Zeke is checking your sign-in.";
+    channel.sendQueueStatus === "offline" ? "You are offline." : "Zeke is checking your sign-in.";
   let waiting: string;
   if (here > 0 && elsewhere > 0) {
-    waiting = `${messagesCount(here)} here and ${elsewhere} in other channels are waiting to send.`;
+    const there = elsewhere === 1 ? "1 in another channel" : `${elsewhere} in other channels`;
+    waiting = `${messagesCount(here)} here and ${there} are waiting to send.`;
   } else if (here > 0) {
     waiting = `${messagesCount(here)} ${here === 1 ? "is" : "are"} waiting to send.`;
   } else if (elsewhere > 0) {
@@ -66,12 +68,7 @@ export function sendQueueLine(
   } else {
     return null;
   }
-  return { kind: channel.sendQueue, text: `${why} ${waiting}` };
-}
-
-/** "1 message", "2 messages". */
-export function messagesCount(count: number): string {
-  return count === 1 ? "1 message" : `${count} messages`;
+  return { kind: channel.sendQueueStatus, text: `${why} ${waiting}` };
 }
 
 /**
@@ -93,6 +90,19 @@ export function unsentCountOf(
         (channelId === undefined || count.channelId === channelId),
     )
     .reduce((total, count) => total + count.waiting + count.notSent, 0);
+}
+
+/**
+ * How many messages of the account wait to be sent (not those refused):
+ * what goes by itself once the account signs in again.
+ */
+export function waitingCountOf(
+  counts: MessagesViewEncoded["unsentCounts"] | undefined,
+  accountId: string,
+): number {
+  return (counts ?? [])
+    .filter((count) => count.accountId === accountId)
+    .reduce((total, count) => total + count.waiting, 0);
 }
 
 /** The sentence a warning shows before an action that deletes `count` unsent messages. */

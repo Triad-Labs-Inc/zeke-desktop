@@ -9,7 +9,9 @@ import type {
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { goneDeleteBatch } from "@zeke/shared/unsentMessages";
 import { App } from "../src/renderer/App.tsx";
+import { deleteBatchesOf } from "../src/renderer/components/messages-not-sent.tsx";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import {
   adaAccount,
@@ -145,7 +147,7 @@ const messagesView = (
     hasOlder: false,
     olderStatus: "idle",
     unsent: [],
-    sendQueue: "idle",
+    sendQueueStatus: "idle",
     queueFull: null,
     savedOnComputer: true,
     ...extra,
@@ -186,7 +188,7 @@ const unsentCount = (channelId: string, waiting: number, notSent = 0, workspaceI
   channelId,
   waiting,
   notSent,
-  unavailable: 0,
+  gone: 0,
 });
 
 /**
@@ -822,6 +824,29 @@ describe("The text box", () => {
     expect(sendCalls(zeke)).toHaveLength(1);
   });
 
+  it("does not show a message handed over again when the person comes back before the answer", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+      answerChannels: { selectChannel: channelsView(design) },
+    });
+    const held = holdSends(zeke);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await textBox(), "Handed over{Enter}");
+    const sidebar = screen.getByRole("complementary", { name: "Workspace" });
+    await user.click(within(sidebar).getByRole("button", { name: "design" }));
+    await textBox("design");
+    // Back in #general while the call is still out: the text is no draft.
+    act(() => zeke.pushChannels(channelsView(general)));
+    expect((await textBox()).value).toBe("");
+    await act(async () => held.answer(queued("Handed over")));
+    expect((await textBox()).value).toBe("");
+    expect(sendCalls(zeke)).toHaveLength(1);
+  });
+
   it("stops at a cap of the queue and says why", async () => {
     const full = Array.from({ length: 100 }, (_, index) => unsentRow(`u-${index}`, "Hi"));
     const zeke = stubZeke({
@@ -928,6 +953,18 @@ const gone = (clientMessageId: string, text: string, channelName: string) => ({
   text,
 });
 
+/** The messages view while offline, with `waiting` messages waiting in #general. */
+const offlineMessages = (
+  waiting: number,
+  sendQueueStatus: "offline" | "unconfirmed" = "offline",
+) => ({
+  ...messagesView({
+    unsent: Array.from({ length: waiting }, (_, index) => unsentRow(`u-${index}`, "Hi")),
+    sendQueueStatus,
+  }),
+  unsentCounts: [unsentCount(general.id, waiting)],
+});
+
 describe("Unsent messages", () => {
   it("shows waiting, sending and not-sent messages after the loaded ones, with Try again and Delete", async () => {
     const zeke = stubZeke({
@@ -1002,7 +1039,7 @@ describe("Unsent messages", () => {
           status: "unreachable",
           messages: [message(1, now.toISOString())],
           unsent: [unsentRow("u-1", "One"), unsentRow("u-2", "Two")],
-          sendQueue: "offline",
+          sendQueueStatus: "offline",
         }),
         unsentCounts: [unsentCount(general.id, 2), unsentCount(design.id, 3)],
       },
@@ -1020,12 +1057,35 @@ describe("Unsent messages", () => {
     expect(zeke.messageCalls.some((call) => call.name === "refreshMessages")).toBe(true);
   });
 
+  it("tells screen readers when what the status line says changes, not each new count", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: offlineMessages(1),
+    });
+    render(<App />);
+    await messageList();
+    const announced = () =>
+      [...main().querySelectorAll('[aria-live="polite"].sr-only')].map(
+        (region) => region.textContent,
+      );
+    expect(announced()).toEqual(["You are offline. 1 message is waiting to send."]);
+    // One more waits: the line on screen says so, quietly.
+    act(() => zeke.pushMessages(offlineMessages(2)));
+    expect(main().textContent).toContain("You are offline. 2 messages are waiting to send.");
+    expect(announced()).toEqual(["You are offline. 1 message is waiting to send."]);
+    // Something else holds now: announced.
+    act(() => zeke.pushMessages(offlineMessages(2, "unconfirmed")));
+    expect(announced()).toEqual(["Zeke is checking your sign-in. 2 messages are waiting to send."]);
+  });
+
   it("says when the sign-in is being checked, and when messages are not saved on this computer", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("member"),
       channels: channelsView(),
-      messages: messagesView({ unsent: [unsentRow("u-1", "One")], sendQueue: "unconfirmed" }),
+      messages: messagesView({ unsent: [unsentRow("u-1", "One")], sendQueueStatus: "unconfirmed" }),
     });
     render(<App />);
     await messageList();
@@ -1060,7 +1120,7 @@ describe("Unsent messages", () => {
           general,
           "You are no longer in #plans, or it no longer exists. 2 messages you wrote there were not sent.",
         ),
-        unavailableUnsent: rows,
+        goneUnsent: rows,
       },
     });
     const user = userEvent.setup();
@@ -1077,11 +1137,24 @@ describe("Unsent messages", () => {
     await user.click(
       within(dialog).getByRole("button", { name: "Delete", description: "A secret" }),
     );
-    await user.click(within(dialog).getByRole("button", { name: "Delete all" }));
-    await user.click(within(dialog).getByRole("button", { name: "Delete 3 messages for good" }));
+    const deleteAll = within(dialog).getByRole("button", { name: "Delete all" });
+    await user.click(deleteAll);
+    // Asked once more, in an alert dialog that takes the keyboard focus.
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Delete all messages not sent?",
+    });
+    await waitFor(() => expect(confirm.contains(document.activeElement)).toBe(true));
+    // Cancel gives the focus back to Delete all, which stayed on the page.
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(document.activeElement).toBe(deleteAll));
+    await user.click(deleteAll);
+    const again = await screen.findByRole("alertdialog", {
+      name: "Delete all messages not sent?",
+    });
+    await user.click(within(again).getByRole("button", { name: "Delete 3 messages for good" }));
     expect(
       zeke.messageCalls
-        .filter((call) => call.name === "deleteUnavailableUnsent")
+        .filter((call) => call.name === "deleteGoneUnsent")
         .map((call) => call.arguments),
     ).toEqual([
       [adaAccount.id, ["g-3"]],
@@ -1089,12 +1162,89 @@ describe("Unsent messages", () => {
     ]);
   });
 
+  it("deletes all in batches the main process accepts, and closes once none is left", async () => {
+    const rows = Array.from({ length: goneDeleteBatch + 1 }, (_, index) =>
+      gone(`g-${index}`, `Plan ${index}`, "plans"),
+    );
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: { ...messagesView(), goneUnsent: rows },
+      // Every message is gone after the delete.
+      answerMessages: { deleteGoneUnsent: messagesView() },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await textBox();
+    await user.click(within(main()).getByRole("button", { name: "See messages not sent" }));
+    const dialog = await screen.findByRole("dialog", { name: "Messages not sent" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete all" }));
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Delete all messages not sent?",
+    });
+    await user.click(
+      within(confirm).getByRole("button", {
+        name: `Delete ${goneDeleteBatch + 1} messages for good`,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Messages not sent" })).toBeNull(),
+    );
+    expect(
+      zeke.messageCalls
+        .filter((call) => call.name === "deleteGoneUnsent")
+        .map((call) => {
+          const [accountId, ids] = call.arguments;
+          return [accountId, Array.isArray(ids) ? ids.length : 0];
+        }),
+    ).toEqual([
+      [adaAccount.id, goneDeleteBatch],
+      [adaAccount.id, 1],
+    ]);
+    // Nothing is left to show, so the way to the dialog is gone too. (Where
+    // the focus lands then needs layout, which jsdom does not have.)
+    expect(within(main()).queryByRole("button", { name: "See messages not sent" })).toBeNull();
+  });
+
+  it("splits a delete into one batch per account, each at most the main process's limit", () => {
+    const rows = [
+      ...Array.from({ length: goneDeleteBatch * 2 + 1 }, (_, index) =>
+        gone(`a-${index}`, "Ada's", "plans"),
+      ),
+      { ...gone("g-0", "Grace's", "plans"), accountId: "grace" },
+    ];
+    expect(
+      deleteBatchesOf(rows).map((batch) => [batch.accountId, batch.clientMessageIds.length]),
+    ).toEqual([
+      [adaAccount.id, goneDeleteBatch],
+      [adaAccount.id, goneDeleteBatch],
+      [adaAccount.id, 1],
+      ["grace", 1],
+    ]);
+    expect(deleteBatchesOf(rows).flatMap((batch) => batch.clientMessageIds)).toEqual(
+      rows.map((row) => row.clientMessageId),
+    );
+  });
+
+  it("shows the way to Messages not sent whenever there are any, with or without a notice", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: { ...messagesView(), goneUnsent: [gone("g-1", "First plan", "plans")] },
+    });
+    render(<App />);
+    await textBox();
+    expect(within(main()).getByRole("button", { name: "See messages not sent" })).toBeTruthy();
+  });
+
   it("opens Messages not sent from the account's row in the Accounts dialog", async () => {
     stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("member"),
       channels: channelsView(),
-      messages: { ...messagesView(), unavailableUnsent: [gone("g-1", "First plan", "plans")] },
+      messages: { ...messagesView(), goneUnsent: [gone("g-1", "First plan", "plans")] },
     });
     const user = userEvent.setup();
     render(<App />);
@@ -1113,7 +1263,7 @@ describe("Unsent messages", () => {
       messages: messagesView({
         status: "unreachable",
         messages: [message(1, now.toISOString())],
-        sendQueue: "offline",
+        sendQueueStatus: "offline",
       }),
     });
     render(<App />);

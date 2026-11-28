@@ -11,15 +11,25 @@ import { maxUnsentPerAccount, maxUnsentPerChannel } from "@zeke/shared/unsentMes
 import { describe, expect, it } from "vitest";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
 import {
+  channelsWaiting,
   classifySendFailure,
+  followRefusals,
   goneNotice,
+  goneRowsOf,
+  nextToSend,
+  notGoneCountIn,
+  noTokenDoubts,
   probeChannel,
+  problemSentences,
   queueFull,
+  refusedOnSend,
   sendRetryPause,
+  unsentCountsOf,
+  unsentRowsFor,
 } from "../src/main/messages/sendQueue.ts";
 import { RequestNotEncoded, ServerUnreachable } from "../src/main/ServerApi.ts";
 
-/** The rules of the send queue as pure functions (`sendQueue.ts`), case by case. */
+/** The rules of sending as pure functions (`sendQueue.ts`), case by case. */
 
 const key = (channelId: string) => ({ accountId: "ada", workspaceId: "engine", channelId });
 
@@ -164,5 +174,141 @@ describe("the notice when a channel or workspace is gone", () => {
     [1, "channel", "", "1 message you wrote in a channel you are no longer in was not sent."],
   ] as const)("for %d in a %s named %j", (count, gone, name, expected) => {
     expect(goneNotice(count, gone, name)).toBe(expected);
+  });
+});
+
+const notSent = (problem: UnsentMessage["problem"]): Partial<UnsentMessage> => ({
+  status: "not-sent",
+  problem,
+});
+
+describe("what to send next", () => {
+  it.each([
+    ["the channel's first waiting message", [unsent(1), unsent(2)], [], "id-general-1"],
+    [
+      "past one not sent, which does not hold the channel up",
+      [unsent(1, "general", notSent("invalid")), unsent(2)],
+      [],
+      "id-general-2",
+    ],
+    [
+      "nothing while one of the channel's is being sent",
+      [unsent(1), unsent(2)],
+      ["id-general-1"],
+      undefined,
+    ],
+    ["only the channel's own", [unsent(1, "design"), unsent(2)], [], "id-general-2"],
+    ["nothing when none waits", [unsent(1, "general", notSent("gone"))], [], undefined],
+  ])("sends %s", (_case, queue, sending, expected) => {
+    expect(nextToSend(queue, key("general"), new Set(sending))?.clientMessageId).toBe(expected);
+  });
+
+  it("lists the channels with a waiting message once each, in the order of their first", () => {
+    const queue = [
+      unsent(1, "design"),
+      unsent(2, "general", notSent("invalid")),
+      unsent(3, "general"),
+      unsent(4, "design"),
+      unsent(5, "plans", notSent("gone")),
+    ];
+    expect(channelsWaiting(queue).map((channel) => channel.channelId)).toEqual([
+      "design",
+      "general",
+    ]);
+  });
+});
+
+describe("the counts and rows the window gets", () => {
+  const queue = [
+    unsent(1),
+    unsent(2, "general", notSent("invalid")),
+    unsent(3, "plans", notSent("gone")),
+    unsent(4, "plans", notSent("was-gone")),
+    { ...unsent(5), accountId: "grace" },
+  ];
+
+  it("counts each channel's waiting, not sent and gone messages, per account", () => {
+    expect(
+      unsentCountsOf(queue).map((count) => [
+        count.accountId,
+        count.channelId,
+        count.waiting,
+        count.notSent,
+        count.gone,
+      ]),
+    ).toEqual([
+      ["ada", "general", 1, 1, 0],
+      ["ada", "plans", 0, 2, 1],
+      ["grace", "general", 1, 0, 0],
+    ]);
+  });
+
+  it("shows a channel's messages there, but never a gone one", () => {
+    expect(
+      unsentRowsFor(queue, key("general"), new Set(["id-general-1"]), "Ada").map((row) => [
+        row.clientMessageId,
+        row.status,
+        row.problem,
+      ]),
+    ).toEqual([
+      ["id-general-1", "sending", null],
+      ["id-general-2", "not-sent", problemSentences.invalid],
+    ]);
+    expect(
+      unsentRowsFor(queue, key("plans"), new Set(), "Ada").map((row) => [
+        row.clientMessageId,
+        row.problem,
+      ]),
+    ).toEqual([["id-plans-4", problemSentences["was-gone"]]]);
+  });
+
+  it("lists only gone messages in Messages not sent, of the accounts shown", () => {
+    expect(goneRowsOf(queue, new Set(["ada"])).map((row) => row.clientMessageId)).toEqual([
+      "id-plans-3",
+    ]);
+    expect(goneRowsOf(queue, new Set(["grace"]))).toEqual([]);
+  });
+
+  it("counts what a 404 makes gone: every message there that is not gone yet", () => {
+    expect(notGoneCountIn(queue, "engine", "plans")).toBe(1);
+    expect(notGoneCountIn(queue, "engine")).toBe(4);
+    expect(notGoneCountIn(queue, "elsewhere")).toBe(0);
+  });
+});
+
+describe("tokens the server refused", () => {
+  it("goes on by itself once with each token confirmed, two refused at once included", () => {
+    const refused = new Set(["token-a", "token-b"]);
+    // Both checked by Accounts: they leave the signed-in sessions.
+    const checking = followRefusals(noTokenDoubts, refused, new Set());
+    expect([...checking.doubts.beingChecked]).toEqual(["token-a", "token-b"]);
+    expect(checking.confirmed).toEqual([]);
+    // Both back: confirmed, each once.
+    const back = followRefusals(checking.doubts, refused, new Set(["token-a", "token-b"]));
+    expect(back.confirmed).toEqual(["token-a", "token-b"]);
+    expect([...back.doubts.resumed]).toEqual(["token-a", "token-b"]);
+    // Refused and confirmed again: not again by itself.
+    const again = followRefusals(
+      followRefusals(back.doubts, refused, new Set()).doubts,
+      refused,
+      new Set(["token-a", "token-b"]),
+    );
+    expect(again.confirmed).toEqual([]);
+  });
+
+  it("does not count a token that never left the signed-in sessions as confirmed", () => {
+    const followed = followRefusals(noTokenDoubts, new Set(["token-a"]), new Set(["token-a"]));
+    expect(followed.confirmed).toEqual([]);
+    expect(followed.doubts.beingChecked.size).toBe(0);
+  });
+
+  it("doubts a token refused again after it went on by itself, and only that one", () => {
+    const resumed = { ...noTokenDoubts, resumed: new Set(["token-a"]) };
+    const first = refusedOnSend(resumed, "token-a");
+    expect(first.doubted).toBe(true);
+    expect([...first.doubts.doubted]).toEqual(["token-a"]);
+    const other = refusedOnSend(first.doubts, "token-b");
+    expect(other.doubted).toBe(false);
+    expect([...other.doubts.doubted]).toEqual(["token-a"]);
   });
 });

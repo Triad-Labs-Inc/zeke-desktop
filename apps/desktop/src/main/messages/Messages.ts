@@ -16,7 +16,7 @@ import {
   sessionNotices,
 } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
-import { isUnavailable, type UnsentMessage } from "../cache/unsentMessages.ts";
+import { isGone, type UnsentMessage } from "../cache/unsentMessages.ts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { type ChannelsCallFailure, ServerApi } from "../ServerApi.ts";
@@ -55,17 +55,21 @@ import {
 import {
   channelsWaiting,
   classifySendFailure,
+  followRefusals,
   goneNotice,
+  goneRowsOf,
   maxUnexpectedAnswers,
   nextToSend,
-  sendQueueStatusOf,
+  notGoneCountIn,
+  noTokenDoubts,
   probeChannel,
   queueFull,
+  refusedOnSend,
+  sendQueueStatusOf,
   sendRetryPause,
-  unavailableRowsOf,
+  type TokenDoubts,
   unsentCountsOf,
   unsentRowsFor,
-  waitingIn,
 } from "./sendQueue.ts";
 
 /**
@@ -88,7 +92,8 @@ import {
  * workspace's latest sequences in one request (`catchUpWorkspace`); the
  * messages the channel on screen lacks are fetched with the `after` route
  * (see `messageLists.ts`), and the other channels are caught up when they
- * are opened. There is no timer.
+ * are opened. No timer looks for newer messages; the one timer here tries
+ * sending again after a failure (`scheduleRetry`).
  *
  * When the server answers that the person is not in the workspace or the
  * channel, `Channels` takes it away and its notice says so
@@ -148,20 +153,14 @@ const makeMessages = Effect.gen(function* () {
   const failedTries = new Map<string, number>();
   const retryTimers = yield* FiberMap.make<string>();
   // - each message's answers the app did not expect, in a row, by id
-  //   (`maxUnexpectedAnswers`); forgotten once it is saved or not sent;
+  //   (`maxUnexpectedAnswers`); forgotten once it is saved, not sent, sent
+  //   again with Try again, or out of the queue (`forgetLeftAnswers`);
   const unexpectedAnswers = new Map<string, number>();
   // - each account's next turn of the try while offline (`probeChannel`);
   const probeTurns = new Map<string, number>();
-  // - the token refused with a 401 that has since been seen leaving
-  //   `signed-in` (`Accounts` checking it): once it is `signed-in` again,
-  //   the server confirmed it, and sending goes on by itself;
-  let refusalBeingChecked: string | undefined;
-  // - the tokens that went on by themselves so once, and of those, the ones
-  //   refused again since: the server disagrees with itself, so only the
-  //   person's actions send with them (and ask `Accounts` to check), or
-  //   it would loop.
-  const resumedTokens = new Set<string>();
-  const doubtedTokens = new Set<string>();
+  // - what is known of the tokens refused with a 401, per token
+  //   (`TokenDoubts`: when sending goes on by itself again).
+  let tokenDoubts: TokenDoubts = noTokenDoubts;
 
   // The messages in the view are stored already encoded (see
   // `messageLists.ts`), so the view is built without encoding thousands of
@@ -180,7 +179,7 @@ const makeMessages = Effect.gen(function* () {
       const unconfirmed =
         (target.token === undefined && target.accountChecking) ||
         (target.token !== undefined &&
-          (target.token === current.refusedToken || doubtedTokens.has(target.token)));
+          (current.refusedTokens.has(target.token) || tokenDoubts.doubted.has(target.token)));
       // Offline: the last send got no answer, or the account could not be
       // confirmed with the server (not while its check is still out).
       const offline =
@@ -188,7 +187,7 @@ const makeMessages = Effect.gen(function* () {
         (target.token === undefined && !target.accountChecking);
       channel = messagesForView(current, {
         unsent: unsentRowsFor(queue, target, current.sending, authorName),
-        sendQueue: sendQueueStatusOf({ offline, unconfirmed }),
+        sendQueueStatus: sendQueueStatusOf({ offline, unconfirmed }),
         queueFull: queueFull(queue, target),
         savedOnComputer: !(yield* cache.unsentNotSaved).has(target.accountId),
       });
@@ -202,7 +201,7 @@ const makeMessages = Effect.gen(function* () {
       _tag: "MessagesView",
       channel,
       unsentCounts: unsentCountsOf(unsent),
-      unavailableUnsent: unavailableRowsOf(unsent, shown),
+      goneUnsent: goneRowsOf(unsent, shown),
       notice: current.notice,
     };
   });
@@ -604,8 +603,8 @@ const makeMessages = Effect.gen(function* () {
 
   /**
    * The account's session to send with: only while it is `signed-in`, and
-   * not with a token the server answered 401 for (`refusedToken`, or
-   * `doubtedTokens`) unless the person asked (`byPerson`: a send, Try
+   * not with a token the server answered 401 for (`refusedTokens`, or
+   * doubted: `TokenDoubts`) unless the person asked (`byPerson`: a send, Try
    * again, the window's focus), so a server that disagrees with itself is
    * not asked again and again.
    */
@@ -619,7 +618,8 @@ const makeMessages = Effect.gen(function* () {
       }
       if (
         !byPerson &&
-        (session.token === (yield* Ref.get(state)).refusedToken || doubtedTokens.has(session.token))
+        ((yield* Ref.get(state)).refusedTokens.has(session.token) ||
+          tokenDoubts.doubted.has(session.token))
       ) {
         return undefined;
       }
@@ -675,8 +675,9 @@ const makeMessages = Effect.gen(function* () {
 
   /**
    * The server answered a call of the account, so it is reachable: it no
-   * longer counts as offline for sending, and the retry timer stops.
-   * Returns whether it counted as offline.
+   * longer counts as offline for sending, and the retry timer stops (a
+   * caller that still needs one sets it again after). Returns whether it
+   * counted as offline.
    */
   const markReachable = (accountId: string) =>
     Effect.gen(function* () {
@@ -693,9 +694,11 @@ const makeMessages = Effect.gen(function* () {
     });
 
   /**
-   * A load or a send of the account got an answer: when the account
-   * counted as offline, every waiting message goes now (while it did not,
-   * the channels' loops are running already).
+   * A load or a send of the account got an answer, of any kind: when the
+   * account counted as offline, every waiting message goes now, in every
+   * channel whose loop is not running (while it did not count as offline,
+   * the channels' loops are running already). A probe's channel is still
+   * running when its own answer comes, so this starts the others.
    */
   const serverAnswered = (accountId: string) =>
     Effect.gen(function* () {
@@ -734,12 +737,14 @@ const makeMessages = Effect.gen(function* () {
     });
 
   /**
-   * Marks `entry` and every other waiting message of its channel, or of its
-   * whole workspace, not sent: the server said that is gone for the person,
-   * so sending them would only be refused too. Then takes the channel or
-   * workspace away as a load would, quietly: the one notice says what is
-   * gone and how many messages were not sent, and the window offers the
-   * "Messages not sent" dialog beside it.
+   * The server said, to the send of `entry`, that its channel, or its
+   * whole workspace, is gone for the person: the message, and every other
+   * one there that is not gone yet, waiting or not sent for another
+   * reason, is marked gone (the cache does that for the rest when it takes
+   * the channel or workspace away: `withGone`), so none is sent only to be
+   * refused too. It is taken away as a load would, quietly: the one notice
+   * says what is gone and how many messages were not sent, and the window
+   * offers the "Messages not sent" dialog beside it.
    */
   const refuseAllIn = (
     key: ChannelKey,
@@ -748,23 +753,19 @@ const makeMessages = Effect.gen(function* () {
     session: SignedInSession,
   ) =>
     Effect.gen(function* () {
-      const queue = yield* cache.unsentMessages(key.accountId);
-      const others = waitingIn(
-        queue,
+      const count = notGoneCountIn(
+        yield* cache.unsentMessages(key.accountId),
         key.workspaceId,
         gone === "channel" ? key.channelId : undefined,
-      ).filter((candidate) => candidate.clientMessageId !== entry.clientMessageId);
-      for (const other of [entry, ...others]) {
-        unexpectedAnswers.delete(other.clientMessageId);
-        yield* cache.setUnsentStatus(key.accountId, other.clientMessageId, "not-sent", "gone");
-      }
-      const count = others.length + 1;
+      );
+      // At once, so this channel's loop goes no further with it.
+      yield* cache.setUnsentStatus(key.accountId, entry.clientMessageId, "not-sent", "gone");
       const name = gone === "channel" ? entry.channelName : entry.workspaceName;
       yield* updateState((current) => ({
         ...(gone === "channel"
           ? forgetChannel(current, key)
           : forgetWorkspace(current, key.accountId, key.workspaceId)),
-        notice: goneNotice(count, gone, name),
+        notice: goneNotice(Math.max(count, 1), gone, name),
       }));
       yield* gone === "channel"
         ? channels.channelGone(session, key.workspaceId, key.channelId, { quiet: true })
@@ -809,11 +810,13 @@ const makeMessages = Effect.gen(function* () {
         return "offline";
       }
       if (outcome.kind === "unexpected") {
-        // The server answered, so it is reachable; but not as the app
-        // expects. A few in a row may pass; more, and the message is not
-        // sent, so it stops holding up its channel.
+        // The server answered, so it is reachable: the account's other
+        // channels go now if it counted as offline. But not as the app
+        // expects: a few in a row may pass; more, and the message is not
+        // sent, so it stops holding up its channel. The retry this channel
+        // needs is set after, since being reachable stops the timer.
         const answers = (unexpectedAnswers.get(clientMessageId) ?? 0) + 1;
-        yield* markReachable(key.accountId);
+        yield* serverAnswered(key.accountId);
         if (answers < maxUnexpectedAnswers) {
           unexpectedAnswers.set(clientMessageId, answers);
           yield* sendEnded;
@@ -828,11 +831,10 @@ const makeMessages = Effect.gen(function* () {
       if (outcome.kind === "sign-in") {
         // `Accounts` decides what the 401 means; the message waits for it.
         // A token `Accounts` confirmed once after a 401 is refused again:
-        // asked again only when the person sends (see `doubtedTokens`).
-        const doubted = resumedTokens.has(session.token);
-        if (doubted) {
-          doubtedTokens.add(session.token);
-        }
+        // asked again only when the person sends (see `TokenDoubts`).
+        const refusal = refusedOnSend(tokenDoubts, session.token);
+        tokenDoubts = refusal.doubts;
+        const { doubted } = refusal;
         yield* updateState((current) =>
           refuseToken(markSending(current, clientMessageId, false), session.token),
         );
@@ -1073,7 +1075,9 @@ const makeMessages = Effect.gen(function* () {
       if (entry === undefined || entry.status !== "not-sent") {
         return;
       }
-      // The same message with the same id: the server saves it at most once.
+      // The same message with the same id: the server saves it at most
+      // once. The person asked, so its unexpected answers start again.
+      unexpectedAnswers.delete(clientMessageId);
       yield* cache.setUnsentStatus(accountId, clientMessageId, "waiting", null);
       yield* tryNow(accountId, key);
     });
@@ -1095,7 +1099,7 @@ const makeMessages = Effect.gen(function* () {
       yield* cache.deleteUnsent(accountId, [clientMessageId]);
     });
 
-  const deleteUnavailable = (accountId: string, clientMessageIds: ReadonlyArray<string>) =>
+  const deleteGone = (accountId: string, clientMessageIds: ReadonlyArray<string>) =>
     Effect.gen(function* () {
       yield* setNotice(null);
       const listed = (yield* accounts.view).accounts.find((account) => account.id === accountId);
@@ -1109,7 +1113,7 @@ const makeMessages = Effect.gen(function* () {
       }
       const asked = new Set(clientMessageIds);
       const deletable = (yield* cache.unsentMessages(accountId))
-        .filter((entry) => asked.has(entry.clientMessageId) && isUnavailable(entry))
+        .filter((entry) => asked.has(entry.clientMessageId) && isGone(entry))
         .map((entry) => entry.clientMessageId);
       if (deletable.length < asked.size) {
         // Usually sent again with Try again, or deleted, just before.
@@ -1150,7 +1154,7 @@ const makeMessages = Effect.gen(function* () {
    * account that lost its sign-in, which Remove deletes; nothing of it is
    * shown in a channel, or sent, without a `signed-in` session. A token
    * refused with a 401 that `Accounts` has since confirmed may send by
-   * itself again, once (`resumedTokens`). Each `signed-in` account sends what waits: an account
+   * itself again, once (`followRefusals`). Each `signed-in` account sends what waits: an account
    * confirmed again is a connection back. It runs inside the accounts'
    * change, so it only starts the sending, and tells the window (the
    * names and statuses in the view may have changed).
@@ -1165,17 +1169,18 @@ const makeMessages = Effect.gen(function* () {
       yield* cache.unsentMessages(account.id);
     }
     const sessions = yield* accounts.signedInSessions;
-    const refused = (yield* Ref.get(state)).refusedToken;
-    if (refused !== undefined) {
-      if (!sessions.some((session) => session.token === refused)) {
-        refusalBeingChecked = refused;
-      } else if (refusalBeingChecked === refused && !resumedTokens.has(refused)) {
-        refusalBeingChecked = undefined;
-        resumedTokens.add(refused);
-        yield* Ref.update(state, (current) => confirmToken(current, refused));
-        // The channel on screen did not load with it meanwhile.
-        yield* Effect.forkIn(checkForNewer, scope);
-      }
+    const followed = followRefusals(
+      tokenDoubts,
+      (yield* Ref.get(state)).refusedTokens,
+      new Set(sessions.map((session) => session.token)),
+    );
+    tokenDoubts = followed.doubts;
+    for (const token of followed.confirmed) {
+      yield* Ref.update(state, (current) => confirmToken(current, token));
+    }
+    if (followed.confirmed.length > 0) {
+      // The channel on screen did not load with it meanwhile.
+      yield* Effect.forkIn(checkForNewer, scope);
     }
     for (const session of sessions) {
       yield* flushAccount(session.accountId, false);
@@ -1187,9 +1192,26 @@ const makeMessages = Effect.gen(function* () {
   yield* channels.follow(channelChanged);
   yield* channelChanged;
   yield* accounts.follow(accountsChanged);
+  /**
+   * Forgets the unexpected answers of messages that left the queue (sent,
+   * deleted, a channel left, an account forgotten), so the map holds only
+   * messages still queued.
+   */
+  const forgetLeftAnswers = Effect.gen(function* () {
+    if (unexpectedAnswers.size === 0) {
+      return;
+    }
+    const queued = new Set((yield* cache.allUnsent).map((entry) => entry.clientMessageId));
+    for (const clientMessageId of unexpectedAnswers.keys()) {
+      if (!queued.has(clientMessageId)) {
+        unexpectedAnswers.delete(clientMessageId);
+      }
+    }
+  });
+
   // Every change of a queue, whoever made it (a channel left, an account
   // forgotten, a write that failed), reaches the window.
-  yield* cache.followUnsent(publish);
+  yield* cache.followUnsent(forgetLeftAnswers.pipe(Effect.andThen(publish)));
   // The queues saved by an earlier run, and what can be sent at once.
   yield* accountsChanged;
 
@@ -1206,7 +1228,7 @@ const makeMessages = Effect.gen(function* () {
     send,
     retryUnsent,
     deleteUnsent,
-    deleteUnavailable,
+    deleteGone,
     openLink,
   });
 });
@@ -1294,13 +1316,10 @@ export class Messages extends Context.Service<
     /**
      * Delete in "Messages not sent": takes the account's messages
      * `clientMessageIds` out of the queue for good, only those not sent
-     * because their channel or workspace is gone (`isUnavailable`), and
+     * because their channel or workspace is gone (`isGone`), and
      * only for an account that is not signed out. Others are left alone.
      */
-    deleteUnavailable(
-      accountId: string,
-      clientMessageIds: ReadonlyArray<string>,
-    ): Effect.Effect<void>;
+    deleteGone(accountId: string, clientMessageIds: ReadonlyArray<string>): Effect.Effect<void>;
     /** Opens a link from a message in the system browser, if `safeLinkUrl` allows it. */
     openLink(url: string): Effect.Effect<void>;
   }

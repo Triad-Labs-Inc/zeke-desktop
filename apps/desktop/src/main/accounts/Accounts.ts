@@ -406,11 +406,14 @@ const makeAccounts = ({
      * (`keepUnsent`), shown and sent again once the person signs in again
      * as the same account.
      */
-    const forgetCacheUnlessSignedIn = (accountId: string, keepUnsent: boolean) =>
+    const forgetCacheUnlessSignedIn = (
+      accountId: string,
+      options: { readonly keepUnsent: boolean },
+    ) =>
       Effect.gen(function* () {
         const account = (yield* store.accounts).find((stored) => stored.id === accountId);
         if (account?.token === undefined) {
-          yield* cache.forgetAccount(accountId, { keepUnsent });
+          yield* cache.forgetAccount(accountId, options);
         }
       });
 
@@ -569,7 +572,7 @@ const makeAccounts = ({
           // token (the store checks that).
           yield* reportPersisted(yield* store.dropToken(account.id, account.token));
           yield* updateChecks((state) => forget(state, account.token));
-          yield* forgetCacheUnlessSignedIn(account.id, true);
+          yield* forgetCacheUnlessSignedIn(account.id, { keepUnsent: true });
           return;
         }
         yield* Effect.logWarning(`Checking an account failed: ${answer.failure.reason}`);
@@ -681,7 +684,7 @@ const makeAccounts = ({
         // Kept only if a sign-in gave the account a different token meanwhile.
         yield* reportPersisted(yield* store.remove(accountId, token));
         yield* updateChecks((state) => forget(state, token));
-        yield* forgetCacheUnlessSignedIn(accountId, false);
+        yield* forgetCacheUnlessSignedIn(accountId, { keepUnsent: false });
       });
 
     // A cache lives only as long as the saved sign-in it belongs to: an

@@ -1072,7 +1072,7 @@ describe("Offline sending with the cache", () => {
           const key = (yield* messages.view).channel;
           yield* messages.send(ada.id, key?.workspaceId ?? "", general.id, "Written offline");
           yield* messages.send(ada.id, key?.workspaceId ?? "", general.id, "And this too");
-          yield* waitForMessages((view) => view.channel?.sendQueue === "offline");
+          yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
         }),
       );
       assert.isTrue(existsSync(cacheFileOf(folder)));
@@ -1115,7 +1115,7 @@ describe("Offline sending with the cache", () => {
             return response;
           };
           yield* (yield* Messages).send(ada.id, engine, general.id, "Saved, unheard");
-          yield* waitForMessages((view) => view.channel?.sendQueue === "offline");
+          yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
         }),
       );
       world.server.answer = answering;
@@ -1154,7 +1154,7 @@ describe("Offline sending with the cache", () => {
             world.server.mode = "down";
             const messages = yield* Messages;
             yield* messages.send(ada.id, engine, general.id, "Before the 401");
-            yield* waitForMessages((view) => view.channel?.sendQueue === "offline");
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
             // The session ended on the server meanwhile.
             world.server.sessions.delete(token);
             world.server.mode = "up";
@@ -1213,7 +1213,7 @@ describe("Offline sending with the cache", () => {
             yield* loadedFromServer;
             world.server.mode = "down";
             yield* (yield* Messages).send(ada.id, engine, general.id, "Written on Linux");
-            yield* waitForMessages((view) => view.channel?.sendQueue === "offline");
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
           }),
         );
         // The next run remembers no account (Linux, or an accounts file

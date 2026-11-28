@@ -216,7 +216,7 @@ describe("Messages IPC handlers", () => {
               clientMessageIds: Array.from({ length: 501 }, () => crypto.randomUUID()),
             },
           ]) {
-            yield* handlers[IpcChannel.deleteUnavailableUnsent](input);
+            yield* handlers[IpcChannel.deleteGoneUnsent](input);
           }
           for (const input of [
             undefined,

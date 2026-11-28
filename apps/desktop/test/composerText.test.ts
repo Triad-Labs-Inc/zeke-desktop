@@ -1,4 +1,3 @@
-import type { ChannelMessagesViewEncoded, UnsentMessageView } from "@zeke/shared";
 import { describe, expect, it } from "vitest";
 import {
   answered,
@@ -7,50 +6,6 @@ import {
   startComposer,
   typeText,
 } from "../src/renderer/lib/composerText.ts";
-import {
-  queueFullLine,
-  sendQueueLine,
-  unsentCountOf,
-  unsentWarning,
-} from "../src/renderer/lib/sendQueueLine.ts";
-
-const row = (
-  clientMessageId: string,
-  text: string,
-  status: UnsentMessageView["status"] = "waiting",
-): UnsentMessageView => ({
-  clientMessageId,
-  text,
-  status,
-  problem: status === "not-sent" ? "Zeke could not send it." : null,
-  authorName: "Ada Lovelace",
-});
-
-const channelView = (
-  unsent: ReadonlyArray<UnsentMessageView>,
-  sendQueue: ChannelMessagesViewEncoded["sendQueue"] = "idle",
-): ChannelMessagesViewEncoded => ({
-  accountId: "ada",
-  workspaceId: "engine",
-  channelId: "general",
-  status: "loaded",
-  messages: [],
-  hasOlder: false,
-  olderStatus: "idle",
-  unsent,
-  sendQueue,
-  queueFull: null,
-  savedOnComputer: true,
-});
-
-const count = (channelId: string, waiting: number, notSent = 0, accountId = "ada") => ({
-  accountId,
-  workspaceId: "engine",
-  channelId,
-  waiting,
-  notSent,
-  unavailable: 0,
-});
 
 describe("the text box", () => {
   it("shows the text read-only while the call is out, then empties once it is queued", () => {
@@ -66,76 +21,5 @@ describe("the text box", () => {
 
   it("opens with the channel's draft", () => {
     expect(shownText(startComposer("Half a thought"))).toBe("Half a thought");
-  });
-
-  it("says why Send is off at a cap of the queue", () => {
-    expect(queueFullLine({ scope: "channel", count: 100 })).toBe(
-      "100 messages in this channel have not been sent yet. Wait for them to send, or delete some that were not sent.",
-    );
-    expect(queueFullLine({ scope: "account", count: 500 })).toBe(
-      "500 of your messages have not been sent yet. Wait for them to send, or delete some that were not sent.",
-    );
-  });
-});
-
-const textOf = (...args: Parameters<typeof sendQueueLine>) => sendQueueLine(...args)?.text;
-
-describe("the line about the send queue", () => {
-  it("says nothing while the account can send, even while a message is being sent", () => {
-    expect(sendQueueLine(channelView([row("a", "Hi")]), [])).toBeNull();
-    expect(sendQueueLine(channelView([row("a", "Hi", "sending")]), [])).toBeNull();
-  });
-
-  it("says the app is offline and how many wait, here and in other channels", () => {
-    const one = channelView([row("a", "Hi")], "offline");
-    expect(sendQueueLine(one, [count("general", 1)])).toEqual({
-      kind: "offline",
-      text: "You are offline. 1 message is waiting to send.",
-    });
-    const two = channelView(
-      [row("a", "Hi"), row("b", "Ho"), row("c", "No", "not-sent")],
-      "offline",
-    );
-    expect(textOf(two, [count("general", 2, 1)])).toBe(
-      "You are offline. 2 messages are waiting to send.",
-    );
-    expect(textOf(two, [count("general", 2, 1), count("design", 3)])).toBe(
-      "You are offline. 2 messages here and 3 in other channels are waiting to send.",
-    );
-    const none = channelView([], "offline");
-    expect(textOf(none, [count("design", 1)])).toBe(
-      "You are offline. 1 message in another channel is waiting to send.",
-    );
-    expect(textOf(none, [count("design", 3)])).toBe(
-      "You are offline. 3 messages in other channels are waiting to send.",
-    );
-    // Offline with nothing waiting: no line (the list says what may be missing).
-    expect(sendQueueLine(none, [count("design", 0, 2), count("x", 4, 0, "grace")])).toBeNull();
-  });
-
-  it("says when the sign-in is being checked", () => {
-    expect(sendQueueLine(channelView([row("a", "Hi")], "unconfirmed"), [])).toEqual({
-      kind: "unconfirmed",
-      text: "Zeke is checking your sign-in. 1 message is waiting to send.",
-    });
-  });
-
-  it("says first that messages are not saved on this computer", () => {
-    const view = { ...channelView([row("a", "Hi")], "offline"), savedOnComputer: false };
-    expect(sendQueueLine(view, [])).toEqual({
-      kind: "not-saved",
-      text: "Zeke could not save your unsent messages on this computer yet. Keep Zeke open until they send.",
-    });
-  });
-
-  it("counts what signing out or leaving would delete, and words the warning", () => {
-    const counts = [count("general", 1, 1), count("design", 2), count("x", 4, 0, "grace")];
-    expect(unsentCountOf(counts, "ada")).toBe(4);
-    expect(unsentCountOf(counts, "ada", "engine", "design")).toBe(2);
-    expect(unsentCountOf(counts, "nobody")).toBe(0);
-    expect(unsentWarning(2, "Signing out")).toBe(
-      "2 messages have not been sent. Signing out deletes them.",
-    );
-    expect(unsentWarning(1, "Leaving")).toBe("1 message has not been sent. Leaving deletes it.");
   });
 });

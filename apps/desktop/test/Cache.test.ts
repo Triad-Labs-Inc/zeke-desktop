@@ -15,17 +15,18 @@ import {
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
-import { Cache, describeCacheError } from "../src/main/cache/Cache.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
 import {
   CacheFileUnusable,
   cacheLayoutVersion,
   classifyCacheFailure,
+  describeCacheError,
   inTransaction,
   openCacheDatabase,
 } from "../src/main/cache/cacheDatabase.ts";
 import { cacheFileName, keptCacheFiles, prepareCacheFile } from "../src/main/cache/cacheFiles.ts";
 import { joinRun, type SequenceSpan, spanOfStretch } from "../src/main/cache/messageRuns.ts";
-import { countCachedRows, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { countCachedRows, keptFileOf, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 
 /**
  * The local cache on real SQLite files in a temporary folder, as the app
@@ -166,7 +167,7 @@ const waitForDroppedRuns = (folder: string) =>
     return !existsSync(wal) || statSync(wal).size === 0;
   }, "The dropped messages were never deleted.");
 
-/** Waits until the files moved aside to be deleted are gone. */
+/** Waits until the files moved to deletion are gone. */
 const waitForFilesMovedAside = (folder: string) =>
   waitUntil(
     () => readdirSync(folder).every((name) => !name.endsWith(".deleted")),
@@ -803,6 +804,24 @@ const systemError = (code: string) =>
   Object.assign(new Error(`${code}: a message with a path`), { code });
 
 describe("failures", () => {
+  it("refuses a newer app's file before writing anything to it, its journal mode included", () => {
+    const folder = makeCacheFolder();
+    const filePath = prepareCacheFile(folder, cacheFileName(ada));
+    // A newer app's file, in the rollback journal: opening it for writing
+    // first would turn it into a write-ahead log, which rewrites its header.
+    const newer = new DatabaseSync(filePath);
+    newer.exec(`
+      PRAGMA journal_mode = DELETE;
+      CREATE TABLE newer_table (id INTEGER PRIMARY KEY);
+      PRAGMA user_version = ${cacheLayoutVersion + 1};
+    `);
+    newer.close();
+    const before = readFileSync(filePath);
+    assert.throws(() => openCacheDatabase(filePath), /newer-layout/);
+    assert.isTrue(readFileSync(filePath).equals(before));
+    assert.isFalse(existsSync(`${filePath}-wal`));
+  });
+
   it("are classified: the file is rebuilt only when it is unusable", () => {
     const cases = [
       [sqliteError(11, "database disk image is malformed"), "unusable"],
@@ -1402,10 +1421,7 @@ describe("a file that cannot be built again", () => {
       spoil();
       // A folder where the first kept file's index goes (the test clock
       // starts at 0): moving the damaged file aside fails, at its last step.
-      const keptShm = path.join(
-        folder,
-        `${cacheFileName(ada).replace(".sqlite", "")}.kept-0000000000000-0.sqlite-shm`,
-      );
+      const keptShm = path.join(folder, `${keptFileOf(ada)}-shm`);
       mkdirSync(keptShm);
       writeFileSync(path.join(keptShm, "keep"), "kept");
       const logs: Array<string> = [];
@@ -1436,12 +1452,13 @@ describe("a file that cannot be built again", () => {
         logs.filter((line) => line.includes("The local cache skipped a call")).length,
         1,
       );
-      // Never deleted: both damaged files are kept aside, apart.
-      const kept = keptCacheFiles(folder, cacheFileName(ada));
-      assert.strictEqual(kept.length, 2);
-      for (const name of kept) {
-        assert.isTrue(readFileSync(path.join(folder, name), "utf8").startsWith("not a database"));
-      }
+      // Both damaged files were kept aside, apart, and deleted once their
+      // queue was found unreadable: nothing in them could be recovered.
+      assert.deepStrictEqual(keptCacheFiles(folder, cacheFileName(ada)), []);
+      assert.strictEqual(
+        logs.filter((line) => line.includes("nothing in it can be recovered")).length,
+        2,
+      );
     }),
   );
 });

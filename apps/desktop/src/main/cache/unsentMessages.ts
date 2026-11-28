@@ -4,9 +4,10 @@ import type { ChannelKey } from "../channelKey.ts";
 /**
  * The messages a person wrote that the server has not saved yet, as the
  * local cache keeps them: the send queue. Plain values and pure functions;
- * `Cache.ts` holds one list per account in memory (`makeQueueMemory`) and
- * writes every change to the account's file (the `unsent_messages` table,
- * see `cacheDatabase.ts`), and `Messages` sends them.
+ * the queue keeper (`queueKeeper.ts`) holds one list per account in memory,
+ * `Cache.ts` writes every change to the account's file (the
+ * `unsent_messages` table, see `cacheDatabase.ts`), and `Messages` sends
+ * them by the rules of sending (`messages/sendQueue.ts`).
  *
  * It is the one thing in the cache that only this computer has: the
  * server never saw these messages. So no clean-up of server copies
@@ -30,16 +31,22 @@ export type UnsentStatus = "waiting" | "not-sent";
  *
  * - `not-in-channel`: 403, the person is not in the channel.
  * - `invalid`: 400, the server refused the text.
- * - `gone`: 404, the channel or the workspace is gone for the person.
+ * - `gone`: the channel or the workspace is gone for the person (a 404 to
+ *   its send, or the server said so another way: see {@link withGone}).
+ *   Shown only in "Messages not sent", since no channel on screen holds it.
+ * - `was-gone`: it was `gone`, and the person has the channel again (see
+ *   {@link withChannelList}): an ordinary "Not sent" message of that
+ *   channel again, which says why it did not go.
  * - `not-done`: the app could not send it: the server kept giving answers
  *   the app does not expect, or the app could not build the request.
  */
-export type UnsentProblem = "not-in-channel" | "invalid" | "gone" | "not-done";
+export type UnsentProblem = "not-in-channel" | "invalid" | "gone" | "was-gone" | "not-done";
 
 export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "not-in-channel",
   "invalid",
   "gone",
+  "was-gone",
   "not-done",
 ];
 
@@ -65,11 +72,10 @@ export const isUnsentIn = (entry: UnsentMessage, workspaceId: string, channelId?
   entry.workspaceId === workspaceId && (channelId === undefined || entry.channelId === channelId);
 
 /**
- * Whether `entry` was refused because its channel or its workspace is
- * gone for the person: it can be shown only in "Messages not sent", and
- * does not count toward the caps.
+ * Whether `entry`'s channel or workspace is gone for the person: it can be
+ * shown only in "Messages not sent", and does not count toward the caps.
  */
-export const isUnavailable = (entry: UnsentMessage) =>
+export const isGone = (entry: UnsentMessage) =>
   entry.status === "not-sent" && entry.problem === "gone";
 
 /**
@@ -140,30 +146,65 @@ export const mergeQueues = (
   ];
 };
 
+/** `entry` marked gone, or `entry` itself when it is already. */
+const markedGone = (entry: UnsentMessage): UnsentMessage =>
+  isGone(entry) ? entry : { ...entry, status: "not-sent", problem: "gone" };
+
 /**
- * The send queues in memory, one per account, shared by the real cache and
- * `Cache.disabled`. Every change that leaves a queue different runs
- * `onChange`, which `Cache` uses to tell its followers (`followUnsent`).
+ * `queue` with every message of `workspaceId`, or of its channel
+ * `channelId`, marked gone, waiting or not sent for another reason alike:
+ * the server confirmed it is gone for the person, so none of them can be
+ * sent, and "Messages not sent" is where they show. The same list when
+ * there is nothing to mark.
  */
-export const makeQueueMemory = (onChange: () => void) => {
-  const queues = new Map<string, ReadonlyArray<UnsentMessage>>();
-  const queueOf = (accountId: string): ReadonlyArray<UnsentMessage> => queues.get(accountId) ?? [];
-  const setQueue = (accountId: string, queue: ReadonlyArray<UnsentMessage>) => {
-    if (queue === queueOf(accountId) || (queue.length === 0 && !queues.has(accountId))) {
-      return;
+export const withGone = (
+  queue: ReadonlyArray<UnsentMessage>,
+  workspaceId: string,
+  channelId?: string,
+): ReadonlyArray<UnsentMessage> =>
+  queue.some((entry) => isUnsentIn(entry, workspaceId, channelId) && !isGone(entry))
+    ? queue.map((entry) => (isUnsentIn(entry, workspaceId, channelId) ? markedGone(entry) : entry))
+    : queue;
+
+/**
+ * `queue` after the server listed the only workspaces the person is in
+ * (`workspaceIds`): the messages of any other workspace are gone. The same
+ * list when there is nothing to mark.
+ */
+export const withWorkspaceList = (
+  queue: ReadonlyArray<UnsentMessage>,
+  workspaceIds: ReadonlySet<string>,
+): ReadonlyArray<UnsentMessage> =>
+  queue.some((entry) => !workspaceIds.has(entry.workspaceId) && !isGone(entry))
+    ? queue.map((entry) => (workspaceIds.has(entry.workspaceId) ? entry : markedGone(entry)))
+    : queue;
+
+/**
+ * `queue` after the server listed the only channels the person is in, in
+ * `workspaceId` (`channelIds`: a channel list, or the latest sequences):
+ * the messages of any other channel there are gone, and a gone message of
+ * a listed channel is the person's again, an ordinary "Not sent" message
+ * of that channel (`was-gone`), which they may send again or delete there.
+ * The same list when nothing changes.
+ *
+ * One exception: a message refused with `not-in-channel` stays as it is.
+ * That 403 said the person can still see its channel (a public one they
+ * are not in, which no list of theirs names), so it shows there, with
+ * Join; a 404 for that channel later makes it gone ({@link withGone}).
+ */
+export const withChannelList = (
+  queue: ReadonlyArray<UnsentMessage>,
+  workspaceId: string,
+  channelIds: ReadonlySet<string>,
+): ReadonlyArray<UnsentMessage> => {
+  const next = (entry: UnsentMessage): UnsentMessage => {
+    if (entry.workspaceId !== workspaceId) {
+      return entry;
     }
-    if (queue.length === 0) {
-      queues.delete(accountId);
-    } else {
-      queues.set(accountId, queue);
+    if (!channelIds.has(entry.channelId)) {
+      return entry.problem === "not-in-channel" ? entry : markedGone(entry);
     }
-    onChange();
+    return isGone(entry) ? { ...entry, problem: "was-gone" } : entry;
   };
-  return {
-    queueOf,
-    setQueue,
-    forget: (accountId: string) => setQueue(accountId, []),
-    all: (): ReadonlyArray<UnsentMessage> => [...queues.values()].flat(),
-    accounts: () => [...queues.keys()],
-  };
+  return queue.some((entry) => next(entry) !== entry) ? queue.map(next) : queue;
 };

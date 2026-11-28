@@ -57,7 +57,7 @@ const messagesView = (messages: MessageEncoded[]): MessagesViewEncoded => ({
     hasOlder: false,
     olderStatus: "idle",
     unsent: [],
-    sendQueue: "idle",
+    sendQueueStatus: "idle",
     queueFull: null,
     savedOnComputer: true,
   },

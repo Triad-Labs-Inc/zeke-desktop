@@ -43,7 +43,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       authorName: "Ada",
     },
   ],
-  sendQueue: "offline",
+  sendQueueStatus: "offline",
   queueFull: { scope: "channel", count: 100 },
   savedOnComputer: false,
 };
@@ -58,10 +58,10 @@ const view: MessagesViewEncoded = {
       channelId: channel.channelId,
       waiting: 1,
       notSent: 1,
-      unavailable: 0,
+      gone: 0,
     },
   ],
-  unavailableUnsent: [
+  goneUnsent: [
     {
       accountId: "ada",
       workspaceId: channel.workspaceId,
@@ -86,13 +86,13 @@ describe("MessagesView", () => {
         ...view,
         channel: null,
         unsentCounts: [],
-        unavailableUnsent: [],
+        goneUnsent: [],
       }),
       {
         _tag: "MessagesView",
         channel: null,
         unsentCounts: [],
-        unavailableUnsent: [],
+        goneUnsent: [],
         notice: null,
       },
     );
@@ -105,8 +105,8 @@ describe("MessagesView", () => {
       { ...channel, olderStatus: "done" },
       { ...channel, unsent: [{ ...channel.unsent[0], status: "queued" }] },
       { ...channel, unsent: [{ ...channel.unsent[0], clientMessageId: undefined }] },
-      { ...channel, sendQueue: "unknown" },
-      { ...channel, sendQueue: "sending" },
+      { ...channel, sendQueueStatus: "unknown" },
+      { ...channel, sendQueueStatus: "sending" },
       { ...channel, queueFull: { scope: "workspace", count: 1 } },
       { ...channel, messages: [{ ...channel.messages[0], sentAt: "yesterday" }] },
     ]) {

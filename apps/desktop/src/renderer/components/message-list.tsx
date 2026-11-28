@@ -1,4 +1,4 @@
-import type { ChannelMessagesViewEncoded } from "@zeke/shared";
+import type { ChannelMessagesViewEncoded, UnsentMessageStatus } from "@zeke/shared";
 import { memo, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { initials } from "../lib/initials.ts";
 import { formatTime, layoutMessages } from "../lib/messageGroups.ts";
@@ -42,18 +42,12 @@ export function MessagePane({
   offlineLineShown?: boolean;
 }) {
   const view = messagesOf(messages, entry, channel);
-  if (view !== undefined && view.unsent.length > 0) {
-    return (
-      <MessageList
-        entry={entry}
-        channel={channel}
-        view={view}
-        messages={messages}
-        offlineLineShown={offlineLineShown}
-      />
-    );
-  }
-  if (view === undefined || (view.status === "loading" && view.messages.length === 0)) {
+  // The person's unsent messages show even before anything else has loaded.
+  const hasUnsent = view !== undefined && view.unsent.length > 0;
+  if (
+    !hasUnsent &&
+    (view === undefined || (view.status === "loading" && view.messages.length === 0))
+  ) {
     return (
       <Centered>
         <p role="status" className="text-muted-foreground">
@@ -62,14 +56,14 @@ export function MessagePane({
       </Centered>
     );
   }
-  if (view.messages.length === 0 && view.status === "unreachable") {
+  if (!hasUnsent && view.messages.length === 0 && view.status === "unreachable") {
     return (
       <Centered>
         <CouldNotLoadMessages messages={messages} />
       </Centered>
     );
   }
-  if (view.messages.length === 0) {
+  if (!hasUnsent && view.messages.length === 0) {
     return (
       <Centered>
         <p className="font-medium">No messages yet.</p>
@@ -523,7 +517,7 @@ const UnsentRow = memo(function UnsentRow({
   clientMessageId: string;
   text: string;
   authorName: string;
-  status: "waiting" | "sending" | "not-sent";
+  status: UnsentMessageStatus;
   problem: string | null;
   startsGroup: boolean;
   onRetry: (clientMessageId: string) => Promise<unknown>;

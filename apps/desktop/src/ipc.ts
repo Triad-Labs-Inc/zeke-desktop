@@ -69,7 +69,7 @@ export const IpcChannel = {
   sendMessage: "messages:send",
   retryUnsentMessage: "messages:retry-unsent",
   deleteUnsentMessage: "messages:delete-unsent",
-  deleteUnavailableUnsent: "messages:delete-unavailable",
+  deleteGoneUnsent: "messages:delete-gone",
   openMessageLink: "messages:open-link",
   /** Main to window: the messages of the channel on screen, or the notice, changed. */
   messagesChanged: "messages:changed",
@@ -165,7 +165,7 @@ export const messagesChannels = [
   IpcChannel.sendMessage,
   IpcChannel.retryUnsentMessage,
   IpcChannel.deleteUnsentMessage,
-  IpcChannel.deleteUnavailableUnsent,
+  IpcChannel.deleteGoneUnsent,
   IpcChannel.openMessageLink,
 ] as const;
 
@@ -423,10 +423,10 @@ export interface ZekeApi {
   ): Promise<MessagesViewEncoded>;
   /**
    * Delete in "Messages not sent": takes the account's messages
-   * `clientMessageIds` (of `unavailableUnsent`) off this computer for
+   * `clientMessageIds` (of `goneUnsent`) off this computer for
    * good. Any other message is left alone.
    */
-  deleteUnavailableUnsent(
+  deleteGoneUnsent(
     accountId: string,
     clientMessageIds: ReadonlyArray<string>,
   ): Promise<MessagesViewEncoded>;

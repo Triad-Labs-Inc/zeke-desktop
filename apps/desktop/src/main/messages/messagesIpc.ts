@@ -7,7 +7,7 @@ import {
   type MessagesViewEncoded,
   WorkspaceId,
 } from "@zeke/shared";
-import { maxUnsentPerAccount } from "@zeke/shared/unsentMessages";
+import { goneDeleteBatch } from "@zeke/shared/unsentMessages";
 import { linkUrlMaxLength } from "@zeke/shared/messageLinks";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type MessagesChannel } from "../../ipc.ts";
@@ -36,12 +36,12 @@ const decodeUnsent = Schema.decodeUnknownOption(
 /**
  * Messages of "Messages not sent" to delete, by the ids the main process
  * made; `Messages` checks each is such a message of that account. At most
- * as many as an account may queue: the dialog lists no more at a time.
+ * `goneDeleteBatch` at a time: the window sends more in batches.
  */
-const decodeUnavailable = Schema.decodeUnknownOption(
+const decodeGone = Schema.decodeUnknownOption(
   Schema.Struct({
     accountId: AccountId,
-    clientMessageIds: Schema.Array(ClientMessageId).check(Schema.isMaxLength(maxUnsentPerAccount)),
+    clientMessageIds: Schema.Array(ClientMessageId).check(Schema.isMaxLength(goneDeleteBatch)),
   }),
 );
 /** Any text up to the longest link `safeLinkUrl` accepts; `Messages` asks it the rest. */
@@ -126,10 +126,10 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
           request.clientMessageId,
         ),
     ),
-    [IpcChannel.deleteUnavailableUnsent]: withRequest(
-      decodeUnavailable,
+    [IpcChannel.deleteGoneUnsent]: withRequest(
+      decodeGone,
       "messages not sent to delete",
-      (request) => messages.deleteUnavailable(request.accountId, request.clientMessageIds),
+      (request) => messages.deleteGone(request.accountId, request.clientMessageIds),
     ),
     [IpcChannel.openMessageLink]: withRequest(decodeLinkUrl, "a link to open", (url) =>
       messages.openLink(url),

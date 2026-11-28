@@ -62,6 +62,16 @@ export function MessageComposer({
   queueLine: SendQueueLine | null;
 }) {
   const [state, setState] = useState(() => startComposer(messages.draftOf(entry, channel)));
+  // What the status line last told screen readers: only a change of kind
+  // (offline, the sign-in checked, not saved) is announced again, not each
+  // new count while the same thing holds.
+  const [announced, setAnnounced] = useState(() => ({
+    kind: queueLine?.kind,
+    text: queueLine?.text ?? null,
+  }));
+  if (announced.kind !== queueLine?.kind) {
+    setAnnounced({ kind: queueLine?.kind, text: queueLine?.text ?? null });
+  }
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const problemId = useId();
@@ -93,6 +103,9 @@ export function MessageComposer({
     }
     const sent = text;
     setState((current) => handOver(current, sent));
+    // No longer a draft from here on: switching away and back while the
+    // call is out must not show it again. Put back below if not queued.
+    messages.setDraft(entry, channel, "");
     reportTyping(false);
     // Send moves focus to its button, which turns off: the box takes it
     // back, so the person can write the next message.
@@ -113,10 +126,10 @@ export function MessageComposer({
       })
       .then(() => {
         const queued = outcome === "queued";
-        if (queued) {
-          // A queued message is no longer a draft: this channel's, whatever
-          // is on screen now.
-          messages.setDraft(entry, channel, "");
+        if (!queued && messages.draftOf(entry, channel) === "") {
+          // Not queued: the text is this channel's draft again, unless
+          // the person wrote another meanwhile, after switching back.
+          messages.setDraft(entry, channel, sent);
         }
         setState((current) => answered(current, queued));
       });
@@ -203,17 +216,20 @@ export function MessageComposer({
       {/* Its height is kept when empty, so the page does not move when it changes. */}
       <div className="flex h-[18px] min-w-0 items-center gap-2">
         <p
-          aria-live="polite"
           title={queueLine?.text}
           className="min-w-0 truncate text-xs/[18px] text-muted-foreground"
         >
           {queueLine?.text ?? typing}
         </p>
+        {/* Announced apart, so a new count alone does not interrupt the person. */}
+        <p aria-live="polite" className="sr-only">
+          {queueLine === null ? typing : announced.text}
+        </p>
         {queueLine !== null && queueLine.kind !== "not-saved" ? (
           <Button
             variant="link"
             className="h-[18px] px-0 py-0 text-xs/[18px]"
-            pendingAnnouncement="Trying"
+            pendingAnnouncement="Trying again"
             onClick={() => messages.act(() => window.zeke.refreshMessages())}
           >
             Try again

@@ -58,10 +58,11 @@ export function MainArea({
       <Notice text={members.notice} />
       <Notice text={channels.notice} />
       <Notice text={messages.notice} />
-      {/* The way to the messages that a channel or workspace found gone took with it. */}
-      {messages.notice === null ? null : (
-        <MessagesNotSentButton messages={messages} label="See messages not sent" />
-      )}
+      {/*
+       * The way to the messages whose channel or workspace is gone, which no
+       * channel shows: there while there are any (it renders nothing otherwise).
+       */}
+      <MessagesNotSentButton messages={messages} label="See messages not sent" />
     </>
   ) : null;
   if (signedIn && selected !== undefined && pages.page === "channel") {

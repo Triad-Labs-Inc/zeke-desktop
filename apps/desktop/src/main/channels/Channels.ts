@@ -202,14 +202,14 @@ const makeChannels = Effect.gen(function* () {
     session: SignedInSession,
     workspaceId: string,
     workspaceName: string,
-    quiet = false,
+    options: { readonly quiet: boolean } = { quiet: false },
   ) =>
     Effect.gen(function* () {
       if (!(yield* isCurrentSession(accounts, session))) {
         return;
       }
       yield* workspaces.workspaceGone(session, workspaceId);
-      if (!quiet) {
+      if (!options.quiet) {
         yield* setNotice(notices.noLongerIn(workspaceName));
       }
     });
@@ -220,7 +220,11 @@ const makeChannels = Effect.gen(function* () {
    * why. Only while `session`'s token is still the token the account
    * holds (see `isCurrentSession`).
    */
-  const channelGone = (session: SignedInSession, channelId: string, quiet = false) =>
+  const channelGone = (
+    session: SignedInSession,
+    channelId: string,
+    options: { readonly quiet: boolean } = { quiet: false },
+  ) =>
     Effect.gen(function* () {
       if (!(yield* isCurrentSession(accounts, session))) {
         return;
@@ -229,7 +233,7 @@ const makeChannels = Effect.gen(function* () {
         const [load, removed] = removeChannel(current, channelId);
         return [
           [current.target, load] as const,
-          quiet
+          options.quiet
             ? removed
             : { ...removed, notice: notices.channelGone(channelNameOf(current, channelId)) },
         ];
@@ -464,7 +468,7 @@ const makeChannels = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       if (isRefusedTarget(yield* Ref.get(state), workspaceId, session)) {
-        yield* channelGone(session, channelId, options?.quiet);
+        yield* channelGone(session, channelId, options);
         return;
       }
       if (yield* isCurrentSession(accounts, session)) {
@@ -489,7 +493,7 @@ const makeChannels = Effect.gen(function* () {
           session,
           workspaceId,
           current.target?.workspaceName ?? unnamedWorkspace,
-          options?.quiet,
+          options,
         );
         return;
       }

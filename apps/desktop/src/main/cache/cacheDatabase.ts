@@ -3,12 +3,7 @@ import { DateTime, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { joinRun, spanOfStretch } from "./messageRuns.ts";
-import {
-  type UnsentMessage,
-  type UnsentProblem,
-  type UnsentStatus,
-  unsentProblems,
-} from "./unsentMessages.ts";
+import { type UnsentMessage, unsentProblems } from "./unsentMessages.ts";
 
 /**
  * One account's local cache file, through the SQLite built into Electron's
@@ -63,8 +58,8 @@ export const cacheLayoutVersion = 3;
  * `unsent_messages` (the second step) is different: it holds the messages
  * the person wrote that the server has not saved yet, which only this
  * computer has. A later step must migrate it, keeping every row, never
- * drop it; and no recovery path deletes a file that may hold it:
- * `discardUnusableCacheFile` in `cacheFiles.ts` moves such a file aside,
+ * drop it; and no recovery path deletes a file whose queue can be read:
+ * `keepUnusableCacheFile` in `cacheFiles.ts` moves such a file aside,
  * and `Cache.ts` carries its queue over into the new file with
  * {@link readUnsentFrom}, which reads that one table of a file of any
  * layout from 2 up to this one, whatever else in it is damaged. So a step
@@ -205,6 +200,33 @@ export const classifyCacheFailure = (error: unknown): CacheFailureKind => {
     }
   }
   return "passing";
+};
+
+/**
+ * A failure as a log line may name it: SQLite's generic name for the
+ * error, which never holds a value; else the error's class, and its
+ * system code when it is a short one such as `ENOSPC`.
+ */
+export const describeCacheError = (error: unknown) => {
+  if (typeof error === "object" && error !== null && "errstr" in error) {
+    return String(error.errstr);
+  }
+  const name = error instanceof Error ? error.name : "unknown error";
+  const code =
+    typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  return typeof code === "string" && /^E[A-Z0-9]{1,15}$/.test(code) ? `${name} ${code}` : name;
+};
+
+export type Attempt<A> =
+  { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: unknown };
+
+/** Runs `work`, and returns its value or what it threw, for callers that classify failures. */
+export const attempt = <A>(work: () => A): Attempt<A> => {
+  try {
+    return { ok: true, value: work() };
+  } catch (error) {
+    return { ok: false, error };
+  }
 };
 
 /** A row as `node:sqlite` returns it. */
@@ -379,7 +401,7 @@ export const readUnsentFrom = (filePath: string, accountId: string) => {
   const database = new DatabaseSync(filePath, { readOnly: true });
   try {
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMillis}`);
-    const version = numberOf(database.prepare("PRAGMA user_version").get()?.["user_version"]);
+    const version = layoutOf(database);
     if (version > cacheLayoutVersion) {
       throw new CacheFileUnusable("newer-layout");
     }
@@ -392,9 +414,33 @@ export const readUnsentFrom = (filePath: string, accountId: string) => {
   }
 };
 
+/** The layout the file says it has (its `user_version`). */
+const layoutOf = (database: DatabaseSync) =>
+  numberOf(database.prepare("PRAGMA user_version").get()?.["user_version"]);
+
+/**
+ * Throws {@link CacheFileUnusable} `newer-layout` when the file at
+ * `filePath` is of a newer layout than this app's, through a read-only
+ * connection, which writes nothing, not even when it closes. Opening it
+ * for writing first would change a newer app's file before this app knew
+ * it must not: setting the journal mode rewrites its header, and a
+ * read-write connection may fold the write-ahead log in as it closes.
+ */
+const refuseNewerLayout = (filePath: string) => {
+  const database = new DatabaseSync(filePath, { readOnly: true });
+  try {
+    database.exec(`PRAGMA busy_timeout = ${busyTimeoutMillis}`);
+    if (layoutOf(database) > cacheLayoutVersion) {
+      throw new CacheFileUnusable("newer-layout");
+    }
+  } finally {
+    database.close();
+  }
+};
+
 /** Brings the file's layout up to date, or throws when it cannot. */
 const migrate = (database: DatabaseSync) => {
-  const version = numberOf(database.prepare("PRAGMA user_version").get()?.["user_version"]);
+  const version = layoutOf(database);
   if (version > cacheLayoutVersion) {
     throw new CacheFileUnusable("newer-layout");
   }
@@ -445,7 +491,8 @@ const busyTimeoutMillis = 100;
  * Opens one account's cache file, which must exist, and brings its layout
  * up to date. Throws when the file is not a SQLite database, holds a
  * layout this app does not know, or cannot be opened at all; the caller
- * decides with {@link classifyCacheFailure}.
+ * decides with {@link classifyCacheFailure}. A newer layout is refused
+ * before anything is written ({@link refuseNewerLayout}).
  *
  * The journal is a write-ahead log (`-wal` and `-shm` beside the file
  * while it is open), with `synchronous = NORMAL`: a write does not wait
@@ -471,6 +518,7 @@ export const openCacheDatabase = (
   filePath: string,
   options: { readonly maxPageCount?: number | undefined } = {},
 ) => {
+  refuseNewerLayout(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMillis}`);
@@ -600,6 +648,7 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     ),
     deleteUnsentOfWorkspace: database.prepare("DELETE FROM unsent_messages WHERE workspace_id = ?"),
     deleteAllUnsent: database.prepare("DELETE FROM unsent_messages"),
+    unsentIds: database.prepare("SELECT client_message_id AS id FROM unsent_messages"),
   };
 
   /** Inserts or updates one queued message. Inside a transaction or alone. */
@@ -956,13 +1005,26 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       saveUnsentRow(message);
     },
 
-    /** Changes a queued message's status. Returns whether the row was there. */
-    setUnsentStatus: (
-      clientMessageId: string,
-      status: UnsentStatus,
-      problem: UnsentProblem | null,
-    ): boolean =>
-      Number(statements.setUnsentStatus.run(status, problem, clientMessageId).changes) > 0,
+    /**
+     * Gives each of `messages` its status and problem on the file, in one
+     * transaction; one that is not on the file is skipped. Returns whether
+     * every one of them was there.
+     */
+    setUnsentStatuses: (messages: ReadonlyArray<UnsentMessage>): boolean =>
+      inTransaction(database, () => {
+        let allThere = true;
+        for (const message of messages) {
+          const { changes } = statements.setUnsentStatus.run(
+            message.status,
+            message.problem,
+            message.clientMessageId,
+          );
+          if (Number(changes) === 0) {
+            allThere = false;
+          }
+        }
+        return allThere;
+      }),
 
     /** Takes messages out of the queue; an id that is not there is skipped. */
     deleteUnsent: (clientMessageIds: ReadonlyArray<string>) =>
@@ -989,14 +1051,21 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      * Makes the file's queue exactly `queue`, in its order, in one
      * transaction: for when the file may differ from what `Cache.ts` holds
      * in memory (a write that failed, or a new file built in place of an
-     * unusable one).
+     * unusable one). Returns whether it took away a message `queue` does
+     * not hold: its text may still be in the write-ahead log, which
+     * `Cache.ts` then truncates.
      */
-    replaceUnsent: (queue: ReadonlyArray<UnsentMessage>) =>
+    replaceUnsent: (queue: ReadonlyArray<UnsentMessage>): boolean =>
       inTransaction(database, () => {
+        const kept = new Set(queue.map((message) => message.clientMessageId));
+        const removed = statements.unsentIds
+          .all()
+          .some((row) => typeof row["id"] !== "string" || !kept.has(row["id"]));
         statements.deleteAllUnsent.run();
         for (const message of queue) {
           saveUnsentRow(message);
         }
+        return removed;
       }),
   };
 };

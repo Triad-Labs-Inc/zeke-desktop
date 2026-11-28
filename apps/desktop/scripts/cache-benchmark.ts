@@ -26,8 +26,8 @@ import { maxUnsentPerAccount } from "@zeke/shared/unsentMessages";
 import { droppedChunkSize, openCacheDatabase } from "../src/main/cache/cacheDatabase.ts";
 import {
   cacheFileName,
-  deleteFilesMovedAside,
-  moveCacheFileAside,
+  deleteFilesMovedToDeletion,
+  moveToDeletion,
   prepareCacheFile,
 } from "../src/main/cache/cacheFiles.ts";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
@@ -315,7 +315,7 @@ try {
     database.unsentMessages("benchmark-account"),
   );
   record("queue: mark a message not sent", 100, (run) =>
-    database.setUnsentStatus(idOf(9, run), "not-sent", "invalid"),
+    database.setUnsentStatuses([{ ...unsentOf(run), status: "not-sent", problem: "invalid" }]),
   );
   record(`queue: write it whole again (${queueSize}), after a failed write`, 5, () =>
     database.replaceUnsent(Array.from({ length: queueSize }, (_, index) => unsentOf(index))),
@@ -391,11 +391,13 @@ try {
   report("checkpoint: truncate the write-ahead log after a small clean-up", checkpoints);
   database.close();
 
-  // Signing out moves the file aside at once and deletes it in a
+  // Signing out moves the file to deletion at once and deletes it in a
   // background fiber (`Cache.ts`); the deletion is timed as a whole.
-  record("sign-out: move the account's file aside", 1, () => moveCacheFileAside(folder, fileName));
+  record("sign-out: move the account's file to deletion", 1, () =>
+    moveToDeletion(folder, fileName),
+  );
   const deleteStart = performance.now();
-  await deleteFilesMovedAside(folder);
+  await deleteFilesMovedToDeletion(folder);
   report("sign-out: delete the moved file (asynchronous, not blocking)", [
     performance.now() - deleteStart,
   ]);

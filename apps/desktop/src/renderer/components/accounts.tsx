@@ -1,6 +1,7 @@
 import type { AccountsViewEncoded } from "@zeke/shared";
 import { UsersIcon } from "lucide-react";
-import { messagesCount, unsentCountOf, unsentWarning } from "../lib/sendQueueLine.ts";
+import { messagesCount } from "@zeke/shared/unsentMessages";
+import { unsentCountOf, unsentWarning, waitingCountOf } from "../lib/sendQueueLine.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { MessagesNotSentButton } from "./messages-not-sent.tsx";
@@ -101,6 +102,7 @@ export function AccountsButton({
                 accounts={accounts}
                 messages={messages}
                 unsent={unsentCountOf(unsentCounts, account.id)}
+                waiting={waitingCountOf(unsentCounts, account.id)}
               />
             ))}
           </ul>
@@ -135,12 +137,15 @@ function AccountRow({
   accounts,
   messages,
   unsent,
+  waiting,
 }: {
   account: Account;
   accounts: AccountsController;
   messages: MessagesController;
   /** How many messages of this account have not been sent: signing out deletes them. */
   unsent: number;
+  /** Of those, how many wait to be sent, and go by themselves after a new sign-in. */
+  waiting: number;
 }) {
   const signedOut = account.status === "signed-out";
   const action = signedOut ? "Remove" : "Sign out";
@@ -151,9 +156,9 @@ function AccountRow({
         <p className="truncate font-medium">{account.name}</p>
         <p className="truncate text-xs/[18px] text-muted-foreground">{account.email}</p>
         {/* After the server ended the session, what was not sent stays on this computer for a new sign-in. */}
-        {signedOut && unsent > 0 ? (
+        {signedOut && waiting > 0 ? (
           <p className="text-xs/[18px] text-muted-foreground">
-            {messagesCount(unsent)} not sent yet. {unsent === 1 ? "It sends" : "They send"} after
+            {messagesCount(waiting)} not sent yet. {waiting === 1 ? "It sends" : "They send"} after
             you sign in again.
           </p>
         ) : null}

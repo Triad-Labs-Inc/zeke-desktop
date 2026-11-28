@@ -6,26 +6,26 @@ import {
   NotSignedIn,
   type SendQueueStatus,
   type QueueFullView,
-  type UnavailableUnsentView,
+  type GoneUnsentView,
   type UnsentCount,
   type UnsentMessageView,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
-import { maxUnsentPerAccount, maxUnsentPerChannel } from "@zeke/shared/unsentMessages";
-import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import {
-  isUnavailable,
-  isUnsentIn,
-  type UnsentMessage,
-  type UnsentProblem,
-} from "../cache/unsentMessages.ts";
+  maxUnsentPerAccount,
+  maxUnsentPerChannel,
+  messagesCount,
+} from "@zeke/shared/unsentMessages";
+import { type ChannelKey, isSameChannel } from "../channelKey.ts";
+import { isGone, type UnsentMessage, type UnsentProblem } from "../cache/unsentMessages.ts";
 import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
 
 /**
  * The rules of sending what the person writes, as pure functions.
- * `Messages` runs them; the send queue itself is kept by the local cache
- * (`cache/unsentMessages.ts`), on the disk, so it survives quitting.
+ * `Messages` runs them; the send queue itself (the messages waiting) is
+ * kept by the local cache (`cache/unsentMessages.ts`), on the disk, so it
+ * survives quitting.
  *
  * - A message the person sends joins the end of its account's queue at
  *   once, `waiting`, with a `clientMessageId` the main process makes, and
@@ -47,8 +47,9 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   expect (a 500, a 413, a body it cannot read) counts against the
  *   message, and after {@link maxUnexpectedAnswers} in a row it is "Not
  *   sent", so the ones after it go; a 401 keeps it waiting and hands the
- *   token to `Accounts`; a refusal (403, 400, 404) marks it "Not sent". A
- *   message "Not sent" offers Try again and Delete.
+ *   token to `Accounts` (see {@link TokenDoubts} for when sending goes on
+ *   by itself); a refusal (403, 400, 404) marks it "Not sent". A message
+ *   "Not sent" offers Try again and Delete.
  * - After a failure that keeps messages waiting, the account counts as
  *   offline: one timer per account tries again after a pause that grows
  *   ({@link sendRetryPause}), and a try while offline sends one message of
@@ -58,10 +59,15 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   or passing a check, the account confirmed again) sends the rest at
  *   once, and so does the window's focus or Try again.
  * - The queue has caps ({@link maxUnsentPerChannel},
- *   {@link maxUnsentPerAccount}), so the memory it holds stays bounded
- *   however long the computer is offline; the text box says so at a cap.
- *   Messages of a channel that is gone for the person do not count: they
- *   can only be deleted ({@link isUnavailable}).
+ *   {@link maxUnsentPerAccount}) on the messages that can still be sent,
+ *   so those stay bounded however long the computer is offline; the text
+ *   box says so at a cap. Messages whose channel or workspace is gone for
+ *   the person do not count ({@link isGone}): they wait in "Messages not
+ *   sent" to be deleted, or come back to their channel if the person gets
+ *   it back. So the queue in memory is bounded only by what the person
+ *   wrote into channels that then went away, each of which counted toward
+ *   a cap while it could still be sent; "Messages not sent" deletes them
+ *   in batches (`goneDeleteBatch` in `@zeke/shared/unsentMessages`).
  *
  * The window sees two statuses: each message's (`UnsentMessageStatus`:
  * waiting, sending, not sent) and the channel's (`SendQueueStatus`: whether
@@ -69,8 +75,8 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  */
 
 // The caps live in `@zeke/shared/unsentMessages`. With at most
-// `maxUnsentPerAccount` texts of up to `messageMaxLength` per account, the
-// queue held in memory stays at a few megabytes.
+// `maxUnsentPerAccount` texts that can still be sent, of up to
+// `messageMaxLength` each, per account, they stay at a few megabytes.
 
 /** The first pause, in milliseconds, before trying again after a failure that keeps messages waiting. */
 export const firstSendRetryPause = 2_000;
@@ -98,7 +104,7 @@ export const queueFull = (
   queue: ReadonlyArray<UnsentMessage>,
   key: ChannelKey,
 ): QueueFullView | null => {
-  const counted = queue.filter((entry) => !isUnavailable(entry));
+  const counted = queue.filter((entry) => !isGone(entry));
   if (counted.length >= maxUnsentPerAccount) {
     return { scope: "account", count: counted.length };
   }
@@ -199,19 +205,28 @@ export const probeChannel = (
   turn: number,
 ): ChannelKey | undefined => waiting[turn % Math.max(1, waiting.length)];
 
-/** The waiting messages of `queue` in `workspaceId`, or in the channel `channelId` of it. */
-export const waitingIn = (
+/**
+ * How many messages of `queue` in `workspaceId`, or in the channel
+ * `channelId` of it, are not gone yet: what a 404 to a send makes gone.
+ */
+export const notGoneCountIn = (
   queue: ReadonlyArray<UnsentMessage>,
   workspaceId: string,
   channelId?: string,
 ) =>
-  queue.filter((entry) => entry.status === "waiting" && isUnsentIn(entry, workspaceId, channelId));
+  queue.filter(
+    (entry) =>
+      entry.workspaceId === workspaceId &&
+      (channelId === undefined || entry.channelId === channelId) &&
+      !isGone(entry),
+  ).length;
 
 /** Why a message was not sent, for people, on its row. */
 export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
   "not-in-channel": "Join this channel to post in it.",
   invalid: `A message needs 1 to ${formatCharacterCount(messageMaxLength)} characters, and not only spaces.`,
   gone: "You were not in this channel when Zeke tried to send it.",
+  "was-gone": "You were not in this channel when Zeke tried to send it.",
   "not-done": "Zeke could not send it.",
 };
 
@@ -231,10 +246,15 @@ export const goneNotice = (count: number, gone: "channel" | "workspace", name: s
       : name === ""
         ? "a workspace you are no longer in"
         : name;
-  return `${count === 1 ? "1 message" : `${count} messages`} you wrote in ${where} ${count === 1 ? "was" : "were"} not sent.`;
+  return `${messagesCount(count)} you wrote in ${where} ${count === 1 ? "was" : "were"} not sent.`;
 };
 
-/** The rows of the channel `key`'s unsent messages, in the order written, as the window gets them. */
+/**
+ * The rows of the channel `key`'s unsent messages, in the order written,
+ * as the window gets them. A gone message is left out: it shows only in
+ * "Messages not sent" ({@link goneRowsOf}), even while its channel is on
+ * screen again only to be viewed.
+ */
 export const unsentRowsFor = (
   queue: ReadonlyArray<UnsentMessage>,
   key: ChannelKey,
@@ -242,7 +262,7 @@ export const unsentRowsFor = (
   authorName: string,
 ): ReadonlyArray<UnsentMessageView> =>
   queue
-    .filter((entry) => isSameChannel(entry, key))
+    .filter((entry) => isSameChannel(entry, key) && !isGone(entry))
     .map((entry) => ({
       clientMessageId: entry.clientMessageId,
       text: entry.text,
@@ -279,7 +299,7 @@ export const unsentCountsOf = (queue: ReadonlyArray<UnsentMessage>): ReadonlyArr
     channelId: string;
     waiting: number;
     notSent: number;
-    unavailable: number;
+    gone: number;
   }> = [];
   for (const entry of queue) {
     let count = counts.find((candidate) => isSameChannel(candidate, entry));
@@ -290,14 +310,14 @@ export const unsentCountsOf = (queue: ReadonlyArray<UnsentMessage>): ReadonlyArr
         channelId: entry.channelId,
         waiting: 0,
         notSent: 0,
-        unavailable: 0,
+        gone: 0,
       };
       counts.push(count);
     }
     if (entry.status === "not-sent") {
       count.notSent += 1;
-      if (isUnavailable(entry)) {
-        count.unavailable += 1;
+      if (isGone(entry)) {
+        count.gone += 1;
       }
     } else {
       count.waiting += 1;
@@ -308,15 +328,15 @@ export const unsentCountsOf = (queue: ReadonlyArray<UnsentMessage>): ReadonlyArr
 
 /**
  * The messages of `queue` whose channel or workspace is gone for the
- * person (`isUnavailable`), of the accounts `shown` names, for the
+ * person (`isGone`), of the accounts `shown` names, for the
  * "Messages not sent" dialog.
  */
-export const unavailableRowsOf = (
+export const goneRowsOf = (
   queue: ReadonlyArray<UnsentMessage>,
   shown: ReadonlySet<string>,
-): ReadonlyArray<UnavailableUnsentView> =>
+): ReadonlyArray<GoneUnsentView> =>
   queue
-    .filter((entry) => shown.has(entry.accountId) && isUnavailable(entry))
+    .filter((entry) => shown.has(entry.accountId) && isGone(entry))
     .map((entry) => ({
       accountId: entry.accountId,
       workspaceId: entry.workspaceId,
@@ -326,3 +346,70 @@ export const unavailableRowsOf = (
       clientMessageId: entry.clientMessageId,
       text: entry.text,
     }));
+
+/**
+ * What `Messages` remembers of tokens the server answered 401 for, beyond
+ * the refused tokens themselves (`refusedTokens` in `messageLists.ts`),
+ * which nothing uses again by itself. Kept per token, so two accounts
+ * refused at once never mix:
+ *
+ * - `beingChecked`: refused tokens seen leaving `signed-in` since (that is
+ *   `Accounts` checking them with the server). Once one is `signed-in`
+ *   again, the server confirmed it, and it may send by itself again.
+ * - `resumed`: the tokens that went on by themselves so once.
+ * - `doubted`: of those, the ones refused again since: the server
+ *   disagrees with itself, so only the person's actions send with them
+ *   (and ask `Accounts` to check), or it would loop.
+ */
+export interface TokenDoubts {
+  readonly beingChecked: ReadonlySet<string>;
+  readonly resumed: ReadonlySet<string>;
+  readonly doubted: ReadonlySet<string>;
+}
+
+export const noTokenDoubts: TokenDoubts = {
+  beingChecked: new Set(),
+  resumed: new Set(),
+  doubted: new Set(),
+};
+
+/**
+ * After the accounts changed: each of the `refused` tokens that is not
+ * among the signed-in sessions' tokens (`signedIn`) is being checked;
+ * one being checked that is back among them was confirmed, and goes on
+ * by itself, once (`confirmed`, for `confirmToken`). A token that is not
+ * refused any more is not being checked either.
+ */
+export const followRefusals = (
+  doubts: TokenDoubts,
+  refused: ReadonlySet<string>,
+  signedIn: ReadonlySet<string>,
+): { readonly doubts: TokenDoubts; readonly confirmed: ReadonlyArray<string> } => {
+  const beingChecked = new Set<string>();
+  const resumed = new Set(doubts.resumed);
+  const confirmed: Array<string> = [];
+  for (const token of refused) {
+    if (!signedIn.has(token)) {
+      beingChecked.add(token);
+    } else if (doubts.beingChecked.has(token) && !resumed.has(token)) {
+      resumed.add(token);
+      confirmed.push(token);
+    }
+  }
+  return { doubts: { beingChecked, resumed, doubted: doubts.doubted }, confirmed };
+};
+
+/**
+ * A send with `token` was answered 401. Returns whether the token is
+ * doubted now: it went on by itself once after `Accounts` confirmed it,
+ * and the server refuses it again.
+ */
+export const refusedOnSend = (
+  doubts: TokenDoubts,
+  token: string,
+): { readonly doubts: TokenDoubts; readonly doubted: boolean } => {
+  if (!doubts.resumed.has(token)) {
+    return { doubts, doubted: false };
+  }
+  return { doubts: { ...doubts, doubted: new Set(doubts.doubted).add(token) }, doubted: true };
+};

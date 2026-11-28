@@ -143,7 +143,7 @@ export {
   OlderMessagesStatus,
   SendQueueStatus,
   QueueFullView,
-  UnavailableUnsentView,
+  GoneUnsentView,
   UnsentCount,
   UnsentMessageStatus,
   UnsentMessageView,
