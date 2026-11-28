@@ -7,6 +7,7 @@ import { type MessageLimiter, readClientMessage } from "./clientMessages.ts";
 import {
   connectionHeader,
   decodeConnectRequest,
+  endedSessionKeyPrefix,
   memberKeyPrefix,
   removalKeyPrefix,
   type RoomCheck,
@@ -44,10 +45,11 @@ import {
  * - each WebSocket's attachment: the connection (`RoomConnection`);
  * - the room's own storage: one routing note per connected person, under
  *   `memberKey`, since a channel list outgrows the attachment's 2,048
- *   bytes, and recent removals under `removalKey`. A note is deleted when
- *   its person's last connection closes, a removal when the alarm forgets
- *   it, and notes without a connection are dropped on construction
- *   (`rebuildRoom`).
+ *   bytes, recent removals under `removalKey`, and sessions that signed
+ *   out recently under `endedSessionKey`. A note is deleted when its
+ *   person's last connection closes, a removal or an ended session when
+ *   the alarm forgets it, and notes without a connection are dropped on
+ *   construction (`rebuildRoom`).
  *
  * The rate limits live in memory only; hibernation just resets them. So
  * does `sweptAt`, the time of the last sweep for silent connections: each
@@ -99,11 +101,12 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
         new WebSocketRequestResponsePair(livePing, livePong),
       );
 
-      // Rebuild the state from the attachments and the stored notes and
-      // removals. Storage values are decoded by `rebuildRoom`, not trusted.
+      // Rebuild the state from the attachments and the stored notes,
+      // removals and ended sessions. Storage values are decoded by `rebuildRoom`, not trusted.
       const stored = new Map<string, unknown>([
         ...(yield* roomState.storage.list({ prefix: memberKeyPrefix })),
         ...(yield* roomState.storage.list({ prefix: removalKeyPrefix })),
+        ...(yield* roomState.storage.list({ prefix: endedSessionKeyPrefix })),
       ]);
       const openSockets = yield* roomState.getWebSockets();
       const attachments: Array<RoomConnection | undefined> = [];

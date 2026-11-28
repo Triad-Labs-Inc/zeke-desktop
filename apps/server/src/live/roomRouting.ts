@@ -11,8 +11,11 @@ import {
 } from "@zeke/shared";
 import { Option, Predicate } from "effect";
 import {
+  decodeStoredEndedSession,
   decodeStoredMember,
   decodeStoredRemoval,
+  endedSessionKey,
+  endedSessionKeyPrefix,
   memberKey,
   memberKeyPrefix,
   removalKey,
@@ -20,12 +23,13 @@ import {
   type RoomCheck,
   type RoomCommand,
   type RoomConnection,
+  type RoomEndedSession,
   type RoomMember,
   type RoomNotesRead,
   type RoomRemoval,
 } from "./roomProtocol.ts";
 
-export type { RoomConnection, RoomMember, RoomRemoval } from "./roomProtocol.ts";
+export type { RoomConnection, RoomEndedSession, RoomMember, RoomRemoval } from "./roomProtocol.ts";
 
 /**
  * The rules of a workspace's room, as pure functions: plain values in,
@@ -93,7 +97,11 @@ export type { RoomConnection, RoomMember, RoomRemoval } from "./roomProtocol.ts"
  *   themselves). A person's presence comes from all of their connections
  *   the room holds, one past its deadline included: that is what the
  *   others were told last, and closing it tells them anew. Someone a
- *   viewer may no longer see is `hidden` to them, not `offline`.
+ *   viewer may no longer see is `hidden` to them, not `offline`, and a
+ *   guest is told `hidden` for anyone who goes offline too, so a guest's
+ *   dots never depend on when they connected. Every passed check sends the
+ *   checked connections a fresh `Hello` (see {@link check}), so a presence
+ *   notice lost while the socket stays open is put right by then.
  *
  * Every function delivers only to a connection that is still live (see
  * {@link closingDue}), so a connection past its deadline hears nothing even
@@ -113,12 +121,15 @@ export interface RoomState {
   readonly members: ReadonlyMap<string, RoomMember>;
   /** Recent removals, by user id, until their `forgetAt`. */
   readonly removals: ReadonlyMap<string, RoomRemoval>;
+  /** Sessions that signed out recently, by session id, until their `forgetAt`. */
+  readonly endedSessions: ReadonlyMap<string, RoomEndedSession>;
 }
 
 export const emptyRoom: RoomState = {
   connections: new Map(),
   members: new Map(),
   removals: new Map(),
+  endedSessions: new Map(),
 };
 
 /** A notice to send on one connection. */
@@ -227,7 +238,7 @@ export const silentConnections = (
 /**
  * When the room must next look at its state: the earliest guest end date,
  * session expiry or check deadline of any connection, time to forget a
- * removal, or, while it holds a connection, {@link sweepIntervalMilliseconds}
+ * removal or an ended session, or, while it holds a connection, {@link sweepIntervalMilliseconds}
  * after its last sweep for silent connections (`sweptAt`); `undefined` when
  * there is none. The room sets its alarm to it.
  */
@@ -249,6 +260,9 @@ export const nextAlarmAt = (state: RoomState, sweptAt: number): number | undefin
   }
   for (const removal of state.removals.values()) {
     consider(removal.forgetAt);
+  }
+  for (const ended of state.endedSessions.values()) {
+    consider(ended.forgetAt);
   }
   return earliest;
 };
@@ -326,7 +340,7 @@ const presenceSeen = (
  * Each connection live in `after` that was there `before` (a new one gets
  * `Hello` instead) hears about each of `people` whose presence it may see
  * changed: `offline` when they have no connection left, `hidden` when it
- * may no longer see them.
+ * may no longer see them, and `hidden` rather than `offline` for a guest.
  *
  * A person whose note changed may also see others differently now (a
  * guest added to a channel): their own connections compare everyone. So
@@ -365,9 +379,14 @@ const presenceChanges = (
       const is = presenceSeen(after, presenceAfter, member, subjectId);
       if (was !== is) {
         // A note is kept only while its person has a connection: with a
-        // note and nothing seen, the viewer may not see them.
+        // note and nothing seen, the viewer may not see them. A guest is
+        // never told `offline`: a guest who connected later would not have
+        // heard it (`Hello` names only people with a connection), and could
+        // not be told `hidden` once they stop sharing a channel with someone
+        // who has no connection. So a guest sees dots only for people who
+        // are connected.
         const presence: LivePresenceChange =
-          is ?? (after.members.has(subjectId) ? "hidden" : "offline");
+          is ?? (after.members.has(subjectId) || member.role === "guest" ? "hidden" : "offline");
         deliveries.push({
           connectionId: connection.connectionId,
           notice: { _tag: "Presence", userId: subjectId, presence },
@@ -389,7 +408,7 @@ const withoutConnections = (state: RoomState, closings: ReadonlyArray<Closing>):
   );
   const connectedUsers = new Set([...connections.values()].map((connection) => connection.userId));
   const members = new Map([...state.members].filter(([userId]) => connectedUsers.has(userId)));
-  return { connections, members, removals: state.removals };
+  return { ...state, connections, members };
 };
 
 /** The people whose connections `closings` names. */
@@ -433,13 +452,36 @@ const readBeforeRemoval = (state: RoomState, note: RoomMember) => {
 const newerNote = (held: RoomMember | undefined, note: RoomMember) =>
   held !== undefined && held.readAtMicros > note.readAtMicros ? held : note;
 
+/** The `Hello` for a connection of `viewer` in `state`: everyone they may see who has a connection. */
+const helloFor = (state: RoomState, viewer: RoomMember): LiveNotice => {
+  const presence = presenceOf(state);
+  const people: Array<LivePersonPresence> = [...state.members.keys()].flatMap((userId) => {
+    const seen = presenceSeen(state, presence, viewer, userId);
+    return seen === undefined ? [] : [{ userId, presence: seen }];
+  });
+  return { _tag: "Hello", protocolVersion: liveProtocolVersion, people };
+};
+
+/** The closes for every connection opened with `sessionId`, which signed out. */
+const sessionClosings = (state: RoomState, sessionId: string): Array<Closing> =>
+  [...state.connections.values()]
+    .filter((connection) => connection.sessionId === sessionId)
+    .map((connection) => ({
+      connectionId: connection.connectionId,
+      code: liveCloseCodes.sessionEnded,
+      reason: closeReasons.sessionEnded,
+    }));
+
 /**
  * A connection opens, with the person's note as the Worker read it. It
  * gets `Hello` with everyone it may see; the others hear that the person
  * came online.
  *
  * A note read at or before the person's access ended (a removal the room
- * still remembers) closes the connection at once with `checkAgain`.
+ * still remembers) closes the connection at once with `checkAgain`. A
+ * session that signed out (one the room still remembers) closes it at once
+ * with `sessionEnded`: the Worker checked the session before the sign-out,
+ * and its upgrade arrived after.
  *
  * Past {@link maxConnectionsPerPerson}, one of the person's other
  * connections is closed with `tooManyConnections`, which the app does not
@@ -456,6 +498,19 @@ export const connect = (
   now: number,
 ): RoomOutcome => {
   const { connection } = input;
+  if (state.endedSessions.has(connection.sessionId)) {
+    return {
+      state,
+      deliveries: [],
+      closings: [
+        {
+          connectionId: connection.connectionId,
+          code: liveCloseCodes.sessionEnded,
+          reason: closeReasons.sessionEnded,
+        },
+      ],
+    };
+  }
   if (readBeforeRemoval(state, input.member)) {
     return {
       state,
@@ -487,22 +542,14 @@ export const connect = (
     }));
   const withRoom = withoutConnections(state, evicted);
   const after: RoomState = {
+    ...state,
     connections: new Map(withRoom.connections).set(connection.connectionId, connection),
     members: note === held ? state.members : new Map(state.members).set(note.userId, note),
-    removals: state.removals,
   };
-  const presence = presenceOf(after);
-  const people: Array<LivePersonPresence> = [...after.members.keys()].flatMap((userId) => {
-    const seen = presenceSeen(after, presence, note, userId);
-    return seen === undefined ? [] : [{ userId, presence: seen }];
-  });
   return {
     state: after,
     deliveries: [
-      {
-        connectionId: connection.connectionId,
-        notice: { _tag: "Hello", protocolVersion: liveProtocolVersion, people },
-      },
+      { connectionId: connection.connectionId, notice: helloFor(after, note) },
       ...presenceChanges(state, after, now, [connection.userId]),
     ],
     closings: evicted,
@@ -539,8 +586,8 @@ export const closeConnection = (state: RoomState, closing: Closing, now: number)
 /**
  * Connections past their guest end date, session expiry or check deadline
  * at `now`, and connections silent for too long ({@link silentConnections},
- * with `lastPingAt`), are closed, and removals past their time are
- * forgotten.
+ * with `lastPingAt`), are closed, and removals and ended sessions past
+ * their time are forgotten.
  */
 export const expire = (
   state: RoomState,
@@ -558,11 +605,21 @@ export const expire = (
     ),
   ];
   const outcome = closings.length === 0 ? unchanged(state) : closeConnections(state, closings, now);
-  const kept = [...outcome.state.removals].filter(([, removal]) => removal.forgetAt > now);
-  if (kept.length === outcome.state.removals.size) {
+  const { removals, endedSessions } = outcome.state;
+  const keptRemovals = [...removals].filter(([, removal]) => removal.forgetAt > now);
+  const keptSessions = [...endedSessions].filter(([, ended]) => ended.forgetAt > now);
+  if (keptRemovals.length === removals.size && keptSessions.length === endedSessions.size) {
     return outcome;
   }
-  return { ...outcome, state: { ...outcome.state, removals: new Map(kept) } };
+  return {
+    ...outcome,
+    state: {
+      ...outcome.state,
+      removals: keptRemovals.length === removals.size ? removals : new Map(keptRemovals),
+      endedSessions:
+        keptSessions.length === endedSessions.size ? endedSessions : new Map(keptSessions),
+    },
+  };
 };
 
 /**
@@ -579,9 +636,7 @@ const withNotes = (state: RoomState, notes: ReadonlyArray<RoomMember>): RoomStat
       members.set(note.userId, note);
     }
   }
-  return members === undefined
-    ? state
-    : { connections: state.connections, members, removals: state.removals };
+  return members === undefined ? state : { ...state, members };
 };
 
 /** A message was saved in a channel. */
@@ -725,6 +780,29 @@ const accessEnded = (
     (after) => deliverTo(after, now, { _tag: "MembersChanged" }, () => true),
   );
 
+/**
+ * A session signed out: its connections close, and the room remembers it
+ * until `liveCheckDeadlineSeconds` from now. The Worker checks a session
+ * before it calls the room, so an upgrade or a check it checked just before
+ * the sign-out can arrive after it; remembering the session refuses those
+ * ({@link connect}, {@link check}), where closing only what is open would
+ * let a late upgrade hear notices until its check deadline. As with a
+ * removal, a call is at most seconds late, so the deadline is plenty.
+ */
+const sessionEnded = (state: RoomState, sessionId: string, now: number): RoomOutcome => {
+  const outcome = closeConnections(state, sessionClosings(state, sessionId), now);
+  return {
+    ...outcome,
+    state: {
+      ...outcome.state,
+      endedSessions: new Map(outcome.state.endedSessions).set(sessionId, {
+        sessionId,
+        forgetAt: now + checkDeadlineMilliseconds,
+      }),
+    },
+  };
+};
+
 /** What the room does with a command from the Worker. */
 export const applyCommand = (state: RoomState, command: RoomCommand, now: number): RoomOutcome => {
   if (command.kind === "ChannelMessage") {
@@ -743,57 +821,93 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
   if (command.kind === "AccessEnded") {
     return accessEnded(state, command, now);
   }
-  return closeConnections(
-    state,
-    [...state.connections.values()]
-      .filter((connection) => connection.sessionId === command.sessionId)
-      .map((connection) => ({
-        connectionId: connection.connectionId,
-        code: liveCloseCodes.sessionEnded,
-        reason: closeReasons.sessionEnded,
-      })),
-    now,
-  );
+  return sessionEnded(state, command.sessionId, now);
 };
 
 /**
  * The check route read the person's note again: it replaces the one held
  * unless that one is newer, and every connection opened with the checked
- * session counts as checked at `now`, with the session's new expiry.
- * Nothing changes for a person with no connection here.
+ * session counts as checked at `now`, with the session's new expiry, and
+ * gets a fresh `Hello`. Nothing changes for a person with no connection
+ * here.
+ *
+ * The `Hello` is how a presence notice lost while the socket stays open is
+ * put right: the app replaces what it knew with it, as it does with the
+ * first one.
+ *
+ * A connection of the session already past a deadline is closed with
+ * `checkAgain`, not revived: it heard nothing while past it (see
+ * {@link closingDue}), so the app reconnects and reads everything again.
+ *
+ * A session that signed out (one the room still remembers) changes
+ * nothing, and any connection still open with it closes with
+ * `sessionEnded`: the Worker checked the session before the sign-out.
  */
 export const check = (state: RoomState, input: RoomCheck, now: number): RoomOutcome => {
+  if (state.endedSessions.has(input.sessionId)) {
+    return closeConnections(state, sessionClosings(state, input.sessionId), now);
+  }
   const { userId } = input.note;
   if (!state.members.has(userId)) {
     return unchanged(state);
   }
+  const checked = [...state.connections.values()].filter(
+    (connection) => connection.userId === userId && connection.sessionId === input.sessionId,
+  );
+  const late: Array<Closing> = checked
+    .filter((connection) => closingDue(state, connection, now) !== undefined)
+    .map((connection) => ({
+      connectionId: connection.connectionId,
+      code: liveCloseCodes.checkAgain,
+      reason: closeReasons.checkAgain,
+    }));
+  const lateIds = new Set(late.map((closing) => closing.connectionId));
+  const kept = checked.filter((connection) => !lateIds.has(connection.connectionId));
+  const withoutLate = withoutConnections(state, late);
   let connections: Map<string, RoomConnection> | undefined;
-  for (const connection of state.connections.values()) {
-    if (connection.userId === userId && connection.sessionId === input.sessionId) {
-      connections ??= new Map(state.connections);
-      connections.set(connection.connectionId, {
-        ...connection,
-        checkedAt: now,
-        sessionExpiresAt: input.sessionExpiresAt,
-      });
+  for (const connection of kept) {
+    connections ??= new Map(withoutLate.connections);
+    connections.set(connection.connectionId, {
+      ...connection,
+      checkedAt: now,
+      sessionExpiresAt: input.sessionExpiresAt,
+    });
+  }
+  const withChecks = connections === undefined ? withoutLate : { ...withoutLate, connections };
+  const after = withNotes(withChecks, [input.note]);
+  const note = after.members.get(userId);
+  const hellos: Array<Delivery> = [];
+  for (const { connectionId } of kept) {
+    // Only to a connection still live: the newer note may say the
+    // person's guest access ended, and the alarm closes it then.
+    const connection = after.connections.get(connectionId);
+    if (
+      note !== undefined &&
+      connection !== undefined &&
+      closingDue(after, connection, now) === undefined
+    ) {
+      hellos.push({ connectionId, notice: helloFor(after, note) });
     }
   }
-  const withChecks =
-    connections === undefined
-      ? state
-      : { connections, members: state.members, removals: state.removals };
-  const after = withNotes(withChecks, [input.note]);
-  return { state: after, deliveries: presenceChanges(state, after, now, [userId]), closings: [] };
+  return {
+    state: after,
+    // The `Hello` last: it is the whole picture, after any change.
+    deliveries: [...presenceChanges(state, after, now, [userId]), ...hellos],
+    closings: late,
+  };
 };
+
+/** What the room keeps in its storage. */
+type StoredValue = RoomMember | RoomRemoval | RoomEndedSession;
 
 /**
  * What `Room.ts` writes so a change of state survives hibernation: storage
- * entries to put (notes under `memberKey`, removals under `removalKey`)
- * and to delete, and the connections whose attachment to set.
+ * entries to put (notes under `memberKey`, removals under `removalKey`,
+ * ended sessions under `endedSessionKey`) and to delete, and the connections whose attachment to set.
  * {@link rebuildRoom} reads it all back.
  */
 export interface StateWrites {
-  readonly put: ReadonlyArray<{ readonly key: string; readonly value: RoomMember | RoomRemoval }>;
+  readonly put: ReadonlyArray<{ readonly key: string; readonly value: StoredValue }>;
   readonly delete: ReadonlyArray<string>;
   readonly attachments: ReadonlyArray<RoomConnection>;
 }
@@ -807,7 +921,7 @@ export const stateWrites = (before: RoomState, after: RoomState): StateWrites =>
   if (before === after) {
     return { put: [], delete: [], attachments: [] };
   }
-  const put: Array<{ readonly key: string; readonly value: RoomMember | RoomRemoval }> = [];
+  const put: Array<{ readonly key: string; readonly value: StoredValue }> = [];
   const deleted: Array<string> = [];
   for (const [userId, member] of after.members) {
     if (before.members.get(userId) !== member) {
@@ -829,6 +943,16 @@ export const stateWrites = (before: RoomState, after: RoomState): StateWrites =>
       deleted.push(removalKey(userId));
     }
   }
+  for (const [sessionId, ended] of after.endedSessions) {
+    if (before.endedSessions.get(sessionId) !== ended) {
+      put.push({ key: endedSessionKey(sessionId), value: ended });
+    }
+  }
+  for (const sessionId of before.endedSessions.keys()) {
+    if (!after.endedSessions.has(sessionId)) {
+      deleted.push(endedSessionKey(sessionId));
+    }
+  }
   const attachments = [...after.connections.values()].filter(
     (connection) => before.connections.get(connection.connectionId) !== connection,
   );
@@ -838,8 +962,9 @@ export const stateWrites = (before: RoomState, after: RoomState): StateWrites =>
 /**
  * The state a room rebuilds when it wakes from hibernation: from each
  * socket's attachment (in the order of `attachments`, `undefined` when it
- * cannot be read) and from what its storage holds under the member and
- * removal prefixes (values unchecked: they are decoded here).
+ * cannot be read) and from what its storage holds under the member,
+ * removal and ended session prefixes (values unchecked: they are decoded
+ * here).
  *
  * Answers the state, which sockets to close (by index: unreadable, or
  * their person's note is missing or unreadable, so the app reconnects and
@@ -856,6 +981,7 @@ export const rebuildRoom = (
 } => {
   const notes = new Map<string, RoomMember>();
   const removals = new Map<string, RoomRemoval>();
+  const endedSessions = new Map<string, RoomEndedSession>();
   const staleKeys: Array<string> = [];
   for (const [key, value] of stored) {
     if (key.startsWith(memberKeyPrefix)) {
@@ -869,6 +995,13 @@ export const rebuildRoom = (
       const removal = decodeStoredRemoval(value);
       if (Option.isSome(removal) && key === removalKey(removal.value.userId)) {
         removals.set(removal.value.userId, removal.value);
+      } else {
+        staleKeys.push(key);
+      }
+    } else if (key.startsWith(endedSessionKeyPrefix)) {
+      const ended = decodeStoredEndedSession(value);
+      if (Option.isSome(ended) && key === endedSessionKey(ended.value.sessionId)) {
+        endedSessions.set(ended.value.sessionId, ended.value);
       } else {
         staleKeys.push(key);
       }
@@ -892,7 +1025,11 @@ export const rebuildRoom = (
       staleKeys.push(memberKey(userId));
     }
   }
-  return { state: { connections, members, removals }, socketsToClose, staleKeys };
+  return {
+    state: { connections, members, removals, endedSessions },
+    socketsToClose,
+    staleKeys,
+  };
 };
 
 /**
@@ -925,12 +1062,11 @@ export const receive = (
     }
     return {
       state: {
+        ...state,
         connections: new Map(state.connections).set(connection.connectionId, {
           ...connection,
           viewing: message.channelId,
         }),
-        members: state.members,
-        removals: state.removals,
       },
       deliveries: [],
       closings: [],
@@ -966,12 +1102,11 @@ export const receive = (
     return unchanged(state);
   }
   const after: RoomState = {
+    ...state,
     connections: new Map(state.connections).set(connection.connectionId, {
       ...connection,
       presence,
     }),
-    members: state.members,
-    removals: state.removals,
   };
   return {
     state: after,

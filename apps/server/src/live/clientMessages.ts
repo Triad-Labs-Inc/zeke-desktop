@@ -3,6 +3,7 @@ import {
   liveClientMessageLimit,
   liveClientMessageMaxBytes,
   liveClientMessageWindowSeconds,
+  liveStateChangeIntervalSeconds,
   liveTypingExpirySeconds,
   readLiveClientMessage,
 } from "@zeke/shared";
@@ -22,6 +23,10 @@ export interface MessageLimiter {
   readonly messagesInWindow: number;
   /** The typing the room forwarded recently, per channel. */
   readonly typing: ReadonlyMap<string, ForwardedTyping>;
+  /** When the room last took an `Active` or `Away` from the connection. */
+  readonly presenceTakenAt: number;
+  /** When the room last took a `Viewing` from the connection. */
+  readonly viewingTakenAt: number;
 }
 
 /** What the room last forwarded of one connection's typing in one channel. */
@@ -50,6 +55,27 @@ const typingMemoryMilliseconds = Math.max(
 const messageWindowMilliseconds = liveClientMessageWindowSeconds * 1000;
 
 /**
+ * The shortest time between two `Active` or `Away` the room takes from one
+ * connection, and between two `Viewing`. Each `Active` or `Away` sends a
+ * notice to every connection and writes an attachment, and each `Viewing`
+ * writes one, so the message limit alone would let one app make the room
+ * do that dozens of times in seconds. The others are ignored: the app
+ * sends its current state again once the interval has passed (see
+ * `liveStateChangeIntervalSeconds`), so the room ends up right without
+ * holding anything back itself.
+ */
+export const stateChangeIntervalMilliseconds = liveStateChangeIntervalSeconds * 1000;
+
+/** A limiter for a connection that has sent nothing yet. */
+const freshLimiter = (now: number): MessageLimiter => ({
+  windowStartedAt: now,
+  messagesInWindow: 0,
+  typing: new Map(),
+  presenceTakenAt: Number.NEGATIVE_INFINITY,
+  viewingTakenAt: Number.NEGATIVE_INFINITY,
+});
+
+/**
  * Counts one message against the limit of `liveClientMessageLimit` per
  * `liveClientMessageWindowSeconds`. `allowed: false` means close the
  * connection.
@@ -58,10 +84,11 @@ export const admitMessage = (
   limiter: MessageLimiter | undefined,
   now: number,
 ): { readonly limiter: MessageLimiter; readonly allowed: boolean } => {
-  const fresh = limiter === undefined || now - limiter.windowStartedAt >= messageWindowMilliseconds;
-  const next: MessageLimiter = fresh
-    ? { windowStartedAt: now, messagesInWindow: 1, typing: limiter?.typing ?? new Map() }
-    : { ...limiter, messagesInWindow: limiter.messagesInWindow + 1 };
+  const held = limiter ?? freshLimiter(now);
+  const next: MessageLimiter =
+    now - held.windowStartedAt >= messageWindowMilliseconds
+      ? { ...held, windowStartedAt: now, messagesInWindow: 1 }
+      : { ...held, messagesInWindow: held.messagesInWindow + 1 };
   return { limiter: next, allowed: next.messagesInWindow <= liveClientMessageLimit };
 };
 
@@ -96,9 +123,30 @@ export const admitTyping = (
 };
 
 /**
+ * Whether a state change (`Active` or `Away`, or `Viewing`) may be taken:
+ * at most one of each per {@link stateChangeIntervalMilliseconds}.
+ */
+const admitStateChange = (
+  limiter: MessageLimiter,
+  message: LiveClientMessage,
+  now: number,
+): { readonly limiter: MessageLimiter; readonly allowed: boolean } => {
+  if (Predicate.isTagged(message, "Viewing")) {
+    return now - limiter.viewingTakenAt < stateChangeIntervalMilliseconds
+      ? { limiter, allowed: false }
+      : { limiter: { ...limiter, viewingTakenAt: now }, allowed: true };
+  }
+  return now - limiter.presenceTakenAt < stateChangeIntervalMilliseconds
+    ? { limiter, allowed: false }
+    : { limiter: { ...limiter, presenceTakenAt: now }, allowed: true };
+};
+
+/**
  * What the room does with one raw message from an app: `close` the
  * connection (too many messages, binary, too long, or not JSON), `ignore`
- * it (JSON it does not know, such as a newer app's kind), or `receive` it
+ * it (JSON it does not know, such as a newer app's kind, or a state change
+ * sooner than {@link stateChangeIntervalMilliseconds} after the last one
+ * of its kind), or `receive` it
  * (see `receive` in `roomRouting.ts`). The limiter counts every message.
  * `typingAllowed` says whether the rate limit lets a typing message
  * through.
@@ -128,9 +176,12 @@ export const readClientMessage = (
     return { limiter: admitted.limiter, verdict: { kind: "ignore" } };
   }
   if (!Predicate.isTagged(read, "Typing")) {
+    const change = admitStateChange(admitted.limiter, read, now);
     return {
-      limiter: admitted.limiter,
-      verdict: { kind: "receive", message: read, typingAllowed: false },
+      limiter: change.limiter,
+      verdict: change.allowed
+        ? { kind: "receive", message: read, typingAllowed: false }
+        : { kind: "ignore" },
     };
   }
   const typing = admitTyping(admitted.limiter, read, now);

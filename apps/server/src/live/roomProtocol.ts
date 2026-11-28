@@ -81,6 +81,20 @@ export const RoomRemoval = Schema.Struct({
 
 export type RoomRemoval = typeof RoomRemoval.Type;
 
+/**
+ * A session that signed out, remembered for a while (see `roomRouting.ts`):
+ * the Worker may have checked an upgrade or a check with it just before the
+ * sign-out, and that call can reach the room after the sign-out did. The
+ * room forgets it at `forgetAt` (the room's clock, epoch milliseconds).
+ * Stored under {@link endedSessionKey}.
+ */
+export const RoomEndedSession = Schema.Struct({
+  sessionId: Schema.String,
+  forgetAt: Schema.Finite,
+});
+
+export type RoomEndedSession = typeof RoomEndedSession.Type;
+
 /** Where a person's routing note is stored in the room. */
 export const memberKey = (userId: string) => `member:${userId}`;
 export const memberKeyPrefix = "member:";
@@ -88,6 +102,10 @@ export const memberKeyPrefix = "member:";
 /** Where a person's removal is stored in the room. */
 export const removalKey = (userId: string) => `removed:${userId}`;
 export const removalKeyPrefix = "removed:";
+
+/** Where a session that signed out is stored in the room. */
+export const endedSessionKey = (sessionId: string) => `session-ended:${sessionId}`;
+export const endedSessionKeyPrefix = "session-ended:";
 
 /** Who is connecting: their note, read from Postgres by the Worker, and their session. */
 export const RoomConnectRequest = Schema.Struct({
@@ -107,6 +125,8 @@ export const encodeConnectRequest = Schema.encodeSync(Schema.fromJsonString(Room
 export const decodeStoredMember = Schema.decodeUnknownOption(RoomMember);
 
 export const decodeStoredRemoval = Schema.decodeUnknownOption(RoomRemoval);
+
+export const decodeStoredEndedSession = Schema.decodeUnknownOption(RoomEndedSession);
 
 /**
  * One read of routing notes the Worker made after a write: when it was
@@ -139,7 +159,8 @@ export interface RoomNotesRead {
  * - `AccessEnded`: these people left or were removed, and the Worker could
  *   not read their notes again to know when: close all their connections
  *   and tell everyone else the members changed.
- * - `SessionEnded`: this session signed out: close its connections.
+ * - `SessionEnded`: this session signed out: close its connections, and
+ *   refuse a connect or a check with it for a while.
  */
 export type RoomCommand =
   | {

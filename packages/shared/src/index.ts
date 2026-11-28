@@ -71,6 +71,7 @@ export {
   liveProtocolVersion,
   liveSocketPath,
   liveSocketUrl,
+  liveStateChangeIntervalSeconds,
   liveTypingExpirySeconds,
   liveTypingRepeatSeconds,
   readLiveClientMessage,

@@ -4,6 +4,7 @@ import { Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { IpcChannel } from "../src/ipc.ts";
 import { makeLiveIpcHandlers } from "../src/main/live/liveIpc.ts";
+import { stateChangeGapMillis } from "../src/main/live/ownSignals.ts";
 import { ada, grace, makeWorld, sealForTest, settle, waitForView } from "./accountsFakes.ts";
 import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
 import {
@@ -121,6 +122,9 @@ describe("Live IPC handlers", () => {
           yield* settle;
           yield* handlers[IpcChannel.reportLiveUse](undefined);
           yield* handlers[IpcChannel.refreshLive](undefined);
+          // `Active` right after `Away` waits out the room's interval.
+          yield* TestClock.adjust(stateChangeGapMillis);
+          yield* settle;
         }),
       );
       assert.deepStrictEqual(clientMessagesOn(liveWorld.room.sockets[0]), [

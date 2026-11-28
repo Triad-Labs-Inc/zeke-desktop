@@ -55,7 +55,10 @@ import {
  * 6. With at least 90 idle seconds, a new connection makes the room sweep,
  *    and the sleeping socket, silent past three heartbeats, closes with
  *    4002; the pinging ones stay open.
- * 7. A check succeeds, and removing Linus closes his socket with 4001.
+ * 7. A check succeeds and sends Linus's socket a fresh `Hello`. Grace says
+ *    `Away` and at once `Active`: the others hear she is away, and the
+ *    `Active` is ignored (the room's interval for state changes).
+ * 8. Removing Linus closes his socket with 4001.
  *
  * The users and sessions are made as the tests make them, through Better
  * Auth's internal adapter on the local Postgres (`test/testBetterAuth.ts`):
@@ -307,6 +310,22 @@ const main = async () => {
 
     await call(linus, "POST", liveCheckPath(workspace.id), Schema.Unknown);
     log("PASS Linus's check answered 200");
+    await expectNotice(l, "Hello after the check", (notice) => Predicate.isTagged(notice, "Hello"));
+
+    const isGracePresence = (presence: string) => (notice: LiveNotice) =>
+      Predicate.isTagged(notice, "Presence") &&
+      notice.userId === grace.user.id &&
+      notice.presence === presence;
+    // Ada heard Grace come online when Grace connected; forget that one.
+    a.notices.splice(0, a.notices.length);
+    g.socket.send(writeLiveClientMessage({ _tag: "Away" }));
+    g.socket.send(writeLiveClientMessage({ _tag: "Active" }));
+    await expectNotice(a, "Presence(Grace away)", isGracePresence("away"));
+    await expectNoNotice(
+      a,
+      "Presence(Grace online) within the interval",
+      isGracePresence("online"),
+    );
 
     await call(ada, "DELETE", workspaceMemberPath(workspace.id, linus.user.id), Schema.Unknown);
     // The close frame reaches the client at once (its readyState turns

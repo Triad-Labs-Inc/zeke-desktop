@@ -254,6 +254,32 @@ describe("The window's view", () => {
     });
   });
 
+  it("shows a guest dots only for people who are connected, never offline", () => {
+    const withOffline: LiveConnection = {
+      ...open,
+      presence: new Map([
+        ["grace", "online"],
+        ["linus", "offline"],
+      ]),
+    };
+    expect(
+      liveForView(withOffline, { isGuest: true, channelOnScreen: undefined })?.presence,
+    ).toEqual([{ userId: "grace", presence: "online" }]);
+    expect(
+      liveForView(withOffline, { isGuest: false, channelOnScreen: undefined })?.presence,
+    ).toEqual([
+      { userId: "grace", presence: "online" },
+      { userId: "linus", presence: "offline" },
+    ]);
+  });
+
+  it("never says reconnecting for a stopped connection: nothing is trying", () => {
+    const stopped = { ...connectionDown(open, "stopped"), downForLong: true };
+    expect(liveForView(stopped, { isGuest: false, channelOnScreen: general })?.connection).toBe(
+      "connecting",
+    );
+  });
+
   it("forgets presence and typing when the connection drops, and says reconnecting only after the grace", () => {
     const down = connectionDown(open, "waiting");
     expect(liveForView(down, { isGuest: false, channelOnScreen: general })).toEqual({

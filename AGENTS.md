@@ -469,7 +469,18 @@ touching either side.
   Worker strips credentials and any `x-zeke-*` header before forwarding the
   upgrade with the note (`live/roomProtocol.ts`).
 - Sign-out (`handleRequest.ts`) reads the session before Better Auth ends
-  it, then tells the person's rooms to close that session's sockets.
+  it, then tells the person's rooms to close that session's sockets. The
+  room remembers the ended session for `liveCheckDeadlineSeconds`, so an
+  upgrade or a check the Worker authenticated just before the sign-out is
+  refused when it arrives after.
+- Presence notices can be lost too: every passed `live/check` sends that
+  session's sockets a fresh `Hello`, which the app takes in place of what
+  it knew. A guest is told `hidden`, never `offline`.
+- `Active`, `Away` and `Viewing` fan out or write attachments, so the room
+  takes at most one of each kind per connection per
+  `liveStateChangeIntervalSeconds` and ignores the rest
+  (`clientMessages.ts`); the app sends them as state, re-sent once the
+  interval has passed (`ownSignals.ts`), so the room ends up right.
 
 ### Sign-in in the desktop app
 
@@ -693,9 +704,10 @@ and `Workspaces`; none of them depends on it. The traps:
   never by its key in a `FiberMap` from a forked effect: the key may
   already hold its replacement (`stopFiberOf`).
 - The app's heartbeat (`liveHeartbeatSeconds`) is also how the room tells
-  a live app from a sleeping one; and since a close the server starts can
-  reach Node's `close` event late, the app finds a dead socket by the
-  missing `pong`, not by waiting for `close`.
+  a live app from a sleeping one, so a ping goes out exactly every
+  heartbeat, the wait for its `pong` inside the interval; and since a
+  close the server starts can reach Node's `close` event late, the app
+  finds a dead socket by the missing `pong`, not by waiting for `close`.
 - Presence and typing are dropped whenever the socket is down, and a
   person the room says is `hidden` is forgotten: no dot rather than a
   stale or a leaking one. Typing is never stored or logged.
@@ -796,7 +808,11 @@ screens only in jsdom. Nothing of it has run in a real Electron window:
 that Electron's global `WebSocket` accepts the `headers` option (Node's
 undici does; Electron 45 bundles Node 24), the reconnects after a laptop
 sleeps, and the whole flow against `pnpm alchemy dev` between two
-computers are for a maintainer to confirm on a Mac.
+computers are for a maintainer to confirm on a Mac. Also to confirm
+there: macOS App Nap may delay the timers of an app whose window is
+hidden, and a heartbeat delayed past three intervals would make the
+room's silence sweep close a healthy app (it reconnects, but shows as
+offline meanwhile).
 
 `Messages` has run only with a fake server and fakes for Electron: the
 messages against a real server in a real Electron window, and links

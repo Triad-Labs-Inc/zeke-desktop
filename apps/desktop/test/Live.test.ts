@@ -5,6 +5,7 @@ import { TestClock } from "effect/testing";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Channels, notices as channelNotices } from "../src/main/channels/Channels.ts";
 import { Live } from "../src/main/live/Live.ts";
+import { stateChangeGapMillis } from "../src/main/live/ownSignals.ts";
 import type { Members } from "../src/main/members/Members.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
@@ -437,6 +438,26 @@ describe("Losing the connection", () => {
     }),
   );
 
+  it.effect("pings every thirty seconds exactly, the wait for the pong included", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          const [first] = room.openSockets(engine);
+          const pings = () => (first?.sent ?? []).filter((text) => text === "ping").length;
+          yield* advance(30_000);
+          assert.strictEqual(pings(), 1);
+          yield* advance(29_999);
+          assert.strictEqual(pings(), 1);
+          yield* advance(1);
+          assert.strictEqual(pings(), 2);
+          yield* advance(30_000);
+          assert.strictEqual(pings(), 3);
+        }),
+      );
+    }),
+  );
+
   it.effect("reconnects at once when the room's check deadline passed", () =>
     Effect.gen(function* () {
       const { world, liveWorld, room, engine } = adaWorld();
@@ -468,6 +489,8 @@ describe("Losing the connection", () => {
             // Not by itself, however long: two apps would push each other out.
             yield* advance(120_000);
             assert.lengthOf(room.openSockets(engine), 0);
+            // Nothing is trying, so the window never says "Reconnecting…".
+            assert.strictEqual((yield* live.view).workspace?.connection, "connecting");
             assert.lengthOf(
               room.sockets.filter((socket) => socket.url.includes(engine)),
               1,
@@ -659,6 +682,36 @@ describe("What the room says", () => {
       }),
   );
 
+  it.effect("replaces presence with a later Hello, so a lost offline or hidden heals", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      const healed = yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          const socket = room.openSockets(engine)[0];
+          socket?.notify({
+            _tag: "Hello",
+            protocolVersion: 1,
+            people: [{ userId: ada.id, presence: "online" }],
+          });
+          yield* waitForLive((view) => view.workspace?.presence?.length === 1);
+          // Grace and Alan come online; the notices that they went offline
+          // (Grace) and out of sight (Alan) are lost.
+          socket?.notify({ _tag: "Presence", userId: grace.id, presence: "online" });
+          socket?.notify({ _tag: "Presence", userId: "alan", presence: "away" });
+          yield* waitForLive((view) => view.workspace?.presence?.length === 3);
+          // The room's Hello after the next check.
+          socket?.notify({
+            _tag: "Hello",
+            protocolVersion: 1,
+            people: [{ userId: ada.id, presence: "away" }],
+          });
+          return yield* waitForLive((view) => view.workspace?.presence?.length === 1);
+        }),
+      );
+      assert.deepStrictEqual(healed.workspace?.presence, [{ userId: ada.id, presence: "away" }]);
+    }),
+  );
+
   it.effect("forgets someone the room says the person may no longer see", () =>
     Effect.gen(function* () {
       const { world, liveWorld, room, engine } = adaWorld();
@@ -838,6 +891,25 @@ describe("What the app tells the room", () => {
     }),
   );
 
+  it.effect("waits out the room's interval before saying Active right after Away", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine } = adaWorld();
+      const [early, late] = yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          yield* advance(300_000);
+          yield* advance(1000);
+          yield* live.reportUse;
+          yield* advance(stateChangeGapMillis - 1001);
+          const before = clientMessagesOn(room.openSockets(engine)[0]);
+          yield* advance(1);
+          return [before, clientMessagesOn(room.openSockets(engine)[0])] as const;
+        }),
+      );
+      assert.deepStrictEqual(early, [{ _tag: "Away" }]);
+      assert.deepStrictEqual(late, [{ _tag: "Away" }, { _tag: "Active" }]);
+    }),
+  );
+
   it.effect("says which public channel the person views without having joined it", () =>
     Effect.gen(function* () {
       const { world, liveWorld, room, engine, general, lounge } = adaWorld();
@@ -849,6 +921,11 @@ describe("What the app tells the room", () => {
           yield* advance(300);
           yield* channels.select(ada.id, engine, general.id);
           yield* advance(300);
+          // Within the room's interval after the first: it waits.
+          assert.deepStrictEqual(clientMessagesOn(room.openSockets(engine)[0]), [
+            { _tag: "Viewing", channelId: lounge.id },
+          ]);
+          yield* advance(stateChangeGapMillis);
           return room.openSockets(engine)[0];
         }),
       );

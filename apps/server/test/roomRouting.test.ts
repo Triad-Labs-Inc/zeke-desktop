@@ -357,9 +357,27 @@ describe("presence", () => {
     assert.deepStrictEqual(presenceSeenBy(outcome, "mary-1"), ["linus:hidden"]);
     // Non-guests still see him, unchanged.
     assert.deepStrictEqual(presenceSeenBy(outcome, "ada-1"), []);
-    // When someone Mary may still see disconnects, she hears offline.
+  });
+
+  it("never tells a guest offline: they hear hidden, as a guest connecting later would know nothing", () => {
     const left = disconnect(fullRoom(), "linus-1", now);
-    assert.deepStrictEqual(presenceSeenBy(left, "mary-1"), ["linus:offline"]);
+    assert.deepStrictEqual(presenceSeenBy(left, "mary-1"), ["linus:hidden"]);
+    // Non-guests still hear offline.
+    assert.deepStrictEqual(presenceSeenBy(left, "ada-1"), ["linus:offline"]);
+    // A guest connecting now hears nothing of Linus either: the same picture.
+    const later = connect(
+      disconnect(left.state, "mary-1", now).state,
+      { connection: connectionOf("mary", { connectionId: "mary-2" }), member: members.mary! },
+      now,
+    );
+    const hello = later.deliveries[0]?.notice;
+    assert.isTrue(Predicate.isTagged(hello, "Hello"));
+    if (Predicate.isTagged(hello, "Hello")) {
+      assert.deepStrictEqual(
+        hello.people.map((person) => person.userId),
+        ["mary"],
+      );
+    }
   });
 
   it("says offline when someone's last connection closes", () => {
@@ -383,7 +401,7 @@ describe("commands from the Worker", () => {
       "quinn-1",
     ]);
     assert.deepStrictEqual(presenceSeenBy(outcome, "ada-1"), ["linus:offline"]);
-    assert.deepStrictEqual(presenceSeenBy(outcome, "mary-1"), ["linus:offline"]);
+    assert.deepStrictEqual(presenceSeenBy(outcome, "mary-1"), ["linus:hidden"]);
     const later = applyCommand(outcome.state, message(general, true), now);
     assert.notInclude(recipients(later, "ChannelMessage"), "linus-1");
     assert.deepStrictEqual(typing(outcome.state, "linus", general).deliveries, []);
@@ -405,6 +423,78 @@ describe("commands from the Worker", () => {
     assert.isTrue(outcome.state.connections.has("ada-1"));
     // Ada is still online on her other connection.
     assert.deepStrictEqual(presenceSeenBy(outcome, "grace-1"), []);
+  });
+
+  it("refuses an upgrade that arrives after its session signed out", () => {
+    const signedOut = applyCommand(
+      fullRoom(),
+      { kind: "SessionEnded", sessionId: "ada-laptop" },
+      now,
+    ).state;
+    // The Worker checked the session before the sign-out; its upgrade comes after.
+    const late = connect(
+      signedOut,
+      {
+        connection: connectionOf("ada", { connectionId: "ada-2", sessionId: "ada-laptop" }),
+        member: members.ada!,
+      },
+      now + 1000,
+    );
+    assert.deepStrictEqual(late.closings, [
+      { connectionId: "ada-2", code: liveCloseCodes.sessionEnded, reason: "session ended" },
+    ]);
+    assert.deepStrictEqual(late.deliveries, []);
+    assert.strictEqual(late.state, signedOut);
+    // Another session of hers still connects.
+    const other = connect(
+      signedOut,
+      {
+        connection: connectionOf("ada", { connectionId: "ada-3", sessionId: "ada-phone" }),
+        member: members.ada!,
+      },
+      now + 1000,
+    );
+    assert.deepStrictEqual(other.closings, []);
+  });
+
+  it("ignores a check that arrives after its session signed out", () => {
+    // Grace has a second session open; her first signs out.
+    const withSecond = connect(
+      fullRoom(),
+      {
+        connection: connectionOf("grace", { connectionId: "grace-2", sessionId: "grace-phone" }),
+        member: members.grace!,
+      },
+      now,
+    ).state;
+    const signedOut = applyCommand(
+      withSecond,
+      { kind: "SessionEnded", sessionId: "grace-session" },
+      now,
+    ).state;
+    const late = check(signedOut, checkWith(newer("grace", [general])), now + 1000);
+    assert.strictEqual(late.state, signedOut);
+    assert.deepStrictEqual(late.deliveries, []);
+    assert.deepStrictEqual(late.closings, []);
+  });
+
+  it("forgets a session that signed out after the check deadline, by the alarm", () => {
+    const signedOut = applyCommand(
+      emptyRoom,
+      { kind: "SessionEnded", sessionId: "ada-session" },
+      now,
+    ).state;
+    assert.strictEqual(nextAlarmAt(signedOut, now), now + checkDeadline);
+    assert.strictEqual(expireAt(signedOut, now + checkDeadline - 1).state, signedOut);
+    const forgotten = expireAt(signedOut, now + checkDeadline).state;
+    assert.strictEqual(forgotten.endedSessions.size, 0);
+    assert.isUndefined(nextAlarmAt(forgotten, now));
+    const connected = connect(
+      forgotten,
+      { connection: connectionOf("ada"), member: members.ada! },
+      now + checkDeadline,
+    );
+    assert.deepStrictEqual(connected.closings, []);
   });
 
   it("takes newer notes for connected people only, and tells whom it names", () => {
@@ -512,6 +602,20 @@ describe("deadlines and the alarm", () => {
     assert.isUndefined(nextAlarmAt(emptyRoom, now));
   });
 
+  it("closes a connection already past its deadline with checkAgain, rather than reviving it", () => {
+    const late = now + checkDeadline;
+    const outcome = check(
+      fullRoom(),
+      { note: members.ada!, sessionId: "ada-session", sessionExpiresAt: now + 2 * day },
+      late,
+    );
+    assert.deepStrictEqual(outcome.closings, [
+      { connectionId: "ada-1", code: liveCloseCodes.checkAgain, reason: "check again" },
+    ]);
+    assert.isFalse(outcome.state.connections.has("ada-1"));
+    assert.deepStrictEqual(recipients(outcome, "Hello"), []);
+  });
+
   it("delivers nothing to a connection past its deadline, even before the alarm closes it", () => {
     const state = fullRoom();
     const late = now + checkDeadline;
@@ -576,6 +680,66 @@ describe("presence when a deadline closes a connection", () => {
     );
     assert.deepStrictEqual(presenceSeenBy(outcome, "ada-1"), ["grace:away"]);
     assert.deepStrictEqual(presenceSeenBy(outcome, "grace-2"), ["grace:away"]);
+  });
+});
+
+/** The people in the `Hello` that `connectionId` got from `outcome`, as "user:presence". */
+const helloSeenBy = (outcome: RoomOutcome, connectionId: string) =>
+  outcome.deliveries
+    .filter((delivery) => delivery.connectionId === connectionId)
+    .flatMap((delivery) =>
+      Predicate.isTagged(delivery.notice, "Hello")
+        ? delivery.notice.people.map((person) => `${person.userId}:${person.presence}`)
+        : [],
+    )
+    .toSorted();
+
+describe("a passed check", () => {
+  it("sends the checked session's connections a fresh Hello, and nobody else", () => {
+    const state = connect(
+      fullRoom(),
+      {
+        connection: connectionOf("ada", { connectionId: "ada-2", sessionId: "ada-laptop" }),
+        member: members.ada!,
+      },
+      now,
+    ).state;
+    const outcome = check(
+      state,
+      { note: members.ada!, sessionId: "ada-session", sessionExpiresAt: now + day },
+      now + 1000,
+    );
+    assert.deepStrictEqual(recipients(outcome, "Hello"), ["ada-1"]);
+    assert.deepStrictEqual(helloSeenBy(outcome, "ada-1"), [
+      "ada:online",
+      "grace:online",
+      "linus:online",
+      "mary:online",
+      "quinn:online",
+    ]);
+  });
+
+  it("puts right a missed offline: the Hello leaves out who has gone", () => {
+    // Grace's connection closes; say Ada's app never heard "grace:offline".
+    const state = disconnect(fullRoom(), "grace-1", now).state;
+    const outcome = check(
+      state,
+      { note: members.ada!, sessionId: "ada-session", sessionExpiresAt: now + day },
+      now + 1000,
+    );
+    assert.notInclude(helloSeenBy(outcome, "ada-1"), "grace:online");
+    assert.include(helloSeenBy(outcome, "ada-1"), "linus:online");
+  });
+
+  it("puts right a missed hidden: the Hello leaves out whom a guest may no longer see", () => {
+    // Linus leaves #guests; say Mary's app never heard "linus:hidden".
+    const state = applyCommand(fullRoom(), refreshed(newer("linus", [general])), now).state;
+    const outcome = check(
+      state,
+      { note: members.mary!, sessionId: "mary-session", sessionExpiresAt: now + day },
+      now + 1000,
+    );
+    assert.deepStrictEqual(helloSeenBy(outcome, "mary-1"), ["mary:online"]);
   });
 });
 
@@ -891,6 +1055,7 @@ describe("waking from hibernation", () => {
     const ada = connectionOf("ada");
     const grace = connectionOf("grace");
     const removal = { userId: "linus", readAtMicros, forgetAt: now + checkDeadline };
+    const ended = { sessionId: "ada-laptop", forgetAt: now + checkDeadline };
     const rebuilt = rebuildRoom(
       [ada, undefined, grace, connectionOf("quinn")],
       stored([
@@ -903,12 +1068,15 @@ describe("waking from hibernation", () => {
         ["member:someone", members.grace],
         ["removed:linus", removal],
         ["removed:broken", "not a removal"],
+        ["session-ended:ada-laptop", ended],
+        ["session-ended:other", ended],
       ]),
     );
     assert.deepStrictEqual([...rebuilt.state.connections.keys()], ["ada-1", "grace-1"]);
     assert.deepStrictEqual(rebuilt.state.members.get("ada"), members.ada);
     assert.deepStrictEqual([...rebuilt.state.members.keys()].toSorted(), ["ada", "grace"]);
     assert.deepStrictEqual(rebuilt.state.removals.get("linus"), removal);
+    assert.deepStrictEqual([...rebuilt.state.endedSessions.values()], [ended]);
     // The unreadable attachment, and Quinn, whose note is missing.
     assert.deepStrictEqual(rebuilt.socketsToClose, [1, 3]);
     assert.deepStrictEqual(rebuilt.staleKeys.toSorted(), [
@@ -916,6 +1084,7 @@ describe("waking from hibernation", () => {
       "member:mary",
       "member:someone",
       "removed:broken",
+      "session-ended:other",
     ]);
   });
 
@@ -1001,6 +1170,9 @@ describe("what survives hibernation", () => {
       (current) => applyCommand(current, refreshed(newer("grace", [general])), now).state,
       (current) => applyCommand(current, accessEndedAt(["linus"], readAtMicros + 1000), now).state,
       (current) => disconnect(current, "quinn-1", now).state,
+      (current) =>
+        applyCommand(current, { kind: "SessionEnded", sessionId: "mary-session" }, now).state,
+      (current) => expireAt(current, now + checkDeadline - 1).state,
     ];
     for (const step of steps) {
       const next = step(state);

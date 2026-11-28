@@ -15,8 +15,10 @@ import { LivePersonPresence } from "./Live.ts";
  * - `connected`: the connection is open.
  * - `connecting`: it is not open, for less than a short grace (the first
  *   connection, or a reconnect that is quick). The window shows nothing.
- * - `reconnecting`: it has not been open for longer than that grace. The
- *   window shows a quiet "Reconnecting…".
+ * - `reconnecting`: it has not been open for longer than that grace, and
+ *   the app is still trying. The window shows a quiet "Reconnecting…". A
+ *   connection the app stopped trying (the room closed it to make room for
+ *   another of the person's) is `connecting`, with no note.
  */
 export const LiveConnectionStatus = Schema.Literals(["connected", "connecting", "reconnecting"]);
 
@@ -48,7 +50,8 @@ export const WorkspaceLiveView = Schema.Struct({
    * connection is open for someone who is not a guest: the room tells them
    * about everyone with a connection. A guest hears only about the people
    * who share a channel with them, so for a guest someone missing is not
-   * known, and shows no dot.
+   * known, and shows no dot; a guest's `presence` never holds `offline`
+   * either, so a guest sees dots only for people who are connected.
    */
   othersOffline: Schema.Boolean,
   /** Who is typing in the channel on screen; `null` when no channel is. */

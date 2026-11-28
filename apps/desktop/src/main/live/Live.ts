@@ -275,11 +275,17 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
 
     /**
      * Marks the connection down with `status`, and starts the grace after
-     * which the window says "Reconnecting…", unless it runs already.
+     * which the window says "Reconnecting…", unless it runs already. A
+     * `stopped` connection starts none, and ends a running one: nothing
+     * tries to reconnect it, so "Reconnecting…" would never go away.
      */
     const markDown = (running: RunningConnection, status: Exclude<ConnectionStatus, "open">) =>
       Effect.gen(function* () {
         yield* updateConnection(running, (connection) => connectionDown(connection, status));
+        if (status === "stopped") {
+          yield* FiberMap.remove(downTimers, running.key);
+          return;
+        }
         // The grace belongs to the key, not the fiber: a connection
         // restarted meanwhile is still down.
         yield* FiberMap.run(
@@ -289,7 +295,11 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
             Effect.andThen(
               Ref.update(state, (current) => {
                 const connection = current.connections.get(running.key);
-                if (connection === undefined || connection.status === "open") {
+                if (
+                  connection === undefined ||
+                  connection.status === "open" ||
+                  connection.status === "stopped"
+                ) {
                   return current;
                 }
                 return {
@@ -377,6 +387,8 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const handleNotice = (running: RunningConnection, notice: LiveNotice) =>
       Effect.gen(function* () {
         if (Predicate.isTagged(notice, "Hello")) {
+          // Replaces what was known: the room sends one again after every
+          // passed check, so a `Presence` change lost meanwhile heals.
           yield* updateConnection(running, (connection) => ({
             ...connection,
             presence: presenceFromHello(notice),

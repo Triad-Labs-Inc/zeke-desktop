@@ -98,7 +98,8 @@ export function liveOf(
  * The dot to show for `userId`: their presence, or `undefined` for no dot.
  * No dot while the connection is down (never a stale one), and none for
  * someone the room did not tell about, unless it tells about everyone (see
- * `othersOffline`).
+ * `othersOffline`). So "Offline" shows only to someone who is not a guest:
+ * a guest sees dots only for people who are connected.
  */
 export function presenceOf(live: WorkspaceLive | undefined, userId: string): Presence | undefined {
   if (live === undefined || live.presence === null) {

@@ -96,17 +96,23 @@ const reactionToEnd = (end: OpenEnd): CloseReaction => {
  * arrives within `pongWithinMillis` after it. A sleeping laptop or a
  * dead network closes nothing, and a close the server starts can reach
  * the app late, so this is how the app notices.
+ *
+ * The wait for the answer is part of the interval, not added to it, so a
+ * ping goes out exactly every `heartbeatMillis`: the room counts its
+ * silence from the last ping (`heartbeatSilenceMilliseconds` in the
+ * server's `roomRouting.ts`).
  */
 const heartbeat = (socket: LiveSocketConnection, heard: Ref.Ref<number>): Effect.Effect<OpenEnd> =>
   Effect.gen(function* () {
+    yield* Effect.sleep(heartbeatMillis);
     for (;;) {
-      yield* Effect.sleep(heartbeatMillis);
       const pingedAt = yield* Clock.currentTimeMillis;
       yield* socket.send(livePing);
       yield* Effect.sleep(pongWithinMillis);
       if ((yield* Ref.get(heard)) < pingedAt) {
         return { kind: "lost" } as const;
       }
+      yield* Effect.sleep(heartbeatMillis - pongWithinMillis);
     }
   });
 

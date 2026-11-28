@@ -24,7 +24,11 @@ routes against recording rooms. Run it after changing anything in
   socket that never pinged with `4002` when it next sweeps (a new
   connection makes it sweep), and keeps the sockets that ping. With fewer,
   that step prints `SKIP`.
-- A check answers 200, and removing someone closes their socket with
+- A check answers 200 and sends the checked socket a fresh `Hello`.
+- An `Away` followed at once by an `Active` from one socket tells the
+  others only that the person is away: the room ignores a second state
+  change within `liveStateChangeIntervalSeconds`.
+- Removing someone closes their socket with
   `4001` and tells the others they went offline. The removal's notes are
   read and the room told in the Worker's background work, so this also
   proves that work runs after the route answered.

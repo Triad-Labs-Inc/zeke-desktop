@@ -1,10 +1,11 @@
 import {
   type LiveClientMessage,
   liveAwayAfterSeconds,
+  liveStateChangeIntervalSeconds,
   liveTypingRepeatSeconds,
   writeLiveClientMessage,
 } from "@zeke/shared";
-import { Clock, Effect, FiberHandle, Ref } from "effect";
+import { Clock, Effect, FiberHandle, FiberMap, Ref } from "effect";
 import { type ChannelKey, isSameChannel } from "../channels/channelLists.ts";
 import type { Channels } from "../channels/Channels.ts";
 import { connectionKey, viewingSettleMillis, withoutKey } from "./liveLists.ts";
@@ -15,7 +16,10 @@ import type { LiveSocketConnection } from "./LiveSocket.ts";
  * sockets: that they are typing (`Typing`), away or back (`Away`,
  * `Active`), and which public channel they view without having joined it
  * (`Viewing`). `Live` registers each socket here while it is open
- * (`opened`), and passes on what the window reports.
+ * (`opened`), and passes on what the window reports. Away and back, and
+ * the channel viewed, are sent as state: each socket hears the current
+ * one when it differs from what it last heard, at most once per
+ * `stateChangeGapMillis`.
  *
  * Nothing here is stored or logged: it lives as long as the sockets do.
  */
@@ -26,6 +30,22 @@ import type { LiveSocketConnection } from "./LiveSocket.ts";
  * must not exceed the room's message limit.
  */
 const typingRestartMillis = 1000;
+
+/**
+ * The shortest time between two `Away` or `Active`, and between two
+ * `Viewing`, on one socket: the room takes at most one of each per
+ * `liveStateChangeIntervalSeconds` and ignores the rest, and a second more
+ * keeps a message the network delayed from arriving too soon after the one
+ * before. A change that comes sooner goes out once the time has passed,
+ * as the state is then, so the room ends up right.
+ */
+export const stateChangeGapMillis = (liveStateChangeIntervalSeconds + 1) * 1000;
+
+/** The two kinds of state the app tells a room, each limited on its own. */
+type StateKind = "presence" | "viewing";
+
+/** Where one kind of state on the socket of `key` is kept, in maps by slot. */
+const stateSlot = (kind: StateKind, key: string) => `${kind} ${key}`;
 
 /** Sends `message` on `socket`. One the shared Schema refuses is a bug: it is logged, not sent. */
 const sendOn = (socket: LiveSocketConnection, message: LiveClientMessage) =>
@@ -49,16 +69,39 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
       readonly key: ChannelKey | undefined;
       readonly lastTrueAt: number;
     }>({ key: undefined, lastTrueAt: Number.NEGATIVE_INFINITY });
+    /**
+     * Whether each open socket last told the room the person is away. A
+     * socket missing here said nothing, which the room counts as active.
+     */
+    const awaySent = yield* Ref.make<ReadonlyMap<string, boolean>>(new Map());
+    /** When each kind of state last went out on each socket, by `stateSlot`. */
+    const stateSentAt = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+    /** A state change waiting for its socket's gap to pass, by `stateSlot`. */
+    const stateTimers = yield* FiberMap.make<string>();
     /** Whether the person has not used the app for `liveAwayAfterSeconds`. */
     const away = yield* Ref.make(false);
     const awayTimer = yield* FiberHandle.make();
     const viewingTimer = yield* FiberHandle.make();
 
-    const sendToEveryOpen = (message: LiveClientMessage) =>
+    /**
+     * Whether `kind` may go out on the socket of `key` now (at most once
+     * per `stateChangeGapMillis`); counts it as sent if so. If not, `sync`
+     * runs once the gap has passed, and sends the state as it is then.
+     */
+    const mayChangeState = (kind: StateKind, key: string, sync: Effect.Effect<void>) =>
       Effect.gen(function* () {
-        for (const socket of (yield* Ref.get(sockets)).values()) {
-          yield* sendOn(socket, message);
+        const slot = stateSlot(kind, key);
+        const now = yield* Clock.currentTimeMillis;
+        const sentAt = (yield* Ref.get(stateSentAt)).get(slot) ?? Number.NEGATIVE_INFINITY;
+        const wait = sentAt + stateChangeGapMillis - now;
+        if (wait <= 0) {
+          yield* Ref.update(stateSentAt, (current) => new Map(current).set(slot, now));
+          return true;
         }
+        yield* FiberMap.run(stateTimers, slot, Effect.sleep(wait).pipe(Effect.andThen(sync)), {
+          onlyIfMissing: true,
+        });
+        return false;
       });
 
     /** The public channel the person views without having joined it, if any, and where. */
@@ -77,13 +120,30 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
      * it last said. Only such a channel needs it: the room already sends
      * the notices of the channels the person is in.
      */
-    const syncViewing = Effect.gen(function* () {
+    const syncViewing: Effect.Effect<void> = Effect.gen(function* () {
       const wanted = yield* viewingWanted;
       for (const [key, socket] of yield* Ref.get(sockets)) {
         const channelId = wanted?.key === key ? wanted.channelId : null;
-        if (((yield* Ref.get(viewingSent)).get(key) ?? null) !== channelId) {
+        if (
+          ((yield* Ref.get(viewingSent)).get(key) ?? null) !== channelId &&
+          (yield* mayChangeState("viewing", key, syncViewing))
+        ) {
           yield* sendOn(socket, { _tag: "Viewing", channelId });
           yield* Ref.update(viewingSent, (current) => new Map(current).set(key, channelId));
+        }
+      }
+    });
+
+    /** Tells each open connection's room whether the person is away, when that changed since it last said. */
+    const syncPresence: Effect.Effect<void> = Effect.gen(function* () {
+      const isAway = yield* Ref.get(away);
+      for (const [key, socket] of yield* Ref.get(sockets)) {
+        if (
+          ((yield* Ref.get(awaySent)).get(key) ?? false) !== isAway &&
+          (yield* mayChangeState("presence", key, syncPresence))
+        ) {
+          yield* sendOn(socket, isAway ? { _tag: "Away" } : { _tag: "Active" });
+          yield* Ref.update(awaySent, (current) => new Map(current).set(key, isAway));
         }
       }
     });
@@ -118,20 +178,28 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
                   current.get(key) === socket ? withoutKey(current, key) : current,
                 ),
                 Ref.update(viewingSent, (current) => withoutKey(current, key)),
+                Ref.update(awaySent, (current) => withoutKey(current, key)),
+                // The next socket is a new connection, with a fresh limit in the room.
+                Ref.update(stateSentAt, (current) =>
+                  withoutKey(
+                    withoutKey(current, stateSlot("presence", key)),
+                    stateSlot("viewing", key),
+                  ),
+                ),
+                FiberMap.remove(stateTimers, stateSlot("presence", key)),
+                FiberMap.remove(stateTimers, stateSlot("viewing", key)),
               ],
               { discard: true },
             ),
         );
-        if (yield* Ref.get(away)) {
-          yield* sendOn(socket, { _tag: "Away" });
-        }
+        yield* syncPresence;
         yield* syncViewing;
       });
 
     const goAway = Effect.gen(function* () {
       const changed = yield* Ref.modify(away, (current) => [!current, true] as const);
       if (changed) {
-        yield* sendToEveryOpen({ _tag: "Away" });
+        yield* syncPresence;
       }
     });
 
@@ -143,7 +211,7 @@ export const makeOwnSignals = (channels: Channels["Service"]) =>
     const reportUse = Effect.gen(function* () {
       const wasAway = yield* Ref.getAndSet(away, false);
       if (wasAway) {
-        yield* sendToEveryOpen({ _tag: "Active" });
+        yield* syncPresence;
       }
       yield* restartAwayTimer;
     });

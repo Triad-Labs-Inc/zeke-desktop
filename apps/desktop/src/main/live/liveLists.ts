@@ -38,10 +38,16 @@ import type { SignedInSession } from "../accounts/Accounts.ts";
  *   `signed-in` and comes back, which would otherwise reconnect, be
  *   refused again, and loop when the server disagrees with itself. Only the
  *   window's refresh (when it gets focus) uses it again.
- * - Presence is what the room said last: the `Hello` snapshot, then each
- *   `Presence` change; someone the room says is `hidden` is forgotten. It
- *   is all forgotten whenever the connection drops, so the window never
- *   shows a stale dot.
+ * - Presence is what the room said last: the latest `Hello` snapshot,
+ *   which replaces everything known (the room sends one when the socket
+ *   opens and again after every passed check, so a lost change is put
+ *   right then), and each `Presence` change after it; someone the room
+ *   says is `hidden` is forgotten. It is all forgotten whenever the
+ *   connection drops, so the window never shows a stale dot. A guest sees
+ *   dots only for people who are connected: the room never tells a guest
+ *   `offline`, and `liveForView` leaves it out for a guest anyway.
+ * - A connection that is `stopped` never shows "Reconnecting…": nothing
+ *   is trying to reconnect it.
  * - Typing lasts `liveTypingExpirySeconds` after the last `typing: true`,
  *   until `typing: false`, or until a message from that person lands after
  *   it started. It is never stored anywhere else, nor logged.
@@ -113,6 +119,7 @@ export const heartbeatMillis = liveHeartbeatSeconds * 1000;
 /**
  * How long the app waits for anything after a `ping` before it counts the
  * connection as lost: a sleeping laptop or a dead network sends no close.
+ * Shorter than `heartbeatMillis`: the wait is part of the interval.
  */
 export const pongWithinMillis = 10_000;
 
@@ -184,7 +191,10 @@ export const withoutKey = <V>(map: ReadonlyMap<string, V>, key: string): Readonl
 /** Each person's presence, by user id. */
 export type PresenceMap = ReadonlyMap<string, LivePresence>;
 
-/** The presence the `Hello` snapshot gives. Anyone missing is offline or not visible. */
+/**
+ * The presence the `Hello` snapshot gives, in place of anything known
+ * before. Anyone missing is offline or not visible.
+ */
 export const presenceFromHello = (hello: LiveHello): PresenceMap =>
   new Map(hello.people.map((person) => [person.userId, person.presence]));
 
@@ -287,7 +297,8 @@ export const typersIn = (
  * - `opening`: a socket is opening.
  * - `open`: the socket is open.
  * - `waiting`: paused before the next try.
- * - `stopped`: not trying, until the workspaces or the account say more.
+ * - `stopped`: not trying, until the workspaces or the account say more,
+ *   or the window gets focus.
  */
 export type ConnectionStatus = "opening" | "open" | "waiting" | "stopped";
 
@@ -338,16 +349,24 @@ export const liveForView = (
   }
   const isOpen = connection.status === "open";
   const { presence } = connection;
-  const { channelOnScreen } = options;
+  const { channelOnScreen, isGuest } = options;
+  // Nothing tries to reconnect a stopped connection (see
+  // `ConnectionStatus`), so it never says "Reconnecting…".
+  const reconnecting = connection.status !== "stopped" && connection.downForLong;
   return {
     accountId: connection.accountId,
     workspaceId: connection.workspaceId,
-    connection: isOpen ? "connected" : connection.downForLong ? "reconnecting" : "connecting",
+    connection: isOpen ? "connected" : reconnecting ? "reconnecting" : "connecting",
     presence:
       isOpen && presence !== undefined
-        ? [...presence].map(([userId, value]) => ({ userId, presence: value }))
+        ? [...presence]
+            // A guest sees dots only for people who are connected: whether
+            // they heard someone go offline would depend on when they
+            // connected (the room tells a guest `hidden` instead).
+            .filter(([, value]) => !isGuest || value !== "offline")
+            .map(([userId, value]) => ({ userId, presence: value }))
         : null,
-    othersOffline: isOpen && presence !== undefined && !options.isGuest,
+    othersOffline: isOpen && presence !== undefined && !isGuest,
     typing:
       channelOnScreen === undefined
         ? null

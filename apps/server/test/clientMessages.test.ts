@@ -9,6 +9,7 @@ import {
   type MessageLimiter,
   messageText,
   readClientMessage,
+  stateChangeIntervalMilliseconds,
   typingForwardIntervalMilliseconds,
 } from "../src/live/clientMessages.ts";
 
@@ -24,7 +25,7 @@ describe("messages from an app", () => {
   it(`allows ${liveClientMessageLimit} messages per window and closes on the next`, () => {
     let limiter: MessageLimiter | undefined;
     for (let index = 0; index < liveClientMessageLimit; index += 1) {
-      const read = readClientMessage(limiter, writeLiveClientMessage({ _tag: "Active" }), now);
+      const read = readClientMessage(limiter, raw, now);
       assert.strictEqual(read.verdict.kind, "receive");
       limiter = read.limiter;
     }
@@ -47,8 +48,49 @@ describe("messages from an app", () => {
   });
 });
 
+describe("state changes", () => {
+  const away = writeLiveClientMessage({ _tag: "Away" });
+  const active = writeLiveClientMessage({ _tag: "Active" });
+  const viewing = writeLiveClientMessage({ _tag: "Viewing", channelId: general });
+
+  it("takes at most one Active or Away, and one Viewing, per interval, and ignores the rest", () => {
+    const first = readClientMessage(undefined, away, now);
+    assert.strictEqual(first.verdict.kind, "receive");
+    // Away and Active share one interval; Viewing has its own.
+    const flipped = readClientMessage(first.limiter, active, now + 100);
+    assert.strictEqual(flipped.verdict.kind, "ignore");
+    const viewed = readClientMessage(flipped.limiter, viewing, now + 200);
+    assert.strictEqual(viewed.verdict.kind, "receive");
+    const viewedAgain = readClientMessage(viewed.limiter, viewing, now + 300);
+    assert.strictEqual(viewedAgain.verdict.kind, "ignore");
+    // Once the interval has passed, the app's current state is taken.
+    const later = readClientMessage(
+      viewedAgain.limiter,
+      active,
+      now + stateChangeIntervalMilliseconds,
+    );
+    assert.deepStrictEqual(later.verdict, {
+      kind: "receive",
+      message: { _tag: "Active" },
+      typingAllowed: false,
+    });
+  });
+
+  it("keeps the intervals across a new message window", () => {
+    const first = readClientMessage(undefined, away, now);
+    const limiter: MessageLimiter = { ...first.limiter, windowStartedAt: now - 10_000 };
+    assert.strictEqual(readClientMessage(limiter, active, now + 100).verdict.kind, "ignore");
+  });
+});
+
 describe("typing", () => {
-  const fresh: MessageLimiter = { windowStartedAt: now, messagesInWindow: 0, typing: new Map() };
+  const fresh: MessageLimiter = {
+    windowStartedAt: now,
+    messagesInWindow: 0,
+    typing: new Map(),
+    presenceTakenAt: Number.NEGATIVE_INFINITY,
+    viewingTakenAt: Number.NEGATIVE_INFINITY,
+  };
 
   it("forwards typing:true at most once per interval per channel", () => {
     const first = readClientMessage(undefined, raw, now);

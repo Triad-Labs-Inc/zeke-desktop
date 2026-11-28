@@ -101,6 +101,16 @@ export const liveClientMessageLimit = 40;
 export const liveClientMessageWindowSeconds = 10;
 
 /**
+ * The room applies at most one {@link LiveActive} or {@link LiveAway}, and at
+ * most one {@link LiveViewing}, per connection in this time, and ignores
+ * the others, so one app cannot make the room tell everyone about a
+ * flood of changes. An app sends each of the two at most once per this
+ * time plus a margin for the network, and once that has passed it sends
+ * its current state if it changed meanwhile, so the room ends up right.
+ */
+export const liveStateChangeIntervalSeconds = 2;
+
+/**
  * While the person types, the app sends `{ typing: true }` for the channel
  * at most this often. The room forwards at most one every two seconds per
  * connection and channel anyway, and a `{ typing: false }` only after a
@@ -166,9 +176,12 @@ export const LivePersonPresence = Schema.Struct({
 export type LivePersonPresence = typeof LivePersonPresence.Type;
 
 /**
- * The first notice on every connection. `people` is everyone the person
- * may see who has a connection open, themselves included; anyone missing is
- * offline. Later changes arrive as {@link LivePresenceNotice}.
+ * The first notice on every connection, and sent again after every passed
+ * {@link liveCheckPath} to the connections of the checked session.
+ * `people` is everyone the person may see who has a connection open,
+ * themselves included; anyone missing is offline. It replaces whatever the
+ * app knew, so a lost {@link LivePresenceNotice} is put right by the next
+ * one. Changes in between arrive as {@link LivePresenceNotice}.
  */
 export const LiveHello = Schema.TaggedStruct("Hello", {
   protocolVersion: Schema.Int,
@@ -224,7 +237,8 @@ export type LivePresenceChange = typeof LivePresenceChange.Type;
 /**
  * Someone the person may see came online, went away or went offline, or
  * is no longer someone they may see (`hidden`). A guest hears only about
- * people who share a channel with them.
+ * people who share a channel with them, and hears `hidden` rather than
+ * `offline`, so a guest sees dots only for people who are connected.
  */
 export const LivePresenceNotice = Schema.TaggedStruct("Presence", {
   userId: Schema.String,
