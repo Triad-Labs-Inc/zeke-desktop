@@ -49,10 +49,14 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   ({@link unexpectedAnswerCounts}), and after
  *   {@link maxUnexpectedAnswers} it is "Not sent", so the ones after it
  *   go; while nothing else succeeds it is taken for the server being
- *   down. A 401 keeps it waiting and hands the token to `Accounts` (see
- *   {@link TokenDoubts} for when sending goes on by itself); a refusal
- *   (403, 400, 404) marks it "Not sent". A message "Not sent" offers Try
- *   again and Delete.
+ *   down. The answer to the person's Try again always counts, and makes
+ *   the message "Not sent" again at once. A 401 keeps it waiting and
+ *   hands the token to `Accounts` (see {@link TokenDoubts} for when
+ *   sending goes on by itself); a refusal (403, 400, 404) marks it "Not
+ *   sent". A message "Not sent" offers Try again and Delete; one waiting
+ *   offers Delete once a try of it failed and while none is out
+ *   ({@link unsentRowsFor}), so the person can always let the ones after
+ *   it go.
  * - After a failure that keeps messages waiting, the account counts as
  *   offline: one timer per account tries again after a pause that grows
  *   ({@link sendRetryPause}), and a try while offline sends one message of
@@ -100,21 +104,47 @@ export const sendRetryPause = (failures: number) =>
 export const maxUnexpectedAnswers = 3;
 
 /**
+ * How recent, in milliseconds, a success of another call with the
+ * account's session must be to show that the server answers it: an
+ * unexpected answer to a send then counts against the message
+ * ({@link unexpectedAnswerCounts}), and the account does not count as
+ * offline. Long enough to cover a few tries of one message
+ * ({@link sendRetryPause}); short enough that an outage that starts a
+ * while after the last success leaves messages waiting.
+ */
+export const recentSuccessWindow = 2 * 60_000;
+
+/**
+ * Whether a call with the account's current session succeeded within
+ * {@link recentSuccessWindow} of `now` (both the clock's milliseconds;
+ * `lastSuccessAt` is `undefined` when none did).
+ */
+export const succeededRecently = (lastSuccessAt: number | undefined, now: number) =>
+  lastSuccessAt !== undefined && now - lastSuccessAt <= recentSuccessWindow;
+
+/**
  * Whether an answer the app does not expect (a 500, say) to a message's
  * send counts against the message: only as a sign that this message is
  * the problem, that is, while the server answers other calls. So it counts
- * when it is the message's first (`previous` is `undefined`), or when a
- * call with the account's session succeeded since the message's previous
- * one (`successesNow`, how many have succeeded this run, is past
- * `previous.successesThen`). Otherwise the server fails everything, as in
- * an outage, and the message keeps waiting like when the server is down.
- * A failure that keeps messages waiting (no connection, a 503) forgets
- * `previous`, so the count starts again.
+ * when another call with the account's current session succeeded recently
+ * (`recentSuccess`, see {@link succeededRecently}), or since the message's
+ * previous unexpected answer (`successesNow`, how many calls of the
+ * session have succeeded this run, is past `previous.successesThen`).
+ * And it always counts for a send the person asked for with Try again
+ * (`byPerson`): they wait for its answer. Otherwise the server fails
+ * everything, as in an outage, and the message keeps waiting like when
+ * the server is down. A failure that keeps messages waiting (no
+ * connection, a 503) forgets `previous`, so the count starts again.
  */
-export const unexpectedAnswerCounts = (
-  previous: { readonly successesThen: number } | undefined,
-  successesNow: number,
-) => previous === undefined || successesNow > previous.successesThen;
+export const unexpectedAnswerCounts = (evidence: {
+  readonly byPerson: boolean;
+  readonly recentSuccess: boolean;
+  readonly previous: { readonly successesThen: number } | undefined;
+  readonly successesNow: number;
+}) =>
+  evidence.byPerson ||
+  evidence.recentSuccess ||
+  (evidence.previous !== undefined && evidence.successesNow > evidence.previous.successesThen);
 
 /**
  * Whether one more message of `key` fits in its account's `queue`: `null`
@@ -271,15 +301,32 @@ export const goneNotice = (count: number, gone: "channel" | "workspace", name: s
 };
 
 /**
+ * Whether the person may delete the queued message `entry`: one not sent,
+ * always; one waiting, once a try of it failed (`failed` holds their ids)
+ * and none is out for it now (`sending`), so a message the server keeps
+ * failing need not hold up its channel. Never one being sent: the server
+ * may save it all the same.
+ */
+export const canDeleteUnsent = (
+  entry: UnsentMessage,
+  sending: ReadonlySet<string>,
+  failed: ReadonlySet<string>,
+) =>
+  entry.status === "not-sent" ||
+  (failed.has(entry.clientMessageId) && !sending.has(entry.clientMessageId));
+
+/**
  * The rows of the channel `key`'s unsent messages, in the order written,
  * as the window gets them. A gone message is left out: it shows only in
  * "Messages not sent" ({@link goneRowsOf}), even while its channel is on
- * screen again only to be viewed.
+ * screen again only to be viewed. `failed` holds the ids of the messages
+ * a try of which failed this run ({@link canDeleteUnsent}).
  */
 export const unsentRowsFor = (
   queue: ReadonlyArray<UnsentMessage>,
   key: ChannelKey,
   sending: ReadonlySet<string>,
+  failed: ReadonlySet<string>,
   authorName: string,
 ): ReadonlyArray<UnsentMessageView> =>
   queue
@@ -294,22 +341,28 @@ export const unsentRowsFor = (
             ? "sending"
             : "waiting",
       problem: entry.status === "not-sent" ? problemSentences[entry.problem ?? "not-done"] : null,
+      canDelete: canDeleteUnsent(entry, sending, failed),
       authorName,
     }));
 
 /**
  * Whether the account of the channel on screen can send now (see
- * `SendQueueStatus`): `offline` while it cannot reach the server,
- * `unconfirmed` while its sign-in is being checked, else `idle`.
+ * `SendQueueStatus`): `unconfirmed` while its sign-in is being checked,
+ * `offline` while it cannot reach the server, `reading` while its file
+ * may hold unsent messages this run could not read yet, else `idle`.
  */
 export const sendQueueStatusOf = (account: {
   readonly offline: boolean;
   readonly unconfirmed: boolean;
+  readonly queueUnread: boolean;
 }): SendQueueStatus => {
   if (account.unconfirmed) {
     return "unconfirmed";
   }
-  return account.offline ? "offline" : "idle";
+  if (account.offline) {
+    return "offline";
+  }
+  return account.queueUnread ? "reading" : "idle";
 };
 
 /** How many unsent messages each channel holds, for every account (see `UnsentCount`). */

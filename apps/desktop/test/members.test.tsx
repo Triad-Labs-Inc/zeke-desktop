@@ -508,6 +508,25 @@ describe("Managing people", () => {
     ]);
   });
 
+  it("warns that leaving deletes any unsent messages when they could not be checked", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: engineSelected,
+      members: membersAs("member"),
+      // The account's file was busy: none counted, but there may be some.
+      messages: { ...emptyMessages, uncheckedAccounts: [adaAccount.id] },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await openMembers(user);
+    await user.click(await screen.findByRole("button", { name: "Leave workspace" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Leave Analytical Engine?" });
+    expect(confirm.textContent).toContain(
+      "Zeke could not check for unsent messages. Leaving deletes any there are.",
+    );
+    expect(within(confirm).getByRole("button", { name: "Leave anyway" })).toBeTruthy();
+  });
+
   it("leaves after the confirmation, and follows the selection the main process moves", async () => {
     const zeke = stubZeke({
       view: oneAccount,

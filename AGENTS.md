@@ -725,9 +725,13 @@ account with an explicit state). The traps that cross files:
   (`classifySendFailure`). Only no connection, a timeout, 502, 503, 504
   and 429 (`ServerApi` reads those as `unavailable`) wait forever; any
   other unexpected answer counts against the message only while other
-  calls of the account succeed (`unexpectedAnswerCounts`; otherwise it is
-  an outage, and waits like one), and after `maxUnexpectedAnswers` it is
-  "Not sent", so its channel moves on.
+  calls of the session succeed, recently (`recentSuccessWindow`; the
+  account's confirmation by `Accounts` counts) or since its last one
+  (`unexpectedAnswerCounts`; otherwise it is an outage, and waits like
+  one), and after `maxUnexpectedAnswers` it is "Not sent", so its channel
+  moves on. The answer to the person's Try again always counts. A waiting
+  message that failed a try offers Delete while no send of it is out
+  (`canDeleteUnsent`, checked again under `sendStartLock`).
 - A saved message leaves the queue in the same `Cache` call that saves
   the server's copy, before `addMessages` shows it, so the window never
   sees it twice. `Cache.followUnsent` tells `Messages` of every queue
@@ -741,8 +745,10 @@ account with an explicit state). The traps that cross files:
 - An answer to the try while offline sends every other channel at once
   (`serverAnswered`), except an unexpected answer that does not count.
 - Nothing is sent for an account while its file may hold older unsent
-  messages this run could not read (`Cache.queueUnread`), so a channel's
-  order holds; Sign out and Remove then warn that Zeke could not check
+  messages this run could not read (`Cache.queueUnread`; the line under
+  the text box says so), so a channel's order holds; that wait has its
+  own timer, apart from the send pause. Sign out, Remove and leaving a
+  channel or workspace then warn that Zeke could not check
   (`uncheckedAccounts`).
 - A channel or workspace the server says is gone for the person (a 404,
   or a list that leaves it out, see `withGone` and `withChannelList`)

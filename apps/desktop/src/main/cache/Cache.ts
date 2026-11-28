@@ -171,6 +171,14 @@ type Problems = SettleReport;
  * server replaces them, or a removal there succeeds. That is accepted:
  * they are what the server showed this same person, on their own
  * computer, and the window treats the cache as a copy the server corrects.
+ *
+ * The same holds for the kept files whose queue memory holds already
+ * (`held` and `heldOnFile` in `queueKeeper.ts`): those sets live in
+ * memory only. A kept file whose move to deletion failed is carried over
+ * again at the next start, which can bring back a message the person
+ * deleted in between, waiting to send again. Accepted: it takes a failed
+ * move and a restart in that same window, and a message the server saved
+ * already is harmless, since the server keeps one per `clientMessageId`.
  */
 interface PendingRemovals {
   /**
@@ -1443,6 +1451,12 @@ export class Cache extends Context.Service<
      * cleared): its queue in memory is not the whole queue. Sending waits
      * meanwhile, so the older messages go first, and the window does not
      * say there is nothing unsent.
+     *
+     * Only the account's own file counts. A kept file that is busy while
+     * its queue is carried over (`QueueKeeper.settle`) does not stop
+     * sending: it is read again later, so its older messages can go after
+     * newer ones of the same channel. Accepted: one stuck kept file would
+     * otherwise hold up every message of the account.
      */
     queueUnread(accountId: string): Effect.Effect<boolean>;
     /**

@@ -9,7 +9,7 @@ import { type FormEvent, useId, useState } from "react";
 import { dayInputValue, formatDay, todayInputValue } from "../lib/days.ts";
 import { roleName } from "../lib/roles.ts";
 import type { LiveViewEncoded, MessagesViewEncoded } from "@zeke/shared";
-import { unsentCountOf, unsentWarning } from "../lib/sendQueueLine.ts";
+import { leaveUnsentWarning, unsentCountOf } from "../lib/sendQueueLine.ts";
 import { liveOf, type Presence, presenceOf } from "../lib/useLive.ts";
 import type { Member, MembersController, WorkspaceMembers } from "../lib/useMembers.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -58,12 +58,15 @@ export function MembersPage({
   members,
   live,
   unsentCounts,
+  unsentUnchecked,
 }: {
   entry: AccountWorkspace;
   members: MembersController;
   live: LiveViewEncoded | undefined;
   /** The counts of unsent messages: leaving the workspace deletes its own. */
   unsentCounts: MessagesViewEncoded["unsentCounts"] | undefined;
+  /** Whether Zeke could not read this account's unsent messages (`uncheckedAccounts`). */
+  unsentUnchecked: boolean;
 }) {
   const peopleTitleId = useId();
   const shownLive = liveOf(live, entry);
@@ -118,7 +121,10 @@ export function MembersPage({
           workspace={shown}
           workspaceName={entry.workspace.name}
           members={members}
-          unsent={unsentCountOf(unsentCounts, entry.accountId, entry.workspace.id)}
+          warning={leaveUnsentWarning(
+            unsentCountOf(unsentCounts, entry.accountId, entry.workspace.id),
+            unsentUnchecked,
+          )}
         />
       ) : null}
     </div>
@@ -397,13 +403,13 @@ function LeaveWorkspace({
   workspace,
   workspaceName,
   members,
-  unsent,
+  warning,
 }: {
   workspace: WorkspaceMembers;
   workspaceName: string;
   members: MembersController;
-  /** How many messages in this workspace have not been sent: leaving deletes them. */
-  unsent: number;
+  /** What leaving would delete of the unsent messages (`leaveUnsentWarning`), if anything. */
+  warning: string | null;
 }) {
   return (
     <div className="border-t pt-6">
@@ -416,7 +422,7 @@ function LeaveWorkspace({
             <AlertDialogTitle>Leave {workspaceName}?</AlertDialogTitle>
             <AlertDialogDescription>
               You lose access to it at once. To come back, you need a new invite.
-              {unsent > 0 ? ` ${unsentWarning(unsent, "Leaving")}` : null}
+              {warning === null ? null : ` ${warning}`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -428,7 +434,7 @@ function LeaveWorkspace({
                 )
               }
             >
-              {unsent > 0 ? "Leave anyway" : "Leave"}
+              {warning === null ? "Leave" : "Leave anyway"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

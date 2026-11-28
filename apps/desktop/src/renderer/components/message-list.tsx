@@ -328,6 +328,7 @@ function MessageList({
               authorName={row.authorName}
               status={row.status}
               problem={row.problem}
+              canDelete={row.canDelete}
               startsGroup={index === 0}
               onRetry={retryUnsent}
               onDelete={deleteUnsent}
@@ -498,10 +499,12 @@ const unsentStatusLabels = {
  * loaded ones: its text, dimmed while it waits, and where it stands. One
  * that was not sent says why, with Try again, which sends that same
  * message again (the main process keeps its send-once id), and Delete,
- * which takes it off this computer. No confirmation for Delete: the
- * person sees the very text they delete. Both buttons are described by
- * the message's text and its reason, so a screen reader says which
- * message they act on.
+ * which takes it off this computer. One waiting gets Delete too once a
+ * try of it failed and none is out (`canDelete`), so a message that keeps
+ * failing need not hold up the ones after it. No confirmation for Delete:
+ * the person sees the very text they delete. The buttons are described by
+ * the message's text and its status or reason, so a screen reader says
+ * which message they act on.
  */
 const UnsentRow = memo(function UnsentRow({
   clientMessageId,
@@ -509,6 +512,7 @@ const UnsentRow = memo(function UnsentRow({
   authorName,
   status,
   problem,
+  canDelete,
   startsGroup,
   onRetry,
   onDelete,
@@ -519,6 +523,7 @@ const UnsentRow = memo(function UnsentRow({
   authorName: string;
   status: UnsentMessageStatus;
   problem: string | null;
+  canDelete: boolean;
   startsGroup: boolean;
   onRetry: (clientMessageId: string) => Promise<unknown>;
   onDelete: (clientMessageId: string) => Promise<unknown>;
@@ -566,6 +571,21 @@ const UnsentRow = memo(function UnsentRow({
               >
                 Try again
               </Button>
+              <Button
+                variant="ghost"
+                className="px-2 py-0.5"
+                aria-describedby={`${reasonId} ${textId}`}
+                pendingAnnouncement="Deleting"
+                onClick={() => onDelete(clientMessageId)}
+              >
+                Delete
+              </Button>
+            </div>
+          ) : canDelete ? (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <p id={reasonId} className="text-xs/[18px] text-muted-foreground">
+                {label}
+              </p>
               <Button
                 variant="ghost"
                 className="px-2 py-0.5"

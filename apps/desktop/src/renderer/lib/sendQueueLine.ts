@@ -17,14 +17,15 @@ import { messagesCount } from "@zeke/shared/unsentMessages";
  * - `not-saved`: the messages could not be written on this computer yet
  *   (a full disk): quitting would lose them. Said first, since it is the
  *   one that can lose the person's writing.
- * - `offline` or `unconfirmed`: messages wait, here or in the account's
- *   other channels, for the connection or for the sign-in to be
- *   confirmed. While it says the app is offline it stands in for the
+ * - `offline`, `unconfirmed` or `reading`: messages wait, here or in the
+ *   account's other channels, for the connection, for the sign-in to be
+ *   confirmed, or for Zeke to read the older unsent messages on this
+ *   computer. While it says the app is offline it stands in for the
  *   list's "some may be missing" line (see `channel-page.tsx`), so the
  *   page never says the same thing twice.
  */
 export interface SendQueueLine {
-  readonly kind: "not-saved" | "offline" | "unconfirmed";
+  readonly kind: "not-saved" | "offline" | "unconfirmed" | "reading";
   readonly text: string;
 }
 
@@ -52,8 +53,11 @@ export function sendQueueLine(
         !(count.workspaceId === channel.workspaceId && count.channelId === channel.channelId),
     )
     .reduce((total, count) => total + count.waiting, 0);
-  const why =
-    channel.sendQueueStatus === "offline" ? "You are offline." : "Zeke is checking your sign-in.";
+  const why = {
+    offline: "You are offline.",
+    unconfirmed: "Zeke is checking your sign-in.",
+    reading: "Zeke is reading your unsent messages.",
+  }[channel.sendQueueStatus];
   let waiting: string;
   if (here > 0 && elsewhere > 0) {
     const there = elsewhere === 1 ? "1 in another channel" : `${elsewhere} in other channels`;
@@ -118,6 +122,19 @@ export function unsentWarning(count: number, action: string): string {
  */
 export function uncheckedUnsentWarning(action: string): string {
   return `Zeke could not check for unsent messages. ${action} deletes any there are.`;
+}
+
+/**
+ * The warning before leaving a channel or a workspace, which deletes the
+ * `unsent` messages written there, or `null` when there is nothing to
+ * warn of. When Zeke could not read the account's unsent messages
+ * (`unchecked`), the count says nothing, so the warning says that instead.
+ */
+export function leaveUnsentWarning(unsent: number, unchecked: boolean): string | null {
+  if (unchecked) {
+    return uncheckedUnsentWarning("Leaving");
+  }
+  return unsent > 0 ? unsentWarning(unsent, "Leaving") : null;
 }
 
 /** The line under the text box at a cap of the queue: why Send is off. */

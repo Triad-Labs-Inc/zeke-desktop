@@ -11,6 +11,7 @@ import { maxUnsentPerAccount, maxUnsentPerChannel } from "@zeke/shared/unsentMes
 import { describe, expect, it } from "vitest";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
 import {
+  canDeleteUnsent,
   channelsWaiting,
   classifySendFailure,
   followRefusals,
@@ -23,7 +24,10 @@ import {
   problemSentences,
   queueFull,
   refusedOnSend,
+  recentSuccessWindow,
+  sendQueueStatusOf,
   sendRetryPause,
+  succeededRecently,
   tokenWorked,
   unexpectedAnswerCounts,
   unsentCountsOf,
@@ -247,21 +251,38 @@ describe("the counts and rows the window gets", () => {
 
   it("shows a channel's messages there, but never a gone one", () => {
     expect(
-      unsentRowsFor(queue, key("general"), new Set(["id-general-1"]), "Ada").map((row) => [
-        row.clientMessageId,
-        row.status,
-        row.problem,
-      ]),
+      unsentRowsFor(queue, key("general"), new Set(["id-general-1"]), new Set(), "Ada").map(
+        (row) => [row.clientMessageId, row.status, row.problem],
+      ),
     ).toEqual([
       ["id-general-1", "sending", null],
       ["id-general-2", "not-sent", problemSentences.invalid],
     ]);
     expect(
-      unsentRowsFor(queue, key("plans"), new Set(), "Ada").map((row) => [
+      unsentRowsFor(queue, key("plans"), new Set(), new Set(), "Ada").map((row) => [
         row.clientMessageId,
         row.problem,
       ]),
     ).toEqual([["id-plans-4", problemSentences["was-gone"]]]);
+  });
+
+  it("offers Delete for a message not sent, and for one waiting once a try failed and none is out", () => {
+    const waiting = unsent(1);
+    const id = waiting.clientMessageId;
+    expect(canDeleteUnsent(unsent(2, "general", notSent("invalid")), new Set(), new Set())).toBe(
+      true,
+    );
+    // Waiting, never tried and failed: it may be on its way soon.
+    expect(canDeleteUnsent(waiting, new Set(), new Set())).toBe(false);
+    expect(canDeleteUnsent(waiting, new Set(), new Set([id]))).toBe(true);
+    // Being sent now: the server may save it all the same.
+    expect(canDeleteUnsent(waiting, new Set([id]), new Set([id]))).toBe(false);
+    expect(
+      unsentRowsFor([waiting], key("general"), new Set(), new Set([id]), "Ada").map((row) => [
+        row.status,
+        row.canDelete,
+      ]),
+    ).toEqual([["waiting", true]]);
   });
 
   it("lists only gone messages in Messages not sent, of the accounts shown", () => {
@@ -331,12 +352,48 @@ describe("tokens the server refused", () => {
 });
 
 describe("answers the app does not expect", () => {
-  it("count against a message only while other calls of its account succeed", () => {
-    // The first counts.
-    expect(unexpectedAnswerCounts(undefined, 0)).toBe(true);
+  it("count against a message only while other calls of its session succeed", () => {
+    const none = { byPerson: false, recentSuccess: false };
+    // Nothing succeeded lately, and it is the first: the server may be failing.
+    expect(unexpectedAnswerCounts({ ...none, previous: undefined, successesNow: 4 })).toBe(false);
     // Nothing succeeded since the last one: the server is failing.
-    expect(unexpectedAnswerCounts({ successesThen: 4 }, 4)).toBe(false);
+    expect(
+      unexpectedAnswerCounts({ ...none, previous: { successesThen: 4 }, successesNow: 4 }),
+    ).toBe(false);
     // Something did: this message may be the problem.
-    expect(unexpectedAnswerCounts({ successesThen: 4 }, 5)).toBe(true);
+    expect(
+      unexpectedAnswerCounts({ ...none, previous: { successesThen: 4 }, successesNow: 5 }),
+    ).toBe(true);
+    // Something succeeded lately.
+    expect(
+      unexpectedAnswerCounts({
+        ...none,
+        recentSuccess: true,
+        previous: undefined,
+        successesNow: 4,
+      }),
+    ).toBe(true);
+    // The person asked with Try again.
+    expect(
+      unexpectedAnswerCounts({ ...none, byPerson: true, previous: undefined, successesNow: 0 }),
+    ).toBe(true);
+  });
+
+  it("take a success as recent within the window", () => {
+    expect(succeededRecently(undefined, 10)).toBe(false);
+    expect(succeededRecently(1_000, 1_000 + recentSuccessWindow)).toBe(true);
+    expect(succeededRecently(1_000, 1_001 + recentSuccessWindow)).toBe(false);
+  });
+});
+
+const status = (offline: boolean, unconfirmed: boolean, queueUnread: boolean) =>
+  sendQueueStatusOf({ offline, unconfirmed, queueUnread });
+
+describe("the channel's send status", () => {
+  it("says the queue is being read only when nothing else stops sending", () => {
+    expect(status(false, false, false)).toBe("idle");
+    expect(status(false, false, true)).toBe("reading");
+    expect(status(true, false, true)).toBe("offline");
+    expect(status(true, true, true)).toBe("unconfirmed");
   });
 });

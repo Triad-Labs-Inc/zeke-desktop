@@ -175,7 +175,8 @@ const unsentRow = (
   text: string,
   status: UnsentRow["status"] = "waiting",
   problem: string | null = status === "not-sent" ? "Join this channel to post in it." : null,
-): UnsentRow => ({ clientMessageId, text, status, problem, authorName: "Ada Lovelace" });
+  canDelete: boolean = status === "not-sent",
+): UnsentRow => ({ clientMessageId, text, status, problem, canDelete, authorName: "Ada Lovelace" });
 
 /** The messages view once `text` was queued: the answer to its send. */
 const queued = (text: string, extra: Partial<ChannelMessages> = {}) =>
@@ -1043,6 +1044,36 @@ describe("Unsent messages", () => {
     ]);
   });
 
+  it("offers Delete beside a waiting message that failed a try, but not Try again", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({
+        unsent: [
+          unsentRow("u-1", "Keeps failing", "waiting", null, true),
+          unsentRow("u-2", "Waits its turn"),
+        ],
+      }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const list = await messageList();
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows[0]?.textContent).toContain("Waiting to send");
+    expect(within(list).getAllByRole("button", { name: "Delete" })).toHaveLength(1);
+    expect(within(list).queryByRole("button", { name: "Try again" })).toBeNull();
+    await user.click(
+      within(list).getByRole("button", {
+        name: "Delete",
+        description: /Waiting to send\s*Keeps failing/,
+      }),
+    );
+    expect(deleteCalls(zeke).map((call) => call.arguments)).toEqual([
+      [adaAccount.id, engineId, general.id, "u-1"],
+    ]);
+  });
+
   it("shows unsent messages in a channel with nothing loaded yet", async () => {
     stubZeke({
       view: oneAccount,
@@ -1324,6 +1355,24 @@ describe("Unsent messages", () => {
     expect(zeke.channelCalls).toEqual([
       { name: "leaveChannel", arguments: [adaAccount.id, engineId, design.id] },
     ]);
+  });
+
+  it("warns before leaving a channel when the unsent messages could not be checked", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(design),
+      // The account's file was busy: none counted, but there may be some.
+      messages: { ...messagesView({}, design), uncheckedAccounts: [adaAccount.id] },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Leave channel" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Leave #design?" });
+    expect(confirm.textContent).toContain(
+      "Zeke could not check for unsent messages. Leaving deletes any there are.",
+    );
+    expect(within(confirm).getByRole("button", { name: "Leave anyway" })).toBeTruthy();
   });
 
   it("warns before signing out an account with unsent messages, and Cancel keeps everything", async () => {

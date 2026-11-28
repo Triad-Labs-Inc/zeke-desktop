@@ -97,6 +97,13 @@ export const UnsentMessageView = Schema.Struct({
   status: UnsentMessageStatus,
   /** Why it was not sent, as a plain sentence for people; `null` unless `not-sent`. */
   problem: Schema.NullOr(Schema.String),
+  /**
+   * Whether the window offers Delete: always for one `not-sent`; for one
+   * `waiting` once a try of it failed this run, so a message the server
+   * keeps failing need not hold up its channel; never while `sending`.
+   * The main process checks it again.
+   */
+  canDelete: Schema.Boolean,
   /** The name of the account that wrote it, as its messages show it. */
   authorName: Schema.String,
 });
@@ -114,8 +121,11 @@ export type UnsentMessageView = typeof UnsentMessageView.Type;
  * - `unconfirmed`: the account's sign-in is being checked with the server
  *   (the server refused it for a send, or the app is checking it): what
  *   is written waits, and goes by itself once the sign-in is confirmed.
+ * - `reading`: the account's file on this computer may hold older unsent
+ *   messages this run could not read yet (it was busy): nothing is sent
+ *   until they are read, so each channel keeps its order.
  */
-export const SendQueueStatus = Schema.Literals(["idle", "offline", "unconfirmed"]);
+export const SendQueueStatus = Schema.Literals(["idle", "offline", "unconfirmed", "reading"]);
 
 export type SendQueueStatus = typeof SendQueueStatus.Type;
 

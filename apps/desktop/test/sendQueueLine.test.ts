@@ -18,6 +18,7 @@ const row = (
   text,
   status,
   problem: status === "not-sent" ? "Zeke could not send it." : null,
+  canDelete: status === "not-sent",
   authorName: "Ada Lovelace",
 });
 
@@ -89,6 +90,13 @@ describe("the line about the send queue", () => {
     expect(sendQueueLine(channelView([row("a", "Hi")], "unconfirmed"), [])).toEqual({
       kind: "unconfirmed",
       text: "Zeke is checking your sign-in. 1 message is waiting to send.",
+    });
+  });
+
+  it("says when Zeke is still reading the unsent messages on this computer", () => {
+    expect(sendQueueLine(channelView([row("a", "Hi")], "reading"), [])).toEqual({
+      kind: "reading",
+      text: "Zeke is reading your unsent messages. 1 message is waiting to send.",
     });
   });
 

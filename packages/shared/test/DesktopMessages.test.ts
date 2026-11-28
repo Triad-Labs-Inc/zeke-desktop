@@ -33,6 +33,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       text: "Not sent yet",
       status: "not-sent",
       problem: "Join this channel to post in it.",
+      canDelete: true,
       authorName: "Ada",
     },
     {
@@ -40,6 +41,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       text: "Waiting",
       status: "waiting",
       problem: null,
+      canDelete: false,
       authorName: "Ada",
     },
   ],

@@ -17,8 +17,9 @@ import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
  * replaces `renameSync` for the whole file.
  */
 
-/** The name of the next file whose move to deletion fails, once. */
+/** The name of the next file whose move to deletion fails, `failMoves` times. */
 let failMoveOf: string | undefined;
+let failMoves = 1;
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -30,7 +31,10 @@ vi.mock("node:fs", async (importOriginal) => {
         path.basename(String(from)) === failMoveOf &&
         String(to).endsWith(".deleted")
       ) {
-        failMoveOf = undefined;
+        failMoves -= 1;
+        if (failMoves <= 0) {
+          failMoveOf = undefined;
+        }
         throw Object.assign(new Error("resource busy"), { code: "EBUSY" });
       }
       actual.renameSync(from, to);
@@ -40,6 +44,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 afterEach(() => {
   failMoveOf = undefined;
+  failMoves = 1;
   removeCacheFolders();
 });
 
@@ -133,6 +138,46 @@ describe("an account's files reduced to the queue by the cache", () => {
           ["Unsent 1", "Unsent 2", "Unsent 3"],
         );
         // The kept file left over was deleted by the retry.
+        assert.deepStrictEqual(
+          fs
+            .readdirSync(folder)
+            .filter((name) => name.includes(".kept-") && !name.endsWith(".deleted")),
+          [],
+        );
+      }),
+  );
+
+  effectIt.effect(
+    "deletes a kept file left over even once memory has changed since the reduction",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const fileName = cacheFileName(ada);
+        const queue = yield* Effect.gen(function* () {
+          const cache = yield* Cache;
+          yield* cache.queueUnsent(unsent(3));
+          writeKeptFile(folder, 1, [unsent(1)]);
+          const second = writeKeptFile(folder, 2, [unsent(2)]);
+          // Its move fails in the reduction and in the deletion right after.
+          failMoveOf = second;
+          failMoves = 2;
+          yield* cache.forgetAccount(ada, { keepUnsent: true });
+          // A change after the reduction: the forgotten account's file is
+          // not opened, so memory now differs from it (`dirty`).
+          yield* cache.deleteUnsent(ada, [unsent(3).clientMessageId]);
+          yield* TestClock.adjust("1 second");
+          yield* TestClock.adjust("2 seconds");
+          return yield* cache.unsentMessages(ada);
+        }).pipe(Effect.provide(Cache.layer({ folder })), Effect.scoped);
+        assert.deepStrictEqual(
+          queue.map((entry) => entry.text),
+          ["Unsent 1", "Unsent 2"],
+        );
+        // The reduction's file holds the kept file's messages already.
+        assert.deepStrictEqual(
+          readUnsentFrom(path.join(folder, fileName), ada).map((entry) => entry.text),
+          ["Unsent 1", "Unsent 2", "Unsent 3"],
+        );
         assert.deepStrictEqual(
           fs
             .readdirSync(folder)

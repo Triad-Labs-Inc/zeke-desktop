@@ -16,7 +16,7 @@ import {
 } from "../lib/useChannels.ts";
 import { namesOf, typingLine } from "../lib/typing.ts";
 import { liveOf } from "../lib/useLive.ts";
-import { sendQueueLine, unsentCountOf, unsentWarning } from "../lib/sendQueueLine.ts";
+import { leaveUnsentWarning, sendQueueLine, unsentCountOf } from "../lib/sendQueueLine.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
@@ -331,6 +331,10 @@ function LeaveChannelButton({
     target === undefined
       ? 0
       : unsentCountOf(messages.view?.unsentCounts, entry.accountId, entry.workspace.id, target.id);
+  const warning = leaveUnsentWarning(
+    unsent,
+    messages.view?.uncheckedAccounts.includes(entry.accountId) ?? false,
+  );
 
   const changeOpen = (next: boolean) => {
     if (!next) {
@@ -357,7 +361,7 @@ function LeaveChannelButton({
             canJoinChannel({ role: entry.workspace.role, visibility: target.visibility })
               ? "You can join it again from Browse channels."
               : "You will need someone in it to add you back."}
-            {unsent > 0 ? ` ${unsentWarning(unsent, "Leaving")}` : null}
+            {warning === null ? null : ` ${warning}`}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -371,7 +375,7 @@ function LeaveChannelButton({
                   )
             }
           >
-            {unsent > 0 ? "Leave anyway" : "Leave"}
+            {warning === null ? "Leave" : "Leave anyway"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

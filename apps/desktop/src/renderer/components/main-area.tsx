@@ -90,6 +90,9 @@ export function MainArea({
               members={members}
               live={live}
               unsentCounts={messages.view?.unsentCounts}
+              unsentUnchecked={
+                messages.view?.uncheckedAccounts.includes(selected.accountId) ?? false
+              }
             />
           </div>
         </div>

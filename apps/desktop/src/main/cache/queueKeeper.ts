@@ -54,6 +54,15 @@ interface AccountQueue {
    * queue is `saved`.
    */
   readonly held: Set<string>;
+  /**
+   * Of `held`, the kept files a reduction to the queue left over
+   * (`adoptReduced`): their messages are on the account's file already,
+   * written by that reduction, so they may be deleted whatever memory
+   * says afterwards. A change in memory since (`dirty`) does not take
+   * them off the file, and waiting for `saved` would wait for a write a
+   * forgotten account's file never gets.
+   */
+  readonly heldOnFile: Set<string>;
   /** The account's kept files are to be read and carried over at the next settle. */
   rescueDue: boolean;
   /**
@@ -100,6 +109,7 @@ export const makeQueueKeeper = Effect.gen(function* () {
       queue: [],
       file: "unread",
       held: new Set(),
+      heldOnFile: new Set(),
       rescueDue: false,
       rescueAt: undefined,
       keptTries: new Map(),
@@ -197,13 +207,19 @@ export const makeQueueKeeper = Effect.gen(function* () {
   /**
    * Moves the held kept files to deletion; one that cannot be moved stays
    * held, for the next try. Only once their queue is on the account's
-   * file. Returns whether one was moved.
+   * file: all of them when the file holds memory's whole queue (`all`),
+   * else only those a reduction wrote there (`heldOnFile`). Returns
+   * whether one was moved.
    */
-  const deleteHeld = (record: AccountQueue, folder: string) => {
+  const deleteHeld = (record: AccountQueue, folder: string, which: "all" | "on-file") => {
     let moved = false;
     for (const kept of record.held) {
+      if (which === "on-file" && !record.heldOnFile.has(kept)) {
+        continue;
+      }
       if (attempt(() => moveToDeletion(folder, kept)).ok) {
         record.held.delete(kept);
+        record.heldOnFile.delete(kept);
         moved = true;
       }
     }
@@ -333,20 +349,21 @@ export const makeQueueKeeper = Effect.gen(function* () {
         }
         setFile(record, "saved");
       }
-      if (deleteHeld(record, folder)) {
+      if (deleteHeld(record, folder, "all")) {
         report.movedToDeletion = true;
       }
     },
 
     /**
-     * Moves the account's held kept files to deletion, when memory and the
-     * disk hold the same whole queue (`saved`): for a forgotten account,
-     * whose file is not opened, so no settle does it. Returns whether one
-     * was moved, and how many are left.
+     * Moves the account's held kept files to deletion: all of them when
+     * memory and the disk hold the same whole queue (`saved`), else those
+     * whose queue a reduction wrote to the file (`heldOnFile`). For a
+     * forgotten account, whose file is not opened, so no settle does it.
+     * Returns whether one was moved, and how many are left.
      */
     deleteHeldKeptFiles: (accountId: string, folder: string) => {
       const record = recordOf(accountId);
-      const moved = record.file === "saved" && deleteHeld(record, folder);
+      const moved = deleteHeld(record, folder, record.file === "saved" ? "all" : "on-file");
       return { moved, left: record.held.size };
     },
 
@@ -375,8 +392,10 @@ export const makeQueueKeeper = Effect.gen(function* () {
       setQueue(record, queue);
       setFile(record, "saved");
       record.held.clear();
+      record.heldOnFile.clear();
       for (const kept of leftover) {
         record.held.add(kept);
+        record.heldOnFile.add(kept);
       }
       record.rescueDue = false;
       record.rescueAt = undefined;
@@ -389,6 +408,7 @@ export const makeQueueKeeper = Effect.gen(function* () {
       setQueue(record, []);
       setFile(record, "saved");
       record.held.clear();
+      record.heldOnFile.clear();
       record.rescueDue = false;
       record.rescueAt = undefined;
       record.keptTries.clear();
