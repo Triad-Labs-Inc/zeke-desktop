@@ -1339,14 +1339,15 @@ people and Hide, and history lines) only in jsdom: the screens, presence
 dots and the whole flow against a real server in a real Electron window
 are for a maintainer to confirm on a Mac.
 
-The packaged macOS app has been built only as unpacked apps on Linux,
-where electron-builder cannot sign or make a DMG; their contents passed
-`scripts/packaged-app-check.ts`. The DMGs, the ad-hoc signature, starting
-the app with the asar fuses on, its lock in its own folder, and macOS
-handing it `zeke-desktop://` links are for the Packaged app workflow on a
-macOS runner. Opening a downloaded build past Gatekeeper, a link reaching
-the app's code, a link that starts the app cold, the Keychain prompt and
-the menu are for a maintainer to confirm on a Mac. The installed app can
+The packaged macOS app was built by the Packaged app workflow on an Apple
+silicon macOS runner (2026-11-28): both DMGs, the contents check
+(`scripts/packaged-app-check.ts`) on both apps, and, for the arm64 app,
+the ad-hoc signature, starting with the asar fuses on, its lock in its own
+folder, macOS handing it `zeke-desktop://` links, and such a link reaching
+the running app's code. The Intel app has not been started.
+Opening a downloaded build past Gatekeeper, a link that starts the app
+cold, the Keychain prompt and the menu are for a maintainer to confirm on
+a Mac. The installed app can
 sign in only once `https://work.zeke.so` is deployed with its database and
 Google sign-in (issue #10 and the production-server work); until then it
 opens, but the sign-in page it opens in the browser does not load or
