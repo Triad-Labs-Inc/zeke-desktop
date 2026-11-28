@@ -66,10 +66,12 @@ WebSocket per workspace, and a local SQLite cache of messages. The runner is a
 separate utility process.
 
 The service runs on Cloudflare. A Worker serves the sign-in page, Better Auth,
-invites, uploads, history and Slack events. One Durable Object per workspace
-receives each message over a WebSocket, checks the sender, saves it to
-Postgres through Hyperdrive, and broadcasts it. Queues and Workflows carry
-Slack sync, notifications and Jev decisions. Files live in R2.
+invites, uploads, history and Slack events. A message is sent with a plain
+request: the Worker checks the sender and saves it to Postgres through
+Hyperdrive. Then it tells the workspace's room, one Durable Object per
+workspace holding everyone's WebSocket, which tells the connected apps "this
+channel has a new message"; the apps fetch it through the Worker. Queues and
+Workflows carry Slack sync, notifications and Jev decisions. Files live in R2.
 
 Before launch the only database is Postgres 18 in Docker, which the Worker
 reaches under `alchemy dev` through the Hyperdrive resource's `dev` origin. A
@@ -92,16 +94,18 @@ A pnpm workspace run by Turborepo.
   selection, `src/main/members` the people and invite links of the selected
   workspace, `src/main/channels` its channels and the remembered channel,
   `src/main/messages` the messages of the channel on screen,
-  `src/main/invites` joining with an invite. What they share
-  sits directly in `src/main`: `ServerApi.ts`, the server calls;
+  `src/main/live` the live connections (`LiveSocket.ts` is the only code
+  that touches `WebSocket`), `src/main/invites` joining with an invite.
+  What they share sits directly in `src/main`: `ServerApi.ts`, the server
+  calls;
   `appLinks.ts`, which receives the app's links from the operating system,
   and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
   file only this user can read; `appPage.ts`, which page and frame may call
   the main process; and `appWindows.ts`, which reads Electron's real frames
   for that sender check and sends views to the window. See "Sign-in in the
   desktop app", "Workspaces in the desktop app", "Members and invites in
-  the desktop app", "Channels in the desktop app" and "Messages in the
-  desktop app" below.
+  the desktop app", "Channels in the desktop app", "Messages in the
+  desktop app" and "Live delivery in the desktop app" below.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below.
@@ -110,7 +114,15 @@ A pnpm workspace run by Turborepo.
   Stack; tests call its handlers without Cloudflare. `src/Auth.ts` is the
   service that says who a request is, `src/betterAuth.ts` the one module that
   wraps Better Auth, `src/signInPage` the page a browser sees. See "Sign-in on
-  the server" below.
+  the server" below. `src/live` is the room: `Room.ts`, the Durable Object;
+  `roomRouting.ts`, its rules as pure functions; `clientMessages.ts`, how
+  it reads an app's messages and limits their rate; `roomProtocol.ts`,
+  what the Worker and the room exchange and what the room stores; and
+  `cloudflareRooms.ts`, the `Rooms` service over the Durable Object
+  namespace. `src/Rooms.ts`, `src/RoutingNotes.ts`, `src/tellRooms.ts` and
+  `src/liveRoutes.ts` are the Worker's side. `checks/liveCheck.ts` proves it against `pnpm alchemy dev`
+  (`docs/operations/live-check.md`). See "Live delivery on the server"
+  below.
 - `packages/shared`: the event Schemas both apps import, and the permission
   table (`workspacePermissions.ts`) that the server, `@zeke/db` and the
   window share. Files with a lowercase name and no Effect import, such as
@@ -118,7 +130,8 @@ A pnpm workspace run by Turborepo.
   window to use without bundling Effect.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
-  the database connection. It exports operations and keeps its tables
+  the database connection, and the routing notes of live delivery
+  (`routingNotes.ts`). It exports operations and keeps its tables
   private, so the checks of design decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
   `makeAuthDatabase`. The server imports it; the desktop app never does,
@@ -153,6 +166,8 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   Effect's diagnostics (a floating Effect is an error). Settings live in the
   `@effect/language-service` plugin in `tsconfig.base.json`.
 - `pnpm lint`: Oxlint with type-aware rules.
+- `pnpm --filter @zeke/server live:check`: prove live delivery against a
+  running `pnpm alchemy dev`; see `docs/operations/live-check.md`.
 - `pnpm --filter @zeke/desktop dev`: run the desktop app. The first run
   downloads Electron.
 - `pnpm --filter @zeke/desktop start`: build the desktop app and run the
@@ -400,6 +415,79 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 - Never log message text; `apps/server/test/messages.test.ts` checks the
   captured logs.
 
+### Live delivery on the server
+
+The wire format (notices, client messages, close codes, paths, limits) is
+`packages/shared/src/Live.ts`, and the room's rules, with their reasons,
+are the comment at the top of `src/live/roomRouting.ts`. Read both before
+touching either side.
+
+- The WebSocket carries short notices only, never text. The app reads
+  through the ordinary routes, so every read passes the Postgres checks.
+  Never make a notice the only path to data: one can be lost.
+- The room is a routing hint, not an authority. Its routing note per
+  person is read from Postgres (`listRoutingNotes`) on connect, after each
+  write that changes it, and at every `live/check`, and the room closes a
+  connection not checked within `liveCheckDeadlineSeconds`.
+- Those reads race each other, so every note and every read after a
+  write carries `readAtMicros`, the read's time by Postgres' clock in
+  microseconds (milliseconds would make near reads look equal): the room
+  keeps the newest note per person, and for someone it holds no note for
+  it remembers for a while the newest read it saw (a removal, a write's
+  read while they had no connection, their last connection's note when
+  it closed), refusing a connect with a note read at or before it; a tie
+  counts as stale. Anything new that hands the room a note must carry its
+  `readAtMicros` through.
+- A write's read is the only judge of who lost access: someone it finds
+  with a note gets the note, even after a removal (they were invited back
+  meanwhile). Notes and removals travel in one `NotesRefreshed`, so their
+  order of arrival cannot matter; `AccessEnded` is only for a removal
+  whose read failed.
+- The rules are pure functions in `roomRouting.ts`, tested in
+  `test/roomRouting.test.ts`. They return the same object for anything
+  unchanged: `stateWrites` decides what `Room.ts` writes by identity.
+- The room hibernates. `rebuildRoom` rebuilds it from each socket's
+  attachment (2,048 bytes at most: no channel list there) and its storage.
+  Rate limits are memory-only on purpose.
+- The runtime answers `ping` without waking the room and notes when each
+  socket last pinged (`getWebSocketAutoResponseTimestamp`). The room closes
+  a socket silent for three heartbeats (`liveHeartbeatSeconds`) with
+  `checkAgain` whenever it wakes, before each connect, and at an alarm it
+  keeps at most five minutes ahead while it holds a connection; the alarm
+  handler always sets the next alarm. That is how a sleeping laptop stops
+  showing as online.
+- A person's eleventh connection makes room by closing one of theirs with
+  `tooManyConnections` (4004), which the app does not reconnect by itself:
+  two healthy apps would otherwise push each other out in a loop.
+- Only pass the room a workspace id read from our rows: an id names a room,
+  and one from a request would create rooms at will.
+- After a write, routes call `tellRooms.ts`, which never fails or delays
+  the write: the reads it needs and the telling run together in the
+  background (`Rooms.inBackground`, with a timeout, every failure and
+  defect logged as a fixed sentence). Give that work only the services it
+  uses, never the request's whole context: the request's scope may be
+  closed by the time it runs. Never log an id or a notice there.
+- The live routes take the session from `Authorization: Bearer` only, and
+  drop cookies: a page on another site can open a WebSocket with them. The
+  Worker strips credentials and any `x-zeke-*` header before forwarding the
+  upgrade with the note (`live/roomProtocol.ts`).
+- Sign-out (`handleRequest.ts`) reads the session before Better Auth ends
+  it, then tells the person's rooms to close that session's sockets. The
+  room remembers the ended session for `liveCheckDeadlineSeconds`, so an
+  upgrade or a check the Worker authenticated just before the sign-out is
+  refused when it arrives after.
+- Presence notices can be lost too: every passed `live/check` sends that
+  session's sockets a fresh `Hello`, which the app takes in place of what
+  it knew. A guest is told `hidden`, never `offline`.
+- `Active`, `Away` and `Viewing` fan out or write attachments, so the room
+  takes at most one of each kind per connection per
+  `liveStateChangeIntervalSeconds` and ignores the rest
+  (`clientMessages.ts`); the app sends them as state, re-sent once the
+  interval has passed, and again after every passed `live/check`, since a
+  network stall can bunch two so the room drops the second
+  (`ownSignals.ts`). Do not re-send them on a timer of their own: each
+  wakes a hibernating room.
+
 ### Sign-in in the desktop app
 
 The main process starts a sign-in, opens the server's sign-in page in the
@@ -468,7 +556,7 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`
-  and `members`; those of `workspaces`, `channels`, `messages` and
+  and `members`; those of `workspaces`, `channels`, `messages`, `live` and
   `invites` reach it through `appWindows.ts`. The rest of the main process
   code runs in tests with fakes, so keep Electron calls there.
 
@@ -552,6 +640,9 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
   not in the list and never remembered. It ends when the person picks a
   channel of their own, joins it, switches workspace, or it is gone; a
   load that shows they joined it elsewhere remembers it as a join would.
+  Its name comes only from the public channels list, so `refresh` loads
+  that list too while a channel is being viewed; the room sends
+  `ChannelsChanged` to non-guests viewing a renamed public channel.
 - `Channels.follow` and `onScreen` are for services that follow the
   channel on screen, as `Workspaces.follow` is; `channelGone` and
   `workspaceGone` let them report what their calls found gone, so the
@@ -559,9 +650,11 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
 - A `ChannelNotFound` takes the channel out of the list at once, the
   selection moves on, and the notice says so. Leaving does the same
   without a notice. A `WorkspaceNotFound` is handled as for the members.
-- Nothing is live yet. The list loads again when the workspace is
-  selected, a channel is selected, Browse opens, after every action, and
-  whenever the window gets focus (`useChannels`).
+- The list loads again when the workspace is selected, a channel is
+  selected, Browse opens, after every action, whenever the window gets
+  focus (`useChannels`), and when `Live` says the room reported a change,
+  a live connection opened or a live check passed. Keep the focus reload:
+  it heals a notice lost while the computer slept.
 - The channels notice shows above every page, beside the members notice.
 
 ### Messages in the desktop app
@@ -574,8 +667,13 @@ explained in the file named:
 
 - Messages from the server enter the state only through `addMessages`;
   feed a new source through it (`messageLists.ts`).
-- Nothing is live yet: the newest page loads when the channel on screen
-  changes, after a send, and when the window gets focus (`Messages.ts`).
+- The newest page loads when the channel on screen changes, after a
+  send, when the window gets focus, whenever a live connection opens and
+  after every passed live check. Between those,
+  `channelAdvanced` is the one way in for what the live connection says;
+  it catches up with the `after` route, one load at a time, and loads the
+  newest page instead when more than a page is missing (`Messages.ts`,
+  `messageLists.ts`). The local cache goes behind it too.
 - From send until saved or failed, the main process owns a message's text
   and makes its `clientMessageId`. Try again, `retryUnsentMessage`, is the
   only way to send a failed message again with its id; every send of text
@@ -587,6 +685,44 @@ explained in the file named:
 - Message text reaches the page only through `MessageText`, never as
   HTML; rows are `memo` components of plain values, with no virtual list
   (`message-list.tsx`).
+
+### Live delivery in the desktop app
+
+`Live` (`src/main/live`) holds one WebSocket per `signed-in` account per
+workspace in the rail; each file's header says its part. It follows
+`Workspaces` and `Channels` and calls `Channels`, `Members`, `Messages`
+and `Workspaces`; none of them depends on it. The traps:
+
+- The token goes in the `Authorization` header, never in the address
+  (`LiveSocket.ts`). The address comes from `serverAddress.ts`; a run with
+  no server opens nothing.
+- A WebSocket does not say why its handshake failed: after a try that
+  never opened, the check route is asked (`liveConnection.ts`).
+- Each close code has its answer (`reactionToClose` in `liveLists.ts`).
+  A refused token is not used again by itself (`refusedTokens`), and
+  `tooManyConnections` stops the connection; the window's focus
+  (`refreshLive`) tries both again.
+- A notice can be lost before a socket opens or while it stays open. So
+  every open and every passed check reload, quietly, everything a notice
+  could have changed (`reloadAll` in `Live.ts`); keep both.
+- `Live` asks `Messages` only through its narrow queries
+  (`newestLoadedIn`, `newestPostsIn`), never its view: a cache goes
+  behind `Messages` next.
+- Calls into other services run in their own fiber (`runApart`), and each
+  connection's updates name its `generation`. Stop a fiber by the fiber,
+  never by its key in a `FiberMap` from a forked effect: the key may
+  already hold its replacement (`stopFiberOf`).
+- The app's heartbeat (`liveHeartbeatSeconds`) is also how the room tells
+  a live app from a sleeping one, so a ping goes out exactly every
+  heartbeat, the wait for its `pong` inside the interval; and since a
+  close the server starts can reach Node's `close` event late, the app
+  finds a dead socket by the missing `pong`, not by waiting for `close`.
+- Presence and typing are dropped whenever the socket is down, and a
+  person the room says is `hidden` is forgotten: no dot rather than a
+  stale or a leaking one. Typing is never stored or logged.
+- Names for the typing line come from the window's views
+  (`renderer/lib/typing.ts`); the main process sends user ids, and an
+  account id is the person's user id.
 
 ### Guests
 
@@ -663,6 +799,29 @@ screens, the remembered channel file and the whole flow against a real
 server in a real Electron window are for a maintainer to confirm on a Mac.
 
 The message routes have run only in tests, against the local Postgres.
+
+Live delivery has run under `pnpm alchemy dev` (`checks/liveCheck.ts`,
+2026-11-27, and again on 2026-11-28 after the routing-note timestamps and
+after the heartbeat sweep): routing for a private channel and typing,
+before and after the room hibernated and woke, `ping`, a socket that never
+pinged closing with 4002 while those that ping stay open, a check, and
+removal closing with 4001. It has not run on a deployed stage. Under
+`alchemy dev` a socket the room closes gets its close frame at once, but
+Node's `close` event (with the code) sometimes only about ten seconds
+later; not yet seen on Cloudflare.
+
+The desktop half of live delivery (`src/main/live`, the dots, the
+typing line and "Reconnecting…") has run only with a fake server, a fake
+room behind `LiveSocket.layerWith` and fakes for Electron, and its
+screens only in jsdom. Nothing of it has run in a real Electron window:
+that Electron's global `WebSocket` accepts the `headers` option (Node's
+undici does; Electron 45 bundles Node 24), the reconnects after a laptop
+sleeps, and the whole flow against `pnpm alchemy dev` between two
+computers are for a maintainer to confirm on a Mac. Also to confirm
+there: macOS App Nap may delay the timers of an app whose window is
+hidden, and a heartbeat delayed past three intervals would make the
+room's silence sweep close a healthy app (it reconnects, but shows as
+offline meanwhile).
 
 `Messages` has run only with a fake server and fakes for Electron: the
 messages against a real server in a real Electron window, and links

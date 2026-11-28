@@ -1,0 +1,382 @@
+import {
+  type LiveHello,
+  liveCheckIntervalSeconds,
+  liveCloseCodes,
+  liveHeartbeatSeconds,
+  type LivePresence,
+  type LivePresenceChange,
+  liveTypingExpirySeconds,
+  type WorkspaceLiveView,
+  type WorkspacesView,
+} from "@zeke/shared";
+import type { SignedInSession } from "../accounts/Accounts.ts";
+
+/**
+ * What the app knows about its live connections, and the rules `Live`
+ * follows, as plain values and pure functions. The effects live elsewhere:
+ * `Live.ts` keeps the connections and tells the window after every change,
+ * `liveConnection.ts` runs each socket, and `ownSignals.ts` sends what the
+ * person does.
+ *
+ * Rules:
+ *
+ * - There is one connection per signed-in account per workspace in the
+ *   rail, not only the selected one, so presence and notices are ready
+ *   when the person switches. Only a `signed-in` account's token is used,
+ *   as for every workspace call (`wantedConnections`).
+ * - A connection that drops reconnects by itself after a pause that grows
+ *   from one second, doubling up to thirty, each with up to half of it
+ *   added or taken away at random, so a thousand apps that lost the server
+ *   together do not come back together (`reconnectDelayMillis`). A
+ *   connection that stayed up for `stableAfterMillis` starts the pauses
+ *   again from the shortest.
+ * - Each close code has its own answer (`reactionToClose`); see the code
+ *   list in `packages/shared/src/Live.ts`.
+ * - A token the server refused (401, or the room's "session ended") is not
+ *   used again by itself (`refusedTokens`): `Accounts`, the one place that
+ *   drops a token, checks it again, and while it does the account leaves
+ *   `signed-in` and comes back, which would otherwise reconnect, be
+ *   refused again, and loop when the server disagrees with itself. Only the
+ *   window's refresh (when it gets focus) uses it again.
+ * - Presence is what the room said last: the latest `Hello` snapshot,
+ *   which replaces everything known (the room sends one when the socket
+ *   opens and again after every passed check, so a lost change is put
+ *   right then), and each `Presence` change after it; someone the room
+ *   says is `hidden` is forgotten. It is all forgotten whenever the
+ *   connection drops, so the window never shows a stale dot. A guest sees
+ *   dots only for people who are connected: the room never tells a guest
+ *   `offline`, and `liveForView` leaves it out for a guest anyway.
+ * - A connection that is `stopped` never shows "Reconnecting…": nothing
+ *   is trying to reconnect it.
+ * - Typing lasts `liveTypingExpirySeconds` after the last `typing: true`,
+ *   until `typing: false`, or until a message from that person lands after
+ *   it started. It is never stored anywhere else, nor logged.
+ */
+
+/** A connection's key: one account's view of one workspace. */
+export const connectionKey = (accountId: string, workspaceId: string) =>
+  `${accountId} ${workspaceId}`;
+
+/** A connection the app should hold, with the token to open it with. */
+export interface WantedConnection {
+  readonly key: string;
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly token: string;
+}
+
+/**
+ * The connections the app should hold: every workspace in the rail of
+ * every `signed-in` account, with that account's token, except tokens the
+ * server refused.
+ */
+export const wantedConnections = (
+  workspaces: WorkspacesView,
+  sessions: ReadonlyArray<SignedInSession>,
+  refusedTokens: ReadonlySet<string>,
+): ReadonlyArray<WantedConnection> =>
+  sessions.flatMap((session) => {
+    if (refusedTokens.has(session.token)) {
+      return [];
+    }
+    const list = workspaces.accounts.find((account) => account.accountId === session.accountId);
+    return (list?.workspaces ?? []).map((workspace) => ({
+      key: connectionKey(session.accountId, workspace.id),
+      accountId: session.accountId,
+      workspaceId: workspace.id,
+      token: session.token,
+    }));
+  });
+
+/** The shortest pause before reconnecting. */
+export const reconnectBaseMillis = 1000;
+
+/** The longest pause before reconnecting, before randomness. */
+export const reconnectMaxMillis = 30_000;
+
+/** How long a connection must stay up for the pauses to start again from the shortest. */
+export const stableAfterMillis = 30_000;
+
+/**
+ * The pause before reconnecting after `attempt` failed tries in a row (0
+ * for the first): one second doubling up to thirty, times a random factor
+ * between a half and one and a half. `random` is between 0 and 1.
+ */
+export const reconnectDelayMillis = (attempt: number, random: number) =>
+  Math.round(Math.min(reconnectMaxMillis, reconnectBaseMillis * 2 ** attempt) * (0.5 + random));
+
+/**
+ * The pause before the next call to the check route: between 80% and 100%
+ * of `liveCheckIntervalSeconds`, at random, so the connections of one app
+ * do not check together, and each checks well before the room's deadline.
+ */
+export const checkDelayMillis = (random: number) =>
+  Math.round(liveCheckIntervalSeconds * 1000 * (0.8 + 0.2 * random));
+
+/** How often the app sends `ping`: the room counts an app silent for a few of these as gone. */
+export const heartbeatMillis = liveHeartbeatSeconds * 1000;
+
+/**
+ * How long the app waits for anything after a `ping` before it counts the
+ * connection as lost: a sleeping laptop or a dead network sends no close.
+ * Shorter than `heartbeatMillis`: the wait is part of the interval.
+ */
+export const pongWithinMillis = 10_000;
+
+/** How long a socket may take to open before the try counts as failed. */
+export const openWithinMillis = 15_000;
+
+/**
+ * How long a connection may be down before the window says
+ * "Reconnecting…": a quick reconnect, or the first connection at start-up,
+ * shows nothing.
+ */
+export const reconnectingAfterMillis = 5000;
+
+/** How long the app waits for the channel on screen to settle before sending `Viewing`. */
+export const viewingSettleMillis = 300;
+
+/**
+ * What the app does after the room closed a connection with `code`:
+ *
+ * - `reconnect-now`: the room's check deadline passed. Reconnect at once,
+ *   which checks again; only a repeat in a row waits.
+ * - `access-ended`: the person left, was removed, or their guest access
+ *   ended. Load the workspaces again to be sure, and reconnect only if the
+ *   workspace is still there.
+ * - `session-ended`: the session ended. `Accounts` checks it; the token is
+ *   not used again by itself.
+ * - `stopped`: the room closed it to make room for another connection of
+ *   the person's. Do not reconnect by itself, or two apps of the same
+ *   person would push each other out in a loop, each reload of the screen
+ *   after the other; the window's refresh (it got focus) tries again.
+ * - `reconnect-later`: anything else, a policy violation included (a bug
+ *   in the app): reconnect after the growing pause.
+ */
+export type CloseReaction =
+  "reconnect-now" | "access-ended" | "session-ended" | "stopped" | "reconnect-later";
+
+export const reactionToClose = (code: number): CloseReaction => {
+  switch (code) {
+    case liveCloseCodes.checkAgain:
+      return "reconnect-now";
+    case liveCloseCodes.accessEnded:
+      return "access-ended";
+    case liveCloseCodes.sessionEnded:
+      return "session-ended";
+    case liveCloseCodes.tooManyConnections:
+      return "stopped";
+    default:
+      return "reconnect-later";
+  }
+};
+
+/**
+ * The pause before the next try. `reconnect-now` waits only when the
+ * previous try failed too, so a room that keeps asking is not hammered.
+ */
+export const pauseBeforeReconnect = (
+  reaction: "reconnect-now" | "reconnect-later",
+  attempt: number,
+  random: number,
+) => (reaction === "reconnect-now" && attempt === 0 ? 0 : reconnectDelayMillis(attempt, random));
+
+/** `map` without `key`. */
+export const withoutKey = <V>(map: ReadonlyMap<string, V>, key: string): ReadonlyMap<string, V> => {
+  const next = new Map(map);
+  next.delete(key);
+  return next;
+};
+
+/** Each person's presence, by user id. */
+export type PresenceMap = ReadonlyMap<string, LivePresence>;
+
+/**
+ * The presence the `Hello` snapshot gives, in place of anything known
+ * before. Anyone missing is offline or not visible.
+ */
+export const presenceFromHello = (hello: LiveHello): PresenceMap =>
+  new Map(hello.people.map((person) => [person.userId, person.presence]));
+
+/**
+ * `presence` with one person's new presence, or without them when the room
+ * says the person may no longer see them (`hidden`): a dot of any colour
+ * would still say something about them.
+ */
+export const withPresence = (
+  presence: PresenceMap,
+  userId: string,
+  value: LivePresenceChange,
+): PresenceMap => {
+  const next = new Map(presence);
+  if (value === "hidden") {
+    next.delete(userId);
+  } else {
+    next.set(userId, value);
+  }
+  return next;
+};
+
+/** Someone typing in a channel. Times are epoch milliseconds. */
+export interface TypingEntry {
+  readonly channelId: string;
+  readonly userId: string;
+  readonly expiresAt: number;
+  /**
+   * The newest message of the channel the app had when they started
+   * typing: a message from them past it ends their typing. Infinity when
+   * the app did not know, so only time or `typing: false` ends it.
+   */
+  readonly sinceSequence: number;
+}
+
+/**
+ * `userId` is typing in `channelId` at `now`: their entry lasts another
+ * `liveTypingExpirySeconds`, and keeps the sequence it started at.
+ */
+export const startTyping = (
+  entries: ReadonlyArray<TypingEntry>,
+  channelId: string,
+  userId: string,
+  now: number,
+  sinceSequence: number,
+): ReadonlyArray<TypingEntry> => {
+  const existing = entries.find(
+    (entry) => entry.channelId === channelId && entry.userId === userId,
+  );
+  const expiresAt = now + liveTypingExpirySeconds * 1000;
+  if (existing !== undefined) {
+    return entries.map((entry) => (entry === existing ? { ...entry, expiresAt } : entry));
+  }
+  return [...entries, { channelId, userId, expiresAt, sinceSequence }];
+};
+
+/** `userId` stopped typing in `channelId`. */
+export const stopTyping = (
+  entries: ReadonlyArray<TypingEntry>,
+  channelId: string,
+  userId: string,
+): ReadonlyArray<TypingEntry> =>
+  entries.filter((entry) => entry.channelId !== channelId || entry.userId !== userId);
+
+/** The entries still typing at `now`. */
+export const withoutExpired = (
+  entries: ReadonlyArray<TypingEntry>,
+  now: number,
+): ReadonlyArray<TypingEntry> => entries.filter((entry) => entry.expiresAt > now);
+
+/**
+ * The entries of `channelId` whose person has not posted in it since they
+ * started typing. `newestPosts` is each author's newest loaded message
+ * there, by user id (`Messages.newestPostsIn`).
+ */
+export const withoutTypersWhoPosted = (
+  entries: ReadonlyArray<TypingEntry>,
+  channelId: string,
+  newestPosts: ReadonlyMap<string, number>,
+): ReadonlyArray<TypingEntry> =>
+  entries.filter(
+    (entry) =>
+      entry.channelId !== channelId ||
+      (newestPosts.get(entry.userId) ?? Number.NEGATIVE_INFINITY) <= entry.sinceSequence,
+  );
+
+/** Who is typing in `channelId`, oldest first, never the person themselves (`selfId`). */
+export const typersIn = (
+  entries: ReadonlyArray<TypingEntry>,
+  channelId: string,
+  selfId: string,
+): ReadonlyArray<string> =>
+  entries
+    .filter((entry) => entry.channelId === channelId && entry.userId !== selfId)
+    .map((entry) => entry.userId);
+
+/**
+ * Where one connection stands.
+ *
+ * - `opening`: a socket is opening.
+ * - `open`: the socket is open.
+ * - `waiting`: paused before the next try.
+ * - `stopped`: not trying, until the workspaces or the account say more,
+ *   or the window gets focus.
+ */
+export type ConnectionStatus = "opening" | "open" | "waiting" | "stopped";
+
+/** One connection, as `Live` keeps it. */
+export interface LiveConnection extends WantedConnection {
+  readonly status: ConnectionStatus;
+  /** Whether it has not been open for longer than `reconnectingAfterMillis`. */
+  readonly downForLong: boolean;
+  /** What the room said about presence; `undefined` until its `Hello`. */
+  readonly presence: PresenceMap | undefined;
+  readonly typing: ReadonlyArray<TypingEntry>;
+}
+
+/** A new connection, not open yet. */
+export const newConnection = (wanted: WantedConnection): LiveConnection => ({
+  ...wanted,
+  status: "opening",
+  downForLong: false,
+  presence: undefined,
+  typing: [],
+});
+
+/**
+ * The connection with its socket gone: presence and typing are forgotten,
+ * since nothing keeps them up to date any more.
+ */
+export const connectionDown = <Connection extends LiveConnection>(
+  connection: Connection,
+  status: Exclude<ConnectionStatus, "open">,
+): Connection => ({ ...connection, status, presence: undefined, typing: [] });
+
+/**
+ * The live state of the selected workspace, as the window sees it. `null`
+ * when nothing is selected, or no connection is held for it (no server,
+ * an account not `signed-in`, or a refused token).
+ */
+export const liveForView = (
+  connection: LiveConnection | undefined,
+  options: {
+    /** The person's role there: a guest hears about fewer people. */
+    readonly isGuest: boolean;
+    /** The channel on screen, if it is in this workspace. */
+    readonly channelOnScreen: string | undefined;
+  },
+): WorkspaceLiveView | null => {
+  if (connection === undefined) {
+    return null;
+  }
+  const isOpen = connection.status === "open";
+  const { presence } = connection;
+  const { channelOnScreen, isGuest } = options;
+  // Nothing tries to reconnect a stopped connection (see
+  // `ConnectionStatus`), so it never says "Reconnecting…".
+  const reconnecting = connection.status !== "stopped" && connection.downForLong;
+  return {
+    accountId: connection.accountId,
+    workspaceId: connection.workspaceId,
+    connection: isOpen ? "connected" : reconnecting ? "reconnecting" : "connecting",
+    presence:
+      isOpen && presence !== undefined
+        ? [...presence]
+            // A guest sees dots only for people who are connected: whether
+            // they heard someone go offline would depend on when they
+            // connected (the room tells a guest `hidden` instead).
+            .filter(([, value]) => !isGuest || value !== "offline")
+            .map(([userId, value]) => ({ userId, presence: value }))
+        : null,
+    othersOffline: isOpen && presence !== undefined && !isGuest,
+    typing:
+      channelOnScreen === undefined
+        ? null
+        : {
+            channelId: channelOnScreen,
+            // An account id is the person's Better Auth user id, the id
+            // the room names people by.
+            userIds: isOpen
+              ? typersIn(connection.typing, channelOnScreen, connection.accountId)
+              : [],
+          },
+  };
+};

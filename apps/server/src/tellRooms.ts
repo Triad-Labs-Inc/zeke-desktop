@@ -1,0 +1,183 @@
+import type { ChannelAccess, SentMessage, WorkspaceMember } from "@zeke/db";
+import { Context, Effect, Option } from "effect";
+import type { SignedInUser } from "./Auth.ts";
+import { Rooms } from "./Rooms.ts";
+import { RoutingNotes } from "./RoutingNotes.ts";
+import { Workspaces } from "./Workspaces.ts";
+
+/**
+ * What the routes tell a workspace's room after a write succeeds, so the
+ * room can tell the connected apps. Each function here never fails and
+ * returns without waiting: anything that needs a read (notes, a
+ * membership, a list of workspaces) runs with the telling in the
+ * background (`Rooms.inBackground`), so a committed write answers at once,
+ * and a failure there is logged and never turns it into an error. A lost
+ * notice heals by itself, since the change is saved and the app catches up
+ * at its next notice, reload or check.
+ *
+ * Where a write changes what someone may hear (their channels, their role,
+ * their membership), their routing notes are read again from Postgres,
+ * after the write, with the time of that read, so the room can keep the
+ * newest whatever order commands arrive in. The read decides: someone it
+ * finds with a note gets that note, even if this write removed them (they
+ * were invited back meanwhile); only someone it finds with none has their
+ * connections closed. If that read fails, the room still tells them to
+ * reload, and keeps the older note until their next check, at most
+ * `liveCheckDeadlineSeconds`.
+ */
+
+/**
+ * Runs `work` in the background with the three services it may use. Only
+ * those, never the request's whole context: the work may run after the
+ * request has answered, when what belonged to the request (its scope
+ * above all) is closed.
+ */
+const inBackground = (work: Effect.Effect<void, never, Rooms | RoutingNotes | Workspaces>) =>
+  Effect.gen(function* () {
+    const rooms = yield* Rooms;
+    const services = Context.make(Rooms, rooms).pipe(
+      Context.add(RoutingNotes, yield* RoutingNotes),
+      Context.add(Workspaces, yield* Workspaces),
+    );
+    yield* rooms.inBackground(Effect.provideContext(work, services));
+  });
+
+/** A message was saved: the channel's latest sequence, and whether the channel is public. */
+export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(access.workspaceId, {
+      kind: "ChannelMessage",
+      channelId: access.channelId,
+      sequence: sent.latestSequence,
+      isPublic: access.visibility === "public",
+    });
+  });
+
+/**
+ * Reads the notes of `userIds` now and tells the room in one command
+ * (`NotesRefreshed`, see `roomProtocol.ts`). `onFailedRead` says what the
+ * room hears when the read fails.
+ */
+const refreshNotes = (
+  scope: WorkspaceMember | ChannelAccess,
+  userIds: ReadonlyArray<string>,
+  options: {
+    readonly membersChanged: boolean;
+    readonly inChannel: ChannelAccess | null;
+    readonly onFailedRead: "reload" | "close";
+  },
+) =>
+  Effect.gen(function* () {
+    const rooms = yield* Rooms;
+    // A failed read is logged by the service.
+    const read = yield* (yield* RoutingNotes).forUsers(scope, userIds).pipe(Effect.option);
+    if (Option.isNone(read) && options.onFailedRead === "close") {
+      yield* rooms.tell(scope.workspaceId, { kind: "AccessEnded", userIds });
+      return;
+    }
+    yield* rooms.tell(scope.workspaceId, {
+      kind: "NotesRefreshed",
+      read: Option.getOrNull(read),
+      channelsChangedFor: userIds,
+      inChannel: options.inChannel?.channelId ?? null,
+      isPublic: options.inChannel?.visibility === "public",
+      membersChanged: options.membersChanged,
+    });
+  });
+
+/**
+ * The channels or the role of `userIds` changed in the workspace `scope`
+ * belongs to: hand the room their notes, read after the write, and tell
+ * them their channel list changed. With `inChannel`, everyone in that
+ * channel hears it too (someone joined, left, was added or was removed, so
+ * its people list changed), and, for a public channel, so do the
+ * non-guests viewing it without having joined, whose app shows its people.
+ * With `membersChanged`, tell everyone the members changed too.
+ * Anyone of `userIds` the read finds with no note has their connections
+ * closed.
+ */
+export const tellNotesChanged = (
+  scope: WorkspaceMember | ChannelAccess,
+  userIds: ReadonlyArray<string>,
+  options: { readonly membersChanged: boolean; readonly inChannel?: ChannelAccess },
+) =>
+  inBackground(
+    refreshNotes(scope, userIds, {
+      membersChanged: options.membersChanged,
+      inChannel: options.inChannel ?? null,
+      // The room keeps the older notes until the next check.
+      onFailedRead: "reload",
+    }),
+  );
+
+/**
+ * A channel was renamed: everyone in it, the person who renamed it, and,
+ * for a public channel, the non-guests viewing it without having joined,
+ * reload their channels.
+ */
+export const tellChannelRenamed = (access: ChannelAccess) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(access.workspaceId, {
+      kind: "ChannelsChanged",
+      userIds: [access.userId],
+      inChannel: access.channelId,
+      isPublic: access.visibility === "public",
+    });
+  });
+
+/**
+ * Someone left or was removed: everyone reloads the members, and their
+ * note is read once more. The read finds none, and the room closes their
+ * connections opened before it; or, when they were invited back before
+ * the read ran, it finds their new note, and their connections stay. If
+ * that read fails, the room closes their connections all the same.
+ */
+export const tellAccessEnded = (member: WorkspaceMember, userId: string) =>
+  inBackground(
+    refreshNotes(member, [userId], {
+      membersChanged: true,
+      inChannel: null,
+      onFailedRead: "close",
+    }),
+  );
+
+/**
+ * Someone accepted an invite to the workspace `workspaceId` names, an id
+ * the accept read from our rows: everyone reloads the members, and the new
+ * member's note goes to the room. Their membership is read again first, as
+ * every workspace call does, which also proves the id.
+ */
+export const tellInviteAccepted = (user: SignedInUser, workspaceId: string) =>
+  inBackground(
+    Effect.gen(function* () {
+      const member = yield* (yield* Workspaces).memberOf(user, workspaceId).pipe(Effect.option);
+      if (Option.isSome(member)) {
+        yield* refreshNotes(member.value, [user.id], {
+          membersChanged: true,
+          inChannel: null,
+          onFailedRead: "reload",
+        });
+      }
+    }),
+  );
+
+/**
+ * A session signed out: the rooms of the person's workspaces close the
+ * connections opened with it. Their workspaces are read from our rows.
+ */
+export const tellSessionEnded = (user: SignedInUser, sessionId: string) =>
+  inBackground(
+    Effect.gen(function* () {
+      const workspaces = yield* (yield* Workspaces).list(user).pipe(Effect.option);
+      if (Option.isNone(workspaces)) {
+        // Logged by the workspace query. The signed-out session can no
+        // longer pass a check, so the rooms close its connections at the
+        // check deadline (`liveCheckDeadlineSeconds`).
+        return;
+      }
+      const rooms = yield* Rooms;
+      for (const workspace of workspaces.value) {
+        yield* rooms.tell(workspace.id, { kind: "SessionEnded", sessionId });
+      }
+    }),
+  );

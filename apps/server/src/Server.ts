@@ -10,9 +10,13 @@ import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { databaseBindingName, DatabaseHyperdrive } from "./DatabaseHyperdrive.ts";
 import { handleRequest } from "./handleRequest.ts";
 import { Invites } from "./Invites.ts";
+import { roomsFromNamespace } from "./live/cloudflareRooms.ts";
+import Room from "./live/Room.ts";
 import { Members } from "./Members.ts";
 import { Messages } from "./Messages.ts";
 import { readPublicOrigin } from "./publicOrigin.ts";
+import { Rooms } from "./Rooms.ts";
+import { RoutingNotes } from "./RoutingNotes.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
@@ -61,8 +65,8 @@ const readSignInSecrets = Effect.gen(function* () {
 
 /**
  * The services that need the local Postgres, reached through Hyperdrive:
- * the health check, sign-in, workspaces, members, invites, channels and
- * messages.
+ * the health check, sign-in, workspaces, members, invites, channels,
+ * messages and the routing notes of live delivery.
  *
  * The public origin (`ZEKE_PUBLIC_URL`, see `publicOrigin.ts`) is read here
  * only, so a stage without a database never binds it.
@@ -85,6 +89,7 @@ const makeLocalDatabaseServices = Effect.gen(function* () {
     invites: Invites.fromDatabase(database, publicOrigin),
     channels: Channels.fromDatabase(database),
     messages: Messages.fromDatabase(database),
+    routingNotes: RoutingNotes.fromDatabase(database),
   };
 });
 
@@ -103,11 +108,16 @@ export default class Server extends Cloudflare.Worker<Server>()(
     dev: { port: 1337, strictPort: true },
   },
   Effect.gen(function* () {
+    // The workspaces' rooms, which hold the live connections: a Durable
+    // Object namespace, declared on every stage. Without a database nothing
+    // reaches them, since every live route asks `Auth` first.
+    const rooms = roomsFromNamespace(yield* Room);
+
     // Without a database the Stack neither declares nor binds the Hyperdrive
     // resource or the sign-in secrets, `/health` reports `database: "none"`,
     // and every sign-in route answers 503, the workspace, member, invite,
-    // channel and message routes included.
-    const { databaseHealth, auth, workspaces, members, invites, channels, messages } =
+    // channel, message and live routes included.
+    const { databaseHealth, auth, workspaces, members, invites, channels, messages, routingNotes } =
       (yield* usesLocalDatabase)
         ? yield* makeLocalDatabaseServices
         : {
@@ -118,6 +128,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
             invites: Invites.unavailable,
             channels: Channels.unavailable,
             messages: Messages.unavailable,
+            routingNotes: RoutingNotes.unavailable,
           };
 
     return {
@@ -129,6 +140,8 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(Invites, invites),
         Effect.provideService(Channels, channels),
         Effect.provideService(Messages, messages),
+        Effect.provideService(RoutingNotes, routingNotes),
+        Effect.provideService(Rooms, rooms),
       ),
     };
   }).pipe(Effect.provide(Cloudflare.Hyperdrive.ConnectBinding)),

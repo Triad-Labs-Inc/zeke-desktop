@@ -23,6 +23,7 @@ import {
   requireJsonContentType,
   toWorkspace,
 } from "./jsonRoutes.ts";
+import { tellInviteAccepted } from "./tellRooms.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
@@ -131,6 +132,9 @@ const acceptInvite = Effect.gen(function* () {
   const user = yield* (yield* Auth).currentUser;
   const body = yield* decodeJsonBody(InviteCodeRequest, invalidCodeRequest);
   const accepted = yield* (yield* Invites).accept(user, body.code);
+  if (!accepted.alreadyMember) {
+    yield* tellInviteAccepted(user, accepted.workspace.id);
+  }
   return yield* encodeAcceptedInvite(
     {
       _tag: "AcceptedInvite",

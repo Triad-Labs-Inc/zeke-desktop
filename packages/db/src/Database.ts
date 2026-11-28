@@ -108,20 +108,25 @@ export const isUniqueViolation = (error: DatabaseError, constraint: string) => {
 /** The `tx` a Drizzle transaction hands to its body. */
 export type Transaction = Parameters<Parameters<EffectPgDatabase["transaction"]>[0]>[0];
 
+/** How a transaction runs: its isolation level and access mode. */
+export type TransactionConfig = Parameters<EffectPgDatabase["transaction"]>[1];
+
 /**
  * Runs `body` in one transaction: it commits when `body` succeeds and rolls
  * back when it fails, whatever the error. The queries inside fail with a
  * {@link DatabaseError} already (map them with `toDatabaseError`); the
  * transaction itself fails with the driver's `SqlError` when it cannot begin
  * or commit, for example when no connection opens, and that becomes a
- * `DatabaseError` here too.
+ * `DatabaseError` here too. `config` sets the isolation level; Postgres'
+ * default, read committed, when it is left out.
  */
 export const inTransaction = <A, E>(
   drizzle: EffectPgDatabase,
   body: (tx: Transaction) => Effect.Effect<A, E>,
+  config?: TransactionConfig,
 ) =>
   drizzle
-    .transaction(body)
+    .transaction(body, config)
     .pipe(Effect.catchTag("SqlError", (error) => Effect.fail(toDatabaseError({ cause: error }))));
 
 /**

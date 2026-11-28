@@ -761,6 +761,194 @@ describe("Sending a message", () => {
   );
 });
 
+/** The `after` requests to a channel's messages, as their query. */
+const afterQueries = (world: TestWorld, engine: string, channelId: string) =>
+  requestsTo(world, "GET", messagesPath(engine, channelId))
+    .map((request) => request.path.split("?")[1] ?? "")
+    .filter((query) => query.startsWith("after="));
+
+describe("Catching up with the live connection", () => {
+  it.effect("fetches what is new after the newest loaded message", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const view = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          messageRoutes.post(general, grace, "Third");
+          messageRoutes.post(general, grace, "Fourth");
+          yield* messages.channelAdvanced(
+            { accountId: ada.id, workspaceId: engine, channelId: general.id },
+            4,
+          );
+          return yield* messages.view;
+        }),
+      );
+      assert.deepStrictEqual(sequencesOf(view), [1, 2, 3, 4]);
+      assert.deepStrictEqual(textsOf(view)?.slice(2), ["Third", "Fourth"]);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=50"]);
+    }),
+  );
+
+  it.effect("runs one fetch at a time, and a notice meanwhile sends nothing more", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+      const view = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          messageRoutes.post(general, grace, "Third");
+          const held = holdGets(world, messagesPath(engine, general.id));
+          const first = yield* Effect.forkChild(messages.channelAdvanced(key, 3));
+          yield* waitForMessages(() => held.held() === 1);
+          messageRoutes.post(general, grace, "Fourth");
+          // Out while the first is held: it only notes the number.
+          yield* messages.channelAdvanced(key, 4);
+          assert.strictEqual(held.held(), 1);
+          held.release();
+          yield* Fiber.join(first);
+          return yield* messages.view;
+        }),
+      );
+      assert.deepStrictEqual(sequencesOf(view), [1, 2, 3, 4]);
+      // The held answer was worked out after "Fourth", so one fetch brought both.
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=50"]);
+    }),
+  );
+
+  it.effect("asks again while the page says more come after it", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const view = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          messageRoutes.postMany(general, grace, 80);
+          yield* messages.channelAdvanced(
+            { accountId: ada.id, workspaceId: engine, channelId: general.id },
+            12,
+          );
+          return yield* messages.view;
+        }),
+      );
+      assert.deepStrictEqual(
+        sequencesOf(view),
+        Array.from({ length: 82 }, (_, index) => index + 1),
+      );
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), [
+        "after=2&limit=50",
+        "after=52&limit=50",
+      ]);
+    }),
+  );
+
+  it.effect("loads the newest page instead when more than a page is missing", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const view = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          messageRoutes.postMany(general, grace, 60);
+          yield* messages.channelAdvanced(
+            { accountId: ada.id, workspaceId: engine, channelId: general.id },
+            62,
+          );
+          return yield* messages.view;
+        }),
+      );
+      assert.deepStrictEqual(
+        sequencesOf(view),
+        Array.from({ length: 50 }, (_, index) => index + 13),
+      );
+      assert.isTrue(view.channel?.hasOlder);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), []);
+    }),
+  );
+
+  it.effect("ignores a notice that is late, repeated, or for a channel not on screen", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, design, messageRoutes } = adaWorld();
+      const view = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          const before = world.server.requests.length;
+          yield* messages.channelAdvanced(
+            { accountId: ada.id, workspaceId: engine, channelId: general.id },
+            2,
+          );
+          yield* messages.channelAdvanced(
+            { accountId: ada.id, workspaceId: engine, channelId: general.id },
+            1,
+          );
+          messageRoutes.post(design, grace, "Elsewhere");
+          yield* messages.channelAdvanced(
+            { accountId: ada.id, workspaceId: engine, channelId: design.id },
+            1,
+          );
+          // Another account's view of the same channel is another channel.
+          yield* messages.channelAdvanced(
+            { accountId: grace.id, workspaceId: engine, channelId: general.id },
+            9,
+          );
+          assert.strictEqual(world.server.requests.length, before);
+          return yield* messages.view;
+        }),
+      );
+      assert.deepStrictEqual(sequencesOf(view), [1, 2]);
+    }),
+  );
+
+  it.effect("keeps the messages when catching up fails, and tries again at the next notice", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+      const [failed, recovered] = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          messageRoutes.post(general, grace, "Third");
+          world.server.mode = "down";
+          yield* messages.channelAdvanced(key, 3);
+          const afterFailure = yield* messages.view;
+          world.server.mode = "up";
+          yield* messages.channelAdvanced(key, 3);
+          return [afterFailure, yield* messages.view] as const;
+        }),
+      );
+      assert.strictEqual(failed.channel?.status, "unreachable");
+      assert.deepStrictEqual(sequencesOf(failed), [1, 2]);
+      assert.strictEqual(recovered.channel?.status, "loaded");
+      assert.deepStrictEqual(sequencesOf(recovered), [1, 2, 3]);
+    }),
+  );
+
+  it.effect("asks once, not again and again, for a notice ahead of what the server shows", () =>
+    Effect.gen(function* () {
+      const { world, engine, general } = adaWorld();
+      const view = yield* run(world, (messages) =>
+        messages
+          .channelAdvanced({ accountId: ada.id, workspaceId: engine, channelId: general.id }, 9)
+          .pipe(Effect.andThen(messages.view)),
+      );
+      assert.deepStrictEqual(sequencesOf(view), [1, 2]);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=50"]);
+    }),
+  );
+
+  it.effect("catches up after a reload that was out when the notice came", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+      const view = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          // The reload's answer is worked out before "Third" is saved.
+          const held = holdAnswer(world, messagesPath(engine, general.id));
+          const refreshing = yield* Effect.forkChild(messages.refresh);
+          yield* waitForMessages(() => held.held() === 1);
+          messageRoutes.post(general, grace, "Third");
+          yield* messages.channelAdvanced(key, 3);
+          held.release();
+          yield* Fiber.join(refreshing);
+          return yield* messages.view;
+        }),
+      );
+      assert.deepStrictEqual(sequencesOf(view), [1, 2, 3]);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=50"]);
+    }),
+  );
+});
+
 describe("Opening links", () => {
   it.effect("opens http, https and mailto links once each, and nothing else", () =>
     Effect.gen(function* () {
@@ -817,7 +1005,12 @@ describe("Logging", () => {
       yield* run(world, (messages) =>
         Effect.gen(function* () {
           yield* messages.send(ada.id, engine, general.id, `Ada wrote ${secret}`);
+          messageRoutes.post(general, grace, `Caught up ${secret}`);
+          const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
+          yield* messages.channelAdvanced(key, 5);
           world.server.mode = "down";
+          messageRoutes.post(general, grace, `Not caught up ${secret}`);
+          yield* messages.channelAdvanced(key, 6);
           yield* messages.send(ada.id, engine, general.id, `Unsent ${secret}`);
           yield* messages.refresh;
           world.server.mode = "unavailable";

@@ -5,6 +5,7 @@ import type {
   GrantableRole,
   HealthReportEncoded,
   JoinViewEncoded,
+  LiveViewEncoded,
   MembersViewEncoded,
   MessagesViewEncoded,
   WorkspacesViewEncoded,
@@ -69,6 +70,12 @@ export const IpcChannel = {
   openMessageLink: "messages:open-link",
   /** Main to window: the messages of the channel on screen, or the notice, changed. */
   messagesChanged: "messages:changed",
+  getLive: "live:get",
+  refreshLive: "live:refresh",
+  reportLiveUse: "live:report-use",
+  reportTyping: "live:report-typing",
+  /** Main to window: the selected workspace's connection, presence or typing changed. */
+  liveChanged: "live:changed",
 } as const;
 
 /**
@@ -159,12 +166,23 @@ export const messagesChannels = [
 
 export type MessagesChannel = (typeof messagesChannels)[number];
 
+/** The channels the window invokes for the live connection, like `accountsChannels`. */
+export const liveChannels = [
+  IpcChannel.getLive,
+  IpcChannel.refreshLive,
+  IpcChannel.reportLiveUse,
+  IpcChannel.reportTyping,
+] as const;
+
+export type LiveChannel = (typeof liveChannels)[number];
+
 /**
  * What the preload script exposes to the window as `window.zeke`. Account
  * calls answer with the whole `AccountsView`, workspace calls with the
  * whole `WorkspacesView`, members calls with the whole `MembersView`,
  * channels calls with the whole `ChannelsView`, messages calls with the
- * whole `MessagesView` and join calls with the whole `JoinView`. None ever
+ * whole `MessagesView`, live calls with the whole `LiveView` and join
+ * calls with the whole `JoinView`. None ever
  * holds a token, and none holds an invite code except the `MembersView`'s
  * one link just created. Problems arrive in the view's `notice`.
  *
@@ -349,7 +367,7 @@ export interface ZekeApi {
   getMessages(): Promise<MessagesViewEncoded>;
   /**
    * Loads the newest messages of the channel on screen again; the window
-   * calls it when it gets focus, since nothing is live yet. Shows no
+   * calls it when it gets focus, in case a live notice was lost. Shows no
    * notice.
    */
   refreshMessages(): Promise<MessagesViewEncoded>;
@@ -392,4 +410,34 @@ export interface ZekeApi {
   openMessageLink(url: string): Promise<MessagesViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onMessagesChanged(listener: (view: MessagesViewEncoded) => void): () => void;
+
+  /** The selected workspace's live connection, presence and typing. */
+  getLive(): Promise<LiveViewEncoded>;
+  /**
+   * The window got focus: connections waiting before their next try try
+   * now, and a session the server refused is tried again.
+   */
+  refreshLive(): Promise<LiveViewEncoded>;
+  /**
+   * The person used the app (a click or a key press). The window sends it
+   * at most every 30 seconds; the main process tells the rooms when the
+   * person comes back or goes away. It answers nothing: a change arrives
+   * through `onLiveChanged`.
+   */
+  reportLiveUse(): Promise<void>;
+  /**
+   * The person is typing in the channel on screen (`typing: true`, on
+   * every change of the text box while it holds text), or stopped (the box
+   * emptied, or the message was sent). The main process decides how often
+   * the room hears it. Nothing typed crosses here. It answers nothing: a
+   * change arrives through `onLiveChanged`.
+   */
+  reportTyping(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    typing: boolean,
+  ): Promise<void>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onLiveChanged(listener: (view: LiveViewEncoded) => void): () => void;
 }

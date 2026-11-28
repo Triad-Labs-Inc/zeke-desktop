@@ -4,8 +4,9 @@ import {
   HealthReport,
   NotSignedIn,
   SignInUnavailable,
+  signOutPath,
 } from "@zeke/shared";
-import { DateTime, Effect } from "effect";
+import { DateTime, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth, isAuthPath } from "./Auth.ts";
@@ -14,6 +15,7 @@ import { invitePageResponse } from "./invitePage/invitePage.ts";
 import { handleInvitesRequest, isInvitesPath } from "./inviteRoutes.ts";
 import { pageStylePath, pageStyleResponse } from "./pages.ts";
 import { signInPageResponse } from "./signInPage/signInPage.ts";
+import { tellSessionEnded } from "./tellRooms.ts";
 import { handleWorkspacesRequest, isWorkspacesPath } from "./workspaceRoutes.ts";
 
 const encodeHealthReport = HttpServerResponse.schemaJson(HealthReport);
@@ -57,6 +59,22 @@ const currentUser = Effect.gen(function* () {
 );
 
 /**
+ * `POST /api/auth/sign-out`, served by Better Auth. When it signs a
+ * session out, the rooms of the person's workspaces close the live
+ * connections opened with that session (`tellSessionEnded`). The session is
+ * read first: once Better Auth has ended it, there is none to read.
+ */
+const signOut = Effect.gen(function* () {
+  const auth = yield* Auth;
+  const session = yield* auth.currentSession.pipe(Effect.option);
+  const response = yield* auth.handleAuthRequest;
+  if (Option.isSome(session) && response.status === 200) {
+    yield* tellSessionEnded(session.value.user, session.value.sessionId);
+  }
+  return response;
+});
+
+/**
  * The Worker's fetch handler. Each route is matched by path (and method
  * where it matters); anything else is 404.
  */
@@ -67,6 +85,10 @@ export const handleRequest = Effect.gen(function* () {
 
   if (isGet && pathname === "/health") {
     return yield* health;
+  }
+
+  if (request.method === "POST" && pathname === signOutPath) {
+    return yield* signOut;
   }
 
   if (isAuthPath(pathname)) {

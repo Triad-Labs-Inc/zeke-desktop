@@ -15,9 +15,9 @@ const onChannelsChanged = (listener: (view: ChannelsViewEncoded) => void) =>
 
 /**
  * The channels of the selected workspace (see `useMainProcessActions`).
- * Nothing is live yet, so the list is loaded again whenever the window
- * gets focus: coming back to the app shows channels someone added the
- * person to, or removed them from, meanwhile.
+ * The main process loads the list again when the live connection says it
+ * changed; the window also asks whenever it gets focus, in case a notice
+ * was lost while the computer slept.
  */
 export function useChannels(): ChannelsController {
   const channels = useMainProcessActions("channels", getChannels, onChannelsChanged);

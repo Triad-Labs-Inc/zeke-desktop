@@ -1,0 +1,207 @@
+import { WorkspaceRole } from "@zeke/shared";
+import { Schema } from "effect";
+
+/**
+ * What the Worker and a room exchange, and what the room keeps on each
+ * WebSocket and in its storage. What crosses a header or storage has a
+ * Schema, and the types `roomRouting.ts` works with come from them; the
+ * RPC arguments ({@link RoomCommand}, {@link RoomCheck}) are plain types,
+ * since the runtime passes them as they are. Both sides are this one
+ * Worker's bundle; the room is reachable only through the Worker, which
+ * drops anything the client sent under {@link connectionHeader} before
+ * forwarding.
+ */
+
+/**
+ * The header on the upgrade request the Worker forwards to a room: the
+ * JSON of a {@link RoomConnectRequest}. Its size grows with the person's
+ * channels (about 40 bytes each), far below a request header's limit for
+ * any realistic channel list.
+ */
+export const connectionHeader = "x-zeke-live-connection";
+
+/**
+ * What the room knows about one person: their routing note, as the Worker
+ * read it from Postgres. Stored in the room under {@link memberKey}.
+ */
+export const RoomMember = Schema.Struct({
+  userId: Schema.String,
+  role: WorkspaceRole,
+  /** A guest's end date in epoch milliseconds, or `null`. */
+  accessEndsAt: Schema.NullOr(Schema.Finite),
+  /** The channels they are in. */
+  channelIds: Schema.Array(Schema.String),
+  /**
+   * When the read that made the note was taken, in epoch microseconds by
+   * Postgres' clock: the room keeps the newer of two notes (see
+   * `roomRouting.ts`). Only ever compared with another such read time.
+   */
+  readAtMicros: Schema.Int,
+});
+
+export type RoomMember = typeof RoomMember.Type;
+
+/**
+ * One open WebSocket, kept as its attachment (`setAttachment`) so it
+ * survives hibernation. Times are epoch milliseconds by the room's clock. Everything about the
+ * connection but the person's channels, which can outgrow the attachment's
+ * 2,048 bytes and are kept per person ({@link RoomMember}). A few hundred
+ * bytes at most.
+ */
+export const RoomConnection = Schema.Struct({
+  /** Made by the room when the connection opens. */
+  connectionId: Schema.String,
+  userId: Schema.String,
+  /** The id of the session it was opened with: never the token. */
+  sessionId: Schema.String,
+  sessionExpiresAt: Schema.Finite,
+  /** When the connection opened (room clock). */
+  connectedAt: Schema.Finite,
+  /** When the Worker last read this person's note for this session (room clock). */
+  checkedAt: Schema.Finite,
+  /** The channel the app says is on screen. */
+  viewing: Schema.NullOr(Schema.String),
+  presence: Schema.Literals(["online", "away"]),
+});
+
+export type RoomConnection = typeof RoomConnection.Type;
+
+/**
+ * The newest read of someone's note the room has seen while it holds no
+ * note for them, remembered for a while (see `roomRouting.ts`): the read
+ * that found their access ended, a write's read of their note that came
+ * when they had no connection, or the note of their last connection when
+ * it closed. A note read at or before `readAtMicros` (Postgres' clock,
+ * epoch microseconds) is stale. The room forgets it at `forgetAt` (the
+ * room's clock, epoch milliseconds). Stored under {@link staleNotesKey}.
+ */
+export const RoomStaleNotes = Schema.Struct({
+  userId: Schema.String,
+  readAtMicros: Schema.Int,
+  forgetAt: Schema.Finite,
+});
+
+export type RoomStaleNotes = typeof RoomStaleNotes.Type;
+
+/**
+ * A session that signed out, remembered for a while (see `roomRouting.ts`):
+ * the Worker may have checked an upgrade or a check with it just before the
+ * sign-out, and that call can reach the room after the sign-out did. The
+ * room forgets it at `forgetAt` (the room's clock, epoch milliseconds).
+ * Stored under {@link endedSessionKey}.
+ */
+export const RoomEndedSession = Schema.Struct({
+  sessionId: Schema.String,
+  forgetAt: Schema.Finite,
+});
+
+export type RoomEndedSession = typeof RoomEndedSession.Type;
+
+/** Where a person's routing note is stored in the room. */
+export const memberKey = (userId: string) => `member:${userId}`;
+export const memberKeyPrefix = "member:";
+
+/** Where the read time before which a person's notes are stale is stored in the room. */
+export const staleNotesKey = (userId: string) => `stale-notes:${userId}`;
+export const staleNotesKeyPrefix = "stale-notes:";
+
+/** Where a session that signed out is stored in the room. */
+export const endedSessionKey = (sessionId: string) => `session-ended:${sessionId}`;
+export const endedSessionKeyPrefix = "session-ended:";
+
+/** Who is connecting: their note, read from Postgres by the Worker, and their session. */
+export const RoomConnectRequest = Schema.Struct({
+  note: RoomMember,
+  sessionId: Schema.String,
+  sessionExpiresAt: Schema.Finite,
+});
+
+export type RoomConnectRequest = typeof RoomConnectRequest.Type;
+
+export const decodeConnectRequest = Schema.decodeUnknownOption(
+  Schema.fromJsonString(RoomConnectRequest),
+);
+
+export const encodeConnectRequest = Schema.encodeSync(Schema.fromJsonString(RoomConnectRequest));
+
+export const decodeStoredMember = Schema.decodeUnknownOption(RoomMember);
+
+export const decodeStoredStaleNotes = Schema.decodeUnknownOption(RoomStaleNotes);
+
+export const decodeStoredEndedSession = Schema.decodeUnknownOption(RoomEndedSession);
+
+/**
+ * One read of routing notes the Worker made after a write: when it was
+ * taken (epoch microseconds, Postgres' clock), the notes it found, and
+ * which of the people it asked about had none, because their access had
+ * ended by then.
+ */
+export interface RoomNotesRead {
+  readonly readAtMicros: number;
+  readonly notes: ReadonlyArray<RoomMember>;
+  readonly withoutNote: ReadonlyArray<string>;
+}
+
+/**
+ * What the Worker tells a room after a write. Plain values: they cross the
+ * Worker's RPC call to the room as they are.
+ *
+ * - `ChannelMessage`: a message was saved; `sequence` is the channel's
+ *   latest, `isPublic` from the sender's `ChannelAccess`.
+ * - `ChannelsChanged`: tell `userIds`, and everyone in `inChannel` (a
+ *   renamed channel), that their channel list changed; when it is public,
+ *   also the non-guests viewing it.
+ * - `NotesRefreshed`: some people's channels, role or membership changed.
+ *   `read` is the Worker's read of their notes after the write, or `null`
+ *   when that read failed. The room keeps the newer notes, closes the
+ *   connections of whoever `read` found with no note, and tells
+ *   `channelsChangedFor`, and everyone in `inChannel` (someone joined or
+ *   left it, or was added or removed; when it is public, also the
+ *   non-guests viewing it), that their channel list changed, and everyone that the
+ *   members changed when `membersChanged`. One command for all of it, so
+ *   no order of arrival can mix up a person's note and their removal.
+ * - `AccessEnded`: these people left or were removed, and the Worker could
+ *   not read their notes again to know when: close all their connections
+ *   and tell everyone else the members changed.
+ * - `SessionEnded`: this session signed out: close its connections, and
+ *   refuse a connect or a check with it for a while.
+ */
+export type RoomCommand =
+  | {
+      readonly kind: "ChannelMessage";
+      readonly channelId: string;
+      readonly sequence: number;
+      readonly isPublic: boolean;
+    }
+  | {
+      readonly kind: "ChannelsChanged";
+      readonly userIds: ReadonlyArray<string>;
+      readonly inChannel: string | null;
+      /**
+       * Whether `inChannel` is public, from the actor's `ChannelAccess`:
+       * then non-guests viewing it without having joined hear it too.
+       */
+      readonly isPublic: boolean;
+    }
+  | {
+      readonly kind: "NotesRefreshed";
+      readonly read: RoomNotesRead | null;
+      readonly channelsChangedFor: ReadonlyArray<string>;
+      readonly inChannel: string | null;
+      /**
+       * Whether `inChannel` is public, from the actor's `ChannelAccess`:
+       * then non-guests viewing it without having joined hear it too,
+       * since their app shows its people.
+       */
+      readonly isPublic: boolean;
+      readonly membersChanged: boolean;
+    }
+  | { readonly kind: "AccessEnded"; readonly userIds: ReadonlyArray<string> }
+  | { readonly kind: "SessionEnded"; readonly sessionId: string };
+
+/** What the check route hands the room: the person's note, read again, and the session it checked. */
+export interface RoomCheck {
+  readonly note: RoomMember;
+  readonly sessionId: string;
+  readonly sessionExpiresAt: number;
+}

@@ -162,8 +162,35 @@ const failCheck = (failure: string) =>
   );
 
 /** The `Auth` service over Better Auth. */
-export const authFromBetterAuth = (betterAuth: BetterAuthServer) =>
-  Auth.of({
+export const authFromBetterAuth = (betterAuth: BetterAuthServer) => {
+  const currentSession = Effect.gen(function* () {
+    const request = yield* HttpServerRequest;
+    const found = yield* betterAuth.getSession(new Headers(request.headers));
+    if (found === null) {
+      return yield* notSignedIn;
+    }
+    const { id, name, email } = found.user;
+    return {
+      user: { id, name, email },
+      sessionId: found.session.id,
+      expiresAt: found.session.expiresAt,
+    };
+  }).pipe(
+    withoutRuntimeContext,
+    Effect.catchTags({
+      // Better Auth answers 401 when a session vanished while it was
+      // being refreshed. Any other failure, a database failure included,
+      // says nothing about the session. Its error holds the driver's
+      // error, so only the status is logged.
+      BetterAuthApiError: (error) =>
+        error.statusCode === 401
+          ? Effect.fail(notSignedIn)
+          : failCheck(`Better Auth answered ${error.statusCode}`),
+    }),
+    Effect.catchDefect(() => failCheck("an unexpected error")),
+  );
+
+  return Auth.of({
     signInAvailable: true,
 
     handleAuthRequest: Effect.gen(function* () {
@@ -180,26 +207,8 @@ export const authFromBetterAuth = (betterAuth: BetterAuthServer) =>
       Effect.orDie,
     ),
 
-    currentUser: Effect.gen(function* () {
-      const request = yield* HttpServerRequest;
-      const session = yield* betterAuth.getSession(new Headers(request.headers));
-      if (session === null) {
-        return yield* notSignedIn;
-      }
-      const { id, name, email } = session.user;
-      return { id, name, email };
-    }).pipe(
-      withoutRuntimeContext,
-      Effect.catchTags({
-        // Better Auth answers 401 when a session vanished while it was
-        // being refreshed. Any other failure, a database failure included,
-        // says nothing about the session. Its error holds the driver's
-        // error, so only the status is logged.
-        BetterAuthApiError: (error) =>
-          error.statusCode === 401
-            ? Effect.fail(notSignedIn)
-            : failCheck(`Better Auth answered ${error.statusCode}`),
-      }),
-      Effect.catchDefect(() => failCheck("an unexpected error")),
-    ),
+    currentUser: currentSession.pipe(Effect.map((session) => session.user)),
+
+    currentSession,
   });
+};

@@ -824,6 +824,25 @@ describe("Viewing a channel without joining it", () => {
     }),
   );
 
+  it.effect("shows the new name of a channel being viewed, renamed elsewhere, at a refresh", () =>
+    Effect.gen(function* () {
+      const { world, engine, routes } = adaWorld();
+      const lounge = routes.addChannel(engine, "lounge", "public", [grace], grace);
+      const view = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          yield* channels.browse(ada.id, engine);
+          yield* channels.viewChannel(ada.id, engine, lounge.id);
+          // Grace renames #lounge; Ada's own list does not carry it.
+          lounge.name = "parlour";
+          yield* channels.refresh;
+          return yield* channels.view;
+        }),
+      );
+      assert.strictEqual(view.workspace?.selectedChannelId, lounge.id);
+      assert.strictEqual(view.workspace?.viewedChannel?.name, "parlour");
+    }),
+  );
+
   it.effect("does nothing for a channel Browse does not offer", () =>
     Effect.gen(function* () {
       const { world, engine, compilers, routes, design, secret } = adaWorld();

@@ -326,6 +326,17 @@ const makeWorkspaces = Effect.gen(function* () {
     yield* runLoads(started);
   });
 
+  const reload = (accountId: string) =>
+    Effect.gen(function* () {
+      const started = yield* withAccounts((state, _accountsView, sessions) =>
+        startLoads(
+          state,
+          sessions.filter((session) => session.accountId === accountId),
+        ),
+      );
+      yield* runLoads(started);
+    });
+
   const joined = (session: SignedInSession, workspace: Workspace, andSelect: boolean) =>
     Effect.gen(function* () {
       yield* putAnswer(session, workspace, addCreatedWorkspace);
@@ -355,6 +366,7 @@ const makeWorkspaces = Effect.gen(function* () {
   return Workspaces.of({
     view,
     refresh,
+    reload,
     create,
     rename,
     select,
@@ -374,6 +386,14 @@ export class Workspaces extends Context.Service<
      * confirmed, then loads every signed-in account's list again.
      */
     readonly refresh: Effect.Effect<void>;
+    /**
+     * Loads one account's list again, if it is `signed-in`, and waits for
+     * the answer. It shows no notice: `Live` calls it when the room says
+     * the members changed (the person's own role may be what changed) or
+     * that the person's access ended, which a list without the workspace
+     * then confirms.
+     */
+    reload(accountId: string): Effect.Effect<void>;
     /** Creates a workspace for the account, and selects it. */
     create(accountId: string, name: string): Effect.Effect<void>;
     rename(accountId: string, workspaceId: string, name: string): Effect.Effect<void>;

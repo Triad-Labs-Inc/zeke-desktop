@@ -1,0 +1,642 @@
+import {
+  type LiveChannelMessage,
+  type LiveNotice,
+  type LiveTypingNotice,
+  type LiveView,
+  liveTypingExpirySeconds,
+} from "@zeke/shared";
+import {
+  Clock,
+  Context,
+  Effect,
+  Fiber,
+  FiberMap,
+  Layer,
+  Option,
+  Predicate,
+  Ref,
+  Semaphore,
+} from "effect";
+import { Accounts } from "../accounts/Accounts.ts";
+import type { ChannelKey } from "../channels/channelLists.ts";
+import { Channels } from "../channels/Channels.ts";
+import { Members } from "../members/Members.ts";
+import { Messages } from "../messages/Messages.ts";
+import { ServerApi } from "../ServerApi.ts";
+import { Workspaces } from "../workspaces/Workspaces.ts";
+import { makeCoalesced } from "./coalesced.ts";
+import { type ConnectionHooks, makeConnectionRunner } from "./liveConnection.ts";
+import {
+  connectionDown,
+  connectionKey,
+  type ConnectionStatus,
+  type LiveConnection,
+  liveForView,
+  newConnection,
+  presenceFromHello,
+  reconnectingAfterMillis,
+  startTyping,
+  stopTyping,
+  type WantedConnection,
+  wantedConnections,
+  withoutExpired,
+  withoutKey,
+  withoutTypersWhoPosted,
+  withPresence,
+} from "./liveLists.ts";
+import { LiveSocket } from "./LiveSocket.ts";
+import { makeOwnSignals } from "./ownSignals.ts";
+
+/**
+ * The live connections: one WebSocket per signed-in account per workspace
+ * in the rail, to that workspace's room (see `liveLists.ts` for the rules,
+ * and `packages/shared/src/Live.ts` for what travels on them). The work is
+ * split in three files:
+ *
+ * - this one decides which connections to hold (`reconcile`, following
+ *   `Workspaces.follow`), keeps what they report for the window
+ *   (`publish`), and acts on what the rooms say;
+ * - `liveConnection.ts` runs one connection's life: open, read, heartbeat,
+ *   check, and what to do after it ends;
+ * - `ownSignals.ts` sends what the person does: typing, away and back,
+ *   and the channel they view (following `Channels.follow`), the last two
+ *   again after every passed check.
+ *
+ * What the rooms say is acted on through the other services, none of
+ * which depends on this one:
+ *
+ * - `ChannelMessage` → `Messages.channelAdvanced`, which fetches what is
+ *   new in the channel on screen.
+ * - `ChannelsChanged` → `Channels.refresh` and
+ *   `Channels.refreshPeopleQuietly` (who is in the channel on screen may
+ *   be what changed), for the selected workspace only; others load again
+ *   when selected.
+ * - `MembersChanged` → `Workspaces.reload` of the connection's account,
+ *   for any workspace (the person's own role may be what changed, and the
+ *   rail shows every workspace), and, for the selected workspace,
+ *   `Members.refreshQuietly` and `Channels.refreshPeopleQuietly`.
+ * - `Hello`, `Presence` and `Typing` are kept here, for the window.
+ *
+ * A burst of notices starts at most one more load of each (`coalesced.ts`).
+ *
+ * A notice is only a hint, and one can be lost: sent before the socket
+ * opened, or dropped on the way while the socket stays open. So every time
+ * a socket opens (the first time included), and after every passed check,
+ * everything a notice could have changed loads again, quietly
+ * (`reloadAll`); and the window still reloads when it gets focus. A lost
+ * notice is so put right within a check interval at most.
+ *
+ * Each connection is one fiber that runs `liveConnection.ts`. Calls into
+ * the other services run in fibers of their own (`runApart`, `coalesced`),
+ * so stopping a connection never stops another service's work halfway.
+ * Every update a connection's fiber makes names its `generation`, so a
+ * fiber that is being stopped cannot touch the connection that replaced it.
+ *
+ * Nothing here logs a token, an id, a notice or a message: every log line
+ * is a fixed sentence, with at most a failure's name.
+ */
+
+/** Hears about every change, to pass it on to the window. */
+export class LiveListener extends Context.Service<
+  LiveListener,
+  { changed(view: LiveView): Effect.Effect<void> }
+>()("@zeke/desktop/LiveListener") {}
+
+export interface LiveSettings {
+  /** From `serverAddress.ts`; `undefined` when this run has no server, and opens nothing. */
+  readonly serverAddress: string | undefined;
+}
+
+/** A connection as `Live` keeps it, with the number of the fiber that runs it. */
+interface RunningConnection extends LiveConnection {
+  readonly generation: number;
+}
+
+interface LiveState {
+  readonly connections: ReadonlyMap<string, RunningConnection>;
+  /** The number of the last connection fiber started, to number the next one. */
+  readonly lastGeneration: number;
+  /** Tokens the server refused, not used again until the window's refresh. */
+  readonly refusedTokens: ReadonlySet<string>;
+}
+
+/** `channelId` in `connection`'s workspace, through its account. */
+const channelOf = (connection: WantedConnection, channelId: string): ChannelKey => ({
+  accountId: connection.accountId,
+  workspaceId: connection.workspaceId,
+  channelId,
+});
+
+const makeLive = ({ serverAddress }: LiveSettings) =>
+  Effect.gen(function* () {
+    const accounts = yield* Accounts;
+    const workspaces = yield* Workspaces;
+    const channels = yield* Channels;
+    const members = yield* Members;
+    const messages = yield* Messages;
+    const server = yield* ServerApi;
+    const liveSocket = yield* LiveSocket;
+    const listener = yield* LiveListener;
+    // Connections, timers and the work they start run in the layer's scope.
+    const scope = yield* Effect.scope;
+
+    const state = yield* Ref.make<LiveState>({
+      connections: new Map(),
+      lastGeneration: 0,
+      refusedTokens: new Set(),
+    });
+    const ownSignals = yield* makeOwnSignals(channels);
+    const coalesced = yield* makeCoalesced(scope);
+
+    const connectionFibers = yield* FiberMap.make<string>();
+    const downTimers = yield* FiberMap.make<string>();
+    const typingTimers = yield* FiberMap.make<string>();
+    // Connections are started and stopped one change at a time.
+    const reconcileLock = yield* Semaphore.make(1);
+    // Views are sent one at a time, so the window never gets an older one last.
+    const publishLock = yield* Semaphore.make(1);
+    const lastPublished = yield* Ref.make("");
+
+    const view: Effect.Effect<LiveView> = Effect.gen(function* () {
+      const workspacesView = yield* workspaces.view;
+      const selected = workspacesView.selected;
+      if (selected === null) {
+        return { _tag: "LiveView", workspace: null };
+      }
+      const role = workspacesView.accounts
+        .find((list) => list.accountId === selected.accountId)
+        ?.workspaces.find((workspace) => workspace.id === selected.workspaceId)?.role;
+      const onScreen = yield* channels.onScreen;
+      const connection = (yield* Ref.get(state)).connections.get(
+        connectionKey(selected.accountId, selected.workspaceId),
+      );
+      return {
+        _tag: "LiveView",
+        workspace: liveForView(connection, {
+          isGuest: role === "guest",
+          channelOnScreen:
+            onScreen !== undefined &&
+            onScreen.accountId === selected.accountId &&
+            onScreen.workspaceId === selected.workspaceId
+              ? onScreen.channelId
+              : undefined,
+        }),
+      };
+    });
+
+    /**
+     * Tells the window, when the view changed. Most changes are about
+     * workspaces not on screen, so the same view is not sent again.
+     */
+    const publish = Effect.gen(function* () {
+      const current = yield* view;
+      const text = JSON.stringify(current);
+      const changed = yield* Ref.modify(lastPublished, (last) => [last !== text, text] as const);
+      if (changed) {
+        yield* listener.changed(current);
+      }
+    }).pipe(Semaphore.withPermit(publishLock));
+
+    /**
+     * Changes the connection `running` runs, while it is still the same
+     * fiber's, and tells the window.
+     */
+    const updateConnection = (
+      running: RunningConnection,
+      update: (connection: RunningConnection) => RunningConnection,
+    ) =>
+      Ref.update(state, (current) => {
+        const connection = current.connections.get(running.key);
+        if (connection?.generation !== running.generation) {
+          return current;
+        }
+        return {
+          ...current,
+          connections: new Map(current.connections).set(running.key, update(connection)),
+        };
+      }).pipe(Effect.andThen(publish));
+
+    /**
+     * Runs `effect`, another service's work, in a fiber of its own and waits
+     * for it: when the connection that waits is stopped, the work still
+     * finishes.
+     */
+    const runApart = <A>(effect: Effect.Effect<A>) =>
+      Effect.forkIn(effect, scope).pipe(Effect.flatMap(Fiber.join));
+
+    /**
+     * Interrupts the fiber held under `key` in `map` right now, without
+     * waiting for it to end. The fiber is taken first and interrupted by
+     * itself, never by key: a fiber started later under the same key (the
+     * connection restarted) must not be hit. Not waited for, because this
+     * runs inside another service's change, which the fiber may be waiting
+     * on.
+     */
+    const stopFiberOf = (map: FiberMap.FiberMap<string>, key: string) =>
+      FiberMap.get(map, key).pipe(
+        Effect.flatMap((fiber) =>
+          Option.isSome(fiber)
+            ? Effect.forkIn(Fiber.interrupt(fiber.value), scope).pipe(Effect.asVoid)
+            : Effect.void,
+        ),
+      );
+
+    /** Whether `connection` is for the workspace on screen. */
+    const isSelected = (connection: WantedConnection) =>
+      workspaces.view.pipe(
+        Effect.map(
+          ({ selected }) =>
+            selected?.accountId === connection.accountId &&
+            selected.workspaceId === connection.workspaceId,
+        ),
+      );
+
+    const reloadChannels = coalesced("channels", channels.refresh);
+    const reloadChannelPeople = coalesced("channel people", channels.refreshPeopleQuietly);
+    const reloadMembers = coalesced("members", members.refreshQuietly);
+    const reloadMessages = coalesced("messages", messages.refresh);
+    const reloadWorkspaces = (accountId: string) =>
+      coalesced(`workspaces ${accountId}`, workspaces.reload(accountId));
+
+    /**
+     * Loads again everything a lost notice of `running`'s could have left
+     * behind, each at most once more if a load is out already: the
+     * account's workspaces (a role), and for the selected workspace what is
+     * on screen. All of these show no notice.
+     */
+    const reloadAll = (running: RunningConnection) =>
+      Effect.gen(function* () {
+        yield* reloadWorkspaces(running.accountId);
+        if (yield* isSelected(running)) {
+          yield* Effect.all([reloadChannels, reloadChannelPeople, reloadMembers, reloadMessages], {
+            discard: true,
+          });
+        }
+      });
+
+    /**
+     * Marks the connection down with `status`, and starts the grace after
+     * which the window says "Reconnecting…", unless it runs already. A
+     * `stopped` connection starts none, and ends a running one: nothing
+     * tries to reconnect it, so "Reconnecting…" would never go away.
+     */
+    const markDown = (running: RunningConnection, status: Exclude<ConnectionStatus, "open">) =>
+      Effect.gen(function* () {
+        yield* updateConnection(running, (connection) => connectionDown(connection, status));
+        if (status === "stopped") {
+          yield* FiberMap.remove(downTimers, running.key);
+          return;
+        }
+        // The grace belongs to the key, not the fiber: a connection
+        // restarted meanwhile is still down.
+        yield* FiberMap.run(
+          downTimers,
+          running.key,
+          Effect.sleep(reconnectingAfterMillis).pipe(
+            Effect.andThen(
+              Ref.update(state, (current) => {
+                const connection = current.connections.get(running.key);
+                if (
+                  connection === undefined ||
+                  connection.status === "open" ||
+                  connection.status === "stopped"
+                ) {
+                  return current;
+                }
+                return {
+                  ...current,
+                  connections: new Map(current.connections).set(running.key, {
+                    ...connection,
+                    downForLong: true,
+                  }),
+                };
+              }),
+            ),
+            Effect.andThen(publish),
+          ),
+          { onlyIfMissing: true },
+        );
+      });
+
+    /** Ends the typing of whoever posted in `channelId` since they started, now that it landed. */
+    const endTypingOfPosters = (running: RunningConnection, channelId: string) =>
+      Effect.gen(function* () {
+        const newestPosts = yield* messages.newestPostsIn(channelOf(running, channelId));
+        if (newestPosts === undefined) {
+          return;
+        }
+        yield* updateConnection(running, (connection) => ({
+          ...connection,
+          typing: withoutTypersWhoPosted(connection.typing, channelId, newestPosts),
+        }));
+      });
+
+    const typingNotice = (running: RunningConnection, notice: LiveTypingNotice) =>
+      Effect.gen(function* () {
+        // An account id is the person's Better Auth user id, the id the
+        // room names people by: this is the person typing on another of
+        // their computers.
+        if (notice.userId === running.accountId) {
+          return;
+        }
+        const timerKey = `${running.key} ${notice.channelId} ${notice.userId}`;
+        if (!notice.typing) {
+          yield* updateConnection(running, (connection) => ({
+            ...connection,
+            typing: stopTyping(connection.typing, notice.channelId, notice.userId),
+          }));
+          yield* FiberMap.remove(typingTimers, timerKey);
+          return;
+        }
+        const now = yield* Clock.currentTimeMillis;
+        // Not the channel on screen: only time or `typing: false` ends it.
+        const since =
+          (yield* messages.newestLoadedIn(channelOf(running, notice.channelId))) ??
+          Number.POSITIVE_INFINITY;
+        yield* updateConnection(running, (connection) => ({
+          ...connection,
+          typing: startTyping(connection.typing, notice.channelId, notice.userId, now, since),
+        }));
+        // Each new `typing: true` replaces the timer, so it ends after the last one.
+        yield* FiberMap.run(
+          typingTimers,
+          timerKey,
+          Effect.sleep(liveTypingExpirySeconds * 1000).pipe(
+            Effect.andThen(Clock.currentTimeMillis),
+            Effect.flatMap((at) =>
+              updateConnection(running, (connection) => ({
+                ...connection,
+                typing: withoutExpired(connection.typing, at),
+              })),
+            ),
+          ),
+        );
+      });
+
+    const channelMessage = (running: RunningConnection, notice: LiveChannelMessage) => {
+      const key = channelOf(running, notice.channelId);
+      // In the background, so the socket keeps being read meanwhile.
+      // `Messages` ignores a channel that is not on screen.
+      return Effect.forkIn(
+        messages
+          .channelAdvanced(key, notice.sequence)
+          .pipe(Effect.andThen(endTypingOfPosters(running, notice.channelId))),
+        scope,
+      ).pipe(Effect.asVoid);
+    };
+
+    const handleNotice = (running: RunningConnection, notice: LiveNotice) =>
+      Effect.gen(function* () {
+        if (Predicate.isTagged(notice, "Hello")) {
+          // Replaces what was known: the room sends one again after every
+          // passed check, so a `Presence` change lost meanwhile heals.
+          yield* updateConnection(running, (connection) => ({
+            ...connection,
+            presence: presenceFromHello(notice),
+          }));
+          return;
+        }
+        if (Predicate.isTagged(notice, "Presence")) {
+          yield* updateConnection(running, (connection) => ({
+            ...connection,
+            presence: withPresence(
+              connection.presence ?? new Map(),
+              notice.userId,
+              notice.presence,
+            ),
+          }));
+          return;
+        }
+        if (Predicate.isTagged(notice, "Typing")) {
+          yield* typingNotice(running, notice);
+          return;
+        }
+        if (Predicate.isTagged(notice, "ChannelMessage")) {
+          yield* channelMessage(running, notice);
+          return;
+        }
+        if (Predicate.isTagged(notice, "ChannelsChanged")) {
+          if (yield* isSelected(running)) {
+            yield* reloadChannels;
+            yield* reloadChannelPeople;
+          }
+          return;
+        }
+        if (Predicate.isTagged(notice, "MembersChanged")) {
+          yield* reloadWorkspaces(running.accountId);
+          if (yield* isSelected(running)) {
+            yield* reloadMembers;
+            yield* reloadChannelPeople;
+          }
+        }
+      });
+
+    /**
+     * The server refused `running`'s token: it is not used again by itself,
+     * and `Accounts` checks it again (see `liveLists.ts`).
+     */
+    const refuse = (running: RunningConnection) =>
+      Effect.gen(function* () {
+        yield* Effect.logWarning("The server refused a live connection's session.");
+        yield* Ref.update(state, (current) => ({
+          ...current,
+          refusedTokens: new Set(current.refusedTokens).add(running.token),
+        }));
+        yield* Effect.forkIn(accounts.checkAccounts, scope);
+      });
+
+    /**
+     * The room said the person's access ended. Loads the workspaces again to
+     * be sure, and answers whether the connection is still wanted after it.
+     * For the workspace on screen the channels are loaded first, so an
+     * answer that it is gone shows "You are no longer in …".
+     */
+    const stillWanted = (running: RunningConnection) =>
+      Effect.gen(function* () {
+        yield* Effect.logInfo("The room said a workspace is no longer reachable; checking.");
+        if (yield* isSelected(running)) {
+          yield* runApart(channels.refresh);
+        }
+        yield* runApart(workspaces.reload(running.accountId));
+        const wanted = wantedConnections(
+          yield* workspaces.view,
+          yield* accounts.signedInSessions,
+          (yield* Ref.get(state)).refusedTokens,
+        );
+        return wanted.some(
+          (connection) => connection.key === running.key && connection.token === running.token,
+        );
+      });
+
+    /** How `running`'s fiber reports to this file. */
+    const hooksFor = (running: RunningConnection): ConnectionHooks => ({
+      down: (status) => markDown(running, status),
+      opened: (socket) =>
+        Effect.gen(function* () {
+          yield* ownSignals.opened(running.key, socket);
+          yield* FiberMap.remove(downTimers, running.key);
+          yield* updateConnection(running, (connection) => ({
+            ...connection,
+            status: "open",
+            downForLong: false,
+          }));
+          // Every open, the first one included: a notice sent before this
+          // socket opened was never heard, and the screen's first loads
+          // may have run before the change it was about.
+          yield* reloadAll(running);
+        }),
+      heard: (notice) => handleNotice(running, notice),
+      // A notice lost while the socket stays open leaves no other trace,
+      // so each passed check loads again what any notice could change; and
+      // the room may have dropped a state message, so it hears them again.
+      checked: Effect.andThen(ownSignals.reassert(running.key), reloadAll(running)),
+      refused: refuse(running),
+      stillWanted: stillWanted(running),
+    });
+
+    /**
+     * Starts the fiber of `wanted` as a new generation, in place of any
+     * fiber of the same key (`FiberMap.run` interrupts that one);
+     * `previous` keeps the window's "Reconnecting…" as it was.
+     */
+    const startConnection = (
+      { key, accountId, workspaceId, token }: WantedConnection,
+      address: string,
+      previous: LiveConnection | undefined,
+    ) =>
+      Effect.gen(function* () {
+        const wanted = { key, accountId, workspaceId, token };
+        const running = yield* Ref.modify(state, (current) => {
+          const generation = current.lastGeneration + 1;
+          const connection: RunningConnection = {
+            ...newConnection(wanted),
+            downForLong: previous?.downForLong ?? false,
+            generation,
+          };
+          return [
+            connection,
+            {
+              ...current,
+              lastGeneration: generation,
+              connections: new Map(current.connections).set(wanted.key, connection),
+            },
+          ] as const;
+        });
+        const runConnection = makeConnectionRunner({ server, liveSocket, address });
+        // Started on its own, so the change that asked for it is not held up.
+        yield* FiberMap.run(
+          connectionFibers,
+          wanted.key,
+          runConnection({ workspaceId, token }, hooksFor(running)),
+          { startImmediately: false },
+        );
+      });
+
+    /**
+     * Brings the connections in line with the workspaces of the signed-in
+     * accounts: restarts those wanted with another token (a new sign-in),
+     * stops those no longer wanted, and starts the missing ones. It never
+     * waits for the server.
+     */
+    const reconcile = Effect.gen(function* () {
+      if (serverAddress === undefined) {
+        return;
+      }
+      const current = yield* Ref.get(state);
+      const wanted = wantedConnections(
+        yield* workspaces.view,
+        yield* accounts.signedInSessions,
+        current.refusedTokens,
+      );
+      for (const [key, connection] of current.connections) {
+        const entry = wanted.find((candidate) => candidate.key === key);
+        if (entry?.token === connection.token) {
+          continue;
+        }
+        if (entry !== undefined) {
+          // The same connection with a new token: the new fiber replaces
+          // the old one under the key.
+          yield* startConnection(entry, serverAddress, undefined);
+          continue;
+        }
+        yield* Ref.update(state, (latest) => ({
+          ...latest,
+          connections: withoutKey(latest.connections, key),
+        }));
+        yield* stopFiberOf(connectionFibers, key);
+        yield* stopFiberOf(downTimers, key);
+      }
+      for (const entry of wanted) {
+        if (!(yield* Ref.get(state)).connections.has(entry.key)) {
+          yield* startConnection(entry, serverAddress, undefined);
+        }
+      }
+      yield* publish;
+    }).pipe(Semaphore.withPermit(reconcileLock));
+
+    const refresh = Effect.gen(function* () {
+      // The window got focus: the person is back. A refused token may be
+      // tried again, and a connection waiting out its pause tries now.
+      yield* Ref.update(state, (current) => ({ ...current, refusedTokens: new Set<string>() }));
+      if (serverAddress !== undefined) {
+        yield* Effect.gen(function* () {
+          for (const connection of (yield* Ref.get(state)).connections.values()) {
+            if (connection.status === "waiting" || connection.status === "stopped") {
+              yield* startConnection(connection, serverAddress, connection);
+            }
+          }
+        }).pipe(Semaphore.withPermit(reconcileLock));
+      }
+      yield* reconcile;
+    });
+
+    /** Follows the channel on screen: the view, and the person's signals about it. */
+    const channelsChanged = Effect.gen(function* () {
+      yield* publish;
+      yield* ownSignals.channelOnScreenChanged;
+    });
+
+    yield* workspaces.follow(reconcile);
+    yield* channels.follow(channelsChanged);
+    yield* reconcile;
+
+    return Live.of({
+      view,
+      refresh,
+      reportUse: ownSignals.reportUse,
+      reportTyping: (accountId, workspaceId, channelId, typing) =>
+        ownSignals.reportTyping({ accountId, workspaceId, channelId }, typing),
+    });
+  });
+
+export class Live extends Context.Service<
+  Live,
+  {
+    readonly view: Effect.Effect<LiveView>;
+    /**
+     * The window got focus: connections waiting before their next try, or
+     * stopped (after a refusal, or closed by the room to make room for
+     * another), try again now, and the connections are brought in line
+     * with the workspaces.
+     */
+    readonly refresh: Effect.Effect<void>;
+    /**
+     * The person used the app (a click or a key press): `Active` if they
+     * were away, and `Away` again after `liveAwayAfterSeconds` without use.
+     */
+    readonly reportUse: Effect.Effect<void>;
+    /**
+     * The person is typing in the channel on screen (`typing`), or emptied
+     * the box or sent the message. The room hears `typing: true` at most
+     * once every `liveTypingRepeatSeconds`, and `typing: false` once.
+     */
+    reportTyping(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      typing: boolean,
+    ): Effect.Effect<void>;
+  }
+>()("@zeke/desktop/Live") {
+  static readonly layer = (settings: LiveSettings) => Layer.effect(Live, makeLive(settings));
+}

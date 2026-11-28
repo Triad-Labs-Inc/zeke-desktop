@@ -2,13 +2,14 @@ import {
   type ChannelMessagesViewEncoded,
   type Message,
   type MessagePage,
+  messagePageSize,
   type MessagesStatus,
   MessageView,
   type MessageViewEncoded,
   type OlderMessagesStatus,
 } from "@zeke/shared";
 import { Schema } from "effect";
-import type { ChannelKey, ChannelOnScreen } from "../channels/channelLists.ts";
+import { type ChannelKey, type ChannelOnScreen, isSameChannel } from "../channels/channelLists.ts";
 
 /**
  * What the app knows about the messages of the channel on screen, and the
@@ -32,8 +33,16 @@ import type { ChannelKey, ChannelOnScreen } from "../channels/channelLists.ts";
  * - The loaded messages are one run with no gap, oldest first, ending at
  *   the newest loaded. Reloading loads the newest page; when it does not
  *   reach back to the run (more than a page arrived meanwhile), it replaces
- *   the run. Catching up with the `after` route, once there is a cache,
- *   will replace this rule.
+ *   the run.
+ * - The live connection says how far the channel has got
+ *   (`noteLatestSequence`), and so does every page's `latestSequence`.
+ *   While the newest loaded message is behind that, the app catches up
+ *   (`startCatchUp`): with the `after` route from the newest loaded
+ *   message, page after page while `hasMore`, one load at a time. When more
+ *   than a page is missing it loads the newest page instead, by the rule
+ *   above, so a long absence costs one request, not many. A notice that
+ *   arrives late, twice or out of order only raises a number that is
+ *   already as high, so it changes nothing.
  * - Only the latest load of each kind counts: the newest page and the
  *   older page each keep the number of their load still out, and an answer
  *   applies only while it is still that number. Another channel starts
@@ -75,6 +84,14 @@ export interface ChannelMessages {
   readonly load: number | undefined;
   /** The number of the older page's load still out, if any. */
   readonly olderLoad: number | undefined;
+  /**
+   * The channel's latest sequence as far as the app has heard: from the
+   * live connection, and from the pages it loaded. Ahead of the newest
+   * loaded message, it is what `startCatchUp` loads up to.
+   */
+  readonly latestKnown: number;
+  /** The number of the catch-up load still out, if any. */
+  readonly catchUp: number | undefined;
 }
 
 /** A message the person wrote that is not saved yet. */
@@ -118,11 +135,6 @@ export const refuseToken = (state: MessagesState, token: string): MessagesState 
   ...state,
   refusedToken: token,
 });
-
-const isSameChannel = (left: ChannelKey, right: ChannelKey) =>
-  left.accountId === right.accountId &&
-  left.workspaceId === right.workspaceId &&
-  left.channelId === right.channelId;
 
 /** Whether `key` is the channel on screen, whatever token it is loaded with. */
 export const isOnScreen = (state: MessagesState, key: ChannelKey) =>
@@ -201,6 +213,8 @@ export const followChannel = (
         olderStatus: "idle",
         load: undefined,
         olderLoad: undefined,
+        latestKnown: 0,
+        catchUp: undefined,
       },
     });
   }
@@ -220,6 +234,7 @@ export const followChannel = (
           status: "unreachable",
           load: undefined,
           olderLoad: undefined,
+          catchUp: undefined,
           olderStatus: current.olderStatus === "loading" ? "idle" : current.olderStatus,
         },
       },
@@ -251,7 +266,12 @@ export const finishNewestLoad = (
       ...state,
       // The token works again, so it may be followed again.
       refusedToken: state.refusedToken === channel.target.token ? undefined : state.refusedToken,
-      channel: { ...channel, status: "loaded", load: undefined },
+      channel: {
+        ...channel,
+        status: "loaded",
+        load: undefined,
+        latestKnown: Math.max(channel.latestKnown, page.latestSequence),
+      },
     },
     channel.target,
     page.messages,
@@ -321,6 +341,135 @@ export const finishOlderLoad = (
     return added;
   }
   return { ...added, channel: { ...added.channel, hasOlder: outcome.page.hasMore } };
+};
+
+/**
+ * The live connection says `key`'s latest sequence is now at least
+ * `sequence`. Only the channel on screen keeps it: there is no cache of
+ * other channels yet. A lower or repeated number changes nothing.
+ */
+export const noteLatestSequence = (
+  state: MessagesState,
+  key: ChannelKey,
+  sequence: number,
+): MessagesState => {
+  const { channel } = state;
+  if (channel === undefined || !isOnScreen(state, key) || sequence <= channel.latestKnown) {
+    return state;
+  }
+  return { ...state, channel: { ...channel, latestKnown: sequence } };
+};
+
+/** The sequence of the newest loaded message of the channel on screen, 0 for none. */
+export const newestLoadedSequence = (state: MessagesState) =>
+  state.channel?.messages.at(-1)?.sequence ?? 0;
+
+/**
+ * The newest loaded message's sequence in `key` (0 when none is loaded),
+ * or `undefined` when `key` is not the channel on screen.
+ */
+export const newestLoadedIn = (state: MessagesState, key: ChannelKey): number | undefined =>
+  isOnScreen(state, key) ? newestLoadedSequence(state) : undefined;
+
+/**
+ * The sequence of each author's newest loaded message in `key`, by user
+ * id, or `undefined` when `key` is not the channel on screen.
+ */
+export const newestPostsIn = (
+  state: MessagesState,
+  key: ChannelKey,
+): ReadonlyMap<string, number> | undefined => {
+  if (!isOnScreen(state, key)) {
+    return undefined;
+  }
+  const newest = new Map<string, number>();
+  // Oldest first, so the last one seen of each author is their newest.
+  for (const message of state.channel?.messages ?? []) {
+    if (message.author !== null) {
+      newest.set(message.author.userId, message.sequence);
+    }
+  }
+  return newest;
+};
+
+/** A catch-up load: the page after sequence `after`, to run with `token`. */
+export interface StartedCatchUp extends StartedMessagesLoad {
+  readonly after: number;
+}
+
+/**
+ * What {@link startCatchUp} started: the page after the newest loaded
+ * message, or, when more than a page is missing, the newest page.
+ */
+export type CatchUpStep =
+  | { readonly kind: "after"; readonly load: StartedCatchUp }
+  | { readonly kind: "newest"; readonly load: StartedMessagesLoad };
+
+/**
+ * Starts catching up the channel on screen, when the newest loaded message
+ * is behind `latestKnown`. Nothing while another load of the newest
+ * messages or a catch-up is out (its answer may be all that is missing,
+ * and the caller looks again after it), before the first load has
+ * answered, without a token, or with a token the server refused.
+ */
+export const startCatchUp = (
+  state: MessagesState,
+): readonly [CatchUpStep | undefined, MessagesState] => {
+  const { channel } = state;
+  if (
+    channel === undefined ||
+    channel.target.token === undefined ||
+    channel.target.token === state.refusedToken ||
+    channel.status === "loading" ||
+    channel.load !== undefined ||
+    channel.catchUp !== undefined
+  ) {
+    return [undefined, state];
+  }
+  // An empty channel is caught up from its start.
+  const newestLoaded = channel.messages.at(-1)?.sequence ?? 0;
+  if (channel.latestKnown <= newestLoaded) {
+    return [undefined, state];
+  }
+  if (channel.latestKnown - newestLoaded > messagePageSize) {
+    const [load, next] = startNewestLoad(state);
+    return [load === undefined ? undefined : { kind: "newest", load }, next];
+  }
+  const load = state.lastLoad + 1;
+  const { accountId, workspaceId, channelId, token } = channel.target;
+  return [
+    {
+      kind: "after",
+      load: { accountId, workspaceId, channelId, token, load, after: newestLoaded },
+    },
+    { ...state, lastLoad: load, channel: { ...channel, catchUp: load } },
+  ];
+};
+
+/**
+ * Records the answer of the catch-up load number `load`, if it is still
+ * the latest. Its messages enter through {@link addMessages}; a failure
+ * keeps the messages and only changes the status, as for any load.
+ */
+export const finishCatchUp = (
+  state: MessagesState,
+  load: number,
+  outcome: MessagesLoadOutcome,
+): MessagesState => {
+  const { channel } = state;
+  if (channel === undefined || channel.catchUp !== load) {
+    return state;
+  }
+  if (outcome.kind === "failed") {
+    return { ...state, channel: { ...channel, status: "unreachable", catchUp: undefined } };
+  }
+  const { page } = outcome;
+  const latestKnown = Math.max(channel.latestKnown, page.latestSequence);
+  return addMessages(
+    { ...state, channel: { ...channel, status: "loaded", catchUp: undefined, latestKnown } },
+    channel.target,
+    page.messages,
+  );
 };
 
 const encodeMessageView = Schema.encodeSync(MessageView);

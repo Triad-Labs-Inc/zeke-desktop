@@ -1,7 +1,9 @@
+import type { LiveViewEncoded } from "@zeke/shared";
 import { canBrowseChannels, canCreateChannels } from "@zeke/shared/workspacePermissions";
 import { UsersRoundIcon } from "lucide-react";
 import { useId, useRef } from "react";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
+import { liveOf } from "../lib/useLive.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
@@ -22,19 +24,25 @@ const pageButtonClass = cn(
 /**
  * The workspace's sidebar: the selected workspace's name, with Rename for
  * its owner, and its pages: Members, then the channels the person is in.
- * When Rename's dialog closes after its button has gone, the sidebar
- * itself takes focus; see `RenameWorkspaceButton` for the rest.
+ * At its foot, a quiet "Reconnecting…" while the workspace's live
+ * connection has been down for more than a moment. When Rename's dialog
+ * closes after its button has gone, the sidebar itself takes focus; see
+ * `RenameWorkspaceButton` for the rest.
  */
 export function Sidebar({
   workspaces,
   channels,
   pages,
+  live,
 }: {
   workspaces: WorkspacesController;
   channels: ChannelsController;
   pages: WorkspacePageController;
+  live: LiveViewEncoded | undefined;
 }) {
   const selected = findSelectedEntry(workspaces.view);
+  const reconnecting =
+    selected !== undefined && liveOf(live, selected)?.connection === "reconnecting";
   const ownedSelection = selected?.workspace.role === "owner" ? selected : undefined;
   const sidebar = useRef<HTMLElement>(null);
   return (
@@ -79,6 +87,11 @@ export function Sidebar({
           <SidebarChannels entry={selected} channels={channels} pages={pages} />
         </nav>
       )}
+      {reconnecting ? (
+        <p role="status" className="mt-auto px-2 text-[13px]/4 text-muted-foreground">
+          Reconnecting…
+        </p>
+      ) : null}
     </aside>
   );
 }

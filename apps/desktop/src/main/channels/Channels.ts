@@ -59,10 +59,12 @@ import {
  * the server decides: a refusal comes back as a plain sentence in the
  * view's `notice`.
  *
- * Nothing is live yet: the lists are loaded again when the workspace is
- * selected, when a channel is selected, when Browse opens, after every
- * action, and when the window asks (`refresh`, which it does when it gets
- * focus).
+ * The lists are loaded again when the workspace is selected, when a
+ * channel is selected, when Browse opens, after every action, when the
+ * window asks (`refresh`, which it does when it gets focus), and when
+ * `Live` says the room reported a change or a live connection opened
+ * (`refresh`, `refreshPeopleQuietly`). While a channel is being viewed,
+ * `refresh` loads the public channels too, the list its name comes from.
  *
  * When the server answers that the person is not in the workspace, the
  * workspace leaves the rail (`Workspaces.workspaceGone`), as for the
@@ -279,6 +281,26 @@ const makeChannels = Effect.gen(function* () {
     }
   });
 
+  /**
+   * Loads the public channels again, and waits for the answer. It is the
+   * one list that carries the fields of a channel being viewed, which is
+   * not in the person's own list.
+   */
+  const reloadPublic = Effect.gen(function* () {
+    const started = yield* modifyState(startBrowseLoad);
+    if (started === undefined) {
+      return;
+    }
+    yield* runAnyLoad(
+      "public channels",
+      started,
+      server
+        .listPublicChannels(started.token, started.workspaceId)
+        .pipe(Effect.map((answer) => answer.channels)),
+      finishBrowseLoad,
+    );
+  });
+
   /** Loads `channelId`'s people again, and waits for the answer. */
   const reloadPeople = (channelId: string) =>
     Effect.gen(function* () {
@@ -464,9 +486,23 @@ const makeChannels = Effect.gen(function* () {
     // The window calls this whenever it gets focus, so it shows no notice
     // and leaves the one on screen alone: an account that cannot be used
     // right now is shown elsewhere already.
-    const { target } = yield* Ref.get(state);
-    if (target?.token !== undefined) {
-      yield* reload;
+    const { target, viewedChannel } = yield* Ref.get(state);
+    if (target?.token === undefined) {
+      return;
+    }
+    // A channel being viewed is renamed, or made private, outside the
+    // person's own list, so the public channels load again too.
+    yield* viewedChannel === null
+      ? reload
+      : Effect.all([reload, reloadPublic], { concurrency: "unbounded", discard: true });
+  });
+
+  const refreshPeopleQuietly = Effect.gen(function* () {
+    // Like `refresh`, it shows no notice. The people of a channel stay
+    // after its dialog closes, so this reloads them whenever they are kept.
+    const { target, people } = yield* Ref.get(state);
+    if (target?.token !== undefined && people !== null) {
+      yield* reloadPeople(people.channelId);
     }
   });
 
@@ -481,7 +517,7 @@ const makeChannels = Effect.gen(function* () {
         return;
       }
       yield* remember(accountId, workspaceId, channelId);
-      // Nothing is live yet, so opening a channel is a good moment to catch up.
+      // A notice can be lost, so opening a channel is a good moment to catch up.
       yield* refresh;
     });
 
@@ -552,20 +588,8 @@ const makeChannels = Effect.gen(function* () {
       if (session === undefined) {
         return;
       }
-      const started = yield* modifyState(startBrowseLoad);
-      if (started === undefined) {
-        return;
-      }
-      const loadPublic = runAnyLoad(
-        "public channels",
-        started,
-        server
-          .listPublicChannels(started.token, started.workspaceId)
-          .pipe(Effect.map((answer) => answer.channels)),
-        finishBrowseLoad,
-      );
       // The person's own list too, so Join and Open agree with it.
-      yield* Effect.all([loadPublic, reload], { concurrency: "unbounded", discard: true });
+      yield* Effect.all([reloadPublic, reload], { concurrency: "unbounded", discard: true });
     });
 
   const join = (accountId: string, workspaceId: string, channelId: string) =>
@@ -660,6 +684,7 @@ const makeChannels = Effect.gen(function* () {
         }
       }),
     refresh,
+    refreshPeopleQuietly,
     select,
     viewChannel,
     create,
@@ -714,6 +739,12 @@ export class Channels extends Context.Service<
      * no notice, since the window calls it whenever it gets focus.
      */
     readonly refresh: Effect.Effect<void>;
+    /**
+     * Loads the people of the channel whose people were loaded last again,
+     * if any, without a notice: for `Live` when the room says the members
+     * or someone's channels changed.
+     */
+    readonly refreshPeopleQuietly: Effect.Effect<void>;
     /** Shows a channel the person is in, remembers it, and loads the list again. */
     select(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**

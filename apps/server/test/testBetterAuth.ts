@@ -4,6 +4,7 @@ import { RuntimeContext } from "alchemy";
 import { makeSignature } from "better-auth/crypto";
 import { Effect, Redacted } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth, type BetterAuthServer, makeBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
@@ -12,7 +13,10 @@ import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
 import { Messages } from "../src/Messages.ts";
+import { Rooms } from "../src/Rooms.ts";
+import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Workspaces } from "../src/Workspaces.ts";
+import { makeRecordingRooms } from "./testRooms.ts";
 
 /**
  * Better Auth over the real local Postgres, for tests. Users and sessions
@@ -39,6 +43,18 @@ export const makeTestBetterAuth = (url = localDatabaseUrl) =>
 export const makeTestDatabase = (url = localDatabaseUrl) =>
   makeDatabase(Effect.succeed(Redacted.make(url)));
 
+/** A signed-in `Auth` that never touches a database: Ada, with one session. */
+export const fakeSignedInAuth = Auth.of({
+  signInAvailable: true,
+  handleAuthRequest: Effect.succeed(HttpServerResponse.text("Better Auth")),
+  currentUser: Effect.succeed({ id: "user-1", name: "Ada", email: "ada@example.com" }),
+  currentSession: Effect.succeed({
+    user: { id: "user-1", name: "Ada", email: "ada@example.com" },
+    sessionId: "session-1",
+    expiresAt: new Date(Date.now() + 24 * 60 * 60_000),
+  }),
+});
+
 /** The services behind the routes that need a database; each is unavailable unless given. */
 export interface TestServices {
   readonly workspaces?: Workspaces["Service"];
@@ -46,6 +62,8 @@ export interface TestServices {
   readonly invites?: Invites["Service"];
   readonly channels?: Channels["Service"];
   readonly messages?: Messages["Service"];
+  readonly routingNotes?: RoutingNotes["Service"];
+  readonly rooms?: Rooms["Service"];
 }
 
 /**
@@ -63,6 +81,8 @@ export const makeTestHandler = (auth: Auth["Service"], services: TestServices = 
       Effect.provideService(Invites, services.invites ?? Invites.unavailable),
       Effect.provideService(Channels, services.channels ?? Channels.unavailable),
       Effect.provideService(Messages, services.messages ?? Messages.unavailable),
+      Effect.provideService(RoutingNotes, services.routingNotes ?? RoutingNotes.unavailable),
+      Effect.provideService(Rooms, services.rooms ?? Rooms.unavailable),
     ),
   );
   return (path: string, init?: RequestInit) =>
@@ -76,24 +96,29 @@ export const makeTestFetch = (auth: Auth["Service"], services: TestServices = {}
 };
 
 /**
- * Builds Better Auth, the workspace, member, invite, channel and message services and a
- * `fetch` to the Worker over them, all on the local database. `database` is
- * for `@zeke/db/testing`.
+ * Builds Better Auth, the workspace, member, invite, channel, message and
+ * routing note services and a `fetch` to the Worker over them, all on the
+ * local database, with rooms that record what they are told (`roomsTold`).
+ * `database` is for `@zeke/db/testing`.
  */
 export const makeSignInServer = Effect.gen(function* () {
   const betterAuth = yield* makeTestBetterAuth();
   const auth = authFromBetterAuth(betterAuth);
   const database = yield* makeTestDatabase();
+  const recordedRooms = makeRecordingRooms();
   const services = {
     workspaces: Workspaces.fromDatabase(database),
     members: Members.fromDatabase(database),
     invites: Invites.fromDatabase(database, localServerOrigin),
     channels: Channels.fromDatabase(database),
     messages: Messages.fromDatabase(database),
+    routingNotes: RoutingNotes.fromDatabase(database),
+    rooms: recordedRooms.rooms,
   };
   return {
     betterAuth,
     database,
+    recordedRooms,
     ...services,
     fetch: makeTestFetch(auth, services),
     handler: makeTestHandler(auth, services),
@@ -126,6 +151,8 @@ export interface TestSession {
   readonly user: { readonly id: string; readonly name: string; readonly email: string };
   /** The session token, as the desktop app holds it. */
   readonly token: string;
+  /** The session's id, which live delivery keeps in place of the token. */
+  readonly sessionId: string;
   /** The `Cookie` header a browser sends, signed as Better Auth signs it. */
   readonly cookie: string;
 }
@@ -155,6 +182,7 @@ export const createSignedInUser = (betterAuth: BetterAuthServer, name: string) =
     return {
       user: { id: user.id, name: user.name, email: user.email },
       token: session.token,
+      sessionId: session.id,
       cookie,
     };
   });

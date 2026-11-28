@@ -3,6 +3,7 @@ import type {
   ChannelsViewEncoded,
   HealthReportEncoded,
   JoinViewEncoded,
+  LiveViewEncoded,
   MembersViewEncoded,
   MessagesViewEncoded,
   WorkspacesViewEncoded,
@@ -18,9 +19,10 @@ import type { ZekeApi } from "../src/ipc.ts";
  * `pushWorkspaces`; members calls with `members`, `answerMembers` and
  * `pushMembers`; channels calls with `channels`, `answerChannels` and
  * `pushChannels`; messages calls with `messages`, `answerMessages` and
- * `pushMessages`; join calls with `join`, `answerJoin` and `pushJoin`. Each
- * call's arguments are recorded in order (`workspaceCalls`, `memberCalls`,
- * `channelCalls`, `messageCalls`, `joinCalls`), as the window passed them.
+ * `pushMessages`; join calls with `join`, `answerJoin` and `pushJoin`; live
+ * calls with `live` and `pushLive`. Each call's arguments are recorded in
+ * order (`workspaceCalls`, `memberCalls`, `channelCalls`, `messageCalls`,
+ * `joinCalls`, `liveCalls`), as the window passed them.
  */
 
 export const report: HealthReportEncoded = {
@@ -120,8 +122,12 @@ type MessagesCall =
 
 type JoinCall = "pasteInviteCode" | "retryInvite" | "joinWorkspace" | "dismissInvite";
 
+export const emptyLive: LiveViewEncoded = { _tag: "LiveView", workspace: null };
+
+type LiveCall = "refreshLive" | "reportLiveUse" | "reportTyping";
+
 /** An argument a call was made with, as the window passed it. */
-type CallArgument = string | null;
+type CallArgument = string | boolean | null;
 
 export function stubZeke(
   options: {
@@ -152,6 +158,7 @@ export function stubZeke(
     getJoin?: ZekeApi["getJoin"];
     /** The join view each call answers with; defaults to the current one. */
     answerJoin?: Partial<Record<JoinCall, JoinViewEncoded>>;
+    live?: LiveViewEncoded;
   } = {},
 ) {
   let current = options.view ?? emptyView;
@@ -201,6 +208,14 @@ export function stubZeke(
     joinCalls.push({ name, arguments: args });
     currentJoin = options.answerJoin?.[name] ?? currentJoin;
     return Promise.resolve(currentJoin);
+  };
+
+  let currentLive = options.live ?? emptyLive;
+  const liveListeners = new Set<(view: LiveViewEncoded) => void>();
+  const liveCalls: Array<{ name: LiveCall; arguments: Array<CallArgument> }> = [];
+  const respondLive = (name: LiveCall, ...args: Array<CallArgument>) => {
+    liveCalls.push({ name, arguments: args });
+    return Promise.resolve(currentLive);
   };
 
   const respond = (name: AccountsCall, argument?: string) => {
@@ -302,6 +317,15 @@ export function stubZeke(
       messageListeners.add(listener);
       return () => messageListeners.delete(listener);
     },
+    getLive: () => Promise.resolve(currentLive),
+    refreshLive: () => respondLive("refreshLive"),
+    reportLiveUse: () => respondLive("reportLiveUse").then(() => undefined),
+    reportTyping: (accountId, workspaceId, channelId, typing) =>
+      respondLive("reportTyping", accountId, workspaceId, channelId, typing).then(() => undefined),
+    onLiveChanged: (listener) => {
+      liveListeners.add(listener);
+      return () => liveListeners.delete(listener);
+    },
   };
   vi.stubGlobal("zeke", zeke);
 
@@ -335,6 +359,11 @@ export function stubZeke(
     pushJoin(view: JoinViewEncoded) {
       currentJoin = view;
       for (const listener of joinListeners) listener(view);
+    },
+    liveCalls,
+    pushLive(view: LiveViewEncoded) {
+      currentLive = view;
+      for (const listener of liveListeners) listener(view);
     },
   };
 }

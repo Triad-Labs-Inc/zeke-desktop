@@ -18,11 +18,15 @@ import {
   workspaceInvitesPath,
 } from "@zeke/shared";
 import { DateTime, Effect, Logger } from "effect";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Members } from "../src/Members.ts";
-import { makeSignInServer, makeTestFetch, type TestSession } from "./testBetterAuth.ts";
+import {
+  fakeSignedInAuth,
+  makeSignInServer,
+  makeTestFetch,
+  type TestSession,
+} from "./testBetterAuth.ts";
 import {
   bearer,
   bodyText,
@@ -357,13 +361,6 @@ describe("DELETE /api/workspaces/<id>/members/<userId> and POST /api/workspaces/
       ),
     timeout,
   );
-});
-
-/** A signed-in `Auth` that never touches a database. */
-const fakeSignedInAuth = Auth.of({
-  signInAvailable: true,
-  handleAuthRequest: Effect.succeed(HttpServerResponse.text("Better Auth")),
-  currentUser: Effect.succeed({ id: "user-1", name: "Ada", email: "ada@example.com" }),
 });
 
 describe("the member and invite routes on a server without a database", () => {

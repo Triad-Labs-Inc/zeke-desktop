@@ -16,6 +16,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { answerFailures, decodeJsonBody, privateResponse } from "./jsonRoutes.ts";
 import { Messages } from "./Messages.ts";
 import { signedInAccess } from "./signedInRequests.ts";
+import { tellMessageSent } from "./tellRooms.ts";
 
 /**
  * The message routes, under `/api/workspaces/<id>/channels/<channelId>`;
@@ -33,6 +34,9 @@ import { signedInAccess } from "./signedInRequests.ts";
  * `Channels.accessTo`, then the body or the query, then the rule inside
  * the operation. So a person who may not see the channel gets the one
  * `ChannelNotFound` answer whatever they sent.
+ *
+ * After a send, the workspace's room is told the channel's latest sequence
+ * (`tellRooms.ts`), never the text.
  *
  * The text of a message is never logged, here or below: an invalid body is
  * answered with a fixed message that does not repeat it.
@@ -140,6 +144,7 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
       maxBodySize: maxMessageBodySize,
     });
     const sent = yield* (yield* Messages).send(access, body);
+    yield* tellMessageSent(access, sent);
     return yield* encodeMessageSent(
       {
         _tag: "MessageSent",
