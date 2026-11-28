@@ -5,6 +5,9 @@ import {
   ChannelList,
   channelMessagesPath,
   ChannelNotFound,
+  ChannelSequences,
+  channelMembersPath,
+  channelSequencesPath,
   InvalidWorkspaceRequest,
   joinChannelPath,
   MessagePage,
@@ -20,7 +23,7 @@ import {
   workspacesPath,
   WorkspacesUnavailable,
 } from "@zeke/shared";
-import { Effect, Logger } from "effect";
+import { Effect, Logger, Schema } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { afterEach, vi } from "vitest";
 import { Auth } from "../src/Auth.ts";
@@ -593,6 +596,7 @@ const everyRoute = (workspaceId: string, channelId: string, headers: Record<stri
   const path = channelMessagesPath(workspaceId, channelId);
   return [
     [path, { headers }],
+    [channelSequencesPath(workspaceId), { headers }],
     [messagesAfterPath(workspaceId, channelId, { after: 0 }), { headers }],
     [
       path,
@@ -604,6 +608,102 @@ const everyRoute = (workspaceId: string, channelId: string, headers: Record<stri
     ],
   ] as const;
 };
+
+/** Sorted by channel id, as the channel sequences route orders them. */
+const sortedById = <A extends { readonly channelId: string }>(channels: ReadonlyArray<A>) =>
+  channels.toSorted((left, right) => (left.channelId < right.channelId ? -1 : 1));
+
+describe("the channel sequences route", () => {
+  it.live(
+    "answers the latest sequence of each channel the person is in, and 404 to anyone else",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const secret = yield* createChannel(team, team.linus, "secret", "private");
+          const news = yield* createChannel(team, team.ada, "news", "public");
+          for (const text of ["one", "two"]) {
+            yield* expectJson(yield* send(team, team.linus, generalId, text), 200, MessageSent);
+          }
+          yield* expectJson(yield* send(team, team.ada, news.id, "news"), 200, MessageSent);
+          const path = channelSequencesPath(team.workspaceId);
+          const latestOf = (session: TestSession) =>
+            Effect.flatMap(read(team, session, path), (response) =>
+              expectJson(response, 200, ChannelSequences),
+            );
+
+          // Linus is in general and his private channel, not in Ada's public one.
+          assert.deepStrictEqual(
+            (yield* latestOf(team.linus)).channels,
+            sortedById([
+              { channelId: generalId, latestSequence: 2 },
+              { channelId: secret.id, latestSequence: 0 },
+            ]),
+          );
+          assert.deepStrictEqual(
+            (yield* latestOf(team.ada)).channels,
+            sortedById([
+              { channelId: generalId, latestSequence: 2 },
+              { channelId: news.id, latestSequence: 1 },
+            ]),
+          );
+          // Mary, a guest, is in no channel until an owner or admin adds her.
+          assert.deepStrictEqual((yield* latestOf(team.mary)).channels, []);
+          yield* expectJson(
+            yield* team.fetch(
+              channelMembersPath(team.workspaceId, news.id),
+              jsonRequest("POST", team.ada.token, { userId: team.mary.user.id }),
+            ),
+            200,
+            Schema.Unknown,
+          );
+          assert.deepStrictEqual((yield* latestOf(team.mary)).channels, [
+            { channelId: news.id, latestSequence: 1 },
+          ]);
+
+          // Eve, outside the team, and a guest whose access ended get the
+          // workspaces' one 404, as does a workspace that does not exist.
+          const expired = yield* team.signIn("Expired");
+          yield* team.add(expired, "guest", new Date(Date.now() - 60_000));
+          const first = yield* read(team, team.eve, path);
+          const notFoundBody = yield* bodyText(first.clone());
+          yield* expectJson(first, 404, WorkspaceNotFound);
+          for (const [session, otherPath] of [
+            [expired, path],
+            [team.eve, `${path}?after=1`],
+            [team.linus, channelSequencesPath(crypto.randomUUID())],
+            [team.linus, channelSequencesPath("not-a-uuid")],
+          ] as const) {
+            const response = yield* read(team, session, otherPath);
+            assert.strictEqual(response.status, 404, otherPath);
+            assert.strictEqual(yield* bodyText(response), notFoundBody, otherPath);
+          }
+          // A member who adds a query is refused.
+          yield* expectJson(
+            yield* read(team, team.linus, `${path}?after=1`),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          // Without a session.
+          yield* expectJson(yield* team.fetch(path, {}), 401, NotSignedIn);
+          // Only GET, and nothing below it.
+          for (const [method, otherPath] of [
+            ["POST", path],
+            ["DELETE", path],
+            ["GET", `${path}/${generalId}`],
+          ] as const) {
+            const response = yield* team.fetch(otherPath, {
+              method,
+              headers: jsonHeaders(team.linus.token),
+              ...(method === "GET" ? {} : { body: "{}" }),
+            });
+            assert.strictEqual(response.status, 404, `${method} ${otherPath}`);
+          }
+        }),
+      ),
+    timeout,
+  );
+});
 
 describe("the message routes on a server without a database", () => {
   it.effect("answer 503: SignInUnavailable first, then WorkspacesUnavailable", () =>

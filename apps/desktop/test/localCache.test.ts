@@ -1,0 +1,521 @@
+import { assert, describe, it } from "@effect/vitest";
+import type { ChannelsView, MessagesViewEncoded, WorkspacesView } from "@zeke/shared";
+import { Effect, Logger } from "effect";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach } from "vitest";
+import { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
+import { cacheFileName } from "../src/main/cache/cacheFiles.ts";
+import { Channels } from "../src/main/channels/Channels.ts";
+import { maxCatchUpDistance } from "../src/main/messages/messageLists.ts";
+import { Messages } from "../src/main/messages/Messages.ts";
+import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import {
+  ada,
+  grace,
+  holdRequests,
+  makeWorld,
+  sealForTest,
+  type TestWorld,
+  waitForView,
+} from "./accountsFakes.ts";
+import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
+import {
+  installMessageRoutes,
+  makeMessagesWorld,
+  messagesLayer,
+  waitForMessages,
+} from "./messagesFakes.ts";
+import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
+
+/**
+ * The local cache behind `Workspaces`, `Channels` and `Messages`, on real
+ * SQLite files, with the fake server: what shows before and without the
+ * server, what is asked for after, and what is deleted when.
+ */
+
+afterEach(removeCacheFolders);
+
+/**
+ * Ada, signed in here, in the Analytical Engine (with general, design and
+ * a private #plans) and in Grace's Compilers. "general" holds two
+ * messages. The cache lives in `folder`; every run of the services over
+ * this world shares the saved accounts and the cache, as app starts do.
+ */
+const cachedWorld = () => {
+  const folder = makeCacheFolder();
+  const world = makeWorld({ cache: Cache.layer({ folder }) });
+  installMemberRoutes(world.server);
+  const routes = installChannelRoutes(world.server);
+  const messageRoutes = installMessageRoutes(world.server, routes);
+  const token = world.server.addSession(ada);
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
+  });
+  const engine = world.server.addWorkspace("Analytical Engine", [
+    [ada, "owner"],
+    [grace, "member"],
+  ]);
+  const compilers = world.server.addWorkspace("Compilers", [
+    [grace, "owner"],
+    [ada, "member"],
+  ]);
+  const engineWorkspace = world.server.workspaces.find((candidate) => candidate.id === engine);
+  if (engineWorkspace === undefined) throw new Error("No workspace");
+  const general = routes.generalOf(engineWorkspace);
+  const design = routes.addChannel(engine, "design", "public", [ada, grace], grace);
+  messageRoutes.post(general, grace, "Hello from Grace");
+  messageRoutes.post(general, ada, "Hello from Ada");
+  return { folder, world, routes, messageRoutes, token, engine, compilers, general, design };
+};
+
+type Services = Messages | Channels | Workspaces | Accounts | Cache;
+
+/** One start of the app's services over `world`, running `use`. */
+const start = <A, E>(world: TestWorld, use: Effect.Effect<A, E, Services>) =>
+  use.pipe(
+    Effect.provide(
+      messagesLayer(
+        world,
+        makeWorkspacesWorld(),
+        makeMembersWorld(),
+        makeChannelsWorld(),
+        makeMessagesWorld(),
+      ),
+    ),
+  );
+
+/** Waits until everything on screen has loaded from the server. */
+const loadedFromServer = Effect.gen(function* () {
+  yield* waitForView((view) => view.accounts.every((account) => account.status === "signed-in"));
+  yield* waitForChannels((view) => view.workspace?.status === "loaded");
+  return yield* waitForMessages((view) => view.channel?.status === "loaded");
+});
+
+const textsOf = (view: MessagesViewEncoded) =>
+  view.channel?.messages.map((message) => message.text);
+
+const sequencesOf = (view: MessagesViewEncoded) =>
+  view.channel?.messages.map((message) => message.sequence);
+
+const channelNamesOf = (view: ChannelsView) =>
+  view.workspace?.channels.map((channel) => channel.name);
+
+const workspaceNamesOf = (view: WorkspacesView) =>
+  view.accounts.flatMap((list) => list.workspaces.map((workspace) => workspace.name));
+
+/** The queries of the `GET`s to `requestPath`, in order. */
+const queriesTo = (world: TestWorld, requestPath: string) =>
+  world.server.requests
+    .filter((request) => request.method === "GET" && request.path.split("?")[0] === requestPath)
+    .map((request) => request.path.split("?")[1] ?? "");
+
+const messagesPath = (workspaceId: string, channelId: string) =>
+  `/api/workspaces/${workspaceId}/channels/${channelId}/messages`;
+
+const cacheFileOf = (folder: string) => path.join(folder, cacheFileName(ada.id));
+
+describe("Opening from the cache", () => {
+  it.effect("shows the rail, the channels and the messages before the server answers", () =>
+    Effect.gen(function* () {
+      const { folder, world } = cachedWorld();
+      yield* start(world, loadedFromServer);
+      assert.isTrue(existsSync(cacheFileOf(folder)));
+
+      // The next start: the check of the account is held, so the server has
+      // confirmed nothing yet.
+      const held = holdRequests(world, "/api/me");
+      const before = world.server.requests.length;
+      const [workspacesView, channelsView, messagesView, sentMeanwhile] = yield* start(
+        world,
+        Effect.gen(function* () {
+          const shown = yield* waitForMessages((view) => (view.channel?.messages.length ?? 0) > 0);
+          const result = [
+            yield* (yield* Workspaces).view,
+            yield* (yield* Channels).view,
+            shown,
+            world.server.requests.slice(before),
+          ] as const;
+          held.release();
+          return result;
+        }),
+      );
+      assert.deepStrictEqual(workspaceNamesOf(workspacesView), ["Analytical Engine", "Compilers"]);
+      assert.isNotNull(workspacesView.selected);
+      assert.deepStrictEqual(channelNamesOf(channelsView), ["general", "design"]);
+      // Being checked: no "could not load" yet, only the history.
+      assert.strictEqual(channelsView.workspace?.status, "loading");
+      assert.strictEqual(messagesView.channel?.status, "loading");
+      assert.deepStrictEqual(textsOf(messagesView), ["Hello from Grace", "Hello from Ada"]);
+      // Nothing went to the server meanwhile but the check, which was held.
+      assert.deepStrictEqual(sentMeanwhile, []);
+    }),
+  );
+
+  it.effect("shows the history with a quiet out-of-date status when the server is down", () =>
+    Effect.gen(function* () {
+      const { world, engine, general } = cachedWorld();
+      yield* start(world, loadedFromServer);
+      world.server.mode = "down";
+      const [workspacesView, channelsView, messagesView] = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* waitForView((view) =>
+            view.accounts.every((account) => account.status === "unreachable"),
+          );
+          return [
+            yield* waitForWorkspaces((view) => view.selected !== null),
+            yield* waitForChannels((view) => view.workspace?.status === "unreachable"),
+            yield* waitForMessages((view) => view.channel?.status === "unreachable"),
+          ] as const;
+        }),
+      );
+      assert.strictEqual(workspacesView.accounts[0]?.status, "unconfirmed");
+      assert.deepStrictEqual(workspacesView.selected, { accountId: ada.id, workspaceId: engine });
+      assert.deepStrictEqual(channelNamesOf(channelsView), ["general", "design"]);
+      assert.strictEqual(messagesView.channel?.channelId, general.id);
+      assert.deepStrictEqual(textsOf(messagesView), ["Hello from Grace", "Hello from Ada"]);
+    }),
+  );
+
+  it.effect("loads older messages from the cache while the server cannot be asked", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = cachedWorld();
+      messageRoutes.postMany(general, grace, 120);
+      yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          // Scroll all the way back once, so the cache holds the whole channel.
+          for (let page = 0; page < 3; page += 1) {
+            yield* (yield* Messages).loadOlder(ada.id, engine, general.id);
+          }
+        }),
+      );
+      world.server.mode = "down";
+      const view = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* waitForMessages((current) => current.channel?.status === "unreachable");
+          yield* (yield* Messages).loadOlder(ada.id, engine, general.id);
+          return yield* (yield* Messages).view;
+        }),
+      );
+      assert.deepStrictEqual(
+        sequencesOf(view),
+        Array.from({ length: 100 }, (_, index) => index + 23),
+      );
+      assert.strictEqual(view.channel?.olderStatus, "idle");
+      assert.isTrue(view.channel?.hasOlder);
+    }),
+  );
+});
+
+describe("Catching up from the cache", () => {
+  it.effect("opens a channel from the cache, then asks only for what came after", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, design, messageRoutes } = cachedWorld();
+      messageRoutes.post(design, grace, "Design 1");
+      const [cachedFirst, caughtUp] = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          const channels = yield* Channels;
+          yield* channels.select(ada.id, engine, design.id);
+          yield* waitForMessages(
+            (view) => view.channel?.channelId === design.id && view.channel.status === "loaded",
+          );
+          yield* channels.select(ada.id, engine, general.id);
+          yield* waitForMessages(
+            (view) => view.channel?.channelId === general.id && view.channel.status === "loaded",
+          );
+          messageRoutes.post(design, grace, "Design 2");
+          const held = holdRequests(world, messagesPath(engine, design.id));
+          yield* channels.select(ada.id, engine, design.id);
+          const first = yield* waitForMessages((view) => view.channel?.channelId === design.id);
+          held.release();
+          return [
+            first,
+            yield* waitForMessages((view) => view.channel?.messages.length === 2),
+          ] as const;
+        }),
+      );
+      // At once, from the cache, while the server is asked.
+      assert.deepStrictEqual(textsOf(cachedFirst), ["Design 1"]);
+      assert.deepStrictEqual(textsOf(caughtUp), ["Design 1", "Design 2"]);
+      // The first visit loaded the newest page; the second asked after the cache.
+      assert.deepStrictEqual(queriesTo(world, messagesPath(engine, design.id)), [
+        "limit=50",
+        "after=1&limit=100",
+      ]);
+    }),
+  );
+
+  it.effect("far behind: the newest page, older ones on scrolling up, and never a gap", () =>
+    Effect.gen(function* () {
+      const { folder, world, engine, general, messageRoutes } = cachedWorld();
+      yield* start(world, loadedFromServer);
+      // So far behind that, after the first page from the cache's newest,
+      // more than the catch-up distance is still missing.
+      messageRoutes.postMany(general, grace, maxCatchUpDistance + 200);
+      const latest = maxCatchUpDistance + 202;
+      const [opened, scrolled] = yield* start(
+        world,
+        Effect.gen(function* () {
+          const caughtUp = yield* waitForMessages(
+            (view) => view.channel?.messages.at(-1)?.sequence === latest,
+          );
+          yield* (yield* Messages).loadOlder(ada.id, engine, general.id);
+          return [caughtUp, yield* (yield* Messages).view] as const;
+        }),
+      );
+      assert.deepStrictEqual(
+        sequencesOf(opened),
+        Array.from({ length: 50 }, (_, index) => latest - 49 + index),
+      );
+      assert.isTrue(opened.channel?.hasOlder);
+      assert.deepStrictEqual(
+        sequencesOf(scrolled),
+        Array.from({ length: 100 }, (_, index) => latest - 99 + index),
+      );
+      assert.deepStrictEqual(queriesTo(world, messagesPath(engine, general.id)).slice(1), [
+        "after=2&limit=100",
+        "limit=50",
+        `before=${latest - 49}&limit=50`,
+      ]);
+      // The cache holds one run, from the oldest loaded to the newest.
+      const database = new DatabaseSync(cacheFileOf(folder));
+      const cached = database
+        .prepare(
+          `SELECT m.sequence FROM messages m JOIN channels c ON c.run_id = m.run_id
+           WHERE c.channel_id = ? ORDER BY m.sequence`,
+        )
+        .all(general.id)
+        .map((row) => Number(row["sequence"]));
+      database.close();
+      assert.deepStrictEqual(
+        cached,
+        Array.from({ length: 100 }, (_, index) => latest - 99 + index),
+      );
+    }),
+  );
+
+  it.effect("after a reconnect, one request per workspace, and only the channel on screen", () =>
+    Effect.gen(function* () {
+      const { world, token, engine, compilers, general, design, messageRoutes } = cachedWorld();
+      const view = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          messageRoutes.post(general, grace, "While away");
+          messageRoutes.post(design, grace, "Elsewhere");
+          const messages = yield* Messages;
+          yield* messages.catchUpWorkspace({ accountId: ada.id, token }, engine);
+          yield* messages.catchUpWorkspace({ accountId: ada.id, token }, compilers);
+          return yield* messages.view;
+        }),
+      );
+      assert.deepStrictEqual(textsOf(view)?.at(-1), "While away");
+      assert.deepStrictEqual(queriesTo(world, `/api/workspaces/${engine}/channel-sequences`), [""]);
+      assert.deepStrictEqual(queriesTo(world, `/api/workspaces/${compilers}/channel-sequences`), [
+        "",
+      ]);
+      assert.deepStrictEqual(queriesTo(world, messagesPath(engine, general.id)), [
+        "limit=50",
+        "after=2&limit=100",
+      ]);
+      // #design is behind too, and is caught up when it is opened.
+      assert.deepStrictEqual(queriesTo(world, messagesPath(engine, design.id)), []);
+    }),
+  );
+});
+
+describe("Cleaning up the cache", () => {
+  it.effect("deletes the account's file when it signs out", () =>
+    Effect.gen(function* () {
+      const { folder, world } = cachedWorld();
+      yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          assert.isTrue(existsSync(cacheFileOf(folder)));
+          yield* (yield* Accounts).signOut(ada.id);
+        }),
+      );
+      assert.isFalse(existsSync(cacheFileOf(folder)));
+    }),
+  );
+
+  it.effect("deletes, at start-up, the file of an account not saved with a token", () =>
+    Effect.gen(function* () {
+      const { folder, world } = cachedWorld();
+      yield* start(world, loadedFromServer);
+      assert.isTrue(existsSync(cacheFileOf(folder)));
+      // Saved signed out, as a token that could not be decrypted leaves it;
+      // and a computer that keeps sign-ins for one run saves no account at all.
+      world.file.contents = JSON.stringify({
+        version: 1,
+        accounts: [{ ...ada, encryptedToken: null }],
+      });
+      yield* start(
+        world,
+        waitForView((view) => view.accounts[0]?.status === "signed-out"),
+      );
+      assert.isFalse(existsSync(cacheFileOf(folder)));
+    }),
+  );
+
+  it.effect("deletes the account's file with a token the server rejects", () =>
+    Effect.gen(function* () {
+      const { folder, world, token } = cachedWorld();
+      yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          world.server.sessions.delete(token);
+          yield* (yield* Accounts).checkAccounts;
+          yield* waitForView((view) => view.accounts[0]?.status === "signed-out");
+        }),
+      );
+      assert.isFalse(existsSync(cacheFileOf(folder)));
+    }),
+  );
+
+  it.effect("takes the cache off the screen, and deletes it, for a token of someone else", () =>
+    Effect.gen(function* () {
+      const { folder, world, token } = cachedWorld();
+      yield* start(world, loadedFromServer);
+      // The saved token now answers for Grace.
+      world.server.sessions.set(token, grace);
+      const workspacesView = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* waitForView((view) => view.accounts[0]?.status === "signed-out");
+          return yield* waitForWorkspaces((view) => view.accounts.length === 0);
+        }),
+      );
+      assert.deepStrictEqual(workspacesView.accounts, []);
+      assert.isFalse(existsSync(cacheFileOf(folder)));
+      // Nothing of it comes back at the next start either.
+      const again = yield* start(
+        world,
+        Effect.gen(function* () {
+          const cache = yield* Cache;
+          return yield* cache.workspaces(ada.id);
+        }),
+      );
+      assert.deepStrictEqual(again, []);
+    }),
+  );
+
+  it.effect("drops a channel the person was removed from, or left, and keeps the rest", () =>
+    Effect.gen(function* () {
+      const { world, routes, engine, general, design, messageRoutes } = cachedWorld();
+      const plans = routes.addChannel(engine, "plans", "private", [ada, grace], grace);
+      messageRoutes.post(plans, grace, "Plans 1");
+      messageRoutes.post(design, grace, "Design 1");
+      const keyOf = (channelId: string) => ({ accountId: ada.id, workspaceId: engine, channelId });
+      const [afterRemoval, afterLeave] = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          const channels = yield* Channels;
+          const cache = yield* Cache;
+          for (const channel of [plans, design]) {
+            yield* channels.select(ada.id, engine, channel.id);
+            yield* waitForMessages(
+              (view) =>
+                view.channel?.channelId === channel.id && view.channel.messages.length === 1,
+            );
+          }
+          yield* channels.select(ada.id, engine, plans.id);
+          yield* waitForMessages((view) => view.channel?.channelId === plans.id);
+          // Removed from the private #plans while it is on screen.
+          plans.members.delete(ada.id);
+          yield* (yield* Messages).refresh;
+          yield* waitForChannels((view) => view.workspace?.selectedChannelId === general.id);
+          const removed = {
+            plans: yield* cache.newestMessages(keyOf(plans.id), 50),
+            design: yield* cache.newestMessages(keyOf(design.id), 50),
+            general: yield* cache.newestMessages(keyOf(general.id), 50),
+          };
+          yield* channels.leave(ada.id, engine, design.id);
+          return [removed, yield* cache.newestMessages(keyOf(design.id), 50)] as const;
+        }),
+      );
+      assert.deepStrictEqual(afterRemoval.plans, []);
+      assert.strictEqual(afterRemoval.design.length, 1);
+      assert.strictEqual(afterRemoval.general.length, 2);
+      assert.deepStrictEqual(afterLeave, []);
+    }),
+  );
+
+  it.effect("drops a workspace the person was removed from", () =>
+    Effect.gen(function* () {
+      const { world, engine, general } = cachedWorld();
+      const cached = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          world.server.workspaces
+            .find((workspace) => workspace.id === engine)
+            ?.roles.delete(ada.id);
+          yield* (yield* Messages).refresh;
+          yield* waitForWorkspaces((view) => view.selected?.workspaceId !== engine);
+          const cache = yield* Cache;
+          return {
+            workspaces: (yield* cache.workspaces(ada.id)).map((workspace) => workspace.name),
+            channels: yield* cache.channels(ada.id, engine),
+            messages: yield* cache.newestMessages(
+              { accountId: ada.id, workspaceId: engine, channelId: general.id },
+              50,
+            ),
+          };
+        }),
+      );
+      assert.notInclude(cached.workspaces, "Analytical Engine");
+      assert.deepStrictEqual(cached.channels, []);
+      assert.deepStrictEqual(cached.messages, []);
+    }),
+  );
+});
+
+describe("Logging with the cache", () => {
+  it.effect("never logs a message's text, even when the cache fails", () =>
+    Effect.gen(function* () {
+      const { folder, world, engine, general, messageRoutes } = cachedWorld();
+      const secret = "zq-distinctive-message-text-31337";
+      const logLines: Array<string> = [];
+      const collectLogs = Logger.make((options) => {
+        logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
+      });
+      yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          // Someone breaks the file under the running app.
+          const database = new DatabaseSync(cacheFileOf(folder));
+          database.exec("DROP TABLE messages");
+          database.close();
+          messageRoutes.post(general, grace, `Grace wrote ${secret}`);
+          const messages = yield* Messages;
+          yield* messages.channelAdvanced(
+            { accountId: ada.id, workspaceId: engine, channelId: general.id },
+            3,
+          );
+          yield* messages.send(ada.id, engine, general.id, `Ada wrote ${secret}`);
+          return yield* waitForMessages((view) => view.channel?.messages.length === 4);
+        }),
+      ).pipe(Effect.provide(Logger.layer([collectLogs])));
+      assert.isTrue(logLines.some((line) => line.includes("The local cache failed")));
+      for (const line of logLines) {
+        assert.notInclude(line, secret);
+      }
+    }),
+  );
+});

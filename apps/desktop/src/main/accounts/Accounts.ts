@@ -19,6 +19,7 @@ import {
   startChecks,
   statusOf,
 } from "./accountChecks.ts";
+import { Cache } from "../cache/Cache.ts";
 import { AccountStore, type Persisted, type StoredAccount } from "./AccountStore.ts";
 import { makeSignInSecrets, type SignInSecrets } from "./pkce.ts";
 import { ServerApi, type ServerUnreachable, SignInCodeRejected } from "../ServerApi.ts";
@@ -235,6 +236,7 @@ const makeAccounts = ({
 }: AccountsSettings) =>
   Effect.gen(function* () {
     const store = yield* AccountStore;
+    const cache = yield* Cache;
     const server = yield* ServerApi;
     const browser = yield* SystemBrowser;
     const listener = yield* AccountsListener;
@@ -335,6 +337,21 @@ const makeAccounts = ({
                 ),
         ),
       );
+
+    /**
+     * Deletes the account's local cache, unless the account still holds a
+     * token, which only a newer sign-in can have given it meanwhile: the
+     * same person, whose cache stays. It runs after the change that took
+     * the token away has been told to the followers, so they no longer
+     * save anything for the account.
+     */
+    const forgetCacheUnlessSignedIn = (accountId: string) =>
+      Effect.gen(function* () {
+        const account = (yield* store.accounts).find((stored) => stored.id === accountId);
+        if (account?.token === undefined) {
+          yield* cache.forgetAccount(accountId);
+        }
+      });
 
     /** Clears the pending sign-in `state` when its time is up. */
     const expire = (state: string) =>
@@ -459,6 +476,10 @@ const makeAccounts = ({
           // the file, because only a 401 says a token is dead.
           yield* Effect.logWarning("A saved sign-in answered for another account.");
           yield* updateChecks((state) => markWrongAccount(state, account.token));
+          // What it shows was saved for this account, but nothing it shows
+          // may be trusted now: the followers took it off the screen when
+          // the account turned signed out just above.
+          yield* cache.forgetAccount(account.id);
           return;
         }
         if (answer.failure instanceof NotSignedIn) {
@@ -467,6 +488,7 @@ const makeAccounts = ({
           // token (the store checks that).
           yield* reportPersisted(yield* store.dropToken(account.id, account.token));
           yield* updateChecks((state) => forget(state, account.token));
+          yield* forgetCacheUnlessSignedIn(account.id);
           return;
         }
         yield* Effect.logWarning(`Checking an account failed: ${answer.failure.reason}`);
@@ -499,7 +521,18 @@ const makeAccounts = ({
         // Kept only if a sign-in gave the account a different token meanwhile.
         yield* reportPersisted(yield* store.remove(accountId, token));
         yield* updateChecks((state) => forget(state, token));
+        yield* forgetCacheUnlessSignedIn(accountId);
       });
+
+    // A cache lives only as long as the saved sign-in it belongs to: an
+    // account that is not saved with a token (signed out, or every account
+    // on a computer that keeps sign-ins for one run only) has nobody to
+    // show it to or to delete it later. Before any follower reads one.
+    const savedWithToken = (yield* store.accounts)
+      .filter((account) => account.token !== undefined)
+      .map((account) => account.id);
+    yield* cache.keepOnlyAccounts(savedWithToken);
+    yield* cache.startDeletingDropped(savedWithToken);
 
     // Check the saved accounts as soon as the app starts.
     yield* Effect.forkIn(checkAccounts, scope);

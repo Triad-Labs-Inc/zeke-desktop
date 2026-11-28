@@ -24,6 +24,8 @@ import {
 } from "./accounts/electronServices.ts";
 import { type ServerChoice, serverAddressFor } from "./accounts/serverAddress.ts";
 import { type AppLinks, claimAppLinks } from "./appLinks.ts";
+import { Cache } from "./cache/Cache.ts";
+import { cacheFolderName } from "./cache/cacheFiles.ts";
 import { nodeChannelSelectionFile } from "./channels/ChannelSelectionFile.ts";
 import { Channels } from "./channels/Channels.ts";
 import { type ChannelsIpcHandlers, makeChannelsIpcHandlers } from "./channels/channelsIpc.ts";
@@ -98,7 +100,9 @@ const startRunner = Effect.sync(() =>
 
 /**
  * Sign-in, accounts, workspaces, members, channels, messages, invites and
- * the live connections, over Electron, the file system and the server. The
+ * the live connections, over Electron, the file system, the local cache
+ * and the server. The local cache sits under them all, beside the
+ * accounts, which delete an account's cache with its sign-in. The
  * workspaces follow the accounts (`Accounts.follow`), the members and
  * channels follow the selected workspace (`Workspaces.follow`), the
  * messages follow the channel on screen (`Channels.follow`), and the live
@@ -116,6 +120,8 @@ const servicesLayer = (
     scheme: desktopLinkScheme[build],
     fetch: globalThis.fetch,
   });
+  // Kept per server like the sign-ins, and per account inside (`Cache.ts`).
+  const cache = Cache.layer({ folder: path.join(storage, cacheFolderName) });
   const accounts = Accounts.layer({
     build,
     serverAddress,
@@ -133,6 +139,7 @@ const servicesLayer = (
       electronSystemBrowser,
       electronAccountsListener(appPageUrl()),
     ]),
+    Layer.provideMerge(cache),
   );
   const workspaces = Workspaces.layer.pipe(
     Layer.provide([

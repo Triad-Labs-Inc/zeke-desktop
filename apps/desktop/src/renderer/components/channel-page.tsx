@@ -137,10 +137,10 @@ export function ChannelPage({
         </div>
       ) : (
         <>
-          <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">
-            {notices}
-            {shown?.status === "unreachable" ? <CouldNotLoad channels={channels} /> : null}
-          </div>
+          {/* A list that could not load still shows its channels, and says so
+              in the sidebar; the messages say for themselves if they may be
+              out of date, so nothing here stands in front of them. */}
+          <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>
           <MessagePane
             key={`messages ${channelKey(entry, channel)}`}
             entry={entry}

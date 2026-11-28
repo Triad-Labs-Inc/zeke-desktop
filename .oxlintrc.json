@@ -55,6 +55,32 @@
       }
     },
     {
+      "files": [
+        "apps/desktop/src/main/**",
+        "apps/desktop/src/preload/**",
+        "apps/desktop/src/runner/**"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:sqlite",
+                "message": "Only apps/desktop/src/main/cache talks to the local cache file. Use the Cache service."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/desktop/src/main/cache/**"],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
       "files": ["apps/server/src/**"],
       "rules": {
         "no-restricted-imports": [

@@ -39,6 +39,41 @@ const statusOf = (lists: WorkspaceLists, accountId: string) =>
   lists.byAccount.get(accountId)?.status;
 
 describe("followAccounts", () => {
+  it("starts an account's first list from its cache, whatever its status, and only the first", () => {
+    const cached = new Map([["ada", [engine, notes]]]);
+    const [none, checking] = followAccounts(noLists, [account("ada", "checking")], [], cached);
+    assert.deepStrictEqual(none, []);
+    // Shown while the account is checked, and selectable: no call is made with it.
+    assert.deepStrictEqual(listsForView(checking), [
+      { accountId: "ada", status: "loading", workspaces: [engine, notes] },
+    ]);
+    assert.deepStrictEqual(selectedWorkspace(listsForView(checking), null), {
+      accountId: "ada",
+      workspaceId: engine.id,
+    });
+    // Unreachable: still shown, as not confirmed.
+    const [, unreachable] = followAccounts(checking, [account("ada", "unreachable")], [], cached);
+    assert.deepStrictEqual(listsForView(unreachable), [
+      { accountId: "ada", status: "unconfirmed", workspaces: [engine, notes] },
+    ]);
+    // Confirmed: loaded, the cached list showing until the answer replaces it.
+    const [started, signedIn] = followAccounts(
+      unreachable,
+      [account("ada", "signed-in")],
+      [{ accountId: "ada", token: "ada-token" }],
+      new Map([["ada", [compilers]]]),
+    );
+    assert.deepStrictEqual(namesIn(signedIn), ["Analytical Engine", "Notes"]);
+    const loaded = finishLoad(signedIn, "ada", started[0]?.load ?? -1, {
+      kind: "loaded",
+      workspaces: [compilers],
+    });
+    assert.deepStrictEqual(namesIn(loaded), ["Compilers"]);
+    // Signed out, or answering for someone else: the list goes from the screen.
+    const [, signedOut] = followAccounts(loaded, [account("ada", "signed-out")], [], cached);
+    assert.deepStrictEqual(listsForView(signedOut), []);
+  });
+
   it("starts one load per signed-in account, with that account's own token", () => {
     const [started, lists] = followAccounts(
       noLists,

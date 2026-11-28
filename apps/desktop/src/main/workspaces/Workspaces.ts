@@ -18,6 +18,7 @@ import {
   isUnconfirmed,
   sessionNotices,
 } from "../accounts/accountSessions.ts";
+import { Cache } from "../cache/Cache.ts";
 import { ServerApi, type WorkspaceCallFailure } from "../ServerApi.ts";
 import { readSelection, SelectionFile, writeSelection } from "./SelectionFile.ts";
 import {
@@ -45,6 +46,12 @@ import {
  *
  * Every action reports its problems in the view's `notice`, as a plain
  * sentence, like `Accounts`.
+ *
+ * The local cache holds each account's list as the server last answered
+ * it: a list is shown from it before the server answers (see
+ * `workspaceLists.ts`), saved after every load that applied, and a
+ * workspace found gone is taken out of it with its channels and messages
+ * (`workspaceGone`; a load without it does the same).
  */
 
 /** Hears about every change, to pass it on to the window. */
@@ -89,6 +96,7 @@ const stillSignedIn = (sessions: ReadonlyArray<SignedInSession>, session: Signed
 /** The implementation of the `Workspaces` service, declared below. */
 const makeWorkspaces = Effect.gen(function* () {
   const accounts = yield* Accounts;
+  const cache = yield* Cache;
   const server = yield* ServerApi;
   const listener = yield* WorkspacesListener;
   // Loads started by an accounts change run in the layer's scope.
@@ -136,33 +144,60 @@ const makeWorkspaces = Effect.gen(function* () {
    * These changes run one at a time, so the last one always applies the
    * newest accounts, whatever order the accounts changes finished in.
    * Nothing here waits for the server, so `Accounts` is never held up.
+   * `cached` holds the cached list of each account that has no list yet.
    */
   const withAccounts = <A>(
     change: (
       state: WorkspaceLists,
       accountsView: AccountsView,
       sessions: ReadonlyArray<SignedInSession>,
+      cached: ReadonlyMap<string, ReadonlyArray<WorkspaceView>>,
     ) => readonly [A, WorkspaceLists],
   ) =>
     Effect.gen(function* () {
       const accountsView = yield* accounts.view;
       const sessions = yield* accounts.signedInSessions;
-      return yield* modifyLists((state) => change(state, accountsView, sessions));
+      const known = (yield* Ref.get(lists)).byAccount;
+      const cached = new Map<string, ReadonlyArray<WorkspaceView>>();
+      for (const account of accountsView.accounts) {
+        if (account.status !== "signed-out" && !known.has(account.id)) {
+          cached.set(account.id, yield* cache.workspaces(account.id));
+        }
+      }
+      return yield* modifyLists((state) => change(state, accountsView, sessions, cached));
     }).pipe(Semaphore.withPermit(accountsLock));
 
   /** Asks `Accounts`, the one place that drops a token, to check the accounts again. */
   const checkAccountsLater = Effect.forkIn(accounts.checkAccounts, scope).pipe(Effect.asVoid);
 
+  /**
+   * Saves the account's list in the cache, once a load has succeeded this
+   * run: before that, the list on screen is the cached one, or empty.
+   */
+  const saveToCache = (accountId: string) =>
+    Effect.gen(function* () {
+      const list = (yield* Ref.get(lists)).byAccount.get(accountId);
+      if (list?.everLoaded === true) {
+        yield* cache.saveWorkspaces(accountId, list.workspaces);
+      }
+    });
+
   const runLoad = ({ accountId, token, load }: StartedLoad) =>
     Effect.gen(function* () {
       const answer = yield* server.listWorkspaces(token).pipe(Effect.result);
       if (Result.isSuccess(answer)) {
-        yield* updateLists((state) =>
-          finishLoad(state, accountId, load, {
-            kind: "loaded",
-            workspaces: answer.success.workspaces.map(toView),
-          }),
-        );
+        const outcome = {
+          kind: "loaded",
+          workspaces: answer.success.workspaces.map(toView),
+        } as const;
+        // Saved before the followers hear of it, so the channels and
+        // messages they load next find their workspace in the cache; and
+        // only the latest load's answer, so an older one never overwrites it.
+        const current = yield* Ref.get(lists);
+        if (finishLoad(current, accountId, load, outcome) !== current) {
+          yield* cache.saveWorkspaces(accountId, outcome.workspaces);
+        }
+        yield* updateLists((state) => finishLoad(state, accountId, load, outcome));
         return;
       }
       yield* Effect.logWarning(`Loading workspaces failed: ${describeFailure(answer.failure)}`);
@@ -187,8 +222,8 @@ const makeWorkspaces = Effect.gen(function* () {
    * so the loads it starts run in the background.
    */
   const accountsChanged = Effect.gen(function* () {
-    const started = yield* withAccounts((state, accountsView, sessions) =>
-      followAccounts(state, accountsView.accounts, sessions),
+    const started = yield* withAccounts((state, accountsView, sessions, cached) =>
+      followAccounts(state, accountsView.accounts, sessions, cached),
     );
     yield* Effect.forkIn(runLoads(started), scope);
   });
@@ -264,6 +299,9 @@ const makeWorkspaces = Effect.gen(function* () {
         },
       );
       yield* Effect.forkIn(runLoads(started), scope);
+      if (applied) {
+        yield* saveToCache(session.accountId);
+      }
       return applied;
     });
 
@@ -350,6 +388,9 @@ const makeWorkspaces = Effect.gen(function* () {
 
   const workspaceGone = (session: SignedInSession, workspaceId: string) =>
     Effect.gen(function* () {
+      // Whatever the list on screen follows: the server said so about this
+      // account, through its own token.
+      yield* cache.forgetWorkspace(session.accountId, workspaceId);
       const started = yield* withAccounts((state, _accountsView, sessions) =>
         startLoads(
           removeWorkspace(state, session, workspaceId),

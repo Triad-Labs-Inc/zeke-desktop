@@ -19,6 +19,12 @@ import type { SignedInSession } from "../accounts/Accounts.ts";
  *   that person, so the list is theirs. While the account is `checking` or
  *   `unreachable`, it keeps the list it has, the window sees it as
  *   `unconfirmed`, and no load is sent.
+ * - An account seen for the first time this run starts from the list its
+ *   local cache saved (`followAccounts`' `cached`), even while `checking`
+ *   or `unreachable`: the cache file is the account's own, so showing it
+ *   shows nobody else's workspaces, and no call is made with it. The
+ *   first load replaces it. An account that turns signed out, or whose
+ *   token answers for someone else, loses its entry, and the list with it.
  * - An entry's `session` is the account's signed-in token as last followed
  *   (see `followAccounts`). A load starts, and a create or rename answer
  *   applies, only for that token: an answer from a token the account no
@@ -91,12 +97,14 @@ const withEntry = (lists: WorkspaceLists, accountId: string, entry: AccountList)
 /**
  * Brings the lists in line with the accounts. Returns the loads to start:
  * one for each account that became `signed-in`, or got a new token, since
- * the last call.
+ * the last call. `cached` holds the cached list of each account that has
+ * no entry yet (see the rules above).
  */
 export const followAccounts = (
   lists: WorkspaceLists,
   accounts: ReadonlyArray<{ readonly id: string; readonly status: AccountStatus }>,
   sessions: ReadonlyArray<SignedInSession>,
+  cached: ReadonlyMap<string, ReadonlyArray<WorkspaceView>> = new Map(),
 ): readonly [ReadonlyArray<StartedLoad>, WorkspaceLists] => {
   const byAccount = new Map<string, AccountList>();
   let lastLoad = lists.lastLoad;
@@ -126,7 +134,7 @@ export const followAccounts = (
       }
       byAccount.set(account.id, {
         status,
-        workspaces: known?.workspaces ?? [],
+        workspaces: known?.workspaces ?? cached.get(account.id) ?? [],
         everLoaded: known?.everLoaded ?? false,
         session: undefined,
         load: undefined,
@@ -142,7 +150,7 @@ export const followAccounts = (
 
     const base: AccountList = known ?? {
       status: "loading",
-      workspaces: [],
+      workspaces: cached.get(account.id) ?? [],
       everLoaded: false,
       session: undefined,
       load: undefined,

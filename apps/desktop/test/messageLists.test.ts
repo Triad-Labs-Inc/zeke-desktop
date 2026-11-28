@@ -3,6 +3,7 @@ import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   addMessages,
+  confirmUpToDate,
   failSend,
   finishNewestLoad,
   finishOlderLoad,
@@ -12,11 +13,17 @@ import {
   followChannel,
   forgetChannel,
   forgetWorkspace,
+  finishCatchUp,
+  maxCatchUpDistance,
   maxUnsentMessages,
   type MessagesState,
   messagesForView,
   noMessages,
+  noteLatestSequence,
+  noteLatestSequences,
   refuseToken,
+  startCatchUp,
+  startCheckForNewer,
   startNewestLoad,
   startOlderLoad,
   startRetry,
@@ -28,6 +35,7 @@ const general = {
   workspaceId: "00000000-0000-4000-8000-000000000001",
   channelId: "20000000-0000-4000-8000-000000000001",
   token: "token-1",
+  accountChecking: false,
 };
 const design = { ...general, channelId: "20000000-0000-4000-8000-000000000002" };
 
@@ -57,8 +65,8 @@ const message = (
 });
 
 /** Messages `from` to `to`, both included. */
-const range = (from: number, to: number) =>
-  Array.from({ length: to - from + 1 }, (_, index) => message(from + index));
+const range = (from: number, to: number, channelId = general.channelId) =>
+  Array.from({ length: to - from + 1 }, (_, index) => message(from + index, { channelId }));
 
 const page = (
   messages: ReadonlyArray<Message>,
@@ -84,6 +92,7 @@ describe("followChannel", () => {
   it("starts a load for a new channel, none without a token, and none when nothing changed", () => {
     const [started, loading] = followChannel(noMessages, general);
     expect(started).toEqual({
+      kind: "newest",
       accountId: "ada",
       workspaceId: general.workspaceId,
       channelId: general.channelId,
@@ -127,6 +136,83 @@ describe("followChannel", () => {
       page: page(range(1, 3), 3, false),
     });
     expect(loaded.refusedToken).toBeUndefined();
+  });
+});
+
+describe("opening from the cache", () => {
+  it("shows the cached messages at once, then asks for what came after them", () => {
+    const [step, opened] = followChannel(noMessages, general, range(5, 7));
+    expect(sequencesOf(opened)).toEqual([5, 6, 7]);
+    expect(opened.channel?.hasOlder).toBe(true);
+    expect(opened.channel?.status).toBe("loading");
+    expect(step).toMatchObject({ kind: "after", after: 7, load: 1 });
+    const done = finishCatchUp(opened, step?.load ?? 0, {
+      kind: "loaded",
+      page: page(range(8, 9), 9, false),
+    });
+    expect(sequencesOf(done)).toEqual([5, 6, 7, 8, 9]);
+    expect(done.channel?.status).toBe("loaded");
+  });
+
+  it("shows them without a token: loading while the account is checked, then unreachable", () => {
+    const offline = { ...general, token: undefined, accountChecking: true };
+    const [none, checking] = followChannel(noMessages, offline, range(4, 6));
+    expect(none).toBeUndefined();
+    expect(checking.channel?.status).toBe("loading");
+    expect(sequencesOf(checking)).toEqual([4, 5, 6]);
+    const [, unreachable] = followChannel(checking, { ...offline, accountChecking: false });
+    expect(unreachable.channel?.status).toBe("unreachable");
+    expect(sequencesOf(unreachable)).toEqual([4, 5, 6]);
+    // Older messages can still come from the cache: the load runs without a token.
+    const [older] = startOlderLoad(unreachable);
+    expect(older).toMatchObject({ before: 4, token: undefined });
+  });
+
+  it("loads the newest page at once when the channel is known to be far ahead", () => {
+    const known = noteLatestSequence(noMessages, general, 10 + maxCatchUpDistance + 1);
+    const [step, opened] = followChannel(known, general, range(1, 10));
+    expect(step?.kind).toBe("newest");
+    const [near] = followChannel(
+      noteLatestSequence(noMessages, general, 10 + maxCatchUpDistance),
+      general,
+      range(1, 10),
+    );
+    expect(near).toMatchObject({ kind: "after", after: 10 });
+    expect(sequencesOf(opened)).toEqual(range(1, 10).map((entry) => entry.sequence));
+  });
+});
+
+describe("latest sequences", () => {
+  it("are kept for every channel, so one opened later knows it is behind", () => {
+    const loaded = loadedWith(page(range(1, 3), 3, false));
+    const noted = noteLatestSequences(loaded, general.accountId, general.workspaceId, [
+      { channelId: general.channelId, latestSequence: 5 },
+      { channelId: design.channelId, latestSequence: 9 },
+    ]);
+    const [step] = startCatchUp(noted);
+    expect(step).toMatchObject({ kind: "after", after: 3 });
+    // Lower numbers change nothing.
+    expect(noteLatestSequence(noted, design, 4)).toBe(noted);
+    // #design remembers its own number once opened.
+    const [, onDesign] = followChannel(noted, design, range(1, 2, design.channelId));
+    expect(startCatchUp(onDesign)[0]).toBeUndefined();
+    const [opening] = startCheckForNewer({ ...onDesign, channel: undefined });
+    expect(opening).toBeUndefined();
+    // Gone channels forget their numbers.
+    const forgotten = forgetWorkspace(noted, general.accountId, general.workspaceId);
+    expect(forgotten.latestKnown.size).toBe(0);
+    expect(forgetChannel(noted, design).latestKnown.size).toBe(1);
+  });
+
+  it("confirm the channel on screen is up to date after a failure, only when nothing is missing", () => {
+    const loaded = loadedWith(page(range(1, 3), 3, false));
+    const failed = {
+      ...loaded,
+      channel: loaded.channel && { ...loaded.channel, status: "unreachable" as const },
+    };
+    expect(confirmUpToDate(failed, general).channel?.status).toBe("loaded");
+    const behind = noteLatestSequence(failed, general, 4);
+    expect(confirmUpToDate(behind, general)).toBe(behind);
   });
 });
 

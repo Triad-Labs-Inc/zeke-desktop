@@ -13,6 +13,7 @@ import {
   joinChannel,
   leaveChannel,
   leaveWorkspace,
+  listChannelSequences,
   listChannelsOf,
   listMessagesAfter,
   listMessagesBefore,
@@ -554,6 +555,68 @@ describe("listMessagesBefore and listMessagesAfter", () => {
           );
           yield* listMessagesBefore(access, { before: undefined, limit: 100 });
           yield* listMessagesAfter(access, { after: 0, limit: 1 });
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** A channel's latest sequence, as `listChannelSequences` answers it. */
+const byId = (channelId: string, latestSequence: number) => ({ channelId, latestSequence });
+
+/** Sorted by channel id, as `listChannelSequences` orders them. */
+const sorted = <A extends { readonly channelId: string }>(entries: ReadonlyArray<A>) =>
+  entries.toSorted((left, right) => (left.channelId < right.channelId ? -1 : 1));
+
+describe("listChannelSequences", () => {
+  it.live(
+    "answers the latest sequence of each channel the member is in, and nothing else",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const ownersPublic = yield* team.channel(team.owner, "news", "public");
+          const ownersPrivate = yield* team.channel(team.owner, "secret", "private");
+          const membersPrivate = yield* team.channel(team.member, "mine", "private");
+          for (const text of ["one", "two", "three"]) {
+            yield* team.send(team.owner, team.generalId, text);
+          }
+          yield* team.send(team.owner, ownersPublic, "news");
+          yield* team.send(team.owner, ownersPrivate, "secret");
+          const latestOf = (userId: string) =>
+            Effect.flatMap(team.memberOf(userId), listChannelSequences);
+
+          assert.deepStrictEqual(
+            yield* latestOf(team.owner),
+            sorted([byId(team.generalId, 3), byId(ownersPublic, 1), byId(ownersPrivate, 1)]),
+          );
+          // A public channel the member only sees, and private channels they
+          // are not in, are left out; a channel with no message is 0.
+          assert.deepStrictEqual(
+            yield* latestOf(team.member),
+            sorted([byId(team.generalId, 3), byId(membersPrivate, 0)]),
+          );
+          // A guest gets only the channels they were added to.
+          assert.deepStrictEqual(yield* latestOf(team.guest), []);
+          const ownersAccess = yield* team.accessOf(team.owner, ownersPrivate);
+          yield* addChannelMember(ownersAccess, team.guest);
+          assert.deepStrictEqual(yield* latestOf(team.guest), [byId(ownersPrivate, 1)]);
+          // A guest whose end date passed after their member was read gets nothing.
+          const guestMember = yield* team.memberOf(team.guest);
+          yield* expireGuest(team.workspaceId, team.guest);
+          assert.deepStrictEqual(yield* listChannelSequences(guestMember), []);
+          // Leaving a channel takes it out.
+          yield* leaveChannel(yield* team.accessOf(team.member, membersPrivate));
+          assert.deepStrictEqual(yield* latestOf(team.member), [byId(team.generalId, 3)]);
+
+          // Another workspace's member sees only their own workspace.
+          const grace = yield* insertUser("Grace");
+          const graces = yield* createWorkspace({ name: "Grace's", userId: grace });
+          const graceMember = yield* findWorkspaceMember({ workspaceId: graces.id, userId: grace });
+          const gracesGeneral = (yield* listChannelsOf(graceMember))[0]?.id ?? "";
+          assert.deepStrictEqual(yield* listChannelSequences(graceMember), [
+            byId(gracesGeneral, 0),
+          ]);
         }),
       ),
     timeout,

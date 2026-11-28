@@ -9,6 +9,7 @@
     "src/preload",
     "src/runner",
     "src/ipc.ts",
+    "scripts/**/*.ts",
     "test/**/*.ts"
   ]
 }

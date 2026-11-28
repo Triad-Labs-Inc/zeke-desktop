@@ -34,6 +34,7 @@ describe("@zeke/db exports", () => {
       "leaveChannel",
       "leaveWorkspace",
       "listChannelMembers",
+      "listChannelSequences",
       "listChannelsOf",
       "listLiveWorkspaceInvites",
       "listMessagesAfter",

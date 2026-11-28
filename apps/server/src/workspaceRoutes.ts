@@ -37,7 +37,8 @@ import { Workspaces } from "./Workspaces.ts";
  * - The invite link routes (`inviteRoutes.ts`): `GET` and `POST
  *   <id>/invites`, `DELETE <id>/invites/<inviteId>`.
  * - The channel routes (`channelRoutes.ts`): everything under
- *   `<id>/channels` and `<id>/public-channels`.
+ *   `<id>/channels` and `<id>/public-channels`, and
+ *   `GET <id>/channel-sequences` (`messageRoutes.ts`).
  * - The live routes (`liveRoutes.ts`): `GET <id>/live`, the WebSocket, and
  *   `POST <id>/live/check`.
  *
@@ -104,7 +105,11 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   const [collection, item, ...rest] = underWorkspace;
   // The channel routes go deeper than the others, so they match their own
   // segments.
-  if (collection === "channels" || collection === "public-channels") {
+  if (
+    collection === "channels" ||
+    collection === "public-channels" ||
+    collection === "channel-sequences"
+  ) {
     return routeChannels(method, workspaceId, underWorkspace);
   }
   if (rest.length > 0) {

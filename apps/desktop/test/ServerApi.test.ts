@@ -1047,6 +1047,27 @@ describe("ServerApi live calls", () => {
     }),
   );
 
+  it.effect(
+    "ask every channel's latest sequence in one GET, and read a 404 as the workspace gone",
+    () =>
+      Effect.gen(function* () {
+        const { server, token, id, design } = messagesServer();
+        const missing = "00000000-0000-4000-8000-00000000ffff";
+        const [sequences, gone] = yield* withFetch(server.fetch, (api) =>
+          Effect.all([
+            api.listChannelSequences(token, id),
+            api.listChannelSequences(token, missing).pipe(Effect.flip),
+          ]),
+        );
+        assert.deepInclude(sequences.channels, { channelId: design.id, latestSequence: 3 });
+        assert.strictEqual(gone.name, "WorkspaceNotFound");
+        const [request] = server.requests;
+        assert.strictEqual(request?.method, "GET");
+        assert.strictEqual(request?.path, `/api/workspaces/${id}/channel-sequences`);
+        assert.strictEqual(request?.headers["authorization"], `Bearer ${token}`);
+      }),
+  );
+
   it.effect("check the live connection with a POST, JSON, the bearer token and no body", () =>
     Effect.gen(function* () {
       const server = makeFakeServer();

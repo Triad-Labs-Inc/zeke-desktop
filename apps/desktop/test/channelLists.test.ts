@@ -30,6 +30,7 @@ const engine = {
   workspaceId: "00000000-0000-4000-8000-000000000001",
   workspaceName: "Analytical Engine",
   token: "token-1",
+  accountChecking: false,
 };
 
 const channel = (name: string, extra: Partial<Channel> = {}): Channel => ({
@@ -86,6 +87,24 @@ describe("followSelection", () => {
     });
     expect(late).toBe(other);
     expect(other.remembered).toEqual(remembered);
+  });
+
+  it("starts another workspace from its cached channels, loading while the account is checked", () => {
+    const cached = [channel("general"), channel("design")];
+    const offline = { ...engine, token: undefined, accountChecking: true };
+    const [none, checking] = followSelection(noChannels([]), offline, cached);
+    expect(none).toBeUndefined();
+    expect(checking.status).toBe("loading");
+    expect(checking.channels).toEqual(cached);
+    expect(channelOnScreen(checking)?.channelId).toBe("id-general");
+    // The check failed: the same channels, now unreachable.
+    const [, unreachable] = followSelection(checking, { ...offline, accountChecking: false }, []);
+    expect(unreachable.status).toBe("unreachable");
+    expect(unreachable.channels).toEqual(cached);
+    // Confirmed: a load starts and the cached channels stay until it answers.
+    const [started, loading] = followSelection(unreachable, engine, []);
+    expect(started?.token).toBe("token-1");
+    expect(loading.channels).toEqual(cached);
   });
 
   it("starts from empty lists and no notice for another workspace", () => {
@@ -323,6 +342,7 @@ describe("viewing a channel without joining it", () => {
       workspaceId: engine.workspaceId,
       channelId: "id-lounge",
       token: "token-1",
+      accountChecking: false,
     });
   });
 

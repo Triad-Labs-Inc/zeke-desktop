@@ -32,8 +32,9 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * channels of `installChannelRoutes`, with the real server's rules and
  * order (`apps/server/src/messageRoutes.ts`): sign-in, membership, the
  * channel check (`canReadChannel`), the body or query (`before`, `after`
- * and `limit`), then the posting rule (`canPostInChannel`). Also a
- * stand-in for the messages' window.
+ * and `limit`), then the posting rule (`canPostInChannel`); and
+ * `GET …/channel-sequences`, the latest sequence of each channel the
+ * person is in. Also a stand-in for the messages' window.
  */
 
 /** A message on the fake server. */
@@ -111,9 +112,49 @@ export const installMessageRoutes = (
     }
   };
 
+  /** `GET /api/workspaces/<id>/channel-sequences`, as the real server answers it. */
+  const answerSequences = (
+    workspaceId: string,
+    url: URL,
+    init: RequestInit | undefined,
+  ): Response => {
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    server.requests.push({
+      method,
+      path: `${url.pathname}${url.search}`,
+      headers,
+      body: undefined,
+    });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === workspaceId && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return notFound("WorkspaceNotFound");
+    if (method !== "GET") return new Response("Not found", { status: 404 });
+    return json(200, {
+      _tag: "ChannelSequences",
+      channels: routes.channels
+        .filter((channel) => channel.workspaceId === workspace.id && channel.members.has(user.id))
+        .map((channel) => ({ channelId: channel.id, latestSequence: latestOf(channel.id) })),
+    });
+  };
+
   const answering = server.answer;
   server.answer = async (input, init) => {
     const url = requestUrl(input);
+    const sequences = /^\/api\/workspaces\/([^/]+)\/channel-sequences$/.exec(url.pathname);
+    if (sequences !== null) {
+      return answerSequences(sequences[1] ?? "", url, init);
+    }
     const match = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages$/.exec(url.pathname);
     if (match === null) {
       return answering(input, init);

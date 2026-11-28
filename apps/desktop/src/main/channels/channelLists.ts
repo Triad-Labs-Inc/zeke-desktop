@@ -16,6 +16,11 @@ import type {
  * - The lists follow the selection (`followSelection`), as the members do:
  *   they are loaded with the selecting account's token, and only while that
  *   account is `signed-in`.
+ * - Another workspace starts from the person's channels as the local
+ *   cache last saved them, whatever the account's status: the cache file
+ *   is the account's own. While the account is being checked the list
+ *   reads as `loading`, and once the check failed as `unreachable`, both
+ *   with the cached channels still listed; the first load replaces them.
  * - Only the latest load of each list counts: the person's channels, the
  *   public channels and the people of a channel each keep the number of the
  *   load still out, and an answer applies only while it is still that
@@ -58,6 +63,11 @@ export interface ChannelsTarget {
   readonly workspaceName: string;
   /** The account's signed-in token; `undefined` while the account is not `signed-in`. */
   readonly token: string | undefined;
+  /**
+   * Whether the account is being checked with the server right now, so a
+   * list without a token reads as `loading` rather than `unreachable`.
+   */
+  readonly accountChecking: boolean;
 }
 
 /** The channel the person last chose in one workspace, reached through one account. */
@@ -196,15 +206,21 @@ export const startBrowseLoad = (state: ChannelsState) =>
         : { ...current.browse, load },
   }));
 
+/** The status of a list that has no token to load with: see {@link ChannelsTarget.accountChecking}. */
+const statusWithoutToken = (target: ChannelsTarget) =>
+  target.accountChecking ? "loading" : "unreachable";
+
 /**
  * Brings the state in line with the selection. Another workspace starts
- * from empty lists and no notice; the same workspace with a new token is
- * loaded again and keeps its lists meanwhile. The remembered choices are
- * kept either way. Returns the load to start, if any.
+ * from its `cached` channels (see the rules above) and no notice; the same
+ * workspace with a new token is loaded again and keeps its lists
+ * meanwhile. The remembered choices are kept either way. Returns the load
+ * to start, if any.
  */
 export const followSelection = (
   state: ChannelsState,
   selection: ChannelsTarget | null,
+  cached: ReadonlyArray<Channel> = [],
 ): readonly [StartedChannelsLoad | undefined, ChannelsState] => {
   const empty = { ...noChannels(state.remembered), lastLoad: state.lastLoad };
   if (selection === null) {
@@ -215,10 +231,15 @@ export const followSelection = (
     return startLoad({
       ...empty,
       target,
-      status: selection.token === undefined ? "unreachable" : "loading",
+      channels: cached,
+      status: selection.token === undefined ? statusWithoutToken(selection) : "loading",
     });
   }
   if (state.target?.token === selection.token) {
+    if (selection.token === undefined && state.status !== statusWithoutToken(selection)) {
+      // The account's check ended, or started again.
+      return [undefined, { ...state, target, status: statusWithoutToken(selection) }];
+    }
     // Only the name can have changed.
     return [undefined, { ...state, target }];
   }
@@ -230,7 +251,7 @@ export const followSelection = (
       {
         ...state,
         target,
-        status: "unreachable",
+        status: statusWithoutToken(selection),
         load: undefined,
         people: state.people === null ? null : { ...state.people, load: undefined },
         browse: state.browse === null ? null : { ...state.browse, load: undefined },
@@ -545,6 +566,8 @@ export const isSameChannel = (left: ChannelKey, right: ChannelKey) =>
 export interface ChannelOnScreen extends ChannelKey {
   /** The account's signed-in token; `undefined` while the account is not `signed-in`. */
   readonly token: string | undefined;
+  /** Whether the account is being checked with the server right now. */
+  readonly accountChecking: boolean;
 }
 
 /** The channel on screen, or `undefined` when no workspace or no channel is. */
@@ -559,6 +582,7 @@ export const channelOnScreen = (state: ChannelsState): ChannelOnScreen | undefin
     workspaceId: target.workspaceId,
     channelId,
     token: target.token,
+    accountChecking: target.accountChecking,
   };
 };
 

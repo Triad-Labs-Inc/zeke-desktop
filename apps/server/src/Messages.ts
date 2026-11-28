@@ -1,11 +1,14 @@
 import {
   type ChannelAccess,
   type ChannelMessagePage,
+  type ChannelSequenceOfMember,
   type Database,
+  listChannelSequences,
   listMessagesAfter,
   listMessagesBefore,
   sendMessage,
   type SentMessage,
+  type WorkspaceMember,
 } from "@zeke/db";
 import {
   type ChannelNotFound,
@@ -56,6 +59,11 @@ export class Messages extends Context.Service<
       access: ChannelAccess,
       input: { readonly after: number; readonly limit: number },
     ) => Effect.Effect<ChannelMessagePage, ChannelNotFound | WorkspacesUnavailable>;
+
+    /** The latest sequence of each channel the member is in. */
+    readonly listSequences: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<ReadonlyArray<ChannelSequenceOfMember>, WorkspacesUnavailable>;
   }
 >()("@zeke/server/Messages") {
   /**
@@ -67,6 +75,7 @@ export class Messages extends Context.Service<
     send: () => Effect.fail(workspacesUnavailable),
     listBefore: () => Effect.fail(workspacesUnavailable),
     listAfter: () => Effect.fail(workspacesUnavailable),
+    listSequences: () => Effect.fail(workspacesUnavailable),
   });
 
   /** For a server with a database. */
@@ -91,6 +100,9 @@ export class Messages extends Context.Service<
 
       listAfter: (access, input) =>
         run(listMessagesAfter(access, input)).pipe(Effect.catchTags(readFailures)),
+
+      listSequences: (member) =>
+        run(listChannelSequences(member)).pipe(Effect.catchTags(databaseFailures)),
     });
   };
 }

@@ -35,6 +35,8 @@ import {
   MemberNotFound,
   MessagePage,
   messagesAfterPath,
+  ChannelSequences,
+  channelSequencesPath,
   messagesBeforePath,
   MessageSent,
   channelMessagesPath,
@@ -127,6 +129,7 @@ const encodeCreateChannel = Schema.encodeEffect(CreateChannelRequest);
 const encodeRenameChannel = Schema.encodeEffect(RenameChannelRequest);
 const encodeAddChannelMember = Schema.encodeEffect(AddChannelMemberRequest);
 const decodeMessagePage = Schema.decodeUnknownEffect(MessagePage);
+const decodeChannelSequences = Schema.decodeUnknownEffect(ChannelSequences);
 const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
 const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
 const decodeLiveChecked = Schema.decodeUnknownEffect(LiveChecked);
@@ -382,6 +385,16 @@ export class ServerApi extends Context.Service<
       channelId: string,
       options: { readonly after: number; readonly limit?: number },
     ): Effect.Effect<MessagePage, ChannelsCallFailure>;
+
+    /**
+     * The latest sequence of each channel the token's person is in, in one
+     * workspace, from `GET …/channel-sequences`: one request after a
+     * reconnect, in place of one per channel.
+     */
+    listChannelSequences(
+      token: string,
+      workspaceId: string,
+    ): Effect.Effect<ChannelSequences, ChannelsCallFailure>;
 
     /**
      * Checks the live connection again, at `POST …/live/check`: the server
@@ -915,6 +928,14 @@ const makeServerApi = ({
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace, noSuchChannel],
         decodeMessagePage,
+      ),
+
+    listChannelSequences: (token, workspaceId) =>
+      sendReadingNotFound(
+        channelSequencesPath(workspaceId),
+        { method: "GET", headers: bearer(token) },
+        [noSuchWorkspace],
+        decodeChannelSequences,
       ),
 
     checkLive: (token, workspaceId) =>

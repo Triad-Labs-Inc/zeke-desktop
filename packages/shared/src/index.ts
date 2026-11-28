@@ -27,6 +27,9 @@ export {
   isChannelName,
 } from "./channelNames.ts";
 export {
+  ChannelSequence,
+  ChannelSequences,
+  channelSequencesPath,
   ClientMessageId,
   channelMessagesPath,
   Message,

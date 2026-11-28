@@ -4,6 +4,7 @@ import { Effect, Fiber, Logger, Schema } from "effect";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Channels, notices as channelNotices } from "../src/main/channels/Channels.ts";
 import type { Members } from "../src/main/members/Members.ts";
+import { maxCatchUpDistance } from "../src/main/messages/messageLists.ts";
 import { Messages, notices } from "../src/main/messages/Messages.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
@@ -308,22 +309,46 @@ describe("Loading the messages", () => {
     }),
   );
 
-  it.effect("replaces the loaded messages when more than a page arrived meanwhile", () =>
+  it.effect("keeps the loaded messages and pages forward when more than a page arrived", () =>
     Effect.gen(function* () {
-      const { world, general, messageRoutes } = adaWorld();
+      const { world, engine, general, messageRoutes } = adaWorld();
       const view = yield* run(world, (messages) =>
         Effect.gen(function* () {
-          messageRoutes.postMany(general, grace, 60);
+          messageRoutes.postMany(general, grace, 160);
           yield* messages.refresh;
           return yield* messages.view;
         }),
       );
-      // Sequences 1 and 2 were loaded; 13 to 62 do not reach back to them.
       assert.deepStrictEqual(
         sequencesOf(view),
-        Array.from({ length: 50 }, (_, index) => index + 13),
+        Array.from({ length: 162 }, (_, index) => index + 1),
+      );
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), [
+        "after=2&limit=100",
+        "after=102&limit=100",
+      ]);
+    }),
+  );
+
+  it.effect("replaces the loaded messages with the newest page when far behind", () =>
+    Effect.gen(function* () {
+      const { world, engine, general, messageRoutes } = adaWorld();
+      const view = yield* run(world, (messages) =>
+        Effect.gen(function* () {
+          messageRoutes.postMany(general, grace, maxCatchUpDistance + 160);
+          yield* messages.refresh;
+          return yield* messages.view;
+        }),
+      );
+      // The first page after 2 shows how far behind the channel is; the
+      // newest page then does not reach back to the loaded messages.
+      const latest = maxCatchUpDistance + 162;
+      assert.deepStrictEqual(
+        sequencesOf(view),
+        Array.from({ length: 50 }, (_, index) => latest - 49 + index),
       );
       assert.isTrue(view.channel?.hasOlder);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=100"]);
     }),
   );
 
@@ -784,7 +809,7 @@ describe("Catching up with the live connection", () => {
       );
       assert.deepStrictEqual(sequencesOf(view), [1, 2, 3, 4]);
       assert.deepStrictEqual(textsOf(view)?.slice(2), ["Third", "Fourth"]);
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=50"]);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=100"]);
     }),
   );
 
@@ -809,7 +834,7 @@ describe("Catching up with the live connection", () => {
       );
       assert.deepStrictEqual(sequencesOf(view), [1, 2, 3, 4]);
       // The held answer was worked out after "Fourth", so one fetch brought both.
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=50"]);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=100"]);
     }),
   );
 
@@ -818,7 +843,7 @@ describe("Catching up with the live connection", () => {
       const { world, engine, general, messageRoutes } = adaWorld();
       const view = yield* run(world, (messages) =>
         Effect.gen(function* () {
-          messageRoutes.postMany(general, grace, 80);
+          messageRoutes.postMany(general, grace, 180);
           yield* messages.channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
             12,
@@ -828,31 +853,32 @@ describe("Catching up with the live connection", () => {
       );
       assert.deepStrictEqual(
         sequencesOf(view),
-        Array.from({ length: 82 }, (_, index) => index + 1),
+        Array.from({ length: 182 }, (_, index) => index + 1),
       );
       assert.deepStrictEqual(afterQueries(world, engine, general.id), [
-        "after=2&limit=50",
-        "after=52&limit=50",
+        "after=2&limit=100",
+        "after=102&limit=100",
       ]);
     }),
   );
 
-  it.effect("loads the newest page instead when more than a page is missing", () =>
+  it.effect(`loads the newest page instead when more than ${maxCatchUpDistance} are missing`, () =>
     Effect.gen(function* () {
       const { world, engine, general, messageRoutes } = adaWorld();
+      const latest = maxCatchUpDistance + 3;
       const view = yield* run(world, (messages) =>
         Effect.gen(function* () {
-          messageRoutes.postMany(general, grace, 60);
+          messageRoutes.postMany(general, grace, maxCatchUpDistance + 1);
           yield* messages.channelAdvanced(
             { accountId: ada.id, workspaceId: engine, channelId: general.id },
-            62,
+            latest,
           );
           return yield* messages.view;
         }),
       );
       assert.deepStrictEqual(
         sequencesOf(view),
-        Array.from({ length: 50 }, (_, index) => index + 13),
+        Array.from({ length: 50 }, (_, index) => latest - 49 + index),
       );
       assert.isTrue(view.channel?.hasOlder);
       assert.deepStrictEqual(afterQueries(world, engine, general.id), []);
@@ -922,7 +948,7 @@ describe("Catching up with the live connection", () => {
           .pipe(Effect.andThen(messages.view)),
       );
       assert.deepStrictEqual(sequencesOf(view), [1, 2]);
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=50"]);
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=100"]);
     }),
   );
 
@@ -932,7 +958,7 @@ describe("Catching up with the live connection", () => {
       const key = { accountId: ada.id, workspaceId: engine, channelId: general.id };
       const view = yield* run(world, (messages) =>
         Effect.gen(function* () {
-          // The reload's answer is worked out before "Third" is saved.
+          // The refresh's answer is worked out before "Third" is saved.
           const held = holdAnswer(world, messagesPath(engine, general.id));
           const refreshing = yield* Effect.forkChild(messages.refresh);
           yield* waitForMessages(() => held.held() === 1);
@@ -944,7 +970,12 @@ describe("Catching up with the live connection", () => {
         }),
       );
       assert.deepStrictEqual(sequencesOf(view), [1, 2, 3]);
-      assert.deepStrictEqual(afterQueries(world, engine, general.id), ["after=2&limit=50"]);
+      // The refresh looked after 2 and found nothing yet; the notice it
+      // heard meanwhile is caught up after its answer.
+      assert.deepStrictEqual(afterQueries(world, engine, general.id), [
+        "after=2&limit=100",
+        "after=2&limit=100",
+      ]);
     }),
   );
 });

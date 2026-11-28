@@ -20,6 +20,7 @@ import {
   TokenCipherFailed,
 } from "../src/main/accounts/AccountStore.ts";
 import { codeChallengeFor } from "../src/main/accounts/pkce.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { readSignInCode, type SignInCodeContents } from "../src/main/accounts/signInCode.ts";
 
@@ -404,6 +405,8 @@ export const makeFakeListener = () => {
 };
 
 export interface TestWorld {
+  /** The local cache every service shares: none unless a test passes one. */
+  readonly cache: Layer.Layer<Cache>;
   readonly file: MemoryFile;
   readonly cipher: ReturnType<typeof makeTestCipher>;
   readonly server: FakeServer;
@@ -411,7 +414,10 @@ export interface TestWorld {
   readonly listener: ReturnType<typeof makeFakeListener>;
 }
 
-export const makeWorld = (options: { file?: MemoryFile; available?: boolean } = {}): TestWorld => ({
+export const makeWorld = (
+  options: { file?: MemoryFile; available?: boolean; cache?: Layer.Layer<Cache> } = {},
+): TestWorld => ({
+  cache: options.cache ?? Cache.disabled,
   file: options.file ?? makeMemoryFile(),
   cipher: makeTestCipher({ available: options.available ?? true }),
   server: makeFakeServer(),
@@ -441,6 +447,8 @@ export const accountsLayer = (
       world.browser.layer,
       world.listener.layer,
     ]),
+    // As in the app: the cache sits beside the accounts, under every service.
+    Layer.provideMerge(world.cache),
   );
 };
 
