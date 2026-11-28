@@ -489,6 +489,51 @@ describe("messages in the cache", () => {
     }),
   );
 
+  it.effect(
+    "are never read across a row deleted behind the cache's back: the file is rebuilt",
+    () =>
+      Effect.gen(function* () {
+        for (const read of ["newest", "before"] as const) {
+          const folder = makeCacheFolder();
+          const logs: Array<string> = [];
+          const seen = yield* withCache(
+            folder,
+            (cache) =>
+              Effect.gen(function* () {
+                yield* seed(cache);
+                yield* cache.saveMessages(keyOf(generalId), range(generalId, 1, 5));
+                // A run that ends before the bound is not a hole.
+                const pastTheEnd = sequencesOf(
+                  yield* cache.messagesBefore(keyOf(generalId), 10, 50),
+                );
+                const database = rawFile(folder);
+                database.exec("DELETE FROM messages WHERE sequence = 3");
+                database.close();
+                const page =
+                  read === "newest"
+                    ? yield* cache.newestMessages(keyOf(generalId), 50)
+                    : // Rows 1 and 2 have no hole among them, but do not reach 4.
+                      yield* cache.messagesBefore(keyOf(generalId), 4, 50);
+                return { pastTheEnd, page, after: yield* cache.workspaces(ada) };
+              }),
+            logs,
+          );
+          assert.deepStrictEqual(seen.pastTheEnd, [1, 2, 3, 4, 5], read);
+          assert.deepStrictEqual(seen.page, [], read);
+          // Built again from nothing.
+          assert.deepStrictEqual(seen.after, [], read);
+          assert.isTrue(
+            logs.some((line) => line.includes("The local cache failed")),
+            read,
+          );
+          for (const line of logs) {
+            assert.notInclude(line, "Message 1 in");
+            assert.notInclude(line, generalId);
+          }
+        }
+      }),
+  );
+
   it.live("take each author's latest name, and forget authors no message names", () =>
     Effect.gen(function* () {
       const folder = makeCacheFolder();
@@ -1086,6 +1131,82 @@ describe("a removal that cannot be done at once", () => {
       assert.deepStrictEqual(seen.lounge, []);
       assert.strictEqual(seen.rowsLeft, 3);
       assert.strictEqual(countRows(folder, "workspaces"), 1);
+    }),
+  );
+
+  it.live(
+    "takes away what a skipped workspace list leaves out, at once and on the disk later",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const seen = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(keyOf(loungeId, ada, compilers), range(loungeId, 1, 3));
+            // Another connection holds the write lock: the list save is skipped.
+            const other = rawFile(folder);
+            other.exec("BEGIN IMMEDIATE");
+            yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+            const whileLocked = {
+              workspaces: (yield* cache.workspaces(ada)).map((entry) => entry.name),
+              channels: (yield* cache.channels(ada, compilers)).map((entry) => entry.name),
+              lounge: yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50),
+              rowsLeft: other.prepare("SELECT count(*) AS count FROM workspaces").get()?.["count"],
+            };
+            other.exec("ROLLBACK");
+            other.close();
+            // The timer removes it once the file can be written again.
+            yield* waitUntil(
+              () => countRows(folder, "workspaces") === 1,
+              "The workspace the list left out was never removed.",
+            );
+            return whileLocked;
+          }),
+        );
+        assert.deepStrictEqual(seen.workspaces, ["Analytical Engine"]);
+        assert.deepStrictEqual(seen.channels, []);
+        assert.deepStrictEqual(seen.lounge, []);
+        assert.strictEqual(seen.rowsLeft, 2);
+        assert.strictEqual(countRows(folder, "channels"), 2);
+      }),
+  );
+
+  it.live("takes away what a skipped channel list leaves out, at once and on the disk later", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const seen = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
+          const other = rawFile(folder);
+          other.exec("BEGIN IMMEDIATE");
+          yield* cache.saveChannels(ada, engine, [channel(generalId, "general")]);
+          const whileLocked = {
+            channels: (yield* cache.channels(ada, engine)).map((entry) => entry.name),
+            design: yield* cache.newestMessages(keyOf(designId), 50),
+            rowsLeft: other.prepare("SELECT count(*) AS count FROM channels").get()?.["count"],
+          };
+          other.exec("ROLLBACK");
+          other.close();
+          yield* waitUntil(
+            () => countRows(folder, "channels") === 2,
+            "The channel the list left out was never removed.",
+          );
+          // A later list that names it again brings it back.
+          yield* cache.saveChannels(ada, engine, [
+            channel(generalId, "general"),
+            channel(designId, "design"),
+          ]);
+          return {
+            ...whileLocked,
+            again: (yield* cache.channels(ada, engine)).map((entry) => entry.name),
+          };
+        }),
+      );
+      assert.deepStrictEqual(seen.channels, ["general"]);
+      assert.deepStrictEqual(seen.design, []);
+      assert.strictEqual(seen.rowsLeft, 3);
+      assert.deepStrictEqual(seen.again, ["general", "design"]);
     }),
   );
 

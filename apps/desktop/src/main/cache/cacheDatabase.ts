@@ -119,7 +119,8 @@ const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
  * carries no value from the file.
  */
 export class CacheFileUnusable extends Error {
-  readonly reason: "newer-layout" | "unknown-layout" | "missing-step" | "unexpected-value";
+  readonly reason:
+    "newer-layout" | "unknown-layout" | "missing-step" | "unexpected-value" | "gap-in-run";
 
   constructor(reason: CacheFileUnusable["reason"]) {
     super(`The cache file cannot be used (${reason}).`);
@@ -465,6 +466,40 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       : { first: numberOf(first["sequence"]), last: numberOf(last["sequence"]) };
   };
 
+  /**
+   * `messages`, a page of a run read oldest first, after checking it has no
+   * hole: every write keeps a run free of gaps (see `messageRuns.ts`), and
+   * the window shows a page as one stretch and catches up only after its
+   * newest message, so a hole would never be filled. Only a file changed
+   * by another hand, or damaged, has one: it is thrown away and built
+   * again like any unusable file. When the page was read before a
+   * sequence (`before`) and the run reaches that far, the page must end
+   * just before it. Names no value, so none can reach a log.
+   */
+  const continuousPage = (
+    messages: ReadonlyArray<Message>,
+    runId: string,
+    before?: number,
+  ): ReadonlyArray<Message> => {
+    const first = messages[0]?.sequence;
+    if (first === undefined) {
+      return messages;
+    }
+    for (const [index, message] of messages.entries()) {
+      if (message.sequence !== first + index) {
+        throw new CacheFileUnusable("gap-in-run");
+      }
+    }
+    const newest = first + messages.length - 1;
+    if (before !== undefined && newest !== before - 1) {
+      const last = statements.runLast.get(runId);
+      if (last !== undefined && numberOf(last["sequence"]) >= before) {
+        throw new CacheFileUnusable("gap-in-run");
+      }
+    }
+    return messages;
+  };
+
   /** Deletes a workspace's channels and its row, and drops their runs. Inside a transaction. */
   const deleteWorkspaceRows = (workspaceId: string) => {
     for (const row of statements.runsOf.all(workspaceId)) {
@@ -472,6 +507,23 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     }
     statements.deleteChannelsOf.run(workspaceId);
     return Number(statements.deleteWorkspace.run(workspaceId).changes) > 0;
+  };
+
+  /**
+   * Deletes the workspaces that `kept` does not name, with their channels,
+   * and drops their runs. Inside a transaction. Returns whether it deleted
+   * any.
+   */
+  const deleteWorkspacesNotIn = (kept: ReadonlySet<string>) => {
+    let removed = false;
+    for (const row of statements.workspaceIds.all()) {
+      const workspaceId = textOf(row["id"]);
+      if (!kept.has(workspaceId)) {
+        deleteWorkspaceRows(workspaceId);
+        removed = true;
+      }
+    }
+    return removed;
   };
 
   /**
@@ -518,20 +570,21 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      */
     replaceWorkspaces: (workspaces: ReadonlyArray<WorkspaceView>) =>
       inTransaction(database, () => {
-        const kept = new Set(workspaces.map((workspace) => workspace.id));
-        let removed = false;
-        for (const row of statements.workspaceIds.all()) {
-          const workspaceId = textOf(row["id"]);
-          if (!kept.has(workspaceId)) {
-            deleteWorkspaceRows(workspaceId);
-            removed = true;
-          }
-        }
+        const removed = deleteWorkspacesNotIn(new Set(workspaces.map((workspace) => workspace.id)));
         for (const [position, workspace] of workspaces.entries()) {
           statements.saveWorkspace.run(workspace.id, position, workspace.name, workspace.role);
         }
         return removed;
       }),
+
+    /**
+     * Takes away the cached workspaces that `workspaceIds` does not name,
+     * with their channels and messages: the removal half of
+     * `replaceWorkspaces`, for when that could not be saved (see
+     * `Cache.ts`). Adds nothing. Returns whether it removed anything.
+     */
+    keepOnlyWorkspaces: (workspaceIds: ReadonlyArray<string>) =>
+      inTransaction(database, () => deleteWorkspacesNotIn(new Set(workspaceIds))),
 
     /** The channels the person is in, in the server's order; empty when none are cached. */
     channels: (workspaceId: string): ReadonlyArray<Channel> =>
@@ -593,19 +646,25 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       const runId = runOf(workspaceId, channelId);
       return runId === undefined
         ? []
-        : toMessages(channelId, statements.newestMessages.all(runId, limit));
+        : continuousPage(toMessages(channelId, statements.newestMessages.all(runId, limit)), runId);
     },
 
     /**
      * The `limit` cached messages just before sequence `before`, oldest
      * first. They are part of the channel's one run, so they have no gap
-     * among them; whether they reach `before` is the caller's to check.
+     * among them, nor between them and `before` when the run reaches it
+     * (both checked: {@link continuousPage}); whether they reach `before`
+     * is the caller's to check, since the run may end earlier.
      */
     messagesBefore: (workspaceId: string, channelId: string, before: number, limit: number) => {
       const runId = runOf(workspaceId, channelId);
       return runId === undefined
         ? []
-        : toMessages(channelId, statements.messagesBefore.all(runId, before, limit));
+        : continuousPage(
+            toMessages(channelId, statements.messagesBefore.all(runId, before, limit)),
+            runId,
+            before,
+          );
     },
 
     /**

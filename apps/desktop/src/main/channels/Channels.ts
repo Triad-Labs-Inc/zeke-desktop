@@ -441,6 +441,41 @@ const makeChannels = Effect.gen(function* () {
       return undefined;
     });
 
+  /**
+   * A call sent with `session` found the channel gone: on screen, as
+   * `channelGone`; otherwise nothing to show, but the cache keeps nothing
+   * of it, unless a newer sign-in holds the account now.
+   */
+  const channelRefused = (session: SignedInSession, workspaceId: string, channelId: string) =>
+    Effect.gen(function* () {
+      if (isRefusedTarget(yield* Ref.get(state), workspaceId, session)) {
+        yield* channelGone(session, channelId);
+        return;
+      }
+      if (yield* isCurrentSession(accounts, session)) {
+        yield* cache.forgetChannel({ accountId: session.accountId, workspaceId, channelId });
+      }
+    });
+
+  /**
+   * A call sent with `session` found the workspace gone: on screen, as
+   * `workspaceGone`; otherwise it leaves the rail and the cache without a
+   * notice (`Workspaces.workspaceGone` checks the session).
+   */
+  const workspaceRefused = (session: SignedInSession, workspaceId: string) =>
+    Effect.gen(function* () {
+      const current = yield* Ref.get(state);
+      if (isRefusedTarget(current, workspaceId, session)) {
+        yield* workspaceGone(
+          session,
+          workspaceId,
+          current.target?.workspaceName ?? unnamedWorkspace,
+        );
+        return;
+      }
+      yield* workspaces.workspaceGone(session, workspaceId);
+    });
+
   /** Shows a refused action, and repairs what the refusal says is out of date. */
   const actionFailed = (
     session: SignedInSession,
@@ -451,21 +486,20 @@ const makeChannels = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       yield* Effect.logWarning(`A channels action failed: ${describeFailure(failure)}`);
-      const current = yield* Ref.get(state);
-      if (!isTarget(current, workspaceId, session.token)) {
-        // Another workspace is on screen by now; its lists are not touched.
-        return;
-      }
+      // Before the check of what is on screen: the person may have
+      // switched workspace, or the token may be checked again, by the time
+      // the refusal arrives, and the cache must still lose what the server
+      // said is gone. The notice shows only for what is on screen.
       if (failure instanceof WorkspaceNotFound) {
-        yield* workspaceGone(
-          session,
-          workspaceId,
-          current.target?.workspaceName ?? unnamedWorkspace,
-        );
+        yield* workspaceRefused(session, workspaceId);
         return;
       }
       if (failure instanceof ChannelNotFound && channelId !== undefined) {
-        yield* channelGone(session, channelId);
+        yield* channelRefused(session, workspaceId, channelId);
+        return;
+      }
+      if (!isTarget(yield* Ref.get(state), workspaceId, session.token)) {
+        // Another workspace is on screen by now; its lists are not touched.
         return;
       }
       if (failure instanceof NotSignedIn) {
@@ -748,32 +782,8 @@ const makeChannels = Effect.gen(function* () {
     view,
     onScreen: Ref.get(state).pipe(Effect.map(channelOnScreen)),
     follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
-    channelGone: (session, workspaceId, channelId) =>
-      Effect.gen(function* () {
-        if (isRefusedTarget(yield* Ref.get(state), workspaceId, session)) {
-          yield* channelGone(session, channelId);
-          return;
-        }
-        // Not on screen: nothing to show, but the cache keeps nothing of
-        // it, unless a newer sign-in holds the account now.
-        if (yield* isCurrentSession(accounts, session)) {
-          yield* cache.forgetChannel({ accountId: session.accountId, workspaceId, channelId });
-        }
-      }),
-    workspaceGone: (session, workspaceId) =>
-      Effect.gen(function* () {
-        const current = yield* Ref.get(state);
-        if (isRefusedTarget(current, workspaceId, session)) {
-          yield* workspaceGone(
-            session,
-            workspaceId,
-            current.target?.workspaceName ?? unnamedWorkspace,
-          );
-          return;
-        }
-        // Not on screen: it leaves the rail and the cache without a notice.
-        yield* workspaces.workspaceGone(session, workspaceId);
-      }),
+    channelGone: channelRefused,
+    workspaceGone: workspaceRefused,
     refresh,
     refreshPeopleQuietly,
     select,

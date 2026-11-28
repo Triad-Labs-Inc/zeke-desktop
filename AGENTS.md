@@ -773,8 +773,8 @@ header has the details; the traps:
   saves its list before telling its followers. Lists are saved row by row
   (upserts), so a channel row and its run survive every save that lists it.
 - Whatever the server says is gone leaves the cache, even when it is not
-  on screen: a `ChannelNotFound` or `WorkspaceNotFound` to a load the
-  person switched away from, and a channel the latest sequences no longer
+  on screen: a `ChannelNotFound` or `WorkspaceNotFound` to a load or a
+  channel action the person switched away from, and a channel the latest sequences no longer
   list (`keepOnlyChannels`). A refusal counts only while its token is
   still the one the account holds (`isCurrentSession`, true while that
   token is checked again), checked before anything changes, also an
@@ -782,8 +782,9 @@ header has the details; the traps:
   `Channels`); a late `ChannelNotFound`, like
   `keepOnlyChannels`, gives way to a channel list saved since its request
   went out (`Cache.channelSaves`).
-- A removal that cannot be done now (busy, a full disk) is not skipped:
-  `Cache` keeps it pending in memory for the run, reads leave out what it
+- A removal that cannot be done now (busy, a full disk) is not skipped,
+  nor is what a saved workspace or channel list leaves out (noted as
+  pending before the save): `Cache` keeps it pending in memory for the run, reads leave out what it
   names, and every call and a backoff timer try it again; whichever call
   does it starts the deletion of the runs it dropped. A truncation of
   the write-ahead log that a reader held up (`busy = 1`), or that waits
@@ -808,7 +809,8 @@ header has the details; the traps:
   (logged at most once a minute). SQLite may roll a transaction back by
   itself on such errors, so `inTransaction` rolls back only one still
   open and always rethrows the first error: a failed `ROLLBACK` reads as
-  SQLITE_ERROR, which would delete the file. A `ROLLBACK` that fails closes
+  SQLITE_ERROR, which would delete the file. A page of messages read
+  with a hole in its run is an unusable file too (`continuousPage`). A `ROLLBACK` that fails closes
   the connection, and the next call opens the file again. Raise `cacheLayoutVersion` and add a
   step to `migrations` for any table change. A table only this computer
   has (the next layer's send queue) is migrated, never dropped, and no

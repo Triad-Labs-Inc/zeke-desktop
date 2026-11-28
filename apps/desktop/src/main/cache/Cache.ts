@@ -63,8 +63,9 @@ import {
  *   damaged; the next call tries again. It is logged at most once a
  *   minute per account, so a failing disk does not log every write.
  *
- * A removal (`forgetChannel`, `forgetWorkspace`, `keepOnlyChannels`) is
- * not skipped like that: it takes away what the person may no longer
+ * A removal (`forgetChannel`, `forgetWorkspace`, `keepOnlyChannels`, and
+ * what a saved workspace or channel list leaves out) is not skipped like
+ * that: it takes away what the person may no longer
  * read. One that cannot be done yet is remembered for the run
  * (`PendingRemovals`): reads leave out what it names, every call on the
  * account's file tries it again first, and a timer tries it again, with a
@@ -163,10 +164,19 @@ interface Problems {
  * computer, and the window treats the cache as a copy the server corrects.
  */
 interface PendingRemovals {
+  /**
+   * The only workspaces to keep: the server's latest list, noted by
+   * `saveWorkspaces` before it writes, so a list save that is skipped
+   * still takes away what the list leaves out.
+   */
+  keepOnlyWorkspaces: ReadonlySet<string> | undefined;
   readonly workspaces: Set<string>;
   /** Channels to take away, by workspace. */
   readonly channels: Map<string, Set<string>>;
-  /** The only channels to keep, by workspace (`keepOnlyChannels`). */
+  /**
+   * The only channels to keep, by workspace: from `keepOnlyChannels`, and
+   * noted by `saveChannels` before it writes, as for the workspaces.
+   */
   readonly keepOnly: Map<string, ReadonlySet<string>>;
   /** Removed rows may still be in the write-ahead log: truncate it. */
   checkpoint: boolean;
@@ -209,6 +219,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         return known;
       }
       const created: PendingRemovals = {
+        keepOnlyWorkspaces: undefined,
         workspaces: new Set(),
         channels: new Map(),
         keepOnly: new Map(),
@@ -222,7 +233,8 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       const removals = pending.get(accountId);
       return (
         removals !== undefined &&
-        (removals.workspaces.size > 0 ||
+        (removals.keepOnlyWorkspaces !== undefined ||
+          removals.workspaces.size > 0 ||
           removals.channels.size > 0 ||
           removals.keepOnly.size > 0 ||
           removals.checkpoint)
@@ -235,7 +247,10 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       if (removals === undefined) {
         return false;
       }
-      if (removals.workspaces.has(workspaceId)) {
+      if (
+        removals.workspaces.has(workspaceId) ||
+        (removals.keepOnlyWorkspaces !== undefined && !removals.keepOnlyWorkspaces.has(workspaceId))
+      ) {
         return true;
       }
       if (channelId === undefined) {
@@ -268,6 +283,12 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         removals.checkpoint = true;
         outcome.removed = true;
       };
+      if (removals.keepOnlyWorkspaces !== undefined) {
+        if (database.keepOnlyWorkspaces(Array.from(removals.keepOnlyWorkspaces))) {
+          removed();
+        }
+        removals.keepOnlyWorkspaces = undefined;
+      }
       // Deleting the entry being visited is safe while iterating a Set or a Map.
       for (const workspaceId of removals.workspaces) {
         if (database.forgetWorkspace(workspaceId)) {
@@ -709,12 +730,25 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           ),
         ),
       saveWorkspaces: (accountId, workspaces) =>
-        write(accountId, true, (database) => {
-          const removed = database.replaceWorkspaces(workspaces);
-          // The server's newer list: a workspace it names is the person's
-          // again, and one it leaves out was just removed.
-          pending.get(accountId)?.workspaces.clear();
-          return removed;
+        Effect.gen(function* () {
+          // Noted first, like a removal: if the save is skipped (a busy or
+          // full disk), a workspace the list leaves out must not stay
+          // readable: reads leave it out at once, and the timer takes the
+          // rows away later (see `PendingRemovals`).
+          const kept: ReadonlySet<string> = new Set(workspaces.map((workspace) => workspace.id));
+          pendingOf(accountId).keepOnlyWorkspaces = kept;
+          yield* write(accountId, true, (database) => {
+            const removed = database.replaceWorkspaces(workspaces);
+            const removals = pending.get(accountId);
+            // The server's newer list: a workspace it names is the person's
+            // again, and one it leaves out was just removed. A list noted
+            // by a later save stays: it is newer than this one.
+            removals?.workspaces.clear();
+            if (removals?.keepOnlyWorkspaces === kept) {
+              removals.keepOnlyWorkspaces = undefined;
+            }
+            return removed;
+          });
         }),
       channels: (accountId, workspaceId) =>
         withFile(accountId, { ...read, fallback: [] }, (database) =>
@@ -728,13 +762,20 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         Effect.gen(function* () {
           const key = channelSavesKey(accountId, workspaceId);
           channelSaves.set(key, (channelSaves.get(key) ?? 0) + 1);
+          // Noted first, as for the workspaces: a skipped save still takes
+          // away the channels the list leaves out.
+          const kept: ReadonlySet<string> = new Set(channels.map((channel) => channel.id));
+          pendingOf(accountId).keepOnly.set(workspaceId, kept);
           yield* write(accountId, false, (database) => {
             const removed = database.replaceChannels(workspaceId, channels);
+            const removals = pending.get(accountId);
             // Likewise for the workspace's channels: a removal still
             // pending would otherwise take away a channel this list
             // names, the person's again.
-            pending.get(accountId)?.channels.delete(workspaceId);
-            pending.get(accountId)?.keepOnly.delete(workspaceId);
+            removals?.channels.delete(workspaceId);
+            if (removals?.keepOnly.get(workspaceId) === kept) {
+              removals.keepOnly.delete(workspaceId);
+            }
             return removed;
           });
         }),

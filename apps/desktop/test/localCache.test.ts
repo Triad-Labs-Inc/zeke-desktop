@@ -698,6 +698,57 @@ describe("Answers that say something is gone", () => {
     }),
   );
 
+  it.effect("a channel action refused after switching away still cleans the cache", () =>
+    Effect.gen(function* () {
+      for (const removal of ["channel", "workspace"] as const) {
+        const { world, routes, engine, compilers, general } = cachedWorld();
+        const compilersWorkspace = world.server.workspaces.find(
+          (candidate) => candidate.id === compilers,
+        );
+        if (compilersWorkspace === undefined) throw new Error("No workspace");
+        const secret = routes.addChannel(compilers, "secret", "private", [ada, grace], grace);
+        const [view, cachedChannels, cachedWorkspaces] = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            yield* openChannel(compilers, secret.id);
+            // A rename of #secret is sent, and held until the person has
+            // switched to the other workspace and lost #secret, or Compilers.
+            const held = holdRequests(world, `/api/workspaces/${compilers}/channels/${secret.id}`);
+            const channels = yield* Channels;
+            const renaming = yield* Effect.forkChild(
+              channels.rename(ada.id, compilers, secret.id, "hidden"),
+            );
+            yield* waitForChannels(() => held.held() === 1);
+            yield* openChannel(engine, general.id);
+            if (removal === "channel") {
+              secret.members.delete(ada.id);
+            } else {
+              compilersWorkspace.roles.delete(ada.id);
+            }
+            held.release();
+            yield* Fiber.join(renaming);
+            yield* settleMany;
+            return [
+              yield* channels.view,
+              yield* cachedChannelNames(compilers),
+              (yield* (yield* Cache).workspaces(ada.id)).map((workspace) => workspace.id),
+            ] as const;
+          }),
+        );
+        if (removal === "channel") {
+          assert.notInclude(cachedChannels, "secret");
+          assert.include(cachedChannels, "general");
+        } else {
+          assert.notInclude(cachedWorkspaces, compilers);
+        }
+        // The notice is only for what is on screen.
+        assert.strictEqual(view.workspace?.workspaceId, engine, removal);
+        assert.isNull(view.notice, removal);
+      }
+    }),
+  );
+
   it.effect("a channel list answered before a channel was refused does not bring it back", () =>
     Effect.gen(function* () {
       const { world, routes, token, engine, compilers, general, messageRoutes } = cachedWorld();
