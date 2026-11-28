@@ -34,7 +34,7 @@ jobs:
 
       - name: Check both apps' contents
         working-directory: apps/desktop
-        run: node scripts/packaged-app-check.mjs dist/mac-arm64/Zeke.app dist/mac/Zeke.app
+        run: node scripts/packaged-app-check.ts dist/mac-arm64/Zeke.app dist/mac/Zeke.app
 
       - name: Start the arm64 app and send it a link
         run: apps/desktop/scripts/packaged-app-launch-check.sh apps/desktop/dist/mac-arm64/Zeke.app

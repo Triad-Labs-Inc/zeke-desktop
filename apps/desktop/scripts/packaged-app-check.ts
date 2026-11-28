@@ -1,0 +1,201 @@
+/**
+ * Checks a packaged app that `pnpm --filter @zeke/desktop dist` (or
+ * `dist:dir`) built, without starting it:
+ *
+ * - `Info.plist` names the bundle id of `electron-builder.ts`, the version
+ *   of `package.json` and the installed link scheme, not the development
+ *   one, and carries the hash of `app.asar`'s header that the integrity
+ *   fuse compares at start-up.
+ * - The `package.json` inside `app.asar` has `productName` set to the
+ *   installed name (see `installedAppName`).
+ * - `app.asar` holds the main process, the runner, the preload and the
+ *   window's page; nothing but `out/` and `package.json`; and no source
+ *   map, TypeScript or `.env` file in `out/`.
+ * - The main process holds the production server's address.
+ * - Every Electron fuse `electron-builder.ts` sets is set so in the binary.
+ *
+ * Run it with one or more `.app` folders, for example
+ * `node scripts/packaged-app-check.ts dist/mac-arm64/Zeke.app`. It exits
+ * non-zero when any check fails. It reads the bundle with the libraries
+ * electron-builder itself uses (`@electron/asar`, `@electron/fuses`,
+ * `plist`), so it runs on macOS and Linux.
+ */
+import { extractFile, getRawHeader, listPackage, statFile } from "@electron/asar";
+import { FuseV1Options, FuseVersion, getCurrentFuseWire } from "@electron/fuses";
+// The states `getCurrentFuseWire` reads, which the package's index leaves out.
+import { FuseState } from "@electron/fuses/dist/constants.js";
+import { desktopLinkScheme } from "@zeke/shared/desktopSignIn";
+import { Schema } from "effect";
+import type { Configuration } from "electron-builder";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import plist from "plist";
+import packagerConfig from "../electron-builder.ts";
+import packageJson from "../package.json" with { type: "json" };
+import { installedServerAddress } from "../src/main/accounts/serverAddress.ts";
+import { installedAppName } from "../src/main/appIdentity.ts";
+
+/** The files the app cannot start without. */
+const requiredFiles = [
+  "package.json",
+  "out/main/index.js",
+  "out/main/runner.js",
+  "out/preload/index.cjs",
+  "out/renderer/index.html",
+];
+
+/** The archive's key in `ElectronAsarIntegrity`. */
+const asarKey = "Resources/app.asar";
+
+/** The fields of `Info.plist` this script reads; other fields are ignored. */
+const InfoPlist = Schema.Struct({
+  CFBundleIdentifier: Schema.String,
+  CFBundleShortVersionString: Schema.String,
+  CFBundleURLTypes: Schema.Array(
+    Schema.Struct({ CFBundleURLSchemes: Schema.Array(Schema.String) }),
+  ),
+  ElectronAsarIntegrity: Schema.Record(
+    Schema.String,
+    Schema.Struct({ algorithm: Schema.String, hash: Schema.String }),
+  ),
+});
+
+/** The field of the archive's `package.json` this script reads. */
+const ArchiveManifest = Schema.Struct({ productName: Schema.optional(Schema.String) });
+
+type FuseName = Exclude<
+  keyof NonNullable<Configuration["electronFuses"]>,
+  // electron-builder's option to re-sign, not a fuse.
+  "resetAdHocDarwinSignature"
+>;
+
+/** Each fuse of `electronFuses`, by its place on Electron's fuse wire. */
+const fuseWirePositions = {
+  runAsNode: FuseV1Options.RunAsNode,
+  enableCookieEncryption: FuseV1Options.EnableCookieEncryption,
+  enableNodeOptionsEnvironmentVariable: FuseV1Options.EnableNodeOptionsEnvironmentVariable,
+  enableNodeCliInspectArguments: FuseV1Options.EnableNodeCliInspectArguments,
+  enableEmbeddedAsarIntegrityValidation: FuseV1Options.EnableEmbeddedAsarIntegrityValidation,
+  onlyLoadAppFromAsar: FuseV1Options.OnlyLoadAppFromAsar,
+  loadBrowserProcessSpecificV8Snapshot: FuseV1Options.LoadBrowserProcessSpecificV8Snapshot,
+  grantFileProtocolExtraPrivileges: FuseV1Options.GrantFileProtocolExtraPrivileges,
+} satisfies Record<FuseName, FuseV1Options>;
+
+/** `Object.keys` types its keys as strings; these are the table's own. */
+const isFuseName = (name: string): name is FuseName => Object.hasOwn(fuseWirePositions, name);
+
+/** Why a file in the archive must not ship, or `undefined` if it may. */
+const forbiddenReason = (file: string): string | undefined => {
+  if (file === "package.json") return undefined;
+  if (!file.startsWith("out/")) return "is outside out/";
+  if (file.endsWith(".map")) return "is a source map";
+  if (/\.(ts|tsx|mts|cts)$/.test(file)) return "is TypeScript";
+  if (file.split("/").some((part) => part.startsWith(".env"))) return "is an environment file";
+  return undefined;
+};
+
+/** Checks one `.app`; returns whether every check passed. */
+const checkApp = async (appPath: string): Promise<boolean> => {
+  let passed = true;
+  const check = (condition: boolean, what: string) => {
+    console.log(`  ${condition ? "ok" : "FAILED"}: ${what}`);
+    if (!condition) passed = false;
+  };
+
+  const info = Schema.decodeUnknownSync(InfoPlist)(
+    plist.parse(readFileSync(path.join(appPath, "Contents", "Info.plist"), "utf8")),
+  );
+  const schemes = info.CFBundleURLTypes.flatMap((type) => type.CFBundleURLSchemes);
+  check(
+    info.CFBundleIdentifier === packagerConfig.appId,
+    `bundle id is ${String(packagerConfig.appId)} (${info.CFBundleIdentifier})`,
+  );
+  check(
+    info.CFBundleShortVersionString === packageJson.version,
+    `version is ${packageJson.version} (${info.CFBundleShortVersionString})`,
+  );
+  check(
+    schemes.includes(desktopLinkScheme.installed),
+    `claims ${desktopLinkScheme.installed}:// links`,
+  );
+  check(
+    !schemes.includes(desktopLinkScheme.development),
+    `does not claim ${desktopLinkScheme.development}:// links`,
+  );
+
+  const wire = await getCurrentFuseWire(appPath);
+  check(wire.version === FuseVersion.V1, `Electron's fuse wire is version 1 (${wire.version})`);
+  const fuses = packagerConfig.electronFuses ?? {};
+  for (const name of Object.keys(fuseWirePositions).filter(isFuseName)) {
+    const enabled = fuses[name];
+    if (enabled === undefined) continue; // Not set: Electron's default stays.
+    check(
+      wire[fuseWirePositions[name]] === (enabled ? FuseState.ENABLE : FuseState.DISABLE),
+      `the ${name} fuse is ${enabled ? "on" : "off"}`,
+    );
+  }
+
+  const asarPath = path.join(appPath, "Contents", "Resources", "app.asar");
+  // What electron-builder writes into `Info.plist` and Electron compares at
+  // start-up: the SHA-256 of the archive's header string (see
+  // `app-builder-lib/out/asar/integrity.js`).
+  const headerHash = createHash("sha256").update(getRawHeader(asarPath).headerString).digest("hex");
+  const integrity = info.ElectronAsarIntegrity[asarKey];
+  check(
+    integrity?.algorithm === "SHA256" && integrity.hash === headerHash,
+    `Info.plist holds the SHA-256 of ${asarKey}'s header (${headerHash})`,
+  );
+
+  // `listPackage` lists folders too, each path from the root: `/out/main`.
+  const files = listPackage(asarPath, { isPack: false })
+    .map((entry) => entry.slice(1))
+    .filter((entry) => !("files" in statFile(asarPath, entry)));
+  for (const file of requiredFiles) {
+    check(files.includes(file), `app.asar holds ${file}`);
+  }
+  const forbidden = files.flatMap((file) => {
+    const reason = forbiddenReason(file);
+    return reason === undefined ? [] : [`${file} ${reason}`];
+  });
+  check(
+    forbidden.length === 0,
+    `app.asar holds nothing that should not ship${forbidden.length === 0 ? "" : `: ${forbidden.join(", ")}`}`,
+  );
+  const text = (file: string) => extractFile(asarPath, file).toString("utf8");
+  const manifest = Schema.decodeSync(Schema.fromJsonString(ArchiveManifest))(text("package.json"));
+  check(
+    manifest.productName === installedAppName,
+    `app.asar's package.json names the app ${installedAppName} (${String(manifest.productName)})`,
+  );
+  check(
+    files.some(
+      (file) => file.startsWith("out/main/") && text(file).includes(installedServerAddress),
+    ),
+    `the main process talks to ${installedServerAddress}`,
+  );
+  console.log(`  app.asar: ${files.length} files`);
+  return passed;
+};
+
+const appPaths = process.argv.slice(2);
+if (appPaths.length === 0) {
+  console.error("Usage: node scripts/packaged-app-check.ts <path to Zeke.app> [...]");
+  process.exit(2);
+}
+let failed = false;
+for (const appPath of appPaths) {
+  console.log(`\nChecking ${appPath}:`);
+  try {
+    if (!(await checkApp(appPath))) failed = true;
+  } catch (error) {
+    // A missing file or a field of the wrong shape.
+    console.log(`  FAILED: could not read the app: ${String(error)}`);
+    failed = true;
+  }
+}
+if (failed) {
+  console.error("\nPackaged app check failed.");
+  process.exit(1);
+}
+console.log("\nPackaged app check passed.");

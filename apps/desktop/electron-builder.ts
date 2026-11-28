@@ -13,10 +13,8 @@ const entitlementsFile = resolve(import.meta.dirname, "build/entitlements.mac.pl
  */
 const config: Configuration = {
   appId,
-  // The bundle's name. `extraMetadata` writes it into the copy of
-  // `package.json` inside `app.asar` only, where Electron reads it to name
-  // the data folder, the single-instance lock and the Keychain item; the
-  // repository's `package.json` never has it (see `installedAppName`).
+  // The bundle's name, and `productName` in the archive's `package.json`
+  // only: see `installedAppName`.
   productName: installedAppName,
   extraMetadata: { productName: installedAppName },
   directories: {

@@ -186,7 +186,8 @@ them must include them: the desktop main process and preload bundle every
 dependency (`externalizeDeps: false` in
 `apps/desktop/electron.vite.config.ts`), so the packaged app ships `out/`
 and no `node_modules`, and the desktop app's dependencies are all
-`devDependencies`.
+`devDependencies`, since electron-builder would copy any `dependencies`
+into the app.
 
 ## Commands
 
@@ -229,8 +230,8 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   statement.
 - `pnpm --filter @zeke/desktop dist`: on a Mac, build the ad-hoc signed
   DMGs, one per chip, in `apps/desktop/dist/` (`dist:dir`: the apps only).
-  Not in CI; the Packaged app workflow runs it by hand. See
-  `docs/operations/packaged-app.md`.
+  Not run on every push; the Packaged app workflow runs it when started
+  by hand. See `docs/operations/packaged-app.md`.
 
 ## Non-negotiable design decisions
 
@@ -758,14 +759,10 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   would drop it. The build's own server keeps them in the user-data folder;
   any other origin gets `servers/<hash>` there (`serverAddress.ts`). A run
   with no server sends no token anywhere.
-- Electron names the user-data folder, the single-instance lock in it and
-  the Keychain item after `productName` in the `package.json` it starts
-  from, else `name`. The packager writes `productName: "Zeke"` into the
-  copy inside the installed app only (`extraMetadata` in
-  `electron-builder.ts`), so an installed build's data is its own; a
-  development run reads the repository's file and stays `@zeke/desktop`.
-  Never put `productName` in `apps/desktop/package.json`: a development
-  run would take it too.
+- Never put `productName` in `apps/desktop/package.json`: it names the
+  data folder and Keychain item, so a development run would share the
+  installed app's (`installedAppName` in `src/main/appIdentity.ts` says
+  why).
 - Link listeners are registered before `app.whenReady()`, because macOS can
   deliver `open-url` during start-up, and `safeStorage` works only after it,
   so early codes wait. The window opens before the saved accounts load,
@@ -1344,7 +1341,7 @@ are for a maintainer to confirm on a Mac.
 
 The packaged macOS app has been built only as unpacked apps on Linux,
 where electron-builder cannot sign or make a DMG; their contents passed
-`scripts/packaged-app-check.mjs`. The DMGs, the ad-hoc signature, starting
+`scripts/packaged-app-check.ts`. The DMGs, the ad-hoc signature, starting
 the app with the asar fuses on, its lock in its own folder, and macOS
 handing it `zeke-desktop://` links are for the Packaged app workflow on a
 macOS runner. Opening a downloaded build past Gatekeeper, a link reaching

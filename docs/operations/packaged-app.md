@@ -35,7 +35,7 @@ apps, which is quicker.
 To check what was built, from `apps/desktop`:
 
 ```sh
-node scripts/packaged-app-check.mjs dist/mac-arm64/Zeke.app dist/mac/Zeke.app
+node scripts/packaged-app-check.ts dist/mac-arm64/Zeke.app dist/mac/Zeke.app
 scripts/packaged-app-launch-check.sh dist/mac-arm64/Zeke.app
 ```
 
@@ -98,14 +98,8 @@ answer survives updates.
 | Server        | `https://work.zeke.so` only          | `http://localhost:1337` or `ZEKE_SERVER_URL`  |
 
 The data folder holds the accounts, the remembered selections and the
-local cache. The two never share anything. Electron names the folder,
-the single-instance lock in it and the Keychain item after `productName`
-in the `package.json` it starts from, else `name`. The packager writes
-`productName: "Zeke"` into the copy inside the installed app only
-(`extraMetadata` in `electron-builder.ts`); the repository's
-`package.json` must never have it, or a development run would take the
-installed app's name and data (`installedAppName` in
-`apps/desktop/src/main/appIdentity.ts`).
+local cache. The two never share anything; `installedAppName` in
+`apps/desktop/src/main/appIdentity.ts` says how.
 
 ## Remove the app and its data
 
@@ -182,11 +176,7 @@ place:
 - Nothing for the camera, the microphone, a server or Apple Events, and no
   sandbox: the app is not for the Mac App Store.
 
-The app already sets the Electron fuses (`electronFuses` in
-`electron-builder.ts`; `scripts/packaged-app-check.mjs` checks each one in
-the binary). They stop anyone starting it as plain Node, with
-`NODE_OPTIONS` or with a debugger on the main process, and make it load
-only `app.asar`, and only while the archive matches the hash in
-`Info.plist` (`ElectronAsarIntegrity`). The Keychain trusts the app's
-signature, not its files, so without them whoever replaced the archive
-would run their code with the app's Keychain access.
+The app already sets the Electron fuses, which block starting it as plain
+Node, with `NODE_OPTIONS` or with a debugger, and loading anything but an
+unaltered `app.asar`; `electronFuses` in `electron-builder.ts` says why,
+and `scripts/packaged-app-check.ts` checks each one in the binary.
