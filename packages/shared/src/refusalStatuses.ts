@@ -15,6 +15,7 @@ export const refusalStatuses = {
   ChannelNotFound: 404,
   ChannelNameTaken: 409,
   ConversationPersonGone: 403,
+  MessageNotFound: 404,
 } as const;
 
 /** The tag of a refusal the server answers with (see {@link refusalStatuses}). */

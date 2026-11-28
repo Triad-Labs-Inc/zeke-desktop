@@ -1,5 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
+import { Schema } from "effect";
 import {
+  liveClientMessageMaxBytes,
+  LiveThreadTyping,
+  LiveThreadTypingNotice,
+  LiveTyping,
+  LiveTypingNotice,
   liveCheckPath,
   liveSocketPath,
   liveSocketUrl,
@@ -11,6 +17,7 @@ import {
 
 const workspaceId = "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e";
 const channelId = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const parentMessageId = "5d4c3b2a-1908-4f7e-8d6c-5b4a39281706";
 
 describe("the live routes", () => {
   it("live under the workspace", () => {
@@ -45,6 +52,7 @@ describe("readLiveNotice", () => {
       { _tag: "Presence", userId: "user-1", presence: "offline" },
       { _tag: "Presence", userId: "user-1", presence: "hidden" },
       { _tag: "Typing", channelId, userId: "user-1", typing: true },
+      { _tag: "ThreadTyping", channelId, parentMessageId, userId: "user-1", typing: true },
     ] as const;
     for (const notice of notices) {
       assert.deepStrictEqual(readLiveNotice(writeLiveNotice(notice)), notice);
@@ -81,6 +89,7 @@ describe("readLiveClientMessage", () => {
       { _tag: "Viewing", channelId },
       { _tag: "Viewing", channelId: null },
       { _tag: "Typing", channelId, typing: false },
+      { _tag: "ThreadTyping", channelId, parentMessageId, typing: true },
     ] as const;
     for (const message of messages) {
       assert.deepStrictEqual(readLiveClientMessage(writeLiveClientMessage(message)), message);
@@ -96,5 +105,44 @@ describe("readLiveClientMessage", () => {
       "ignored",
     );
     assert.strictEqual(readLiveClientMessage("42"), "ignored");
+    assert.strictEqual(
+      readLiveClientMessage(
+        JSON.stringify({ _tag: "ThreadTyping", channelId, parentMessageId: "x", typing: true }),
+      ),
+      "ignored",
+    );
+    assert.strictEqual(
+      readLiveClientMessage(JSON.stringify({ _tag: "ThreadTyping", channelId, typing: true })),
+      "ignored",
+    );
+  });
+});
+
+describe("thread typing", () => {
+  const isTyping = Schema.is(LiveTyping);
+  const isTypingNotice = Schema.is(LiveTypingNotice);
+  const isThreadTyping = Schema.is(LiveThreadTyping);
+  const isThreadTypingNotice = Schema.is(LiveThreadTypingNotice);
+  const threadTyping = { _tag: "ThreadTyping", channelId, parentMessageId, typing: true } as const;
+  const threadTypingNotice = { ...threadTyping, userId: "user-1" } as const;
+
+  it("is never read as typing in the channel, nor the reverse", () => {
+    // An app that knows only `Typing` must not show thread typing in the channel's line.
+    assert.isFalse(isTyping(threadTyping));
+    assert.isFalse(isTypingNotice(threadTypingNotice));
+    assert.isFalse(isThreadTyping({ _tag: "Typing", channelId, typing: true }));
+    assert.isFalse(
+      isThreadTypingNotice({ _tag: "Typing", channelId, userId: "user-1", typing: true }),
+    );
+  });
+
+  it("stays far under the client message cap, with a long user id in the notice", () => {
+    const longest = Math.max(
+      new TextEncoder().encode(writeLiveClientMessage({ ...threadTyping, typing: false })).length,
+      new TextEncoder().encode(
+        writeLiveNotice({ ...threadTypingNotice, userId: "u".repeat(64), typing: false }),
+      ).length,
+    );
+    assert.isBelow(longest, liveClientMessageMaxBytes / 4);
   });
 });

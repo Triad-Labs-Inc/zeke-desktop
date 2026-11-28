@@ -11,6 +11,9 @@ import {
   MessageSent,
   MessageText,
   SendMessageRequest,
+  threadExcerptLength,
+  ThreadPage,
+  threadRepliesPath,
 } from "../src/index.ts";
 
 const fails = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -23,6 +26,7 @@ const workspaceId = "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e";
 const channelId = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const messageId = "0e1d2c3b-4a59-4687-9a6b-5c4d3e2f1a0b";
 const clientMessageId = "7b6a5948-3726-4154-8a3b-2c1d0e9f8a7b";
+const parentMessageId = "5d4c3b2a-1908-4f7e-8d6c-5b4a39281706";
 
 describe("MessageText", () => {
   const decode = Schema.decodeUnknownEffect(MessageText);
@@ -56,6 +60,35 @@ describe("SendMessageRequest", () => {
       yield* fails(decode({ text: "hi" }));
       yield* fails(decode({ clientMessageId }));
       yield* fails(decode({ clientMessageId, text: "" }));
+    }),
+  );
+
+  it.effect("takes a reply's parent and its flag, and ignores other fields", () =>
+    Effect.gen(function* () {
+      const decode = Schema.decodeUnknownEffect(SendMessageRequest);
+      assert.deepStrictEqual(yield* decode({ clientMessageId, text: "hi", parentMessageId }), {
+        clientMessageId,
+        text: "hi",
+        parentMessageId,
+      });
+      assert.deepStrictEqual(
+        yield* decode({ clientMessageId, text: "hi", parentMessageId, alsoInChannel: true }),
+        { clientMessageId, text: "hi", parentMessageId, alsoInChannel: true },
+      );
+      assert.deepStrictEqual(
+        yield* decode({ clientMessageId, text: "hi", alsoInChannel: false, kind: "event" }),
+        { clientMessageId, text: "hi", alsoInChannel: false },
+      );
+    }),
+  );
+
+  it.effect("refuses alsoInChannel without a parent, and a parent that is not a UUID", () =>
+    Effect.gen(function* () {
+      const decode = Schema.decodeUnknownEffect(SendMessageRequest);
+      yield* fails(decode({ clientMessageId, text: "hi", alsoInChannel: true }));
+      yield* fails(decode({ clientMessageId, text: "hi", parentMessageId: "not-a-uuid" }));
+      yield* fails(decode({ clientMessageId, text: "hi", parentMessageId: null }));
+      yield* fails(decode({ clientMessageId, text: "hi", parentMessageId, alsoInChannel: "yes" }));
     }),
   );
 });
@@ -92,6 +125,27 @@ describe("the message paths", () => {
     );
   });
 
+  it("build a thread's page queries, leaving out what is not given", () => {
+    const thread = `${base}/${parentMessageId}/replies`;
+    assert.strictEqual(threadRepliesPath(workspaceId, channelId, parentMessageId), thread);
+    assert.strictEqual(
+      threadRepliesPath(workspaceId, channelId, parentMessageId, { before: 9 }),
+      `${thread}?before=9`,
+    );
+    assert.strictEqual(
+      threadRepliesPath(workspaceId, channelId, parentMessageId, { before: 9, limit: 20 }),
+      `${thread}?before=9&limit=20`,
+    );
+    assert.strictEqual(
+      threadRepliesPath(workspaceId, channelId, parentMessageId, { limit: 20 }),
+      `${thread}?limit=20`,
+    );
+    assert.strictEqual(
+      threadRepliesPath("a", "b", "c/d?e"),
+      "/api/workspaces/a/channels/b/messages/c%2Fd%3Fe/replies",
+    );
+  });
+
   it("have a default page size within the maximum", () => {
     assert.strictEqual(messagePageSize, 50);
     assert.strictEqual(messagePageMaxLimit, 100);
@@ -108,6 +162,35 @@ const encodedMessage = {
   text: "  hello  ",
   createdAt: "2026-11-27T10:00:00.000Z",
   event: null,
+  thread: null,
+  reply: null,
+} as const;
+
+const encodedSummary = {
+  replyCount: 2,
+  lastReplyAt: "2026-11-27T10:05:00.000Z",
+  lastReplySequence: 6,
+} as const;
+
+/** A parent with two replies. */
+const encodedParent = {
+  ...encodedMessage,
+  id: parentMessageId,
+  sequence: 4,
+  thread: encodedSummary,
+} as const;
+
+/** The second reply in its thread, also sent to the channel. */
+const encodedReply = {
+  ...encodedMessage,
+  sequence: 6,
+  reply: {
+    parentMessageId,
+    parentSequence: 4,
+    parentExcerpt: "  hello  ",
+    alsoInChannel: true,
+    thread: encodedSummary,
+  },
 } as const;
 
 /** A conversation's history line: Ada added Linus, and shared the history. */
@@ -144,6 +227,47 @@ describe("Message, MessagePage and MessageSent", () => {
     }),
   );
 
+  it.effect("carry a parent's thread summary and a reply's mark", () =>
+    Effect.gen(function* () {
+      const page = {
+        _tag: "MessagePage",
+        messages: [encodedParent, encodedReply],
+        latestSequence: 6,
+        hasMore: false,
+      } as const;
+      const decoded = yield* Schema.decodeEffect(MessagePage)(page);
+      assert.strictEqual(decoded.messages[0]?.thread?.replyCount, 2);
+      assert.strictEqual(decoded.messages[1]?.reply?.thread.lastReplySequence, 6);
+      assert.deepStrictEqual(yield* Schema.encodeEffect(MessagePage)(decoded), page);
+    }),
+  );
+
+  it.effect("refuse a message without the thread fields, or with a bad summary or mark", () =>
+    Effect.gen(function* () {
+      const decodeMessage = Schema.decodeUnknownEffect(Message);
+      const { thread: _thread, ...withoutThread } = encodedMessage;
+      const { reply: _reply, ...withoutReply } = encodedMessage;
+      yield* fails(decodeMessage(withoutThread));
+      yield* fails(decodeMessage(withoutReply));
+      for (const thread of [
+        { ...encodedSummary, replyCount: 0 },
+        { ...encodedSummary, replyCount: 1.5 },
+        { ...encodedSummary, lastReplySequence: 0 },
+        { ...encodedSummary, lastReplyAt: "yesterday" },
+      ]) {
+        yield* fails(decodeMessage({ ...encodedParent, thread }));
+      }
+      for (const reply of [
+        { ...encodedReply.reply, parentMessageId: "not-a-uuid" },
+        { ...encodedReply.reply, parentSequence: 0 },
+        { ...encodedReply.reply, alsoInChannel: null },
+        { ...encodedReply.reply, thread: null },
+      ]) {
+        yield* fails(decodeMessage({ ...encodedReply, reply }));
+      }
+    }),
+  );
+
   it.effect("refuse a bad sequence or author, and read a stored text whatever its shape", () =>
     Effect.gen(function* () {
       const decodeMessage = Schema.decodeUnknownEffect(Message);
@@ -163,4 +287,45 @@ describe("Message, MessagePage and MessageSent", () => {
       assert.strictEqual(old.text, "");
     }),
   );
+});
+
+describe("ThreadPage", () => {
+  it.effect("decodes the encoded form and encodes it back unchanged", () =>
+    Effect.gen(function* () {
+      const page = {
+        _tag: "ThreadPage",
+        parent: encodedParent,
+        replies: [
+          { ...encodedReply, sequence: 5, reply: { ...encodedReply.reply, alsoInChannel: false } },
+          encodedReply,
+        ],
+        latestSequence: 8,
+        hasMore: false,
+      } as const;
+      const decoded = yield* Schema.decodeEffect(ThreadPage)(page);
+      assert.strictEqual(decoded.parent.thread?.replyCount, 2);
+      assert.deepStrictEqual(yield* Schema.encodeEffect(ThreadPage)(decoded), page);
+    }),
+  );
+
+  it.effect("refuses a page without a parent or with a latest sequence below 1", () =>
+    Effect.gen(function* () {
+      const decode = Schema.decodeUnknownEffect(ThreadPage);
+      const page = {
+        _tag: "ThreadPage",
+        parent: encodedParent,
+        replies: [],
+        latestSequence: 4,
+        hasMore: false,
+      };
+      yield* decode(page);
+      yield* fails(decode({ ...page, parent: null }));
+      yield* fails(decode({ ...page, latestSequence: 0 }));
+      yield* fails(decode({ ...page, _tag: "MessagePage" }));
+    }),
+  );
+
+  it("cuts a parent's excerpt at 80 characters", () => {
+    assert.strictEqual(threadExcerptLength, 80);
+  });
 });

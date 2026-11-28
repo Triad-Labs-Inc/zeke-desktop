@@ -31,9 +31,12 @@ const withQuery = (path: string, parameters: Record<string, number | undefined>)
 };
 
 /**
- * `GET` the page of messages just before sequence `before`, or the newest
- * page when `before` is left out. Scrolling back asks again with `before`
- * set to the first sequence of the page it has. See {@link MessagePage}.
+ * `GET` the page of main-list messages just before sequence `before`, or
+ * the newest page when `before` is left out. Neither holds plain replies
+ * (replies not sent with `alsoInChannel`): those are read through
+ * {@link threadRepliesPath} or a {@link messagesAfterPath} page. Scrolling
+ * back asks again with `before` set to the first sequence of the page it
+ * has. See {@link MessagePage}.
  */
 export const messagesBeforePath = (
   workspaceId: string,
@@ -47,8 +50,10 @@ export const messagesBeforePath = (
 
 /**
  * `GET` the page of messages just after sequence `after`, to catch up from
- * the last message the app has (`after: 0` reads from the start). See
- * {@link MessagePage}.
+ * what the app has (`after: 0` reads from the start). Unlike the other two
+ * pages it holds every message, replies included, with no sequence
+ * missing, so a reply that arrived while the app was away is read here
+ * with its parent's thread summary. See {@link MessagePage}.
  */
 export const messagesAfterPath = (
   workspaceId: string,
@@ -61,9 +66,9 @@ export const messagesAfterPath = (
   });
 
 /** A message id: a UUID the server gives each message it saves. */
-const MessageId = Schema.String.check(Schema.isUUID());
+export const MessageId = Schema.String.check(Schema.isUUID());
 
-type MessageId = typeof MessageId.Type;
+export type MessageId = typeof MessageId.Type;
 
 /**
  * The id the desktop app gives a message before sending it: a random UUID.
@@ -103,11 +108,25 @@ export const MessageText = Schema.String.check(
   }),
 );
 
-/** The JSON body of `POST /api/workspaces/<id>/channels/<channelId>/messages`. */
+/**
+ * The JSON body of `POST /api/workspaces/<id>/channels/<channelId>/messages`.
+ * With `parentMessageId` the message is a reply in that message's thread;
+ * with `alsoInChannel: true` as well, the reply also shows in the main
+ * list. `alsoInChannel: true` without a parent is refused. Other fields are
+ * ignored.
+ */
 export const SendMessageRequest = Schema.Struct({
   clientMessageId: ClientMessageId,
   text: MessageText,
-});
+  parentMessageId: Schema.optionalKey(MessageId),
+  alsoInChannel: Schema.optionalKey(Schema.Boolean),
+}).check(
+  Schema.makeFilter((body) =>
+    body.alsoInChannel === true && body.parentMessageId === undefined
+      ? "Only a reply can also be sent to the channel."
+      : undefined,
+  ),
+);
 
 export type SendMessageRequest = typeof SendMessageRequest.Type;
 
@@ -149,6 +168,44 @@ export const MessageEvent = Schema.TaggedStruct("PeopleAdded", {
 export type MessageEvent = typeof MessageEvent.Type;
 
 /**
+ * How many characters of a parent's text a reply carries
+ * (`MessageReply.parentExcerpt`). The server cuts by code points, so an
+ * excerpt never ends in half a surrogate pair.
+ */
+export const threadExcerptLength = 80;
+
+/**
+ * A thread's state, stored on its parent and written in the same
+ * transaction as each reply. Of two summaries of one thread, the one with
+ * the larger `lastReplySequence` is the newer: keep it, so a late answer
+ * never replaces what is newer.
+ */
+export const ThreadSummary = Schema.Struct({
+  replyCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  lastReplyAt: Schema.DateTimeUtcFromString,
+  lastReplySequence: MessageSequence,
+});
+
+export type ThreadSummary = typeof ThreadSummary.Type;
+
+/**
+ * What marks a message as a reply. `parentExcerpt` is the start of the
+ * parent's text ({@link threadExcerptLength}), for the main list's
+ * "replied to a thread" line; `alsoInChannel` says whether the reply shows
+ * in the main list too; `thread` is the parent's summary when the reply
+ * was read, so any reply read brings its parent's count up to date.
+ */
+export const MessageReply = Schema.Struct({
+  parentMessageId: MessageId,
+  parentSequence: MessageSequence,
+  parentExcerpt: Schema.String,
+  alsoInChannel: Schema.Boolean,
+  thread: ThreadSummary,
+});
+
+export type MessageReply = typeof MessageReply.Type;
+
+/**
  * A message in a channel. Messages are only ever added: none is edited or
  * deleted. A message stays when its author leaves the channel or the
  * workspace, still with their name.
@@ -172,6 +229,13 @@ export const Message = Schema.TaggedStruct("Message", {
    * what it says, and `text` is empty.
    */
   event: Schema.NullOr(MessageEvent),
+  /**
+   * `null` unless the message is a parent with replies: then its thread's
+   * summary. A reply never has one: a thread is one level deep.
+   */
+  thread: Schema.NullOr(ThreadSummary),
+  /** `null` unless the message is a reply in a thread. */
+  reply: Schema.NullOr(MessageReply),
 });
 
 export type Message = typeof Message.Type;
@@ -180,16 +244,21 @@ export type Message = typeof Message.Type;
  * `GET /api/workspaces/<id>/channels/<channelId>/messages`: one page of a
  * channel's messages.
  *
+ * - The newest page and a `before` page hold main-list messages only:
+ *   every message but the plain replies, so their sequences can have gaps.
+ *   An `after` page holds every message, replies included, with no
+ *   sequence missing.
  * - `messages` is always in ascending order of sequence, whichever way the
  *   page was read.
  * - `latestSequence` is the channel's latest sequence when the page was
  *   read, 0 when it has no message. It is never less than the largest
- *   sequence in `messages`.
+ *   sequence in `messages`. For the newest page it is exact: read before
+ *   the messages, so the page holds every main-list message up to it.
  * - `hasMore`, for the newest page and a `before` page: whether older
- *   messages exist before the first message of this page. For an `after`
- *   page: whether more messages exist after the last message of this page,
- *   so the caller asks again with `after` set to that last sequence until
- *   `hasMore` is false.
+ *   main-list messages exist before the first message of this page. For an
+ *   `after` page: whether more messages exist after the last message of
+ *   this page, so the caller asks again with `after` set to that last
+ *   sequence until `hasMore` is false.
  */
 export const MessagePage = Schema.TaggedStruct("MessagePage", {
   messages: Schema.Array(Message),
@@ -198,6 +267,60 @@ export const MessagePage = Schema.TaggedStruct("MessagePage", {
 });
 
 export type MessagePage = typeof MessagePage.Type;
+
+/**
+ * `GET` a page of the replies in the thread of message `messageId`: the
+ * newest replies when `before` is left out, else the replies just before
+ * sequence `before`. Loading older replies asks again with `before` set to
+ * the first reply's sequence. See {@link ThreadPage}.
+ */
+export const threadRepliesPath = (
+  workspaceId: string,
+  channelId: string,
+  messageId: string,
+  options: { readonly before?: number; readonly limit?: number } = {},
+) =>
+  withQuery(
+    `${channelMessagesPath(workspaceId, channelId)}/${encodeURIComponent(messageId)}/replies`,
+    { before: options.before, limit: options.limit },
+  );
+
+/**
+ * `GET /api/workspaces/<id>/channels/<channelId>/messages/<messageId>/replies`:
+ * one page of a thread.
+ *
+ * - `parent` is the thread's parent with its summary now, so a thread
+ *   opens even when the parent is not among the messages the app holds.
+ * - `replies` is always in ascending order of sequence. They are the
+ *   thread's replies only, so their sequences have gaps.
+ * - `latestSequence` is the channel's latest sequence, read before the
+ *   replies, so the page holds every reply of the thread from its first
+ *   reply up to it. It is never less than the parent's sequence.
+ * - `hasMore`: whether older replies exist before the first reply of this
+ *   page.
+ */
+export const ThreadPage = Schema.TaggedStruct("ThreadPage", {
+  parent: Message,
+  replies: Schema.Array(Message),
+  latestSequence: MessageSequence,
+  hasMore: Schema.Boolean,
+});
+
+export type ThreadPage = typeof ThreadPage.Type;
+
+/**
+ * The message named as a thread's parent is not a message of this channel:
+ * it does not exist, or it is in another channel or workspace. Reading a
+ * thread answers the same for a parent that is a reply or a history line,
+ * which have no thread (sending a reply to one is 403
+ * `WorkspaceActionNotAllowed` instead). The server answers 404 with one
+ * body in every case, so nobody learns of a message in a channel they may
+ * not see.
+ */
+export class MessageNotFound extends Schema.TaggedError<
+  MessageNotFound,
+  { readonly brand: unique symbol }
+>()("MessageNotFound", { message: Schema.String }) {}
 
 /**
  * The answer to sending a message: the saved message (the one saved before,
