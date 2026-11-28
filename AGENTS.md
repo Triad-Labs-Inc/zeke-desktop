@@ -758,11 +758,14 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   would drop it. The build's own server keeps them in the user-data folder;
   any other origin gets `servers/<hash>` there (`serverAddress.ts`). A run
   with no server sends no token anywhere.
-- An installed build names itself `Zeke` in code before anything touches
-  its data (`appNameFor` in `appIdentity.ts`), so its user-data folder,
-  single-instance lock and Keychain item are its own; a development run
-  keeps Electron's name, `@zeke/desktop`. Never put `productName` in
-  `apps/desktop/package.json`: a development run would take it too.
+- Electron names the user-data folder, the single-instance lock in it and
+  the Keychain item after `productName` in the `package.json` it starts
+  from, else `name`. The packager writes `productName: "Zeke"` into the
+  copy inside the installed app only (`extraMetadata` in
+  `electron-builder.ts`), so an installed build's data is its own; a
+  development run reads the repository's file and stays `@zeke/desktop`.
+  Never put `productName` in `apps/desktop/package.json`: a development
+  run would take it too.
 - Link listeners are registered before `app.whenReady()`, because macOS can
   deliver `open-url` during start-up, and `safeStorage` works only after it,
   so early codes wait. The window opens before the saved accounts load,
@@ -1342,10 +1345,15 @@ are for a maintainer to confirm on a Mac.
 The packaged macOS app has been built only as unpacked apps on Linux,
 where electron-builder cannot sign or make a DMG; their contents passed
 `scripts/packaged-app-check.mjs`. The DMGs, the ad-hoc signature, starting
-the app and a `zeke-desktop://` link reaching it are for the Packaged app
-workflow on a macOS runner. Opening a downloaded build past Gatekeeper,
-sign-in through the link, the Keychain prompt, a link that starts the app
-cold, and the menu are for a maintainer to confirm on a Mac.
+the app with the asar fuses on, its lock in its own folder, and macOS
+handing it `zeke-desktop://` links are for the Packaged app workflow on a
+macOS runner. Opening a downloaded build past Gatekeeper, a link reaching
+the app's code, a link that starts the app cold, the Keychain prompt and
+the menu are for a maintainer to confirm on a Mac. The installed app can
+sign in only once `https://work.zeke.so` is deployed with its database and
+Google sign-in (issue #10 and the production-server work); until then it
+opens, but the sign-in page it opens in the browser does not load or
+answers 503.
 
 CI proves, inside the real Electron 45 binary on Linux, that the local
 cache's own tests pass under Electron's Node, that `node:sqlite` loads in

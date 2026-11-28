@@ -11,6 +11,12 @@ Nothing outside the app can change that, `ZEKE_SERVER_URL` included. To
 use another server, run the app from the repository instead (see
 `two-computer-test.md`).
 
+So the installed app can sign in only once the production server at
+`https://work.zeke.so` is deployed with its database and Google sign-in,
+which is separate work (issue #10 and the production server's pull
+request). Until then the app opens, but the sign-in page it opens in the
+browser does not load or answers 503.
+
 ## Build on a Mac
 
 With Node 24.11 or newer and the pnpm version in `package.json`:
@@ -33,9 +39,12 @@ node scripts/packaged-app-check.mjs dist/mac-arm64/Zeke.app dist/mac/Zeke.app
 scripts/packaged-app-launch-check.sh dist/mac-arm64/Zeke.app
 ```
 
-The first reads the bundle and its archive. The second starts the app,
-sends it a `zeke-desktop://` link and quits it; it creates the app's data
-folder and Keychain item, so do not run it on a Mac whose Zeke you use.
+The first reads the bundle, its archive and its fuses. The second starts
+the app, checks that it holds its single-instance lock in its own data
+folder and never creates a development run's, that macOS opens
+`zeke-desktop://` links with it, and that such a link starts no second
+copy, then quits it. It creates the app's data folder and Keychain item,
+so do not run it on a Mac whose Zeke you use.
 
 The Packaged app workflow in GitHub Actions does all of this on a Mac and
 keeps both DMGs as an artifact for seven days. It runs only when started
@@ -89,9 +98,14 @@ answer survives updates.
 | Server        | `https://work.zeke.so` only          | `http://localhost:1337` or `ZEKE_SERVER_URL`  |
 
 The data folder holds the accounts, the remembered selections and the
-local cache. The two never share anything; `appNameFor` in
-`apps/desktop/src/main/appIdentity.ts` says why the installed app sets its
-name in code.
+local cache. The two never share anything. Electron names the folder,
+the single-instance lock in it and the Keychain item after `productName`
+in the `package.json` it starts from, else `name`. The packager writes
+`productName: "Zeke"` into the copy inside the installed app only
+(`extraMetadata` in `electron-builder.ts`); the repository's
+`package.json` must never have it, or a development run would take the
+installed app's name and data (`installedAppName` in
+`apps/desktop/src/main/appIdentity.ts`).
 
 ## Remove the app and its data
 
@@ -133,7 +147,23 @@ Commit the new `icon.icns` and its source together.
 Change `version` in `apps/desktop/package.json`. It becomes the bundle's
 version, the one About Zeke shows, and part of the DMGs' names.
 
-## For the Developer ID signature
+## Signing
+
+The build is signed ad hoc (`identity: "-"` in `electron-builder.ts`).
+electron-builder first treats that `-` as text to look for in the names
+of the signing certificates in the keychain, and signs ad hoc only when
+none matches, so on a Mac that holds a signing certificate whose name
+contains a hyphen it may sign with that certificate instead. See what a
+build was signed with:
+
+```sh
+codesign -dv apps/desktop/dist/mac-arm64/Zeke.app
+```
+
+An ad-hoc signature shows `Signature=adhoc`; a certificate shows its
+name as `Authority=`.
+
+### For the Developer ID signature
 
 Signing with a Developer ID turns on the hardened runtime
 (`hardenedRuntime` in `electron-builder.ts`, now `false` because an ad-hoc
@@ -152,9 +182,11 @@ place:
 - Nothing for the camera, the microphone, a server or Apple Events, and no
   sandbox: the app is not for the Mac App Store.
 
-The app already turns off the Electron fuses that would let someone start
-it as plain Node, with `NODE_OPTIONS`, or with a debugger on the main
-process (`electronFuses` in `electron-builder.ts`;
-`scripts/packaged-app-check.mjs` checks them). With the signature, the
-`onlyLoadAppFromAsar` and `enableEmbeddedAsarIntegrityValidation` fuses are
-worth turning on too, so the signed app runs only its own archive.
+The app already sets the Electron fuses (`electronFuses` in
+`electron-builder.ts`; `scripts/packaged-app-check.mjs` checks each one in
+the binary). They stop anyone starting it as plain Node, with
+`NODE_OPTIONS` or with a debugger on the main process, and make it load
+only `app.asar`, and only while the archive matches the hash in
+`Info.plist` (`ElectronAsarIntegrity`). The Keychain trusts the app's
+signature, not its files, so without them whoever replaced the archive
+would run their code with the app's Keychain access.

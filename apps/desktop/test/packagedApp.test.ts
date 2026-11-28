@@ -2,20 +2,19 @@ import { desktopLinkScheme } from "@zeke/shared";
 import { describe, expect, it } from "vitest";
 import packagerConfig from "../electron-builder.ts";
 import packageJson from "../package.json" with { type: "json" };
-import { appId, appNameFor, installedAppName } from "../src/main/appIdentity.ts";
+import { appId, installedAppName } from "../src/main/appIdentity.ts";
 import { installedAppMenu } from "../src/main/appMenu.ts";
 
 describe("The app's name", () => {
-  it("is Zeke in an installed build, and Electron's own in a development run", () => {
-    expect(appNameFor("installed")).toBe("Zeke");
-    expect(appNameFor("development")).toBeUndefined();
+  it("is written into the installed app's package.json by the packager", () => {
+    expect(packagerConfig.extraMetadata).toEqual({ productName: installedAppName });
   });
 
   // Electron names the data folder and the Keychain item after `productName`
   // in package.json, else `name`. A `productName` there would rename a
   // development run to the installed app's name, so both would share their
   // saved sessions; and a package name equal to it would do the same.
-  it("comes only from the code, never from package.json", () => {
+  it("is never in the repository's package.json", () => {
     expect(packageJson).not.toHaveProperty("productName");
     expect(packageJson).not.toHaveProperty("name", installedAppName);
   });
@@ -36,19 +35,13 @@ describe("The packager settings", () => {
 });
 
 describe("The installed app's menu", () => {
-  const allItems = (items: ReturnType<typeof installedAppMenu>): typeof items =>
-    items.flatMap((item) => [item, ...(Array.isArray(item.submenu) ? allItems(item.submenu) : [])]);
-  const roles = allItems(installedAppMenu(installedAppName)).map((item) => item.role);
-
-  it("has no reload and no developer tools", () => {
-    for (const role of ["reload", "forceReload", "toggleDevTools", "viewMenu"] as const) {
-      expect(roles).not.toContain(role);
-    }
-  });
-
-  it("has About, Quit and the editing commands", () => {
-    for (const role of ["about", "quit", "undo", "redo", "cut", "copy", "paste"] as const) {
-      expect(roles).toContain(role);
-    }
+  // Only Electron's View menu holds Reload, Force Reload and the developer tools.
+  it("is Electron's app, File, Edit and Window menus, with no View menu", () => {
+    expect(installedAppMenu.map((item) => item.role)).toEqual([
+      "appMenu",
+      "fileMenu",
+      "editMenu",
+      "windowMenu",
+    ]);
   });
 });

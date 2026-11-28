@@ -1,7 +1,6 @@
 import { type DesktopBuild, desktopLinkScheme } from "@zeke/shared";
 import { app, BrowserWindow, ipcMain, Menu, utilityProcess } from "electron";
 import { Effect, Layer } from "effect";
-import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -24,7 +23,7 @@ import {
   electronTokenCipher,
 } from "./accounts/electronServices.ts";
 import { type ServerChoice, serverAddressFor } from "./accounts/serverAddress.ts";
-import { appId, appNameFor, installedAppName } from "./appIdentity.ts";
+import { appId } from "./appIdentity.ts";
 import { type AppLinks, claimAppLinks } from "./appLinks.ts";
 import { installedAppMenu } from "./appMenu.ts";
 import { Cache } from "./cache/Cache.ts";
@@ -220,7 +219,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(joinChannels, joinHandlers.promise);
 
     if (build === "installed" && process.platform === "darwin") {
-      Menu.setApplicationMenu(Menu.buildFromTemplate(installedAppMenu(installedAppName)));
+      Menu.setApplicationMenu(Menu.buildFromTemplate(installedAppMenu));
     }
 
     yield* startRunner;
@@ -255,27 +254,12 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     }).pipe(Effect.provide(servicesLayer(build, serverChoice)));
   });
 
-// A development run has its own link scheme, so it never takes sign-in
-// links away from an installed copy of the app on the same computer.
-const build: DesktopBuild = app.isPackaged ? "installed" : "development";
-
-// The name, and the user-data folder named after it, are set first, while
-// this file is first evaluated: the single-instance lock and everything the
-// app saves live in that folder, and Electron names the Keychain item that
-// encrypts the sessions right after that evaluation. See `appNameFor`.
-const appName = appNameFor(build);
-if (appName !== undefined) {
-  app.setName(appName);
-  // Electron derives the folder from the name when it is first asked for
-  // it; setting it as well means nothing that asked earlier can have fixed
-  // the old one. `setPath` wants the folder to exist (Electron's docs).
-  const userData = path.join(app.getPath("appData"), appName);
-  mkdirSync(userData, { recursive: true, mode: 0o700 });
-  app.setPath("userData", userData);
-}
-
 const main = Effect.gen(function* () {
   app.setAppUserModelId(appId);
+
+  // A development run has its own link scheme, so it never takes sign-in
+  // links away from an installed copy of the app on the same computer.
+  const build: DesktopBuild = app.isPackaged ? "installed" : "development";
 
   // The server is decided once, from the environment the app started with.
   const serverChoice = serverAddressFor(build, process.env);

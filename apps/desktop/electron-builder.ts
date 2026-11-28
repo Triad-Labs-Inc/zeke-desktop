@@ -13,9 +13,12 @@ const entitlementsFile = resolve(import.meta.dirname, "build/entitlements.mac.pl
  */
 const config: Configuration = {
   appId,
-  // Here and not in `package.json`, where a development run would take it
-  // as its name too and share the installed app's data (see `appNameFor`).
+  // The bundle's name. `extraMetadata` writes it into the copy of
+  // `package.json` inside `app.asar` only, where Electron reads it to name
+  // the data folder, the single-instance lock and the Keychain item; the
+  // repository's `package.json` never has it (see `installedAppName`).
   productName: installedAppName,
+  extraMetadata: { productName: installedAppName },
   directories: {
     buildResources: "build",
     output: "dist",
@@ -30,11 +33,17 @@ const config: Configuration = {
   // plain Node, run code before ours, or open a debugger on the main
   // process: any of them would hand its Keychain item and the sessions it
   // decrypts to whoever starts it. (The runner is a utility process, which
-  // needs none of them.)
+  // needs none of them.) For the same reason it loads only `app.asar`, and
+  // only while the archive's header matches the hash electron-builder
+  // writes into `Info.plist` (`ElectronAsarIntegrity`): the Keychain trusts
+  // the app's signature, not its files, so whoever replaced the archive
+  // would otherwise run their code with the app's Keychain access.
   electronFuses: {
     runAsNode: false,
     enableNodeOptionsEnvironmentVariable: false,
     enableNodeCliInspectArguments: false,
+    onlyLoadAppFromAsar: true,
+    enableEmbeddedAsarIntegrityValidation: true,
   },
   // The link the sign-in and invite pages open, claimed in `Info.plist`.
   protocols: [{ name: installedAppName, schemes: [desktopLinkScheme.installed] }],

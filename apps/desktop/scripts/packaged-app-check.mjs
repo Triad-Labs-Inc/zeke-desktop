@@ -3,26 +3,33 @@
  * `dist:dir`) built, without starting it:
  *
  * - `Info.plist` names the bundle id of `electron-builder.ts`, the version
- *   of `package.json`, and the installed link scheme, not the development
- *   one.
+ *   of `package.json` and the installed link scheme, not the development
+ *   one, and carries the archive's hash for the integrity fuse.
+ * - The `package.json` inside `app.asar` has `productName` set to the
+ *   installed name, which Electron names the data folder, the
+ *   single-instance lock and the Keychain item after.
  * - `app.asar` holds the main process, the runner, the preload and the
- *   window's page; nothing outside `out/` but `package.json`; and no
- *   `node_modules`, source map, TypeScript, test or `.env` file.
+ *   window's page; nothing but `out/` and `package.json`; and no source
+ *   map, TypeScript or `.env` file in `out/`.
  * - The main process holds the production server's address.
- * - Electron's fuses are as `electron-builder.ts` sets them.
+ * - Every Electron fuse `electron-builder.ts` sets is set so in the binary.
  *
  * Run it with one or more `.app` folders, for example
  * `node scripts/packaged-app-check.mjs dist/mac-arm64/Zeke.app`. It exits
- * non-zero when any check fails. Plain Node with no dependency, so it runs
- * on macOS and Linux; it imports the settings it checks against, which
- * Node reads as TypeScript.
+ * non-zero when any check fails. It reads the bundle with the libraries
+ * electron-builder itself uses (`@electron/asar`, `@electron/fuses`,
+ * `plist`), so it runs on macOS and Linux, and imports the settings it
+ * checks against, which Node reads as TypeScript.
  */
+import { extractFile, listPackage, statFile } from "@electron/asar";
+import { FuseV1Options, FuseVersion, getCurrentFuseWire } from "@electron/fuses";
 import { desktopLinkScheme } from "@zeke/shared/desktopSignIn";
-import { execFileSync } from "node:child_process";
-import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
+import plist from "plist";
 import packagerConfig from "../electron-builder.ts";
 import packageJson from "../package.json" with { type: "json" };
+import { installedAppName } from "../src/main/appIdentity.ts";
 import { installedServerAddress } from "../src/main/accounts/serverAddress.ts";
 
 /** The files the app cannot start without. */
@@ -35,153 +42,59 @@ const requiredFiles = [
 ];
 
 /**
- * What must never be packaged, as a reason for each path that matches.
+ * Why a file in the archive must not ship, or `undefined` if it may.
  *
  * @param {string} file
  */
 const forbiddenReason = (file) => {
-  const parts = file.split("/");
-  if (parts.includes("node_modules")) return "is in node_modules";
-  if (parts.includes("test")) return "is a test";
+  if (file === "package.json") return undefined;
+  if (!file.startsWith("out/")) return "is outside out/";
   if (file.endsWith(".map")) return "is a source map";
   if (/\.(ts|tsx|mts|cts)$/.test(file)) return "is TypeScript";
-  if (parts.some((part) => part.startsWith(".env"))) return "is an environment file";
-  if (file !== "package.json" && parts[0] !== "out") return "is outside out/";
+  if (file.split("/").some((part) => part.startsWith(".env"))) return "is an environment file";
   return undefined;
 };
 
 /**
- * The `Info.plist`, as XML text. electron-builder writes XML; `plutil`
- * (macOS only) turns a binary one into XML, should one ever appear.
- *
- * @param {string} plistPath
- */
-const readPlistXml = (plistPath) => {
-  const bytes = readFileSync(plistPath);
-  return bytes.subarray(0, 6).toString("latin1") === "bplist"
-    ? execFileSync("plutil", ["-convert", "xml1", "-o", "-", plistPath], { encoding: "utf8" })
-    : bytes.toString("utf8");
-};
-
-/**
- * The string value of a top-level key; enough for the plain keys checked here.
- *
- * @param {string} xml
- * @param {string} key
- */
-const plistString = (xml, key) =>
-  new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(xml)?.[1];
-
-/** @param {string} xml */
-const plistUrlSchemes = (xml) =>
-  [...xml.matchAll(/<key>CFBundleURLSchemes<\/key>\s*<array>([\s\S]*?)<\/array>/g)].flatMap(
-    ([, array]) => [...(array ?? "").matchAll(/<string>([^<]*)<\/string>/g)].map(([, s]) => s),
-  );
-
-/**
- * An entry of an asar archive's index: a folder has `files`; a file has its
- * `size` and, unless it was left outside the archive, its `offset`.
- *
- * @typedef {{ files?: Record<string, AsarEntry>; offset?: string; size?: number }} AsarEntry
- */
-
-/**
- * Whether a parsed index is an asar folder. Its entries are taken as
- * electron-builder wrote them; a wrong shape fails a check.
+ * The value under `key` when `value` is an object that has it, else
+ * `undefined`: how the `Info.plist` and `package.json` read here are taken
+ * apart, so a wrong shape fails a check rather than the script.
  *
  * @param {unknown} value
- * @returns {value is { files: Record<string, AsarEntry> }}
+ * @param {string} key
+ * @returns {unknown}
  */
-const isAsarFolder = (value) =>
-  typeof value === "object" &&
-  value !== null &&
-  "files" in value &&
-  typeof value.files === "object" &&
-  value.files !== null;
+const field = (value, key) =>
+  typeof value === "object" && value !== null && key in value ? Reflect.get(value, key) : undefined;
 
 /**
- * Reads an asar archive's index and its files' contents. The format: a
- * 16-byte prefix whose bytes 12 to 15 give the length of the JSON index
- * that follows it; files start after the index, at offset 8 plus the
- * size in bytes 4 to 7, each at its own `offset` from there.
+ * `value` when it is an array, else an empty one.
  *
- * @param {string} asarPath
+ * @param {unknown} value
+ * @returns {Array<unknown>}
  */
-const openAsar = (asarPath) => {
-  const descriptor = openSync(asarPath, "r");
-  /** @param {number} position @param {number} length */
-  const read = (position, length) => {
-    const buffer = Buffer.alloc(length);
-    readSync(descriptor, buffer, 0, length, position);
-    return buffer;
-  };
-  const prefix = read(0, 16);
-  const filesStart = 8 + prefix.readUInt32LE(4);
-  /** @type {unknown} */
-  const index = JSON.parse(read(16, prefix.readUInt32LE(12)).toString("utf8"));
-  if (!isAsarFolder(index)) {
-    throw new Error(`${asarPath} has no index of files.`);
-  }
-
-  /** @type {Map<string, AsarEntry>} */
-  const files = new Map();
-  /** @param {Record<string, AsarEntry>} entries @param {string} folder */
-  const walk = (entries, folder) => {
-    for (const [name, entry] of Object.entries(entries)) {
-      const file = folder === "" ? name : `${folder}/${name}`;
-      if (entry.files !== undefined) walk(entry.files, file);
-      else files.set(file, entry);
-    }
-  };
-  walk(index.files, "");
-
-  return {
-    files: [...files.keys()],
-    /** @param {string} file */
-    text: (file) => {
-      const entry = files.get(file);
-      if (entry?.offset === undefined || entry.size === undefined) return "";
-      return read(filesStart + Number(entry.offset), entry.size).toString("utf8");
-    },
-    close: () => closeSync(descriptor),
-  };
-};
+const listOf = (value) => (Array.isArray(value) ? value : []);
 
 /**
- * Each fuse's place on Electron's fuse wire, version 1, by its name in
- * `electronFuses` (https://github.com/electron/fuses).
- */
-const fuseIndex = new Map([
-  ["runAsNode", 0],
-  ["enableCookieEncryption", 1],
-  ["enableNodeOptionsEnvironmentVariable", 2],
-  ["enableNodeCliInspectArguments", 3],
-  ["enableEmbeddedAsarIntegrityValidation", 4],
-  ["onlyLoadAppFromAsar", 5],
-  ["loadBrowserProcessSpecificV8Snapshot", 6],
-  ["grantFileProtocolExtraPrivileges", 7],
-]);
-
-/**
- * The fuse wire of the app's Electron framework: after a fixed sentinel, a
- * version byte, a length byte, then one byte per fuse, "0" for off and
- * "1" for on.
+ * The byte `@electron/fuses` reads for a fuse in each state.
  *
- * @param {string} appPath
+ * @param {boolean} enabled
  */
-const readFuseWire = (appPath) => {
-  const framework = readFileSync(
-    path.join(appPath, "Contents/Frameworks/Electron Framework.framework/Electron Framework"),
-  );
-  const sentinel = "dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX";
-  const start = framework.indexOf(sentinel);
-  if (start === -1) return { version: undefined, fuses: "" };
-  const wire = start + sentinel.length;
-  const length = framework[wire + 1] ?? 0;
-  return {
-    version: framework[wire],
-    fuses: framework.subarray(wire + 2, wire + 2 + length).toString("latin1"),
-  };
+const fuseByte = (enabled) => (enabled ? "1" : "0").charCodeAt(0);
+
+/**
+ * A fuse's place on the wire, from its name in `electronFuses`, which is
+ * the name of `FuseV1Options` with a lowercase first letter (as
+ * electron-builder maps them).
+ *
+ * @param {string} name
+ * @returns {number | undefined}
+ */
+const fuseIndex = (name) => {
+  /** @type {Record<string, number | string>} */
+  const options = FuseV1Options;
+  const index = options[name.charAt(0).toUpperCase() + name.slice(1)];
+  return typeof index === "number" ? index : undefined;
 };
 
 /**
@@ -189,7 +102,7 @@ const readFuseWire = (appPath) => {
  *
  * @param {string} appPath
  */
-const checkApp = (appPath) => {
+const checkApp = async (appPath) => {
   /** @type {Array<string>} */
   const failures = [];
   /** @param {boolean} condition @param {string} what */
@@ -198,12 +111,18 @@ const checkApp = (appPath) => {
     if (!condition) failures.push(what);
   };
 
-  const plist = readPlistXml(path.join(appPath, "Contents", "Info.plist"));
-  const bundleId = plistString(plist, "CFBundleIdentifier");
-  const version = plistString(plist, "CFBundleShortVersionString");
-  const schemes = plistUrlSchemes(plist);
-  check(bundleId === packagerConfig.appId, `bundle id is ${packagerConfig.appId} (${bundleId})`);
-  check(version === packageJson.version, `version is ${packageJson.version} (${version})`);
+  /** @type {unknown} */
+  const info = plist.parse(readFileSync(path.join(appPath, "Contents", "Info.plist"), "utf8"));
+  const schemes = listOf(field(info, "CFBundleURLTypes")).flatMap((type) =>
+    listOf(field(type, "CFBundleURLSchemes")),
+  );
+  const bundleId = field(info, "CFBundleIdentifier");
+  const version = field(info, "CFBundleShortVersionString");
+  check(
+    bundleId === packagerConfig.appId,
+    `bundle id is ${packagerConfig.appId} (${String(bundleId)})`,
+  );
+  check(version === packageJson.version, `version is ${packageJson.version} (${String(version)})`);
   check(
     schemes.includes(desktopLinkScheme.installed),
     `claims ${desktopLinkScheme.installed}:// links`,
@@ -212,40 +131,54 @@ const checkApp = (appPath) => {
     !schemes.includes(desktopLinkScheme.development),
     `does not claim ${desktopLinkScheme.development}:// links`,
   );
+  check(
+    typeof field(field(field(info, "ElectronAsarIntegrity"), "Resources/app.asar"), "hash") ===
+      "string",
+    "Info.plist holds the hash of Resources/app.asar",
+  );
 
-  const fuseWire = readFuseWire(appPath);
-  check(fuseWire.version === 1, `Electron's fuse wire is version 1 (${fuseWire.version})`);
+  const wire = await getCurrentFuseWire(appPath);
+  check(wire.version === FuseVersion.V1, `Electron's fuse wire is version 1 (${wire.version})`);
   for (const [name, enabled] of Object.entries(packagerConfig.electronFuses ?? {})) {
-    const index = fuseIndex.get(name);
-    const state = enabled === true ? "1" : "0";
+    const index = fuseIndex(name);
     check(
-      index !== undefined && fuseWire.fuses[index] === state,
+      index !== undefined && wire[index] === fuseByte(enabled === true),
       `the ${name} fuse is ${enabled === true ? "on" : "off"}`,
     );
   }
 
-  const asar = openAsar(path.join(appPath, "Contents", "Resources", "app.asar"));
-  try {
-    for (const file of requiredFiles) {
-      check(asar.files.includes(file), `app.asar holds ${file}`);
-    }
-    const forbidden = asar.files.flatMap((file) => {
-      const reason = forbiddenReason(file);
-      return reason === undefined ? [] : [`${file} ${reason}`];
-    });
-    check(
-      forbidden.length === 0,
-      `app.asar holds nothing else that should not ship${forbidden.length === 0 ? "" : `: ${forbidden.join(", ")}`}`,
-    );
-    const mainFiles = asar.files.filter((file) => file.startsWith("out/main/"));
-    check(
-      mainFiles.some((file) => asar.text(file).includes(installedServerAddress)),
-      `the main process talks to ${installedServerAddress}`,
-    );
-    console.log(`  app.asar: ${asar.files.length} files`);
-  } finally {
-    asar.close();
+  const asarPath = path.join(appPath, "Contents", "Resources", "app.asar");
+  // `listPackage` lists folders too, each path from the root: `/out/main`.
+  const files = listPackage(asarPath, { isPack: false })
+    .map((entry) => entry.slice(1))
+    .filter((entry) => !("files" in statFile(asarPath, entry)));
+  for (const file of requiredFiles) {
+    check(files.includes(file), `app.asar holds ${file}`);
   }
+  const forbidden = files.flatMap((file) => {
+    const reason = forbiddenReason(file);
+    return reason === undefined ? [] : [`${file} ${reason}`];
+  });
+  check(
+    forbidden.length === 0,
+    `app.asar holds nothing that should not ship${forbidden.length === 0 ? "" : `: ${forbidden.join(", ")}`}`,
+  );
+  /** @param {string} file */
+  const text = (file) => extractFile(asarPath, file).toString("utf8");
+  /** @type {unknown} */
+  const manifest = JSON.parse(text("package.json"));
+  const productName = field(manifest, "productName");
+  check(
+    productName === installedAppName,
+    `app.asar's package.json names the app ${installedAppName} (${String(productName)})`,
+  );
+  check(
+    files.some(
+      (file) => file.startsWith("out/main/") && text(file).includes(installedServerAddress),
+    ),
+    `the main process talks to ${installedServerAddress}`,
+  );
+  console.log(`  app.asar: ${files.length} files`);
   return failures;
 };
 
@@ -257,7 +190,7 @@ if (appPaths.length === 0) {
 let failed = false;
 for (const appPath of appPaths) {
   console.log(`\nChecking ${appPath}:`);
-  if (checkApp(appPath).length > 0) failed = true;
+  if ((await checkApp(appPath)).length > 0) failed = true;
 }
 if (failed) {
   console.error("\nPackaged app check failed.");

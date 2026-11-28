@@ -1,7 +1,4 @@
-// From the shared files that import nothing, so that plain Node can read
-// the production address (`scripts/packaged-app-check.mjs`).
-import type { DesktopBuild } from "@zeke/shared/desktopSignIn";
-import { localServerOrigin, serverOriginProblem } from "@zeke/shared/serverOrigins";
+import { type DesktopBuild, localServerOrigin, serverOriginProblem } from "@zeke/shared";
 import { createHash } from "node:crypto";
 
 /**
