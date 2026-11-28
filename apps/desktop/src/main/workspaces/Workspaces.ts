@@ -256,12 +256,40 @@ const makeWorkspaces = Effect.gen(function* () {
       Semaphore.withPermit(selectionLock),
     );
 
+  const workspaceGone = (session: SignedInSession, workspaceId: string) =>
+    Effect.gen(function* () {
+      // Only while the refusal's token is still the token the account
+      // holds, even while it is checked again: one sent before a new
+      // sign-in must not take the workspace, or its cache, from the newer
+      // session. Then whatever the list on screen follows: the server said
+      // so about this account, through its current token.
+      if (!(yield* isCurrentSession(accounts, session))) {
+        return;
+      }
+      yield* cache.forgetWorkspace(session.accountId, workspaceId);
+      const started = yield* withAccounts((state, _accountsView, sessions) =>
+        startLoads(
+          removeWorkspace(state, session, workspaceId),
+          sessions.filter((candidate) => candidate.accountId === session.accountId),
+        ),
+      );
+      yield* runLoads(started);
+    });
+
   /**
    * Shows a failed create or rename, and repairs what the failure says is
    * out of date. The action's `session` may be out of date itself by now:
    * nothing is changed or sent unless the account still holds that token.
+   * `workspaceId` is the workspace a rename named: a `WorkspaceNotFound`
+   * then takes it out of the list and the cache at once (`workspaceGone`),
+   * rather than leaving that to a reload that may never succeed while the
+   * computer is offline.
    */
-  const actionFailed = (session: SignedInSession, failure: WorkspaceCallFailure) =>
+  const actionFailed = (
+    session: SignedInSession,
+    failure: WorkspaceCallFailure,
+    workspaceId?: string,
+  ) =>
     Effect.gen(function* () {
       yield* Effect.logWarning(`A workspace action failed: ${describeFailure(failure)}`);
       yield* setNotice(noticeFor(failure));
@@ -270,6 +298,10 @@ const makeWorkspaces = Effect.gen(function* () {
         yield* checkAccountsLater;
       }
       if (failure instanceof WorkspaceNotFound) {
+        if (workspaceId !== undefined) {
+          yield* workspaceGone(session, workspaceId);
+          return;
+        }
         const started = yield* withAccounts((state, _accountsView, sessions) =>
           stillSignedIn(sessions, session) ? startLoads(state, [session]) : [[], state],
         );
@@ -340,7 +372,7 @@ const makeWorkspaces = Effect.gen(function* () {
         .renameWorkspace(session.token, workspaceId, name)
         .pipe(Effect.result);
       if (Result.isFailure(answer)) {
-        yield* actionFailed(session, answer.failure);
+        yield* actionFailed(session, answer.failure, workspaceId);
         return;
       }
       yield* putAnswer(session, answer.success, replaceRenamedWorkspace);
@@ -391,26 +423,6 @@ const makeWorkspaces = Effect.gen(function* () {
       if (andSelect && sessions.some((candidate) => candidate.accountId === session.accountId)) {
         yield* remember({ accountId: session.accountId, workspaceId: workspace.id });
       }
-    });
-
-  const workspaceGone = (session: SignedInSession, workspaceId: string) =>
-    Effect.gen(function* () {
-      // Only while the refusal's token is still the token the account
-      // holds, even while it is checked again: one sent before a new
-      // sign-in must not take the workspace, or its cache, from the newer
-      // session. Then whatever the list on screen follows: the server said
-      // so about this account, through its current token.
-      if (!(yield* isCurrentSession(accounts, session))) {
-        return;
-      }
-      yield* cache.forgetWorkspace(session.accountId, workspaceId);
-      const started = yield* withAccounts((state, _accountsView, sessions) =>
-        startLoads(
-          removeWorkspace(state, session, workspaceId),
-          sessions.filter((candidate) => candidate.accountId === session.accountId),
-        ),
-      );
-      yield* runLoads(started);
     });
 
   // Follow every accounts change from now on, starting with the current accounts.

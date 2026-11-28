@@ -736,7 +736,15 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           // readable: reads leave it out at once, and the timer takes the
           // rows away later (see `PendingRemovals`).
           const kept: ReadonlySet<string> = new Set(workspaces.map((workspace) => workspace.id));
-          pendingOf(accountId).keepOnlyWorkspaces = kept;
+          const noted = pendingOf(accountId);
+          noted.keepOnlyWorkspaces = kept;
+          // A workspace this list names is the person's again: a removal
+          // still pending for it is cancelled now, before the write does
+          // the pending removals, or it would take away the history of a
+          // workspace the list confirms.
+          for (const workspaceId of kept) {
+            noted.workspaces.delete(workspaceId);
+          }
           yield* write(accountId, true, (database) => {
             const removed = database.replaceWorkspaces(workspaces);
             const removals = pending.get(accountId);
@@ -765,7 +773,16 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           // Noted first, as for the workspaces: a skipped save still takes
           // away the channels the list leaves out.
           const kept: ReadonlySet<string> = new Set(channels.map((channel) => channel.id));
-          pendingOf(accountId).keepOnly.set(workspaceId, kept);
+          const noted = pendingOf(accountId);
+          noted.keepOnly.set(workspaceId, kept);
+          // Likewise, a channel this list names is the person's again.
+          const removedHere = noted.channels.get(workspaceId);
+          for (const channelId of kept) {
+            removedHere?.delete(channelId);
+          }
+          if (removedHere?.size === 0) {
+            noted.channels.delete(workspaceId);
+          }
           yield* write(accountId, false, (database) => {
             const removed = database.replaceChannels(workspaceId, channels);
             const removals = pending.get(accountId);

@@ -1210,6 +1210,45 @@ describe("a removal that cannot be done at once", () => {
     }),
   );
 
+  it.effect("is cancelled, history kept, by a list that names what it removes", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const seen = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(designId), range(designId, 1, 3));
+          yield* cache.saveMessages(keyOf(loungeId, ada, compilers), range(loungeId, 1, 3));
+          // Another connection holds the write lock: the removals stay pending.
+          const other = rawFile(folder);
+          other.exec("BEGIN IMMEDIATE");
+          yield* cache.forgetWorkspace(ada, compilers);
+          other.exec("ROLLBACK");
+          // The person was added back: the next list names the workspace.
+          yield* cache.saveWorkspaces(ada, [
+            workspace(engine, "Analytical Engine"),
+            workspace(compilers, "Compilers"),
+          ]);
+          other.exec("BEGIN IMMEDIATE");
+          yield* cache.forgetChannel(keyOf(designId));
+          other.exec("ROLLBACK");
+          other.close();
+          // Likewise for a channel and its workspace's next channel list.
+          yield* cache.saveChannels(ada, engine, [
+            channel(generalId, "general"),
+            channel(designId, "design"),
+          ]);
+          return {
+            lounge: sequencesOf(yield* cache.newestMessages(keyOf(loungeId, ada, compilers), 50)),
+            design: sequencesOf(yield* cache.newestMessages(keyOf(designId), 50)),
+          };
+        }),
+      );
+      assert.deepStrictEqual(seen.lounge, [1, 2, 3]);
+      assert.deepStrictEqual(seen.design, [1, 2, 3]);
+      assert.strictEqual(countRows(folder, "dropped_runs"), 0);
+    }),
+  );
+
   it.live("truncates the log once a reader no longer holds it up", () =>
     Effect.gen(function* () {
       const folder = makeCacheFolder();

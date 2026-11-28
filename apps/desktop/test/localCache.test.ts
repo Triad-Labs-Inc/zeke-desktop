@@ -615,6 +615,44 @@ describe("Cleaning up the cache", () => {
       assert.deepStrictEqual(cached.messages, []);
     }),
   );
+
+  it.effect("drops a workspace a rename was refused for, even when the reload fails", () =>
+    Effect.gen(function* () {
+      const { world, engine, general } = cachedWorld();
+      const [rail, cached, messages] = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          world.server.workspaces
+            .find((workspace) => workspace.id === engine)
+            ?.roles.delete(ada.id);
+          // The connection drops right after the rename's answer: every
+          // load of the workspace list fails from here on.
+          const answering = world.server.answer;
+          world.server.answer = (input, init) =>
+            requestUrl(input).pathname === "/api/workspaces" && (init?.method ?? "GET") === "GET"
+              ? Promise.resolve(new Response("{}", { status: 503 }))
+              : answering(input, init);
+          const workspaces = yield* Workspaces;
+          yield* workspaces.rename(ada.id, engine, "Difference Engine");
+          yield* settleMany;
+          const cache = yield* Cache;
+          return [
+            yield* workspaces.view,
+            (yield* cache.workspaces(ada.id)).map((workspace) => workspace.id),
+            yield* cache.newestMessages(
+              { accountId: ada.id, workspaceId: engine, channelId: general.id },
+              50,
+            ),
+          ] as const;
+        }),
+      );
+      assert.notInclude(workspaceNamesOf(rail), "Analytical Engine");
+      assert.include(workspaceNamesOf(rail), "Compilers");
+      assert.notInclude(cached, engine);
+      assert.deepStrictEqual(messages, []);
+    }),
+  );
 });
 
 describe("Answers that say something is gone", () => {
