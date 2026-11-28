@@ -91,6 +91,7 @@ const general: ChannelEncoded = {
   isInChannel: true,
   isCreator: false,
   memberCount: 4,
+  conversation: null,
 };
 
 const channelsView = (extra: Partial<WorkspaceChannels> = {}): ChannelsViewEncoded => ({
@@ -104,6 +105,7 @@ const channelsView = (extra: Partial<WorkspaceChannels> = {}): ChannelsViewEncod
     viewedChannel: null,
     people: null,
     browse: null,
+    candidates: null,
     ...extra,
   },
 });
@@ -117,6 +119,7 @@ const message = (sequence: number, text: string): MessageEncoded => ({
   isOwn: false,
   text,
   sentAt: "2026-11-25T09:00:00.000Z",
+  event: null,
 });
 
 const messagesView = (messages: ReadonlyArray<MessageEncoded>): MessagesViewEncoded => ({

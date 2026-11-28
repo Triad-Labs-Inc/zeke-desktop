@@ -1,4 +1,4 @@
-import type { Channel, Message, WorkspaceView } from "@zeke/shared";
+import type { ChannelView, Message, WorkspaceView } from "@zeke/shared";
 import { Clock, Context, Effect, Layer } from "effect";
 import type { ChannelKey } from "../channelKey.ts";
 import {
@@ -1406,8 +1406,11 @@ export class Cache extends Context.Service<
       accountId: string,
       workspaces: ReadonlyArray<WorkspaceView>,
     ): Effect.Effect<void>;
-    /** The person's channels in the workspace as last saved, in the server's order. */
-    channels(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<Channel>>;
+    /**
+     * The person's channels in the workspace as last saved, their
+     * conversations among them, in the server's order.
+     */
+    channels(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<ChannelView>>;
     /**
      * Makes the workspace's channels a list the server just answered; a
      * channel no longer in it loses its messages, and its unsent messages
@@ -1418,7 +1421,7 @@ export class Cache extends Context.Service<
     saveChannels(
       accountId: string,
       workspaceId: string,
-      channels: ReadonlyArray<Channel>,
+      channels: ReadonlyArray<ChannelView>,
     ): Effect.Effect<void>;
     /**
      * How many times the workspace's channel list was saved this run: read

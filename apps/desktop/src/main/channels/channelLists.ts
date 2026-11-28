@@ -1,9 +1,14 @@
-import type {
-  Channel,
-  ChannelMember,
-  ChannelsStatus,
-  ChannelView,
-  WorkspaceChannelsView,
+import {
+  type Channel,
+  type ChannelList,
+  type ChannelMember,
+  type ChannelsStatus,
+  type ChannelView,
+  type Conversation,
+  type ConversationCandidate,
+  conversationTitle,
+  rememberedConversationName,
+  type WorkspaceChannelsView,
 } from "@zeke/shared";
 import type { ChannelKey } from "../channelKey.ts";
 
@@ -51,6 +56,15 @@ import type { ChannelKey } from "../channelKey.ts";
  *   them only when the person chooses, creates or joins a channel, or a load
  *   shows they joined the channel they were viewing, so an outage at
  *   start-up cannot overwrite them.
+ * - A conversation (direct messages) is a channel of the list too, with
+ *   `conversation` set (see `ChannelView`): the server's list is its
+ *   channels, then its conversations, and the state keeps that order. So
+ *   selecting, remembering, the channel on screen and every service that
+ *   follows it (`Messages`, the cache, the send queue, `Live`) handle a
+ *   conversation by its id, as a channel. Only the channel actions
+ *   (rename, join, leave, add or remove a person) are never sent for one
+ *   (`isConversation`), and its name in words is its title
+ *   (`placeNameOf`), never with a `#`.
  */
 
 /**
@@ -98,7 +112,15 @@ export interface ChannelPeople {
 /** The workspace's public channels, loaded when the window opens Browse. */
 export interface PublicChannels {
   readonly status: ChannelsStatus;
-  readonly channels: ReadonlyArray<Channel>;
+  readonly channels: ReadonlyArray<ChannelView>;
+  /** The number of the load still out, if any. */
+  readonly load: number | undefined;
+}
+
+/** The people the person may message, loaded when the window asks. */
+export interface ConversationCandidates {
+  readonly status: ChannelsStatus;
+  readonly people: ReadonlyArray<ConversationCandidate>;
   /** The number of the load still out, if any. */
   readonly load: number | undefined;
 }
@@ -107,16 +129,20 @@ export interface ChannelsState {
   /** `undefined` when no workspace is selected. */
   readonly target: ChannelsTarget | undefined;
   readonly status: ChannelsStatus;
-  /** The channels the person is in, "general" first, then by name (see `inListOrder`). */
-  readonly channels: ReadonlyArray<Channel>;
+  /**
+   * The channels the person is in, "general" first, then by name (see
+   * `inListOrder`), then their conversations in the server's order.
+   */
+  readonly channels: ReadonlyArray<ChannelView>;
   /** The number of the channel list's load still out, if any. */
   readonly load: number | undefined;
   /** The number of the last load of any list, to number the next one. */
   readonly lastLoad: number;
   readonly people: ChannelPeople | null;
   readonly browse: PublicChannels | null;
+  readonly candidates: ConversationCandidates | null;
   /** A public channel the person opened from Browse without joining it, or `null`. */
-  readonly viewedChannel: Channel | null;
+  readonly viewedChannel: ChannelView | null;
   /** Every workspace's remembered choice, the most recent first. */
   readonly remembered: ReadonlyArray<RememberedChannel>;
   readonly notice: string | null;
@@ -131,6 +157,7 @@ export const noChannels = (remembered: ReadonlyArray<RememberedChannel>): Channe
   lastLoad: 0,
   people: null,
   browse: null,
+  candidates: null,
   viewedChannel: null,
   remembered: remembered.slice(0, maxRememberedChannels),
   notice: null,
@@ -208,6 +235,16 @@ export const startBrowseLoad = (state: ChannelsState) =>
         : { ...current.browse, load },
   }));
 
+/** Starts a load of the people the person may message; those loaded before stay meanwhile. */
+export const startCandidatesLoad = (state: ChannelsState) =>
+  startAnyLoad(state, (current, load) => ({
+    ...current,
+    candidates:
+      current.candidates === null
+        ? { status: "loading", people: [], load }
+        : { ...current.candidates, load },
+  }));
+
 /**
  * The status of a list, or of the messages, whose account has no token to
  * load with now: `loading` while the account is being checked, else
@@ -227,7 +264,7 @@ export const statusWithoutToken = (target: {
 export const followSelection = (
   state: ChannelsState,
   selection: ChannelsTarget | null,
-  cached: ReadonlyArray<Channel>,
+  cached: ReadonlyArray<ChannelView>,
 ): readonly [StartedChannelsLoad | undefined, ChannelsState] => {
   const empty = { ...noChannels(state.remembered), lastLoad: state.lastLoad };
   if (selection === null) {
@@ -262,6 +299,7 @@ export const followSelection = (
         load: undefined,
         people: state.people === null ? null : { ...state.people, load: undefined },
         browse: state.browse === null ? null : { ...state.browse, load: undefined },
+        candidates: state.candidates === null ? null : { ...state.candidates, load: undefined },
       },
     ];
   }
@@ -276,7 +314,7 @@ export type ChannelsLoadOutcome<A> =
 export const finishLoad = (
   state: ChannelsState,
   load: number,
-  outcome: ChannelsLoadOutcome<Channel>,
+  outcome: ChannelsLoadOutcome<ChannelView>,
 ): ChannelsState => {
   if (state.load !== load) {
     return state;
@@ -301,11 +339,26 @@ export const finishPeopleLoad = (
     : { ...state, people: { ...people, status: "unreachable", load: undefined } };
 };
 
+/** Records the answer of a candidates load, if it is still the latest. */
+export const finishCandidatesLoad = (
+  state: ChannelsState,
+  load: number,
+  outcome: ChannelsLoadOutcome<ConversationCandidate>,
+): ChannelsState => {
+  const { candidates } = state;
+  if (candidates === null || candidates.load !== load) {
+    return state;
+  }
+  return outcome.kind === "loaded"
+    ? { ...state, candidates: { status: "loaded", people: outcome.list, load: undefined } }
+    : { ...state, candidates: { ...candidates, status: "unreachable", load: undefined } };
+};
+
 /** Records the answer of a public channels load, if it is still the latest. */
 export const finishBrowseLoad = (
   state: ChannelsState,
   load: number,
-  outcome: ChannelsLoadOutcome<Channel>,
+  outcome: ChannelsLoadOutcome<ChannelView>,
 ): ChannelsState => {
   const { browse } = state;
   if (browse === null || browse.load !== load) {
@@ -333,12 +386,55 @@ export const finishBrowseLoad = (
  * which `create` and `rename` start at once and which puts the server's own
  * order back.
  */
-const inListOrder = (left: Channel, right: Channel) => {
+const inListOrder = (left: ChannelView, right: ChannelView) => {
   if (left.isGeneral !== right.isGeneral) {
     return left.isGeneral ? -1 : 1;
   }
   return left.name.localeCompare(right.name);
 };
+
+/** The list with its channels in `inListOrder`, and its conversations after them as they were. */
+const withChannelsInOrder = (list: ReadonlyArray<ChannelView>) => [
+  ...list.filter((entry) => entry.conversation === null).toSorted(inListOrder),
+  ...list.filter((entry) => entry.conversation !== null),
+];
+
+/** A channel of the server's lists, as the state keeps it: without its tag, and no conversation. */
+export const fromChannel = ({ _tag, ...fields }: Channel): ChannelView => ({
+  ...fields,
+  conversation: null,
+});
+
+/**
+ * A conversation of the server's list as a channel of the state, for the
+ * person `accountId` (see `ChannelView` for the fields a conversation
+ * fills in). The pictures are left out: the window draws initials.
+ */
+export const fromConversation = (conversation: Conversation, accountId: string): ChannelView => ({
+  id: conversation.id,
+  name: "",
+  visibility: "private",
+  isGeneral: false,
+  isInChannel: true,
+  isCreator: false,
+  memberCount: conversation.people.length,
+  conversation: {
+    people: conversation.people.map((person) => ({
+      userId: person.userId,
+      name: person.name,
+      isYou: person.userId === accountId,
+      isInWorkspace: person.isInWorkspace,
+    })),
+    isNotes: conversation.people.every((person) => person.userId === accountId),
+    lastEntryAt: conversation.lastEntryAt,
+  },
+});
+
+/** The server's list of the person's channels and conversations, as the state keeps it. */
+export const fromChannelList = (list: ChannelList, accountId: string) => [
+  ...list.channels.map(fromChannel),
+  ...list.conversations.map((conversation) => fromConversation(conversation, accountId)),
+];
 
 /**
  * Puts the person's channels from a join or leave answer in place, and
@@ -356,7 +452,7 @@ const inListOrder = (left: Channel, right: Channel) => {
  */
 export const setChannels = (
   state: ChannelsState,
-  channels: ReadonlyArray<Channel>,
+  channels: ReadonlyArray<ChannelView>,
 ): ChannelsState => ({
   ...state,
   status: "loaded",
@@ -375,24 +471,45 @@ export const setChannels = (
 });
 
 /** The channel being viewed, with its fields from `channels` when they list it. */
-const freshViewedChannel = (viewed: Channel | null, channels: ReadonlyArray<Channel>) =>
+const freshViewedChannel = (viewed: ChannelView | null, channels: ReadonlyArray<ChannelView>) =>
   viewed === null ? null : (channels.find((channel) => channel.id === viewed.id) ?? viewed);
 
 /** Adds a channel just created to the list, in the list's order. */
-export const addChannel = (state: ChannelsState, channel: Channel): ChannelsState => ({
+export const addChannel = (state: ChannelsState, channel: ChannelView): ChannelsState => ({
   ...state,
-  channels: [
+  channels: withChannelsInOrder([
     ...state.channels.filter((candidate) => candidate.id !== channel.id),
     channel,
-  ].toSorted(inListOrder),
+  ]),
 });
 
+/**
+ * Adds a conversation just started or opened to the list: first among the
+ * conversations, after the notes (its newest entry is the newest, or it
+ * is the one just opened), or in place of the one with its id. It holds
+ * that place only until the next load, which `startConversation` starts
+ * at once and which puts the server's order back.
+ */
+export const addConversation = (state: ChannelsState, conversation: ChannelView): ChannelsState => {
+  const others = state.channels.filter((candidate) => candidate.id !== conversation.id);
+  const channels = others.filter((entry) => entry.conversation === null);
+  const notes = others.filter((entry) => entry.conversation?.isNotes === true);
+  const rest = others.filter((entry) => entry.conversation !== null && !entry.conversation.isNotes);
+  return {
+    ...state,
+    channels:
+      conversation.conversation?.isNotes === true
+        ? [...channels, conversation, ...notes, ...rest]
+        : [...channels, ...notes, conversation, ...rest],
+  };
+};
+
 /** Puts a renamed channel in place of the one with its id, in the list's order. */
-export const replaceChannel = (state: ChannelsState, channel: Channel): ChannelsState => ({
+export const replaceChannel = (state: ChannelsState, channel: ChannelView): ChannelsState => ({
   ...state,
-  channels: state.channels
-    .map((candidate) => (candidate.id === channel.id ? channel : candidate))
-    .toSorted(inListOrder),
+  channels: withChannelsInOrder(
+    state.channels.map((candidate) => (candidate.id === channel.id ? channel : candidate)),
+  ),
   viewedChannel: freshViewedChannel(state.viewedChannel, [channel]),
   browse:
     state.browse === null
@@ -484,13 +601,54 @@ export const selectedChannelId = (state: ChannelsState): string | null => {
 export const isListed = (state: ChannelsState, channelId: string) =>
   state.channels.some((channel) => channel.id === channelId);
 
-/** The channel's name, for a notice, if the lists know it. */
-export const channelNameOf = (state: ChannelsState, channelId: string) =>
-  (
-    state.channels.find((channel) => channel.id === channelId) ??
-    state.browse?.channels.find((channel) => channel.id === channelId) ??
-    (state.viewedChannel?.id === channelId ? state.viewedChannel : undefined)
-  )?.name;
+/** Whether `channelId` is one of the person's conversations, as far as the list knows. */
+export const isConversation = (state: ChannelsState, channelId: string) =>
+  state.channels.some((channel) => channel.id === channelId && channel.conversation !== null);
+
+/** The channel `channelId` as the lists know it, if they do. */
+const channelOf = (state: ChannelsState, channelId: string) =>
+  state.channels.find((channel) => channel.id === channelId) ??
+  state.browse?.channels.find((channel) => channel.id === channelId) ??
+  (state.viewedChannel?.id === channelId ? state.viewedChannel : undefined);
+
+/** The title of a conversation for the target's account, or `undefined` for a channel. */
+const titleOf = (state: ChannelsState, channel: ChannelView) =>
+  channel.conversation === null
+    ? undefined
+    : conversationTitle(channel.conversation.people, state.target?.accountId ?? "");
+
+/**
+ * The channel's name as the send queue keeps it with an unsent message: a
+ * channel's bare name, or a conversation's title after its mark
+ * (`rememberedConversationName`); `undefined` when the lists do not know
+ * the channel.
+ */
+export const channelNameOf = (state: ChannelsState, channelId: string) => {
+  const channel = channelOf(state, channelId);
+  if (channel === undefined) {
+    return undefined;
+  }
+  const title = titleOf(state, channel);
+  return title === undefined ? channel.name : rememberedConversationName(title);
+};
+
+/**
+ * The channel in words, for a notice: "#design", or a conversation's
+ * title; `undefined` when the lists do not know it.
+ */
+export const placeNameOf = (
+  state: ChannelsState,
+  channelId: string,
+): { readonly kind: "channel" | "conversation"; readonly name: string } | undefined => {
+  const channel = channelOf(state, channelId);
+  if (channel === undefined) {
+    return undefined;
+  }
+  const title = titleOf(state, channel);
+  return title === undefined
+    ? { kind: "channel", name: `#${channel.name}` }
+    : { kind: "conversation", name: title };
+};
 
 /**
  * The remembered choices with `choice` first, in place of its workspace's
@@ -588,14 +746,12 @@ export const channelOnScreen = (state: ChannelsState): ChannelOnScreen | undefin
   };
 };
 
-const toChannelView = ({ _tag, ...fields }: Channel): ChannelView => fields;
-
 /**
  * The lists as the window sees them: no token, no load numbers, and no
  * dates it does not show. `null` when no workspace is selected.
  */
 export const channelsForView = (state: ChannelsState): WorkspaceChannelsView | null => {
-  const { target, people, browse } = state;
+  const { target, people, browse, candidates } = state;
   if (target === undefined) {
     return null;
   }
@@ -603,9 +759,9 @@ export const channelsForView = (state: ChannelsState): WorkspaceChannelsView | n
     accountId: target.accountId,
     workspaceId: target.workspaceId,
     status: state.status,
-    channels: state.channels.map(toChannelView),
+    channels: state.channels,
     selectedChannelId: selectedChannelId(state),
-    viewedChannel: state.viewedChannel === null ? null : toChannelView(state.viewedChannel),
+    viewedChannel: state.viewedChannel,
     people:
       people === null
         ? null
@@ -621,9 +777,18 @@ export const channelsForView = (state: ChannelsState): WorkspaceChannelsView | n
               isYou: member.userId === target.accountId,
             })),
           },
-    browse:
-      browse === null
+    browse: browse === null ? null : { status: browse.status, channels: browse.channels },
+    candidates:
+      candidates === null
         ? null
-        : { status: browse.status, channels: browse.channels.map(toChannelView) },
+        : {
+            status: candidates.status,
+            people: candidates.people.map((person) => ({
+              userId: person.userId,
+              name: person.name,
+              email: person.email,
+              role: person.role,
+            })),
+          },
   };
 };

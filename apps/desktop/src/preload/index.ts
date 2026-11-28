@@ -108,6 +108,20 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.addToChannel, { accountId, workspaceId, channelId, userId }),
   removeFromChannel: (accountId, workspaceId, channelId, userId) =>
     ipcRenderer.invoke(IpcChannel.removeFromChannel, { accountId, workspaceId, channelId, userId }),
+  startConversation: (accountId, workspaceId, userIds) =>
+    ipcRenderer.invoke(IpcChannel.startConversation, { accountId, workspaceId, userIds }),
+  addConversationPeople: (accountId, workspaceId, channelId, userIds, history) =>
+    ipcRenderer.invoke(IpcChannel.addConversationPeople, {
+      accountId,
+      workspaceId,
+      channelId,
+      userIds,
+      history,
+    }),
+  hideConversation: (accountId, workspaceId, channelId) =>
+    ipcRenderer.invoke(IpcChannel.hideConversation, { accountId, workspaceId, channelId }),
+  loadConversationCandidates: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.loadConversationCandidates, { accountId, workspaceId }),
   onChannelsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: ChannelsViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.channelsChanged, handler);

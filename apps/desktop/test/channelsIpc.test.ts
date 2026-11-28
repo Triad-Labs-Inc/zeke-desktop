@@ -69,7 +69,9 @@ describe("Channels IPC handlers", () => {
       const view = yield* Schema.decodeUnknownEffect(ChannelsView)(encoded);
       assert.strictEqual(view.workspace?.workspaceId, engine);
       assert.deepStrictEqual(
-        view.workspace?.channels.map((channel) => channel.name),
+        view.workspace?.channels
+          .filter((channel) => channel.conversation === null)
+          .map((channel) => channel.name),
         ["general", "design"],
       );
       assert.notInclude(JSON.stringify(encoded), token);
@@ -101,7 +103,9 @@ describe("Channels IPC handlers", () => {
         }),
       );
       assert.deepStrictEqual(
-        view.workspace?.channels.map((channel) => channel.name),
+        view.workspace?.channels
+          .filter((channel) => channel.conversation === null)
+          .map((channel) => channel.name),
         ["general", "ideas"],
       );
       assert.deepStrictEqual(
@@ -176,6 +180,99 @@ describe("Channels IPC handlers", () => {
       assert.deepStrictEqual(writes(world), []);
       assert.deepStrictEqual(
         world.server.requests.filter((request) => request.path.includes("public-channels")),
+        [],
+      );
+    }),
+  );
+});
+
+describe("Conversations IPC handlers", () => {
+  it.effect("start, add people, hide and load the people to message, with decoded arguments", () =>
+    Effect.gen(function* () {
+      const { world, engine, routes } = adaWorld();
+      // Opened by Ada too, so it is in her list.
+      const withGrace = routes.addConversation(engine, [grace, ada], ada).conversation;
+      const [started, added, hidden, candidates] = yield* withHandlers(world, (handlers) =>
+        Effect.gen(function* () {
+          const onScreen = { accountId: ada.id, workspaceId: engine };
+          const first = yield* handlers[IpcChannel.startConversation]({
+            ...onScreen,
+            userIds: [],
+          });
+          const second = yield* handlers[IpcChannel.addConversationPeople]({
+            ...onScreen,
+            channelId: withGrace.id,
+            // Someone who is not in the workspace: the server refuses.
+            userIds: ["someoneUserId00000000000000000s"],
+            history: null,
+          });
+          const third = yield* handlers[IpcChannel.hideConversation]({
+            ...onScreen,
+            channelId: withGrace.id,
+          });
+          const fourth = yield* handlers[IpcChannel.loadConversationCandidates](onScreen);
+          return [first, second, third, fourth] as const;
+        }),
+      );
+      // Every answer decodes with the shared Schemas.
+      const decodeView = Schema.decodeUnknownEffect(ChannelsView);
+      const view = yield* decodeView(started);
+      const notes = view.workspace?.channels.find((channel) => channel.conversation?.isNotes);
+      assert.strictEqual(view.workspace?.selectedChannelId, notes?.id);
+      assert.strictEqual(added.outcome, "refused");
+      yield* decodeView(added.view);
+      assert.isUndefined(
+        (yield* decodeView(hidden)).workspace?.channels.find(
+          (channel) => channel.id === withGrace.id,
+        ),
+      );
+      assert.deepStrictEqual(
+        candidates.workspace?.candidates?.people.map((person) => person.name),
+        ["Grace"],
+      );
+    }),
+  );
+
+  it.effect("refuse bad conversation arguments before anything is sent", () =>
+    Effect.gen(function* () {
+      const { world, engine, routes } = adaWorld();
+      const withGrace = routes.addConversation(engine, [grace, ada], grace).conversation;
+      const onScreen = { accountId: ada.id, workspaceId: engine };
+      const outcomes = yield* withHandlers(world, (handlers) =>
+        Effect.gen(function* () {
+          for (const input of [
+            undefined,
+            { ...onScreen },
+            { ...onScreen, userIds: "grace" },
+            { ...onScreen, userIds: [grace.id, grace.id] },
+            { ...onScreen, userIds: [""] },
+            { ...onScreen, userIds: Array.from({ length: 9 }, (_, index) => `user${index}`) },
+            { accountId: ada.id, workspaceId: "not-a-uuid", userIds: [] },
+          ]) {
+            yield* handlers[IpcChannel.startConversation](input);
+          }
+          const answers = [];
+          for (const input of [
+            { ...onScreen, channelId: withGrace.id, userIds: [], history: null },
+            { ...onScreen, channelId: withGrace.id, userIds: [grace.id], history: "all" },
+            { ...onScreen, channelId: withGrace.id, userIds: [grace.id] },
+            { ...onScreen, channelId: "nope", userIds: [grace.id], history: null },
+          ]) {
+            answers.push((yield* handlers[IpcChannel.addConversationPeople](input)).outcome);
+          }
+          yield* handlers[IpcChannel.hideConversation]({ ...onScreen, channelId: 3 });
+          yield* handlers[IpcChannel.loadConversationCandidates]({ accountId: ada.id });
+          return answers;
+        }),
+      );
+      assert.deepStrictEqual(outcomes, [
+        "not-on-screen",
+        "not-on-screen",
+        "not-on-screen",
+        "not-on-screen",
+      ]);
+      assert.deepStrictEqual(
+        world.server.requests.filter((request) => request.path.includes("conversation")),
         [],
       );
     }),

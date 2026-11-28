@@ -31,6 +31,13 @@ export {
   isChannelName,
 } from "./channelNames.ts";
 export {
+  conversationTitle,
+  type ConversationTitlePerson,
+  isRememberedConversation,
+  placeOfRememberedName,
+  rememberedConversationName,
+} from "./conversationTitles.ts";
+export {
   AddConversationPeopleRequest,
   ConversationCandidate,
   ConversationCandidateList,
@@ -141,7 +148,15 @@ export {
 } from "./DesktopWorkspaces.ts";
 export { JoinStatus, JoinView, type JoinViewEncoded, PendingInviteView } from "./DesktopJoin.ts";
 export {
+  AddConversationPeopleAnswer,
+  type AddConversationPeopleAnswerEncoded,
+  AddConversationPeopleHistory,
+  AddConversationPeopleOutcome,
   BrowseChannelsView,
+  ConversationCandidatesView,
+  ConversationCandidateView,
+  ConversationPersonView,
+  ConversationView,
   ChannelPeopleView,
   ChannelPersonView,
   ChannelsStatus,
@@ -155,6 +170,7 @@ export {
   type ChannelMessagesViewEncoded,
   MessageSendAnswer,
   type MessageSendAnswerEncoded,
+  MessageEventView,
   MessageSendOutcome,
   MessagesView,
   MessagesStatus,

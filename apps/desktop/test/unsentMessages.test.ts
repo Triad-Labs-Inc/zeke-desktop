@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { Channel, Message, WorkspaceView } from "@zeke/shared";
+import type { ChannelView, Message, WorkspaceView } from "@zeke/shared";
 import { DateTime, Effect, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import {
@@ -56,8 +56,7 @@ const uuid = (sequence: number) => `30000000-0000-4000-8000-${String(sequence).p
 
 const workspace = (id: string, name: string): WorkspaceView => ({ id, name, role: "member" });
 
-const channel = (id: string, name: string): Channel => ({
-  _tag: "Channel",
+const channel = (id: string, name: string): ChannelView => ({
   id,
   name,
   visibility: "public",
@@ -65,6 +64,7 @@ const channel = (id: string, name: string): Channel => ({
   isInChannel: true,
   isCreator: false,
   memberCount: 3,
+  conversation: null,
 });
 
 /** Ada's unsent message number `sequence` in `channelId`. */
@@ -734,6 +734,8 @@ describe("the queue and the account's files", () => {
       raw.exec(`
         ALTER TABLE unsent_messages DROP COLUMN workspace_name;
         ALTER TABLE unsent_messages DROP COLUMN channel_name;
+        ALTER TABLE channels DROP COLUMN conversation;
+        ALTER TABLE messages DROP COLUMN event;
         PRAGMA user_version = 2;
       `);
       raw.close();
@@ -766,6 +768,75 @@ describe("the queue and the account's files", () => {
       database.close();
       assert.strictEqual(version, cacheLayoutVersion);
     }),
+  );
+
+  it.effect(
+    "brings a file of layout 3 up to date, keeping its queue, its channels and its messages",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(
+              { accountId: ada, workspaceId: engine, channelId: generalId },
+              [savedCopy(unsent(7), 1, "someone"), savedCopy(unsent(8), 2, "someone")],
+            );
+            yield* cache.queueUnsent(unsent(1));
+            yield* cache.queueUnsent(unsent(2, designId));
+          }),
+        );
+        // Layout 3 had no conversations and no history lines.
+        const filePath = path.join(folder, cacheFileName(ada));
+        const raw = new DatabaseSync(filePath);
+        raw.exec(`
+          ALTER TABLE channels DROP COLUMN conversation;
+          ALTER TABLE messages DROP COLUMN event;
+          PRAGMA user_version = 3;
+        `);
+        raw.close();
+        assert.deepStrictEqual(
+          readUnsentFrom(filePath, ada).map((entry) => entry.text),
+          ["Unsent 1", "Unsent 2"],
+        );
+        const [channels, messages, queue] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            return [
+              yield* cache.channels(ada, engine),
+              yield* cache.newestMessages(
+                { accountId: ada, workspaceId: engine, channelId: generalId },
+                10,
+              ),
+              yield* cache.unsentMessages(ada),
+            ] as const;
+          }),
+        );
+        assert.deepStrictEqual(
+          channels.map((entry) => [entry.name, entry.conversation]),
+          [
+            ["general", null],
+            ["design", null],
+          ],
+        );
+        assert.deepStrictEqual(
+          messages.map((entry) => [entry.sequence, entry.event]),
+          [
+            [1, null],
+            [2, null],
+          ],
+        );
+        assert.deepStrictEqual(
+          queue.map((entry) => [entry.text, entry.channelId, entry.status]),
+          [
+            ["Unsent 1", generalId, "waiting"],
+            ["Unsent 2", designId, "waiting"],
+          ],
+        );
+        const database = new DatabaseSync(filePath);
+        const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
+        database.close();
+        assert.strictEqual(version, cacheLayoutVersion);
+      }),
   );
 });
 

@@ -116,8 +116,11 @@ const textsOf = (view: MessagesViewEncoded) =>
 const sequencesOf = (view: MessagesViewEncoded) =>
   view.channel?.messages.map((message) => message.sequence);
 
+/** The names of the person's channels, leaving out their conversations. */
 const channelNamesOf = (view: ChannelsView) =>
-  view.workspace?.channels.map((channel) => channel.name);
+  view.workspace?.channels
+    .filter((channel) => channel.conversation === null)
+    .map((channel) => channel.name);
 
 const workspaceNamesOf = (view: WorkspacesView) =>
   view.accounts.flatMap((list) => list.workspaces.map((workspace) => workspace.name));
@@ -149,7 +152,9 @@ const waitForCache = <A>(read: Effect.Effect<A, never, Cache>, done: (value: A) 
 const cachedChannelNames = (workspaceId: string) =>
   Effect.gen(function* () {
     const cache = yield* Cache;
-    return (yield* cache.channels(ada.id, workspaceId)).map((channel) => channel.name);
+    return (yield* cache.channels(ada.id, workspaceId))
+      .filter((channel) => channel.conversation === null)
+      .map((channel) => channel.name);
   });
 
 /**
@@ -1512,6 +1517,107 @@ describe("Logging with the cache", () => {
       for (const line of logLines) {
         assert.notInclude(line, secret);
       }
+    }),
+  );
+});
+
+describe("Conversations in the cache", () => {
+  it.effect("opens a conversation offline from the cache, with its people and history line", () =>
+    Effect.gen(function* () {
+      const { world, engine, routes, messageRoutes } = cachedWorld();
+      const withGrace = routes.addConversation(engine, [grace, ada], grace).conversation;
+      messageRoutes.post(withGrace, grace, "Hi Ada");
+      messageRoutes.post(withGrace, grace, "", crypto.randomUUID(), {
+        people: [ada],
+        sharedHistory: false,
+      });
+      yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          yield* (yield* Channels).select(ada.id, engine, withGrace.id);
+          yield* waitForMessages(
+            (view) => view.channel?.channelId === withGrace.id && view.channel.status === "loaded",
+          );
+        }),
+      );
+      world.server.mode = "down";
+      const [channelsView, messagesView] = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* waitForView((view) =>
+            view.accounts.every((account) => account.status === "unreachable"),
+          );
+          yield* waitForChannels((view) => view.workspace?.status === "unreachable");
+          // Selecting needs no server: the list came from the cache.
+          yield* (yield* Channels).select(ada.id, engine, withGrace.id);
+          return [
+            yield* (yield* Channels).view,
+            yield* waitForMessages(
+              (view) =>
+                view.channel?.channelId === withGrace.id && view.channel.status === "unreachable",
+            ),
+          ] as const;
+        }),
+      );
+      const listed = channelsView.workspace?.channels.find(
+        (channel) => channel.id === withGrace.id,
+      );
+      assert.deepStrictEqual(
+        listed?.conversation?.people.map((person) => [person.name, person.isYou]),
+        [
+          ["Grace", false],
+          ["Ada", true],
+        ],
+      );
+      assert.strictEqual(channelsView.workspace?.selectedChannelId, withGrace.id);
+      assert.deepStrictEqual(
+        messagesView.channel?.messages.map((message) => [message.text, message.event]),
+        [
+          ["Hi Ada", null],
+          ["", { people: [{ userId: ada.id, name: ada.name }], sharedHistory: false }],
+        ],
+      );
+    }),
+  );
+
+  it.effect("takes a conversation hidden elsewhere out of the cache, with its messages", () =>
+    Effect.gen(function* () {
+      const { world, engine, routes, messageRoutes } = cachedWorld();
+      const withGrace = routes.addConversation(engine, [grace, ada], grace).conversation;
+      messageRoutes.post(withGrace, grace, "Hi Ada");
+      yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          yield* (yield* Channels).select(ada.id, engine, withGrace.id);
+          yield* waitForMessages(
+            (view) => view.channel?.channelId === withGrace.id && view.channel.status === "loaded",
+          );
+        }),
+      );
+      // Hidden on another computer.
+      withGrace.hiddenAfter.set(ada.id, 1);
+      const [ids, rows] = yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          const cache = yield* Cache;
+          const kept = yield* waitForCache(
+            cache.channels(ada.id, engine),
+            (channels) => !channels.some((channel) => channel.id === withGrace.id),
+          );
+          return [
+            kept.map((channel) => channel.id),
+            yield* cache.newestMessages(
+              { accountId: ada.id, workspaceId: engine, channelId: withGrace.id },
+              10,
+            ),
+          ] as const;
+        }),
+      );
+      assert.notInclude(ids, withGrace.id);
+      assert.deepStrictEqual(rows, []);
     }),
   );
 });

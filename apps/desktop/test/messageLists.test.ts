@@ -358,6 +358,7 @@ describe("addMessages", () => {
         isOwn: true,
         text: "Message 1",
         sentAt: "2026-11-27T12:00:01.000Z",
+        event: null,
       },
       {
         id: uuid(2),
@@ -366,7 +367,34 @@ describe("addMessages", () => {
         isOwn: false,
         text: "Message 2",
         sentAt: "2026-11-27T12:00:02.000Z",
+        event: null,
       },
+    ]);
+  });
+
+  it("brings a history line in like any message, with what it says", () => {
+    const historyLine: Message = {
+      ...message(2, { author: "ada" }),
+      text: "",
+      event: {
+        _tag: "PeopleAdded",
+        people: [{ userId: "linus", name: "Linus" }],
+        sharedHistory: true,
+      },
+    };
+    const loaded = loadedWith(page([message(1), historyLine], 2, false));
+    const next = addMessages(loaded, general, [message(3)]);
+    expect(
+      messagesForView(next, idleSending)?.messages.map((entry) => [
+        entry.sequence,
+        entry.isOwn,
+        entry.text,
+        entry.event,
+      ]),
+    ).toEqual([
+      [1, false, "Message 1", null],
+      [2, true, "", { people: [{ userId: "linus", name: "Linus" }], sharedHistory: true }],
+      [3, false, "Message 3", null],
     ]);
   });
 });

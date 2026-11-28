@@ -7,6 +7,7 @@ import {
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
+import { rememberedConversationName } from "@zeke/shared/conversationTitles";
 import { maxUnsentPerAccount, maxUnsentPerChannel } from "@zeke/shared/unsentMessages";
 import { describe, expect, it } from "vitest";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
@@ -106,7 +107,15 @@ describe("classifySendFailure", () => {
       { kind: "refused", problem: "not-done", gone: undefined },
     ],
   ])("classifies %s", (_name, failure, expected) => {
-    expect(classifySendFailure(failure)).toEqual(expected);
+    expect(classifySendFailure(failure, { channelName: "design" })).toEqual(expected);
+  });
+
+  it("reads a 403 in a conversation as its other person having left", () => {
+    expect(
+      classifySendFailure(new WorkspaceActionNotAllowed({ message: "" }), {
+        channelName: rememberedConversationName("Linus"),
+      }),
+    ).toEqual({ kind: "refused", problem: "person-left", gone: undefined });
   });
 });
 
@@ -178,6 +187,12 @@ describe("the notice when a channel or workspace is gone", () => {
       "3 messages you wrote in Analytical Engine were not sent.",
     ],
     [1, "channel", "", "1 message you wrote in a channel you are no longer in was not sent."],
+    [
+      2,
+      "channel",
+      "@Grace, Linus",
+      "2 messages you wrote in the conversation with Grace, Linus were not sent.",
+    ],
   ] as const)("for %d in a %s named %j", (count, gone, name, expected) => {
     expect(goneNotice(count, gone, name)).toBe(expected);
   });

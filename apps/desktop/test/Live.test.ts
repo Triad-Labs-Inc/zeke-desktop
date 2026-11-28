@@ -82,6 +82,7 @@ const adaWorld = (users: ReadonlyArray<TestUser> = [ada]) => {
     world,
     liveWorld,
     room,
+    routes,
     messageRoutes,
     adaToken,
     graceToken,
@@ -1012,6 +1013,110 @@ describe("What the room says", () => {
       );
       assert.strictEqual((after[0] ?? 0) - (before[0] ?? 0), 1);
       assert.strictEqual((after[1] ?? 0) - (before[1] ?? 0), 1);
+    }),
+  );
+
+  it.effect("loads the channels again when the members changed, for a person who left", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine, workspace, routes } = adaWorld();
+      const withGrace = routes.addConversation(engine, [grace, ada], ada).conversation;
+      const view = yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          yield* waitForChannels((current) =>
+            (current.workspace?.channels ?? []).some((channel) => channel.id === withGrace.id),
+          );
+          workspace.roles.delete(grace.id);
+          room.openSockets(engine)[0]?.notify({ _tag: "MembersChanged" });
+          return yield* waitForChannels(
+            (current) =>
+              current.workspace?.channels
+                .find((channel) => channel.id === withGrace.id)
+                ?.conversation?.people.find((person) => person.userId === grace.id)
+                ?.isInWorkspace === false,
+          );
+        }),
+      );
+      assert.isNotNull(view.workspace);
+    }),
+  );
+
+  it.effect(
+    "brings a conversation someone else started into the list at its first message, and loads the list for each conversation message",
+    () =>
+      Effect.gen(function* () {
+        const { world, liveWorld, room, engine, general, messageRoutes, routes } = adaWorld();
+        const channelsPath = `/api/workspaces/${engine}/channels`;
+        const loads = () =>
+          world.server.requests.filter(
+            (request) => request.method === "GET" && request.path === channelsPath,
+          ).length;
+        const [view, afterChannelMessage, afterConversationMessage] = yield* run(
+          world,
+          liveWorld,
+          () =>
+            Effect.gen(function* () {
+              yield* settleALot;
+              const socket = room.openSockets(engine)[0];
+              // A message in a channel of the list loads no list.
+              const before = loads();
+              messageRoutes.post(general, grace, "In general");
+              socket?.notify({ _tag: "ChannelMessage", channelId: general.id, sequence: 3 });
+              yield* waitForMessages((current) => current.channel?.messages.length === 3);
+              yield* settleALot;
+              const afterChannel = loads() - before;
+              // Grace starts a conversation with Ada: its first message is
+              // the only notice of it.
+              const started = routes.addConversation(engine, [grace, ada], grace).conversation;
+              messageRoutes.post(started, grace, "Hello Ada");
+              socket?.notify({ _tag: "ChannelMessage", channelId: started.id, sequence: 1 });
+              const listed = yield* waitForChannels((current) =>
+                (current.workspace?.channels ?? []).some((channel) => channel.id === started.id),
+              );
+              yield* settleALot;
+              // A message in a conversation of the list loads it again: the
+              // list orders conversations by their newest entry.
+              const listedLoads = loads();
+              messageRoutes.post(started, grace, "Again");
+              socket?.notify({ _tag: "ChannelMessage", channelId: started.id, sequence: 2 });
+              yield* waitUntil("reloaded", () => loads() > listedLoads);
+              return [listed, afterChannel, loads() - listedLoads] as const;
+            }),
+        );
+        assert.isNotNull(view.workspace);
+        assert.strictEqual(afterChannelMessage, 0);
+        assert.isAtLeast(afterConversationMessage, 1);
+      }),
+  );
+
+  it.effect("loads the list when the catch-up after a check names a channel it lacks", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, engine, messageRoutes, routes } = adaWorld();
+      const channelsPath = `/api/workspaces/${engine}/channels`;
+      const sequencesPath = `/api/workspaces/${engine}/channel-sequences`;
+      const loads = () =>
+        world.server.requests.filter(
+          (request) => request.method === "GET" && request.path === channelsPath,
+        ).length;
+      const view = yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          yield* settleALot;
+          const before = loads();
+          // The check's own reload of the list runs before the catch-up
+          // answers, which is held until the conversation exists.
+          const held = holdRequests(world, sequencesPath, { count: 1 });
+          yield* advance(540_000);
+          yield* waitUntil("catch-up held", () => held.held() === 1);
+          yield* waitUntil("list reloaded", () => loads() > before);
+          yield* settleALot;
+          const started = routes.addConversation(engine, [grace, ada], grace).conversation;
+          messageRoutes.post(started, grace, "While the list loaded");
+          held.release();
+          return yield* waitForChannels((current) =>
+            (current.workspace?.channels ?? []).some((channel) => channel.id === started.id),
+          );
+        }),
+      );
+      assert.isNotNull(view.workspace);
     }),
   );
 });

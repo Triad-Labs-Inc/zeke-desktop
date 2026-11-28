@@ -25,6 +25,7 @@ const message = (
     isOwn: false,
     text: `Message ${sequence}`,
     sentAt,
+    event: null,
   };
 };
 

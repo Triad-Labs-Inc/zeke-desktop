@@ -12,6 +12,7 @@ import {
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
+import { isRememberedConversation, placeOfRememberedName } from "@zeke/shared/conversationTitles";
 import {
   maxUnsentPerAccount,
   maxUnsentPerChannel,
@@ -186,8 +187,16 @@ export type SendFailureOutcome =
       readonly gone: "channel" | "workspace" | undefined;
     };
 
-/** Every `ServerApi.sendMessage` failure, classified: the one place that decides. */
-export const classifySendFailure = (failure: ChannelsCallFailure): SendFailureOutcome => {
+/**
+ * Every `ServerApi.sendMessage` failure, classified: the one place that
+ * decides. `entry` is the message sent: in a conversation (as its kept
+ * channel name says, `isRememberedConversation`) a refusal of the rules
+ * means a one-to-one whose other person left, not a channel to join.
+ */
+export const classifySendFailure = (
+  failure: ChannelsCallFailure,
+  entry: Pick<UnsentMessage, "channelName">,
+): SendFailureOutcome => {
   if (failure instanceof ServerUnreachable) {
     // `unavailable` is a 502, 503, 504 or 429 (see `ServerApi.ts`): the
     // server, or what stands in front of it, says to come back later.
@@ -199,7 +208,11 @@ export const classifySendFailure = (failure: ChannelsCallFailure): SendFailureOu
     return { kind: "sign-in" };
   }
   if (failure instanceof WorkspaceActionNotAllowed) {
-    return { kind: "refused", problem: "not-in-channel", gone: undefined };
+    return {
+      kind: "refused",
+      problem: isRememberedConversation(entry.channelName) ? "person-left" : "not-in-channel",
+      gone: undefined,
+    };
   }
   if (failure instanceof InvalidWorkspaceRequest) {
     return { kind: "refused", problem: "invalid", gone: undefined };
@@ -280,6 +293,19 @@ export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
   gone: "You were not in this channel when Zeke tried to send it.",
   "was-gone": "You were not in this channel when Zeke tried to send it.",
   "not-done": "Zeke could not send it.",
+  "person-left": "This person is no longer in the workspace.",
+};
+
+/** Why `entry` was not sent, on its row: as `problemSentences`, in a conversation's words. */
+const problemSentenceFor = (entry: UnsentMessage) => {
+  const problem = entry.problem ?? "not-done";
+  if (
+    (problem === "gone" || problem === "was-gone") &&
+    isRememberedConversation(entry.channelName)
+  ) {
+    return "You could not reach this conversation when Zeke tried to send it.";
+  }
+  return problemSentences[problem];
 };
 
 /**
@@ -287,14 +313,18 @@ export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
  * sending: how many messages were not sent, and where. The window offers
  * the "Messages not sent" dialog beside it, which says why; the channels'
  * own notice stays quiet then (see `refuseAllIn` in `Messages.ts`). `name`
- * is the channel's or the workspace's name as the message kept it, if any.
+ * is the channel's or the workspace's name as the message kept it, if any
+ * (a conversation's is its title after a mark: `placeOfRememberedName`).
  */
 export const goneNotice = (count: number, gone: "channel" | "workspace", name: string) => {
+  const channelPlace = placeOfRememberedName(name);
   const where =
     gone === "channel"
-      ? name === ""
+      ? channelPlace === undefined
         ? "a channel you are no longer in"
-        : `#${name}`
+        : isRememberedConversation(name)
+          ? `the conversation with ${channelPlace}`
+          : channelPlace
       : name === ""
         ? "a workspace you are no longer in"
         : name;
@@ -341,7 +371,7 @@ export const unsentRowsFor = (
           : sending.has(entry.clientMessageId)
             ? "sending"
             : "waiting",
-      problem: entry.status === "not-sent" ? problemSentences[entry.problem ?? "not-done"] : null,
+      problem: entry.status === "not-sent" ? problemSentenceFor(entry) : null,
       canDelete: canDeleteUnsent(entry, sending, failed),
       authorName,
     }));

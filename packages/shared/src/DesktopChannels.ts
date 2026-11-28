@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { ChannelVisibility } from "./Channels.ts";
+import { ConversationHistory } from "./Conversations.ts";
 import { WorkspaceRole } from "./Workspaces.ts";
 
 /**
@@ -22,9 +23,48 @@ export const ChannelsStatus = Schema.Literals(["loading", "loaded", "unreachable
 export type ChannelsStatus = typeof ChannelsStatus.Type;
 
 /**
+ * One person of a conversation, as the window shows them. There is no
+ * picture: the window draws initials.
+ */
+export const ConversationPersonView = Schema.Struct({
+  userId: Schema.String,
+  name: Schema.String,
+  /** Whether this is the person looking at the window, through this account. */
+  isYou: Schema.Boolean,
+  /**
+   * `false` once they left or were removed from the workspace: they stay
+   * in the conversation's people. In a one-to-one, nobody can post then
+   * (`canPostInConversation`).
+   */
+  isInWorkspace: Schema.Boolean,
+});
+
+export type ConversationPersonView = typeof ConversationPersonView.Type;
+
+/**
+ * What only a conversation (direct messages) has. Its title is made from
+ * `people` by `conversationTitle` in `conversationTitles.ts`.
+ */
+export const ConversationView = Schema.Struct({
+  /** Everyone in it, the person looking included, in the server's order. */
+  people: Schema.Array(ConversationPersonView),
+  /** Whether it is the person's notes, their conversation with only themselves. */
+  isNotes: Schema.Boolean,
+  /** When its newest entry was saved, or `null` while it has none. */
+  lastEntryAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+});
+
+export type ConversationView = typeof ConversationView.Type;
+
+/**
  * One channel, as the window shows it: the server's `Channel` without its
  * tag. With the person's workspace role, these are the inputs of the
  * channel functions in `workspacePermissions.ts`.
+ *
+ * A conversation is a channel too, with `conversation` set: its `name` is
+ * `""`, `visibility` `private`, `isGeneral` and `isCreator` `false`,
+ * `isInChannel` `true`, and `memberCount` the number of its people. Its
+ * messages, unsent messages and selection work as a channel's, by its id.
  */
 export const ChannelView = Schema.Struct({
   id: Schema.String,
@@ -34,6 +74,8 @@ export const ChannelView = Schema.Struct({
   isInChannel: Schema.Boolean,
   isCreator: Schema.Boolean,
   memberCount: Schema.Int,
+  /** `null` for a channel; what only a conversation has, for a conversation. */
+  conversation: Schema.NullOr(ConversationView),
 });
 
 export type ChannelView = typeof ChannelView.Type;
@@ -70,13 +112,40 @@ export const BrowseChannelsView = Schema.Struct({
 
 export type BrowseChannelsView = typeof BrowseChannelsView.Type;
 
+/**
+ * Someone the person may start a one-to-one with, from the server's
+ * `ConversationCandidate`, without the picture. `role` is their workspace
+ * role.
+ */
+export const ConversationCandidateView = Schema.Struct({
+  userId: Schema.String,
+  name: Schema.String,
+  email: Schema.String,
+  role: WorkspaceRole,
+});
+
+export type ConversationCandidateView = typeof ConversationCandidateView.Type;
+
+/** The people the person may message, loaded when the window asks for them. */
+export const ConversationCandidatesView = Schema.Struct({
+  status: ChannelsStatus,
+  /** By name, without the person looking. */
+  people: Schema.Array(ConversationCandidateView),
+});
+
+export type ConversationCandidatesView = typeof ConversationCandidatesView.Type;
+
 /** The channels of the selected workspace. */
 export const WorkspaceChannelsView = Schema.Struct({
   /** The selected workspace, reached through this account. */
   accountId: Schema.String,
   workspaceId: Schema.String,
   status: ChannelsStatus,
-  /** The channels the person is in, "general" first, then by name. */
+  /**
+   * The channels the person is in, "general" first, then by name; then
+   * the conversations in their list (`conversation` set), their notes
+   * first, then the newest entry first. The window shows the two apart.
+   */
   channels: Schema.Array(ChannelView),
   /**
    * The channel on screen: `viewedChannel`'s id while there is one, else
@@ -97,6 +166,8 @@ export const WorkspaceChannelsView = Schema.Struct({
   people: Schema.NullOr(ChannelPeopleView),
   /** The public channels, once the window has opened Browse, or `null`. */
   browse: Schema.NullOr(BrowseChannelsView),
+  /** The people the person may message, once the window asked for them, or `null`. */
+  candidates: Schema.NullOr(ConversationCandidatesView),
 });
 
 export type WorkspaceChannelsView = typeof WorkspaceChannelsView.Type;
@@ -118,3 +189,43 @@ export const ChannelsView = Schema.TaggedStruct("ChannelsView", {
 
 export type ChannelsView = typeof ChannelsView.Type;
 export type ChannelsViewEncoded = typeof ChannelsView.Encoded;
+
+/**
+ * What became of adding people to a conversation.
+ *
+ * - `opened`: the conversation of the larger set is on screen now: it
+ *   existed already and was opened, or it was just made.
+ * - `needs-history-choice`: asked without a history choice, and that
+ *   conversation does not exist yet. Nothing changed; the window asks
+ *   whether to share the history, then asks again with the answer.
+ * - `refused`: the server refused it or could not be reached; the notice
+ *   says why.
+ * - `not-on-screen`: nothing was done: the conversation is no longer on
+ *   screen, or the request was not valid.
+ */
+export const AddConversationPeopleOutcome = Schema.Literals([
+  "opened",
+  "needs-history-choice",
+  "refused",
+  "not-on-screen",
+]);
+
+export type AddConversationPeopleOutcome = typeof AddConversationPeopleOutcome.Type;
+
+/** The main process's answer to adding people: what became of it, and the view after it. */
+export const AddConversationPeopleAnswer = Schema.Struct({
+  outcome: AddConversationPeopleOutcome,
+  view: ChannelsView,
+});
+
+export type AddConversationPeopleAnswer = typeof AddConversationPeopleAnswer.Type;
+export type AddConversationPeopleAnswerEncoded = typeof AddConversationPeopleAnswer.Encoded;
+
+/**
+ * Whether adding people copies the history (`shared`), starts without it
+ * (`none`), or, with `null`, only finds out whether that conversation
+ * exists (see `AddConversationPeopleOutcome`).
+ */
+export const AddConversationPeopleHistory = Schema.NullOr(ConversationHistory);
+
+export type AddConversationPeopleHistory = typeof AddConversationPeopleHistory.Type;

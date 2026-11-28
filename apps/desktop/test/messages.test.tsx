@@ -77,6 +77,7 @@ const channel = (
   isInChannel: true,
   isCreator: false,
   memberCount: 3,
+  conversation: null,
   ...extra,
 });
 
@@ -98,6 +99,7 @@ const channelsView = (
     viewedChannel: null,
     people: null,
     browse: null,
+    candidates: null,
     ...extra,
   },
 });
@@ -120,6 +122,7 @@ const message = (
   isOwn: author?.userId === adaAccount.id,
   text,
   sentAt,
+  event: null,
 });
 
 /** `count` messages from Grace, a minute apart, ending an hour ago. */

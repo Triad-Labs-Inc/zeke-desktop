@@ -1455,7 +1455,10 @@ describe("Sending a message", () => {
             return [yield* channels.view, view] as const;
           }),
         );
-        assert.notStrictEqual(channelsView.notice, channelNotices.channelGone("plans"));
+        assert.notStrictEqual(
+          channelsView.notice,
+          channelNotices.channelGone({ kind: "channel", name: "#plans" }),
+        );
         assert.strictEqual(channelsView.workspace?.selectedChannelId, plans.id);
         assert.deepStrictEqual(sent.unsentCounts, []);
         // Both sends carried the same id; the second was saved.

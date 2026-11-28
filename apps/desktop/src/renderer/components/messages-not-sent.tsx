@@ -1,4 +1,5 @@
 import type { GoneUnsentView } from "@zeke/shared";
+import { placeOfRememberedName } from "@zeke/shared/conversationTitles";
 import { goneDeleteBatch, messagesCount } from "@zeke/shared/unsentMessages";
 import { useId, useState } from "react";
 import type { MessagesController } from "../lib/useMessages.ts";
@@ -44,7 +45,7 @@ function groupsOf(rows: ReadonlyArray<GoneUnsentView>): ReadonlyArray<Group> {
       continue;
     }
     const workspace = row.workspaceName === "" ? "A workspace" : row.workspaceName;
-    const channel = row.channelName === "" ? "a channel" : `#${row.channelName}`;
+    const channel = placeOfRememberedName(row.channelName) ?? "a channel";
     groups.set(key, {
       key,
       accountId: row.accountId,

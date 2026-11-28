@@ -18,6 +18,18 @@ export const MessageAuthorView = Schema.Struct({
 
 export type MessageAuthorView = typeof MessageAuthorView.Type;
 
+/**
+ * What a history line of a conversation says, from the server's
+ * `MessageEvent`: its author added `people`, and the new conversation got
+ * a copy of the earlier messages when `sharedHistory`.
+ */
+export const MessageEventView = Schema.Struct({
+  people: Schema.Array(MessageAuthorView),
+  sharedHistory: Schema.Boolean,
+});
+
+export type MessageEventView = typeof MessageEventView.Type;
+
 /** One message, as the window shows it. */
 export const MessageView = Schema.Struct({
   id: Schema.String,
@@ -37,6 +49,12 @@ export const MessageView = Schema.Struct({
   text: Schema.String,
   /** When the server saved it. It crosses IPC as an ISO string. */
   sentAt: Schema.DateTimeUtcFromString,
+  /**
+   * `null` for a written message. For a history line ("Ada added Linus
+   * and shared the history"), what it says; its `text` is empty and
+   * `author` is who added them.
+   */
+  event: Schema.NullOr(MessageEventView),
 });
 
 export type MessageView = typeof MessageView.Type;
@@ -174,6 +192,11 @@ export const GoneUnsentView = Schema.Struct({
   workspaceId: Schema.String,
   workspaceName: Schema.String,
   channelId: Schema.String,
+  /**
+   * As the send queue kept it: a channel's bare name, or a conversation's
+   * title after a mark; `placeOfRememberedName` in `conversationTitles.ts`
+   * turns it into words ("#design", "Ada, Linus").
+   */
   channelName: Schema.String,
   clientMessageId: Schema.String,
   text: Schema.String,

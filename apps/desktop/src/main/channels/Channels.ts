@@ -1,5 +1,10 @@
 import {
+  type AddConversationPeopleHistory,
+  type AddConversationPeopleOutcome,
+  canAddPeopleToConversation,
+  canHideConversation,
   type Channel,
+  type ChannelList,
   ChannelNameTaken,
   channelNameRule,
   ChannelNotFound,
@@ -8,10 +13,11 @@ import {
   InvalidWorkspaceRequest,
   MemberNotFound,
   NotSignedIn,
+  type OpenedConversation,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
-import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
+import { Context, Effect, Layer, Option, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import {
   describeFailure,
@@ -20,8 +26,15 @@ import {
   sessionNotices,
 } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
+import { isGone, isUnsentIn } from "../cache/unsentMessages.ts";
 import type { ChannelKey } from "../channelKey.ts";
-import { type ChannelsCallFailure, RequestNotEncoded, ServerApi } from "../ServerApi.ts";
+import {
+  type ChannelsCallFailure,
+  refusalSentence,
+  RequestNotEncoded,
+  ServerApi,
+  ServerUnreachable,
+} from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   ChannelSelectionFile,
@@ -30,6 +43,7 @@ import {
 } from "./ChannelSelectionFile.ts";
 import {
   addChannel,
+  addConversation,
   adoptViewedChannel,
   type ChannelOnScreen,
   channelNameOf,
@@ -38,13 +52,19 @@ import {
   type ChannelsLoadOutcome,
   type ChannelsState,
   finishBrowseLoad,
+  finishCandidatesLoad,
   finishLoad,
   finishPeopleLoad,
   followSelection,
+  fromChannel,
+  fromChannelList,
+  fromConversation,
+  isConversation,
   isListed,
   isOnScreen,
   isTarget,
   noChannels,
+  placeNameOf,
   rememberChoice,
   removeChannel,
   replaceChannel,
@@ -52,6 +72,7 @@ import {
   setPeople,
   type StartedChannelsLoad,
   startBrowseLoad,
+  startCandidatesLoad,
   startLoad,
   startPeopleLoad,
   startViewingChannel,
@@ -78,6 +99,14 @@ import {
  * members. When it answers that a channel is not there for them, the
  * channel leaves the list at once and the selection moves on.
  *
+ * Conversations (direct messages) are in the same list (see
+ * `channelLists.ts`). Starting one, adding people to one and hiding one
+ * are actions of their own here; the channel actions do nothing for one.
+ * A conversation refused by the conversation rules shows the server's own
+ * sentence (`refusalSentence`). Starting one needs the server: offline it
+ * says so (`notices.startNeedsConnection`) rather than waiting, unlike a
+ * message.
+ *
  * `Messages` follows the channel on screen (`follow` and `onScreen`), and
  * reports through `channelGone` and `workspaceGone` what its own calls
  * found gone, so those notices are shown in one place.
@@ -103,23 +132,57 @@ export const notices = {
   invalidName: channelNameRule,
   personGone: "That person is no longer in this workspace, or not in this channel.",
   notDone: "Zeke could not do that. Try again.",
-  channelGone: (channelName: string | undefined) =>
-    channelName === undefined
-      ? "You are no longer in that channel, or it no longer exists."
-      : `You are no longer in #${channelName}, or it no longer exists.`,
+  channelGone: (place: ReturnType<typeof placeNameOf>) => {
+    if (place === undefined) {
+      return "You are no longer in that channel, or it no longer exists.";
+    }
+    return place.kind === "conversation"
+      ? `The conversation with ${place.name} is no longer there for you.`
+      : `You are no longer in ${place.name}, or it no longer exists.`;
+  },
   noLongerIn: (workspaceName: string) => `You are no longer in ${workspaceName}.`,
+  startNeedsConnection:
+    "Starting a conversation needs a connection. Try again when you are back online.",
+  sendOrDeleteFirst:
+    "This conversation has messages that were not sent yet. Send or delete them before hiding it.",
+  unsentNotChecked:
+    "Zeke could not check this conversation for messages that were not sent yet. Try again in a moment.",
 } as const;
+
+/**
+ * How an action's refusal reads: `badRequest` is the notice for a 400;
+ * with `serverSentences`, a `WorkspaceActionNotAllowed` reads as the
+ * sentence the server sent (the conversation rules say why), and
+ * `unreachable` replaces the notice for a server that could not be reached.
+ */
+interface RefusalWords {
+  readonly badRequest: string;
+  readonly serverSentences: boolean;
+  readonly unreachable: string;
+}
+
+const channelWords = (badRequest: string = notices.notDone): RefusalWords => ({
+  badRequest,
+  serverSentences: false,
+  unreachable: notices.unreachable,
+});
+
+const conversationWords: RefusalWords = {
+  badRequest: notices.notDone,
+  serverSentences: true,
+  unreachable: notices.unreachable,
+};
 
 /** The workspace's name for "You are no longer in …", when the rail had none. */
 const unnamedWorkspace = "this workspace";
 
-/** The notice for a refused action; `badRequest` is the one for a 400. */
-const noticeFor = (failure: ChannelsCallFailure, badRequest: string) => {
+/** The notice for a refused action, in `words`. */
+const noticeFor = (failure: ChannelsCallFailure, words: RefusalWords) => {
   if (failure instanceof NotSignedIn) {
     return notices.signInAgain;
   }
   if (failure instanceof WorkspaceActionNotAllowed) {
-    return notices.notAllowed;
+    return (words.serverSentences ? refusalSentence(failure) : undefined) ?? notices.notAllowed;
   }
   if (failure instanceof ChannelNameTaken) {
     return notices.nameTaken;
@@ -128,12 +191,12 @@ const noticeFor = (failure: ChannelsCallFailure, badRequest: string) => {
     return notices.personGone;
   }
   if (failure instanceof InvalidWorkspaceRequest) {
-    return badRequest;
+    return words.badRequest;
   }
   if (failure instanceof RequestNotEncoded) {
     return notices.notDone;
   }
-  return notices.unreachable;
+  return failure instanceof ServerUnreachable ? words.unreachable : notices.unreachable;
 };
 
 /**
@@ -235,7 +298,7 @@ const makeChannels = Effect.gen(function* () {
           [current.target, load] as const,
           options.quiet
             ? removed
-            : { ...removed, notice: notices.channelGone(channelNameOf(current, channelId)) },
+            : { ...removed, notice: notices.channelGone(placeNameOf(current, channelId)) },
         ];
       });
       if (target !== undefined) {
@@ -341,7 +404,7 @@ const makeChannels = Effect.gen(function* () {
       load,
       server
         .listChannels(load.token, load.workspaceId)
-        .pipe(Effect.map((answer) => answer.channels)),
+        .pipe(Effect.map((answer) => fromChannelList(answer, load.accountId))),
       finishLoad,
     ).pipe(Effect.andThen(saveToCache), Effect.andThen(adoptViewed));
 
@@ -368,8 +431,24 @@ const makeChannels = Effect.gen(function* () {
       started,
       server
         .listPublicChannels(started.token, started.workspaceId)
-        .pipe(Effect.map((answer) => answer.channels)),
+        .pipe(Effect.map((answer) => answer.channels.map(fromChannel))),
       finishBrowseLoad,
+    );
+  });
+
+  /** Loads the people the person may message again, and waits for the answer. */
+  const reloadCandidates = Effect.gen(function* () {
+    const started = yield* modifyState(startCandidatesLoad);
+    if (started === undefined) {
+      return;
+    }
+    yield* runAnyLoad(
+      "conversation candidates",
+      started,
+      server
+        .listConversationCandidates(started.token, started.workspaceId)
+        .pipe(Effect.map((answer) => answer.people)),
+      finishCandidatesLoad,
     );
   });
 
@@ -506,7 +585,7 @@ const makeChannels = Effect.gen(function* () {
     workspaceId: string,
     channelId: string | undefined,
     failure: ChannelsCallFailure,
-    badRequest: string,
+    words: RefusalWords,
   ) =>
     Effect.gen(function* () {
       yield* Effect.logWarning(`A channels action failed: ${describeFailure(failure)}`);
@@ -552,14 +631,36 @@ const makeChannels = Effect.gen(function* () {
           }
         }
       }
-      yield* setNotice(noticeFor(failure, badRequest));
+      yield* setNotice(noticeFor(failure, words));
+    });
+
+  /**
+   * Sends one call of an action on the workspace on screen with the
+   * account's token, and answers the session and the server's answer; or
+   * shows the refusal in `words` and answers nothing. `channelId` is the
+   * channel it acts on, taken out of the list if the server says it is not
+   * there. The caller clears the notice first.
+   */
+  const callFor = <A>(
+    session: SignedInSession,
+    workspaceId: string,
+    channelId: string | undefined,
+    call: (token: string) => Effect.Effect<A, ChannelsCallFailure>,
+    words: RefusalWords,
+  ): Effect.Effect<Option.Option<A>> =>
+    Effect.gen(function* () {
+      const answer = yield* call(session.token).pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* actionFailed(session, workspaceId, channelId, answer.failure, words);
+        return Option.none();
+      }
+      return Option.some(answer.success);
     });
 
   /**
    * Runs one action on the workspace on screen: clears the notice, sends
    * `call` with the account's token, then runs `succeeded` with the
-   * answer, or shows the refusal. `channelId` is the channel it acts on,
-   * taken out of the list if the server says it is not there.
+   * answer, or shows the refusal (see `callFor`).
    */
   const act = <A>(
     accountId: string,
@@ -567,7 +668,7 @@ const makeChannels = Effect.gen(function* () {
     channelId: string | undefined,
     call: (token: string) => Effect.Effect<A, ChannelsCallFailure>,
     succeeded: (session: SignedInSession, answer: A) => Effect.Effect<void>,
-    badRequest: string = notices.notDone,
+    words: RefusalWords = channelWords(),
   ) =>
     Effect.gen(function* () {
       yield* setNotice(null);
@@ -575,12 +676,36 @@ const makeChannels = Effect.gen(function* () {
       if (session === undefined) {
         return;
       }
-      const answer = yield* call(session.token).pipe(Effect.result);
-      if (Result.isFailure(answer)) {
-        yield* actionFailed(session, workspaceId, channelId, answer.failure, badRequest);
-        return;
+      const answer = yield* callFor(session, workspaceId, channelId, call, words);
+      if (Option.isSome(answer)) {
+        yield* succeeded(session, answer.value);
       }
-      yield* succeeded(session, answer.success);
+    });
+
+  /**
+   * Whether `channelId` is one of the person's conversations in the
+   * workspace on screen. The channel actions (rename, join, leave, add or
+   * remove a person) are never sent for one: the window does not offer
+   * them, and a late or forged call does nothing.
+   */
+  const refuseForConversation = (workspaceId: string, channelId: string) =>
+    Effect.gen(function* () {
+      const current = yield* Ref.get(state);
+      if (current.target?.workspaceId !== workspaceId || !isConversation(current, channelId)) {
+        return false;
+      }
+      yield* Effect.logWarning(
+        "The window asked for a channel action on a conversation; nothing was done.",
+      );
+      return true;
+    });
+
+  /** A channel action, unless the channel is a conversation (`refuseForConversation`). */
+  const channelAction = (workspaceId: string, channelId: string, action: Effect.Effect<void>) =>
+    Effect.gen(function* () {
+      if (!(yield* refuseForConversation(workspaceId, channelId))) {
+        yield* action;
+      }
     });
 
   /**
@@ -690,27 +815,31 @@ const makeChannels = Effect.gen(function* () {
       (token) => server.createChannel(token, workspaceId, { name, visibility }),
       (session, channel: Channel) =>
         Effect.gen(function* () {
-          if (yield* applyAnswer(session, workspaceId, channel, addChannel)) {
+          if (yield* applyAnswer(session, workspaceId, fromChannel(channel), addChannel)) {
             yield* remember(accountId, workspaceId, channel.id);
             yield* reload;
           }
         }),
-      notices.invalidName,
+      channelWords(notices.invalidName),
     );
 
   const rename = (accountId: string, workspaceId: string, channelId: string, name: string) =>
-    act(
-      accountId,
+    channelAction(
       workspaceId,
       channelId,
-      (token) => server.renameChannel(token, workspaceId, channelId, name),
-      (session, channel: Channel) =>
-        Effect.gen(function* () {
-          if (yield* applyAnswer(session, workspaceId, channel, replaceChannel)) {
-            yield* reload;
-          }
-        }),
-      notices.invalidName,
+      act(
+        accountId,
+        workspaceId,
+        channelId,
+        (token) => server.renameChannel(token, workspaceId, channelId, name),
+        (session, channel: Channel) =>
+          Effect.gen(function* () {
+            if (yield* applyAnswer(session, workspaceId, fromChannel(channel), replaceChannel)) {
+              yield* reload;
+            }
+          }),
+        channelWords(notices.invalidName),
+      ),
     );
 
   const browse = (accountId: string, workspaceId: string) =>
@@ -724,44 +853,56 @@ const makeChannels = Effect.gen(function* () {
       yield* Effect.all([reloadPublic, reload], { concurrency: "unbounded", discard: true });
     });
 
+  /** Puts the person's whole list from an action's answer in place, if it still applies. */
+  const applyList = (session: SignedInSession, workspaceId: string, answer: ChannelList) =>
+    applyAnswer(session, workspaceId, fromChannelList(answer, session.accountId), setChannels);
+
   const join = (accountId: string, workspaceId: string, channelId: string) =>
-    act(
-      accountId,
+    channelAction(
       workspaceId,
       channelId,
-      (token) => server.joinChannel(token, workspaceId, channelId),
-      (session, answer) =>
-        Effect.gen(function* () {
-          if (yield* applyAnswer(session, workspaceId, answer.channels, setChannels)) {
-            yield* saveToCache;
-            yield* remember(accountId, workspaceId, channelId);
-          }
-        }),
+      act(
+        accountId,
+        workspaceId,
+        channelId,
+        (token) => server.joinChannel(token, workspaceId, channelId),
+        (session, answer) =>
+          Effect.gen(function* () {
+            if (yield* applyList(session, workspaceId, answer)) {
+              yield* saveToCache;
+              yield* remember(accountId, workspaceId, channelId);
+            }
+          }),
+      ),
     );
 
   const leave = (accountId: string, workspaceId: string, channelId: string) =>
-    act(
-      accountId,
+    channelAction(
       workspaceId,
       channelId,
-      (token) => server.leaveChannel(token, workspaceId, channelId),
-      // The answer no longer lists the channel, so the selection moves on
-      // by itself, and saving it takes the channel's messages out of the
-      // cache. Browse still lists a public one; it loads again when it next
-      // opens. The person chose to leave, after the window warned them, so
-      // what they wrote there and the server never saved goes too (removed
-      // by someone else, it would stay).
-      (session, answer) =>
-        Effect.gen(function* () {
-          if (yield* isCurrentSession(accounts, session)) {
-            yield* cache.deleteUnsentOf(accountId, workspaceId, channelId);
-          }
-          if (yield* applyAnswer(session, workspaceId, answer.channels, setChannels)) {
-            yield* saveToCache;
-          } else {
-            yield* cache.forgetChannel({ accountId, workspaceId, channelId });
-          }
-        }),
+      act(
+        accountId,
+        workspaceId,
+        channelId,
+        (token) => server.leaveChannel(token, workspaceId, channelId),
+        // The answer no longer lists the channel, so the selection moves on
+        // by itself, and saving it takes the channel's messages out of the
+        // cache. Browse still lists a public one; it loads again when it
+        // next opens. The person chose to leave, after the window warned
+        // them, so what they wrote there and the server never saved goes
+        // too (removed by someone else, it would stay).
+        (session, answer) =>
+          Effect.gen(function* () {
+            if (yield* isCurrentSession(accounts, session)) {
+              yield* cache.deleteUnsentOf(accountId, workspaceId, channelId);
+            }
+            if (yield* applyList(session, workspaceId, answer)) {
+              yield* saveToCache;
+            } else {
+              yield* cache.forgetChannel({ accountId, workspaceId, channelId });
+            }
+          }),
+      ),
     );
 
   const loadPeople = (accountId: string, workspaceId: string, channelId: string) =>
@@ -775,15 +916,19 @@ const makeChannels = Effect.gen(function* () {
     });
 
   const addPerson = (accountId: string, workspaceId: string, channelId: string, userId: string) =>
-    act(
-      accountId,
+    channelAction(
       workspaceId,
       channelId,
-      (token) => server.addChannelMember(token, workspaceId, channelId, userId),
-      (session, answer) =>
-        applyAnswer(session, workspaceId, answer.members, (current, members) =>
-          setPeople(current, channelId, members),
-        ).pipe(Effect.asVoid),
+      act(
+        accountId,
+        workspaceId,
+        channelId,
+        (token) => server.addChannelMember(token, workspaceId, channelId, userId),
+        (session, answer) =>
+          applyAnswer(session, workspaceId, answer.members, (current, members) =>
+            setPeople(current, channelId, members),
+          ).pipe(Effect.asVoid),
+      ),
     );
 
   const removePerson = (
@@ -792,16 +937,217 @@ const makeChannels = Effect.gen(function* () {
     channelId: string,
     userId: string,
   ) =>
-    act(
-      accountId,
+    channelAction(
       workspaceId,
       channelId,
-      (token) => server.removeChannelMember(token, workspaceId, channelId, userId),
-      (session, answer) =>
-        applyAnswer(session, workspaceId, answer.members, (current, members) =>
-          setPeople(current, channelId, members),
-        ).pipe(Effect.asVoid),
+      act(
+        accountId,
+        workspaceId,
+        channelId,
+        (token) => server.removeChannelMember(token, workspaceId, channelId, userId),
+        (session, answer) =>
+          applyAnswer(session, workspaceId, answer.members, (current, members) =>
+            setPeople(current, channelId, members),
+          ).pipe(Effect.asVoid),
+      ),
     );
+
+  /**
+   * Puts the conversation the server answered in the list, selects it,
+   * and loads the list again for the server's order, if the lists are
+   * still `workspaceId`'s, loaded with `session`'s token.
+   */
+  const openConversation = (
+    session: SignedInSession,
+    workspaceId: string,
+    opened: OpenedConversation,
+  ) =>
+    Effect.gen(function* () {
+      const conversation = fromConversation(opened.conversation, session.accountId);
+      if (!(yield* applyAnswer(session, workspaceId, conversation, addConversation))) {
+        return false;
+      }
+      yield* remember(session.accountId, workspaceId, conversation.id);
+      yield* reload;
+      return true;
+    });
+
+  const startConversation = (
+    accountId: string,
+    workspaceId: string,
+    userIds: ReadonlyArray<string>,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      // Offline, the account is not confirmed, so it has no session: the
+      // notice says why plainly rather than "not confirmed yet".
+      const status = (yield* accounts.view).accounts.find(
+        (account) => account.id === accountId,
+      )?.status;
+      if (status === "unreachable" && isOnScreen(yield* Ref.get(state), accountId, workspaceId)) {
+        yield* setNotice(notices.startNeedsConnection);
+        return;
+      }
+      const session = yield* sessionFor(accountId, workspaceId);
+      if (session === undefined) {
+        return;
+      }
+      const opened = yield* callFor(
+        session,
+        workspaceId,
+        undefined,
+        (token) => server.startConversation(token, workspaceId, userIds),
+        { ...conversationWords, unreachable: notices.startNeedsConnection },
+      );
+      if (Option.isSome(opened)) {
+        yield* openConversation(session, workspaceId, opened.value);
+      }
+    });
+
+  const addConversationPeople = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    userIds: ReadonlyArray<string>,
+    history: AddConversationPeopleHistory,
+  ): Effect.Effect<AddConversationPeopleOutcome> =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const current = yield* Ref.get(state);
+      const conversation = current.channels.find(
+        (channel) => channel.id === channelId,
+      )?.conversation;
+      if (
+        !isOnScreen(current, accountId, workspaceId) ||
+        conversation === undefined ||
+        conversation === null ||
+        !canAddPeopleToConversation({ peopleCount: conversation.people.length })
+      ) {
+        yield* Effect.logWarning(
+          "The window asked to add people to a conversation that is not on screen; nothing was done.",
+        );
+        return "not-on-screen";
+      }
+      const session = yield* sessionFor(accountId, workspaceId);
+      if (session === undefined) {
+        return "refused";
+      }
+      if (history !== null) {
+        const added = yield* callFor(
+          session,
+          workspaceId,
+          channelId,
+          (token) => server.addConversationPeople(token, workspaceId, channelId, userIds, history),
+          conversationWords,
+        );
+        if (Option.isNone(added)) {
+          return "refused";
+        }
+        return (yield* openConversation(session, workspaceId, added.value))
+          ? "opened"
+          : "not-on-screen";
+      }
+      // Without a history choice: only the conversation of the larger set,
+      // if it exists, is opened, through the start route, which also puts
+      // it back in a list that hid it. Otherwise the window asks first.
+      const others = [
+        ...new Set([
+          ...conversation.people
+            .filter((person) => person.userId !== accountId)
+            .map((person) => person.userId),
+          ...userIds,
+        ]),
+      ];
+      const found = yield* callFor(
+        session,
+        workspaceId,
+        undefined,
+        (token) => server.findConversation(token, workspaceId, others),
+        conversationWords,
+      );
+      if (Option.isNone(found)) {
+        return "refused";
+      }
+      if (found.value.conversation === null) {
+        return "needs-history-choice";
+      }
+      const opened = yield* callFor(
+        session,
+        workspaceId,
+        undefined,
+        (token) => server.startConversation(token, workspaceId, others),
+        conversationWords,
+      );
+      if (Option.isNone(opened)) {
+        return "refused";
+      }
+      return (yield* openConversation(session, workspaceId, opened.value))
+        ? "opened"
+        : "not-on-screen";
+    });
+
+  const hideConversation = (accountId: string, workspaceId: string, channelId: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const current = yield* Ref.get(state);
+      const conversation = current.channels.find(
+        (channel) => channel.id === channelId,
+      )?.conversation;
+      if (
+        !isOnScreen(current, accountId, workspaceId) ||
+        conversation === undefined ||
+        conversation === null ||
+        !canHideConversation({ peopleCount: conversation.people.length })
+      ) {
+        yield* Effect.logWarning(
+          "The window asked to hide a conversation it may not hide; nothing was done.",
+        );
+        return;
+      }
+      // A hidden conversation leaves the list, and a list that leaves a
+      // channel out marks its unsent messages gone. So hiding waits until
+      // the person has sent or deleted them, and until the queue could be
+      // read at all.
+      if (yield* cache.queueUnread(accountId)) {
+        yield* setNotice(notices.unsentNotChecked);
+        return;
+      }
+      const queued = (yield* cache.unsentMessages(accountId)).some(
+        (entry) => isUnsentIn(entry, workspaceId, channelId) && !isGone(entry),
+      );
+      if (queued) {
+        yield* setNotice(notices.sendOrDeleteFirst);
+        return;
+      }
+      yield* act(
+        accountId,
+        workspaceId,
+        channelId,
+        (token) => server.hideConversation(token, workspaceId, channelId),
+        // The answer no longer lists it, so the selection moves on by
+        // itself, as after leaving a channel, and saving it takes its
+        // messages out of the cache; its next message brings it back.
+        (session, answer) =>
+          Effect.gen(function* () {
+            if (yield* applyList(session, workspaceId, answer)) {
+              yield* saveToCache;
+            } else if (yield* isCurrentSession(accounts, session)) {
+              yield* cache.forgetChannel({ accountId, workspaceId, channelId });
+            }
+          }),
+        conversationWords,
+      );
+    });
+
+  const loadConversationCandidates = (accountId: string, workspaceId: string) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const session = yield* sessionFor(accountId, workspaceId);
+      if (session === undefined) {
+        return;
+      }
+      yield* reloadCandidates;
+    });
 
   // Follow every selection change from now on, starting with the current one.
   yield* workspaces.follow(selectionChanged);
@@ -824,6 +1170,19 @@ const makeChannels = Effect.gen(function* () {
         ),
       ),
     follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
+    listChangedBy: (accountId, workspaceId, channelIds, options) =>
+      Ref.get(state).pipe(
+        Effect.map(
+          (current) =>
+            isOnScreen(current, accountId, workspaceId) &&
+            channelIds.some(
+              (channelId) =>
+                current.viewedChannel?.id !== channelId &&
+                (!isListed(current, channelId) ||
+                  (options.conversations && isConversation(current, channelId))),
+            ),
+        ),
+      ),
     channelGone: channelRefused,
     workspaceGone: workspaceRefused,
     refresh,
@@ -838,6 +1197,10 @@ const makeChannels = Effect.gen(function* () {
     loadPeople,
     addPerson,
     removePerson,
+    startConversation,
+    addConversationPeople,
+    hideConversation,
+    loadConversationCandidates,
   });
 });
 
@@ -854,7 +1217,9 @@ export class Channels extends Context.Service<
     /**
      * The names of the workspace on screen and of its channel `key`, as the
      * lists know them; `undefined` when `key` is not in the workspace on
-     * screen. For `Messages`, which keeps them with an unsent message.
+     * screen. For `Messages`, which keeps them with an unsent message: a
+     * conversation's name is its title after a mark
+     * (`rememberedConversationName`).
      */
     namesOf(
       key: ChannelKey,
@@ -866,6 +1231,21 @@ export class Channels extends Context.Service<
      * the change, so it must not wait for the server; it forks such work.
      */
     follow(follower: Effect.Effect<void>): Effect.Effect<void>;
+    /**
+     * For `Live`: whether a notice about `channelIds` in the account's
+     * workspace means the person's list must load again, because one of
+     * them is not in it (a conversation someone else started, or one
+     * hidden that got a new message), or, with `conversations`, is a
+     * conversation (the list orders them by their newest entry). Always
+     * `false` for a workspace that is not on screen, which loads its list
+     * when it is selected; a channel being viewed counts as listed.
+     */
+    listChangedBy(
+      accountId: string,
+      workspaceId: string,
+      channelIds: ReadonlyArray<string>,
+      options: { readonly conversations: boolean },
+    ): Effect.Effect<boolean>;
     /**
      * The server answered `ChannelNotFound` to a call another service made
      * with `session` on a channel of the workspace on screen: the channel
@@ -947,6 +1327,43 @@ export class Channels extends Context.Service<
       channelId: string,
       userId: string,
     ): Effect.Effect<void>;
+    /**
+     * Starts the conversation of the person and `userIds`, or opens the
+     * one they have (back in their list if they hid it), and selects it.
+     * No one else opens their notes. Needs the server: offline, the notice
+     * says so and nothing is kept for later.
+     */
+    startConversation(
+      accountId: string,
+      workspaceId: string,
+      userIds: ReadonlyArray<string>,
+    ): Effect.Effect<void>;
+    /**
+     * Adds `userIds` to the conversation `channelId`, which makes or opens
+     * the conversation of the larger set, and selects it. With `history`
+     * `null`, only opens that conversation if it exists, else answers
+     * `needs-history-choice` and changes nothing (see
+     * `AddConversationPeopleOutcome`).
+     */
+    addConversationPeople(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      userIds: ReadonlyArray<string>,
+      history: AddConversationPeopleHistory,
+    ): Effect.Effect<AddConversationPeopleOutcome>;
+    /**
+     * Hides a conversation from the person's list until its next message;
+     * the selection moves on. Never their notes; and not while it holds
+     * unsent messages, which the notice asks them to send or delete first.
+     */
+    hideConversation(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+    ): Effect.Effect<void>;
+    /** Loads the people the person may message into the view's `candidates`. */
+    loadConversationCandidates(accountId: string, workspaceId: string): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Channels") {
   static readonly layer = Layer.effect(Channels, makeChannels);

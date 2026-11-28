@@ -43,6 +43,7 @@ const manyMessages = (count: number): MessageEncoded[] =>
       isOwn: false,
       text: `Message number ${index + 1}, with **some** text and \`code\`.`,
       sentAt: new Date(Date.UTC(2026, 9, 1) + index * 60_000).toISOString(),
+      event: null,
     };
   });
 
@@ -101,12 +102,14 @@ describe("Adding a message to the list", () => {
               isInChannel: true,
               isCreator: false,
               memberCount: 3,
+              conversation: null,
             },
           ],
           selectedChannelId: generalId,
           viewedChannel: null,
           people: null,
           browse: null,
+          candidates: null,
         },
       },
       messages: messagesView(manyMessages(loaded)),

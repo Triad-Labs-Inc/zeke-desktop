@@ -1,18 +1,24 @@
-import type { Channel, ChannelMember } from "@zeke/shared";
+import type { ChannelList, ChannelMember, ChannelView, Conversation } from "@zeke/shared";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   addChannel,
+  addConversation,
   adoptViewedChannel,
+  channelNameOf,
   channelOnScreen,
   channelsForView,
   type ChannelsState,
   finishBrowseLoad,
+  finishCandidatesLoad,
   finishLoad,
   finishPeopleLoad,
   followSelection,
+  fromChannelList,
+  isConversation,
   maxRememberedChannels,
   noChannels,
+  placeNameOf,
   rememberChannel,
   rememberChoice,
   removeChannel,
@@ -20,6 +26,7 @@ import {
   selectedChannelId,
   setChannels,
   startBrowseLoad,
+  startCandidatesLoad,
   startLoad,
   startPeopleLoad,
   startViewingChannel,
@@ -33,8 +40,7 @@ const engine = {
   accountChecking: false,
 };
 
-const channel = (name: string, extra: Partial<Channel> = {}): Channel => ({
-  _tag: "Channel",
+const channel = (name: string, extra: Partial<ChannelView> = {}): ChannelView => ({
   id: `id-${name}`,
   name,
   visibility: "public",
@@ -42,6 +48,7 @@ const channel = (name: string, extra: Partial<Channel> = {}): Channel => ({
   isInChannel: true,
   isCreator: false,
   memberCount: 2,
+  conversation: null,
   ...extra,
 });
 
@@ -56,7 +63,10 @@ const person = (userId: string): ChannelMember => ({
 });
 
 /** The state after `engine`'s list loaded with `channels`. */
-const loadedWith = (channels: ReadonlyArray<Channel>, remembered = noChannels([]).remembered) => {
+const loadedWith = (
+  channels: ReadonlyArray<ChannelView>,
+  remembered = noChannels([]).remembered,
+) => {
   const [started, loading] = followSelection(noChannels(remembered), engine, []);
   return finishLoad(loading, started?.load ?? 0, { kind: "loaded", list: channels });
 };
@@ -326,7 +336,7 @@ describe("channelsForView", () => {
 const lounge = channel("lounge", { isInChannel: false, memberCount: 1 });
 
 /** `state` with Browse loaded with `channels`. */
-const browsing = (state: ChannelsState, channels: ReadonlyArray<Channel>) => {
+const browsing = (state: ChannelsState, channels: ReadonlyArray<ChannelView>) => {
   const [started, loading] = startBrowseLoad(state);
   return finishBrowseLoad(loading, started?.load ?? 0, { kind: "loaded", list: channels });
 };
@@ -358,6 +368,7 @@ describe("viewing a channel without joining it", () => {
       isInChannel: false,
       isCreator: false,
       memberCount: 1,
+      conversation: null,
     });
     expect(view?.channels.map((candidate) => candidate.name)).toEqual(["general", "design"]);
     expect(channelOnScreen(state)).toEqual({
@@ -432,5 +443,148 @@ describe("viewing a channel without joining it", () => {
     ]);
     expect(adopted.viewedChannel).toBeNull();
     expect(selectedChannelId(adopted)).toBe("id-lounge");
+  });
+});
+
+/** A conversation of Ada's on the server, with `others` and Ada. */
+const conversationOf = (id: string, others: ReadonlyArray<string>): Conversation => ({
+  _tag: "Conversation",
+  id,
+  people: [
+    { userId: "ada", name: "Ada", image: null, isInWorkspace: true },
+    ...others.map((name) => ({
+      userId: name.toLowerCase(),
+      name,
+      image: null,
+      isInWorkspace: name !== "Linus",
+    })),
+  ],
+  lastEntryAt: null,
+});
+
+const serverList = (): ChannelList => ({
+  _tag: "ChannelList",
+  channels: [
+    { ...channel("general"), _tag: "Channel" },
+    { ...channel("design"), _tag: "Channel" },
+  ],
+  conversations: [
+    conversationOf("id-notes", []),
+    conversationOf("id-grace", ["Grace"]),
+    conversationOf("id-group", ["Grace", "Linus"]),
+  ],
+});
+
+describe("conversations in the list", () => {
+  it("keeps the server's order, channels then conversations, as channels of the list", () => {
+    const list = fromChannelList(serverList(), "ada");
+    expect(list.map((entry) => entry.id)).toEqual([
+      "id-general",
+      "id-design",
+      "id-notes",
+      "id-grace",
+      "id-group",
+    ]);
+    const group = list[4];
+    expect(group).toEqual({
+      id: "id-group",
+      name: "",
+      visibility: "private",
+      isGeneral: false,
+      isInChannel: true,
+      isCreator: false,
+      memberCount: 3,
+      conversation: {
+        people: [
+          { userId: "ada", name: "Ada", isYou: true, isInWorkspace: true },
+          { userId: "grace", name: "Grace", isYou: false, isInWorkspace: true },
+          { userId: "linus", name: "Linus", isYou: false, isInWorkspace: false },
+        ],
+        isNotes: false,
+        lastEntryAt: null,
+      },
+    });
+    expect(list[2]?.conversation?.isNotes).toBe(true);
+    expect(list[0]?.conversation).toBeNull();
+  });
+
+  it("names a conversation by its title, never with a #", () => {
+    const state = loadedWith(fromChannelList(serverList(), "ada"));
+    expect(isConversation(state, "id-group")).toBe(true);
+    expect(isConversation(state, "id-design")).toBe(false);
+    expect(placeNameOf(state, "id-group")).toEqual({
+      kind: "conversation",
+      name: "Grace, Linus",
+    });
+    expect(placeNameOf(state, "id-notes")).toEqual({ kind: "conversation", name: "Ada (you)" });
+    expect(placeNameOf(state, "id-design")).toEqual({ kind: "channel", name: "#design" });
+    expect(channelNameOf(state, "id-grace")).toBe("@Grace");
+    expect(channelNameOf(state, "id-design")).toBe("design");
+    expect(channelNameOf(state, "id-unknown")).toBeUndefined();
+  });
+
+  it("selects a remembered conversation as it does a channel", () => {
+    const state = loadedWith(fromChannelList(serverList(), "ada"), [
+      { accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-grace" },
+    ]);
+    expect(selectedChannelId(state)).toBe("id-grace");
+    const [, hidden] = removeChannel(state, "id-grace");
+    expect(selectedChannelId(hidden)).toBe("id-general");
+  });
+
+  it("places a conversation just opened after the notes, and the notes first", () => {
+    const state = loadedWith(fromChannelList(serverList(), "ada"));
+    const [opened] = fromChannelList(
+      { _tag: "ChannelList", channels: [], conversations: [conversationOf("id-new", ["Alan"])] },
+      "ada",
+    );
+    const withNew = addConversation(state, opened ?? channel("never"));
+    expect(withNew.channels.map((entry) => entry.id)).toEqual([
+      "id-general",
+      "id-design",
+      "id-notes",
+      "id-new",
+      "id-grace",
+      "id-group",
+    ]);
+    const reopened = addConversation(withNew, withNew.channels[5] ?? channel("never"));
+    expect(reopened.channels.map((entry) => entry.id).slice(2)).toEqual([
+      "id-notes",
+      "id-group",
+      "id-new",
+      "id-grace",
+    ]);
+    // A channel created meanwhile still goes among the channels.
+    const created = addChannel(reopened, channel("alpha"));
+    expect(created.channels.map((entry) => entry.id).slice(0, 3)).toEqual([
+      "id-general",
+      "id-alpha",
+      "id-design",
+    ]);
+    expect(created.channels.at(-1)?.id).toBe("id-grace");
+  });
+
+  it("loads the people to message, keeping only the latest load", () => {
+    const state = loadedWith([channel("general")]);
+    const [first, loading] = startCandidatesLoad(state);
+    const [second, again] = startCandidatesLoad(loading);
+    const candidate = {
+      _tag: "ConversationCandidate" as const,
+      userId: "grace",
+      name: "Grace",
+      email: "grace@test.invalid",
+      image: null,
+      role: "member" as const,
+    };
+    const late = finishCandidatesLoad(again, first?.load ?? 0, { kind: "loaded", list: [] });
+    expect(late).toBe(again);
+    const loaded = finishCandidatesLoad(again, second?.load ?? 0, {
+      kind: "loaded",
+      list: [candidate],
+    });
+    expect(channelsForView(loaded)?.candidates).toEqual({
+      status: "loaded",
+      people: [{ userId: "grace", name: "Grace", email: "grace@test.invalid", role: "member" }],
+    });
   });
 });

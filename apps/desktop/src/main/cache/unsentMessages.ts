@@ -39,8 +39,13 @@ export type UnsentStatus = "waiting" | "not-sent";
  *   channel again, which says why it did not go.
  * - `not-done`: the app could not send it: the server kept giving answers
  *   the app does not expect, or the app could not build the request.
+ * - `person-left`: 403 in a conversation: a one-to-one whose other person
+ *   is no longer in the workspace takes no new message.
+ *
+ * An older app reads a problem it does not know as `not-done`.
  */
-export type UnsentProblem = "not-in-channel" | "invalid" | "gone" | "was-gone" | "not-done";
+export type UnsentProblem =
+  "not-in-channel" | "invalid" | "gone" | "was-gone" | "not-done" | "person-left";
 
 export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "not-in-channel",
@@ -48,6 +53,7 @@ export const unsentProblems: ReadonlyArray<UnsentProblem> = [
   "gone",
   "was-gone",
   "not-done",
+  "person-left",
 ];
 
 /** One message of the queue, of the account `accountId`. */

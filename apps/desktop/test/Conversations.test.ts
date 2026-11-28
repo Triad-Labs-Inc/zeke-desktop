@@ -1,0 +1,837 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  type ChannelsView,
+  type ChannelView,
+  conversationTitle,
+  type MessagesViewEncoded,
+  type WorkspacesView,
+} from "@zeke/shared";
+import { Effect, Logger } from "effect";
+import { TestClock } from "effect/testing";
+import { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
+import { Channels, notices } from "../src/main/channels/Channels.ts";
+import type { Members } from "../src/main/members/Members.ts";
+import { Messages } from "../src/main/messages/Messages.ts";
+import { firstSendRetryPause, goneNotice } from "../src/main/messages/sendQueue.ts";
+import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import {
+  ada,
+  grace,
+  makeWorld,
+  sealForTest,
+  settle,
+  type TestUser,
+  type TestWorld,
+  waitForView,
+} from "./accountsFakes.ts";
+import {
+  conversationSentences,
+  installChannelRoutes,
+  makeChannelsWorld,
+  waitForChannels,
+} from "./channelsFakes.ts";
+import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
+import {
+  installMessageRoutes,
+  makeMessagesWorld,
+  messagesLayer,
+  waitForMessages,
+} from "./messagesFakes.ts";
+import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
+
+/**
+ * Conversations (direct messages) in the main process, with the fake
+ * server's conversation routes: the list, starting one, adding people,
+ * hiding, and their messages, sent and queued as a channel's are.
+ */
+
+const alan: TestUser = {
+  id: "alanUserId000000000000000000000t",
+  name: "Alan",
+  email: "alan@test.invalid",
+};
+
+const linus: TestUser = {
+  id: "linusUserId0000000000000000000l",
+  name: "Linus",
+  email: "linus@test.invalid",
+};
+
+type Services = Messages | Channels | Members | Workspaces | Accounts | Cache;
+
+/**
+ * Ada, signed in here, owns the Analytical Engine, with Grace and Alan as
+ * members and Linus as a guest in no channel. Grace started a one-to-one
+ * with Ada and wrote in it; the group of Ada, Grace and Alan was started
+ * by Alan and has a message.
+ */
+const adaWorld = () => {
+  const world = makeWorld();
+  installMemberRoutes(world.server);
+  const routes = installChannelRoutes(world.server);
+  const messageRoutes = installMessageRoutes(world.server, routes);
+  const token = world.server.addSession(ada);
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
+  });
+  const engine = world.server.addWorkspace("Analytical Engine", [
+    [ada, "owner"],
+    [grace, "member"],
+    [alan, "member"],
+    [linus, "guest"],
+  ]);
+  const workspace = world.server.workspaces.find((candidate) => candidate.id === engine);
+  if (workspace === undefined) throw new Error("No workspace");
+  const general = routes.generalOf(workspace);
+  const design = routes.addChannel(engine, "design", "public", [ada, grace], grace);
+  messageRoutes.post(general, grace, "Hello from Grace");
+  const withGrace = routes.addConversation(engine, [grace, ada], grace).conversation;
+  messageRoutes.post(withGrace, grace, "Hi Ada");
+  const group = routes.addConversation(engine, [alan, ada, grace], alan).conversation;
+  messageRoutes.post(group, alan, "Hello, both");
+  return { world, routes, messageRoutes, engine, workspace, general, design, withGrace, group };
+};
+
+const noneLoading = (view: WorkspacesView) =>
+  view.accounts.every((account) => account.status !== "loading");
+
+/** Runs `use` with the services over `world`, once start-up has settled. */
+const run = <A, E>(world: TestWorld, use: Effect.Effect<A, E, Services>) =>
+  Effect.gen(function* () {
+    yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
+    yield* waitForWorkspaces(noneLoading);
+    yield* waitForChannels((view) => view.workspace?.status !== "loading");
+    return yield* use;
+  }).pipe(
+    Effect.provide(
+      messagesLayer(
+        world,
+        makeWorkspacesWorld(),
+        makeMembersWorld(),
+        makeChannelsWorld(),
+        makeMessagesWorld(),
+      ),
+    ),
+  );
+
+/** The conversations of the list, as their titles for Ada. */
+const titlesOf = (view: ChannelsView) =>
+  conversationsOf(view).map((channel) =>
+    conversationTitle(channel.conversation?.people ?? [], ada.id),
+  );
+
+const conversationsOf = (view: ChannelsView): ReadonlyArray<ChannelView> =>
+  view.workspace?.channels.filter((channel) => channel.conversation !== null) ?? [];
+
+const selectedOf = (view: ChannelsView) =>
+  view.workspace?.channels.find((channel) => channel.id === view.workspace?.selectedChannelId);
+
+const requestsTo = (world: TestWorld, method: string, path: string) =>
+  world.server.requests.filter(
+    (request) => request.method === method && request.path.split("?")[0] === path,
+  );
+
+const textsOf = (view: MessagesViewEncoded) =>
+  view.channel?.messages.map((message) => message.text);
+
+/** Selects `channelId` and waits until its messages loaded. */
+const open = (engine: string, channelId: string) =>
+  Effect.gen(function* () {
+    yield* (yield* Channels).select(ada.id, engine, channelId);
+    return yield* waitForMessages(
+      (view) => view.channel?.channelId === channelId && view.channel.status === "loaded",
+    );
+  });
+
+describe("Conversations in the list", () => {
+  it.effect("lists them after the channels: notes first, then the newest entry first", () =>
+    Effect.gen(function* () {
+      const { world, group } = adaWorld();
+      const view = yield* run(
+        world,
+        Effect.flatMap(Channels, (channels) => channels.view),
+      );
+      assert.deepStrictEqual(
+        view.workspace?.channels.map((channel) => channel.conversation === null),
+        [true, true, false, false, false],
+      );
+      assert.deepStrictEqual(titlesOf(view), ["Ada (you)", "Alan, Grace", "Grace"]);
+      const listed = conversationsOf(view)[1];
+      assert.strictEqual(listed?.id, group.id);
+      assert.strictEqual(listed?.name, "");
+      assert.strictEqual(listed?.visibility, "private");
+      assert.strictEqual(listed?.memberCount, 3);
+      assert.isTrue(listed?.isInChannel);
+      assert.deepStrictEqual(listed?.conversation?.people, [
+        { userId: alan.id, name: "Alan", isYou: false, isInWorkspace: true },
+        { userId: ada.id, name: "Ada", isYou: true, isInWorkspace: true },
+        { userId: grace.id, name: "Grace", isYou: false, isInWorkspace: true },
+      ]);
+      assert.isTrue(conversationsOf(view)[0]?.conversation?.isNotes);
+      assert.isFalse(listed?.conversation?.isNotes);
+    }),
+  );
+
+  it.effect("shows when a person of a conversation left the workspace, at the next load", () =>
+    Effect.gen(function* () {
+      const { world, workspace } = adaWorld();
+      const view = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          workspace.roles.delete(grace.id);
+          yield* channels.refresh;
+          return yield* channels.view;
+        }),
+      );
+      const withGrace = conversationsOf(view).find(
+        (channel) => conversationTitle(channel.conversation?.people ?? [], ada.id) === "Grace",
+      );
+      assert.isFalse(
+        withGrace?.conversation?.people.find((person) => person.userId === grace.id)?.isInWorkspace,
+      );
+    }),
+  );
+
+  it.effect("sends none of the channel actions for a conversation", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace } = adaWorld();
+      const sent = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          const sentBefore = world.server.requests.length;
+          yield* channels.rename(ada.id, engine, withGrace.id, "renamed");
+          yield* channels.join(ada.id, engine, withGrace.id);
+          yield* channels.leave(ada.id, engine, withGrace.id);
+          yield* channels.addPerson(ada.id, engine, withGrace.id, alan.id);
+          yield* channels.removePerson(ada.id, engine, withGrace.id, grace.id);
+          return world.server.requests.slice(sentBefore);
+        }),
+      );
+      assert.deepStrictEqual(
+        sent.filter((request) => request.path.includes(withGrace.id)),
+        [],
+      );
+    }),
+  );
+});
+
+describe("Starting a conversation", () => {
+  it.effect("starts a new one, selects it and remembers it", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      const channelsWorld = makeChannelsWorld();
+      const view = yield* Effect.gen(function* () {
+        yield* waitForView((current) =>
+          current.accounts.every((account) => account.status !== "checking"),
+        );
+        yield* waitForChannels((current) => current.workspace?.status === "loaded");
+        const channels = yield* Channels;
+        yield* channels.startConversation(ada.id, engine, [alan.id]);
+        return yield* channels.view;
+      }).pipe(
+        Effect.provide(
+          messagesLayer(
+            world,
+            makeWorkspacesWorld(),
+            makeMembersWorld(),
+            channelsWorld,
+            makeMessagesWorld(),
+          ),
+        ),
+      );
+      assert.isNull(view.notice);
+      const selected = selectedOf(view);
+      assert.deepStrictEqual(
+        conversationTitle(selected?.conversation?.people ?? [], ada.id),
+        "Alan",
+      );
+      assert.strictEqual(
+        requestsTo(world, "POST", `/api/workspaces/${engine}/conversations`).length,
+        1,
+      );
+      assert.include(channelsWorld.selection.contents ?? "", selected?.id ?? "-");
+      // An empty one shows right after the notes, for whoever opened it.
+      assert.deepStrictEqual(titlesOf(view), ["Ada (you)", "Alan", "Alan, Grace", "Grace"]);
+    }),
+  );
+
+  it.effect("opens one the people have, back in the list after it was hidden", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace } = adaWorld();
+      const view = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          yield* channels.hideConversation(ada.id, engine, withGrace.id);
+          assert.notInclude(titlesOf(yield* channels.view), "Grace");
+          yield* channels.startConversation(ada.id, engine, [grace.id]);
+          return yield* channels.view;
+        }),
+      );
+      assert.strictEqual(view.workspace?.selectedChannelId, withGrace.id);
+      assert.include(titlesOf(view), "Grace");
+    }),
+  );
+
+  it.effect("opens the person's notes with no one else", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      const view = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          yield* channels.startConversation(ada.id, engine, []);
+          return yield* channels.view;
+        }),
+      );
+      assert.isTrue(selectedOf(view)?.conversation?.isNotes);
+      assert.strictEqual(conversationsOf(view).filter((c) => c.conversation?.isNotes).length, 1);
+    }),
+  );
+
+  it.effect("shows the server's sentence when the rules refuse it, and changes nothing", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      const [before, after] = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          const first = yield* channels.view;
+          // Linus is a guest in no channel Ada is in.
+          yield* channels.startConversation(ada.id, engine, [linus.id]);
+          return [first, yield* channels.view] as const;
+        }),
+      );
+      assert.strictEqual(after.notice, conversationSentences.notAllowed);
+      assert.deepStrictEqual(titlesOf(after), titlesOf(before));
+      assert.strictEqual(after.workspace?.selectedChannelId, before.workspace?.selectedChannelId);
+    }),
+  );
+
+  it.effect("says plainly that it needs a connection, offline, and keeps nothing for later", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      const view = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          world.server.mode = "down";
+          yield* channels.startConversation(ada.id, engine, [alan.id]);
+          const offline = yield* channels.view;
+          world.server.mode = "up";
+          yield* channels.refresh;
+          assert.notInclude(titlesOf(yield* channels.view), "Alan");
+          return offline;
+        }),
+      );
+      assert.strictEqual(view.notice, notices.startNeedsConnection);
+      assert.strictEqual(
+        notices.startNeedsConnection,
+        "Starting a conversation needs a connection. Try again when you are back online.",
+      );
+    }),
+  );
+
+  it.effect("says the same when the account could not be confirmed again", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      const view = yield* run(
+        world,
+        Effect.gen(function* () {
+          world.server.mode = "down";
+          yield* (yield* Accounts).checkAccounts;
+          yield* waitForView((current) => current.accounts[0]?.status === "unreachable");
+          const channels = yield* Channels;
+          yield* channels.startConversation(ada.id, engine, [alan.id]);
+          return yield* channels.view;
+        }),
+      );
+      assert.strictEqual(view.notice, notices.startNeedsConnection);
+      assert.strictEqual(
+        requestsTo(world, "POST", `/api/workspaces/${engine}/conversations`).length,
+        0,
+      );
+    }),
+  );
+});
+
+describe("Adding people to a conversation", () => {
+  it.effect(
+    "opens the conversation of the larger set when it exists, back in a list that hid it",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, withGrace, group } = adaWorld();
+        const [outcome, view] = yield* run(
+          world,
+          Effect.gen(function* () {
+            const channels = yield* Channels;
+            yield* channels.hideConversation(ada.id, engine, group.id);
+            yield* channels.select(ada.id, engine, withGrace.id);
+            const asked = yield* channels.addConversationPeople(
+              ada.id,
+              engine,
+              withGrace.id,
+              [alan.id],
+              null,
+            );
+            return [asked, yield* channels.view] as const;
+          }),
+        );
+        assert.strictEqual(outcome, "opened");
+        assert.strictEqual(view.workspace?.selectedChannelId, group.id);
+        assert.strictEqual(
+          conversationTitle(selectedOf(view)?.conversation?.people ?? [], ada.id),
+          "Alan, Grace",
+        );
+        // Found, then opened through the start route; nothing was added.
+        const conversations = `/api/workspaces/${engine}/conversations`;
+        assert.strictEqual(requestsTo(world, "POST", `${conversations}/find`).length, 1);
+        assert.strictEqual(requestsTo(world, "POST", conversations).length, 1);
+        assert.strictEqual(
+          requestsTo(world, "POST", `${conversations}/${withGrace.id}/people`).length,
+          0,
+        );
+      }),
+  );
+
+  it.effect("answers needs-history-choice and changes nothing for a new set of people", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace, workspace, routes } = adaWorld();
+      // Linus shares a channel with both now, so the rules allow him.
+      const shared = routes.addChannel(engine, "shared", "private", [ada, grace, linus], ada);
+      const [outcome, view] = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          yield* channels.select(ada.id, engine, withGrace.id);
+          const asked = yield* channels.addConversationPeople(
+            ada.id,
+            engine,
+            withGrace.id,
+            [linus.id],
+            null,
+          );
+          return [asked, yield* channels.view] as const;
+        }),
+      );
+      assert.strictEqual(outcome, "needs-history-choice");
+      assert.strictEqual(view.workspace?.selectedChannelId, withGrace.id);
+      assert.strictEqual(
+        requestsTo(world, "POST", `/api/workspaces/${engine}/conversations/${withGrace.id}/people`)
+          .length,
+        0,
+      );
+      assert.isTrue(shared.members.has(linus.id));
+      assert.isTrue(workspace.roles.has(linus.id));
+    }),
+  );
+
+  it.effect("shares the history when asked, and opens the new conversation", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace, routes } = adaWorld();
+      routes.addChannel(engine, "shared", "private", [ada, grace, linus], ada);
+      const [outcome, view, messagesView] = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          yield* open(engine, withGrace.id);
+          const added = yield* channels.addConversationPeople(
+            ada.id,
+            engine,
+            withGrace.id,
+            [linus.id],
+            "shared",
+          );
+          const channelsView = yield* channels.view;
+          const shown = yield* waitForMessages(
+            (current) =>
+              current.channel?.channelId === channelsView.workspace?.selectedChannelId &&
+              current.channel?.status === "loaded",
+          );
+          return [added, channelsView, shown] as const;
+        }),
+      );
+      assert.strictEqual(outcome, "opened");
+      assert.strictEqual(
+        conversationTitle(selectedOf(view)?.conversation?.people ?? [], ada.id),
+        "Grace, Linus",
+      );
+      assert.deepStrictEqual(
+        messagesView.channel?.messages.map((message) => [message.text, message.event]),
+        [
+          ["Hi Ada", null],
+          ["", { people: [{ userId: linus.id, name: "Linus" }], sharedHistory: true }],
+        ],
+      );
+      // The history line is Ada's own entry.
+      assert.isTrue(messagesView.channel?.messages[1]?.isOwn);
+    }),
+  );
+
+  it.effect("starts without the history when asked, with only the history line", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace, routes } = adaWorld();
+      routes.addChannel(engine, "shared", "private", [ada, grace, linus], ada);
+      const messagesView = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          yield* open(engine, withGrace.id);
+          const added = yield* channels.addConversationPeople(
+            ada.id,
+            engine,
+            withGrace.id,
+            [linus.id],
+            "none",
+          );
+          assert.strictEqual(added, "opened");
+          const selected = (yield* channels.view).workspace?.selectedChannelId;
+          return yield* waitForMessages(
+            (current) =>
+              current.channel?.channelId === selected && current.channel?.status === "loaded",
+          );
+        }),
+      );
+      assert.deepStrictEqual(
+        messagesView.channel?.messages.map((message) => message.event?.sharedHistory),
+        [false],
+      );
+    }),
+  );
+
+  it.effect("answers refused with the server's sentence for people who may not converse", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace } = adaWorld();
+      const [outcome, view] = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          yield* channels.select(ada.id, engine, withGrace.id);
+          const added = yield* channels.addConversationPeople(
+            ada.id,
+            engine,
+            withGrace.id,
+            [linus.id],
+            null,
+          );
+          return [added, yield* channels.view] as const;
+        }),
+      );
+      assert.strictEqual(outcome, "refused");
+      assert.strictEqual(view.notice, conversationSentences.notAllowed);
+      assert.strictEqual(view.workspace?.selectedChannelId, withGrace.id);
+    }),
+  );
+
+  it.effect("does nothing for the notes, a channel, or a conversation not on screen", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = adaWorld();
+      const outcomes = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          const notes = conversationsOf(yield* channels.view)[0]?.id ?? "";
+          return [
+            yield* channels.addConversationPeople(ada.id, engine, notes, [grace.id], null),
+            yield* channels.addConversationPeople(ada.id, engine, design.id, [alan.id], null),
+            yield* channels.addConversationPeople(ada.id, "other", design.id, [alan.id], null),
+          ];
+        }),
+      );
+      assert.deepStrictEqual(outcomes, ["not-on-screen", "not-on-screen", "not-on-screen"]);
+      assert.deepStrictEqual(
+        world.server.requests.filter((request) => request.path.includes("/conversations")),
+        [],
+      );
+    }),
+  );
+});
+
+describe("Hiding a conversation", () => {
+  it.effect("takes it out of the list and moves the selection on, with no notice", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace, general } = adaWorld();
+      const view = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          yield* channels.select(ada.id, engine, withGrace.id);
+          yield* channels.hideConversation(ada.id, engine, withGrace.id);
+          return yield* channels.view;
+        }),
+      );
+      assert.isNull(view.notice);
+      assert.deepStrictEqual(titlesOf(view), ["Ada (you)", "Alan, Grace"]);
+      assert.strictEqual(view.workspace?.selectedChannelId, general.id);
+      assert.strictEqual(
+        requestsTo(world, "POST", `/api/workspaces/${engine}/conversations/${withGrace.id}/hide`)
+          .length,
+        1,
+      );
+    }),
+  );
+
+  it.effect("follows a hide on another computer, and its next message brings it back", () =>
+    Effect.gen(function* () {
+      const { world, withGrace, messageRoutes } = adaWorld();
+      const [hidden, back] = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          // Hidden on Ada's other computer: the room says `ChannelsChanged`,
+          // which `Live` turns into a refresh.
+          withGrace.hiddenAfter.set(ada.id, 1);
+          yield* channels.refresh;
+          const first = yield* channels.view;
+          messageRoutes.post(withGrace, grace, "Still there?");
+          yield* channels.refresh;
+          return [first, yield* channels.view] as const;
+        }),
+      );
+      assert.notInclude(titlesOf(hidden), "Grace");
+      // Now the newest entry of all.
+      assert.deepStrictEqual(titlesOf(back), ["Ada (you)", "Grace", "Alan, Grace"]);
+    }),
+  );
+
+  it.effect("waits while the conversation holds unsent messages, and says why", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace } = adaWorld();
+      const view = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          const messages = yield* Messages;
+          yield* open(engine, withGrace.id);
+          world.server.mode = "down";
+          yield* messages.send(ada.id, engine, withGrace.id, "Waiting here");
+          world.server.mode = "up";
+          yield* channels.hideConversation(ada.id, engine, withGrace.id);
+          return yield* channels.view;
+        }),
+      );
+      assert.strictEqual(view.notice, notices.sendOrDeleteFirst);
+      assert.include(titlesOf(view), "Grace");
+      assert.strictEqual(
+        requestsTo(world, "POST", `/api/workspaces/${engine}/conversations/${withGrace.id}/hide`)
+          .length,
+        0,
+      );
+    }),
+  );
+
+  it.effect("never hides the notes", () =>
+    Effect.gen(function* () {
+      const { world, engine } = adaWorld();
+      const view = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          const notes = conversationsOf(yield* channels.view)[0]?.id ?? "";
+          yield* channels.hideConversation(ada.id, engine, notes);
+          return yield* channels.view;
+        }),
+      );
+      assert.include(titlesOf(view), "Ada (you)");
+      assert.deepStrictEqual(
+        world.server.requests.filter((request) => request.path.endsWith("/hide")),
+        [],
+      );
+    }),
+  );
+});
+
+describe("The people to message", () => {
+  it.effect("loads them into the view, by name, without the person", () =>
+    Effect.gen(function* () {
+      const { world, engine, routes } = adaWorld();
+      routes.addChannel(engine, "shared", "private", [ada, linus], ada);
+      const view = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          assert.isNull((yield* channels.view).workspace?.candidates);
+          yield* channels.loadConversationCandidates(ada.id, engine);
+          return yield* channels.view;
+        }),
+      );
+      assert.deepStrictEqual(view.workspace?.candidates, {
+        status: "loaded",
+        people: [
+          { userId: alan.id, name: "Alan", email: alan.email, role: "member" },
+          { userId: grace.id, name: "Grace", email: grace.email, role: "member" },
+          { userId: linus.id, name: "Linus", email: linus.email, role: "guest" },
+        ],
+      });
+    }),
+  );
+});
+
+describe("Messages in a conversation", () => {
+  it.effect("sends one written offline once the connection returns, as in a channel", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace, messageRoutes } = adaWorld();
+      const [waiting, sent] = yield* run(
+        world,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          yield* open(engine, withGrace.id);
+          world.server.mode = "down";
+          yield* messages.send(ada.id, engine, withGrace.id, "Written offline");
+          const offline = yield* waitForMessages(
+            (view) => view.channel?.sendQueueStatus === "offline",
+          );
+          world.server.mode = "up";
+          yield* TestClock.adjust(firstSendRetryPause);
+          return [
+            offline,
+            yield* waitForMessages((view) => view.channel?.unsent.length === 0),
+          ] as const;
+        }),
+      );
+      assert.deepStrictEqual(
+        waiting.channel?.unsent.map((row) => [row.text, row.status]),
+        [["Written offline", "waiting"]],
+      );
+      assert.deepStrictEqual(textsOf(sent), ["Hi Ada", "Written offline"]);
+      assert.strictEqual(messageRoutes.messagesOf(withGrace.id).at(-1)?.author?.id, ada.id);
+    }),
+  );
+
+  it.effect("keeps a message Not sent, with the server's reason, when the other person left", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace, workspace } = adaWorld();
+      const view = yield* run(
+        world,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          yield* open(engine, withGrace.id);
+          workspace.roles.delete(grace.id);
+          yield* messages.send(ada.id, engine, withGrace.id, "Are you there?");
+          return yield* waitForMessages(
+            (current) => current.channel?.unsent[0]?.status === "not-sent",
+          );
+        }),
+      );
+      assert.deepStrictEqual(
+        view.channel?.unsent.map((row) => [row.text, row.problem, row.canDelete]),
+        [["Are you there?", conversationSentences.personLeft, true]],
+      );
+    }),
+  );
+
+  it.effect(
+    "keeps it as gone, named by its title, when the conversation is gone for the person",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, withGrace, general } = adaWorld();
+        const [messagesView, channelsView] = yield* run(
+          world,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            yield* open(engine, withGrace.id);
+            world.server.mode = "down";
+            yield* messages.send(ada.id, engine, withGrace.id, "Lost one");
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+            withGrace.members.delete(ada.id);
+            world.server.mode = "up";
+            yield* TestClock.adjust(firstSendRetryPause);
+            const gone = yield* waitForMessages((view) => view.goneUnsent.length === 1);
+            return [gone, yield* (yield* Channels).view] as const;
+          }),
+        );
+        assert.strictEqual(messagesView.notice, goneNotice(1, "channel", "@Grace"));
+        assert.strictEqual(
+          messagesView.notice,
+          "1 message you wrote in the conversation with Grace was not sent.",
+        );
+        assert.deepStrictEqual(
+          messagesView.goneUnsent.map((row) => [row.text, row.channelName]),
+          [["Lost one", "@Grace"]],
+        );
+        assert.strictEqual(channelsView.workspace?.selectedChannelId, general.id);
+      }),
+  );
+
+  it.effect("marks its unsent messages gone when a list leaves it out, and back when listed", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace, messageRoutes } = adaWorld();
+      const [gone, back] = yield* run(
+        world,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          const channels = yield* Channels;
+          yield* open(engine, withGrace.id);
+          world.server.mode = "down";
+          yield* messages.send(ada.id, engine, withGrace.id, "Kept for later");
+          yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+          world.server.mode = "up";
+          // Hidden on another computer meanwhile, but only after this
+          // message was queued, so it can only be marked gone.
+          withGrace.hiddenAfter.set(ada.id, 1);
+          // Sends keep waiting meanwhile (the server says it is busy), so
+          // only the list decides.
+          const answering = world.server.answer;
+          world.server.answer = async (input, init) =>
+            init?.method === "POST" ? new Response(null, { status: 503 }) : answering(input, init);
+          yield* channels.refresh;
+          const first = yield* waitForMessages((view) => view.goneUnsent.length === 1);
+          messageRoutes.post(withGrace, grace, "Back again");
+          yield* channels.refresh;
+          const again = yield* waitForMessages((view) => view.goneUnsent.length === 0);
+          world.server.answer = answering;
+          return [first, again] as const;
+        }),
+      );
+      assert.deepStrictEqual(
+        gone.goneUnsent.map((row) => [row.text, row.channelName]),
+        [["Kept for later", "@Grace"]],
+      );
+      assert.deepStrictEqual(
+        back.unsentCounts.map((count) => [count.channelId, count.notSent, count.gone]),
+        [[withGrace.id, 1, 0]],
+      );
+    }),
+  );
+
+  it.effect("never logs a message's text or a person's name", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace, routes } = adaWorld();
+      routes.addChannel(engine, "shared", "private", [ada, grace, linus], ada);
+      const secret = "zq-distinctive-conversation-text-55121";
+      const logLines: Array<string> = [];
+      const collectLogs = Logger.make((options) => {
+        logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
+      });
+      yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          const messages = yield* Messages;
+          yield* open(engine, withGrace.id);
+          yield* messages.send(ada.id, engine, withGrace.id, `Ada wrote ${secret}`);
+          world.server.mode = "down";
+          yield* messages.send(ada.id, engine, withGrace.id, `Offline ${secret}`);
+          yield* channels.startConversation(ada.id, engine, [alan.id]);
+          world.server.mode = "up";
+          yield* channels.startConversation(ada.id, engine, [linus.id]);
+          yield* channels.addConversationPeople(ada.id, engine, withGrace.id, [linus.id], null);
+          yield* channels.hideConversation(ada.id, engine, withGrace.id);
+          yield* channels.rename(ada.id, engine, withGrace.id, "nope");
+          for (let index = 0; index < 10; index += 1) yield* settle;
+        }),
+      ).pipe(Effect.provide(Logger.layer([collectLogs])));
+      assert.isAbove(logLines.length, 0);
+      for (const line of logLines) {
+        assert.notInclude(line, secret);
+        for (const name of ["Grace", "Linus", "Alan"]) {
+          assert.notInclude(line, name);
+        }
+      }
+    }),
+  );
+});

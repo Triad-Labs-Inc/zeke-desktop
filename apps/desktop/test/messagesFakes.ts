@@ -1,5 +1,6 @@
 import {
   canPostInChannel,
+  canPostInConversation,
   canReadChannel,
   type MessagesViewEncoded,
   refusalStatuses,
@@ -22,6 +23,7 @@ import {
 import {
   type ChannelsWorld,
   channelsLayer,
+  conversationSentences,
   type FakeChannel,
   type installChannelRoutes,
 } from "./channelsFakes.ts";
@@ -35,7 +37,10 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * channel check (`canReadChannel`), the body or query (`before`, `after`
  * and `limit`), then the posting rule (`canPostInChannel`); and
  * `GET …/channel-sequences`, the latest sequence of each channel the
- * person is in. Also a stand-in for the messages' window.
+ * person is in, and the conversations in their list. Adding people to a
+ * conversation writes its history lines here, and copies its history
+ * keeping each `clientMessageId`, as the server does. Also a stand-in for
+ * the messages' window.
  */
 
 /** A message on the fake server. */
@@ -48,6 +53,11 @@ export interface FakeMessage {
   readonly author: TestUser | null;
   readonly text: string;
   readonly createdAt: string;
+  /** What a history line says; `null` for a written message. */
+  readonly event: {
+    readonly people: ReadonlyArray<TestUser>;
+    readonly sharedHistory: boolean;
+  } | null;
 }
 
 const decodeSend = Schema.decodeUnknownOption(Schema.fromJsonString(SendMessageRequest));
@@ -64,7 +74,14 @@ const messageJson = (message: FakeMessage) => ({
       : { _tag: "Person", userId: message.author.id, name: message.author.name, image: null },
   text: message.text,
   createdAt: message.createdAt,
-  event: null,
+  event:
+    message.event === null
+      ? null
+      : {
+          _tag: "PeopleAdded",
+          people: message.event.people.map((person) => ({ userId: person.id, name: person.name })),
+          sharedHistory: message.event.sharedHistory,
+        },
 });
 
 /** A whole number written plainly, as the real server reads a query value. */
@@ -80,6 +97,8 @@ export const installMessageRoutes = (
   routes: ReturnType<typeof installChannelRoutes>,
 ) => {
   const messages: Array<FakeMessage> = [];
+  /** When each channel's newest message was saved, on the channel routes' clock. */
+  const postedAt = new Map<string, number>();
 
   const messagesOf = (channelId: string) =>
     messages.filter((message) => message.channelId === channelId);
@@ -92,6 +111,7 @@ export const installMessageRoutes = (
     author: TestUser | null,
     text: string,
     clientMessageId: string = crypto.randomUUID(),
+    event: FakeMessage["event"] = null,
   ) => {
     const sequence = latestOf(channel.id) + 1;
     const message: FakeMessage = {
@@ -102,9 +122,26 @@ export const installMessageRoutes = (
       author,
       text,
       createdAt: new Date(Date.UTC(2026, 10, 27, 12, 0, sequence)).toISOString(),
+      event,
     };
     messages.push(message);
+    postedAt.set(channel.id, routes.hooks.tick());
     return message;
+  };
+
+  routes.hooks.latestOf = latestOf;
+  routes.hooks.lastEntryAtOf = (channelId) => messagesOf(channelId).at(-1)?.createdAt ?? null;
+  routes.hooks.newestPostOf = (channelId) => postedAt.get(channelId) ?? -1;
+  routes.hooks.peopleAdded = ({ from, to, actor, added, history }) => {
+    if (history === "shared") {
+      // Copied with new ids, keeping each `clientMessageId`.
+      for (const message of messagesOf(from.id)) {
+        post(to, message.author, message.text, message.clientMessageId, message.event);
+      }
+    }
+    const line = { people: added, sharedHistory: history === "shared" };
+    post(to, actor, "", crypto.randomUUID(), line);
+    post(from, actor, "", crypto.randomUUID(), line);
   };
 
   /** Saves `count` messages by `author`, numbered in their text. */
@@ -144,8 +181,8 @@ export const installMessageRoutes = (
     if (method !== "GET") return new Response("Not found", { status: 404 });
     return json(200, {
       _tag: "ChannelSequences",
-      channels: routes.channels
-        .filter((channel) => channel.workspaceId === workspace.id && channel.members.has(user.id))
+      channels: routes
+        .listedFor(workspace, user.id)
         .map((channel) => ({ channelId: channel.id, latestSequence: latestOf(channel.id) })),
     });
   };
@@ -234,6 +271,19 @@ export const installMessageRoutes = (
     }
     if (!canPostInChannel({ isInChannel })) {
       return json(403, { _tag: "WorkspaceActionNotAllowed", message: "No." });
+    }
+    if (
+      channel.kind === "conversation" &&
+      !canPostInConversation({
+        people: channel.people.map((person) => ({
+          isInWorkspace: isActiveMember(workspace, person.id),
+        })),
+      })
+    ) {
+      return json(403, {
+        _tag: "WorkspaceActionNotAllowed",
+        message: conversationSentences.personLeft,
+      });
     }
     const saved =
       messagesOf(channel.id).find(

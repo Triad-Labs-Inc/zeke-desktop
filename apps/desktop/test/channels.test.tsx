@@ -59,6 +59,7 @@ const channel = (
   isInChannel: true,
   isCreator: false,
   memberCount: 3,
+  conversation: null,
   ...extra,
 });
 
@@ -82,6 +83,7 @@ const channelsView = (
     viewedChannel: null,
     people: null,
     browse: null,
+    candidates: null,
     ...extra,
   },
   notice,

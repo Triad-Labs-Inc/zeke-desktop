@@ -15,6 +15,24 @@ const workspace: NonNullable<ChannelsViewEncoded["workspace"]> = {
       isInChannel: true,
       isCreator: false,
       memberCount: 3,
+      conversation: null,
+    },
+    {
+      id: "20000000-0000-4000-8000-000000000009",
+      name: "",
+      visibility: "private",
+      isGeneral: false,
+      isInChannel: true,
+      isCreator: false,
+      memberCount: 2,
+      conversation: {
+        people: [
+          { userId: "ada", name: "Ada", isYou: true, isInWorkspace: true },
+          { userId: "grace", name: "Grace", isYou: false, isInWorkspace: false },
+        ],
+        isNotes: false,
+        lastEntryAt: "2026-11-28T09:30:00.000Z",
+      },
     },
   ],
   selectedChannelId: "20000000-0000-4000-8000-000000000001",
@@ -34,6 +52,10 @@ const workspace: NonNullable<ChannelsViewEncoded["workspace"]> = {
     ],
   },
   browse: null,
+  candidates: {
+    status: "loaded",
+    people: [{ userId: "grace", name: "Grace", email: "grace@test.invalid", role: "member" }],
+  },
 };
 
 const view: ChannelsViewEncoded = { _tag: "ChannelsView", workspace, notice: null };

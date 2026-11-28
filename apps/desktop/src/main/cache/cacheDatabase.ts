@@ -1,4 +1,4 @@
-import { Channel, Message, WorkspaceView } from "@zeke/shared";
+import { ChannelView, ConversationView, Message, MessageEvent, WorkspaceView } from "@zeke/shared";
 import { DateTime, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
@@ -14,9 +14,11 @@ import { type UnsentMessage, unsentProblems } from "./unsentMessages.ts";
  * so nothing here logs.
  *
  * What the file holds is what the server last answered this account: its
- * workspaces, the channels it is in in each, one run of messages per
- * channel (see `messageRuns.ts`), and the names of the messages' authors.
- * No token ever enters it.
+ * workspaces, the channels it is in in each (its conversations among them:
+ * a row whose `conversation` column holds the conversation's people), one
+ * run of messages per channel (see `messageRuns.ts`, a history line with
+ * its `event`), and the names of the messages' authors. No token ever
+ * enters it.
  *
  * Runs: each channel row names its current run (`run_id`, a random id),
  * and every message row belongs to one run. Reads go through the channel's
@@ -43,7 +45,7 @@ import { type UnsentMessage, unsentProblems } from "./unsentMessages.ts";
  * every change to the tables, and add the step that brings the layout
  * before it up to date to {@link migrations}.
  */
-export const cacheLayoutVersion = 3;
+export const cacheLayoutVersion = 4;
 
 /**
  * The step from each layout to the next: `migrations[n]` turns layout `n`
@@ -141,6 +143,19 @@ const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     database.exec(`
       ALTER TABLE unsent_messages ADD COLUMN workspace_name TEXT NOT NULL DEFAULT '';
       ALTER TABLE unsent_messages ADD COLUMN channel_name TEXT NOT NULL DEFAULT '';
+    `);
+  },
+  (database) => {
+    // Conversations (direct messages) are channel rows: `conversation`
+    // holds a conversation's people and newest entry as the JSON of
+    // `ConversationView`, and is NULL for a channel. A history line keeps
+    // what it says in `event`, the JSON of `MessageEvent`, NULL for a
+    // written message. Rows from layout 3 are channels and written
+    // messages (an app of that layout kept no conversation), so NULL is
+    // right for every one of them. The send queue is not touched.
+    database.exec(`
+      ALTER TABLE channels ADD COLUMN conversation TEXT;
+      ALTER TABLE messages ADD COLUMN event TEXT;
     `);
   },
 ];
@@ -247,8 +262,29 @@ const unusableOnFailure =
   };
 
 const decodeWorkspaces = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(WorkspaceView)));
-const decodeChannels = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(Channel)));
+const decodeChannels = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(ChannelView)));
 const decodeMessages = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(Message)));
+const encodeConversation = Schema.encodeSync(ConversationView);
+const encodeEvent = Schema.encodeSync(MessageEvent);
+
+/**
+ * A JSON column's value as it was written: `null` stays `null`, and text
+ * that is not JSON makes the file unusable (the error would quote it). The
+ * decoder of the row checks its shape.
+ */
+const jsonColumn = (value: SQLOutputValue | undefined): unknown => {
+  if (value === null) {
+    return null;
+  }
+  if (typeof value !== "string") {
+    throw new CacheFileUnusable("unexpected-value");
+  }
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new CacheFileUnusable("unexpected-value");
+  }
+};
 
 /**
  * Runs `work` in one transaction: all of it is written, or none. Always
@@ -321,9 +357,7 @@ const toMessages = (channelId: string, rows: ReadonlyArray<Row>) =>
             { _tag: "Person", userId: row["author_id"], name: row["author_name"], image: null },
       text: row["text"],
       createdAt: row["created_at"],
-      // The cache keeps written messages only, for now: a history line
-      // reads as an empty message until the cache stores its event.
-      event: null,
+      event: jsonColumn(row["event"]),
     })),
   );
 
@@ -595,7 +629,8 @@ const makeCacheDatabase = (database: DatabaseSync) => {
 
     channels: database.prepare(
       `SELECT channel_id AS id, name, visibility, is_general AS isGeneral,
-         is_in_channel AS isInChannel, is_creator AS isCreator, member_count AS memberCount
+         is_in_channel AS isInChannel, is_creator AS isCreator, member_count AS memberCount,
+         conversation
        FROM channels WHERE workspace_id = ? ORDER BY position`,
     ),
     runsOf: database.prepare(
@@ -613,12 +648,13 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     // a row filed under another (a channel belongs to one workspace).
     saveChannel: database.prepare(
       `INSERT INTO channels (channel_id, workspace_id, position, name, visibility, is_general,
-         is_in_channel, is_creator, member_count, run_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         is_in_channel, is_creator, member_count, run_id, conversation)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (channel_id) DO UPDATE SET
          position = excluded.position, name = excluded.name, visibility = excluded.visibility,
          is_general = excluded.is_general, is_in_channel = excluded.is_in_channel,
-         is_creator = excluded.is_creator, member_count = excluded.member_count
+         is_creator = excluded.is_creator, member_count = excluded.member_count,
+         conversation = excluded.conversation
        WHERE channels.workspace_id = excluded.workspace_id`,
     ),
     setRun: database.prepare("UPDATE channels SET run_id = ? WHERE channel_id = ?"),
@@ -633,20 +669,20 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     ),
     newestMessages: database.prepare(
       `SELECT m.sequence, m.message_id, m.client_message_id, m.author_id, a.name AS author_name,
-         m.text, m.created_at
+         m.text, m.created_at, m.event
        FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id
        WHERE m.run_id = ? ORDER BY m.sequence DESC LIMIT ?`,
     ),
     messagesBefore: database.prepare(
       `SELECT m.sequence, m.message_id, m.client_message_id, m.author_id, a.name AS author_name,
-         m.text, m.created_at
+         m.text, m.created_at, m.event
        FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id
        WHERE m.run_id = ? AND m.sequence < ? ORDER BY m.sequence DESC LIMIT ?`,
     ),
     insertMessage: database.prepare(
       `INSERT OR IGNORE INTO messages
-         (run_id, sequence, message_id, client_message_id, author_id, text, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         (run_id, sequence, message_id, client_message_id, author_id, text, created_at, event)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ),
 
     saveAuthor: database.prepare(
@@ -842,15 +878,18 @@ const makeCacheDatabase = (database: DatabaseSync) => {
     keepOnlyWorkspaces: (workspaceIds: ReadonlyArray<string>) =>
       inTransaction(database, () => deleteWorkspacesNotIn(new Set(workspaceIds))),
 
-    /** The channels the person is in, in the server's order; empty when none are cached. */
-    channels: (workspaceId: string): ReadonlyArray<Channel> =>
+    /**
+     * The channels the person is in, and their conversations, in the
+     * server's order; empty when none are cached.
+     */
+    channels: (workspaceId: string): ReadonlyArray<ChannelView> =>
       decodeChannels(
         statements.channels.all(workspaceId).map((row) => ({
-          _tag: "Channel",
           ...row,
           isGeneral: row["isGeneral"] === 1,
           isInChannel: row["isInChannel"] === 1,
           isCreator: row["isCreator"] === 1,
+          conversation: jsonColumn(row["conversation"]),
         })),
       ),
 
@@ -862,7 +901,7 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      * has not been saved yet, and a channel list must not bring back what
      * a clean-up removed. Returns whether it removed anything.
      */
-    replaceChannels: (workspaceId: string, channels: ReadonlyArray<Channel>) =>
+    replaceChannels: (workspaceId: string, channels: ReadonlyArray<ChannelView>) =>
       inTransaction(database, () => {
         if (statements.hasWorkspace.get(workspaceId) === undefined) {
           return false;
@@ -883,6 +922,9 @@ const makeCacheDatabase = (database: DatabaseSync) => {
             channel.isCreator ? 1 : 0,
             channel.memberCount,
             randomUUID(),
+            channel.conversation === null
+              ? null
+              : JSON.stringify(encodeConversation(channel.conversation)),
           );
         }
         return removed;
@@ -982,6 +1024,7 @@ const makeCacheDatabase = (database: DatabaseSync) => {
             message.author?.userId ?? null,
             message.text,
             DateTime.formatIso(message.createdAt),
+            message.event === null ? null : JSON.stringify(encodeEvent(message.event)),
           );
           if (message.author !== null) {
             statements.saveAuthor.run(message.author.userId, message.author.name);

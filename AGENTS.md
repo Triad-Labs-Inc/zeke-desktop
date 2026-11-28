@@ -140,8 +140,10 @@ A pnpm workspace run by Turborepo.
 - `packages/shared`: the event Schemas both apps import, and the permission
   table (`workspacePermissions.ts`) that the server, `@zeke/db` and the
   window share. Files with a lowercase name and no Effect import, such as
-  `workspaceNames.ts`, `channelNames.ts`, `messageText.ts` and
-  `unsentMessages.ts`, are for the window to use without bundling Effect.
+  `workspaceNames.ts`, `channelNames.ts`, `messageText.ts`,
+  `conversationTitles.ts` (a conversation's title, the one way both
+  sides name one) and `unsentMessages.ts`, are for the window to use
+  without bundling Effect.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
@@ -742,6 +744,18 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
   a live connection opened or a live check passed. Keep the focus reload:
   it heals a notice lost while the computer slept.
 - The channels notice shows above every page, beside the members notice.
+- A conversation is a `ChannelView` with `conversation` set, in the same
+  list after the channels (`fromChannelList` in `channelLists.ts`), so
+  selection, `Messages`, the cache, the send queue and `Live` handle it
+  by its id with no second path. The channel actions do nothing for one
+  in the main process too (`refuseForConversation`). Name one in words
+  with `conversationTitle` or `placeNameOf`, never with a `#`.
+- A refusal of the conversation rules shows the server's own sentence
+  (`refusalSentence` in `ServerApi.ts`, the one refusal whose message is
+  read). Starting a conversation needs the server; offline it says so
+  and keeps nothing for later.
+- Hiding a conversation waits while it holds unsent messages: the list
+  that leaves it out would mark them gone.
 
 ### Messages in the desktop app
 
@@ -772,6 +786,11 @@ explained in the file named:
 - Message text reaches the page only through `MessageText`, never as
   HTML; rows are `memo` components of plain values, with no virtual list
   (`message-list.tsx`).
+- A history line ("Ada added Linus") is a message with `event` set and
+  empty text, with a sequence of its own: it enters through
+  `addMessages` like any other. Copied history keeps each
+  `clientMessageId`, so one can be in two channels: never key anything
+  by it alone across channels.
 
 ### Sending offline in the desktop app
 
@@ -818,6 +837,11 @@ account with an explicit state). The traps that cross files:
   marks all its queued messages gone, whatever their status: they show
   only in "Messages not sent" and do not count toward the caps. A list
   that names the channel again brings them back to it as "Not sent".
+- A queued message keeps a conversation's title after a mark in its
+  channel name (`rememberedConversationName`), so the queue knows it was
+  a conversation without a column of its own: its notices name it by
+  title, and a 403 there means the other person of a one-to-one left
+  (`person-left`), not a channel to join (`classifySendFailure`).
 - The queue is the person's own writing and outlives a lost token: a
   401, a token for someone else, a token that cannot be decrypted, an
   unreadable accounts file and Linux's one-run sign-ins delete the server
@@ -879,6 +903,12 @@ traps:
 - Names for the typing line come from the window's views
   (`renderer/lib/typing.ts`); the main process sends user ids, and an
   account id is the person's user id.
+- A conversation reaches the list, or comes back after being hidden,
+  with no notice of its own: only the `ChannelMessage` of a channel the
+  list lacks, or the catch-up's sequences naming one. Both load the
+  channel list again (`Channels.listChangedBy`), and so does every
+  message in a conversation (the list orders them by newest entry) and
+  `MembersChanged` (`isInWorkspace`).
 
 ### The local cache in the desktop app
 
@@ -934,6 +964,10 @@ Each file's header has the details; the traps:
 - A send's answer never replaces a channel's cached history
   (`saveSentMessage`): alone it would leave a gap, so it waits for the
   next catch-up.
+- A conversation is a `channels` row whose `conversation` column holds
+  its people as JSON, and a history line keeps its `event` as JSON
+  (layout 4); a value that does not read back makes the file unusable,
+  as any other.
 - Every statement runs on the main process and must stay small and
   indexed: no aggregate over a run (`min()` with `max()` walks all of it;
   read each end with `ORDER BY ... LIMIT 1`). Check it with
@@ -1052,8 +1086,10 @@ server in a real Electron window are for a maintainer to confirm on a Mac.
 
 The message routes have run only in tests, against the local Postgres,
 `channel-sequences` included. So have the conversation routes and the
-backfill migration of notes spaces; the desktop app does not show
-conversations yet.
+backfill migration of notes spaces. The main process's side of
+conversations (the list, starting, adding people, hiding, history lines,
+the cache's layout 4) has run only with the fake server and fakes for
+Electron; the window does not show conversations yet.
 
 CI proves, inside the real Electron 45 binary on Linux, that the local
 cache's own tests pass under Electron's Node, that `node:sqlite` loads in

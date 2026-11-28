@@ -461,7 +461,10 @@ const makeMessages = Effect.gen(function* () {
       yield* catchUp;
     });
 
-  const catchUpWorkspace = (session: SignedInSession, workspaceId: string) =>
+  const catchUpWorkspace = (
+    session: SignedInSession,
+    workspaceId: string,
+  ): Effect.Effect<ReadonlyArray<string> | undefined> =>
     Effect.gen(function* () {
       // Read before the request goes out: see `keepOnlyChannels` below.
       const channelSavesBefore = yield* cache.channelSaves(session.accountId, workspaceId);
@@ -486,48 +489,44 @@ const makeMessages = Effect.gen(function* () {
             );
             yield* channels.workspaceGone(session, workspaceId);
           }
-          return;
+          return undefined;
         }
         if (failure instanceof NotSignedIn) {
           yield* checkAccountsLater;
-          return;
+          return undefined;
         }
         // As before there was this request: the channel on screen looks
         // for itself.
         if (onScreenHere) {
           yield* checkForNewer;
         }
-        return;
+        return undefined;
       }
       // The live connection opened or passed a check, and the server
       // answered: whatever waits to be sent goes now.
       yield* noteSuccess(session.accountId, session.token);
       yield* connectionReturned(session.accountId);
       const sequences = answer.success.channels;
+      const listed = sequences.map((channel) => channel.channelId);
       // The answer lists every channel the person is in there, so a cached
       // channel it leaves out is gone for them: removed from a private
       // channel while another workspace was on screen, where no channel
       // list loads. Only for the session the answer speaks for, and the
       // cache gives way to a channel list saved since the request went out.
       if (yield* isCurrentSession(session)) {
-        yield* cache.keepOnlyChannels(
-          session.accountId,
-          workspaceId,
-          sequences.map((channel) => channel.channelId),
-          channelSavesBefore,
-        );
+        yield* cache.keepOnlyChannels(session.accountId, workspaceId, listed, channelSavesBefore);
       }
       // Not told to the window: the numbers are not in the view.
       yield* Ref.update(state, (current) =>
         noteLatestSequences(current, session.accountId, workspaceId, sequences),
       );
       if (!onScreenHere) {
-        return;
+        return listed;
       }
       if (!sequences.some((channel) => channel.channelId === onScreen.channelId)) {
         // A channel the person only views is not in the answer.
         yield* checkForNewer;
-        return;
+        return listed;
       }
       yield* catchUp;
       const confirmed = yield* Ref.modify(state, (current) => {
@@ -537,6 +536,7 @@ const makeMessages = Effect.gen(function* () {
       if (confirmed) {
         yield* publish;
       }
+      return listed;
     });
 
   /**
@@ -921,7 +921,7 @@ const makeMessages = Effect.gen(function* () {
       yield* Effect.logWarning(`Sending a message failed: ${describeFailure(failure)}`);
       // From now on the person may delete it while it waits (`canDeleteUnsent`).
       failedOnce.add(clientMessageId);
-      const outcome = classifySendFailure(failure);
+      const outcome = classifySendFailure(failure, entry);
       const sendEnded = updateState((current) => markSending(current, clientMessageId, false));
       if (outcome.kind === "keep-waiting") {
         // The server is down or busy: says nothing against this message.
@@ -1473,9 +1473,15 @@ export class Messages extends Context.Service<
      * channel the person is in there, notes each, and catches up the
      * channel on screen if it is one of them and behind; any other channel
      * catches up when it is opened. A channel on screen that is not in the
-     * answer (one only viewed) looks for newer messages itself.
+     * answer (one only viewed) looks for newer messages itself. Answers the
+     * channels the server listed (its conversations among them), or
+     * `undefined` when it could not ask, for `Live` to see whether the
+     * channel list lacks one.
      */
-    catchUpWorkspace(session: SignedInSession, workspaceId: string): Effect.Effect<void>;
+    catchUpWorkspace(
+      session: SignedInSession,
+      workspaceId: string,
+    ): Effect.Effect<ReadonlyArray<string> | undefined>;
     /**
      * The newest loaded message's sequence in `key` (0 when none is
      * loaded), or `undefined` when `key` is not the channel on screen.
