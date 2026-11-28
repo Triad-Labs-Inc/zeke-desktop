@@ -754,9 +754,10 @@ header has the details; the traps:
   out, its token is rejected or answers for someone else (`Accounts`, and
   only while that token is still the account's), and at start-up for
   every account not saved with a token: on Linux, where sign-ins last one
-  run, the cache does too. Once deleted, no write creates the file again
-  until `Accounts` calls `allowAccount` at a new sign-in, so a late answer
-  cannot rebuild it.
+  run, the cache does too. Once deleted, nothing opens or creates the file
+  again until `Accounts` calls `allowAccount` at a new sign-in, so a late
+  answer cannot rebuild it; a file that could not be moved aside is tried
+  again on a timer, and only once it is gone may the account have one.
 - Only calls need a `signed-in` token. An account's own cached lists and
   messages show while it is `checking` (lists read `loading`) or
   `unreachable` (lists read `unreachable`, the messages carry a quiet
@@ -775,15 +776,18 @@ header has the details; the traps:
   on screen: a `ChannelNotFound` or `WorkspaceNotFound` to a load the
   person switched away from, and a channel the latest sequences no longer
   list (`keepOnlyChannels`). A refusal counts only while its token is
-  still the account's signed-in token, checked where it is acted on
-  (`Workspaces.workspaceGone`, `Channels`); a late `ChannelNotFound`, like
+  still the one the account holds (`isCurrentSession`, true while that
+  token is checked again), checked before anything changes, also an
+  unsent message (`Messages.repairAfter`, `Workspaces.workspaceGone`,
+  `Channels`); a late `ChannelNotFound`, like
   `keepOnlyChannels`, gives way to a channel list saved since its request
   went out (`Cache.channelSaves`).
 - A removal that cannot be done now (busy, a full disk) is not skipped:
   `Cache` keeps it pending in memory for the run, reads leave out what it
-  names, and every call and a backoff timer try it again. A truncation of
-  the write-ahead log that a reader held up (`busy = 1`) waits the same
-  way. Nothing pending survives a restart (`PendingRemovals` says why).
+  names, and every call and a backoff timer try it again; whichever call
+  does it starts the deletion of the runs it dropped. A truncation of
+  the write-ahead log that a reader held up (`busy = 1`), or that waits
+  for a deletion a passing failure stopped, waits the same way. Nothing pending survives a restart (`PendingRemovals` says why).
 - A send's answer never replaces a channel's cached history
   (`saveSentMessage`): alone it would leave a gap, so it waits for the
   next catch-up.
@@ -804,7 +808,8 @@ header has the details; the traps:
   (logged at most once a minute). SQLite may roll a transaction back by
   itself on such errors, so `inTransaction` rolls back only one still
   open and always rethrows the first error: a failed `ROLLBACK` reads as
-  SQLITE_ERROR, which would delete the file. Raise `cacheLayoutVersion` and add a
+  SQLITE_ERROR, which would delete the file. A `ROLLBACK` that fails closes
+  the connection, and the next call opens the file again. Raise `cacheLayoutVersion` and add a
   step to `migrations` for any table change. A table only this computer
   has (the next layer's send queue) is migrated, never dropped, and no
   recovery path may delete it: that seam must then move the file aside

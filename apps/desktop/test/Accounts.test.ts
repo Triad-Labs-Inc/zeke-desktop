@@ -620,6 +620,43 @@ describe("Answers that arrive late", () => {
   );
 });
 
+describe("Whether an account still holds a token", () => {
+  it.effect("holds while it is checked again, and not after a new sign-in", () =>
+    Effect.gen(function* () {
+      const { world, adaToken } = signedInWorld();
+      const session = { accountId: ada.id, token: adaToken };
+      const [signedIn, whileChecking, afterNewSignIn] = yield* run(world, (accounts) =>
+        Effect.gen(function* () {
+          const atFirst = yield* accounts.holdsToken(session);
+          const check = holdRequests(world, "/api/me");
+          const checking = yield* Effect.forkChild(accounts.checkAccounts);
+          yield* waitForView((view) => view.accounts[0]?.status === "checking");
+          // Not `signed-in` now, but the token is still Ada's.
+          const duringCheck = yield* accounts.holdsToken(session);
+          check.release();
+          yield* Fiber.join(checking);
+          yield* accounts.completeSignIn(yield* signInAs(world, accounts, ada));
+          return [atFirst, duringCheck, yield* accounts.holdsToken(session)] as const;
+        }),
+      );
+      assert.isTrue(signedIn);
+      assert.isTrue(whileChecking);
+      assert.isFalse(afterNewSignIn);
+    }),
+  );
+
+  it.effect("does not hold a token that answered for someone else, though it is kept", () =>
+    Effect.gen(function* () {
+      const { world, token } = wrongAccountWorld();
+      const held = yield* run(world, (accounts) =>
+        accounts.holdsToken({ accountId: ada.id, token }),
+      );
+      assert.isFalse(held);
+      assert.include(world.file.contents ?? "", sealForTest(token));
+    }),
+  );
+});
+
 /** A world whose file holds Ada with a token the server knows as Grace's. */
 const wrongAccountWorld = () => {
   const world = makeWorld();

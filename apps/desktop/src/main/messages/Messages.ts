@@ -115,6 +115,12 @@ const problemFor = (failure: ChannelsCallFailure) => {
   if (failure instanceof RequestNotEncoded) {
     return notices.notDone;
   }
+  if (failure instanceof WorkspaceNotFound || failure instanceof ChannelNotFound) {
+    // Only a refusal sent with a token the account no longer holds gets
+    // here (`repairAfter` acts on the others): it may be stale, so the
+    // person can try again with the account's current session.
+    return notices.notDone;
+  }
   return notices.unreachable;
 };
 
@@ -163,10 +169,20 @@ const makeMessages = Effect.gen(function* () {
    * workspace or channel that is gone for the person is taken away, with
    * its unsent messages, and a 401 asks for the accounts to be checked
    * again. Returns whether the failure was one of these.
+   *
+   * A workspace or channel is taken away only while `token` is still the
+   * token the account holds, checked before anything changes: a refusal
+   * sent before a new sign-in says nothing about the newer session, and
+   * must not erase a message the person wrote. It then returns `false`,
+   * so a send records the failure and keeps the text for Try again.
    */
   const repairAfter = (key: ChannelKey, token: string, failure: ChannelsCallFailure) =>
     Effect.gen(function* () {
       const session = { accountId: key.accountId, token };
+      const gone = failure instanceof WorkspaceNotFound || failure instanceof ChannelNotFound;
+      if (gone && !(yield* isCurrentSession(session))) {
+        return false;
+      }
       if (failure instanceof WorkspaceNotFound) {
         yield* updateState((current) => forgetWorkspace(current, key.accountId, key.workspaceId));
         yield* channels.workspaceGone(session, key.workspaceId);
@@ -193,13 +209,19 @@ const makeMessages = Effect.gen(function* () {
    * A workspace or channel found gone is acted on even for a load that is
    * no longer the latest (the person switched channels while it was out),
    * so the cache keeps nothing the server just refused. Only while the
-   * load's token is still the account's signed-in token (`Channels` and
-   * `Workspaces` check that too), so a denial from before a new sign-in
-   * cannot take away access the newer session has. And a channel is not
-   * taken away when its workspace's channel list was saved since the load
-   * was sent (`channelSavesBefore`): that list may be newer than the
-   * refusal (the person was added back), and the next list load settles
-   * it either way.
+   * load's token is still the token the account holds (`repairAfter`,
+   * `Channels` and `Workspaces` check that), so a denial from before a new
+   * sign-in cannot take away access the newer session has. And a channel
+   * is not taken away when its workspace's channel list was saved since
+   * the load was sent (`channelSavesBefore`): that list may be newer than
+   * the refusal (the person was added back), and the next list load
+   * settles it either way.
+   *
+   * The trade-off of that last rule: a list the server sent before the
+   * removal, but saved after the request went out, also makes the late
+   * refusal ignored. The channel then stays in the list and the cache
+   * until the next list load, or the next answer of the latest sequences
+   * (`keepOnlyChannels`), takes it away.
    */
   const loadFailed = (
     what: string,
@@ -218,11 +240,12 @@ const makeMessages = Effect.gen(function* () {
         yield* repairAfter(load, load.token, failure);
         return;
       }
+      // `repairAfter` checks the token.
       const lateGone =
         failure instanceof WorkspaceNotFound ||
         (failure instanceof ChannelNotFound &&
           (yield* cache.channelSaves(load.accountId, load.workspaceId)) === channelSavesBefore);
-      if (lateGone && (yield* isCurrentSession({ accountId: load.accountId, token: load.token }))) {
+      if (lateGone) {
         yield* repairAfter(load, load.token, failure);
       }
     });

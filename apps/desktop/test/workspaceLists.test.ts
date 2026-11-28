@@ -404,8 +404,13 @@ describe("removeWorkspace", () => {
       removeWorkspace(lists, { accountId: "grace", token: "grace-token" }, engine.id),
       lists,
     );
+  });
+
+  it("takes it out while the account's token is checked again, when the list follows no token", () => {
+    // The caller has checked that the token is still the account's (`isCurrentSession`).
+    const lists = adaLoaded("ada-token", [engine, notes]);
     const checking = followAccounts(lists, [account("ada", "checking")], [], new Map())[1];
-    assert.strictEqual(removeWorkspace(checking, ada, engine.id), checking);
+    assert.deepStrictEqual(namesIn(removeWorkspace(checking, ada, engine.id)), ["Notes"]);
   });
 });
 

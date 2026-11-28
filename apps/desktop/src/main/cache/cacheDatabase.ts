@@ -200,8 +200,15 @@ const decodeMessages = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(M
  * deleted (see {@link classifyCacheFailure}). So it rolls back only a
  * transaction that is still open, and a failed rollback is not reported
  * in place of the error.
+ *
+ * A rollback that fails leaves the transaction open, and the next
+ * `BEGIN IMMEDIATE` would fail with SQLITE_ERROR ("cannot start a
+ * transaction within a transaction"), which reads as a damaged file and
+ * gets it deleted. So the connection is closed then: closing ends the
+ * transaction without writing it, and `Cache.ts` opens the file again at
+ * the next call (see `CacheDatabase.isOpen`). Exported for its test.
  */
-const inTransaction = <A>(database: DatabaseSync, work: () => A): A => {
+export const inTransaction = <A>(database: DatabaseSync, work: () => A): A => {
   database.exec("BEGIN IMMEDIATE");
   try {
     const result = work();
@@ -212,8 +219,11 @@ const inTransaction = <A>(database: DatabaseSync, work: () => A): A => {
       try {
         database.exec("ROLLBACK");
       } catch {
-        // `error` says what went wrong; the connection is closed or
-        // reused as it is, and SQLite ends the transaction either way.
+        try {
+          database.close();
+        } catch {
+          // Nothing more can be done here; `error` says what went wrong.
+        }
       }
     }
     throw error;
@@ -483,6 +493,9 @@ const makeCacheDatabase = (database: DatabaseSync) => {
 
   return {
     close: () => database.close(),
+
+    /** Whether the connection is still open: `inTransaction` closes it after a failed rollback. */
+    isOpen: () => database.isOpen,
 
     /**
      * Copies everything written into the main file and truncates the

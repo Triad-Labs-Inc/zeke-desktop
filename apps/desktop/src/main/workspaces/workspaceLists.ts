@@ -340,8 +340,11 @@ export const replaceRenamedWorkspace = (
 /**
  * Takes a workspace out of the account's list at once, because the server
  * said the person left it or is no longer in it. The caller loads the list
- * again too. Nothing changes when the account's list no longer follows the
- * session's token: the load that followed that change covers it.
+ * again too. The caller has checked that the session's token is still the
+ * one the account holds (`isCurrentSession`). Nothing changes when the
+ * list follows another token: the load that followed that change covers
+ * it. A list that follows no token, while the account's token is checked
+ * again, is changed: the refusal came through that same token.
  */
 export const removeWorkspace = (
   lists: WorkspaceLists,
@@ -349,7 +352,7 @@ export const removeWorkspace = (
   workspaceId: string,
 ): WorkspaceLists => {
   const known = lists.byAccount.get(session.accountId);
-  if (known === undefined || known.session !== session.token) {
+  if (known === undefined || (known.session !== undefined && known.session !== session.token)) {
     return lists;
   }
   return withEntry(lists, session.accountId, {

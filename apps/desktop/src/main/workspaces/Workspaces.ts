@@ -395,8 +395,8 @@ const makeWorkspaces = Effect.gen(function* () {
 
   const workspaceGone = (session: SignedInSession, workspaceId: string) =>
     Effect.gen(function* () {
-      // Only while the refusal's token is still the account's signed-in
-      // token, as for an answer that applies: one sent before a new
+      // Only while the refusal's token is still the token the account
+      // holds, even while it is checked again: one sent before a new
       // sign-in must not take the workspace, or its cache, from the newer
       // session. Then whatever the list on screen follows: the server said
       // so about this account, through its current token.

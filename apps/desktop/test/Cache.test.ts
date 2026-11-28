@@ -20,6 +20,7 @@ import {
   CacheFileUnusable,
   cacheLayoutVersion,
   classifyCacheFailure,
+  inTransaction,
   openCacheDatabase,
 } from "../src/main/cache/cacheDatabase.ts";
 import { cacheFileName, prepareCacheFile } from "../src/main/cache/cacheFiles.ts";
@@ -881,6 +882,51 @@ describe("an account deleted this run", () => {
       );
     }),
   );
+
+  it.live("is never opened while its file cannot be moved aside, and is moved later", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const filePath = path.join(folder, cacheFileName(ada));
+      const logs: Array<string> = [];
+      const seen = yield* withCache(
+        folder,
+        (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            // A folder this user cannot write to: renaming the file fails.
+            chmodSync(folder, 0o500);
+            yield* cache.forgetAccount(ada);
+            assert.isTrue(existsSync(filePath));
+            // A late read, and a late write, do not reopen the old file.
+            const late = yield* cache.workspaces(ada);
+            yield* cache.saveWorkspaces(ada, [workspace(uuid(1, 9), "Late")]);
+            // Signed in again while the old file is still there: not used yet.
+            yield* cache.allowAccount(ada);
+            yield* cache.saveWorkspaces(ada, [workspace(uuid(1, 9), "Late")]);
+            const afterSignIn = yield* cache.workspaces(ada);
+            chmodSync(folder, 0o700);
+            // The timer moves it aside and it is deleted, with no other call.
+            yield* waitUntil(
+              () =>
+                !existsSync(filePath) &&
+                readdirSync(folder).every((name) => !name.endsWith(".deleted")),
+              "The forgotten file was never moved aside.",
+            );
+            // Allowed now: a new file, with nothing of the old one.
+            yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+            return { late, afterSignIn, now: yield* cache.workspaces(ada) };
+          }).pipe(Effect.ensuring(Effect.sync(() => chmodSync(folder, 0o700)))),
+        logs,
+      );
+      assert.deepStrictEqual(seen.late, []);
+      assert.deepStrictEqual(seen.afterSignIn, []);
+      assert.deepStrictEqual(
+        seen.now.map((entry) => entry.name),
+        ["Analytical Engine"],
+      );
+      assert.isTrue(logs.some((line) => line.includes("could not delete an account's file")));
+    }),
+  );
 });
 
 describe("keeping only the channels the server listed", () => {
@@ -1076,6 +1122,114 @@ describe("a removal that cannot be done at once", () => {
       );
     }),
   );
+
+  it.live("deletes the messages of a removal the timer did, with no other call", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const marker = "zq-timer-removal-marker-27154";
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(
+            keyOf(designId),
+            range(designId, 1, 5).map((entry) => ({
+              ...entry,
+              text: `${marker} ${entry.sequence}`,
+            })),
+          );
+          const other = rawFile(folder);
+          other.exec("BEGIN IMMEDIATE");
+          yield* cache.forgetChannel(keyOf(designId));
+          other.exec("ROLLBACK");
+          other.close();
+          // Only the timer runs from here: it removes the channel, and the
+          // messages of its run must be deleted and the log truncated.
+          yield* waitUntil(
+            () =>
+              countRows(folder, "messages") === 0 &&
+              countRows(folder, "dropped_runs") === 0 &&
+              !markerOnDisk(folder, marker),
+            "The removed channel's messages were left on the disk.",
+          );
+        }),
+      );
+    }),
+  );
+
+  it.live("starts deleting dropped messages again after a chunk fails for a passing reason", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const marker = "zq-failed-chunk-marker-55310";
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(
+            keyOf(designId),
+            range(designId, 1, 5).map((entry) => ({
+              ...entry,
+              text: `${marker} ${entry.sequence}`,
+            })),
+          );
+        }),
+      );
+      // A run dropped by an earlier run of the app, not deleted before it quit.
+      const earlier = openCacheDatabase(path.join(folder, cacheFileName(ada)));
+      earlier.forgetChannel(engine, designId);
+      earlier.close();
+      const logs: Array<string> = [];
+      yield* withCache(
+        folder,
+        (cache) =>
+          Effect.gen(function* () {
+            // Another connection holds the write lock: the first chunk fails.
+            const other = rawFile(folder);
+            other.exec("BEGIN IMMEDIATE");
+            yield* cache.startDeletingDropped([ada]);
+            yield* waitUntil(
+              () => logs.some((line) => line.includes("The local cache skipped a call")),
+              "The first chunk never failed.",
+            );
+            other.exec("ROLLBACK");
+            other.close();
+            yield* waitUntil(
+              () =>
+                countRows(folder, "messages") === 0 &&
+                countRows(folder, "dropped_runs") === 0 &&
+                !markerOnDisk(folder, marker),
+              "The dropped messages were never deleted after the failed chunk.",
+            );
+          }),
+        logs,
+      );
+    }),
+  );
+});
+
+describe("a transaction whose rollback fails", () => {
+  it("closes the connection, so the next call opens the file again cleanly", () => {
+    const folder = makeCacheFolder();
+    const database = new DatabaseSync(prepareCacheFile(folder, cacheFileName(ada)));
+    const exec = database.exec.bind(database);
+    // Only the rollback fails.
+    database.exec = (sql: string) => {
+      if (sql === "ROLLBACK") {
+        throw sqliteError(10, "disk I/O error");
+      }
+      exec(sql);
+    };
+    const failure = sqliteError(13, "database or disk is full");
+    let thrown: unknown;
+    try {
+      inTransaction(database, () => {
+        throw failure;
+      });
+    } catch (error) {
+      thrown = error;
+    }
+    // The real error, not the rollback's, and no transaction left open.
+    assert.strictEqual(thrown, failure);
+    assert.isFalse(database.isOpen);
+  });
 });
 
 describe("a file that cannot be built again", () => {

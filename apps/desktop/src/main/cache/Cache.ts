@@ -45,7 +45,8 @@ import {
  * with a pause between chunks (`deleteDroppedRuns`), then truncates the
  * write-ahead log so what was deleted leaves every file (see
  * `openCacheDatabase`). A deleted account's file is moved aside at once,
- * and deleted in a background fiber.
+ * and deleted in a background fiber; a move that fails is tried again on
+ * a timer, and the file is never opened meanwhile.
  *
  * Nothing here fails. A failure is classified (`classifyCacheFailure`):
  *
@@ -195,6 +196,12 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
     const pending = new Map<string, PendingRemovals>();
     /** The accounts whose pending removals a timer is trying again. */
     const retrying = new Set<string>();
+    /** The forgotten accounts whose file could not be moved aside yet: a timer tries again. */
+    const unmoved = new Set<string>();
+    /** Of those, the ones a new sign-in allowed meanwhile: allowed once their old file is moved. */
+    const allowWhenMoved = new Set<string>();
+    /** The accounts whose file a timer is trying to move aside. */
+    const retryingMove = new Set<string>();
 
     const pendingOf = (accountId: string): PendingRemovals => {
       const known = pending.get(accountId);
@@ -244,24 +251,34 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
     /**
      * Does the account's pending removals, each in its own transaction,
      * and forgets each once done. Throws at the first that fails; the
-     * rest stay pending.
+     * rest stay pending. Sets `outcome.removed` when one took rows away,
+     * even if a later one throws: its channels' messages then wait to be
+     * deleted (see `withFile`).
      */
-    const applyPending = (accountId: string, database: CacheDatabase) => {
+    const applyPending = (
+      accountId: string,
+      database: CacheDatabase,
+      outcome: { removed: boolean },
+    ) => {
       const removals = pending.get(accountId);
       if (removals === undefined) {
         return;
       }
+      const removed = () => {
+        removals.checkpoint = true;
+        outcome.removed = true;
+      };
       // Deleting the entry being visited is safe while iterating a Set or a Map.
       for (const workspaceId of removals.workspaces) {
         if (database.forgetWorkspace(workspaceId)) {
-          removals.checkpoint = true;
+          removed();
         }
         removals.workspaces.delete(workspaceId);
       }
       for (const [workspaceId, channelIds] of removals.channels) {
         for (const channelId of channelIds) {
           if (database.forgetChannel(workspaceId, channelId)) {
-            removals.checkpoint = true;
+            removed();
           }
           channelIds.delete(channelId);
         }
@@ -269,7 +286,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       }
       for (const [workspaceId, channelIds] of removals.keepOnly) {
         if (database.keepOnlyChannels(workspaceId, Array.from(channelIds))) {
-          removals.checkpoint = true;
+          removed();
         }
         removals.keepOnly.delete(workspaceId);
       }
@@ -358,9 +375,20 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       now: number,
       problems: Problems,
     ): Target => {
+      // A forgotten account's file is never opened, even while it could
+      // not be moved aside yet: a late answer or a timer must not read
+      // it, or write into it (see `forgetAccount`).
+      if (forgotten.has(accountId)) {
+        return { kind: "none" };
+      }
       const held = connections.get(accountId);
       if (held?.kind === "open") {
-        return held;
+        if (held.database.isOpen()) {
+          return held;
+        }
+        // Closed after a rollback that failed (`inTransaction`): opened
+        // again below, with nothing of that transaction in it.
+        connections.delete(accountId);
       }
       if (held?.kind === "broken") {
         return { kind: "none" };
@@ -373,9 +401,8 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       }
       const fileName = cacheFileName(accountId);
       // A read never creates a file, so an account that never saved
-      // anything leaves none behind; and nothing creates one for an
-      // account whose file was deleted this run.
-      if (!cacheFileExists(folder, fileName) && (!create || forgotten.has(accountId))) {
+      // anything leaves none behind.
+      if (!create && !cacheFileExists(folder, fileName)) {
         return { kind: "none" };
       }
       const opened = attempt(() =>
@@ -418,6 +445,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const problems: Problems = { lines: [], passing: undefined };
+        const outcome = { removed: false };
         const result = yield* Effect.sync((): A => {
           const target = connect(accountId, options.create, now, problems);
           if (target.kind === "none") {
@@ -429,7 +457,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             return options.fallback;
           }
           const { database } = target;
-          const applied = attempt(() => applyPending(accountId, database));
+          const applied = attempt(() => applyPending(accountId, database, outcome));
           let done: Attempt<A>;
           if (applied.ok) {
             done = attempt(() => work(database));
@@ -468,6 +496,12 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         for (const line of problems.lines) {
           yield* Effect.logWarning(line);
         }
+        // A pending removal done here, by a read or the timer as much as
+        // by a write, may have dropped runs: their messages must be
+        // deleted, or the truncation that waits for that never runs.
+        if (outcome.removed) {
+          yield* startDeletingIfDropped(accountId);
+        }
         if (hasPending(accountId) && !retrying.has(accountId)) {
           retrying.add(accountId);
           yield* Effect.forkIn(retryPending(accountId), scope);
@@ -481,6 +515,11 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
      * pending. One such timer per account; it leaves `retrying` in the
      * same step that finds nothing pending, so a removal that fails right
      * after starts a new one.
+     *
+     * It also starts the deletion of dropped messages again when that job
+     * stopped on a passing failure: the job leaves the truncation pending
+     * (see `deleteDroppedRuns`), which keeps this timer going until the
+     * messages are deleted and the log truncated.
      */
     const retryPending = (accountId: string): Effect.Effect<void> =>
       Effect.gen(function* () {
@@ -490,6 +529,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           yield* withFile(accountId, { create: false, fallback: undefined }, (database) =>
             checkpointIfDue(accountId, database),
           );
+          yield* startDeletingIfDropped(accountId);
           const done = yield* Effect.sync(() => {
             if (hasPending(accountId)) {
               return false;
@@ -518,11 +558,14 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         let more = true;
         while (more) {
           more = yield* withFile(accountId, { create: false, fallback: false }, (database) => {
+            // Noted before the chunk, so a chunk that fails for a passing
+            // reason (this job then stops) leaves the truncation pending,
+            // and the retry timer starts this job again (`retryPending`).
+            pendingOf(accountId).checkpoint = true;
             if (database.deleteDroppedChunk()) {
               return true;
             }
             deleting.delete(accountId);
-            pendingOf(accountId).checkpoint = true;
             checkpointIfDue(accountId, database);
             return false;
           });
@@ -579,7 +622,10 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         yield* write(accountId, false, () => false);
       });
 
-    /** Moves files aside with `move` now, and deletes them in a background fiber. */
+    /**
+     * Moves files aside with `move` now, and deletes them in a background
+     * fiber. Returns whether the move worked.
+     */
     const deleteFiles = (what: string, move: () => void) =>
       Effect.gen(function* () {
         const moved = attempt(move);
@@ -600,7 +646,58 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           ),
           scope,
         );
+        return moved.ok;
       });
+
+    /**
+     * Moves a forgotten account's closed file aside. When that fails, the
+     * account stays in `unmoved` and a timer tries again, with a growing
+     * pause, until it works. Once moved, an account a new sign-in allowed
+     * meanwhile (`allowWhenMoved`) may have a file again.
+     */
+    const moveAccountFileAside = (accountId: string): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const moved = yield* deleteFiles("an account's file", () =>
+          moveCacheFileAside(folder, cacheFileName(accountId)),
+        );
+        if (moved) {
+          unmoved.delete(accountId);
+          if (allowWhenMoved.delete(accountId)) {
+            forgotten.delete(accountId);
+          }
+          return;
+        }
+        unmoved.add(accountId);
+        if (!retryingMove.has(accountId)) {
+          retryingMove.add(accountId);
+          yield* Effect.forkIn(retryMovingAside(accountId), scope);
+        }
+      });
+
+    /**
+     * The timer of {@link moveAccountFileAside}. One per account; it
+     * leaves `retryingMove` in the same step that finds the file moved,
+     * so a move that fails right after starts a new one.
+     */
+    const retryMovingAside = (accountId: string): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        let pause = firstRetryPause;
+        while (true) {
+          yield* Effect.sleep(pause);
+          const done = yield* Effect.sync(() => {
+            if (unmoved.has(accountId)) {
+              return false;
+            }
+            retryingMove.delete(accountId);
+            return true;
+          });
+          if (done) {
+            return;
+          }
+          yield* moveAccountFileAside(accountId);
+          pause = Math.min(pause * 2, longestRetryPause);
+        }
+      }).pipe(Effect.ensuring(Effect.sync(() => retryingMove.delete(accountId))));
 
     const read = { create: false } as const;
 
@@ -691,15 +788,25 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       forgetWorkspace: (accountId, workspaceId) =>
         remove(accountId, (removals) => removals.workspaces.add(workspaceId)),
       forgetAccount: (accountId) =>
-        deleteFiles("an account's file", () => {
+        Effect.gen(function* () {
+          // All of this before the move, which can fail: from here on
+          // nothing opens the file (`connect`) and nothing is pending for it.
+          pending.delete(accountId);
+          allowWhenMoved.delete(accountId);
           forgotten.add(accountId);
           close(accountId);
-          moveCacheFileAside(folder, cacheFileName(accountId));
-          pending.delete(accountId);
+          yield* moveAccountFileAside(accountId);
         }),
       allowAccount: (accountId) =>
-        Effect.sync(() => {
-          forgotten.delete(accountId);
+        Effect.gen(function* () {
+          if (!unmoved.has(accountId)) {
+            forgotten.delete(accountId);
+            return;
+          }
+          // The old file must be gone before the name is used again: try
+          // now, else the timer allows the account once it has moved it.
+          allowWhenMoved.add(accountId);
+          yield* moveAccountFileAside(accountId);
         }),
       keepOnlyAccounts: (accountIds) =>
         deleteFiles("the files of accounts that are not saved", () => {
@@ -716,7 +823,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
               pending.delete(accountId);
             }
           }
-        }),
+        }).pipe(Effect.asVoid),
       startDeletingDropped: (accountIds) =>
         Effect.forEach(accountIds, startDeletingIfDropped, { discard: true }),
     });
@@ -796,8 +903,8 @@ export class Cache extends Context.Service<
     /** Takes a workspace, its channels and their messages away, likewise. */
     forgetWorkspace(accountId: string, workspaceId: string): Effect.Effect<void>;
     /**
-     * Deletes the account's file, and creates none for it again until
-     * `allowAccount`.
+     * Deletes the account's file, and opens or creates none for it again
+     * until `allowAccount`, and until the old file is out of the way.
      */
     forgetAccount(accountId: string): Effect.Effect<void>;
     /** The account signed in again: its file may be created again. */

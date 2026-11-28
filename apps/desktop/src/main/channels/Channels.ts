@@ -135,6 +135,19 @@ const noticeFor = (failure: ChannelsCallFailure, badRequest: string) => {
   return notices.unreachable;
 };
 
+/**
+ * Whether a refusal sent with `session` is about the workspace on
+ * screen: the one loaded with that token, or with none while the
+ * account's token is checked again. `channelGone` and `workspaceGone`
+ * then check that the token is still the one the account holds.
+ */
+const isRefusedTarget = (current: ChannelsState, workspaceId: string, session: SignedInSession) =>
+  isTarget(current, workspaceId, session.token) ||
+  (current.target !== undefined &&
+    current.target.token === undefined &&
+    current.target.accountId === session.accountId &&
+    current.target.workspaceId === workspaceId);
+
 const makeChannels = Effect.gen(function* () {
   const accounts = yield* Accounts;
   const workspaces = yield* Workspaces;
@@ -182,7 +195,7 @@ const makeChannels = Effect.gen(function* () {
   /**
    * The workspace is gone for the person: it leaves the rail, the
    * selection moves on, and the notice says why. Only while `session`'s
-   * token is still the account's signed-in token (see `isCurrentSession`).
+   * token is still the token the account holds (see `isCurrentSession`).
    */
   const workspaceGone = (session: SignedInSession, workspaceId: string, workspaceName: string) =>
     Effect.gen(function* () {
@@ -196,8 +209,8 @@ const makeChannels = Effect.gen(function* () {
   /**
    * The channel is gone for the person: it leaves the lists and the cache,
    * the selection moves on (see `selectedChannelId`), and the notice says
-   * why. Only while `session`'s token is still the account's signed-in
-   * token (see `isCurrentSession`).
+   * why. Only while `session`'s token is still the token the account
+   * holds (see `isCurrentSession`).
    */
   const channelGone = (session: SignedInSession, channelId: string) =>
     Effect.gen(function* () {
@@ -737,7 +750,7 @@ const makeChannels = Effect.gen(function* () {
     follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
     channelGone: (session, workspaceId, channelId) =>
       Effect.gen(function* () {
-        if (isTarget(yield* Ref.get(state), workspaceId, session.token)) {
+        if (isRefusedTarget(yield* Ref.get(state), workspaceId, session)) {
           yield* channelGone(session, channelId);
           return;
         }
@@ -750,7 +763,7 @@ const makeChannels = Effect.gen(function* () {
     workspaceGone: (session, workspaceId) =>
       Effect.gen(function* () {
         const current = yield* Ref.get(state);
-        if (isTarget(current, workspaceId, session.token)) {
+        if (isRefusedTarget(current, workspaceId, session)) {
           yield* workspaceGone(
             session,
             workspaceId,

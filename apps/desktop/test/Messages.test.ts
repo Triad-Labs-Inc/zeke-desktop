@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type MessagesViewEncoded, SendMessageRequest, type WorkspacesView } from "@zeke/shared";
 import { Effect, Fiber, Logger, Schema } from "effect";
-import type { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Channels, notices as channelNotices } from "../src/main/channels/Channels.ts";
 import type { Members } from "../src/main/members/Members.ts";
 import { maxCatchUpDistance } from "../src/main/messages/messageLists.ts";
@@ -9,6 +9,7 @@ import { Messages, notices } from "../src/main/messages/Messages.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
+  contentsOf,
   grace,
   holdRequests,
   makeWorld,
@@ -737,6 +738,68 @@ describe("Sending a message", () => {
       assert.strictEqual(channelsView.notice, channelNotices.channelGone("plans"));
       assert.notStrictEqual(channelsView.workspace?.selectedChannelId, plans.id);
       assert.notStrictEqual(messagesView.channel?.channelId, plans.id);
+    }),
+  );
+
+  it.effect("keeps the text of a send refused for a token from before a new sign-in", () =>
+    Effect.gen(function* () {
+      const { world, engine, plans, messageRoutes } = adaWorld();
+      const path = messagesPath(engine, plans.id);
+      const [failed, channelsView, retried] = yield* run(world, (messages, channels) =>
+        Effect.gen(function* () {
+          yield* channels.select(ada.id, engine, plans.id);
+          yield* loadedIn(plans.id);
+          // Ada is out of #plans for a moment: the send is refused, and
+          // its answer arrives only after she has signed in again.
+          plans.members.delete(ada.id);
+          const answering = world.server.answer;
+          const gate = Promise.withResolvers<void>();
+          let held = 0;
+          world.server.answer = async (input, init) => {
+            if (init?.method !== "POST" || requestUrl(input).pathname !== path || held > 0) {
+              return answering(input, init);
+            }
+            held += 1;
+            const response = await answering(input, init);
+            await gate.promise;
+            return response;
+          };
+          const sending = yield* Effect.forkChild(
+            messages.send(ada.id, engine, plans.id, "Still here?"),
+          );
+          yield* waitForMessages(() => held === 1);
+          plans.members.add(ada.id);
+          const accounts = yield* Accounts;
+          yield* accounts.startSignIn;
+          yield* accounts.completeSignIn(
+            contentsOf(world.server.issueCode(world.browser.opened.at(-1) ?? "", ada)),
+          );
+          yield* waitForChannels((view) => view.workspace?.status === "loaded");
+          gate.resolve();
+          yield* Fiber.join(sending);
+          const afterRefusal = yield* messages.view;
+          const channelsAfter = yield* channels.view;
+          // Try again sends it with the new session.
+          yield* messages.retryUnsent(ada.id, engine, plans.id);
+          return [afterRefusal, channelsAfter, yield* messages.view] as const;
+        }),
+      );
+      assert.strictEqual(failed.channel?.channelId, plans.id);
+      assert.deepStrictEqual(failed.channel?.unsent, {
+        text: "Still here?",
+        status: "failed",
+        problem: notices.notDone,
+      });
+      assert.notStrictEqual(channelsView.notice, channelNotices.channelGone("plans"));
+      assert.strictEqual(channelsView.workspace?.selectedChannelId, plans.id);
+      assert.isNull(retried.channel?.unsent);
+      // Both sends carried the same id; the second was saved.
+      const [first, second] = clientIdsSentTo(world, path);
+      assert.strictEqual(second, first);
+      assert.deepStrictEqual(
+        messageRoutes.messagesOf(plans.id).map((message) => message.text),
+        ["Still here?"],
+      );
     }),
   );
 

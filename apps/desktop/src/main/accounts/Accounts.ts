@@ -214,6 +214,14 @@ export class Accounts extends Context.Service<
      */
     readonly signedInSessions: Effect.Effect<ReadonlyArray<SignedInSession>>;
     /**
+     * Whether `session`'s token is still the token its account holds, and
+     * has not answered for someone else. Unlike `signedInSessions`, it
+     * stays true while that token is being checked again or cannot be
+     * reached, since the account still holds it. For answers to calls
+     * sent with the token, which speak for the person only while it is.
+     */
+    holdsToken(session: SignedInSession): Effect.Effect<boolean>;
+    /**
      * Runs `follower` after every change, right after the window is told.
      * For main-process services that follow the accounts, such as the
      * workspaces, which `Accounts` must not depend on. Changes can finish
@@ -293,6 +301,15 @@ const makeAccounts = ({
           : [],
       );
     });
+
+    const holdsToken = (session: SignedInSession) =>
+      Effect.gen(function* () {
+        const known = yield* Ref.get(checks);
+        const account = (yield* store.accounts).find(
+          (candidate) => candidate.id === session.accountId,
+        );
+        return account?.token === session.token && !isWrongAccount(known, session.token);
+      });
 
     // Every change to the sign-in or to the checks goes through these, which
     // tell the window. (`modify…` returns a value, `update…` does not.) A
@@ -566,6 +583,7 @@ const makeAccounts = ({
       showNotice: setNotice,
       noServerNotice,
       signedInSessions,
+      holdsToken,
       follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
     });
   });

@@ -781,6 +781,54 @@ describe("Answers that say something is gone", () => {
     }),
   );
 
+  it.effect(
+    "a refusal sent with the account's token counts while that token is checked again",
+    () =>
+      Effect.gen(function* () {
+        const { world, token, engine, compilers, design } = cachedWorld();
+        const [rail, channelNames, cachedWorkspaces, cachedChannels] = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            assert.include(yield* cachedChannelNames(engine), "design");
+            // The accounts are checked again, and the check is held: the
+            // token is `checking`, but it is still Ada's.
+            const held = holdRequests(world, "/api/me");
+            const accounts = yield* Accounts;
+            const checking = yield* Effect.forkChild(accounts.checkAccounts);
+            yield* waitForView((view) =>
+              view.accounts.every((account) => account.status === "checking"),
+            );
+            // Refusals of calls sent with that token: #design is gone, and
+            // Ada left Compilers.
+            const session = { accountId: ada.id, token };
+            const channels = yield* Channels;
+            const workspaces = yield* Workspaces;
+            yield* channels.channelGone(session, engine, design.id);
+            yield* workspaces.workspaceGone(session, compilers);
+            const result = [
+              yield* workspaces.view,
+              channelNamesOf(yield* channels.view),
+              yield* (yield* Cache).workspaces(ada.id),
+              yield* cachedChannelNames(engine),
+            ] as const;
+            held.release();
+            yield* Fiber.join(checking);
+            return result;
+          }),
+        );
+        assert.notInclude(workspaceNamesOf(rail), "Compilers");
+        assert.include(workspaceNamesOf(rail), "Analytical Engine");
+        assert.notInclude(channelNames ?? [], "design");
+        assert.notInclude(
+          cachedWorkspaces.map((workspace) => workspace.id),
+          compilers,
+        );
+        assert.notInclude(cachedChannels, "design");
+        assert.include(cachedChannels, "general");
+      }),
+  );
+
   it.effect("a late channel refusal gives way to a channel list saved since it was sent", () =>
     Effect.gen(function* () {
       const { world, routes, engine, general, messageRoutes } = cachedWorld();
