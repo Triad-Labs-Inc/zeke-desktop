@@ -1,13 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   mkdirSync,
   openSync,
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
 } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
@@ -220,6 +223,32 @@ const isNoFolder = (error: unknown) =>
   error !== null &&
   "code" in error &&
   (error.code === "ENOENT" || error.code === "ENOTDIR");
+
+/**
+ * Throws unless the folder can be used: there is no folder (see
+ * {@link isNoFolder}; a file in its place too), or it is a folder this
+ * user can both list and search. Every call runs it before anything
+ * else touches the folder. In a folder it cannot search (mode 0600) or
+ * list (mode 0000), `existsSync` says no for files that are there, so
+ * without it a call would miss an older queue and start a new file, or
+ * `prepareCacheFile` would set the mode back and send a newer message
+ * first. So the cache is off for the run instead: the caller skips the
+ * call, and the queue stays unread.
+ */
+export const checkCacheFolder = (folder: string) => {
+  let isFolder: boolean;
+  try {
+    isFolder = statSync(folder).isDirectory();
+  } catch (error) {
+    if (isNoFolder(error)) {
+      return;
+    }
+    throw error;
+  }
+  if (isFolder) {
+    accessSync(folder, constants.R_OK | constants.X_OK);
+  }
+};
 
 /** The names in the folder; none when there is no folder (see {@link isNoFolder}). */
 const namesIn = (folder: string): ReadonlyArray<string> => {

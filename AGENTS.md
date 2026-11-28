@@ -345,10 +345,11 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   browser cookie also signs a request in, and a page on another site cannot
   send that content type without a CORS preflight, which the server never
   grants.
-- Success is 200, not 201: the desktop app reads a body only from a 200.
-  A refusal (400, 403, 404, 409) must carry its tagged JSON body
-  (`routeFailures` in `src/jsonRoutes.ts`): the app takes one without it
-  for a proxy's page, an unexpected answer (`failureFor` in the desktop
+- Success is 200, not 201: the desktop app reads a success's body only
+  from a 200. A refusal (400, 403, 404, 409) must carry its tagged JSON
+  body (`routeFailures` in `src/jsonRoutes.ts`, with the statuses of
+  `refusalStatuses` in `packages/shared`), or the app takes it for a
+  proxy's page, an unexpected answer (`failureFor` in the desktop
   `ServerApi.ts`).
 
 ### Invites and roles on the server
@@ -780,8 +781,8 @@ account with an explicit state). The traps that cross files:
 
 ### Live delivery in the desktop app
 
-`Live` (`src/main/live`) holds one WebSocket per `signed-in` account per
-workspace in the rail; each file's header says its part. It follows
+`Live` (`src/main/live`) holds one WebSocket per confirmed account (see
+the first trap) per workspace in the rail; each file's header says its part. It follows
 `Workspaces` and `Channels` and calls `Channels`, `Members`, `Messages`
 and `Workspaces`; none of them depends on it. The traps:
 
@@ -881,7 +882,9 @@ Each file's header has the details; the traps:
   `EXPLAIN QUERY PLAN` and the cache benchmark.
 - A write of the send queue is on the disk when it returns (`durably`
   in `cacheDatabase.ts`: `synchronous = FULL` and `fullfsync` around
-  it); server copies stay at `NORMAL`, since a power cut loses only what
+  it, and `checkpoint_fullfsync` on every connection, so a checkpoint
+  never truncates the log before what it copied reaches the disk);
+  server copies stay at `NORMAL`, since a power cut loses only what
   the next catch-up brings back. Wrap any new queue write the same way.
 - Deleted text leaves the files only after `PRAGMA wal_checkpoint(TRUNCATE)`
   (`secure_delete` covers the main file, not older pages in `-wal`):
@@ -893,10 +896,12 @@ Each file's header has the details; the traps:
   built again through one seam, `keepUnusableCacheFile` (if that fails
   for a passing reason, not tried again for a minute); busy, locked, a
   full disk or an input/output error skips the call and keeps the file
-  (logged at most once a minute). A cache folder it cannot list (no
-  permission) is the same: nothing is deleted, and an account's queue
-  there stays unread, so nothing sends; a file in the folder's place
-  counts as no folder. SQLite may roll a transaction back by
+  (logged at most once a minute). A cache folder it cannot both list and
+  search (no permission) skips every call the same way, checked before
+  anything touches the folder (`checkCacheFolder`): the cache is off for
+  the run, nothing is deleted or reduced, and each queue there stays
+  unread, so nothing sends; a file in the folder's place counts as no
+  folder. SQLite may roll a transaction back by
   itself on such errors, so `inTransaction` rolls back only one still
   open and always rethrows the first error: a failed `ROLLBACK` reads as
   SQLITE_ERROR, which would throw the file away. A page of messages read

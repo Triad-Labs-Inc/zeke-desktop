@@ -228,6 +228,7 @@ export {
   type PersonInChannel,
   type PersonInWorkspace,
 } from "./workspacePermissions.ts";
+export { type RefusalTag, refusalStatuses } from "./refusalStatuses.ts";
 export { localServerOrigin, serverOriginProblem } from "./serverOrigins.ts";
 export {
   CreateWorkspaceRequest,

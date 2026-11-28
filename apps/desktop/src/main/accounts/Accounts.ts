@@ -245,7 +245,8 @@ export class Accounts extends Context.Service<
      * confirmed it this run (`isConfirmed`), so that checking every
      * account after one 401 does not close the others' connections and
      * blink them offline. Only for `Live`; every other call waits for
-     * `signed-in`.
+     * `signed-in`. A `SignedInSession` here is only an account and its
+     * token: its status may be `checking`.
      */
     readonly liveSessions: Effect.Effect<ReadonlyArray<SignedInSession>>;
     /**

@@ -20,7 +20,7 @@ import type { SignedInSession } from "../accounts/Accounts.ts";
  *
  * Rules:
  *
- * - There is one connection per signed-in account per workspace in the
+ * - There is one connection per confirmed account per workspace in the
  *   rail, not only the selected one, so presence and notices are ready
  *   when the person switches. Only a token the server confirmed this run
  *   is used (`wantedConnections`, over `Accounts.liveSessions`): a
@@ -338,7 +338,7 @@ export const connectionDown = <Connection extends LiveConnection>(
 /**
  * The live state of the selected workspace, as the window sees it. `null`
  * when nothing is selected, or no connection is held for it (no server,
- * an account not `signed-in`, or a refused token).
+ * an account the server has not confirmed this run, or a refused token).
  */
 export const liveForView = (
   connection: LiveConnection | undefined,

@@ -532,7 +532,10 @@ const durably = <A>(database: DatabaseSync, work: () => A): A => {
  * copies does not wait for the disk, and a power cut can lose only the
  * last of them, which the next catch-up brings back. A write of the send
  * queue, which only this computer has, waits for the disk instead
- * ({@link durably}).
+ * ({@link durably}). `checkpoint_fullfsync` makes every checkpoint (ours,
+ * and the one SQLite runs when the last connection closes) reach the disk
+ * itself on macOS too, so the `-wal` file is never truncated on the disk
+ * before the queue rows it copied into the main file; checkpoints are rare.
  *
  * What is deleted leaves the files in two steps. `secure_delete` makes
  * SQLite overwrite deleted rows with zeros in the pages it writes, but
@@ -559,6 +562,7 @@ export const openCacheDatabase = (
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMillis}`);
     database.exec("PRAGMA journal_mode = WAL");
     database.exec("PRAGMA synchronous = NORMAL");
+    database.exec("PRAGMA checkpoint_fullfsync = ON");
     database.exec("PRAGMA secure_delete = ON");
     if (options.maxPageCount !== undefined) {
       // A whole number from a test, never from outside.

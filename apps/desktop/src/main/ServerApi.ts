@@ -42,6 +42,8 @@ import {
   channelMessagesPath,
   NotSignedIn,
   publicChannelsPath,
+  type RefusalTag,
+  refusalStatuses,
   RenameChannelRequest,
   SendMessageRequest,
   signOutPath,
@@ -146,23 +148,8 @@ const refusalTagOf = (body: unknown) =>
     Option.map(Schema.decodeUnknownOption(RefusalBody)(body), ({ _tag: tag }) => tag),
   );
 
-/**
- * The status our server answers each refusal with, by its tag, as
- * `routeFailures` in the server's `jsonRoutes.ts` says. A refusal counts
- * only with this status and this tag together.
- */
-const refusalStatuses: Readonly<Record<string, number>> = {
-  InvalidWorkspaceRequest: 400,
-  WorkspaceActionNotAllowed: 403,
-  WorkspaceNotFound: 404,
-  MemberNotFound: 404,
-  InviteNotFound: 404,
-  ChannelNotFound: 404,
-  ChannelNameTaken: 409,
-};
-
 /** Whether `status` is one our server refuses with, so its body is read. */
-const isRefusalStatus = (status: number) => Object.values(refusalStatuses).includes(status);
+const isRefusalStatus = (status: number) => Object.values<number>(refusalStatuses).includes(status);
 
 /** Every way a workspace call can fail. None of them holds a token or a body. */
 export type WorkspaceCallFailure =
@@ -531,7 +518,7 @@ const encodeBody = <A>(encode: Effect.Effect<A, unknown>) =>
  * because of something that is not our server. Only the tag is read: the
  * window has its own sentences.
  */
-const failureFor = <Refusal extends { readonly _tag: string }>(
+const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
   status: number,
   body: unknown,
   refusals: ReadonlyArray<Refusal>,
@@ -613,7 +600,7 @@ const makeServerApi = ({
    * `refusals` (the 404s and 409 this route can answer) added to the 403
    * and 400 that every such route can.
    */
-  const sendReadingRefusals = <A, Refusal extends { readonly _tag: string } = never>(
+  const sendReadingRefusals = <A, Refusal extends { readonly _tag: RefusalTag } = never>(
     path: string,
     init: RequestOptions,
     refusals: ReadonlyArray<Refusal>,

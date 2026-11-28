@@ -1412,7 +1412,7 @@ describe("a transaction whose rollback fails", () => {
   });
 });
 
-describe("a cache folder it cannot read", () => {
+describe("a cache folder that cannot be listed or searched, or is a file", () => {
   // Root reads any folder, whatever its mode.
   const isRoot = process.getuid?.() === 0;
 
@@ -1452,6 +1452,62 @@ describe("a cache folder it cannot read", () => {
         );
         assert.strictEqual(folderLines.length, 1, logs.join("\n"));
         assert.include(folderLines[0] ?? "", "EACCES");
+        assert.notInclude(logs.join("\n"), folder);
+      }),
+  );
+
+  it.effect.skipIf(isRoot)(
+    "skips every call, signing out and leaving included, in a folder it cannot search",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveWorkspaces(grace, [workspace(compilers, "Compilers")]);
+          }),
+        );
+        const before = readdirSync(folder).toSorted();
+        const logs: Array<string> = [];
+        // It can list the names, but not reach the files behind them.
+        chmodSync(folder, 0o600);
+        const seen = yield* withCache(
+          folder,
+          (cache) =>
+            Effect.gen(function* () {
+              yield* cache.keepOnlyAccounts([ada]);
+              const workspaces = yield* cache.workspaces(ada);
+              yield* cache.saveWorkspaces(ada, [workspace(engine, "Analytical Engine")]);
+              yield* cache.queueUnsent({
+                accountId: ada,
+                workspaceId: engine,
+                channelId: generalId,
+                clientMessageId: uuid(5, 1),
+                text: "Hello",
+                status: "waiting",
+                problem: null,
+                workspaceName: "Analytical Engine",
+                channelName: "general",
+              });
+              const unread = yield* cache.queueUnread(ada);
+              // Leaving, a lost token and signing out.
+              yield* cache.deleteUnsentOf(ada, engine, generalId);
+              yield* cache.forgetWorkspace(ada, compilers);
+              yield* cache.forgetAccount(grace, { keepUnsent: true });
+              yield* cache.forgetAccount(ada);
+              return { workspaces, unread };
+            }).pipe(Effect.ensuring(Effect.sync(() => chmodSync(folder, 0o700)))),
+          logs,
+        );
+        assert.deepStrictEqual(seen.workspaces, []);
+        assert.isTrue(seen.unread);
+        assert.deepStrictEqual(readdirSync(folder).toSorted(), before);
+        const count = (sentence: string) => logs.filter((line) => line.includes(sentence)).length;
+        assert.strictEqual(count("The local cache could not read its folder"), 1, logs.join("\n"));
+        // Once per account (Ada's calls, Grace's read before her reduction).
+        assert.strictEqual(count("The local cache skipped a call"), 2, logs.join("\n"));
+        // Each clearing logs its own failure, and is tried again later.
+        assert.strictEqual(count("The local cache could not delete"), 2, logs.join("\n"));
         assert.notInclude(logs.join("\n"), folder);
       }),
   );
@@ -1508,10 +1564,11 @@ describe("a cache folder it cannot read", () => {
 /** A trigger's statement that notes `what` was written, with the writing connection's settings. */
 const noteSettings = (what: string) =>
   `INSERT INTO seen SELECT '${what}', synchronous,
-     (SELECT fullfsync FROM pragma_fullfsync) FROM pragma_synchronous;`;
+     (SELECT fullfsync FROM pragma_fullfsync),
+     (SELECT checkpoint_fullfsync FROM pragma_checkpoint_fullfsync) FROM pragma_synchronous;`;
 
 describe("how a write waits for the disk", () => {
-  it("syncs every write of the send queue, and no write of server copies", () => {
+  it("syncs every write of the send queue and every checkpoint, and no write of server copies", () => {
     const folder = makeCacheFolder();
     const filePath = prepareCacheFile(folder, cacheFileName(ada));
     const database = openCacheDatabase(filePath);
@@ -1520,7 +1577,7 @@ describe("how a write waits for the disk", () => {
     // a transaction, so it is the one its commit runs with.
     const watcher = new DatabaseSync(filePath);
     watcher.exec(`
-      CREATE TABLE seen (what TEXT, synchronous INTEGER, fullfsync INTEGER);
+      CREATE TABLE seen (what TEXT, synchronous INTEGER, fullfsync INTEGER, checkpoint INTEGER);
       CREATE TRIGGER refuse BEFORE INSERT ON unsent_messages WHEN NEW.text = 'refuse'
         BEGIN SELECT RAISE(ABORT, 'refused'); END;
       ${["INSERT", "UPDATE", "DELETE"]
@@ -1599,6 +1656,17 @@ describe("how a write waits for the disk", () => {
         "copies 1 0",
         "copies 1 0",
       ]);
+      // Every checkpoint reaches the disk on macOS, the one at close too.
+      const reader = new DatabaseSync(filePath);
+      try {
+        const checkpoints = reader.prepare("SELECT DISTINCT checkpoint FROM seen").all();
+        assert.deepStrictEqual(
+          checkpoints.map((row) => row["checkpoint"]),
+          [1],
+        );
+      } finally {
+        reader.close();
+      }
     } finally {
       database.close();
     }

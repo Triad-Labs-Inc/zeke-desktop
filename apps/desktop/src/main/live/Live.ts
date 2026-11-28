@@ -48,8 +48,8 @@ import { LiveSocket } from "./LiveSocket.ts";
 import { makeOwnSignals } from "./ownSignals.ts";
 
 /**
- * The live connections: one WebSocket per signed-in account per workspace
- * in the rail, to that workspace's room (see `liveLists.ts` for the rules,
+ * The live connections: one WebSocket per account the server has
+ * confirmed this run, per workspace in the rail, to that workspace's room (see `liveLists.ts` for the rules,
  * and `packages/shared/src/Live.ts` for what travels on them). The work is
  * split in three files:
  *

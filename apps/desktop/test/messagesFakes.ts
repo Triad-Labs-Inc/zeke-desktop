@@ -2,6 +2,7 @@ import {
   canPostInChannel,
   canReadChannel,
   type MessagesViewEncoded,
+  refusalStatuses,
   SendMessageRequest,
 } from "@zeke/shared";
 import { Effect, Layer, Option, Schema } from "effect";
@@ -249,10 +250,10 @@ export const installMessageRoutes = (
   return { messages, post, postMany, messagesOf };
 };
 
-/** The tag the real server sends with a refusal of a send, by its status. */
+/** The tag the real server sends with a refusal of a send, by its status (`refusalStatuses`). */
 const sendRefusalTags: Readonly<Record<number, string>> = {
-  400: "InvalidWorkspaceRequest",
-  403: "WorkspaceActionNotAllowed",
+  [refusalStatuses.InvalidWorkspaceRequest]: "InvalidWorkspaceRequest",
+  [refusalStatuses.WorkspaceActionNotAllowed]: "WorkspaceActionNotAllowed",
 };
 
 /**

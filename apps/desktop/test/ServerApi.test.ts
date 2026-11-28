@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { NotSignedIn } from "@zeke/shared";
+import { NotSignedIn, refusalStatuses } from "@zeke/shared";
 import { DateTime, Effect, Fiber, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import { codeChallengeFor, makeSignInSecrets } from "../src/main/accounts/pkce.ts";
@@ -170,11 +170,11 @@ const answeringPage =
   async () =>
     new Response(page, { status, headers: { "content-type": "text/html" } });
 
-/** The tag our server sends with each refusal status (`routeFailures` in its `jsonRoutes.ts`). */
+/** The tag our server sends with each refusal status that only one refusal has (`refusalStatuses`). */
 const ourRefusalTags: Readonly<Record<number, string>> = {
-  400: "InvalidWorkspaceRequest",
-  403: "WorkspaceActionNotAllowed",
-  409: "ChannelNameTaken",
+  [refusalStatuses.InvalidWorkspaceRequest]: "InvalidWorkspaceRequest",
+  [refusalStatuses.WorkspaceActionNotAllowed]: "WorkspaceActionNotAllowed",
+  [refusalStatuses.ChannelNameTaken]: "ChannelNameTaken",
 };
 
 /** A `fetch` that answers every request with `status`, and our server's tagged body for a refusal. */
