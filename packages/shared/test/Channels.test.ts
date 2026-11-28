@@ -16,6 +16,7 @@ import {
   isChannelName,
   joinChannelPath,
   leaveChannelPath,
+  PublicChannelList,
   publicChannelsPath,
   RenameChannelRequest,
   workspaceChannelsPath,
@@ -165,10 +166,36 @@ describe("ChannelList and ChannelMemberList", () => {
             memberCount: 3,
           },
         ],
+        conversations: [
+          {
+            _tag: "Conversation",
+            id: channelId.replace("9a8b", "1a2b"),
+            people: [
+              { userId: "u1", name: "Ada", image: null, isInWorkspace: true },
+              {
+                userId: "u2",
+                name: "Linus",
+                image: "https://example.com/l.png",
+                isInWorkspace: false,
+              },
+            ],
+            lastEntryAt: "2026-11-27T10:00:00.000Z",
+          },
+          { _tag: "Conversation", id: channelId, people: [], lastEntryAt: null },
+        ],
       } as const;
       const list = yield* Schema.decodeEffect(ChannelList)(channels);
       assert.strictEqual(list.channels[0]?.visibility, "public");
+      assert.isFalse(list.conversations[0]?.people[1]?.isInWorkspace);
       assert.deepStrictEqual(yield* Schema.encodeEffect(ChannelList)(list), channels);
+
+      // Browsing has its own Schema, which holds no conversations.
+      const browsed = { _tag: "PublicChannelList", channels: channels.channels } as const;
+      const decodedBrowse = yield* Schema.decodeEffect(PublicChannelList)(browsed);
+      assert.deepStrictEqual(yield* Schema.encodeEffect(PublicChannelList)(decodedBrowse), browsed);
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(Schema.decodeUnknownEffect(PublicChannelList)(channels))),
+      );
 
       const members = {
         _tag: "ChannelMemberList",

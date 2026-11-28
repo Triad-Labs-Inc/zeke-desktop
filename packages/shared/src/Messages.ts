@@ -124,6 +124,30 @@ export const MessageAuthor = Schema.TaggedStruct("Person", {
 
 export type MessageAuthor = typeof MessageAuthor.Type;
 
+/** A person a history line names, with the name their account has now. */
+export const MessageEventPerson = Schema.Struct({
+  userId: Schema.String,
+  name: Schema.String,
+});
+
+export type MessageEventPerson = typeof MessageEventPerson.Type;
+
+/**
+ * What an entry that is not a written message says. Today one kind: the
+ * history line of a conversation, "Ada added Linus and Grace", written by
+ * the server when people are added (the author is who added them), in the
+ * new conversation and in the one it was made from. `people` are the added
+ * people whose accounts still exist; `sharedHistory` says whether the new
+ * conversation got a copy of the earlier messages. Only the server writes
+ * one: no send request can.
+ */
+export const MessageEvent = Schema.TaggedStruct("PeopleAdded", {
+  people: Schema.Array(MessageEventPerson),
+  sharedHistory: Schema.Boolean,
+});
+
+export type MessageEvent = typeof MessageEvent.Type;
+
 /**
  * A message in a channel. Messages are only ever added: none is edited or
  * deleted. A message stays when its author leaves the channel or the
@@ -143,6 +167,11 @@ export const Message = Schema.TaggedStruct("Message", {
   text: Schema.String,
   /** When the server saved it, by Postgres' clock. */
   createdAt: Schema.DateTimeUtcFromString,
+  /**
+   * `null` for a written message. For a history line ({@link MessageEvent})
+   * what it says, and `text` is empty.
+   */
+  event: Schema.NullOr(MessageEvent),
 });
 
 export type Message = typeof Message.Type;
@@ -200,9 +229,10 @@ export type ChannelSequence = typeof ChannelSequence.Type;
 
 /**
  * `GET /api/workspaces/<id>/channel-sequences`: every channel the person
- * is in, as `GET …/channels` lists them, each with its latest sequence.
- * Public channels they only see are left out: the app keeps no copy of
- * those, and reads one again when it is opened.
+ * is in and every conversation in their list, as `GET …/channels` lists
+ * them, each with its latest sequence. Public channels they only see are
+ * left out: the app keeps no copy of those, and reads one again when it is
+ * opened.
  */
 export const ChannelSequences = Schema.TaggedStruct("ChannelSequences", {
   channels: Schema.Array(ChannelSequence),

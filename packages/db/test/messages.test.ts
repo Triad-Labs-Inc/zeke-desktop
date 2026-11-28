@@ -14,6 +14,7 @@ import {
   leaveChannel,
   leaveWorkspace,
   listChannelSequences,
+  listConversationsOf,
   listChannelsOf,
   listMessagesAfter,
   listMessagesBefore,
@@ -155,6 +156,7 @@ describe("sendMessage", () => {
               author: { userId: team.member, name: "Member", image: null },
               text: "hello",
               createdAt: null,
+              event: null,
             },
           );
           assert.instanceOf(first.message.createdAt, Date);
@@ -585,38 +587,60 @@ describe("listChannelSequences", () => {
           yield* team.send(team.owner, ownersPrivate, "secret");
           const latestOf = (userId: string) =>
             Effect.flatMap(team.memberOf(userId), listChannelSequences);
+          // Everyone's notes are in their list, so they are here too (the
+          // other conversations are tested in `conversations.test.ts`).
+          const notesOf = (userId: string) =>
+            Effect.gen(function* () {
+              const [notes] = yield* listConversationsOf(yield* team.memberOf(userId));
+              return byId(notes?.id ?? "", 0);
+            });
 
           assert.deepStrictEqual(
             yield* latestOf(team.owner),
-            sorted([byId(team.generalId, 3), byId(ownersPublic, 1), byId(ownersPrivate, 1)]),
+            sorted([
+              byId(team.generalId, 3),
+              byId(ownersPublic, 1),
+              byId(ownersPrivate, 1),
+              yield* notesOf(team.owner),
+            ]),
           );
           // A public channel the member only sees, and private channels they
           // are not in, are left out; a channel with no message is 0.
+          const membersNotes = yield* notesOf(team.member);
           assert.deepStrictEqual(
             yield* latestOf(team.member),
-            sorted([byId(team.generalId, 3), byId(membersPrivate, 0)]),
+            sorted([byId(team.generalId, 3), byId(membersPrivate, 0), membersNotes]),
           );
           // A guest gets only the channels they were added to.
-          assert.deepStrictEqual(yield* latestOf(team.guest), []);
+          const guestsNotes = yield* notesOf(team.guest);
+          assert.deepStrictEqual(yield* latestOf(team.guest), [guestsNotes]);
           const ownersAccess = yield* team.accessOf(team.owner, ownersPrivate);
           yield* addChannelMember(ownersAccess, team.guest);
-          assert.deepStrictEqual(yield* latestOf(team.guest), [byId(ownersPrivate, 1)]);
+          assert.deepStrictEqual(
+            yield* latestOf(team.guest),
+            sorted([byId(ownersPrivate, 1), guestsNotes]),
+          );
           // A guest whose end date passed after their member was read gets nothing.
           const guestMember = yield* team.memberOf(team.guest);
           yield* expireGuest(team.workspaceId, team.guest);
           assert.deepStrictEqual(yield* listChannelSequences(guestMember), []);
           // Leaving a channel takes it out.
           yield* leaveChannel(yield* team.accessOf(team.member, membersPrivate));
-          assert.deepStrictEqual(yield* latestOf(team.member), [byId(team.generalId, 3)]);
+          assert.deepStrictEqual(
+            yield* latestOf(team.member),
+            sorted([byId(team.generalId, 3), membersNotes]),
+          );
 
           // Another workspace's member sees only their own workspace.
           const grace = yield* insertUser("Grace");
           const graces = yield* createWorkspace({ name: "Grace's", userId: grace });
           const graceMember = yield* findWorkspaceMember({ workspaceId: graces.id, userId: grace });
           const gracesGeneral = (yield* listChannelsOf(graceMember))[0]?.id ?? "";
-          assert.deepStrictEqual(yield* listChannelSequences(graceMember), [
-            byId(gracesGeneral, 0),
-          ]);
+          const gracesNotes = (yield* listConversationsOf(graceMember))[0]?.id ?? "";
+          assert.deepStrictEqual(
+            yield* listChannelSequences(graceMember),
+            sorted([byId(gracesGeneral, 0), byId(gracesNotes, 0)]),
+          );
         }),
       ),
     timeout,

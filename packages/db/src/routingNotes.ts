@@ -8,7 +8,7 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import type { ChannelAccess } from "./channels.ts";
-import { channelMembers, type WorkspaceRole, workspaceMembers } from "./schema.ts";
+import { channelMembers, channels, type WorkspaceRole, workspaceMembers } from "./schema.ts";
 import { activeMember, NotAWorkspaceMember, type WorkspaceMember } from "./workspaces.ts";
 
 /**
@@ -38,8 +38,16 @@ export interface RoutingNote {
   readonly role: WorkspaceRole;
   /** A guest's end date, or `null`. Always in the future: only active members have a note. */
   readonly accessEndsAt: Date | null;
-  /** The channels the person is in. */
+  /** The channels (of the kind `channel`) the person is in. */
   readonly channelIds: ReadonlyArray<string>;
+  /**
+   * The conversations the person can reach, hidden ones included, so the
+   * room routes a conversation's notices to them. Apart from
+   * `channelIds` because the room lets a guest hear presence only about
+   * people who share a channel with them, and a conversation must not
+   * widen that.
+   */
+  readonly conversationIds: ReadonlyArray<string>;
   /** When the read that made this note was taken (see {@link RoutingNotesRead}). */
   readonly readAtMicros: number;
 }
@@ -112,8 +120,19 @@ export const listRoutingNotes = (
             return { readAtMicros, notes: [] };
           }
           const channelRows = yield* tx
-            .select({ userId: channelMembers.userId, channelId: channelMembers.channelId })
+            .select({
+              userId: channelMembers.userId,
+              channelId: channelMembers.channelId,
+              kind: channels.kind,
+            })
             .from(channelMembers)
+            .innerJoin(
+              channels,
+              and(
+                eq(channels.id, channelMembers.channelId),
+                eq(channels.workspaceId, channelMembers.workspaceId),
+              ),
+            )
             .where(
               and(
                 eq(channelMembers.workspaceId, scope.workspaceId),
@@ -124,13 +143,16 @@ export const listRoutingNotes = (
               ),
             )
             .pipe(Effect.mapError(toDatabaseError));
+          const idsOf = (userId: string, kind: "channel" | "conversation") =>
+            channelRows
+              .filter((channelRow) => channelRow.userId === userId && channelRow.kind === kind)
+              .map((channelRow) => channelRow.channelId);
           const notes = memberRows.map((row) => ({
             userId: row.userId,
             role: row.role,
             accessEndsAt: row.accessEndsAt,
-            channelIds: channelRows
-              .filter((channelRow) => channelRow.userId === row.userId)
-              .map((channelRow) => channelRow.channelId),
+            channelIds: idsOf(row.userId, "channel"),
+            conversationIds: idsOf(row.userId, "conversation"),
             readAtMicros,
           }));
           return { readAtMicros, notes };

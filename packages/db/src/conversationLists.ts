@@ -1,0 +1,45 @@
+import { type AnyColumn, or, sql } from "drizzle-orm";
+import { channels, conversationPeople, messages } from "./schema.ts";
+import { peopleKey } from "./workspaces.ts";
+
+/**
+ * The one rule for which conversations show in a person's list, shared by
+ * `listConversationsOf` in `conversations.ts` and `listChannelSequences` in
+ * `messages.ts`, so the desktop app keeps a copy of exactly the
+ * conversations it lists.
+ *
+ * A conversation shows for a person when it is their notes, or when its
+ * latest sequence is greater than their `hidden_after_sequence`:
+ *
+ * - 0, the default: an empty conversation someone else started is not
+ *   listed (opening one tells nobody); it appears with its first entry;
+ * - -1: the person started or opened it, so they see it even while empty;
+ * - the latest sequence when they hid it: the next message brings it back
+ *   by itself, with no write in the send path.
+ *
+ * Both are SQL conditions over a query that joins `channels` and the
+ * person's own `conversation_people` row.
+ */
+
+/**
+ * The latest sequence of the channel `channelId` names (a column of the
+ * outer query) in the workspace `workspaceId` names: 0 when it has no
+ * entry. Read from the `(channel_id, sequence)` unique index.
+ */
+export const latestSequenceOf = (workspaceId: AnyColumn, channelId: AnyColumn) =>
+  sql<number>`coalesce((
+    select max(${messages.sequence}) from ${messages}
+    where ${messages.workspaceId} = ${workspaceId}
+      and ${messages.channelId} = ${channelId}
+  ), 0)`.mapWith(Number);
+
+/**
+ * Whether the conversation of the outer query's `channels` row shows in
+ * `userId`'s list, with their `conversation_people` row joined (see the
+ * top of this file).
+ */
+export const isListedFor = (userId: string) =>
+  or(
+    sql`${channels.peopleKey} = ${peopleKey([userId])}`,
+    sql`${latestSequenceOf(channels.workspaceId, channels.id)} > ${conversationPeople.hiddenAfterSequence}`,
+  );

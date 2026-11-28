@@ -321,6 +321,9 @@ const toMessages = (channelId: string, rows: ReadonlyArray<Row>) =>
             { _tag: "Person", userId: row["author_id"], name: row["author_name"], image: null },
       text: row["text"],
       createdAt: row["created_at"],
+      // The cache keeps written messages only, for now: a history line
+      // reads as an empty message until the cache stores its event.
+      event: null,
     })),
   );
 

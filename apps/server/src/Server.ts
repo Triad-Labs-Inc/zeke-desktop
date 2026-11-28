@@ -6,6 +6,7 @@ import { Config, Effect } from "effect";
 import { Auth } from "./Auth.ts";
 import { authFromBetterAuth, makeBetterAuth } from "./betterAuth.ts";
 import { Channels } from "./Channels.ts";
+import { Conversations } from "./Conversations.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { databaseBindingName, DatabaseHyperdrive } from "./DatabaseHyperdrive.ts";
 import { handleRequest } from "./handleRequest.ts";
@@ -66,7 +67,7 @@ const readSignInSecrets = Effect.gen(function* () {
 /**
  * The services that need the local Postgres, reached through Hyperdrive:
  * the health check, sign-in, workspaces, members, invites, channels,
- * messages and the routing notes of live delivery.
+ * conversations, messages and the routing notes of live delivery.
  *
  * The public origin (`ZEKE_PUBLIC_URL`, see `publicOrigin.ts`) is read here
  * only, so a stage without a database never binds it.
@@ -88,6 +89,7 @@ const makeLocalDatabaseServices = Effect.gen(function* () {
     members: Members.fromDatabase(database),
     invites: Invites.fromDatabase(database, publicOrigin),
     channels: Channels.fromDatabase(database),
+    conversations: Conversations.fromDatabase(database),
     messages: Messages.fromDatabase(database),
     routingNotes: RoutingNotes.fromDatabase(database),
   };
@@ -117,19 +119,29 @@ export default class Server extends Cloudflare.Worker<Server>()(
     // resource or the sign-in secrets, `/health` reports `database: "none"`,
     // and every sign-in route answers 503, the workspace, member, invite,
     // channel, message and live routes included.
-    const { databaseHealth, auth, workspaces, members, invites, channels, messages, routingNotes } =
-      (yield* usesLocalDatabase)
-        ? yield* makeLocalDatabaseServices
-        : {
-            databaseHealth: DatabaseHealth.none,
-            auth: Auth.unavailable,
-            workspaces: Workspaces.unavailable,
-            members: Members.unavailable,
-            invites: Invites.unavailable,
-            channels: Channels.unavailable,
-            messages: Messages.unavailable,
-            routingNotes: RoutingNotes.unavailable,
-          };
+    const {
+      databaseHealth,
+      auth,
+      workspaces,
+      members,
+      invites,
+      channels,
+      conversations,
+      messages,
+      routingNotes,
+    } = (yield* usesLocalDatabase)
+      ? yield* makeLocalDatabaseServices
+      : {
+          databaseHealth: DatabaseHealth.none,
+          auth: Auth.unavailable,
+          workspaces: Workspaces.unavailable,
+          members: Members.unavailable,
+          invites: Invites.unavailable,
+          channels: Channels.unavailable,
+          conversations: Conversations.unavailable,
+          messages: Messages.unavailable,
+          routingNotes: RoutingNotes.unavailable,
+        };
 
     return {
       fetch: handleRequest.pipe(
@@ -139,6 +151,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(Members, members),
         Effect.provideService(Invites, invites),
         Effect.provideService(Channels, channels),
+        Effect.provideService(Conversations, conversations),
         Effect.provideService(Messages, messages),
         Effect.provideService(RoutingNotes, routingNotes),
         Effect.provideService(Rooms, rooms),

@@ -25,15 +25,17 @@ import { tellMessageSent } from "./tellRooms.ts";
  *
  * - `POST messages` with `{ "clientMessageId": "<uuid>", "text": "…" }`:
  *   answers `MessageSent`. Sending the same `clientMessageId` again answers
- *   the message already saved.
+ *   the message already saved. Every message sent is a written one: other
+ *   fields in the body are ignored, so no request can write a
+ *   conversation's history line.
  * - `GET messages`, `GET messages?before=<sequence>` and
  *   `GET messages?after=<sequence>`, each with an optional `limit`: answer
  *   a `MessagePage`. `messagesBeforePath` and `messagesAfterPath` in
  *   `@zeke/shared` build these.
  * - `GET /api/workspaces/<id>/channel-sequences` (no channel in the path,
  *   no query): answers `ChannelSequences`, the latest sequence of each
- *   channel the person is in, so the desktop app learns which channels
- *   moved on in one request after a reconnect. It checks sign-in, then
+ *   channel the person is in and each conversation in their list, so the
+ *   desktop app learns which moved on in one request after a reconnect. It checks sign-in, then
  *   `Workspaces.memberOf`, so a person who is not a member, or a guest
  *   whose end date passed, gets the one `WorkspaceNotFound`.
  *
@@ -131,6 +133,14 @@ const toMessage = (message: ChannelMessage): Message => ({
   author: message.author === null ? null : { _tag: "Person", ...message.author },
   text: message.text,
   createdAt: DateTime.fromDateUnsafe(message.createdAt),
+  event:
+    message.event === null
+      ? null
+      : {
+          _tag: "PeopleAdded",
+          people: message.event.people,
+          sharedHistory: message.event.sharedHistory,
+        },
 });
 
 const messagePageResponse = (page: ChannelMessagePage) =>

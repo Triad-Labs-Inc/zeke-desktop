@@ -83,11 +83,16 @@ export function ChannelPage({
     isCreator: channel?.isCreator ?? false,
   };
   const renamable =
-    channel !== undefined && canRenameChannel({ actor, isGeneral: channel.isGeneral })
+    channel !== undefined &&
+    canRenameChannel({ kind: "channel", actor, isGeneral: channel.isGeneral })
       ? channel
       : undefined;
   const leavable =
-    channel !== undefined && channel.isInChannel && canLeaveChannel(channel) ? channel : undefined;
+    channel !== undefined &&
+    channel.isInChannel &&
+    canLeaveChannel({ kind: "channel", isGeneral: channel.isGeneral })
+      ? channel
+      : undefined;
   const canPost = channel !== undefined && canPostInChannel(channel);
   // Worked out once: the text box shows it, and while it says the app is
   // offline the list leaves out its own "some may be missing" line.
@@ -273,7 +278,11 @@ function ReadingBar({
         <p className="min-w-0 flex-1 text-muted-foreground">
           You are reading <span className="wrap-anywhere">#{channel.name}</span>.
         </p>
-        {canJoinChannel({ role: entry.workspace.role, visibility: channel.visibility }) ? (
+        {canJoinChannel({
+          kind: "channel",
+          role: entry.workspace.role,
+          visibility: channel.visibility,
+        }) ? (
           <Button
             onClick={() =>
               channels.act(() =>
@@ -358,7 +367,11 @@ function LeaveChannelButton({
           <AlertDialogTitle>Leave #{target?.name}?</AlertDialogTitle>
           <AlertDialogDescription>
             {target !== undefined &&
-            canJoinChannel({ role: entry.workspace.role, visibility: target.visibility })
+            canJoinChannel({
+              kind: "channel",
+              role: entry.workspace.role,
+              visibility: target.visibility,
+            })
               ? "You can join it again from Browse channels."
               : "You will need someone in it to add you back."}
             {warning === null ? null : ` ${warning}`}

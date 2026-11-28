@@ -45,6 +45,11 @@ The build order is the `desktop` issues on the
   "Channels on the server" below.
 - **general**: the channel every workspace has, which every owner, admin and
   member is in.
+- **conversation**: direct messages between one to nine people: a channel of
+  the kind `conversation`, with no name and a fixed set of people. See
+  "Conversations on the server" below.
+- **notes space**: a person's conversation with only themselves ("their
+  notes" in the code). Every member has one.
 - **agent**: a non-human member of a workspace.
 - **personal agent**: an agent that runs on its owner's computer, on the
   owner's own Claude Code or Codex install and login.
@@ -330,9 +335,10 @@ which hands a browser sign-in to the desktop app.
 
 The routes are in `src/workspaceRoutes.ts`, which also matches the member
 routes (`src/memberRoutes.ts`), the invite link routes
-(`src/inviteRoutes.ts`) and the channel routes (`src/channelRoutes.ts`,
+(`src/inviteRoutes.ts`), the channel routes (`src/channelRoutes.ts`,
 which hands `channels/<channelId>/messages` to `src/messageRoutes.ts`)
-under `/api/workspaces/<id>`. Every route that names a workspace gets its
+and the conversation routes (`src/conversationRoutes.ts`) under
+`/api/workspaces/<id>`. Every route that names a workspace gets its
 member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 
 - "Does not exist" and "not a member" are one answer: 404
@@ -397,8 +403,12 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   `WorkspaceNotFound`, which tells the desktop app to drop the workspace.
 - A `ChannelAccess` says whether the person is in the channel
   (`isInChannel`) or only sees it because it is public and they are not a
-  guest. Reading and posting messages are decided from it (see "Messages
-  on the server").
+  guest, and its `kind` (a conversation is a channel row too). Reading and
+  posting messages are decided from it (see "Messages on the server").
+- Every list and count of channels (`listChannelsOf`,
+  `listPublicChannels`, member counts) holds only the kind `channel`;
+  `GET public-channels` has its own Schema, `PublicChannelList`, so
+  browsing can never carry a conversation.
 - A channel the person may not see is one answer, 404 `ChannelNotFound`
   with the same body (`channelNotFound` in `src/Channels.ts`): one that does
   not exist, an id that is not a UUID, another workspace's channel, and a
@@ -428,6 +438,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   channel without being in it reads it, and a post gets 403
   `WorkspaceActionNotAllowed`. Every operation in
   `packages/db/src/messages.ts` takes a `ChannelAccess`.
+- A send always writes a `text` entry; other fields in its body are
+  ignored. Only `addConversationPeople` writes a history line.
 - A send locks the sender's member row, then the channel row, and gives
   out the next sequence under that lock, in the insert's transaction
   (`sendMessage` in `packages/db/src/messages.ts` says why). The
@@ -436,6 +448,47 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 - The send route takes a 64 KiB body, every other route 4 KiB (`messageRoutes.ts`).
 - Never log message text; `apps/server/test/messages.test.ts` checks the
   captured logs.
+
+### Conversations on the server
+
+A conversation is a `channels` row of the kind `conversation`: private, no
+name, and a `people_key` (`peopleKey` in `packages/db/src/workspaces.ts`)
+unique per workspace, so the same people always open the same one.
+Sending, history, live notices and `findChannelAccess` serve it as any
+private channel. `packages/db/src/conversations.ts` says the rest; the
+rules are the conversation functions in `workspacePermissions.ts`.
+
+- Two tables say who is in one. `conversation_people` is its fixed set,
+  written once, never changed, and kept when someone leaves the
+  workspace, so the others still see their name. `channel_members` is
+  who can reach it now: leaving deletes it by its foreign key, and every
+  write that makes someone a member again (`acceptInvite`, also after an
+  expired guest's channel rows are deleted) puts it back in the same
+  transaction (`restoreConversations`, which also creates the notes
+  space). The backfill migration gave older members their notes space.
+- Which conversations a person's list shows is one rule,
+  `conversationLists.ts`, shared by the list and `channel-sequences`:
+  their notes space, or a latest sequence above their
+  `hidden_after_sequence` (0 by default, -1 once they open it, the latest
+  sequence when they hide it). Routing notes include hidden ones.
+- Starting one, or adding people (which makes the conversation of the
+  larger set; the original stays), locks the member rows of the whole set
+  first, then (adding) the original's row: the lock order next to
+  `lockMemberRows`. The member rows also freeze the guest rule's input,
+  since every channel membership write holds them. The unique index is
+  the backstop, and a start that loses to it retries and opens the winner.
+- A history line is a `messages` row of the kind `people-added` (empty
+  text, `event` with the added ids, a server-made `client_message_id`),
+  written to both conversations. Copying the history is one
+  `INSERT … SELECT`, bounded by `conversationHistoryCopyLimit`: a longer
+  one is refused with its own error, never cut short.
+- A one-to-one whose other person is no longer an active member refuses
+  new messages (`canPostInConversation`); reading works. `sendMessage`
+  reads that person's row without locking it, on purpose.
+- Rule refusals are 403 `WorkspaceActionNotAllowed` with a sentence that
+  never says who shares which channel. The channel actions (rename, join,
+  leave, add, remove) answer 403 to someone in a conversation; everyone
+  else, owners and admins included, gets the one `ChannelNotFound`.
 
 ### Live delivery on the server
 
@@ -501,6 +554,11 @@ touching either side.
 - Presence notices can be lost too: every passed `live/check` sends that
   session's sockets a fresh `Hello`, which the app takes in place of what
   it knew. A guest is told `hidden`, never `offline`.
+- A note keeps a person's conversations (`conversationIds`) apart from
+  their channels (`channelIds`). Messages, typing and list changes route
+  on both; presence on `channelIds` only, so sharing a conversation never
+  lets a guest hear more presence. A stored note without
+  `conversationIds` decodes as none.
 - `Active`, `Away` and `Viewing` fan out or write attachments, so the room
   takes at most one of each kind per connection per
   `liveStateChangeIntervalSeconds` and ignores the rest
@@ -993,7 +1051,9 @@ screens, the remembered channel file and the whole flow against a real
 server in a real Electron window are for a maintainer to confirm on a Mac.
 
 The message routes have run only in tests, against the local Postgres,
-`channel-sequences` included.
+`channel-sequences` included. So have the conversation routes and the
+backfill migration of notes spaces; the desktop app does not show
+conversations yet.
 
 CI proves, inside the real Electron 45 binary on Linux, that the local
 cache's own tests pass under Electron's Node, that `node:sqlite` loads in

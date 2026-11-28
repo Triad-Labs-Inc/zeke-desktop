@@ -1,0 +1,623 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "67e59cc7-9554-4ff7-8ad7-fef6fc18931d",
+  "prevIds": [
+    "9c4bcc3c-5c53-4506-8aa5-e20320d34e9b"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "conversation_people"
+      ],
+      "writes": [
+        "s|tbl|public.conversation_people",
+        "n|tbl|public.conversation_people",
+        "e|tbl|public.conversation_people",
+        "n|rel|public.conversation_people",
+        "n|type|public.conversation_people",
+        "n|rel|public.conversation_people_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "channels",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.channels.kind",
+        "n|col|public.channels.kind",
+        "e|col|public.channels.kind"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "channels",
+        "people_key"
+      ],
+      "writes": [
+        "s|col|public.channels.people_key",
+        "n|col|public.channels.people_key",
+        "e|col|public.channels.people_key"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "messages",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.messages.kind",
+        "n|col|public.messages.kind",
+        "e|col|public.messages.kind"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "messages",
+        "event"
+      ],
+      "writes": [
+        "s|col|public.messages.event",
+        "n|col|public.messages.event",
+        "e|col|public.messages.event"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "channels",
+        "name"
+      ],
+      "writes": [
+        "s|colprop|public.channels.name.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.channels.name"
+      ],
+      "sqlHash": "b130b5187186c4e8"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "channels",
+        "channels_workspace_id_people_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.channels_workspace_id_people_key_idx",
+        "n|idx|public.channels_workspace_id_people_key_idx",
+        "e|idx|public.channels_workspace_id_people_key_idx",
+        "n|rel|public.channels_workspace_id_people_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.channels.workspace_id",
+        "n|col|public.channels.people_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "conversation_people",
+        "conversation_people_workspace_id_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.conversation_people_workspace_id_user_id_idx",
+        "n|idx|public.conversation_people_workspace_id_user_id_idx",
+        "e|idx|public.conversation_people_workspace_id_user_id_idx",
+        "n|rel|public.conversation_people_workspace_id_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.conversation_people",
+        "n|sch|public",
+        "n|col|public.conversation_people.workspace_id",
+        "n|col|public.conversation_people.user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "conversation_people"
+      ],
+      "writes": [
+        "s|fk|public.conversation_people.conversation_people_user_id_users_id_fkey",
+        "n|fk|public.conversation_people.conversation_people_user_id_users_id_fkey",
+        "e|fk|public.conversation_people.conversation_people_user_id_users_id_fkey",
+        "n|con|public.conversation_people.conversation_people_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.conversation_people",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.conversation_people.user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "conversation_people"
+      ],
+      "writes": [
+        "s|fk|public.conversation_people.conversation_people_channel_fkey",
+        "n|fk|public.conversation_people.conversation_people_channel_fkey",
+        "e|fk|public.conversation_people.conversation_people_channel_fkey",
+        "n|con|public.conversation_people.conversation_people_channel_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.conversation_people",
+        "n|sch|public",
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.conversation_people.channel_id",
+        "n|col|public.conversation_people.workspace_id",
+        "n|col|public.channels.id",
+        "n|col|public.channels.workspace_id",
+        "e|uniqueness|public.channels.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "channels"
+      ],
+      "writes": [
+        "s|ck|public.channels.channels_kind_check",
+        "n|ck|public.channels.channels_kind_check",
+        "e|ck|public.channels.channels_kind_check",
+        "n|con|public.channels.channels_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.channels.kind"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "channels"
+      ],
+      "writes": [
+        "s|ck|public.channels.channels_kind_shape_check",
+        "n|ck|public.channels.channels_kind_shape_check",
+        "e|ck|public.channels.channels_kind_shape_check",
+        "n|con|public.channels.channels_kind_shape_check"
+      ],
+      "reads": [
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.channels.kind",
+        "n|col|public.channels.name",
+        "n|col|public.channels.people_key",
+        "n|col|public.channels.visibility",
+        "n|col|public.channels.is_general"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "messages"
+      ],
+      "writes": [
+        "s|ck|public.messages.messages_kind_check",
+        "n|ck|public.messages.messages_kind_check",
+        "e|ck|public.messages.messages_kind_check",
+        "n|con|public.messages.messages_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.kind",
+        "n|col|public.messages.text"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "messages"
+      ],
+      "writes": [
+        "s|ck|public.messages.messages_event_check",
+        "n|ck|public.messages.messages_event_check",
+        "e|ck|public.messages.messages_event_check",
+        "n|con|public.messages.messages_event_check"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.kind",
+        "n|col|public.messages.text",
+        "n|col|public.messages.event"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "conversation_people",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'channel'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "people_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_people",
+        "name": "channel_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_people",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_people",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_people",
+        "name": "hidden_after_sequence",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_people",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'text'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "event",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_workspace_id_people_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "people_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_people",
+        "name": "conversation_people_workspace_id_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_people",
+        "name": "conversation_people_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_people",
+        "name": "conversation_people_channel_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "channel_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "channels",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_people",
+        "name": "conversation_people_pkey",
+        "columns": [
+          "channel_id",
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_kind_check",
+        "value": "\"kind\" in ('channel', 'conversation')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channels",
+        "name": "channels_kind_shape_check",
+        "value": "(\"kind\" = 'channel' and \"name\" is not null and \"people_key\" is null) or (\"kind\" = 'conversation' and \"name\" is null and \"people_key\" is not null and \"visibility\" = 'private' and not \"is_general\")",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "conversation_people",
+        "name": "conversation_people_hidden_after_sequence_check",
+        "value": "\"hidden_after_sequence\" >= -1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_kind_check",
+        "value": "\"kind\" in ('text', 'people-added')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_event_check",
+        "value": "(\"kind\" = 'text') = (\"event\" is null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"channels\",\"name\"]",
+      "set": {
+        "notNull": false
+      }
+    }
+  ]
+}

@@ -33,6 +33,10 @@ import {
  * - Linus, a member: in general and #guests.
  * - Mary, a guest until an hour from now: in #guests only.
  * - Quinn, a guest: in no channel.
+ *
+ * Ada and Mary also share a conversation (`adaAndMary`), which routes like
+ * a private channel but must never let Mary hear Ada's presence: every
+ * presence test below proves that too.
  */
 
 const now = 1_800_000_000_000;
@@ -44,6 +48,7 @@ const general = "00000000-0000-4000-8000-000000000001";
 const secret = "00000000-0000-4000-8000-000000000002";
 const news = "00000000-0000-4000-8000-000000000003";
 const guests = "00000000-0000-4000-8000-000000000004";
+const adaAndMary = "00000000-0000-4000-8000-000000000005";
 
 /**
  * When the Worker read the notes below, by Postgres' clock in epoch
@@ -57,6 +62,7 @@ const members: Record<string, RoomMember> = {
     role: "owner",
     accessEndsAt: null,
     channelIds: [general, secret, news],
+    conversationIds: [adaAndMary],
     readAtMicros,
   },
   grace: {
@@ -64,6 +70,7 @@ const members: Record<string, RoomMember> = {
     role: "admin",
     accessEndsAt: null,
     channelIds: [general, secret],
+    conversationIds: [],
     readAtMicros,
   },
   linus: {
@@ -71,6 +78,7 @@ const members: Record<string, RoomMember> = {
     role: "member",
     accessEndsAt: null,
     channelIds: [general, guests],
+    conversationIds: [],
     readAtMicros,
   },
   mary: {
@@ -78,9 +86,17 @@ const members: Record<string, RoomMember> = {
     role: "guest",
     accessEndsAt: now + hour,
     channelIds: [guests],
+    conversationIds: [adaAndMary],
     readAtMicros,
   },
-  quinn: { userId: "quinn", role: "guest", accessEndsAt: null, channelIds: [], readAtMicros },
+  quinn: {
+    userId: "quinn",
+    role: "guest",
+    accessEndsAt: null,
+    channelIds: [],
+    conversationIds: [],
+    readAtMicros,
+  },
 };
 
 /**
@@ -1246,6 +1262,74 @@ describe("connections per person", () => {
 });
 
 const stored = (entries: ReadonlyArray<readonly [string, unknown]>) => new Map(entries);
+
+describe("a conversation", () => {
+  it("routes its messages, typing and list changes to its people only", () => {
+    const state = fullRoom();
+    const sent = applyCommand(state, message(adaAndMary, false), now);
+    assert.deepStrictEqual(recipients(sent, "ChannelMessage"), ["ada-1", "mary-1"]);
+    assert.deepStrictEqual(recipients(typing(state, "mary", adaAndMary), "Typing"), ["ada-1"]);
+    assert.deepStrictEqual(typing(state, "linus", adaAndMary).deliveries, []);
+    const changed = applyCommand(
+      state,
+      { kind: "ChannelsChanged", userIds: [], inChannel: adaAndMary, isPublic: false },
+      now,
+    );
+    assert.deepStrictEqual(recipients(changed, "ChannelsChanged"), ["ada-1", "mary-1"]);
+  });
+
+  it("never lets a guest hear presence about someone they share only a conversation with", () => {
+    const state = fullRoom();
+    const reconnected = connect(
+      disconnect(state, "mary-1", now).state,
+      { connection: connectionOf("mary"), member: reread("mary") },
+      now,
+    );
+    const hello = reconnected.deliveries[0]?.notice;
+    assert.isTrue(Predicate.isTagged(hello, "Hello"));
+    if (Predicate.isTagged(hello, "Hello")) {
+      assert.notInclude(
+        hello.people.map((person) => person.userId),
+        "ada",
+      );
+    }
+    const away = receive(
+      state,
+      { connectionId: "ada-1", message: { _tag: "Away" }, typingAllowed: false },
+      now,
+    );
+    assert.deepStrictEqual(presenceSeenBy(away, "mary-1"), []);
+    // A new conversation in Mary's note changes nothing she hears about presence.
+    const withNewConversation = applyCommand(
+      state,
+      {
+        kind: "NotesRefreshed",
+        read: {
+          readAtMicros: now * 1000,
+          notes: [{ ...reread("mary"), conversationIds: [adaAndMary, secret] }],
+          withoutNote: [],
+        },
+        channelsChangedFor: ["mary"],
+        inChannel: null,
+        isPublic: false,
+        membersChanged: false,
+      },
+      now,
+    );
+    assert.deepStrictEqual(presenceSeenBy(withNewConversation, "mary-1"), []);
+    assert.deepStrictEqual(recipients(withNewConversation, "ChannelsChanged"), ["mary-1"]);
+  });
+
+  it("reads a note stored before conversations existed as one with none", () => {
+    const { conversationIds: _, ...olderNote } = members.linus!;
+    const rebuilt = rebuildRoom([connectionOf("linus")], stored([["member:linus", olderNote]]));
+    assert.deepStrictEqual(rebuilt.state.members.get("linus"), {
+      ...members.linus!,
+      conversationIds: [],
+    });
+    assert.deepStrictEqual(rebuilt.socketsToClose, []);
+  });
+});
 
 describe("waking from hibernation", () => {
   it("rebuilds the state from the attachments and the stored notes and stale-notes times", () => {

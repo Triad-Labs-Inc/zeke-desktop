@@ -4,6 +4,7 @@ import { Effect, Schema } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
 import { Channels } from "../src/Channels.ts";
+import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
@@ -27,6 +28,7 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
       Effect.provideService(Members, Members.unavailable),
       Effect.provideService(Invites, Invites.unavailable),
       Effect.provideService(Channels, Channels.unavailable),
+      Effect.provideService(Conversations, Conversations.unavailable),
       Effect.provideService(Messages, Messages.unavailable),
       Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
       Effect.provideService(Rooms, Rooms.unavailable),

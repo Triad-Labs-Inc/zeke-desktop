@@ -6,6 +6,7 @@ import {
   ChangeMemberRequest,
   Channel,
   ChannelList,
+  PublicChannelList,
   ChannelMemberList,
   channelMemberPath,
   channelMembersPath,
@@ -126,6 +127,7 @@ const encodeCreateInvite = Schema.encodeEffect(CreateInviteRequest);
 const encodeInviteCode = Schema.encodeEffect(InviteCodeRequest);
 const decodeChannel = Schema.decodeUnknownEffect(Channel);
 const decodeChannelList = Schema.decodeUnknownEffect(ChannelList);
+const decodePublicChannelList = Schema.decodeUnknownEffect(PublicChannelList);
 const decodeChannelMemberList = Schema.decodeUnknownEffect(ChannelMemberList);
 const encodeCreateChannel = Schema.encodeEffect(CreateChannelRequest);
 const encodeRenameChannel = Schema.encodeEffect(RenameChannelRequest);
@@ -296,7 +298,7 @@ export class ServerApi extends Context.Service<
     listPublicChannels(
       token: string,
       workspaceId: string,
-    ): Effect.Effect<ChannelList, ChannelsCallFailure>;
+    ): Effect.Effect<PublicChannelList, ChannelsCallFailure>;
 
     /** Creates a channel with the token's person in it, at `POST …/channels`. */
     createChannel(
@@ -832,7 +834,7 @@ const makeServerApi = ({
         publicChannelsPath(workspaceId),
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace],
-        decodeChannelList,
+        decodePublicChannelList,
       ),
 
     createChannel: (token, workspaceId, channel) =>

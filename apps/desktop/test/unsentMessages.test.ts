@@ -95,6 +95,7 @@ const savedCopy = (entry: UnsentMessage, sequence: number, author = entry.accoun
   author: { _tag: "Person", userId: author, name: "Someone", image: null },
   text: entry.text,
   createdAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 12, 0, sequence)),
+  event: null,
 });
 
 const textsOf = (queue: ReadonlyArray<UnsentMessage>) => queue.map((entry) => entry.text);

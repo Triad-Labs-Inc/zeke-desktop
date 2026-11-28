@@ -60,6 +60,7 @@ const message = (
         },
   text: `Message ${sequence}`,
   createdAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 12, 0, 0) + sequence * 1000),
+  event: null,
 });
 
 /** Messages `from` to `to`, both included. */

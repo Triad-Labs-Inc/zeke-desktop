@@ -129,6 +129,7 @@ export const installChannelRoutes = (server: FakeServer) => {
       .filter((channel) => channel.members.has(userId))
       .toSorted(inOrder)
       .map((channel) => channelView(workspace, channel, userId)),
+    conversations: [],
   });
 
   const memberList = (workspace: FakeWorkspace, channel: FakeChannel) => ({
@@ -165,7 +166,7 @@ export const installChannelRoutes = (server: FakeServer) => {
     if (collection === "public-channels" && rawChannelId === undefined && method === "GET") {
       if (!canBrowseChannels(role)) return notAllowed();
       return json(200, {
-        _tag: "ChannelList",
+        _tag: "PublicChannelList",
         channels: channelsOf(workspace)
           .filter((channel) => channel.visibility === "public")
           .toSorted((left, right) => left.name.localeCompare(right.name))
@@ -202,7 +203,8 @@ export const installChannelRoutes = (server: FakeServer) => {
     if (item === undefined && method === "PATCH") {
       const request = saysJson ? decodeBody(RenameChannelRequest, body) : Option.none();
       if (Option.isNone(request)) return badRequest();
-      if (!canRenameChannel({ actor: person, isGeneral: channel.isGeneral })) return notAllowed();
+      if (!canRenameChannel({ kind: "channel", actor: person, isGeneral: channel.isGeneral }))
+        return notAllowed();
       if (isNameTaken(workspace, request.value.name, channel)) return nameTaken();
       channel.name = request.value.name;
       return json(200, channelView(workspace, channel, actor.id));
@@ -210,12 +212,16 @@ export const installChannelRoutes = (server: FakeServer) => {
     if ((item === "join" || item === "leave") && method === "POST") {
       if (!saysJson) return badRequest();
       if (item === "join") {
-        if (!isInChannel && !canJoinChannel({ role, visibility: channel.visibility })) {
+        if (
+          !isInChannel &&
+          !canJoinChannel({ kind: "channel", role, visibility: channel.visibility })
+        ) {
           return notAllowed();
         }
         channel.members.add(actor.id);
       } else {
-        if (!canLeaveChannel(channel)) return notAllowed();
+        if (!canLeaveChannel({ kind: "channel", isGeneral: channel.isGeneral }))
+          return notAllowed();
         channel.members.delete(actor.id);
       }
       return json(200, channelList(workspace, actor.id));
@@ -230,7 +236,7 @@ export const installChannelRoutes = (server: FakeServer) => {
         if (targetRole === undefined || !isActiveMember(workspace, targetId)) {
           return notFound("MemberNotFound");
         }
-        if (!canAddToChannel({ actor: person, targetRole })) return notAllowed();
+        if (!canAddToChannel({ kind: "channel", actor: person, targetRole })) return notAllowed();
         channel.members.add(targetId);
         return json(200, memberList(workspace, channel));
       }
@@ -244,6 +250,7 @@ export const installChannelRoutes = (server: FakeServer) => {
       }
       if (
         !canRemoveFromChannel({
+          kind: "channel",
           actor: { ...person, userId: actor.id },
           target: { userId: targetId, role: targetRole },
           isGeneral: channel.isGeneral,

@@ -30,6 +30,7 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
+import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
@@ -85,6 +86,16 @@ const generalOf = (team: Team) =>
     });
     const list = yield* expectJson(response, 200, ChannelList);
     return list.channels.find((channel) => channel.isGeneral)?.id ?? "";
+  });
+
+/** The id of `session`'s notes, the first conversation in their list. */
+const notesIdOf = (team: Team, session: TestSession) =>
+  Effect.gen(function* () {
+    const response = yield* team.fetch(workspaceChannelsPath(team.workspaceId), {
+      headers: bearer(session.token),
+    });
+    const list = yield* expectJson(response, 200, ChannelList);
+    return list.conversations[0]?.id ?? "";
   });
 
 /** Creates a channel as `session` and answers it. */
@@ -264,6 +275,7 @@ describe("GET live", () => {
                 role: "owner",
                 accessEndsAt: null,
                 channelIds: [generalId, secret.id].toSorted(),
+                conversationIds: [yield* notesIdOf(team, team.ada)],
                 readAtMicros: request.value.note.readAtMicros,
               },
             );
@@ -526,6 +538,7 @@ describe("every write tells the workspace's room", () => {
             role: "member",
             accessEndsAt: null,
             channelIds: [generalId],
+            conversationIds: [yield* notesIdOf(team, team.mary)],
             readAtMicros: readAtOf(told[0]),
           });
           assert.deepStrictEqual(told[0], {
@@ -593,6 +606,7 @@ describe("every write tells the workspace's room", () => {
                     role: "member",
                     accessEndsAt: null,
                     channelIds: [generalId],
+                    conversationIds: [yield* notesIdOf(team, team.eve)],
                     readAtMicros: readAtOf(told[0]),
                   },
                 ],
@@ -671,6 +685,7 @@ const fetchWithRooms = (
       Effect.provideService(Members, team.members),
       Effect.provideService(Invites, Invites.unavailable),
       Effect.provideService(Channels, team.channels),
+      Effect.provideService(Conversations, team.conversations),
       Effect.provideService(Messages, team.messages),
       Effect.provideService(RoutingNotes, routingNotes),
       Effect.provideService(Rooms, rooms),

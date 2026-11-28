@@ -86,6 +86,7 @@ const messageOf = (channelId: string, sequence: number): Message => ({
   author: authors[sequence % authors.length] ?? null,
   text: textFor(sequence),
   createdAt: DateTime.makeUnsafe(1_780_000_000_000 + sequence * 1000),
+  event: null,
 });
 
 const pageOf = (channelId: string, first: number, count: number) =>

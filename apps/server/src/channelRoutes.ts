@@ -1,16 +1,17 @@
-import type { ChannelMemberDetails, ChannelOfMember } from "@zeke/db";
+import type { ChannelMemberDetails } from "@zeke/db";
 import {
   AddChannelMemberRequest,
   Channel,
-  ChannelList,
   ChannelMemberList,
   channelNameMaxLength,
   CreateChannelRequest,
   InvalidWorkspaceRequest,
+  PublicChannelList,
   RenameChannelRequest,
 } from "@zeke/shared";
 import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { channelListResponse, toChannel } from "./channelLists.ts";
 import { Channels } from "./Channels.ts";
 import {
   answerFailures,
@@ -28,10 +29,12 @@ import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
  * hands them every path that starts with `channels` or `public-channels`,
  * and {@link routeChannels} matches the rest.
  *
- * - `GET channels`: the channels the person is in.
+ * - `GET channels`: the channels the person is in, and the conversations in
+ *   their list (`ChannelList`).
  * - `POST channels` with `{ "name": …, "visibility": "public" | "private" }`:
  *   answers the new `Channel`. Not for guests.
- * - `GET public-channels`: every public channel, to browse. Not for guests.
+ * - `GET public-channels`: every public channel, to browse
+ *   (`PublicChannelList`, which holds no conversation). Not for guests.
  * - `PATCH channels/<channelId>` with `{ "name": … }`: answers the renamed
  *   `Channel`.
  * - `POST channels/<channelId>/join` and `POST channels/<channelId>/leave`:
@@ -54,10 +57,16 @@ import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
  * (`tellRooms.ts`), so their apps reload them. When someone joins, leaves,
  * is added to or removed from a channel, everyone in it hears too, since
  * its people list changed.
+ *
+ * A conversation is a channel row, so `channels/<id>` reaches one too: its
+ * people may list its members and read and send its messages here, and get
+ * 403 for the channel actions (rename, join, leave, add, remove); everyone
+ * else gets the one `ChannelNotFound`. Its own routes are in
+ * `conversationRoutes.ts`.
  */
 
 const encodeChannel = HttpServerResponse.schemaJson(Channel);
-const encodeChannelList = HttpServerResponse.schemaJson(ChannelList);
+const encodePublicChannelList = HttpServerResponse.schemaJson(PublicChannelList);
 const encodeChannelMemberList = HttpServerResponse.schemaJson(ChannelMemberList);
 
 const nameRule = `a name of 1 to ${channelNameMaxLength} lowercase letters, digits, - and _, starting with a letter or digit`;
@@ -73,11 +82,6 @@ const invalidRenameRequest = new InvalidWorkspaceRequest({
 const invalidAddMemberRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "userId": "…" } with the id of a member of this workspace.',
 });
-
-const toChannel = (channel: ChannelOfMember): Channel => ({ _tag: "Channel", ...channel });
-
-const channelListResponse = (channels: ReadonlyArray<ChannelOfMember>) =>
-  encodeChannelList({ _tag: "ChannelList", channels: channels.map(toChannel) }, privateResponse);
 
 const channelMemberListResponse = (members: ReadonlyArray<ChannelMemberDetails>) =>
   encodeChannelMemberList(
@@ -100,7 +104,7 @@ const channelMemberListResponse = (members: ReadonlyArray<ChannelMemberDetails>)
 const listChannels = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
-    return yield* channelListResponse(yield* (yield* Channels).list(member));
+    return yield* channelListResponse(member);
   });
 
 /** `POST /api/workspaces/<id>/channels`. */
@@ -117,7 +121,11 @@ const createChannel = (rawWorkspaceId: string) =>
 const listPublicChannels = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
-    return yield* channelListResponse(yield* (yield* Channels).listPublic(member));
+    const channels = yield* (yield* Channels).listPublic(member);
+    return yield* encodePublicChannelList(
+      { _tag: "PublicChannelList", channels: channels.map(toChannel) },
+      privateResponse,
+    );
   });
 
 /** `PATCH /api/workspaces/<id>/channels/<channelId>`. */
@@ -146,7 +154,7 @@ const joinOrLeaveChannel = (
       membersChanged: false,
       inChannel: access,
     });
-    return yield* channelListResponse(yield* channels.list(member));
+    return yield* channelListResponse(member);
   });
 
 /** `GET /api/workspaces/<id>/channels/<channelId>/members`. */

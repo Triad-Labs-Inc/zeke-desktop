@@ -93,6 +93,12 @@ export type {
  * most `liveCheckDeadlineSeconds` later. A stale-notes time is needed for
  * that long only: a connect's read is at most seconds older than its call.
  *
+ * A conversation is a channel row too: a note lists the conversations a
+ * person can reach apart from their channels (`conversationIds`), and
+ * every rule below that says "in the channel" means either ({@link reaches}).
+ * Presence is the one exception: it looks at channels only, so sharing a
+ * conversation never lets a guest hear more presence than they did.
+ *
  * Who gets which notice:
  *
  * - `ChannelMessage`: connections of people in the channel; for a public
@@ -108,7 +114,7 @@ export type {
  * - `MembersChanged`: every connection.
  * - `Presence` and the presence in `Hello`: a non-guest hears about
  *   everyone, a guest only about people who share a channel with them (and
- *   themselves). A person's presence comes from all of their connections
+ *   themselves); a shared conversation does not count. A person's presence comes from all of their connections
  *   the room holds, one past its deadline included: that is what the
  *   others were told last, and closing it tells them anew. Someone a
  *   viewer may no longer see is `hidden` to them, not `offline`, and a
@@ -333,7 +339,17 @@ const presenceOf = (state: RoomState, userIds?: ReadonlySet<string>) => {
   return presence;
 };
 
-/** Whether two people are in at least one same channel. */
+/**
+ * Whether `member` is in the channel or conversation `channelId` names: who
+ * hears its messages, typing and list changes.
+ */
+const reaches = (member: RoomMember, channelId: string) =>
+  member.channelIds.includes(channelId) || member.conversationIds.includes(channelId);
+
+/**
+ * Whether two people are in at least one same channel. Channels only: a
+ * shared conversation must not widen whose presence a guest hears.
+ */
 const shareChannel = (first: RoomMember, second: RoomMember) => {
   const firstChannels = new Set(first.channelIds);
   return second.channelIds.some((channelId) => firstChannels.has(channelId));
@@ -714,7 +730,7 @@ const channelMessage = (
     now,
     { _tag: "ChannelMessage", channelId: command.channelId, sequence: command.sequence },
     (connection, member) =>
-      member.channelIds.includes(command.channelId) ||
+      reaches(member, command.channelId) ||
       (command.isPublic && member.role !== "guest" && connection.viewing === command.channelId),
   ),
   closings: [],
@@ -741,7 +757,7 @@ const channelsChangedFor = (
     (connection, member) =>
       users.has(member.userId) ||
       (inChannel !== null &&
-        (member.channelIds.includes(inChannel) ||
+        (reaches(member, inChannel) ||
           (isPublic && member.role !== "guest" && connection.viewing === inChannel))),
   );
 };
@@ -1151,7 +1167,7 @@ export const receive = (
   if (Predicate.isTagged(message, "Typing")) {
     // Only someone in the channel may type in it, as far as the room
     // knows; typing the rate limit holds back is dropped.
-    if (!member.channelIds.includes(message.channelId) || !input.typingAllowed) {
+    if (!reaches(member, message.channelId) || !input.typingAllowed) {
       return unchanged(state);
     }
     return {
@@ -1166,8 +1182,7 @@ export const receive = (
           typing: message.typing,
         },
         (_other, otherMember) =>
-          otherMember.userId !== member.userId &&
-          otherMember.channelIds.includes(message.channelId),
+          otherMember.userId !== member.userId && reaches(otherMember, message.channelId),
       ),
       closings: [],
     };

@@ -28,6 +28,15 @@ const joinChannelFirst = new WorkspaceActionNotAllowed({
 });
 
 /**
+ * The answer to a message in a one-to-one whose other person is no longer
+ * in the workspace. It says only what the conversation itself shows: that
+ * person is listed as no longer in the workspace.
+ */
+const partnerGone = new WorkspaceActionNotAllowed({
+  message: "This person is no longer in the workspace.",
+});
+
+/**
  * Messages in a channel. The routes in `messageRoutes.ts` use this service
  * after `Channels.accessTo`; `Server.ts` picks the implementation, and
  * tests provide their own.
@@ -41,7 +50,8 @@ export class Messages extends Context.Service<
     /**
      * Saves a message, or answers the one this person already sent in this
      * channel with the same `clientMessageId`. Someone who sees the channel
-     * but is not in it gets 403 `WorkspaceActionNotAllowed`.
+     * but is not in it gets 403 `WorkspaceActionNotAllowed`, and so does a
+     * message in a one-to-one whose other person left the workspace.
      */
     readonly send: (
       access: ChannelAccess,
@@ -92,6 +102,7 @@ export class Messages extends Context.Service<
           Effect.catchTags({
             ...channelFailures,
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
+            ConversationPartnerGone: () => Effect.fail(partnerGone),
           }),
         ),
 

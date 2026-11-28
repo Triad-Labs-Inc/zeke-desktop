@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   Channel,
   ChannelList,
+  PublicChannelList,
   ChannelMemberList,
   channelMemberPath,
   channelMembersPath,
@@ -151,7 +152,7 @@ describe("the channel routes", () => {
           const browsed = yield* team.fetch(publicChannelsPath(team.workspaceId), {
             headers: bearer(team.grace.token),
           });
-          const browsedList = yield* expectJson(browsed, 200, ChannelList);
+          const browsedList = yield* expectJson(browsed, 200, PublicChannelList);
           assert.deepStrictEqual(
             browsedList.channels.map((channel) => [channel.name, channel.isInChannel]),
             [

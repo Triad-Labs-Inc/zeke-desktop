@@ -79,6 +79,7 @@ const message = (
   author: author === null ? null : { _tag: "Person", ...author, image: null },
   text: `Message ${sequence} in ${channelId.slice(-1)}`,
   createdAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 12, 0, 0) + sequence * 1000),
+  event: null,
 });
 
 const range = (channelId: string, from: number, to: number) =>

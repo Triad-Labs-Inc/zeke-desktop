@@ -1,4 +1,4 @@
-import type { ChannelVisibility } from "./Channels.ts";
+import type { ChannelKind, ChannelVisibility } from "./Channels.ts";
 import type { GrantableRole } from "./WorkspaceMembers.ts";
 import type { WorkspaceRole } from "./Workspaces.ts";
 
@@ -46,6 +46,22 @@ import type { WorkspaceRole } from "./Workspaces.ts";
  * - Whoever is in a channel reads and posts in it, guests included.
  * - An owner, admin or member who sees a public channel without being in it
  *   reads it, and joins it to post.
+ *
+ * Conversations (direct messages: a channel of the kind `conversation`,
+ * with a fixed set of people and no name):
+ *
+ * - A conversation holds one to nine people, all active members of the
+ *   workspace. Every guest in it must share at least one channel (never a
+ *   conversation) with every other person in it, whoever starts it.
+ * - Each person has one conversation with only themselves, their notes,
+ *   which always exists and cannot be hidden or added to.
+ * - Anyone in a conversation, guests included, may add people to it, which
+ *   makes a new conversation for the larger set; the larger set must pass
+ *   the rule above. Anyone in it may hide it from their own list.
+ * - Whoever is in a conversation posts in it, except in a one-to-one whose
+ *   other person is no longer an active member of the workspace.
+ * - Nobody renames, joins, leaves, or adds or removes people from a
+ *   conversation through the channel actions.
  */
 
 /**
@@ -187,51 +203,68 @@ export const canSeeChannel = (input: {
 /**
  * Joining a channel by oneself: a public channel, anyone but a guest.
  * Nobody joins a private channel by themselves; someone in it adds them.
+ * Nobody joins a conversation: its people are fixed when it is made.
  */
 export const canJoinChannel = (input: {
+  readonly kind: ChannelKind;
   readonly role: WorkspaceRole;
   readonly visibility: ChannelVisibility;
-}) => input.visibility === "public" && input.role !== "guest";
+}) => input.kind === "channel" && input.visibility === "public" && input.role !== "guest";
 
 /**
  * `actor` adding a person whose workspace role is `targetRole` to a channel,
  * public or private. The actor must be in the channel and not a guest, and
- * only an owner or admin adds a guest.
+ * only an owner or admin adds a guest. Never to a conversation: adding
+ * people to one makes a new conversation ({@link canAddPeopleToConversation}).
  */
 export const canAddToChannel = (input: {
+  readonly kind: ChannelKind;
   readonly actor: Pick<PersonInChannel, "role" | "isInChannel">;
   readonly targetRole: WorkspaceRole;
 }) => {
-  const { actor, targetRole } = input;
+  const { kind, actor, targetRole } = input;
+  if (kind !== "channel") return false;
   if (!actor.isInChannel || actor.role === "guest") return false;
   return targetRole === "guest" ? runsWorkspace(actor.role) : true;
 };
 
-/** Leaving a channel: anyone, but nobody leaves "general". */
-export const canLeaveChannel = (input: { readonly isGeneral: boolean }) => !input.isGeneral;
+/**
+ * Leaving a channel: anyone, but nobody leaves "general", and nobody leaves
+ * a conversation (they hide it instead, {@link canHideConversation}).
+ */
+export const canLeaveChannel = (input: {
+  readonly kind: ChannelKind;
+  readonly isGeneral: boolean;
+}) => input.kind === "channel" && !input.isGeneral;
 
 /** Whether `actor` runs this channel: in it, not a guest, and its creator, an owner or an admin. */
 const runsChannel = (actor: PersonInChannel) =>
   actor.isInChannel && actor.role !== "guest" && (actor.isCreator || runsWorkspace(actor.role));
 
-/** Renaming a channel: whoever runs it ({@link runsChannel}), and never "general". */
+/**
+ * Renaming a channel: whoever runs it ({@link runsChannel}), and never
+ * "general" or a conversation, which has no name.
+ */
 export const canRenameChannel = (input: {
+  readonly kind: ChannelKind;
   readonly actor: PersonInChannel;
   readonly isGeneral: boolean;
-}) => !input.isGeneral && runsChannel(input.actor);
+}) => input.kind === "channel" && !input.isGeneral && runsChannel(input.actor);
 
 /**
  * `actor` removing `target` from a channel. Whoever runs the channel
  * ({@link runsChannel}) removes anyone else; leaving is its own action. In
  * "general" only a guest can be removed, because every owner, admin and
- * member is always in it.
+ * member is always in it. Nobody is removed from a conversation.
  */
 export const canRemoveFromChannel = (input: {
+  readonly kind: ChannelKind;
   readonly actor: PersonInChannel & { readonly userId: string };
   readonly target: PersonInWorkspace;
   readonly isGeneral: boolean;
 }) => {
-  const { actor, target, isGeneral } = input;
+  const { kind, actor, target, isGeneral } = input;
+  if (kind !== "channel") return false;
   if (actor.userId === target.userId) return false;
   if (isGeneral && isAlwaysInGeneral(target.role)) return false;
   return runsChannel(actor);
@@ -256,3 +289,72 @@ export const canPostInChannel = (input: { readonly isInChannel: boolean }) => in
  * recorded ahead of use on purpose, before agents exist.
  */
 export const canAddAgents = (role: WorkspaceRole) => role !== "guest";
+
+/** The most people a conversation holds, the person who starts it included. */
+export const conversationPeopleLimit = 9;
+
+/**
+ * The most entries a conversation may have for its history to be copied
+ * when people are added to it. Copying is one statement inside the write
+ * that holds the conversation's lock, so it must stay bounded; a longer
+ * conversation is refused, never cut short, and the person can add people
+ * without the history instead.
+ */
+export const conversationHistoryCopyLimit = 10_000;
+
+/**
+ * A person a conversation would hold, as {@link canConverse} needs them:
+ * their workspace role and the channels they are in now. `channelIds` lists
+ * channels of the kind `channel` only: sharing a conversation never counts.
+ */
+export interface PersonForConversation {
+  readonly userId: string;
+  readonly role: WorkspaceRole;
+  readonly channelIds: ReadonlyArray<string>;
+}
+
+/** Whether two people are in at least one same channel. */
+const shareAChannel = (first: PersonForConversation, second: PersonForConversation) => {
+  const firstChannels = new Set(first.channelIds);
+  return second.channelIds.some((channelId) => firstChannels.has(channelId));
+};
+
+/**
+ * Whether these people, all different and all active members of the
+ * workspace (the caller checks that against its rows), may be in one
+ * conversation: one to {@link conversationPeopleLimit} of them, and every
+ * guest among them shares at least one channel with every other one. The
+ * rule is the same whoever starts it, so a guest can never reach someone
+ * through a conversation they could not reach in a channel.
+ */
+export const canConverse = (people: ReadonlyArray<PersonForConversation>) =>
+  people.length >= 1 &&
+  people.length <= conversationPeopleLimit &&
+  people.every(
+    (person) =>
+      person.role !== "guest" ||
+      people.every((other) => other.userId === person.userId || shareAChannel(person, other)),
+  );
+
+/**
+ * Adding people to a conversation of `peopleCount` people: anyone in it,
+ * guests included, but not to one's notes (a conversation of one person),
+ * where "New message" is the way to include others. The larger set must
+ * pass {@link canConverse} too.
+ */
+export const canAddPeopleToConversation = (input: { readonly peopleCount: number }) =>
+  input.peopleCount >= 2;
+
+/** Hiding a conversation from one's own list: anyone in it, but never one's notes. */
+export const canHideConversation = (input: { readonly peopleCount: number }) =>
+  input.peopleCount >= 2;
+
+/**
+ * Posting in a conversation, for someone in it: always, except in a
+ * one-to-one whose other person is no longer an active member of the
+ * workspace, where nobody would read it. In a group the others keep
+ * writing. `people` is everyone in it, the poster included.
+ */
+export const canPostInConversation = (input: {
+  readonly people: ReadonlyArray<{ readonly isInWorkspace: boolean }>;
+}) => input.people.length !== 2 || input.people.every((person) => person.isInWorkspace);

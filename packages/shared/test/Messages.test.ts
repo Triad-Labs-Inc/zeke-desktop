@@ -107,6 +107,15 @@ const encodedMessage = {
   author: { _tag: "Person", userId: "u1", name: "Ada", image: null },
   text: "  hello  ",
   createdAt: "2026-11-27T10:00:00.000Z",
+  event: null,
+} as const;
+
+/** A conversation's history line: Ada added Linus, and shared the history. */
+const encodedHistoryLine = {
+  ...encodedMessage,
+  sequence: 3,
+  text: "",
+  event: { _tag: "PeopleAdded", people: [{ userId: "u2", name: "Linus" }], sharedHistory: true },
 } as const;
 
 describe("Message, MessagePage and MessageSent", () => {
@@ -114,8 +123,12 @@ describe("Message, MessagePage and MessageSent", () => {
     Effect.gen(function* () {
       const page = {
         _tag: "MessagePage",
-        messages: [encodedMessage, { ...encodedMessage, sequence: 2, author: null }],
-        latestSequence: 2,
+        messages: [
+          encodedMessage,
+          { ...encodedMessage, sequence: 2, author: null },
+          encodedHistoryLine,
+        ],
+        latestSequence: 3,
         hasMore: false,
       } as const;
       const decoded = yield* Schema.decodeEffect(MessagePage)(page);

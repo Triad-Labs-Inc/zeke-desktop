@@ -13,6 +13,7 @@ import {
 import {
   channelMembers,
   channels,
+  conversationPeople,
   type WorkspaceRole,
   workspaceMembers,
   workspaces,
@@ -110,8 +111,8 @@ export const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 
 /**
  * Creates a workspace and makes `userId` its owner, with its "general"
- * channel and the owner in it, in one transaction: either every row is
- * written or none is.
+ * channel and the owner in it, and the owner's notes, in one transaction:
+ * either every row is written or none is.
  */
 export const createWorkspace = (input: {
   readonly name: string;
@@ -152,6 +153,7 @@ export const createWorkspace = (input: {
           .insert(channelMembers)
           .values({ channelId: general.id, workspaceId: workspace.id, userId: input.userId })
           .pipe(Effect.mapError(toDatabaseError));
+        yield* restoreConversations(tx, workspace.id, input.userId);
         return { id: workspace.id, name: workspace.name, role: "owner" as const };
       }),
     );
@@ -239,6 +241,16 @@ export const findWorkspaceMember = (input: {
  * insert takes a share lock on the channel row it already holds and on the
  * author's `users` row, which no write in this package locks.
  *
+ * Conversations (`conversations.ts`) keep the same order: starting one, or
+ * adding people to one, locks the member rows of the whole set of people
+ * (step 2) before anything else, and adding people then locks the one
+ * existing conversation it starts from (step 3); the conversation it
+ * creates is its own new row. {@link restoreConversations} inserts
+ * `channel_members` rows of several conversations for one person whose
+ * member row the write holds: each insert takes a share lock on its
+ * conversation row, and no write that locks a conversation row (step 3)
+ * then waits for a member row, so this cannot deadlock either.
+ *
  * What a write does after these locks (inserting a new row, or renaming the
  * `workspaces` row) waits on no row that another write holds while it waits
  * for one of these. Inserting a `channel_members` row also takes a share
@@ -324,6 +336,75 @@ export const addToGeneralChannel = (tx: Transaction, workspaceId: string, userId
     return yield* tx
       .insert(channelMembers)
       .values({ channelId: general.id, workspaceId, userId })
+      .onConflictDoNothing()
+      .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+  });
+
+/**
+ * User ids, each once, sorted by plain UTF-16 code unit order: never a
+ * locale's, which could change between versions and give one set of people
+ * two keys.
+ */
+export const sortedUserIds = (userIds: ReadonlyArray<string>) =>
+  [...new Set(userIds)].toSorted((first, second) => (first < second ? -1 : 1));
+
+/**
+ * The people key of a conversation: the user ids of its people, sorted
+ * ({@link sortedUserIds}) and written as a JSON array, which no id can make
+ * ambiguous. The unique index on `(workspace_id, people_key)` holds one
+ * conversation per set. The backfill migration of notes writes the same
+ * text for one id (`array_to_json`); keep the two in step.
+ */
+export const peopleKey = (userIds: ReadonlyArray<string>) => JSON.stringify(sortedUserIds(userIds));
+
+/**
+ * Gives `userId` back their conversations in the workspace, inside the
+ * write that makes them an active member (`createWorkspace`, `acceptInvite`,
+ * after locking their `workspace_members` row: the lock order above):
+ *
+ * 1. their notes, the conversation with only themselves, if they have
+ *    none yet (a new member);
+ * 2. a `channel_members` row for every conversation that names them in
+ *    `conversation_people`, which leaving the workspace deleted while
+ *    keeping them in its people. So a person who rejoins finds their
+ *    conversations working again.
+ */
+export const restoreConversations = (tx: Transaction, workspaceId: string, userId: string) =>
+  Effect.gen(function* () {
+    const [notes] = yield* (
+      tx
+        .insert(channels)
+        .values({
+          workspaceId,
+          kind: "conversation",
+          visibility: "private",
+          peopleKey: peopleKey([userId]),
+          createdBy: userId,
+        })
+        // Their notes from an earlier membership, kept in `conversation_people`.
+        .onConflictDoNothing({ target: [channels.workspaceId, channels.peopleKey] })
+        .returning({ id: channels.id })
+        .pipe(Effect.mapError(toDatabaseError))
+    );
+    if (notes !== undefined) {
+      yield* tx
+        .insert(conversationPeople)
+        .values({ channelId: notes.id, workspaceId, userId, hiddenAfterSequence: -1 })
+        .pipe(Effect.mapError(toDatabaseError));
+    }
+    const theirs = tx
+      .select({
+        channelId: conversationPeople.channelId,
+        workspaceId: conversationPeople.workspaceId,
+        userId: conversationPeople.userId,
+      })
+      .from(conversationPeople)
+      .where(
+        and(eq(conversationPeople.workspaceId, workspaceId), eq(conversationPeople.userId, userId)),
+      );
+    return yield* tx
+      .insert(channelMembers)
+      .select(theirs)
       .onConflictDoNothing()
       .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
   });

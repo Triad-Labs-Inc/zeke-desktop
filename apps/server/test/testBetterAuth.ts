@@ -8,6 +8,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth, type BetterAuthServer, makeBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
+import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
@@ -61,6 +62,7 @@ export interface TestServices {
   readonly members?: Members["Service"];
   readonly invites?: Invites["Service"];
   readonly channels?: Channels["Service"];
+  readonly conversations?: Conversations["Service"];
   readonly messages?: Messages["Service"];
   readonly routingNotes?: RoutingNotes["Service"];
   readonly rooms?: Rooms["Service"];
@@ -80,6 +82,7 @@ export const makeTestHandler = (auth: Auth["Service"], services: TestServices = 
       Effect.provideService(Members, services.members ?? Members.unavailable),
       Effect.provideService(Invites, services.invites ?? Invites.unavailable),
       Effect.provideService(Channels, services.channels ?? Channels.unavailable),
+      Effect.provideService(Conversations, services.conversations ?? Conversations.unavailable),
       Effect.provideService(Messages, services.messages ?? Messages.unavailable),
       Effect.provideService(RoutingNotes, services.routingNotes ?? RoutingNotes.unavailable),
       Effect.provideService(Rooms, services.rooms ?? Rooms.unavailable),
@@ -96,7 +99,7 @@ export const makeTestFetch = (auth: Auth["Service"], services: TestServices = {}
 };
 
 /**
- * Builds Better Auth, the workspace, member, invite, channel, message and
+ * Builds Better Auth, the workspace, member, invite, channel, conversation, message and
  * routing note services and a `fetch` to the Worker over them, all on the
  * local database, with rooms that record what they are told (`roomsTold`).
  * `database` is for `@zeke/db/testing`.
@@ -111,6 +114,7 @@ export const makeSignInServer = Effect.gen(function* () {
     members: Members.fromDatabase(database),
     invites: Invites.fromDatabase(database, localServerOrigin),
     channels: Channels.fromDatabase(database),
+    conversations: Conversations.fromDatabase(database),
     messages: Messages.fromDatabase(database),
     routingNotes: RoutingNotes.fromDatabase(database),
     rooms: recordedRooms.rooms,

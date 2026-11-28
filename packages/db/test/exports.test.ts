@@ -10,6 +10,10 @@ describe("@zeke/db exports", () => {
     assert.deepStrictEqual(Object.keys(publicApi).toSorted(), [
       "ChannelMemberNotFound",
       "ChannelNameInUse",
+      "ConversationHistoryTooLong",
+      "ConversationNotAllowed",
+      "ConversationPartnerGone",
+      "ConversationTooLarge",
       "Database",
       "DatabaseError",
       "InvalidGuestAccessEnd",
@@ -21,21 +25,26 @@ describe("@zeke/db exports", () => {
       "WorkspaceRoleNotAllowed",
       "acceptInvite",
       "addChannelMember",
+      "addConversationPeople",
       "changeMemberRole",
       "checkDatabase",
       "createChannel",
       "createWorkspace",
       "createWorkspaceInvite",
       "findChannelAccess",
+      "findConversation",
       "findInviteByCodeHash",
       "findRoutingNote",
       "findWorkspaceMember",
+      "hideConversation",
       "joinChannel",
       "leaveChannel",
       "leaveWorkspace",
       "listChannelMembers",
       "listChannelSequences",
       "listChannelsOf",
+      "listConversationCandidates",
+      "listConversationsOf",
       "listLiveWorkspaceInvites",
       "listMessagesAfter",
       "listMessagesBefore",
@@ -54,6 +63,7 @@ describe("@zeke/db exports", () => {
       "revokeWorkspaceInvite",
       "sendMessage",
       "setGuestAccessEnd",
+      "startConversation",
     ]);
   });
 
@@ -63,8 +73,10 @@ describe("@zeke/db exports", () => {
     assert.deepStrictEqual(Object.keys(testingApi).toSorted(), [
       "addWorkspaceMemberForTests",
       "deleteGeneralChannelForTests",
+      "deleteNotesForTests",
       "deleteWorkspacesOfUserForTests",
       "expireWorkspaceInvitesForTests",
+      "insertMessagesForTests",
     ]);
   });
 });

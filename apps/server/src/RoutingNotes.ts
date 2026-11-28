@@ -21,12 +21,13 @@ const toRoomMember = (note: RoutingNote): RoomMember => ({
   role: note.role,
   accessEndsAt: note.accessEndsAt === null ? null : note.accessEndsAt.getTime(),
   channelIds: note.channelIds,
+  conversationIds: note.conversationIds,
   readAtMicros: note.readAtMicros,
 });
 
 /**
  * The routing notes live delivery hands to a workspace's room: each
- * person's role, guest end date and channels, read from Postgres (see
+ * person's role, guest end date, channels and conversations, read from Postgres (see
  * `routingNotes.ts` in `@zeke/db`). The live routes and `tellRooms.ts` use
  * this service; `Server.ts` picks the implementation, and tests provide
  * their own.

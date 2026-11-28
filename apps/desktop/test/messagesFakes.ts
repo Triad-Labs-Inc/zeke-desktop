@@ -64,6 +64,7 @@ const messageJson = (message: FakeMessage) => ({
       : { _tag: "Person", userId: message.author.id, name: message.author.name, image: null },
   text: message.text,
   createdAt: message.createdAt,
+  event: null,
 });
 
 /** A whole number written plainly, as the real server reads a query value. */

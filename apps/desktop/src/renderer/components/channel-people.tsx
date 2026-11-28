@@ -176,7 +176,12 @@ function ChannelPeople({
               <span className="shrink-0 text-[13px]/4 text-muted-foreground">
                 {roleName[person.role]}
               </span>
-              {canRemoveFromChannel({ actor, target: person, isGeneral: channel.isGeneral }) ? (
+              {canRemoveFromChannel({
+                kind: "channel",
+                actor,
+                target: person,
+                isGeneral: channel.isGeneral,
+              }) ? (
                 <Button
                   variant="ghost"
                   aria-label={`Remove ${person.name} from #${channel.name}`}
@@ -193,7 +198,7 @@ function ChannelPeople({
         </ul>
       )}
       {/* Whoever may add anyone may add a member: this asks whether they may add anyone at all. */}
-      {canAddToChannel({ actor, targetRole: "member" }) ? (
+      {canAddToChannel({ kind: "channel", actor, targetRole: "member" }) ? (
         <AddPeople
           entry={entry}
           channel={channel}
@@ -282,7 +287,7 @@ function AddPeople({
     (member) =>
       !member.accessEnded &&
       !inChannel.some((person) => person.userId === member.userId) &&
-      canAddToChannel({ actor, targetRole: member.role }),
+      canAddToChannel({ kind: "channel", actor, targetRole: member.role }),
   );
   const choice = candidates.find((member) => member.userId === chosen);
 
