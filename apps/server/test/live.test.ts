@@ -34,7 +34,8 @@ import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { connectionHeader, decodeConnectRequest } from "../src/live/roomProtocol.ts";
-import type { RoomCommand, RoomMember } from "../src/live/roomRouting.ts";
+import type { RoomMember } from "../src/live/roomProtocol.ts";
+import type { RoomCommand } from "../src/live/roomRouting.ts";
 import { Members } from "../src/Members.ts";
 import { Messages } from "../src/Messages.ts";
 import { Rooms } from "../src/Rooms.ts";
@@ -105,6 +106,19 @@ const takeTold = (team: Team): Array<RoomCommand> => {
     assert.strictEqual(entry.workspaceId, team.workspaceId);
   }
   return told.map((entry) => entry.command);
+};
+
+/** The time a command's read was taken, to compare it whole with what a test expects. */
+const readAtOf = (command: RoomCommand | undefined): number => {
+  if (command?.kind === "AccessEnded") {
+    assert.isNotNull(command.readAt);
+    return command.readAt ?? 0;
+  }
+  const readAt = command?.kind === "NotesRefreshed" ? command.notes[0]?.readAt : undefined;
+  assert.isDefined(readAt);
+  // Postgres' clock, close to ours.
+  assert.isBelow(Math.abs((readAt ?? 0) - Date.now()), 60_000);
+  return readAt ?? 0;
 };
 
 /** A `NotesRefreshed` command's notes, by user, with their channels sorted. */
@@ -236,8 +250,11 @@ describe("GET live", () => {
                 role: "owner",
                 accessEndsAt: null,
                 channelIds: [generalId, secret.id].toSorted(),
+                readAt: request.value.note.readAt,
               },
             );
+            // When Postgres read it: close to our clock.
+            assert.isBelow(Math.abs(request.value.note.readAt - Date.now()), 60_000);
           }
           // A guest's note carries their end date.
           const guestEnd = new Date(Date.now() + 60 * 60_000);
@@ -386,6 +403,7 @@ describe("every write tells the workspace's room", () => {
             kind: "NotesRefreshed",
             notes: adaNote === undefined ? [] : [adaNote],
             channelsChangedFor: [team.ada.user.id],
+            inChannel: null,
             membersChanged: false,
           });
 
@@ -398,6 +416,8 @@ describe("every write tells the workspace's room", () => {
           const added = takeTold(team);
           assert.deepStrictEqual(notesOf(added[0]).get(team.mary.user.id)?.channelIds, [secret.id]);
           assert.strictEqual(added.length, 1);
+          // Everyone in #secret hears it too: its people changed.
+          assert.strictEqual(added[0]?.kind === "NotesRefreshed" && added[0].inChannel, secret.id);
           const removeMary = yield* team.fetch(
             channelMemberPath(team.workspaceId, secret.id, team.mary.user.id),
             { method: "DELETE", headers: jsonHeaders(team.ada.token) },
@@ -405,6 +425,10 @@ describe("every write tells the workspace's room", () => {
           assert.strictEqual(removeMary.status, 200);
           const removed = takeTold(team);
           assert.deepStrictEqual(notesOf(removed[0]).get(team.mary.user.id)?.channelIds, []);
+          assert.strictEqual(
+            removed[0]?.kind === "NotesRefreshed" && removed[0].inChannel,
+            secret.id,
+          );
 
           // Linus joins and leaves a public channel.
           const news = yield* createChannel(team, team.ada, "news", "public");
@@ -423,6 +447,7 @@ describe("every write tells the workspace's room", () => {
               notesOf(told[0]).get(team.linus.user.id)?.channelIds.toSorted(),
               [...expected].toSorted(),
             );
+            assert.strictEqual(told[0]?.kind === "NotesRefreshed" && told[0].inChannel, news.id);
           }
 
           // A rename tells everyone in the channel, and the person who renamed it.
@@ -459,11 +484,13 @@ describe("every write tells the workspace's room", () => {
             role: "member",
             accessEndsAt: null,
             channelIds: [generalId],
+            readAt: readAtOf(told[0]),
           });
           assert.deepStrictEqual(told[0], {
             kind: "NotesRefreshed",
             notes: maryNote === undefined ? [] : [maryNote],
             channelsChangedFor: [team.mary.user.id],
+            inChannel: null,
             membersChanged: true,
           });
 
@@ -472,8 +499,11 @@ describe("every write tells the workspace's room", () => {
             { method: "DELETE", headers: jsonHeaders(team.ada.token) },
           );
           assert.strictEqual(removed.status, 200);
-          assert.deepStrictEqual(takeTold(team), [
-            { kind: "AccessEnded", userIds: [team.linus.user.id] },
+          const removal = takeTold(team);
+          // The read that found Linus gone came after the note that had him.
+          assert.isAtLeast(readAtOf(removal[0]), maryNote?.readAt ?? Number.POSITIVE_INFINITY);
+          assert.deepStrictEqual(removal, [
+            { kind: "AccessEnded", userIds: [team.linus.user.id], readAt: readAtOf(removal[0]) },
           ]);
 
           const left = yield* team.fetch(leaveWorkspacePath(team.workspaceId), {
@@ -481,8 +511,9 @@ describe("every write tells the workspace's room", () => {
             headers: jsonHeaders(team.grace.token),
           });
           assert.strictEqual(left.status, 200);
-          assert.deepStrictEqual(takeTold(team), [
-            { kind: "AccessEnded", userIds: [team.grace.user.id] },
+          const departure = takeTold(team);
+          assert.deepStrictEqual(departure, [
+            { kind: "AccessEnded", userIds: [team.grace.user.id], readAt: readAtOf(departure[0]) },
           ]);
         }),
       ),
@@ -507,7 +538,8 @@ describe("every write tells the workspace's room", () => {
             jsonRequest("POST", team.eve.token, { code }),
           );
           assert.strictEqual(accepted.status, 200);
-          assert.deepStrictEqual(takeTold(team), [
+          const told = takeTold(team);
+          assert.deepStrictEqual(told, [
             {
               kind: "NotesRefreshed",
               notes: [
@@ -516,9 +548,11 @@ describe("every write tells the workspace's room", () => {
                   role: "member",
                   accessEndsAt: null,
                   channelIds: [generalId],
+                  readAt: readAtOf(told[0]),
                 },
               ],
               channelsChangedFor: [team.eve.user.id],
+              inChannel: null,
               membersChanged: true,
             },
           ]);

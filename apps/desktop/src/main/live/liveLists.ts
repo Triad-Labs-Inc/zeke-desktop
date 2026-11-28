@@ -11,9 +11,10 @@ import type { SignedInSession } from "../accounts/Accounts.ts";
 
 /**
  * What the app knows about its live connections, and the rules `Live`
- * follows, as plain values and pure functions. `Live` keeps the state in
- * one `Ref`, runs the sockets and the timers, and tells the window after
- * every change.
+ * follows, as plain values and pure functions. The effects live elsewhere:
+ * `Live.ts` keeps the connections and tells the window after every change,
+ * `liveConnection.ts` runs each socket, and `ownSignals.ts` sends what the
+ * person does.
  *
  * Rules:
  *
@@ -328,6 +329,8 @@ export const liveForView = (
         ? null
         : {
             channelId: channelOnScreen,
+            // An account id is the person's Better Auth user id, the id
+            // the room names people by.
             userIds: isOpen
               ? typersIn(connection.typing, channelOnScreen, connection.accountId)
               : [],

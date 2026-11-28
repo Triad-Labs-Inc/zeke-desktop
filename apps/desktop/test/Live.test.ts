@@ -10,6 +10,7 @@ import { Messages } from "../src/main/messages/Messages.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
+  contentsOf,
   grace,
   holdRequests,
   makeWorld,
@@ -207,6 +208,33 @@ describe("Connecting", () => {
     }),
   );
 
+  it.effect("opens new sockets with the new token when the account signs in again", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, adaToken, engine, compilers } = adaWorld();
+      const withNewToken = () =>
+        room
+          .openSockets()
+          .filter((socket) => socket.headers["authorization"] !== `Bearer ${adaToken}`);
+      yield* run(world, liveWorld, (live) =>
+        Effect.gen(function* () {
+          const accounts = yield* Accounts;
+          yield* accounts.startSignIn;
+          yield* accounts.completeSignIn(
+            contentsOf(world.server.issueCode(world.browser.opened.at(-1) ?? "", ada)),
+          );
+          yield* waitUntil("new sockets", () => withNewToken().length === 2);
+          // Long after: nothing stopped the new connections meanwhile.
+          yield* advance(60_000);
+          for (const workspaceId of [engine, compilers]) {
+            assert.lengthOf(room.openSockets(workspaceId), 1);
+          }
+          assert.lengthOf(withNewToken(), 2);
+          assert.strictEqual((yield* live.view).workspace?.connection, "connected");
+        }),
+      );
+    }),
+  );
+
   it.effect("closes an account's connections when it signs out", () =>
     Effect.gen(function* () {
       const { world, liveWorld, room } = adaWorld();
@@ -263,22 +291,25 @@ describe("Losing the connection", () => {
     }),
   );
 
-  it.effect("reloads what is on screen after a reconnect, not after the first connection", () =>
+  it.effect("reloads what is on screen every time a socket opens, the first one included", () =>
     Effect.gen(function* () {
-      const { world, liveWorld, room, engine, compilers } = adaWorld();
+      const { world, liveWorld, room, engine, compilers, general } = adaWorld();
       const loadsOf = (path: string) =>
-        world.server.requests.filter((request) => request.method === "GET" && request.path === path)
-          .length;
+        world.server.requests.filter(
+          (request) => request.method === "GET" && request.path.split("?")[0] === path,
+        ).length;
       const channelsPath = `/api/workspaces/${engine}/channels`;
       const membersPath = `/api/workspaces/${engine}/members`;
-      const counts = () => [loadsOf(channelsPath), loadsOf(membersPath)];
-      const [before, after, otherWorkspace] = yield* run(world, liveWorld, () =>
+      const messagesPath = `/api/workspaces/${engine}/channels/${general.id}/messages`;
+      const counts = () => [loadsOf(channelsPath), loadsOf(membersPath), loadsOf(messagesPath)];
+      const [first, afterReconnect, otherWorkspace] = yield* run(world, liveWorld, () =>
         Effect.gen(function* () {
-          const first = counts();
+          yield* settleALot;
+          const atStart = counts();
           room.openSockets(engine)[0]?.close(1001);
           yield* settleALot;
           yield* advance(1000);
-          yield* waitUntil("reloaded", () => loadsOf(channelsPath) > (first[0] ?? 0));
+          yield* waitUntil("reloaded", () => loadsOf(channelsPath) > (atStart[0] ?? 0));
           yield* settleALot;
           const second = counts();
           // A workspace not on screen loads again when it is selected.
@@ -286,12 +317,63 @@ describe("Losing the connection", () => {
           yield* advance(1000);
           yield* waitUntil("reconnected", () => room.openSockets(compilers).length === 1);
           yield* settleALot;
-          return [first, second, counts()] as const;
+          return [atStart, second, counts()] as const;
         }),
       );
-      assert.deepStrictEqual(before, [1, 1]);
-      assert.deepStrictEqual(after, [2, 2]);
-      assert.deepStrictEqual(otherWorkspace, after);
+      // The screen's own first loads, and once more when the socket opened.
+      assert.deepStrictEqual(first, [2, 2, 2]);
+      assert.deepStrictEqual(afterReconnect, [3, 3, 3]);
+      assert.deepStrictEqual(otherWorkspace, afterReconnect);
+    }),
+  );
+
+  it.effect("shows a message saved before the first socket opened, with no notice for it", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine, general, messageRoutes } = adaWorld();
+      // The handshake hangs, so the first socket opens only on a later try.
+      room.hang = true;
+      const shown = yield* run(
+        world,
+        liveWorld,
+        () =>
+          Effect.gen(function* () {
+            yield* waitForMessages(
+              (view) => view.channel?.status === "loaded" && view.channel.messages.length === 2,
+            );
+            messageRoutes.post(general, grace, "Sent in the gap");
+            room.hang = false;
+            // The hung try gives up, the check route says why, and the
+            // next try opens after the first pause.
+            yield* advance(15_000);
+            yield* advance(1000);
+            yield* waitUntil("open", () => room.openSockets(engine).length === 1);
+            return yield* waitForMessages((view) => view.channel?.messages.length === 3);
+          }),
+        { ready: false },
+      );
+      assert.strictEqual(shown.channel?.messages.at(-1)?.text, "Sent in the gap");
+    }),
+  );
+
+  it.effect("catches up a message whose notice was lost at the next check", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine, general, messageRoutes } = adaWorld();
+      const shown = yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          yield* settleALot;
+          messageRoutes.post(general, grace, "Its notice was lost");
+          yield* advance(539_999);
+          assert.strictEqual((yield* (yield* Messages).view).channel?.messages.length, 2);
+          yield* advance(1);
+          // The socket stayed open the whole time.
+          assert.lengthOf(
+            room.sockets.filter((socket) => socket.url.includes(engine)),
+            1,
+          );
+          return yield* waitForMessages((view) => view.channel?.messages.length === 3);
+        }),
+      );
+      assert.strictEqual(shown.channel?.messages.at(-1)?.text, "Its notice was lost");
     }),
   );
 
@@ -598,6 +680,31 @@ describe("What the room says", () => {
         }),
       );
       assert.strictEqual(after - before, 2);
+    }),
+  );
+
+  it.effect("loads the people of the channel on screen again when the channels changed", () =>
+    Effect.gen(function* () {
+      const { world, liveWorld, room, engine, plans } = adaWorld();
+      const peoplePath = `/api/workspaces/${engine}/channels/${plans.id}/members`;
+      const loads = () =>
+        world.server.requests.filter(
+          (request) => request.method === "GET" && request.path === peoplePath,
+        ).length;
+      const [before, after] = yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          yield* channels.select(ada.id, engine, plans.id);
+          yield* channels.loadPeople(ada.id, engine, plans.id);
+          yield* settleALot;
+          const first = loads();
+          room.openSockets(engine)[0]?.notify({ _tag: "ChannelsChanged" });
+          yield* waitUntil("reloaded", () => loads() > first);
+          yield* settleALot;
+          return [first, loads()] as const;
+        }),
+      );
+      assert.strictEqual(after - before, 1);
     }),
   );
 

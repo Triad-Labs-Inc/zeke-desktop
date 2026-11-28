@@ -82,7 +82,12 @@ export {
   type WorkspaceMemberDetails,
   WorkspaceMemberNotFound,
 } from "./members.ts";
-export { findRoutingNote, listRoutingNotes, type RoutingNote } from "./routingNotes.ts";
+export {
+  findRoutingNote,
+  listRoutingNotes,
+  type RoutingNote,
+  type RoutingNotesRead,
+} from "./routingNotes.ts";
 export {
   createWorkspace,
   findWorkspaceMember,

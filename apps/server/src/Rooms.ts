@@ -4,7 +4,8 @@ import * as Headers from "effect/http/Headers";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import type * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { connectionHeader, encodeConnectRequest } from "./live/roomProtocol.ts";
-import type { RoomCheck, RoomCommand, RoomMember } from "./live/roomRouting.ts";
+import type { RoomMember } from "./live/roomProtocol.ts";
+import type { RoomCheck, RoomCommand } from "./live/roomRouting.ts";
 
 /**
  * The answer when a room cannot be reached: 503, like any other part of

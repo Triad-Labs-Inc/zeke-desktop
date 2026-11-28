@@ -3,24 +3,30 @@ import { liveCloseCodes, livePing, livePong, writeLiveNotice } from "@zeke/share
 import { Clock, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { ConnectionAttachment, connectionHeader, decodeConnectRequest } from "./roomProtocol.ts";
+import {
+  connectionHeader,
+  decodeConnectRequest,
+  memberKey,
+  memberKeyPrefix,
+  removalKey,
+  removalKeyPrefix,
+  RoomConnection,
+} from "./roomProtocol.ts";
 import {
   applyCommand,
   check,
   closeConnection,
   connect,
   disconnect,
-  emptyRoom,
   expire,
   type MessageLimiter,
   nextAlarmAt,
   policyClosing,
   readClientMessage,
+  rebuildRoom,
   receive,
   type RoomCheck,
   type RoomCommand,
-  type RoomConnection,
-  type RoomMember,
   type RoomOutcome,
   type RoomState,
 } from "./roomRouting.ts";
@@ -37,11 +43,13 @@ import {
  * next event. So everything it needs survives in two places, and is read
  * back each time it is constructed:
  *
- * - each WebSocket's attachment: the connection (`ConnectionAttachment`);
+ * - each WebSocket's attachment: the connection (`RoomConnection`);
  * - the room's own storage: one routing note per connected person, under
- *   `member:<userId>`, since a channel list outgrows the attachment's 2,048
- *   bytes. A note is deleted when its person's last connection closes, and
- *   notes without a connection are dropped on construction.
+ *   `memberKey`, since a channel list outgrows the attachment's 2,048
+ *   bytes, and recent removals under `removalKey`. A note is deleted when
+ *   its person's last connection closes, a removal when the alarm forgets
+ *   it, and notes without a connection are dropped on construction
+ *   (`rebuildRoom`).
  *
  * The rate limits live in memory only; hibernation just resets them.
  *
@@ -49,10 +57,6 @@ import {
  * and `check` RPC methods. Nothing here logs a message's text, an id or a
  * notice.
  */
-
-/** Where a person's routing note is stored. */
-const memberKey = (userId: string) => `member:${userId}`;
-const memberKeyPrefix = "member:";
 
 /** A close code a WebSocket's `close` accepts, for echoing a close the client started. */
 const echoableCloseCode = (code: number) =>
@@ -72,7 +76,7 @@ declare const WebSocketRequestResponsePair: new (
 
 /** The connection id a socket's attachment names, if it is readable. */
 const connectionIdOf = (socket: Cloudflare.WebSocket) =>
-  socket.getAttachment(ConnectionAttachment).pipe(
+  socket.getAttachment(RoomConnection).pipe(
     Effect.map((attachment) => attachment.connectionId),
     Effect.option,
   );
@@ -89,54 +93,54 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
     return Effect.gen(function* () {
       const sockets = new Map<string, Cloudflare.WebSocket>();
       const limiters = new Map<string, MessageLimiter>();
-      let state: RoomState = emptyRoom;
 
       // `ping` is answered by the runtime itself, without waking the room.
       yield* roomState.setWebSocketAutoResponse(
         new WebSocketRequestResponsePair(livePing, livePong),
       );
 
-      // Rebuild the state from the attachments and the stored notes.
-      const storedMembers = yield* roomState.storage.list<RoomMember>({ prefix: memberKeyPrefix });
-      const connections = new Map<string, RoomConnection>();
-      for (const socket of yield* roomState.getWebSockets()) {
-        const attachment = yield* socket.getAttachment(ConnectionAttachment).pipe(Effect.option);
-        const member = Option.isSome(attachment)
-          ? storedMembers.get(memberKey(attachment.value.userId))
-          : undefined;
-        if (Option.isNone(attachment) || member === undefined) {
+      // Rebuild the state from the attachments and the stored notes and
+      // removals. Storage values are decoded by `rebuildRoom`, not trusted.
+      const stored = new Map<string, unknown>([
+        ...(yield* roomState.storage.list({ prefix: memberKeyPrefix })),
+        ...(yield* roomState.storage.list({ prefix: removalKeyPrefix })),
+      ]);
+      const openSockets = yield* roomState.getWebSockets();
+      const attachments: Array<RoomConnection | undefined> = [];
+      for (const socket of openSockets) {
+        const attachment = yield* socket.getAttachment(RoomConnection).pipe(Effect.option);
+        attachments.push(Option.getOrUndefined(attachment));
+      }
+      const rebuilt = rebuildRoom(attachments, stored);
+      const toClose = new Set(rebuilt.socketsToClose);
+      for (const [index, socket] of openSockets.entries()) {
+        const attachment = attachments[index];
+        if (toClose.has(index) || attachment === undefined) {
           // Unreadable, or its note was lost: the app reconnects, which
           // reads everything again.
           yield* socket
             .close(liveCloseCodes.checkAgain, "check again")
             .pipe(Effect.catchDefect(() => Effect.void));
-          continue;
-        }
-        sockets.set(attachment.value.connectionId, socket);
-        connections.set(attachment.value.connectionId, attachment.value);
-      }
-      const connectedUsers = new Set(
-        [...connections.values()].map((connection) => connection.userId),
-      );
-      const members = new Map<string, RoomMember>();
-      for (const [key, member] of storedMembers) {
-        if (connectedUsers.has(member.userId)) {
-          members.set(member.userId, member);
         } else {
-          yield* roomState.storage.delete(key);
+          sockets.set(attachment.connectionId, socket);
         }
       }
-      state = { connections, members };
-      if (connections.size > 0) {
+      for (const key of rebuilt.staleKeys) {
+        yield* roomState.storage.delete(key);
+      }
+      let state: RoomState = rebuilt.state;
+      if (state.connections.size > 0) {
         // Only a room that was evicted and woke up again starts with open
         // connections, so this line is how to see hibernation work.
-        yield* Effect.log(`A room woke up with ${connections.size} open connections.`);
+        yield* Effect.logDebug(`A room woke up with ${state.connections.size} open connections.`);
       }
 
       /**
-       * Makes `outcome` real: stores what changed (notes in storage,
-       * connections in their attachments), sends the notices, closes the
-       * connections, and sets the alarm for the next deadline.
+       * Makes `outcome` real: stores what changed (notes and removals in
+       * storage, connections in their attachments), sends the notices,
+       * closes the connections, and sets the alarm for the next deadline.
+       * What changed is found by identity: the rules in `roomRouting.ts`
+       * return the same object for anything unchanged.
        */
       const applyOutcome = (outcome: RoomOutcome) =>
         Effect.gen(function* () {
@@ -153,10 +157,20 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
                 yield* roomState.storage.delete(memberKey(userId));
               }
             }
+            for (const [userId, removal] of state.removals) {
+              if (before.removals.get(userId) !== removal) {
+                yield* roomState.storage.put(removalKey(userId), removal);
+              }
+            }
+            for (const userId of before.removals.keys()) {
+              if (!state.removals.has(userId)) {
+                yield* roomState.storage.delete(removalKey(userId));
+              }
+            }
             for (const [connectionId, connection] of state.connections) {
               if (before.connections.get(connectionId) !== connection) {
                 yield* (
-                  sockets.get(connectionId)?.setAttachment(ConnectionAttachment, connection) ??
+                  sockets.get(connectionId)?.setAttachment(RoomConnection, connection) ??
                   Effect.void
                 ).pipe(Effect.ignore);
               }

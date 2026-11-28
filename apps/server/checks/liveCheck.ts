@@ -41,8 +41,9 @@ import {
  * 3. A message in general reaches all three as `ChannelMessage`; a message
  *    in #secret reaches Grace and not Linus; so does Ada typing there.
  * 4. Every socket stays open and silent long enough for the runtime to
- *    evict the room (hibernation). The `alchemy dev` output then shows
- *    "A room woke up with 3 open connections." when the next event arrives.
+ *    evict the room (hibernation). The room logs "A room woke up with 3
+ *    open connections." at debug level when the next event arrives (see
+ *    `docs/operations/live-check.md` for how to see it).
  * 5. The same routing holds after the wake, which rebuilt the room from
  *    the sockets' attachments and its storage; `ping` is still answered.
  * 6. A check succeeds, and removing Linus closes his socket with 4001.
@@ -53,9 +54,9 @@ import {
  * bearer tokens, which the Worker accepts with its own secret, so this
  * script never needs it. Everything it creates is deleted at the end.
  *
- * Run from the repository root while `pnpm alchemy dev` is running:
+ * Run while `pnpm alchemy dev` is running (`docs/operations/live-check.md`):
  *
- *   node apps/server/checks/liveCheck.ts [idleSeconds]
+ *   pnpm --filter @zeke/server live:check [idleSeconds]
  */
 
 const idleSeconds = Number(process.argv[2] ?? "30");

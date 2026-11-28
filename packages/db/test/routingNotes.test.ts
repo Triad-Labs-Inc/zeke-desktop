@@ -60,7 +60,7 @@ describe("routing notes", () => {
             { name: "elsewhere", visibility: "public" },
           );
 
-          const notes = yield* listRoutingNotes(ownerMember, [
+          const { notes } = yield* listRoutingNotes(ownerMember, [
             owner,
             member,
             guest,
@@ -80,20 +80,31 @@ describe("routing notes", () => {
           assert.notInclude(byUser.get(member)?.channelIds ?? [], secret.id);
           assert.deepStrictEqual(byUser.get(guest)?.channelIds, []);
           assert.strictEqual(byUser.get(guest)?.accessEndsAt?.getTime(), guestEnd.getTime());
+          // One read, one time, on every note: Postgres' clock, close to ours.
+          const [firstNote] = notes;
+          for (const note of notes) {
+            assert.strictEqual(note.readAt.getTime(), firstNote?.readAt.getTime());
+          }
+          assert.isBelow(Math.abs((firstNote?.readAt.getTime() ?? 0) - Date.now()), 60_000);
 
           // A ChannelAccess scopes the read the same way.
           const access = yield* findChannelAccess(ownerMember, secret.id);
-          assert.strictEqual((yield* listRoutingNotes(access, [member, outsider])).length, 1);
-          assert.deepStrictEqual(yield* listRoutingNotes(ownerMember, []), []);
+          assert.strictEqual((yield* listRoutingNotes(access, [member, outsider])).notes.length, 1);
+          assert.deepStrictEqual((yield* listRoutingNotes(ownerMember, [])).notes, []);
 
-          // Someone removed has no note.
+          // Someone removed has no note, and the read that says so has a
+          // time after the removal, by the same clock.
           const memberMember = yield* findWorkspaceMember({
             workspaceId: workspace.id,
             userId: member,
           });
-          assert.strictEqual((yield* findRoutingNote(memberMember)).userId, member);
+          const before = yield* findRoutingNote(memberMember);
+          assert.strictEqual(before.userId, member);
           yield* removeWorkspaceMember(ownerMember, member);
           assert.instanceOf(yield* Effect.flip(findRoutingNote(memberMember)), NotAWorkspaceMember);
+          const after = yield* listRoutingNotes(ownerMember, [member]);
+          assert.deepStrictEqual(after.notes, []);
+          assert.isAbove(after.readAt.getTime(), before.readAt.getTime());
         }),
       ),
     timeout,

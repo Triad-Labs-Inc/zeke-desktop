@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { LivePresence } from "./Live.ts";
+import { LivePersonPresence } from "./Live.ts";
 
 /**
  * What the desktop window may know about the live connection of the
@@ -22,14 +22,6 @@ export const LiveConnectionStatus = Schema.Literals(["connected", "connecting", 
 
 export type LiveConnectionStatus = typeof LiveConnectionStatus.Type;
 
-/** One person's presence, as the room last told it. */
-export const LivePersonView = Schema.Struct({
-  userId: Schema.String,
-  presence: LivePresence,
-});
-
-export type LivePersonView = typeof LivePersonView.Type;
-
 /** Who is typing in the channel on screen, other than the person themselves. */
 export const LiveTypingView = Schema.Struct({
   channelId: Schema.String,
@@ -50,7 +42,7 @@ export const WorkspaceLiveView = Schema.Struct({
    * connection is not open, so the window shows no dot rather than a stale
    * one.
    */
-  presence: Schema.NullOr(Schema.Array(LivePersonView)),
+  presence: Schema.NullOr(Schema.Array(LivePersonPresence)),
   /**
    * Whether someone missing from `presence` is offline. True while the
    * connection is open for someone who is not a guest: the room tells them

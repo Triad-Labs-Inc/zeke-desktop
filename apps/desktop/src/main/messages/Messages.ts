@@ -186,6 +186,10 @@ const makeMessages = Effect.gen(function* () {
   /**
    * Loads the newest page with `load`, and records the answer while it is
    * still the latest. Returns whether the server answered.
+   *
+   * Callers must run `catchUp` after it (as `runNewestLoad` does): while
+   * this load is out, `channelAdvanced` only notes the sequence it heard
+   * of, so a notice that arrived meanwhile is caught up only then.
    */
   const loadNewest = (load: StartedMessagesLoad): Effect.Effect<boolean> =>
     Effect.gen(function* () {

@@ -10,14 +10,14 @@ export type Presence = NonNullable<WorkspaceLive["presence"]>[number]["presence"
  * most. The main process counts them away after five minutes without use,
  * so this is precise enough and costs one call per half minute of use.
  */
-export const useReportEveryMillis = 30_000;
+export const reportUseIntervalMillis = 30_000;
 
 /**
  * The selected workspace's live connection, as the main process pushes it.
  * Also, for as long as the window is open:
  *
  * - it tells the main process when the person uses the app (a click or a
- *   key press anywhere, at most every `useReportEveryMillis`), for the
+ *   key press anywhere, at most every `reportUseIntervalMillis`), for the
  *   online and away dots others see;
  * - when the window gets focus, it asks the main process to reconnect at
  *   once anything waiting before its next try.
@@ -49,7 +49,7 @@ export function useLive(): LiveViewEncoded | undefined {
     let lastReport = Number.NEGATIVE_INFINITY;
     const used = () => {
       const now = Date.now();
-      if (now - lastReport < useReportEveryMillis) {
+      if (now - lastReport < reportUseIntervalMillis) {
         return;
       }
       lastReport = now;

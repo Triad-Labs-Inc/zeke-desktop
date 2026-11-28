@@ -8,7 +8,7 @@ import {
 } from "@zeke/db";
 import type { WorkspaceNotFound, WorkspacesUnavailable } from "@zeke/shared";
 import { Context, Effect } from "effect";
-import type { RoomMember } from "./live/roomRouting.ts";
+import type { RoomMember } from "./live/roomProtocol.ts";
 import { databaseFailures, runOn, workspaceNotFound, workspacesUnavailable } from "./Workspaces.ts";
 
 /** A note from `@zeke/db` as the room holds it, with times in epoch milliseconds. */
@@ -17,7 +17,14 @@ const toRoomMember = (note: RoutingNote): RoomMember => ({
   role: note.role,
   accessEndsAt: note.accessEndsAt === null ? null : note.accessEndsAt.getTime(),
   channelIds: note.channelIds,
+  readAt: note.readAt.getTime(),
 });
+
+/** One read of several people's notes: when it was taken (epoch milliseconds), and the notes found. */
+export interface RoomNotesRead {
+  readonly readAt: number;
+  readonly notes: ReadonlyArray<RoomMember>;
+}
 
 /**
  * The routing notes live delivery hands to a workspace's room: each
@@ -39,12 +46,13 @@ export class RoutingNotes extends Context.Service<
 
     /**
      * The notes of those of `userIds` who are active members of the
-     * workspace `scope` belongs to. Anyone else is left out.
+     * workspace `scope` belongs to, and when they were read. Anyone else is
+     * left out: their access ended before `readAt`.
      */
     readonly forUsers: (
       scope: WorkspaceMember | ChannelAccess,
       userIds: ReadonlyArray<string>,
-    ) => Effect.Effect<ReadonlyArray<RoomMember>, WorkspacesUnavailable>;
+    ) => Effect.Effect<RoomNotesRead, WorkspacesUnavailable>;
   }
 >()("@zeke/server/RoutingNotes") {
   /** For a server without a database: every call answers 503. */
@@ -69,7 +77,10 @@ export class RoutingNotes extends Context.Service<
 
       forUsers: (scope, userIds) =>
         run(listRoutingNotes(scope, userIds)).pipe(
-          Effect.map((notes) => notes.map(toRoomMember)),
+          Effect.map((read) => ({
+            readAt: read.readAt.getTime(),
+            notes: read.notes.map(toRoomMember),
+          })),
           Effect.catchTags(databaseFailures),
         ),
     });

@@ -51,7 +51,9 @@ import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
  * but still need `content-type: application/json` (see `jsonRoutes.ts`).
  *
  * After every write, the workspace's room hears whose channels changed
- * (`tellRooms.ts`), so their apps reload them.
+ * (`tellRooms.ts`), so their apps reload them. When someone joins, leaves,
+ * is added to or removed from a channel, everyone in it hears too, since
+ * its people list changed.
  */
 
 const encodeChannel = HttpServerResponse.schemaJson(Channel);
@@ -140,7 +142,10 @@ const joinOrLeaveChannel = (
     const access = yield* channels.accessTo(member, rawChannelId);
     yield* requireJsonContentType;
     yield* action === "join" ? channels.join(access) : channels.leave(access);
-    yield* tellNotesChanged(access, [access.userId], { membersChanged: false });
+    yield* tellNotesChanged(access, [access.userId], {
+      membersChanged: false,
+      inChannel: access.channelId,
+    });
     return yield* channelListResponse(yield* channels.list(member));
   });
 
@@ -158,7 +163,10 @@ const addChannelMember = (rawWorkspaceId: string, rawChannelId: string) =>
     const body = yield* decodeJsonBody(AddChannelMemberRequest, invalidAddMemberRequest);
     const channels = yield* Channels;
     yield* channels.addMember(access, body.userId);
-    yield* tellNotesChanged(access, [body.userId], { membersChanged: false });
+    yield* tellNotesChanged(access, [body.userId], {
+      membersChanged: false,
+      inChannel: access.channelId,
+    });
     return yield* channelMemberListResponse(yield* channels.listMembers(access));
   });
 
@@ -169,7 +177,10 @@ const removeChannelMember = (rawWorkspaceId: string, rawChannelId: string, userI
     yield* requireJsonContentType;
     const channels = yield* Channels;
     yield* channels.removeMember(access, userId);
-    yield* tellNotesChanged(access, [userId], { membersChanged: false });
+    yield* tellNotesChanged(access, [userId], {
+      membersChanged: false,
+      inChannel: access.channelId,
+    });
     return yield* channelMemberListResponse(yield* channels.listMembers(access));
   });
 

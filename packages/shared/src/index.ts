@@ -136,7 +136,6 @@ export {
 } from "./DesktopMessages.ts";
 export {
   LiveConnectionStatus,
-  LivePersonView,
   LiveTypingView,
   LiveView,
   type LiveViewEncoded,

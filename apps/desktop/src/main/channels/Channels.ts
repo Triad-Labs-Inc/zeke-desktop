@@ -62,8 +62,8 @@ import {
  * The lists are loaded again when the workspace is selected, when a
  * channel is selected, when Browse opens, after every action, when the
  * window asks (`refresh`, which it does when it gets focus), and when
- * `Live` says the room reported a change (`refresh`, `refreshPeople`) or
- * the live connection came back.
+ * `Live` says the room reported a change or a live connection opened
+ * (`refresh`, `refreshPeopleQuietly`).
  *
  * When the server answers that the person is not in the workspace, the
  * workspace leaves the rail (`Workspaces.workspaceGone`), as for the
@@ -471,7 +471,7 @@ const makeChannels = Effect.gen(function* () {
     }
   });
 
-  const refreshPeople = Effect.gen(function* () {
+  const refreshPeopleQuietly = Effect.gen(function* () {
     // Like `refresh`, it shows no notice. The people of a channel stay
     // after its dialog closes, so this reloads them whenever they are kept.
     const { target, people } = yield* Ref.get(state);
@@ -670,7 +670,7 @@ const makeChannels = Effect.gen(function* () {
         }
       }),
     refresh,
-    refreshPeople,
+    refreshPeopleQuietly,
     select,
     viewChannel,
     create,
@@ -728,9 +728,9 @@ export class Channels extends Context.Service<
     /**
      * Loads the people of the channel whose people were loaded last again,
      * if any, without a notice: for `Live` when the room says the members
-     * changed.
+     * or someone's channels changed.
      */
-    readonly refreshPeople: Effect.Effect<void>;
+    readonly refreshPeopleQuietly: Effect.Effect<void>;
     /** Shows a channel the person is in, remembers it, and loads the list again. */
     select(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
