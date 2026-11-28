@@ -133,8 +133,30 @@ const api: ZekeApi = {
   refreshMessages: () => ipcRenderer.invoke(IpcChannel.refreshMessages),
   loadOlderMessages: (accountId, workspaceId, channelId) =>
     ipcRenderer.invoke(IpcChannel.loadOlderMessages, { accountId, workspaceId, channelId }),
-  sendMessage: (accountId, workspaceId, channelId, text) =>
-    ipcRenderer.invoke(IpcChannel.sendMessage, { accountId, workspaceId, channelId, text }),
+  sendMessage: (accountId, workspaceId, channelId, text, reply) =>
+    ipcRenderer.invoke(IpcChannel.sendMessage, {
+      accountId,
+      workspaceId,
+      channelId,
+      text,
+      reply: reply ?? null,
+    }),
+  openThread: (accountId, workspaceId, channelId, parentMessageId) =>
+    ipcRenderer.invoke(IpcChannel.openThread, {
+      accountId,
+      workspaceId,
+      channelId,
+      parentMessageId,
+    }),
+  closeThread: (accountId, workspaceId, channelId) =>
+    ipcRenderer.invoke(IpcChannel.closeThread, { accountId, workspaceId, channelId }),
+  loadOlderReplies: (accountId, workspaceId, channelId, parentMessageId) =>
+    ipcRenderer.invoke(IpcChannel.loadOlderReplies, {
+      accountId,
+      workspaceId,
+      channelId,
+      parentMessageId,
+    }),
   retryUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
     ipcRenderer.invoke(IpcChannel.retryUnsentMessage, {
       accountId,
@@ -162,8 +184,14 @@ const api: ZekeApi = {
   getLive: () => ipcRenderer.invoke(IpcChannel.getLive),
   refreshLive: () => ipcRenderer.invoke(IpcChannel.refreshLive),
   reportLiveUse: () => ipcRenderer.invoke(IpcChannel.reportLiveUse),
-  reportTyping: (accountId, workspaceId, channelId, typing) =>
-    ipcRenderer.invoke(IpcChannel.reportTyping, { accountId, workspaceId, channelId, typing }),
+  reportTyping: (accountId, workspaceId, channelId, typing, parentMessageId) =>
+    ipcRenderer.invoke(IpcChannel.reportTyping, {
+      accountId,
+      workspaceId,
+      channelId,
+      typing,
+      parentMessageId: parentMessageId ?? null,
+    }),
   onLiveChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: LiveViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.liveChanged, handler);

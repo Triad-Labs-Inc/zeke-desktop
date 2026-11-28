@@ -9,6 +9,7 @@ import type {
   MembersViewEncoded,
   MessageSendOutcome,
   MessagesViewEncoded,
+  SendReplyRequest,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 import { vi } from "vitest";
@@ -26,7 +27,13 @@ import type { ZekeApi } from "../src/ipc.ts";
  * `pushMessages`; join calls with `join`, `answerJoin` and `pushJoin`; live
  * calls with `live` and `pushLive`. Each call's arguments are recorded in
  * order (`workspaceCalls`, `memberCalls`, `channelCalls`, `messageCalls`,
- * `joinCalls`, `liveCalls`), as the window passed them.
+ * `joinCalls`, `liveCalls`), as the window passed them; an optional
+ * argument the window left out is not recorded.
+ *
+ * Opening and closing a thread act as the main process does when a test
+ * gives no answer of its own: `openThread` opens the named thread, with
+ * its message from the main list when it is there, loading;
+ * `closeThread` closes it.
  */
 
 export const report: HealthReportEncoded = {
@@ -128,6 +135,9 @@ type MessagesCall =
   | "refreshMessages"
   | "loadOlderMessages"
   | "sendMessage"
+  | "openThread"
+  | "closeThread"
+  | "loadOlderReplies"
   | "retryUnsentMessage"
   | "deleteUnsentMessage"
   | "deleteGoneUnsent"
@@ -140,7 +150,33 @@ export const emptyLive: LiveViewEncoded = { _tag: "LiveView", workspace: null };
 type LiveCall = "refreshLive" | "reportLiveUse" | "reportTyping";
 
 /** An argument a call was made with, as the window passed it. */
-type CallArgument = string | boolean | null | ReadonlyArray<string>;
+type CallArgument = string | boolean | null | ReadonlyArray<string> | SendReplyRequest;
+
+/** `args`, then `optional` only when the window passed it. */
+const withOptional = (
+  args: Array<CallArgument>,
+  optional: CallArgument | undefined,
+): Array<CallArgument> => (optional === undefined ? args : [...args, optional]);
+
+/** The messages view once the thread of `parentMessageId` opened, as the main process answers. */
+const withThreadOpened = (view: MessagesViewEncoded, parentMessageId: string) =>
+  view.channel === null
+    ? view
+    : {
+        ...view,
+        channel: {
+          ...view.channel,
+          thread: {
+            parentMessageId,
+            parent: view.channel.messages.find((message) => message.id === parentMessageId) ?? null,
+            replies: [],
+            status: "loading" as const,
+            hasOlder: false,
+            olderStatus: "idle" as const,
+            unsent: [],
+          },
+        },
+      };
 
 export function stubZeke(
   options: {
@@ -220,6 +256,25 @@ export function stubZeke(
   const respondMessages = (name: MessagesCall, ...args: Array<CallArgument>) => {
     messageCalls.push({ name, arguments: args });
     currentMessages = options.answerMessages?.[name] ?? currentMessages;
+    return Promise.resolve(currentMessages);
+  };
+  const respondThread = (
+    name: "openThread" | "closeThread",
+    args: Array<string>,
+    parentMessageId: string | null,
+  ) => {
+    messageCalls.push({ name, arguments: args });
+    const answer = options.answerMessages?.[name];
+    if (answer !== undefined) {
+      currentMessages = answer;
+    } else if (parentMessageId !== null) {
+      currentMessages = withThreadOpened(currentMessages, parentMessageId);
+    } else if (currentMessages.channel !== null) {
+      currentMessages = {
+        ...currentMessages,
+        channel: { ...currentMessages.channel, thread: null },
+      };
+    }
     return Promise.resolve(currentMessages);
   };
 
@@ -348,11 +403,24 @@ export function stubZeke(
     refreshMessages: () => respondMessages("refreshMessages"),
     loadOlderMessages: (accountId, workspaceId, channelId) =>
       respondMessages("loadOlderMessages", accountId, workspaceId, channelId),
-    sendMessage: (accountId, workspaceId, channelId, text) =>
-      respondMessages("sendMessage", accountId, workspaceId, channelId, text).then((view) => ({
+    sendMessage: (accountId, workspaceId, channelId, text, reply) =>
+      respondMessages(
+        "sendMessage",
+        ...withOptional([accountId, workspaceId, channelId, text], reply),
+      ).then((view) => ({
         outcome: options.sendOutcome ?? "queued",
         view,
       })),
+    openThread: (accountId, workspaceId, channelId, parentMessageId) =>
+      respondThread(
+        "openThread",
+        [accountId, workspaceId, channelId, parentMessageId],
+        parentMessageId,
+      ),
+    closeThread: (accountId, workspaceId, channelId) =>
+      respondThread("closeThread", [accountId, workspaceId, channelId], null),
+    loadOlderReplies: (accountId, workspaceId, channelId, parentMessageId) =>
+      respondMessages("loadOlderReplies", accountId, workspaceId, channelId, parentMessageId),
     retryUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
       respondMessages("retryUnsentMessage", accountId, workspaceId, channelId, clientMessageId),
     deleteUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>
@@ -367,8 +435,11 @@ export function stubZeke(
     getLive: () => Promise.resolve(currentLive),
     refreshLive: () => respondLive("refreshLive"),
     reportLiveUse: () => respondLive("reportLiveUse").then(() => undefined),
-    reportTyping: (accountId, workspaceId, channelId, typing) =>
-      respondLive("reportTyping", accountId, workspaceId, channelId, typing).then(() => undefined),
+    reportTyping: (accountId, workspaceId, channelId, typing, parentMessageId) =>
+      respondLive(
+        "reportTyping",
+        ...withOptional([accountId, workspaceId, channelId, typing], parentMessageId),
+      ).then(() => undefined),
     onLiveChanged: (listener) => {
       liveListeners.add(listener);
       return () => liveListeners.delete(listener);

@@ -1,0 +1,98 @@
+import {
+  ChannelNameTaken,
+  ChannelNotFound,
+  ConversationPersonGone,
+  InvalidWorkspaceRequest,
+  InviteNotFound,
+  MemberNotFound,
+  MessageNotFound,
+  refusalStatuses,
+  ReplyNotAllowed,
+  WorkspaceActionNotAllowed,
+  WorkspaceNotFound,
+} from "@zeke/shared";
+import { Option, Schema } from "effect";
+
+/**
+ * Our server's refusals as `ServerApi.ts` makes them, and what it reads
+ * of their bodies. Our
+ * server answers every refusal with the failure's tag in a JSON body
+ * (`routeFailures` in the server's `jsonRoutes.ts`). Only the tag is
+ * read, and a `WorkspaceActionNotAllowed`'s sentence (`refusalSentence`):
+ * the window has its own sentences for the rest.
+ */
+
+const RefusalBody = Schema.Struct({ _tag: Schema.String });
+
+/** The tag of a refusal's body, if it has one. */
+export const refusalTagOf = (body: unknown) =>
+  Option.getOrUndefined(
+    Option.map(Schema.decodeUnknownOption(RefusalBody)(body), ({ _tag: tag }) => tag),
+  );
+
+/** Whether `status` is one our server refuses with, so its body is read. */
+export const isRefusalStatus = (status: number) =>
+  Object.values<number>(refusalStatuses).includes(status);
+
+/**
+ * The sentence our server sent with a `WorkspaceActionNotAllowed`, when it
+ * sent one: the conversation rules say why in plain words for people ("A
+ * conversation holds at most 9 people."), which the window shows as it is.
+ * `undefined` for a refusal without one; the caller then uses its own.
+ *
+ * The refusals `ServerApi.ts` makes carry the server's sentence in
+ * `message` only when they read one from the answer ({@link withSentence}),
+ * and an empty `message` otherwise, which no answer of our server has.
+ */
+export const refusalSentence = (failure: WorkspaceActionNotAllowed) =>
+  failure.message === "" ? undefined : failure.message;
+
+/** The longest refusal sentence kept; a longer one is not our server's, and is dropped. */
+const refusalSentenceMaxLength = 300;
+
+const RefusalMessageBody = Schema.Struct({
+  message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(refusalSentenceMaxLength)),
+});
+
+/**
+ * `refusal`, with the sentence of its body when it is the
+ * `WorkspaceActionNotAllowed` our server sent with one (see
+ * {@link refusalSentence}).
+ */
+export const withSentence = <Failure>(refusal: Failure, body: unknown) => {
+  if (!(refusal instanceof WorkspaceActionNotAllowed)) {
+    return refusal;
+  }
+  const sentence = Schema.decodeUnknownOption(RefusalMessageBody)(body);
+  return Option.isSome(sentence)
+    ? new WorkspaceActionNotAllowed({ message: sentence.value.message })
+    : refusal;
+};
+
+/**
+ * Our server's refusals, one value each. A call lists the ones its route
+ * can answer, and a refusal fails with the one whose tag is in its body
+ * (see `failureFor` in `ServerApi.ts`).
+ */
+// Without the server's sentence: see {@link refusalSentence}.
+export const notAllowed = new WorkspaceActionNotAllowed({ message: "" });
+export const invalidRequest = new InvalidWorkspaceRequest({ message: "Not a valid request." });
+export const noSuchWorkspace = new WorkspaceNotFound({ message: "No such workspace." });
+export const noSuchMember = new MemberNotFound({ message: "No such member." });
+export const noSuchInvite = new InviteNotFound({ message: "No such invite." });
+export const noSuchChannel = new ChannelNotFound({ message: "No such channel." });
+
+/** Only a send answers it: the other person of a one-to-one left the workspace. */
+export const personGone = new ConversationPersonGone({ message: "This person left." });
+
+/** Only a reply's send and a thread's read answer it: no such message to reply to. */
+export const noSuchMessage = new MessageNotFound({ message: "No such message." });
+
+/** Only a reply's send answers it: the message it replies to cannot have a thread. */
+export const cannotReply = new ReplyNotAllowed({ message: "This message cannot be replied to." });
+
+/** Only creating and renaming a channel answer it: another channel has the name. */
+export const nameTaken = new ChannelNameTaken({ message: "Another channel has this name." });
+
+/** What every route under a workspace can refuse with: a role that may not, or a bad request. */
+export const notAllowedOrInvalid = [notAllowed, invalidRequest] as const;

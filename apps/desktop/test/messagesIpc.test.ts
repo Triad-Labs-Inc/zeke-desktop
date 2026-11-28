@@ -100,7 +100,11 @@ describe("Messages IPC handlers", () => {
       const view = yield* withHandlers(world, (handlers) =>
         Effect.gen(function* () {
           const onScreen = { accountId: ada.id, workspaceId: engine, channelId: general.id };
-          const queued = yield* handlers[IpcChannel.sendMessage]({ ...onScreen, text: "Hi Grace" });
+          const queued = yield* handlers[IpcChannel.sendMessage]({
+            ...onScreen,
+            text: "Hi Grace",
+            reply: null,
+          });
           // Queued at once, sent in the background; the answer says so.
           assert.strictEqual(queued.outcome, "queued");
           assert.deepStrictEqual(
@@ -113,6 +117,7 @@ describe("Messages IPC handlers", () => {
             ...onScreen,
             channelId: crypto.randomUUID(),
             text: "Wrong place",
+            reply: null,
           });
           assert.strictEqual(elsewhere.outcome, "not-on-screen");
           yield* waitForMessages((current) => current.unsentCounts.length === 0);
@@ -136,8 +141,8 @@ describe("Messages IPC handlers", () => {
         Effect.gen(function* () {
           const onScreen = { accountId: ada.id, workspaceId: engine, channelId: general.id };
           refuseNextSends(world, 2);
-          yield* handlers[IpcChannel.sendMessage]({ ...onScreen, text: "Again" });
-          yield* handlers[IpcChannel.sendMessage]({ ...onScreen, text: "Gone" });
+          yield* handlers[IpcChannel.sendMessage]({ ...onScreen, text: "Again", reply: null });
+          yield* handlers[IpcChannel.sendMessage]({ ...onScreen, text: "Gone", reply: null });
           const afterRefusal = yield* waitForMessages(
             (view) => view.channel?.unsent.filter((row) => row.status === "not-sent").length === 2,
           );
@@ -187,6 +192,13 @@ describe("Messages IPC handlers", () => {
             { ...onScreen, channelId: "not-a-uuid", text: "Hi" },
             { ...onScreen, workspaceId: 7, text: "Hi" },
             { ...onScreen, accountId: "", text: "Hi" },
+            // A reply needs a parent that is a message id, and the flag.
+            {
+              ...onScreen,
+              text: "Hi",
+              reply: { parentMessageId: "not-a-uuid", alsoInChannel: false },
+            },
+            { ...onScreen, text: "Hi", reply: { parentMessageId: crypto.randomUUID() } },
           ]) {
             assert.strictEqual(
               (yield* handlers[IpcChannel.sendMessage](input)).outcome,

@@ -2,9 +2,11 @@ import {
   AccountId,
   ChannelId,
   ClientMessageId,
+  MessageId,
   type MessageSendAnswerEncoded,
   MessageText,
   type MessagesViewEncoded,
+  SendReplyRequest,
   WorkspaceId,
 } from "@zeke/shared";
 import { goneDeleteBatch } from "@zeke/shared/unsentMessages";
@@ -28,7 +30,18 @@ import { Messages } from "./Messages.ts";
 const onChannel = { accountId: AccountId, workspaceId: WorkspaceId, channelId: ChannelId };
 
 const decodeChannel = Schema.decodeUnknownOption(Schema.Struct(onChannel));
-const decodeSend = Schema.decodeUnknownOption(Schema.Struct({ ...onChannel, text: MessageText }));
+/** A message to send; with `reply`, a reply in the thread open in that channel. */
+const decodeSend = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onChannel,
+    text: MessageText,
+    reply: Schema.NullOr(SendReplyRequest),
+  }),
+);
+/** A thread of the channel on screen, by its parent; `Messages` checks it is the one open where it must be. */
+const decodeThread = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, parentMessageId: MessageId }),
+);
 /** An unsent message of the channel on screen, by the id the main process made; `Messages` checks it is queued there. */
 const decodeUnsent = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, clientMessageId: ClientMessageId }),
@@ -99,11 +112,34 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
               request.value.workspaceId,
               request.value.channelId,
               request.value.text,
+              request.value.reply,
             )
           : "not-valid";
         return { outcome, view: yield* messages.view };
       });
     },
+    [IpcChannel.openThread]: withRequest(decodeThread, "a thread to open", (request) =>
+      messages.openThread(
+        request.accountId,
+        request.workspaceId,
+        request.channelId,
+        request.parentMessageId,
+      ),
+    ),
+    [IpcChannel.closeThread]: withRequest(decodeChannel, "a thread to close", (request) =>
+      messages.closeThread(request.accountId, request.workspaceId, request.channelId),
+    ),
+    [IpcChannel.loadOlderReplies]: withRequest(
+      decodeThread,
+      "an older replies request",
+      (request) =>
+        messages.loadOlderReplies(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.parentMessageId,
+        ),
+    ),
     [IpcChannel.retryUnsentMessage]: withRequest(
       decodeUnsent,
       "a message to send again",

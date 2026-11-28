@@ -1,0 +1,234 @@
+import type {
+  Message,
+  MessageViewEncoded,
+  OlderMessagesStatus,
+  OpenThreadView,
+  ThreadStatus,
+  UnsentMessageView,
+} from "@zeke/shared";
+import {
+  knowledgeAfterThreadPage,
+  type MessageStretch,
+  repliesInSpan,
+  type RunChange,
+  type SequenceSpan,
+  type ThreadStretch,
+} from "../cache/messageRuns.ts";
+import {
+  mergeBySequence,
+  type ThreadSummaries,
+  toMessageView,
+  withNewerSummary,
+} from "./messageViews.ts";
+
+/**
+ * The thread open beside the main list, and what the messages that enter
+ * the state do to it. Plain values and pure functions: `messageLists.ts`
+ * keeps it in the state of the channel on screen and calls
+ * {@link threadAfterStretch} from `addMessages`, the one door of every
+ * message from the server, so a feed page feeds the main list and the
+ * thread in one step; a page of the thread itself enters through
+ * {@link threadAfterPage}. The loads and their numbers are in
+ * `threadLists.ts`.
+ *
+ * What the app knows of the thread is `[knownFrom, run.last]`, by the
+ * rule of `messageRuns.ts`: `replies` are exactly the thread's replies in
+ * that span, so they have no gap, and a run replaced takes the knowledge
+ * with it (the thread then asks for its newest page again: `stale`).
+ */
+
+export interface OpenThread {
+  /** The parent, as the window named it. */
+  readonly parentMessageId: string;
+  /** The parent's sequence, once known: from the parent, or from any of its replies. */
+  readonly parentSequence: number | undefined;
+  /** The parent as the window gets it, once known. */
+  readonly parent: MessageViewEncoded | undefined;
+  /** The replies of `[knownFrom, run.last]`, oldest first. */
+  readonly replies: ReadonlyArray<MessageViewEncoded>;
+  /** See the top of this file; `undefined` while nothing is known. */
+  readonly knownFrom: number | undefined;
+  readonly status: ThreadStatus;
+  readonly olderStatus: OlderMessagesStatus;
+  /** The number of the newest page's load still out, if any. */
+  readonly load: number | undefined;
+  /** The number of the older page's load still out, if any. */
+  readonly olderLoad: number | undefined;
+  /**
+   * The newest page is to be asked again: the run was replaced, or a page
+   * could not join what is known (`knowledgeAfterThreadPage`).
+   */
+  readonly stale: boolean;
+}
+
+/**
+ * The thread of `parentMessageId`, newly opened, with what the main list
+ * on screen shows of it: the parent, or a reply's mark, which names the
+ * parent's sequence.
+ */
+export const newThread = (
+  parentMessageId: string,
+  mainList: ReadonlyArray<MessageViewEncoded>,
+  status: ThreadStatus,
+): OpenThread => {
+  const parent = mainList.find((message) => message.id === parentMessageId);
+  const mark = mainList.find((message) => message.reply?.parentMessageId === parentMessageId);
+  return {
+    parentMessageId,
+    parentSequence: parent?.sequence ?? mark?.reply?.parentSequence,
+    parent,
+    replies: [],
+    knownFrom: undefined,
+    status,
+    olderStatus: "idle",
+    load: undefined,
+    olderLoad: undefined,
+    stale: false,
+  };
+};
+
+/** Whether older replies exist before the first one known: only the parent can say there are none. */
+export const threadHasOlder = (thread: OpenThread) =>
+  thread.knownFrom !== undefined &&
+  (thread.parentSequence === undefined || thread.knownFrom > thread.parentSequence + 1);
+
+/** `messages`' replies in `thread` within `span`, by sequence, as the window gets them. */
+const repliesIn = (
+  thread: OpenThread,
+  messages: ReadonlyArray<Message>,
+  span: SequenceSpan,
+  accountId: string,
+) =>
+  repliesInSpan(messages, thread.parentMessageId, span).map((message) =>
+    toMessageView(message, accountId),
+  );
+
+/** `thread` knowing nothing of its replies any more: its run was replaced. */
+const forgotten = (thread: OpenThread): OpenThread => ({
+  ...thread,
+  replies: [],
+  knownFrom: undefined,
+  olderLoad: undefined,
+  olderStatus: "idle",
+  stale: true,
+});
+
+/**
+ * What a stretch that entered the main list (see `addMessages`) does to
+ * the open thread: its parent takes the newest summary any message told
+ * of (and the parent itself, if the thread lacked it); a run replaced
+ * forgets the replies; a stretch that holds replies and joined the run
+ * extends what is known by `knowledgeAfterThreadPage`, as a page of the
+ * thread would, and adds this thread's replies in it. It does so with or
+ * without such a reply: it proves the thread got none elsewhere in its
+ * span, so a page of the thread read before it still joins (otherwise,
+ * in a busy channel, every page would come late and be asked again). A
+ * stretch read without replies adds none: its replies sent "also" to the
+ * channel are already known, or outside what is known. The very same
+ * thread when nothing changed.
+ */
+export const threadAfterStretch = (
+  thread: OpenThread | undefined,
+  entered: {
+    readonly stretch: MessageStretch;
+    /** The stretch's messages of the channel, inside its span (`messagesInSpan`). */
+    readonly messages: ReadonlyArray<Message>;
+    readonly change: RunChange;
+    /** The run after the stretch joined it. */
+    readonly run: SequenceSpan | undefined;
+    readonly summaries: ThreadSummaries;
+  },
+  accountId: string,
+): OpenThread | undefined => {
+  if (thread === undefined) {
+    return undefined;
+  }
+  const { stretch, messages, change, run, summaries } = entered;
+  const arrived = messages.find((message) => message.id === thread.parentMessageId);
+  const known =
+    thread.parent ?? (arrived === undefined ? undefined : toMessageView(arrived, accountId));
+  const parent = known === undefined ? undefined : withNewerSummary(known, summaries);
+  const parentSequence =
+    thread.parentSequence ??
+    parent?.sequence ??
+    messages.find((message) => message.reply?.parentMessageId === thread.parentMessageId)?.reply
+      ?.parentSequence;
+  const updated =
+    parent === thread.parent && parentSequence === thread.parentSequence
+      ? thread
+      : { ...thread, parent, parentSequence };
+  if (change === "replace") {
+    return forgotten(updated);
+  }
+  if (change !== "merge" || stretch.kind === "page" || run === undefined) {
+    return updated;
+  }
+  const knownFrom = knowledgeAfterThreadPage(updated.knownFrom, run.last, stretch.span);
+  if (knownFrom === undefined) {
+    return updated;
+  }
+  const replies = repliesIn(updated, messages, { first: knownFrom, last: run.last }, accountId);
+  if (knownFrom === updated.knownFrom && replies.length === 0) {
+    return updated;
+  }
+  return { ...updated, knownFrom, replies: mergeBySequence(updated.replies, replies) };
+};
+
+/**
+ * The one door of a page of the thread: the parent as it came (with the
+ * newer of the two summaries), and the replies by `knowledgeAfterThreadPage`
+ * against the channel's run, those past the run's end left out (the feed
+ * brings them). A page that cannot join what is known, or that comes
+ * while the channel has no run to measure it by, adds no reply and
+ * leaves the thread `stale`, to be asked again. A parent alone (`claim`
+ * undefined) changes only the parent.
+ */
+export const threadAfterPage = (
+  thread: OpenThread,
+  run: SequenceSpan | undefined,
+  page: ThreadStretch,
+  /** The summaries the page tells of (`summariesIn`), its parent's own among them. */
+  summaries: ThreadSummaries,
+  accountId: string,
+): OpenThread => {
+  const parent = withNewerSummary(
+    thread.parent ?? toMessageView(page.parent, accountId),
+    summaries,
+  );
+  const withParent = { ...thread, parent, parentSequence: page.parent.sequence };
+  if (page.claim === undefined) {
+    return withParent;
+  }
+  const knownFrom =
+    run === undefined
+      ? undefined
+      : knowledgeAfterThreadPage(thread.knownFrom, run.last, page.claim);
+  if (run === undefined || knownFrom === undefined) {
+    return { ...withParent, stale: true };
+  }
+  return {
+    ...withParent,
+    knownFrom,
+    replies: mergeBySequence(
+      thread.replies,
+      repliesIn(withParent, page.replies, { first: knownFrom, last: run.last }, accountId),
+    ),
+  };
+};
+
+/**
+ * The open thread as the window sees it, with the rows of its unsent
+ * replies (`unsent`, already chosen for this thread).
+ */
+export const threadForView = (
+  thread: OpenThread,
+  unsent: ReadonlyArray<UnsentMessageView>,
+): typeof OpenThreadView.Encoded => ({
+  parentMessageId: thread.parentMessageId,
+  parent: thread.parent ?? null,
+  replies: thread.replies,
+  status: thread.status,
+  hasOlder: threadHasOlder(thread),
+  olderStatus: thread.olderStatus,
+  unsent,
+});

@@ -1,4 +1,4 @@
-import type { ChannelMessage, ChannelMessagePage } from "@zeke/db";
+import type { ChannelMessage, ChannelMessagePage, ThreadSummaryDetails } from "@zeke/db";
 import {
   ChannelSequences,
   InvalidWorkspaceRequest,
@@ -10,12 +10,14 @@ import {
   messagePageSize,
   MessageSent,
   SendMessageRequest,
+  ThreadPage,
+  type ThreadSummary,
 } from "@zeke/shared";
 import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Conversations } from "./Conversations.ts";
-import { answerFailures, decodeJsonBody, privateResponse } from "./jsonRoutes.ts";
+import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
 import { Messages } from "./Messages.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import { tellMessageSent } from "./tellRooms.ts";
@@ -24,15 +26,26 @@ import { tellMessageSent } from "./tellRooms.ts";
  * The message routes, under `/api/workspaces/<id>/channels/<channelId>`;
  * `routeChannels` in `channelRoutes.ts` hands them `messages`.
  *
- * - `POST messages` with `{ "clientMessageId": "<uuid>", "text": "…" }`:
- *   answers `MessageSent`. Sending the same `clientMessageId` again answers
- *   the message already saved. Every message sent is a written one: other
- *   fields in the body are ignored, so no request can write a
- *   conversation's history line.
- * - `GET messages`, `GET messages?before=<sequence>` and
+ * - `POST messages` with `{ "clientMessageId": "<uuid>", "text": "…" }`,
+ *   and optionally `"parentMessageId": "<uuid>"` (a reply in that
+ *   message's thread) and `"alsoInChannel": true` (the reply also shows in
+ *   the main list; refused without a parent): answers `MessageSent`.
+ *   Sending the same `clientMessageId` again answers the message already
+ *   saved, whatever parent or flag the retry names. Every message sent is
+ *   a written one: other fields in the body are ignored, so no request can
+ *   write a conversation's history line. A parent that is not a message of
+ *   this channel is the one 404 `MessageNotFound`; a parent that is a
+ *   reply or a history line is 403 `ReplyNotAllowed`.
+ * - `GET messages` and `GET messages?before=<sequence>`, and
  *   `GET messages?after=<sequence>`, each with an optional `limit`: answer
- *   a `MessagePage`. `messagesBeforePath` and `messagesAfterPath` in
- *   `@zeke/shared` build these.
+ *   a `MessagePage`. The first two hold main-list messages only (no plain
+ *   replies), the third every message. `messagesBeforePath` and
+ *   `messagesAfterPath` in `@zeke/shared` build these.
+ * - `GET messages/<messageId>/replies`, with an optional `before` and
+ *   `limit` (no `after`): answers a `ThreadPage`, built by
+ *   `threadRepliesPath`. A message id that is not a uuid, not a message of
+ *   this channel, a reply or a history line is the one 404
+ *   `MessageNotFound`, checked after the query.
  * - `GET /api/workspaces/<id>/channel-sequences` (no channel in the path,
  *   no query): answers `ChannelSequences`, the latest sequence of each
  *   channel the person is in and each conversation in their list, so the
@@ -43,7 +56,7 @@ import { tellMessageSent } from "./tellRooms.ts";
  *   `Workspaces.memberOf`, so a person who is not a member, or a guest
  *   whose end date passed, gets the one `WorkspaceNotFound`.
  *
- * Both check in the channel routes' order: sign-in, `Workspaces.memberOf`,
+ * Each checks in the channel routes' order: sign-in, `Workspaces.memberOf`,
  * `Channels.accessTo`, then the body or the query, then the rule inside
  * the operation. So a person who may not see the channel gets the one
  * `ChannelNotFound` answer whatever they sent.
@@ -58,6 +71,7 @@ import { tellMessageSent } from "./tellRooms.ts";
 const encodeMessagePage = HttpServerResponse.schemaJson(MessagePage);
 const encodeChannelSequences = HttpServerResponse.schemaJson(ChannelSequences);
 const encodeMessageSent = HttpServerResponse.schemaJson(MessageSent);
+const encodeThreadPage = HttpServerResponse.schemaJson(ThreadPage);
 
 /**
  * The most body bytes a message may take. A text holds at most
@@ -68,11 +82,15 @@ const encodeMessageSent = HttpServerResponse.schemaJson(MessageSent);
 const maxMessageBodySize = ByteSize.kibibytes(64);
 
 const invalidSendRequest = new InvalidWorkspaceRequest({
-  message: `Send JSON like { "clientMessageId": "<a new random uuid>", "text": "…" } with a text of 1 to ${formatCharacterCount(messageMaxLength)} characters that is not only whitespace and holds no NUL character or lone surrogate.`,
+  message: `Send JSON like { "clientMessageId": "<a new random uuid>", "text": "…" } with a text of 1 to ${formatCharacterCount(messageMaxLength)} characters that is not only whitespace and holds no NUL character or lone surrogate. For a reply, add "parentMessageId": "<uuid>", and "alsoInChannel": true to show it in the channel too; "alsoInChannel" needs a parent.`,
 });
 
 const invalidPageRequest = new InvalidWorkspaceRequest({
   message: `Ask for the newest messages with no query, or add before=<a sequence of 1 or more> or after=<a sequence of 0 or more>, not both, and optionally limit=<1 to ${messagePageMaxLimit}>. Each is a whole number given at most once, and nothing else may be in the query.`,
+});
+
+const invalidThreadRequest = new InvalidWorkspaceRequest({
+  message: `Ask for the newest replies with no query, or add before=<a sequence of 1 or more>, and optionally limit=<1 to ${messagePageMaxLimit}>. Each is a whole number given at most once, and nothing else may be in the query.`,
 });
 
 /** The page a `GET` asks for: before a sequence (the newest page when none), or after one. */
@@ -128,6 +146,21 @@ const readPageQuery = (query: URLSearchParams): PageQuery | undefined => {
   return before === undefined || before < 1 ? undefined : { direction: "before", before, limit };
 };
 
+/**
+ * The thread page a `GET` of replies asks for: the page query's rules,
+ * without `after`. `undefined` when the query breaks one.
+ */
+const readThreadQuery = (query: URLSearchParams) => {
+  const page = readPageQuery(query);
+  return page?.direction === "before" ? page : undefined;
+};
+
+const toThreadSummary = (summary: ThreadSummaryDetails): ThreadSummary => ({
+  replyCount: summary.replyCount,
+  lastReplyAt: DateTime.fromDateUnsafe(summary.lastReplyAt),
+  lastReplySequence: summary.lastReplySequence,
+});
+
 const toMessage = (message: ChannelMessage): Message => ({
   _tag: "Message",
   id: message.id,
@@ -144,6 +177,18 @@ const toMessage = (message: ChannelMessage): Message => ({
           _tag: "PeopleAdded",
           people: message.event.people,
           sharedHistory: message.event.sharedHistory,
+        },
+  thread: message.thread === null ? null : toThreadSummary(message.thread),
+  reply:
+    message.reply === null
+      ? null
+      : {
+          parentMessageId: message.reply.parentMessageId,
+          parentSequence: message.reply.parentSequence,
+          parentExcerpt: message.reply.parentExcerpt,
+          parentExcerptCut: message.reply.parentExcerptCut,
+          alsoInChannel: message.reply.alsoInChannel,
+          thread: toThreadSummary(message.reply.thread),
         },
 });
 
@@ -165,7 +210,14 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
     const body = yield* decodeJsonBody(SendMessageRequest, invalidSendRequest, {
       maxBodySize: maxMessageBodySize,
     });
-    const sent = yield* (yield* Messages).send(access, body);
+    const sent = yield* (yield* Messages).send(access, {
+      clientMessageId: body.clientMessageId,
+      text: body.text,
+      reply:
+        body.parentMessageId === undefined
+          ? null
+          : { parentMessageId: body.parentMessageId, alsoInChannel: body.alsoInChannel ?? false },
+    });
     yield* tellMessageSent(access, sent);
     return yield* encodeMessageSent(
       {
@@ -192,6 +244,32 @@ const listMessages = (rawWorkspaceId: string, rawChannelId: string) =>
         ? yield* messages.listAfter(access, { after: query.after, limit: query.limit })
         : yield* messages.listBefore(access, { before: query.before, limit: query.limit });
     return yield* messagePageResponse(page);
+  });
+
+/** `GET /api/workspaces/<id>/channels/<channelId>/messages/<messageId>/replies`. */
+const listThreadReplies = (rawWorkspaceId: string, rawChannelId: string, rawMessageId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const query = readThreadQuery(new URL(request.originalUrl).searchParams);
+    if (query === undefined) {
+      return yield* invalidThreadRequest;
+    }
+    const page = yield* (yield* Messages).listThread(access, {
+      parentMessageId: rawMessageId,
+      before: query.before,
+      limit: query.limit,
+    });
+    return yield* encodeThreadPage(
+      {
+        _tag: "ThreadPage",
+        parent: toMessage(page.parent),
+        replies: page.replies.map(toMessage),
+        latestSequence: page.latestSequence,
+        hasMore: page.hasMore,
+      },
+      privateResponse,
+    );
   });
 
 const invalidSequencesRequest = new InvalidWorkspaceRequest({
@@ -226,12 +304,27 @@ export const routeChannelSequences = (method: string, rawWorkspaceId: string) =>
   method === "GET" ? answerFailures(listChannelSequences(rawWorkspaceId)) : undefined;
 
 /**
- * The route for `method` on `…/channels/<channelId>/messages`, with its
- * failures answered, or `undefined` when there is none. `rawChannelId` is
- * already percent-decoded, and not yet checked.
+ * The route for `method` on `…/channels/<channelId>/messages` and the
+ * paths under it (`itemPath`, the segments after `messages`, not yet
+ * decoded), with its failures answered, or `undefined` when there is none.
+ * `rawChannelId` is already percent-decoded, and not yet checked.
  */
-export const routeMessages = (method: string, rawWorkspaceId: string, rawChannelId: string) => {
-  if (method === "GET") return answerFailures(listMessages(rawWorkspaceId, rawChannelId));
-  if (method === "POST") return answerFailures(sendMessage(rawWorkspaceId, rawChannelId));
+export const routeMessages = (
+  method: string,
+  rawWorkspaceId: string,
+  rawChannelId: string,
+  itemPath: ReadonlyArray<string>,
+) => {
+  const [rawMessageId, item, ...rest] = itemPath;
+  if (rawMessageId === undefined) {
+    if (method === "GET") return answerFailures(listMessages(rawWorkspaceId, rawChannelId));
+    if (method === "POST") return answerFailures(sendMessage(rawWorkspaceId, rawChannelId));
+    return undefined;
+  }
+  if (item === "replies" && rest.length === 0 && method === "GET") {
+    return answerFailures(
+      listThreadReplies(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)),
+    );
+  }
   return undefined;
 };

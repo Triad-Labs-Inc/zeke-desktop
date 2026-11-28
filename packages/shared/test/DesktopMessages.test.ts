@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { DateTime, Option, Schema } from "effect";
-import { MessagesView, type MessagesViewEncoded } from "../src/index.ts";
+import { MessagesView, type MessagesViewEncoded, SendReplyRequest } from "../src/index.ts";
 
 const channel: NonNullable<MessagesViewEncoded["channel"]> = {
   accountId: "ada",
@@ -16,6 +16,12 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       text: "Hello **there**",
       sentAt: "2026-11-27T12:00:00.000Z",
       event: null,
+      thread: {
+        replyCount: 2,
+        lastReplyAt: "2026-11-27T12:05:00.000Z",
+        lastReplySequence: 5,
+      },
+      reply: null,
     },
     {
       id: "30000000-0000-4000-8000-000000000002",
@@ -25,6 +31,14 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       text: "From an account that no longer exists",
       sentAt: "2026-11-27T12:01:00.000Z",
       event: null,
+      thread: null,
+      reply: {
+        parentMessageId: "30000000-0000-4000-8000-000000000001",
+        parentSequence: 1,
+        parentExcerpt: "Hello **there**",
+        parentExcerptCut: false,
+        alsoInChannel: true,
+      },
     },
     {
       id: "30000000-0000-4000-8000-000000000003",
@@ -34,6 +48,8 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       text: "",
       sentAt: "2026-11-27T12:02:00.000Z",
       event: { people: [{ userId: "linus", name: "Linus" }], sharedHistory: true },
+      thread: null,
+      reply: null,
     },
   ],
   hasOlder: false,
@@ -46,6 +62,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       problem: "Join this channel to post in it.",
       canDelete: true,
       authorName: "Ada",
+      reply: null,
     },
     {
       clientMessageId: "40000000-0000-4000-8000-000000000002",
@@ -54,8 +71,26 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       problem: null,
       canDelete: false,
       authorName: "Ada",
+      reply: {
+        parentMessageId: "30000000-0000-4000-8000-000000000001",
+        parentExcerpt: "Hello **there**",
+        parentExcerptCut: true,
+        alsoInChannel: false,
+      },
     },
   ],
+  unsentReplies: [
+    { parentMessageId: "30000000-0000-4000-8000-000000000001", waiting: 1, notSent: 0 },
+  ],
+  thread: {
+    parentMessageId: "30000000-0000-4000-8000-000000000001",
+    parent: null,
+    replies: [],
+    status: "unreachable",
+    hasOlder: false,
+    olderStatus: "idle",
+    unsent: [],
+  },
   sendQueueStatus: "offline",
   queueFull: { scope: "channel", count: 100 },
   savedOnComputer: false,
@@ -85,6 +120,7 @@ const view: MessagesViewEncoded = {
       text: "Gone with its channel",
       problem: null,
       canTryAgain: false,
+      reply: null,
     },
   ],
   uncheckedAccounts: ["grace"],
@@ -130,5 +166,15 @@ describe("MessagesView", () => {
     ]) {
       assert.isTrue(Option.isNone(decode({ ...view, channel: changed })));
     }
+  });
+});
+
+describe("SendReplyRequest", () => {
+  it("takes a parent that is a message id, and the flag", () => {
+    const decode = Schema.decodeUnknownOption(SendReplyRequest);
+    const parentMessageId = "30000000-0000-4000-8000-000000000001";
+    assert.isTrue(Option.isSome(decode({ parentMessageId, alsoInChannel: true })));
+    assert.isTrue(Option.isNone(decode({ parentMessageId: "m-1", alsoInChannel: true })));
+    assert.isTrue(Option.isNone(decode({ parentMessageId })));
   });
 });

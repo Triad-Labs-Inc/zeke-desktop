@@ -371,6 +371,94 @@ describe("typing", () => {
   });
 });
 
+describe("typing in a thread", () => {
+  const parent = "00000000-0000-4000-8000-0000000000a1";
+  const threadTyping = (
+    state: RoomState,
+    from: string,
+    channelId: string,
+    options: { readonly typing?: boolean; readonly typingAllowed?: boolean } = {},
+  ) =>
+    receive(
+      state,
+      {
+        connectionId: `${from}-1`,
+        message: {
+          _tag: "ThreadTyping",
+          channelId,
+          parentMessageId: parent,
+          typing: options.typing ?? true,
+        },
+        typingAllowed: options.typingAllowed ?? true,
+      },
+      now,
+    );
+
+  it("reaches exactly the people channel typing reaches, as a notice of its own kind", () => {
+    let state = fullRoom();
+    // Linus only views #news, and Quinn, a guest, is in no channel.
+    state = receive(
+      state,
+      {
+        connectionId: "linus-1",
+        message: { _tag: "Viewing", channelId: news },
+        typingAllowed: false,
+      },
+      now,
+    ).state;
+    const cases = [
+      ["ada", secret],
+      ["ada", news],
+      ["linus", guests],
+      ["linus", general],
+      ["mary", adaAndMary],
+      ["linus", secret],
+      ["quinn", general],
+    ] as const;
+    for (const [from, channelId] of cases) {
+      const inThread = threadTyping(state, from, channelId);
+      assert.deepStrictEqual(
+        recipients(inThread, "ThreadTyping"),
+        recipients(typing(state, from, channelId), "Typing"),
+        `${from} in ${channelId}`,
+      );
+      // Never as channel typing, and never with presence.
+      assert.deepStrictEqual(recipients(inThread, "Typing"), []);
+      assert.deepStrictEqual(recipients(inThread, "Presence"), []);
+      assert.strictEqual(inThread.state, state);
+    }
+    assert.deepStrictEqual(recipients(threadTyping(state, "linus", guests), "ThreadTyping"), [
+      "mary-1",
+    ]);
+    assert.deepStrictEqual(threadTyping(state, "ada", secret).deliveries, [
+      {
+        connectionId: "grace-1",
+        notice: {
+          _tag: "ThreadTyping",
+          channelId: secret,
+          parentMessageId: parent,
+          userId: "ada",
+          typing: true,
+        },
+      },
+    ]);
+  });
+
+  it("drops what the rate limit holds back, true or false", () => {
+    const state = fullRoom();
+    for (const isTyping of [true, false]) {
+      assert.deepStrictEqual(
+        threadTyping(state, "ada", secret, { typing: isTyping, typingAllowed: false }).deliveries,
+        [],
+      );
+    }
+    assert.deepStrictEqual(
+      recipients(threadTyping(state, "ada", secret, { typing: false }), "ThreadTyping"),
+      ["grace-1"],
+    );
+  });
+});
+
 describe("presence", () => {
   it("follows away and active, and reaches a guest only about people who share a channel", () => {
     const state = fullRoom();

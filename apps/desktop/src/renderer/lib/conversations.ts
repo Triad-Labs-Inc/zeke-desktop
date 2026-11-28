@@ -54,6 +54,30 @@ export function placeName(channel: ChannelEntry, viewerId: string): string {
     : `#${channel.name}`;
 }
 
+/**
+ * What the channel's text box is called, and says while empty: "Message
+ * #design", "Message Grace Hopper", or "Write a note" in the person's
+ * notes.
+ */
+export function messageBoxLabel(channel: ChannelEntry, viewerId: string): string {
+  if (isConversation(channel) && channel.conversation.isNotes) {
+    return "Write a note";
+  }
+  return `Message ${placeName(channel, viewerId)}`;
+}
+
+/**
+ * The label of the checkbox under a thread's text box that also shows the
+ * reply in the main list: "Also send to #design", "Also send to direct
+ * message", or "Also send to your notes".
+ */
+export function alsoSendLabel(channel: ChannelEntry): string {
+  if (!isConversation(channel)) {
+    return `Also send to #${channel.name}`;
+  }
+  return channel.conversation.isNotes ? "Also send to your notes" : "Also send to direct message";
+}
+
 /** "Linus", "Linus and Grace", "Linus, Grace and Alan". */
 export function namesInWords(names: ReadonlyArray<string>): string {
   if (names.length <= 1) {

@@ -1,4 +1,11 @@
-import { AccountId, ChannelId, LiveView, type LiveViewEncoded, WorkspaceId } from "@zeke/shared";
+import {
+  AccountId,
+  ChannelId,
+  LiveView,
+  type LiveViewEncoded,
+  MessageId,
+  WorkspaceId,
+} from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel } from "../../ipc.ts";
 import { Live } from "./Live.ts";
@@ -22,6 +29,8 @@ const decodeTyping = Schema.decodeUnknownOption(
     accountId: AccountId,
     workspaceId: WorkspaceId,
     channelId: ChannelId,
+    // `null` for the channel's own text box; else the thread typed in.
+    parentMessageId: Schema.NullOr(MessageId),
     typing: Schema.Boolean,
   }),
 );
@@ -50,6 +59,7 @@ export const makeLiveIpcHandlers = Effect.gen(function* () {
             request.value.accountId,
             request.value.workspaceId,
             request.value.channelId,
+            request.value.parentMessageId,
             request.value.typing,
           )
         : Effect.logWarning("The window sent a typing report that is not valid; nothing was done.");

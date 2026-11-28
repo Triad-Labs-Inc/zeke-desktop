@@ -123,6 +123,8 @@ const message = (
   text,
   sentAt,
   event: null,
+  thread: null,
+  reply: null,
 });
 
 /** `count` messages from Grace, a minute apart, ending an hour ago. */
@@ -150,6 +152,8 @@ const messagesView = (
     hasOlder: false,
     olderStatus: "idle",
     unsent: [],
+    unsentReplies: [],
+    thread: null,
     sendQueueStatus: "idle",
     queueFull: null,
     savedOnComputer: true,
@@ -179,7 +183,15 @@ const unsentRow = (
   status: UnsentRow["status"] = "waiting",
   problem: string | null = status === "not-sent" ? "Join this channel to post in it." : null,
   canDelete: boolean = status === "not-sent",
-): UnsentRow => ({ clientMessageId, text, status, problem, canDelete, authorName: "Ada Lovelace" });
+): UnsentRow => ({
+  clientMessageId,
+  text,
+  status,
+  problem,
+  canDelete,
+  authorName: "Ada Lovelace",
+  reply: null,
+});
 
 /** The messages view once `text` was queued: the answer to its send. */
 const queued = (text: string, extra: Partial<ChannelMessages> = {}) =>
@@ -446,6 +458,25 @@ describe("The message list", () => {
     render(<App />);
     expect(await screen.findByText("No messages yet.")).toBeTruthy();
     expect(screen.queryByText("Write the first one below.")).toBeNull();
+  });
+
+  it("offers older messages when none is loaded but older ones exist, never No messages yet", async () => {
+    // The newest messages are all replies in threads, which the list leaves out.
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ messages: [], hasOlder: true }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const list = await messageList();
+    expect(screen.queryByText("No messages yet.")).toBeNull();
+    expect(within(list).queryByText(/This is the start of/)).toBeNull();
+    await user.click(within(list).getByRole("button", { name: "Load older messages" }));
+    expect(zeke.messageCalls).toEqual([
+      { name: "loadOlderMessages", arguments: [adaAccount.id, engineId, general.id] },
+    ]);
   });
 
   it("loads the newest messages again when the window gets focus", async () => {
@@ -985,6 +1016,7 @@ const gone = (clientMessageId: string, text: string, channelName: string) => ({
   text,
   problem: null,
   canTryAgain: false,
+  reply: null,
 });
 
 /** The messages view while offline, with `waiting` messages waiting in #general. */

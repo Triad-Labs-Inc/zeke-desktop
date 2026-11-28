@@ -24,11 +24,35 @@ export const LiveConnectionStatus = Schema.Literals(["connected", "connecting", 
 
 export type LiveConnectionStatus = typeof LiveConnectionStatus.Type;
 
+/**
+ * Who is typing a reply in one thread of the channel on screen, other
+ * than the person themselves. The id is only what the typist's app named,
+ * so it may name no thread at all: show it only in the panel of the
+ * thread open with that `parentMessageId`, never anywhere else.
+ */
+export const LiveThreadTypingView = Schema.Struct({
+  parentMessageId: Schema.String,
+  /** In the order they started typing. The window finds their names. */
+  userIds: Schema.Array(Schema.String),
+});
+
+export type LiveThreadTypingView = typeof LiveThreadTypingView.Type;
+
 /** Who is typing in the channel on screen, other than the person themselves. */
 export const LiveTypingView = Schema.Struct({
   channelId: Schema.String,
-  /** In the order they started typing. The window finds their names. */
+  /**
+   * Who is typing in the channel's own text box, in the order they
+   * started. Never someone typing in a thread. The window finds their
+   * names.
+   */
   userIds: Schema.Array(Schema.String),
+  /**
+   * Who is typing in each thread of the channel, one entry per thread
+   * with someone typing (see `LiveThreadTypingView`); never shown in the
+   * channel's typing line.
+   */
+  threads: Schema.Array(LiveThreadTypingView),
 });
 
 export type LiveTypingView = typeof LiveTypingView.Type;

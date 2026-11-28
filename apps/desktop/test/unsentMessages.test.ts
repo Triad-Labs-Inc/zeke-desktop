@@ -17,7 +17,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect } from "vitest";
 import { Cache } from "../src/main/cache/Cache.ts";
-import { cacheLayoutVersion, readUnsentFrom } from "../src/main/cache/cacheDatabase.ts";
+import { readUnsentFrom } from "../src/main/cache/cacheDatabase.ts";
+import { cacheLayoutVersion } from "../src/main/cache/cacheMigrations.ts";
 import {
   cacheFileName,
   keptCacheFiles,
@@ -26,6 +27,7 @@ import {
   renameCacheFile,
 } from "../src/main/cache/cacheFiles.ts";
 import { maxKeptFileTries, reduceToQueue, writeQueueFile } from "../src/main/cache/queueFiles.ts";
+import { sentStretch } from "../src/main/cache/messageRuns.ts";
 import { keptFileRetryPause } from "../src/main/cache/queueKeeper.ts";
 import {
   mergeQueues,
@@ -34,7 +36,15 @@ import {
   withGone,
   withWorkspaceList,
 } from "../src/main/cache/unsentMessages.ts";
-import { countCachedRows, keptFileOf, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import {
+  cachedMessages,
+  countCachedRows,
+  keptFileOf,
+  makeCacheFolder,
+  removeCacheFolders,
+  stretchOf,
+  toLayout4,
+} from "./cacheFakes.ts";
 
 /**
  * The send queue in the local cache, on real SQLite files: its order, that
@@ -83,6 +93,7 @@ const unsent = (
   problem: null,
   workspaceName: "Analytical Engine",
   channelName: "general",
+  reply: null,
 });
 
 /** The server's copy of an unsent message: saved at `sequence`, by `author`. */
@@ -96,6 +107,8 @@ const savedCopy = (entry: UnsentMessage, sequence: number, author = entry.accoun
   text: entry.text,
   createdAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 27, 12, 0, sequence)),
   event: null,
+  thread: null,
+  reply: null,
 });
 
 const textsOf = (queue: ReadonlyArray<UnsentMessage>) => queue.map((entry) => entry.text);
@@ -258,10 +271,13 @@ describe("the send queue", () => {
           yield* cache.queueUnsent(unsent(3, designId));
           const key = { accountId: ada, workspaceId: engine, channelId: generalId };
           // Someone else's message with the same id, or another channel's, takes nothing.
-          yield* cache.saveMessages(key, [savedCopy(unsent(2), 1, grace)]);
-          yield* cache.saveMessages(key, [{ ...savedCopy(unsent(3), 1), channelId: generalId }]);
-          yield* cache.saveMessages(key, [savedCopy(unsent(1), 1)]);
-          yield* cache.saveSentMessage(key, savedCopy(unsent(2), 2));
+          yield* cache.saveMessages(key, stretchOf([savedCopy(unsent(2), 1, grace)]));
+          yield* cache.saveMessages(
+            key,
+            stretchOf([{ ...savedCopy(unsent(3), 1), channelId: generalId }]),
+          );
+          yield* cache.saveMessages(key, stretchOf([savedCopy(unsent(1), 1)]));
+          yield* cache.saveMessages(key, sentStretch(savedCopy(unsent(2), 2)));
           return yield* cache.unsentMessages(ada);
         }),
       );
@@ -401,7 +417,7 @@ describe("the send queue", () => {
             yield* seed(cache);
             yield* cache.saveMessages(
               { accountId: ada, workspaceId: engine, channelId: generalId },
-              [savedCopy(unsent(9), 1, grace)],
+              stretchOf([savedCopy(unsent(9), 1, grace)]),
             );
             yield* cache.queueUnsent(unsent(1));
             yield* cache.queueUnsent(unsent(2, designId));
@@ -762,6 +778,7 @@ describe("the queue and the account's files", () => {
       yield* writeAdaQueue(folder, [1, 2]);
       const filePath = path.join(folder, cacheFileName(ada));
       // Layout 2 had no names on the queue.
+      toLayout4(filePath);
       const raw = new DatabaseSync(filePath);
       raw.exec(`
         ALTER TABLE unsent_messages DROP COLUMN workspace_name;
@@ -803,6 +820,85 @@ describe("the queue and the account's files", () => {
   );
 
   it.effect(
+    "brings a file of layout 4 up to date: spans from its runs, its queue kept, replies then kept too",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(
+              key,
+              stretchOf(
+                [1, 2, 3].map((sequence) => savedCopy(unsent(10 + sequence), sequence, "someone")),
+              ),
+            );
+            yield* cache.queueUnsent(unsent(1));
+            yield* cache.queueUnsent(unsent(2, designId));
+          }),
+        );
+        const filePath = path.join(folder, cacheFileName(ada));
+        toLayout4(filePath);
+        // Layout 4's queue reads as messages of their channels.
+        assert.deepStrictEqual(
+          readUnsentFrom(filePath, ada).map((entry) => [entry.text, entry.reply]),
+          [
+            ["Unsent 1", null],
+            ["Unsent 2", null],
+          ],
+        );
+        const reply = {
+          ...unsent(3),
+          reply: {
+            parentMessageId: uuid(2001),
+            parentExcerpt: "Message 1",
+            parentExcerptCut: false,
+            alsoInChannel: true,
+          },
+        };
+        const [newest, before, queue] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            const read = [
+              yield* cache.newestMessages(key, 10),
+              yield* cache.messagesBefore(key, 3, 10),
+            ] as const;
+            yield* cache.queueUnsent(reply);
+            return [...read, yield* cache.unsentMessages(ada)] as const;
+          }),
+        );
+        // The run's span is its first and last message.
+        assert.deepStrictEqual(newest?.span, { first: 1, last: 3 });
+        assert.deepStrictEqual(
+          cachedMessages(newest).map((entry) => [entry.sequence, entry.thread, entry.reply]),
+          [
+            [1, null, null],
+            [2, null, null],
+            [3, null, null],
+          ],
+        );
+        assert.deepStrictEqual(before?.span, { first: 1, last: 2 });
+        assert.deepStrictEqual(
+          queue.map((entry) => [entry.text, entry.reply]),
+          [
+            ["Unsent 1", null],
+            ["Unsent 2", null],
+            ["Unsent 3", reply.reply],
+          ],
+        );
+        // Layout 5's queue reads back with the reply's thread and flag.
+        assert.deepStrictEqual(
+          readUnsentFrom(filePath, ada).map((entry) => entry.reply),
+          [null, null, reply.reply],
+        );
+        const database = new DatabaseSync(filePath);
+        const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
+        database.close();
+        assert.strictEqual(version, cacheLayoutVersion);
+      }),
+  );
+
+  it.effect(
     "brings a file of layout 3 up to date, keeping its queue, its channels and its messages",
     () =>
       Effect.gen(function* () {
@@ -812,7 +908,7 @@ describe("the queue and the account's files", () => {
             yield* seed(cache);
             yield* cache.saveMessages(
               { accountId: ada, workspaceId: engine, channelId: generalId },
-              [savedCopy(unsent(7), 1, "someone"), savedCopy(unsent(8), 2, "someone")],
+              stretchOf([savedCopy(unsent(7), 1, "someone"), savedCopy(unsent(8), 2, "someone")]),
             );
             yield* cache.queueUnsent(unsent(1));
             yield* cache.queueUnsent(unsent(2, designId));
@@ -820,6 +916,7 @@ describe("the queue and the account's files", () => {
         );
         // Layout 3 had no conversations and no history lines.
         const filePath = path.join(folder, cacheFileName(ada));
+        toLayout4(filePath);
         const raw = new DatabaseSync(filePath);
         raw.exec(`
           ALTER TABLE channels DROP COLUMN conversation;
@@ -851,7 +948,7 @@ describe("the queue and the account's files", () => {
           ],
         );
         assert.deepStrictEqual(
-          messages.map((entry) => [entry.sequence, entry.event]),
+          cachedMessages(messages).map((entry) => [entry.sequence, entry.event]),
           [
             [1, null],
             [2, null],
@@ -1273,7 +1370,9 @@ describe("the queue and recovery", () => {
       CREATE TABLE unsent_messages (position INTEGER PRIMARY KEY,
         client_message_id TEXT NOT NULL UNIQUE, workspace_id TEXT NOT NULL,
         channel_id TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL, problem TEXT,
-        workspace_name TEXT NOT NULL DEFAULT '', channel_name TEXT NOT NULL DEFAULT '');
+        workspace_name TEXT NOT NULL DEFAULT '', channel_name TEXT NOT NULL DEFAULT '',
+        parent_message_id TEXT, parent_excerpt TEXT NOT NULL DEFAULT '',
+        parent_excerpt_cut INTEGER NOT NULL DEFAULT 0, also_in_channel INTEGER NOT NULL DEFAULT 0);
       INSERT INTO unsent_messages (client_message_id, workspace_id, channel_id, text, status)
         VALUES ('${uuid(1)}', '${engine}', '${generalId}', 'Only in the log', 'waiting');
       PRAGMA user_version = ${cacheLayoutVersion};

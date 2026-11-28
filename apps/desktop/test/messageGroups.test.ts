@@ -26,6 +26,8 @@ const message = (
     text: `Message ${sequence}`,
     sentAt,
     event: null,
+    thread: null,
+    reply: null,
   };
 };
 

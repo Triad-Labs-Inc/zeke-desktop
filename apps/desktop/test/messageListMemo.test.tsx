@@ -44,6 +44,8 @@ const manyMessages = (count: number): MessageEncoded[] =>
       text: `Message number ${index + 1}, with **some** text and \`code\`.`,
       sentAt: new Date(Date.UTC(2026, 9, 1) + index * 60_000).toISOString(),
       event: null,
+      thread: null,
+      reply: null,
     };
   });
 
@@ -58,6 +60,8 @@ const messagesView = (messages: MessageEncoded[]): MessagesViewEncoded => ({
     hasOlder: false,
     olderStatus: "idle",
     unsent: [],
+    unsentReplies: [],
+    thread: null,
     sendQueueStatus: "idle",
     queueFull: null,
     savedOnComputer: true,

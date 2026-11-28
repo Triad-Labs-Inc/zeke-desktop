@@ -17,9 +17,15 @@ import {
   selectedChannelOf,
   type WorkspaceChannels,
 } from "../lib/useChannels.ts";
-import { type ConversationEntry, isConversation, otherOfOneToOne } from "../lib/conversations.ts";
+import {
+  type ConversationEntry,
+  isConversation,
+  messageBoxLabel,
+  otherOfOneToOne,
+} from "../lib/conversations.ts";
+import { threadTypers } from "../lib/threads.ts";
 import { namesOf, typingLine } from "../lib/typing.ts";
-import { liveOf, presenceOf } from "../lib/useLive.ts";
+import { liveOf, presenceOf, type WorkspaceLive } from "../lib/useLive.ts";
 import { leaveUnsentWarning, sendQueueLine, unsentCountOf } from "../lib/sendQueueLine.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
@@ -36,6 +42,7 @@ import {
 } from "./conversations.tsx";
 import { MessageComposer } from "./message-composer.tsx";
 import { MessagePane } from "./message-list.tsx";
+import { ThreadPanel } from "./thread-panel.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -58,6 +65,12 @@ import { Button } from "./ui/button.tsx";
  * text box. Everything on the
  * page that holds state about one channel is keyed with `channelKey`, so
  * each channel starts afresh.
+ *
+ * The thread open in the messages view (`channel.thread`) shows in a
+ * panel on the right (`thread-panel.tsx`), keyed by its thread too, with
+ * the main list and its text box still usable beside it. The main process
+ * closes it when the channel changes; a view about another channel shows
+ * none.
  *
  * Buttons are chosen with `workspacePermissions.ts`, the person's role in
  * the workspace and the channel's own fields being the inputs; the server
@@ -126,12 +139,19 @@ export function ChannelPage({
     channel !== undefined &&
     canPostInChannel(channel) &&
     (conversation === undefined || canPostInConversation(conversation.conversation));
-  // Worked out once: the text box shows it, and while it says the app is
-  // offline the list leaves out its own "some may be missing" line.
-  const queueLine =
-    channel !== undefined && canPost
-      ? sendQueueLine(messagesOf(messages, entry, channel), messages.view?.unsentCounts)
-      : null;
+  const shownMessages = channel === undefined ? undefined : messagesOf(messages, entry, channel);
+  const thread = shownMessages?.thread ?? null;
+  // Worked out once: the text boxes show it, and while it says the app is
+  // offline the lists leave out their own "some may be missing" line.
+  const queueLine = canPost ? sendQueueLine(shownMessages, messages.view?.unsentCounts) : null;
+  // In place of the text boxes, the channel's and the thread's, for
+  // someone who cannot post here.
+  const postingBar =
+    channel === undefined || canPost ? null : conversation !== undefined ? (
+      <LeftWorkspaceBar entry={entry} conversation={conversation} />
+    ) : (
+      <ReadingBar entry={entry} channel={channel} channels={channels} />
+    );
 
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
@@ -204,44 +224,64 @@ export function ChannelPage({
           <NoChannel entry={entry} shown={shown} channels={channels} pages={pages} />
         </div>
       ) : (
-        <>
-          {/* A list that could not load still shows its channels, and says so
-              in the sidebar; the messages say for themselves if they may be
-              out of date, so nothing here stands in front of them. */}
-          <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>
-          <MessagePane
-            key={`messages ${channelKey(entry, channel)}`}
-            entry={entry}
-            channel={channel}
-            messages={messages}
-            canPost={canPost}
-            offlineLineShown={queueLine?.kind === "offline"}
-          />
-          {canPost ? (
-            <MessageComposer
-              key={`text box ${channelKey(entry, channel)}`}
+        <div className="flex min-h-0 flex-1">
+          <div className="flex min-w-0 flex-1 flex-col">
+            {/* A list that could not load still shows its channels, and says so
+                in the sidebar; the messages say for themselves if they may be
+                out of date, so nothing here stands in front of them. */}
+            <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>
+            <MessagePane
+              key={`messages ${channelKey(entry, channel)}`}
               entry={entry}
               channel={channel}
               messages={messages}
-              typing={whoIsTyping(entry, channel, { channels, members, messages, live })}
-              queueLine={queueLine}
+              canPost={canPost}
+              offlineLineShown={queueLine?.kind === "offline"}
             />
-          ) : conversation !== undefined ? (
-            <LeftWorkspaceBar entry={entry} conversation={conversation} />
-          ) : (
-            <ReadingBar entry={entry} channel={channel} channels={channels} />
+            {postingBar ?? (
+              <MessageComposer
+                key={`text box ${channelKey(entry, channel)}`}
+                entry={entry}
+                channel={channel}
+                messages={messages}
+                label={messageBoxLabel(channel, entry.accountId)}
+                typing={whoIsTyping(
+                  entry,
+                  channel,
+                  { channels, members, messages, live },
+                  (typing) => typing.userIds,
+                )}
+                queueLine={queueLine}
+              />
+            )}
+          </div>
+          {thread === null ? null : (
+            <ThreadPanel
+              key={`thread ${channelKey(entry, channel)} ${thread.parentMessageId}`}
+              entry={entry}
+              channel={channel}
+              messages={messages}
+              thread={thread}
+              postingBar={postingBar}
+              queueLine={queueLine}
+              typing={whoIsTyping(entry, channel, { channels, members, messages, live }, (typing) =>
+                threadTypers(typing, thread.parentMessageId),
+              )}
+              focusWhenClosed={focusHeading}
+            />
           )}
-        </>
+        </div>
       )}
     </main>
   );
 }
 
 /**
- * The line saying who is typing in `channel`, or `null`. Names come from
- * what the window already has: the workspace's members, then the
- * channel's people, a conversation's people, then the authors of its
- * loaded messages.
+ * The line saying who is typing in `channel`, or `null`: in its own text
+ * box, or in one thread, as `typistsOf` picks them from what the live view
+ * says. Names come from what the window already has: the workspace's
+ * members, then the channel's people, a conversation's people, then the
+ * authors of its loaded messages and of the open thread's.
  */
 function whoIsTyping(
   entry: AccountWorkspace,
@@ -252,6 +292,7 @@ function whoIsTyping(
     messages: MessagesController;
     live: LiveViewEncoded | undefined;
   },
+  typistsOf: (typing: LiveTyping) => ReadonlyArray<string>,
 ) {
   const typing = liveOf(sources.live, entry)?.typing;
   if (typing === null || typing === undefined || typing.channelId !== channel.id) {
@@ -265,13 +306,16 @@ function whoIsTyping(
   const people = channelsOf(sources.channels, entry)?.people;
   const channelPeople = people?.channelId === channel.id ? people.people : [];
   const conversationPeople = channel.conversation?.people ?? [];
-  const authors = (messagesOf(sources.messages, entry, channel)?.messages ?? []).map(
+  const shown = messagesOf(sources.messages, entry, channel);
+  const authors = [...(shown?.messages ?? []), ...(shown?.thread?.replies ?? [])].map(
     (message) => message.author,
   );
   return typingLine(
-    namesOf(typing.userIds, [workspaceMembers, channelPeople, conversationPeople, authors]),
+    namesOf(typistsOf(typing), [workspaceMembers, channelPeople, conversationPeople, authors]),
   );
 }
+
+type LiveTyping = NonNullable<WorkspaceLive["typing"]>;
 
 /**
  * The key for the parts of the page that hold state about one channel.

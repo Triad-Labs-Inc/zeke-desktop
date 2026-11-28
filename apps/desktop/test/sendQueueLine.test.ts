@@ -20,6 +20,7 @@ const row = (
   problem: status === "not-sent" ? "Zeke could not send it." : null,
   canDelete: status === "not-sent",
   authorName: "Ada Lovelace",
+  reply: null,
 });
 
 const channelView = (
@@ -34,6 +35,8 @@ const channelView = (
   hasOlder: false,
   olderStatus: "idle",
   unsent,
+  unsentReplies: [],
+  thread: null,
   sendQueueStatus,
   queueFull: null,
   savedOnComputer: true,
@@ -84,6 +87,29 @@ describe("the line about the send queue", () => {
     );
     // Offline with nothing waiting: no line (the list says what may be missing).
     expect(sendQueueLine(none, [count("design", 0, 2), count("x", 4, 0, "grace")])).toBeNull();
+  });
+
+  it("counts the replies waiting in the channel's threads, each once", () => {
+    const alsoSent = {
+      ...row("r1", "Also in the channel"),
+      reply: {
+        parentMessageId: "m-1",
+        parentExcerpt: "Ship it?",
+        parentExcerptCut: false,
+        alsoInChannel: true,
+      },
+    };
+    const view = {
+      ...channelView([row("a", "Hi"), alsoSent], "offline"),
+      // The reply sent with "Also send to" is counted here, with a plain one.
+      unsentReplies: [
+        { parentMessageId: "m-1", waiting: 2, notSent: 1 },
+        { parentMessageId: "m-2", waiting: 1, notSent: 0 },
+      ],
+    };
+    expect(textOf(view, [count("general", 4, 1)])).toBe(
+      "You are offline. 4 messages are waiting to send.",
+    );
   });
 
   it("says when the sign-in is being checked", () => {

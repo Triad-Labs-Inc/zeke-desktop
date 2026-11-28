@@ -14,29 +14,30 @@ export interface MessagesController extends MainProcessView<MessagesViewEncoded>
    */
   readonly openLink: (url: string) => void;
   /**
-   * What the person typed in a channel and has not sent, kept for as long
-   * as the app runs, for the 50 channels typed in most recently. Only the
+   * What the person typed in a text box and has not sent, kept for as long
+   * as the app runs, for the 50 boxes typed in most recently: a channel's
+   * box and each thread's, apart, by their {@link draftKeyOf}. Only the
    * text box reads and writes it.
    */
-  readonly draftOf: (entry: AccountWorkspace, channel: ChannelEntry) => string;
-  /** Keeps `text` as the channel's draft; an empty text clears it. */
-  readonly setDraft: (entry: AccountWorkspace, channel: ChannelEntry, text: string) => void;
+  readonly draftOf: (key: string) => string;
+  /** Keeps `text` as the box's draft; an empty text clears it. */
+  readonly setDraft: (key: string, text: string) => void;
   /**
-   * Puts a text the main process did not queue back into the channel's
+   * Puts a text the main process did not queue back into the box's
    * draft, before what was typed there since (`withPutBack`). A text box
-   * of that channel on screen takes the new draft (`putBackCountOf`).
+   * of that key on screen takes the new draft (`putBackCountOf`).
    */
-  readonly putBack: (entry: AccountWorkspace, channel: ChannelEntry, sent: string) => void;
+  readonly putBack: (key: string, sent: string) => void;
   /**
-   * How many times a text was put back into the channel's draft: a text
-   * box shows the draft again when it changes. Kept only for channels put
-   * back into, so it stays as small as the drafts.
+   * How many times a text was put back into the box's draft: a text box
+   * shows the draft again when it changes. Kept only for boxes put back
+   * into, so it stays as small as the drafts.
    */
-  readonly putBackCountOf: (entry: AccountWorkspace, channel: ChannelEntry) => number;
+  readonly putBackCountOf: (key: string) => number;
 }
 
 /**
- * How many channels' drafts are kept; the oldest is dropped first. Like
+ * How many drafts are kept; the oldest is dropped first. Like
  * the main process's unsent messages, this bounds the memory however many
  * channels someone types in.
  */
@@ -78,10 +79,8 @@ export function useMessages(): MessagesController {
   );
   const draftFunctions = useMemo(
     () => ({
-      draftOf: (entry: AccountWorkspace, channel: ChannelEntry) =>
-        drafts.current.get(draftKey(entry, channel)) ?? "",
-      setDraft: (entry: AccountWorkspace, channel: ChannelEntry, text: string) => {
-        const key = draftKey(entry, channel);
+      draftOf: (key: string) => drafts.current.get(key) ?? "",
+      setDraft: (key: string, text: string) => {
         // Deleting first moves a changed draft to the end, so the Map's
         // order is oldest change first.
         drafts.current.delete(key);
@@ -100,22 +99,13 @@ export function useMessages(): MessagesController {
     [],
   );
   const putBack = useCallback(
-    (entry: AccountWorkspace, channel: ChannelEntry, sent: string) => {
-      draftFunctions.setDraft(
-        entry,
-        channel,
-        withPutBack(sent, draftFunctions.draftOf(entry, channel)),
-      );
-      const key = draftKey(entry, channel);
+    (key: string, sent: string) => {
+      draftFunctions.setDraft(key, withPutBack(sent, draftFunctions.draftOf(key)));
       setPutBackCounts((current) => new Map(current).set(key, (current.get(key) ?? 0) + 1));
     },
     [draftFunctions],
   );
-  const putBackCountOf = useCallback(
-    (entry: AccountWorkspace, channel: ChannelEntry) =>
-      putBackCounts.get(draftKey(entry, channel)) ?? 0,
-    [putBackCounts],
-  );
+  const putBackCountOf = useCallback((key: string) => putBackCounts.get(key) ?? 0, [putBackCounts]);
   return { ...messages, openLink, ...draftFunctions, putBack, putBackCountOf };
 }
 
@@ -139,7 +129,58 @@ export function messagesOf(
     : undefined;
 }
 
-/** The key of a channel's draft. */
-function draftKey(entry: AccountWorkspace, channel: ChannelEntry) {
-  return `${entry.accountId} ${entry.workspace.id} ${channel.id}`;
+/**
+ * The key of a text box's draft: the channel's own box, or with
+ * `parentMessageId` the box of that thread's panel, so the two never share
+ * a draft.
+ */
+export function draftKeyOf(
+  entry: AccountWorkspace,
+  channel: ChannelEntry,
+  parentMessageId: string | undefined,
+) {
+  const channelKey = `${entry.accountId} ${entry.workspace.id} ${channel.id}`;
+  return parentMessageId === undefined ? channelKey : `${channelKey} ${parentMessageId}`;
+}
+
+/** What a row of the messages can ask for, in the channel on screen. */
+export interface MessageActions {
+  /** Opens the thread of `parentMessageId` in the panel, in place of any other. */
+  readonly openThread: (parentMessageId: string) => Promise<unknown>;
+  /** Try again on an unsent message, of the channel or of the open thread. */
+  readonly retryUnsent: (clientMessageId: string) => Promise<unknown>;
+  /** Delete on an unsent message, of the channel or of the open thread. */
+  readonly deleteUnsent: (clientMessageId: string) => Promise<unknown>;
+}
+
+/**
+ * The calls a row of `channel` makes, each naming the channel, so a click
+ * that lands after the channel changed does nothing to another. They keep
+ * their identity while the channel does, so the memoised rows do not
+ * render again because of them.
+ */
+export function useMessageActions(
+  messages: MessagesController,
+  entry: AccountWorkspace,
+  channel: ChannelEntry,
+): MessageActions {
+  const { act } = messages;
+  const { accountId } = entry;
+  const workspaceId = entry.workspace.id;
+  const channelId = channel.id;
+  return useMemo(
+    () => ({
+      openThread: (parentMessageId: string) =>
+        act(() => window.zeke.openThread(accountId, workspaceId, channelId, parentMessageId)),
+      retryUnsent: (clientMessageId: string) =>
+        act(() =>
+          window.zeke.retryUnsentMessage(accountId, workspaceId, channelId, clientMessageId),
+        ),
+      deleteUnsent: (clientMessageId: string) =>
+        act(() =>
+          window.zeke.deleteUnsentMessage(accountId, workspaceId, channelId, clientMessageId),
+        ),
+    }),
+    [act, accountId, workspaceId, channelId],
+  );
 }

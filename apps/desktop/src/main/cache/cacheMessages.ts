@@ -1,0 +1,414 @@
+import { Message, MessageEvent, type ThreadSummary } from "@zeke/shared";
+import { DateTime, Schema } from "effect";
+import type { DatabaseSync } from "node:sqlite";
+import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
+import {
+  knowledgeAfterThreadPage,
+  type MessageStretch,
+  repliesInSpan,
+  type SequenceSpan,
+  type ThreadStretch,
+} from "./messageRuns.ts";
+
+/**
+ * The message rows of a cache file's runs: reading a run's main list and
+ * a thread's replies, and writing what the server answered, with what it
+ * tells of threads. `cacheDatabase.ts` decides which run and which span
+ * (the rule of `messageRuns.ts`); this module reads and writes the rows of
+ * one run it names. Synchronous, throwing on any problem, and logging
+ * nothing, like the rest of the cache's statements.
+ *
+ * Every statement is indexed and small: a run's main list reads through
+ * `messages_main_list_idx`, whose `WHERE` every main-list read repeats
+ * word for word ({@link mainListRow}), so a run whose newest rows are
+ * mostly replies is read without walking them; a thread's replies read
+ * through `messages_thread_idx`; anything about one row goes through the
+ * primary key `(run_id, sequence)`. `test/cacheMessages.test.ts` checks
+ * each statement's plan ({@link messageRowStatements}).
+ *
+ * A thread's summary on its parent's row only moves forward (a larger
+ * `last_reply_sequence`), so a late answer never puts an older count
+ * back; `thread_known_from` on a parent follows `knowledgeAfterThreadPage`,
+ * the same rule as the open thread in `openThread.ts`.
+ */
+
+const decodeMessages = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(Message)));
+const encodeEvent = Schema.encodeSync(MessageEvent);
+
+/** The main list's rows: every row but the plain replies, as `messages_main_list_idx` says. */
+const mainListRow = "(m.parent_message_id IS NULL OR m.also_in_channel = 1)";
+
+const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_id,
+  a.name AS author_name, m.text, m.created_at, m.event, m.parent_message_id, m.parent_sequence,
+  m.parent_excerpt, m.parent_excerpt_cut, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence`;
+
+const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
+
+/** Every statement on message rows, as SQL, for the test that checks their plans. */
+export const messageRowStatements = {
+  newestMainList: `SELECT ${messageColumns} ${fromMessages}
+    WHERE m.run_id = ? AND ${mainListRow} AND m.sequence BETWEEN ? AND ?
+    ORDER BY m.sequence DESC LIMIT ?`,
+  mainListBefore: `SELECT ${messageColumns} ${fromMessages}
+    WHERE m.run_id = ? AND ${mainListRow} AND m.sequence >= ? AND m.sequence < ?
+    ORDER BY m.sequence DESC LIMIT ?`,
+  threadReplies: `SELECT ${messageColumns} ${fromMessages}
+    WHERE m.run_id = ? AND m.parent_message_id = ? AND m.sequence >= ? AND m.sequence < ?
+    ORDER BY m.sequence DESC LIMIT ?`,
+  parent: `SELECT ${messageColumns}, m.thread_known_from ${fromMessages}
+    WHERE m.run_id = ? AND m.sequence = ? AND m.message_id = ? AND m.parent_message_id IS NULL`,
+  insert: `INSERT OR IGNORE INTO messages
+      (run_id, sequence, message_id, client_message_id, author_id, text, created_at, event,
+       parent_message_id, parent_sequence, parent_excerpt, parent_excerpt_cut, also_in_channel,
+       reply_count, last_reply_at, last_reply_sequence)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  // Only forward, and only on a parent: a reply keeps the summary it was read with.
+  summaryForward: `UPDATE messages SET reply_count = ?, last_reply_at = ?, last_reply_sequence = ?
+    WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
+      AND (last_reply_sequence IS NULL OR last_reply_sequence < ?)`,
+  setKnownFrom: "UPDATE messages SET thread_known_from = ? WHERE run_id = ? AND sequence = ?",
+  // A parent's summary in a run about to be replaced, to keep the newer one.
+  summaryIn: `SELECT reply_count, last_reply_at, last_reply_sequence FROM messages
+    WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
+      AND reply_count > 0`,
+  saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
+    ON CONFLICT (user_id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name`,
+} as const;
+
+/** A summary as its three columns hold it; for a row with none, 0 and NULLs. */
+const summaryColumns = (summary: ThreadSummary | null) =>
+  summary === null
+    ? ([0, null, null] as const)
+    : ([
+        summary.replyCount,
+        DateTime.formatIso(summary.lastReplyAt),
+        summary.lastReplySequence,
+      ] as const);
+
+/** A row's summary columns as a summary: `null` when it counts no reply. */
+const summaryOf = (row: Row) =>
+  row["reply_count"] === 0
+    ? null
+    : {
+        replyCount: row["reply_count"],
+        lastReplyAt: row["last_reply_at"],
+        lastReplySequence: row["last_reply_sequence"],
+      };
+
+/** One row as the encoded form of a `Message` of `channelId`, for its decoder to check. */
+const messageOfRow = (channelId: string, row: Row) => ({
+  _tag: "Message",
+  id: row["message_id"],
+  channelId,
+  sequence: row["sequence"],
+  clientMessageId: row["client_message_id"],
+  author:
+    row["author_id"] === null || row["author_name"] === null
+      ? null
+      : // The picture is not kept: the window draws initials.
+        { _tag: "Person", userId: row["author_id"], name: row["author_name"], image: null },
+  text: row["text"],
+  createdAt: row["created_at"],
+  event: jsonColumn(row["event"]),
+  thread: row["parent_message_id"] === null ? summaryOf(row) : null,
+  reply:
+    row["parent_message_id"] === null
+      ? null
+      : {
+          parentMessageId: row["parent_message_id"],
+          parentSequence: row["parent_sequence"],
+          parentExcerpt: row["parent_excerpt"],
+          parentExcerptCut: row["parent_excerpt_cut"] === 1,
+          alsoInChannel: row["also_in_channel"] === 1,
+          thread: summaryOf(row),
+        },
+});
+
+/** Where the run knows the thread of the parent's `row` from, `undefined` for nowhere. */
+const knownFromOf = (row: Row) =>
+  row["thread_known_from"] === null ? undefined : numberOf(row["thread_known_from"]);
+
+/** Rows read newest first, as messages oldest first. */
+const toMessages = (channelId: string, rows: ReadonlyArray<Row>) =>
+  decodeMessages(rows.toReversed().map((row) => messageOfRow(channelId, row)));
+
+/**
+ * The span a page read newest first claims, from `start` up to `last`:
+ * from its first row when it is full (`limit` rows), else from `start`,
+ * since it read every row of the run there.
+ */
+const claimOf = (
+  messages: ReadonlyArray<Message>,
+  limit: number,
+  start: number,
+  last: number,
+): SequenceSpan => ({
+  first: messages.length < limit ? start : (messages[0]?.sequence ?? start),
+  last,
+});
+
+export const makeMessageRows = (database: DatabaseSync) => {
+  const statements = {
+    newestMainList: database.prepare(messageRowStatements.newestMainList),
+    mainListBefore: database.prepare(messageRowStatements.mainListBefore),
+    threadReplies: database.prepare(messageRowStatements.threadReplies),
+    parent: database.prepare(messageRowStatements.parent),
+    insert: database.prepare(messageRowStatements.insert),
+    summaryForward: database.prepare(messageRowStatements.summaryForward),
+    setKnownFrom: database.prepare(messageRowStatements.setKnownFrom),
+    summaryIn: database.prepare(messageRowStatements.summaryIn),
+    saveAuthor: database.prepare(messageRowStatements.saveAuthor),
+  };
+
+  /** Inserts a message unless its row is there already, and its author's name. */
+  const insert = (runId: string, message: Message) => {
+    const { reply } = message;
+    statements.insert.run(
+      runId,
+      message.sequence,
+      message.id,
+      message.clientMessageId,
+      message.author?.userId ?? null,
+      message.text,
+      DateTime.formatIso(message.createdAt),
+      message.event === null ? null : JSON.stringify(encodeEvent(message.event)),
+      reply?.parentMessageId ?? null,
+      reply?.parentSequence ?? null,
+      reply?.parentExcerpt ?? null,
+      reply?.parentExcerptCut === true ? 1 : 0,
+      reply?.alsoInChannel === true ? 1 : 0,
+      ...summaryColumns(reply === null ? message.thread : reply.thread),
+    );
+    if (message.author !== null) {
+      statements.saveAuthor.run(message.author.userId, message.author.name);
+    }
+  };
+
+  /** Moves the parent's summary forward to `summary`, if the parent is in the run. */
+  const moveSummaryForward = (
+    runId: string,
+    parent: { readonly id: string; readonly sequence: number },
+    summary: ThreadSummary,
+  ) => {
+    statements.summaryForward.run(
+      ...summaryColumns(summary),
+      runId,
+      parent.sequence,
+      parent.id,
+      summary.lastReplySequence,
+    );
+  };
+
+  /** Every summary `messages` tell of, moved forward on the parents the run holds. */
+  const moveSummariesForward = (runId: string, messages: ReadonlyArray<Message>) => {
+    for (const message of messages) {
+      if (message.thread !== null) {
+        moveSummaryForward(runId, message, message.thread);
+      }
+      if (message.reply !== null) {
+        const { parentMessageId: id, parentSequence: sequence, thread } = message.reply;
+        moveSummaryForward(runId, { id, sequence }, thread);
+      }
+    }
+  };
+
+  /** The parent's row in the run, with where the run knows its thread from; `undefined` when not there. */
+  const parentRow = (runId: string, parent: { readonly id: string; readonly sequence: number }) =>
+    statements.parent.get(runId, parent.sequence, parent.id);
+
+  return {
+    /** Moves forward, on the parents the run `runId` holds, every summary `messages` tell of. */
+    moveSummariesForward,
+
+    /**
+     * Before the run `oldRunId` is dropped for `newRunId`: each of
+     * `messages`, just written to the new run, that the old run holds too
+     * keeps the newer of the two summaries, since the stretch that
+     * replaces the run may have been read before the old run's summary.
+     * One lookup by sequence per message of the stretch, never a scan of
+     * the old run. Inside a transaction.
+     */
+    keepNewerSummaries: (oldRunId: string, newRunId: string, messages: ReadonlyArray<Message>) => {
+      for (const message of messages) {
+        const row = statements.summaryIn.get(oldRunId, message.sequence, message.id);
+        if (row !== undefined) {
+          const lastReplySequence = numberOf(row["last_reply_sequence"]);
+          statements.summaryForward.run(
+            numberOf(row["reply_count"]),
+            textOf(row["last_reply_at"]),
+            lastReplySequence,
+            newRunId,
+            message.sequence,
+            message.id,
+            lastReplySequence,
+          );
+        }
+      }
+    },
+
+    /**
+     * The newest `limit` main-list messages of the run `runId`, whose span
+     * is `run`, as a stretch read without replies; `undefined` for a run
+     * with no span (empty).
+     */
+    newestPage: (
+      channelId: string,
+      runId: string,
+      run: SequenceSpan | undefined,
+      limit: number,
+    ): MessageStretch | undefined => {
+      if (run === undefined) {
+        return undefined;
+      }
+      const messages = toMessages(
+        channelId,
+        statements.newestMainList.all(runId, run.first, run.last, limit),
+      );
+      return { span: claimOf(messages, limit, run.first, run.last), kind: "page", messages };
+    },
+
+    /**
+     * The `limit` main-list messages of the run just before `before`, as a
+     * stretch ending at `before - 1`; `undefined` when the run does not
+     * hold `before - 1`, so its messages would not continue a list that
+     * starts at `before`.
+     */
+    pageBefore: (
+      channelId: string,
+      runId: string,
+      run: SequenceSpan | undefined,
+      before: number,
+      limit: number,
+    ): MessageStretch | undefined => {
+      if (run === undefined || before - 1 < run.first || before - 1 > run.last) {
+        return undefined;
+      }
+      const messages = toMessages(
+        channelId,
+        statements.mainListBefore.all(runId, run.first, before, limit),
+      );
+      return {
+        span: claimOf(messages, limit, run.first, before - 1),
+        kind: "page",
+        messages,
+      };
+    },
+
+    /**
+     * Writes `messages`, the rows of `stretch` that joined the run `runId`
+     * (whose span is now `run`), and what they tell of threads: every
+     * summary moves forward on its parent, and, for a stretch that holds
+     * replies, a thread the run knew nothing of is known from the
+     * stretch's first sequence (`knowledgeAfterThreadPage`). Inside a
+     * transaction.
+     */
+    write: (
+      runId: string,
+      run: SequenceSpan,
+      stretch: MessageStretch,
+      messages: ReadonlyArray<Message>,
+    ) => {
+      for (const message of messages) {
+        insert(runId, message);
+      }
+      moveSummariesForward(runId, messages);
+      if (stretch.kind === "page") {
+        return;
+      }
+      const parents = new Map<string, number>();
+      for (const message of messages) {
+        if (message.reply !== null) {
+          parents.set(message.reply.parentMessageId, message.reply.parentSequence);
+        }
+      }
+      for (const [id, sequence] of parents) {
+        const row = parentRow(runId, { id, sequence });
+        if (row === undefined) {
+          continue;
+        }
+        const known = knownFromOf(row);
+        const knownFrom = knowledgeAfterThreadPage(known, run.last, stretch.span);
+        if (knownFrom !== undefined && knownFrom !== known) {
+          statements.setKnownFrom.run(knownFrom, runId, sequence);
+        }
+      }
+    },
+
+    /**
+     * The thread of `parent` as the run `runId` (span `run`) holds it: the
+     * parent and up to `limit` of its newest replies known, or those just
+     * before `before`, with the span they claim. `undefined` when the run
+     * does not hold the parent; the parent alone (`claim` undefined) when
+     * the run knows nothing of its replies there.
+     */
+    threadPage: (
+      channelId: string,
+      runId: string,
+      run: SequenceSpan | undefined,
+      parent: { readonly id: string; readonly sequence: number },
+      before: number | undefined,
+      limit: number,
+    ): ThreadStretch | undefined => {
+      const row = run === undefined ? undefined : parentRow(runId, parent);
+      if (run === undefined || row === undefined) {
+        return undefined;
+      }
+      const [parentMessage] = toMessages(channelId, [row]);
+      if (parentMessage === undefined) {
+        return undefined;
+      }
+      const knownFrom = knownFromOf(row);
+      const last = before === undefined ? run.last : before - 1;
+      if (knownFrom === undefined || knownFrom > last || last > run.last) {
+        return { parent: parentMessage, replies: [], claim: undefined };
+      }
+      const replies = toMessages(
+        channelId,
+        statements.threadReplies.all(runId, parent.id, knownFrom, last + 1, limit),
+      );
+      return { parent: parentMessage, replies, claim: claimOf(replies, limit, knownFrom, last) };
+    },
+
+    /**
+     * Writes a page of a thread into the run `runId` (span `run`): its
+     * parent, when the run lacks it, the summaries it tells of, and its
+     * replies in `[knownFrom, run.last]` by `knowledgeAfterThreadPage`, or
+     * nothing of them when the page does not join what the run knows.
+     * Inside a transaction.
+     *
+     * A parent older than the run's span (an old message reached from a
+     * recent reply) is kept in the run all the same, with its replies, so
+     * its thread opens offline and is deleted with the run; the span does
+     * not grow, and every main-list read stays inside the span
+     * (`newestMainList`, `mainListBefore`), so the main list never shows
+     * it. A parent the run holds already is never written again.
+     */
+    writeThreadPage: (runId: string, run: SequenceSpan, page: ThreadStretch) => {
+      if (parentRow(runId, page.parent) === undefined) {
+        insert(runId, page.parent);
+      }
+      const row = parentRow(runId, page.parent);
+      if (row === undefined) {
+        return;
+      }
+      moveSummariesForward(runId, [page.parent, ...page.replies]);
+      if (page.claim === undefined) {
+        return;
+      }
+      const known = knownFromOf(row);
+      const knownFrom = knowledgeAfterThreadPage(known, run.last, page.claim);
+      if (knownFrom === undefined) {
+        return;
+      }
+      for (const reply of repliesInSpan(page.replies, page.parent.id, {
+        first: knownFrom,
+        last: run.last,
+      })) {
+        insert(runId, reply);
+      }
+      if (knownFrom !== known) {
+        statements.setKnownFrom.run(knownFrom, runId, page.parent.sequence);
+      }
+    },
+  };
+};

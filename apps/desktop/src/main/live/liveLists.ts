@@ -55,7 +55,9 @@ import type { SignedInSession } from "../accounts/Accounts.ts";
  *   is trying to reconnect it.
  * - Typing lasts `liveTypingExpirySeconds` after the last `typing: true`,
  *   until `typing: false`, or until a message from that person lands after
- *   it started. It is never stored anywhere else, nor logged.
+ *   it started. Typing in a thread (`ThreadTyping`) is kept apart from
+ *   typing in the channel, by its parent (`TypingPlace`), so neither ever
+ *   shows as the other. It is never stored anywhere else, nor logged.
  */
 
 /** A connection's key: one account's view of one workspace. */
@@ -222,9 +224,21 @@ export const withPresence = (
   return next;
 };
 
-/** Someone typing in a channel. Times are epoch milliseconds. */
-export interface TypingEntry {
+/**
+ * Where someone types: a channel's own text box (`parentMessageId: null`),
+ * or the text box of the thread of `parentMessageId` in it.
+ */
+export interface TypingPlace {
   readonly channelId: string;
+  readonly parentMessageId: string | null;
+}
+
+/** Whether two places are the same text box. */
+export const isSamePlace = (left: TypingPlace, right: TypingPlace) =>
+  left.channelId === right.channelId && left.parentMessageId === right.parentMessageId;
+
+/** Someone typing somewhere. Times are epoch milliseconds. */
+export interface TypingEntry extends TypingPlace {
   readonly userId: string;
   readonly expiresAt: number;
   /**
@@ -236,33 +250,40 @@ export interface TypingEntry {
 }
 
 /**
- * `userId` is typing in `channelId` at `now`: their entry lasts another
+ * `userId` is typing in `place` at `now`: their entry lasts another
  * `liveTypingExpirySeconds`, and keeps the sequence it started at.
  */
 export const startTyping = (
   entries: ReadonlyArray<TypingEntry>,
-  channelId: string,
+  place: TypingPlace,
   userId: string,
   now: number,
   sinceSequence: number,
 ): ReadonlyArray<TypingEntry> => {
-  const existing = entries.find(
-    (entry) => entry.channelId === channelId && entry.userId === userId,
-  );
+  const existing = entries.find((entry) => isSamePlace(entry, place) && entry.userId === userId);
   const expiresAt = now + liveTypingExpirySeconds * 1000;
   if (existing !== undefined) {
     return entries.map((entry) => (entry === existing ? { ...entry, expiresAt } : entry));
   }
-  return [...entries, { channelId, userId, expiresAt, sinceSequence }];
+  return [
+    ...entries,
+    {
+      channelId: place.channelId,
+      parentMessageId: place.parentMessageId,
+      userId,
+      expiresAt,
+      sinceSequence,
+    },
+  ];
 };
 
-/** `userId` stopped typing in `channelId`. */
+/** `userId` stopped typing in `place`. */
 export const stopTyping = (
   entries: ReadonlyArray<TypingEntry>,
-  channelId: string,
+  place: TypingPlace,
   userId: string,
 ): ReadonlyArray<TypingEntry> =>
-  entries.filter((entry) => entry.channelId !== channelId || entry.userId !== userId);
+  entries.filter((entry) => !isSamePlace(entry, place) || entry.userId !== userId);
 
 /** The entries still typing at `now`. */
 export const withoutExpired = (
@@ -271,30 +292,50 @@ export const withoutExpired = (
 ): ReadonlyArray<TypingEntry> => entries.filter((entry) => entry.expiresAt > now);
 
 /**
- * The entries of `channelId` whose person has not posted in it since they
- * started typing. `newestPosts` is each author's newest loaded message
- * there, by user id (`Messages.newestPostsIn`).
+ * The entries of `channelId`, in it or one of its threads, whose person
+ * has not posted in the text box they type in since they started: a
+ * message of the main list ends typing in the channel's own box, a reply
+ * (also one sent to the main list too) typing in its thread's.
+ * `newestPosts` is each author's newest loaded message there, by text box
+ * and user id (`Messages.newestPostsIn`).
  */
 export const withoutTypersWhoPosted = (
   entries: ReadonlyArray<TypingEntry>,
   channelId: string,
-  newestPosts: ReadonlyMap<string, number>,
+  newestPosts: ReadonlyMap<string | null, ReadonlyMap<string, number>>,
 ): ReadonlyArray<TypingEntry> =>
   entries.filter(
     (entry) =>
       entry.channelId !== channelId ||
-      (newestPosts.get(entry.userId) ?? Number.NEGATIVE_INFINITY) <= entry.sinceSequence,
+      (newestPosts.get(entry.parentMessageId)?.get(entry.userId) ?? Number.NEGATIVE_INFINITY) <=
+        entry.sinceSequence,
   );
 
-/** Who is typing in `channelId`, oldest first, never the person themselves (`selfId`). */
+/**
+ * Who is typing in `place`, oldest first, never the person themselves
+ * (`selfId`): in the channel's own text box, or in one thread's.
+ */
 export const typersIn = (
   entries: ReadonlyArray<TypingEntry>,
-  channelId: string,
+  place: TypingPlace,
   selfId: string,
 ): ReadonlyArray<string> =>
   entries
-    .filter((entry) => entry.channelId === channelId && entry.userId !== selfId)
+    .filter((entry) => isSamePlace(entry, place) && entry.userId !== selfId)
     .map((entry) => entry.userId);
+
+/** Who is typing in each thread of `channelId`, one entry per thread, never `selfId`. */
+const threadTypersIn = (entries: ReadonlyArray<TypingEntry>, channelId: string, selfId: string) => {
+  const threads = new Set(
+    entries
+      .filter((entry) => entry.channelId === channelId && entry.userId !== selfId)
+      .flatMap((entry) => (entry.parentMessageId === null ? [] : [entry.parentMessageId])),
+  );
+  return [...threads].map((parentMessageId) => ({
+    parentMessageId,
+    userIds: typersIn(entries, { channelId, parentMessageId }, selfId),
+  }));
+};
 
 /**
  * Where one connection stands.
@@ -380,7 +421,14 @@ export const liveForView = (
             // An account id is the person's Better Auth user id, the id
             // the room names people by.
             userIds: isOpen
-              ? typersIn(connection.typing, channelOnScreen, connection.accountId)
+              ? typersIn(
+                  connection.typing,
+                  { channelId: channelOnScreen, parentMessageId: null },
+                  connection.accountId,
+                )
+              : [],
+            threads: isOpen
+              ? threadTypersIn(connection.typing, channelOnScreen, connection.accountId)
               : [],
           },
   };

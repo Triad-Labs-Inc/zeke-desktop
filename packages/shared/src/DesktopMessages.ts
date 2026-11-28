@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { MessageId } from "./Messages.ts";
 
 /**
  * What the desktop window may know about the messages of the channel on
@@ -30,6 +31,48 @@ export const MessageEventView = Schema.Struct({
 
 export type MessageEventView = typeof MessageEventView.Type;
 
+/**
+ * A message's thread, for the line under it in the main list ("3 replies
+ * · Last reply 2:14 PM"), which opens the thread.
+ */
+export const ThreadSummaryView = Schema.Struct({
+  /** How many replies the thread has: 1 or more. */
+  replyCount: Schema.Int,
+  /** When the last reply was saved. It crosses IPC as an ISO string. */
+  lastReplyAt: Schema.DateTimeUtcFromString,
+  /**
+   * The last reply's place in the channel. The main process keeps the
+   * summary with the larger one; the window has no use for it.
+   */
+  lastReplySequence: Schema.Int,
+});
+
+export type ThreadSummaryView = typeof ThreadSummaryView.Type;
+
+/**
+ * What marks a message as a reply in a thread. A reply shows in its
+ * thread; one sent with "Also send to" shows in the main list too, marked
+ * "replied to a thread: <parentExcerpt>", and the mark opens the thread.
+ */
+export const ReplyMarkView = Schema.Struct({
+  /** The thread's parent: name it to open the thread (`openThread`). */
+  parentMessageId: Schema.String,
+  /** The parent's place in the channel, for the main process; the window has no use for it. */
+  parentSequence: Schema.Int,
+  /**
+   * The start of the parent's text, at most `threadExcerptLength`
+   * characters of its Markdown as it was sent. Someone else wrote it:
+   * draw it as plain text, through the safe path, never as HTML.
+   */
+  parentExcerpt: Schema.String,
+  /** Whether the parent's text is longer than the excerpt: the window marks it as cut. */
+  parentExcerptCut: Schema.Boolean,
+  /** Whether the reply shows in the main list too ("Also send to"). */
+  alsoInChannel: Schema.Boolean,
+});
+
+export type ReplyMarkView = typeof ReplyMarkView.Type;
+
 /** One message, as the window shows it. */
 export const MessageView = Schema.Struct({
   id: Schema.String,
@@ -55,6 +98,18 @@ export const MessageView = Schema.Struct({
    * `author` is who added them.
    */
   event: Schema.NullOr(MessageEventView),
+  /**
+   * `null` unless the message has replies: then its thread, for the line
+   * under it. A reply never has one: a thread is one level deep.
+   */
+  thread: Schema.NullOr(ThreadSummaryView),
+  /**
+   * `null` unless the message is a reply. A history line, and a reply,
+   * cannot be replied to: the window offers "Reply in thread" only on a
+   * message with `event` and `reply` both `null`, and on a reply in the
+   * main list it opens the reply's own thread.
+   */
+  reply: Schema.NullOr(ReplyMarkView),
 });
 
 export type MessageView = typeof MessageView.Type;
@@ -103,6 +158,27 @@ export const UnsentMessageStatus = Schema.Literals(["waiting", "sending", "not-s
 
 export type UnsentMessageStatus = typeof UnsentMessageStatus.Type;
 
+/**
+ * What marks an unsent message as a reply: the thread it was written in,
+ * kept with it on this computer until the server saves it.
+ */
+export const UnsentReplyView = Schema.Struct({
+  /** The thread's parent, as the messages name it. */
+  parentMessageId: Schema.String,
+  /**
+   * The start of the parent's text when the reply was written, as
+   * `ReplyMarkView.parentExcerpt`; empty when the parent was not on this
+   * computer. Plain text, never HTML.
+   */
+  parentExcerpt: Schema.String,
+  /** Whether the parent's text is longer than the excerpt, as `ReplyMarkView.parentExcerptCut`. */
+  parentExcerptCut: Schema.Boolean,
+  /** Whether it is to show in the main list too ("Also send to"). */
+  alsoInChannel: Schema.Boolean,
+});
+
+export type UnsentReplyView = typeof UnsentReplyView.Type;
+
 /** One message of the queue, for the channel on screen. */
 export const UnsentMessageView = Schema.Struct({
   /**
@@ -124,6 +200,8 @@ export const UnsentMessageView = Schema.Struct({
   canDelete: Schema.Boolean,
   /** The name of the account that wrote it, as its messages show it. */
   authorName: Schema.String,
+  /** `null` for a message of the channel; for a reply, its thread. */
+  reply: Schema.NullOr(UnsentReplyView),
 });
 
 export type UnsentMessageView = typeof UnsentMessageView.Type;
@@ -211,9 +289,75 @@ export const GoneUnsentView = Schema.Struct({
   problem: Schema.NullOr(Schema.String),
   /** Whether Try again may send it again: only a hidden conversation's. */
   canTryAgain: Schema.Boolean,
+  /** `null` for a message of the channel; for a reply, its thread. */
+  reply: Schema.NullOr(UnsentReplyView),
 });
 
 export type GoneUnsentView = typeof GoneUnsentView.Type;
+
+/**
+ * How many of the person's replies in one thread of the channel on
+ * screen the server has not saved yet, for the line under the parent in
+ * the main list ("1 reply waiting to send", "1 reply not sent"), which
+ * opens the thread: a reply "Not sent" is never out of sight while its
+ * parent is on screen.
+ */
+export const UnsentRepliesCount = Schema.Struct({
+  parentMessageId: Schema.String,
+  /** Waiting or being sent. */
+  waiting: Schema.Int,
+  notSent: Schema.Int,
+});
+
+export type UnsentRepliesCount = typeof UnsentRepliesCount.Type;
+
+/**
+ * Where the open thread's newest replies stand.
+ *
+ * - `loading`: before the server's first answer (what this computer had
+ *   shows meanwhile).
+ * - `loaded`: the last load worked.
+ * - `unreachable`: the last load failed, or the account is not confirmed
+ *   with the server right now; the replies loaded before stay. With
+ *   `parent` still `null`, the thread is not on this computer yet: the
+ *   window says so plainly.
+ * - `not-found`: the server says the message has no thread in this
+ *   channel. The window says so, and offers to close the panel.
+ */
+export const ThreadStatus = Schema.Literals(["loading", "loaded", "unreachable", "not-found"]);
+
+export type ThreadStatus = typeof ThreadStatus.Type;
+
+/** The thread open in the panel beside the main list: at most one, in the channel on screen. */
+export const OpenThreadView = Schema.Struct({
+  /** The message the thread hangs under, as the messages name it. */
+  parentMessageId: Schema.String,
+  /**
+   * The parent, shown on top of the panel; `null` while it is not on this
+   * computer (see `status`).
+   */
+  parent: Schema.NullOr(MessageView),
+  /**
+   * The loaded replies, oldest first, with none missing between the first
+   * and the last. A reply someone else sends appears once the live
+   * connection says so and the main process has fetched it.
+   */
+  replies: Schema.Array(MessageView),
+  status: ThreadStatus,
+  /** Whether older replies exist before the first one loaded: the window offers "Load older replies". */
+  hasOlder: Schema.Boolean,
+  /** Where loading older replies stands (`loadOlderReplies`), as for the main list. */
+  olderStatus: OlderMessagesStatus,
+  /**
+   * The person's replies in this thread that the server has not saved
+   * yet, in the order written, shown after `replies`; once saved, one
+   * leaves this list and takes its place among `replies`. Try again and
+   * Delete work on them as on the channel's unsent messages.
+   */
+  unsent: Schema.Array(UnsentMessageView),
+});
+
+export type OpenThreadView = typeof OpenThreadView.Type;
 
 /** The messages of the channel on screen. */
 export const ChannelMessagesView = Schema.Struct({
@@ -227,9 +371,11 @@ export const ChannelMessagesView = Schema.Struct({
    */
   status: MessagesStatus,
   /**
-   * The loaded messages, oldest first, with no gap: from the oldest loaded
-   * to the newest loaded. A message someone else sends appears once the
-   * live connection says so and the main process has fetched it.
+   * The loaded messages of the main list, oldest first, with none missing
+   * from the oldest loaded to the newest loaded. The main list holds every
+   * message but the plain replies (those not sent with "Also send to"),
+   * which show only in their thread. A message someone else sends appears
+   * once the live connection says so and the main process has fetched it.
    */
   messages: Schema.Array(MessageView),
   /** Whether older messages exist before the first one loaded. */
@@ -237,11 +383,22 @@ export const ChannelMessagesView = Schema.Struct({
   olderStatus: OlderMessagesStatus,
   /**
    * The person's messages in this channel that the server has not saved
-   * yet, in the order written. The window shows them after `messages`;
-   * once saved, a message leaves this list and takes its place among
+   * yet and that show in the main list, in the order written: all but
+   * the plain replies, which show in their thread's panel
+   * (`thread.unsent`). The window shows them after `messages`; once
+   * saved, a message leaves this list and takes its place among
    * `messages`, after whatever others wrote meanwhile.
    */
   unsent: Schema.Array(UnsentMessageView),
+  /** The threads of this channel that hold unsent replies of the person, each once. */
+  unsentReplies: Schema.Array(UnsentRepliesCount),
+  /**
+   * The thread open beside the main list, or `null`. It closes when the
+   * channel leaves the screen. The text box of the thread and the
+   * channel's share `sendQueueStatus`, `queueFull` and `savedOnComputer`:
+   * the queue and its caps count replies too.
+   */
+  thread: Schema.NullOr(OpenThreadView),
   sendQueueStatus: SendQueueStatus,
   /** Set when the text box cannot queue another message here; `null` otherwise. */
   queueFull: Schema.NullOr(QueueFullView),
@@ -297,7 +454,8 @@ export type MessagesViewEncoded = typeof MessagesView.Encoded;
  * - `queued`: it is on this computer, waiting or on its way: the text box
  *   clears that channel's draft.
  * - `queue-full`: not queued, at a cap of the queue (see `QueueFullView`).
- * - `not-on-screen`: not queued, the channel is no longer on screen.
+ * - `not-on-screen`: not queued, the channel is no longer on screen, or,
+ *   for a reply, its thread is no longer the one open.
  * - `not-valid`: not queued, the request was not valid.
  */
 export const MessageSendOutcome = Schema.Literals([
@@ -308,6 +466,18 @@ export const MessageSendOutcome = Schema.Literals([
 ]);
 
 export type MessageSendOutcome = typeof MessageSendOutcome.Type;
+
+/**
+ * What makes a message the window sends a reply: the thread open in the
+ * panel, by its parent, and whether the reply shows in the main list too
+ * (the "Also send to" checkbox, unchecked by default).
+ */
+export const SendReplyRequest = Schema.Struct({
+  parentMessageId: MessageId,
+  alsoInChannel: Schema.Boolean,
+});
+
+export type SendReplyRequest = typeof SendReplyRequest.Type;
 
 /** The main process's answer to a send: what became of the message, and the view after it. */
 export const MessageSendAnswer = Schema.Struct({

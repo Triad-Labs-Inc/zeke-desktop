@@ -34,6 +34,15 @@ import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspac
 /**
  * Deletes every workspace `userId` created or is a member of, with all of
  * their members. For tests only.
+ *
+ * Each deleted message runs the parent foreign key's cascade, one query per
+ * row, planned from the statistics of `messages`. A test writes a channel
+ * of thousands of entries and deletes it within seconds, before
+ * autoanalyze has seen it, and statistics that think the channel tiny make
+ * that query scan the whole channel for every row: minutes at the history
+ * copy limit. Analyzing first keeps the clean-up linear. Only a clean-up
+ * with a long channel analyzes, since most tests have none and concurrent
+ * analyzes of one table wait for each other.
  */
 export const deleteWorkspacesOfUserForTests = (
   userId: string,
@@ -44,11 +53,28 @@ export const deleteWorkspacesOfUserForTests = (
       .select({ workspaceId: workspaceMembers.workspaceId })
       .from(workspaceMembers)
       .where(eq(workspaceMembers.userId, userId));
-    yield* drizzle
-      .delete(workspaces)
-      .where(or(eq(workspaces.createdBy, userId), inArray(workspaces.id, memberOf)))
+    const ofUser = or(eq(workspaces.createdBy, userId), inArray(workspaces.id, memberOf));
+    const workspaceIds = drizzle.select({ id: workspaces.id }).from(workspaces).where(ofUser);
+    // Each channel's latest sequence, read from the end of its index.
+    const longChannels = yield* drizzle
+      .select({ id: channels.id })
+      .from(channels)
+      .where(
+        and(
+          inArray(channels.workspaceId, workspaceIds),
+          sql`(select max(${messages.sequence}) from ${messages} where ${messages.channelId} = ${channels.id}) > ${longChannelForCleanUp}`,
+        ),
+      )
+      .limit(1)
       .pipe(Effect.mapError(toDatabaseError));
+    if (longChannels.length > 0) {
+      yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
+    }
+    yield* drizzle.delete(workspaces).where(ofUser).pipe(Effect.mapError(toDatabaseError));
   });
+
+/** Entries past which a channel's deletion needs fresh statistics. */
+const longChannelForCleanUp = 1_000;
 
 /**
  * Adds `userId` to a workspace with `role`, and for a guest an optional
@@ -159,26 +185,44 @@ export const removeConversationReachForTests = (input: {
 
 /**
  * Appends `count` messages by `authorUserId` to a channel in one statement,
- * numbered after its latest one. For tests that need a long history (the
- * copy limit of a conversation's history) only: shipped code sends one
- * message at a time.
+ * numbered after its latest one; with `parentMessageId`, as plain replies
+ * in that message's thread, counted on it as `sendMessage` would. For
+ * tests that need a long history (the copy limit of a conversation's
+ * history, a channel whose newest rows are all replies) only: shipped code
+ * sends one message at a time.
  */
 export const insertMessagesForTests = (input: {
   readonly workspaceId: string;
   readonly channelId: string;
   readonly authorUserId: string;
   readonly count: number;
+  readonly parentMessageId?: string;
 }): Effect.Effect<void, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
+    const parentMessageId = input.parentMessageId ?? null;
     yield* drizzle
       .execute(
-        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text)
+        sql`insert into ${messages} (workspace_id, channel_id, sequence, author_user_id, client_message_id, text, parent_message_id)
           select ${input.workspaceId}::uuid, ${input.channelId}::uuid, latest.sequence + n,
-            ${input.authorUserId}, gen_random_uuid(), 'Message ' || n
+            ${input.authorUserId}, gen_random_uuid(), 'Message ' || n, ${parentMessageId}::uuid
           from generate_series(1, ${input.count}::int) as n,
             (select coalesce(max(sequence), 0) as sequence from ${messages}
               where channel_id = ${input.channelId}::uuid) as latest`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (parentMessageId === null) {
+      return;
+    }
+    yield* drizzle
+      .execute(
+        sql`update ${messages} as parent
+          set reply_count = parent.reply_count + ${input.count}::int,
+            last_reply_at = newest.created_at, last_reply_sequence = newest.sequence
+          from (select created_at, sequence from ${messages}
+              where channel_id = ${input.channelId}::uuid
+              order by sequence desc limit 1) as newest
+          where parent.id = ${parentMessageId}::uuid`,
       )
       .pipe(Effect.mapError(toDatabaseError));
   });

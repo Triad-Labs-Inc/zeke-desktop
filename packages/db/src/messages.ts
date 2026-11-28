@@ -1,11 +1,5 @@
-import { messagePageMaxLimit } from "@zeke/shared";
-import {
-  canPostInChannel,
-  canPostInConversation,
-  canReadChannel,
-} from "@zeke/shared/workspacePermissions";
-import { and, asc, desc, eq, gt, inArray, lt, or, type SQL, sql } from "drizzle-orm";
-import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
+import { canPostInChannel, canPostInConversation } from "@zeke/shared/workspacePermissions";
+import { and, asc, eq, gt, inArray, lt, lte, or } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -15,18 +9,32 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { type ChannelAccess, lockChannel, NoChannelAccess } from "./channels.ts";
+import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
 import { isListedFor, latestSequenceOf } from "./conversationLists.ts";
+import {
+  type ChannelMessage,
+  type ChannelMessagePage,
+  checkCanRead,
+  checkPageRequest,
+  readLatestSequence,
+  readPage,
+  selectMessages,
+  toChannelMessage,
+} from "./messageRows.ts";
 import {
   channelMembers,
   channels,
   conversationPeople,
-  type MessageKind,
+  isMainListRow,
   messages,
-  type PeopleAddedEvent,
-  users,
   workspaceMembers,
 } from "./schema.ts";
+import {
+  countReply,
+  findReplyParent,
+  type ParentMessageNotFound,
+  type ReplyNotAllowed,
+} from "./threads.ts";
 import {
   activeMember,
   type NotAWorkspaceMember,
@@ -37,8 +45,10 @@ import {
 } from "./workspaces.ts";
 
 /**
- * Messages: sending one to a channel, reading a channel's messages a page
- * at a time, and the latest sequence of each channel a member is in.
+ * Messages: sending one to a channel (a reply to a thread included),
+ * reading a channel's messages a page at a time, and the latest sequence
+ * of each channel a member is in. How a row reads as a message is in
+ * `messageRows.ts`; a thread's own reads are in `threads.ts`.
  *
  * Every operation on one channel takes the `ChannelAccess` that only
  * `findChannelAccess` builds, never a bare channel id, and every statement
@@ -61,38 +71,6 @@ import {
  * reaches Postgres only as a bound parameter, and a failed query becomes a
  * `DatabaseError`, whose cause the server never logs.
  */
-
-/** Who wrote a message, with the name and picture their account has now. */
-interface MessageAuthorDetails {
-  readonly userId: string;
-  readonly name: string;
-  readonly image: string | null;
-}
-
-/** What a history line says, with the added people's current names. */
-export interface ChannelMessageEvent {
-  readonly kind: "people-added";
-  /** The added people whose accounts still exist, in the order they were added. */
-  readonly people: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
-  readonly sharedHistory: boolean;
-}
-
-/** A message as the channel's history shows it. */
-export interface ChannelMessage {
-  readonly id: string;
-  readonly channelId: string;
-  /** Its place in the channel: 1, 2, 3 and on, with no gaps. */
-  readonly sequence: number;
-  readonly clientMessageId: string;
-  /** `null` when the account that wrote it no longer exists. */
-  readonly author: MessageAuthorDetails | null;
-  /** The Markdown exactly as it was sent. */
-  readonly text: string;
-  /** When it was saved, by Postgres' clock. */
-  readonly createdAt: Date;
-  /** `null` for a written message; for a history line, what it says (`text` is empty). */
-  readonly event: ChannelMessageEvent | null;
-}
 
 /**
  * The person's one-to-one is with someone who is no longer an active
@@ -117,240 +95,12 @@ export interface SentMessage {
   readonly conversationPeopleIds: ReadonlyArray<string> | null;
 }
 
-/**
- * One page of a channel's messages, in ascending order of sequence. See
- * `MessagePage` in `@zeke/shared` for what `latestSequence` and `hasMore`
- * mean for each kind of page.
- */
-export interface ChannelMessagePage {
-  readonly messages: ReadonlyArray<ChannelMessage>;
-  readonly latestSequence: number;
-  readonly hasMore: boolean;
+/** The thread a message is sent to as a reply (see `threads.ts`). */
+export interface ReplyTo {
+  readonly parentMessageId: string;
+  /** Whether the reply also shows in the channel's main list. */
+  readonly alsoInChannel: boolean;
 }
-
-/** The columns every message read selects: the message, and its author from `users`. */
-const messageColumns = {
-  id: messages.id,
-  channelId: messages.channelId,
-  sequence: messages.sequence,
-  clientMessageId: messages.clientMessageId,
-  text: messages.text,
-  createdAt: messages.createdAt,
-  kind: messages.kind,
-  event: messages.event,
-  authorUserId: messages.authorUserId,
-  authorName: users.name,
-  authorImage: users.image,
-};
-
-interface MessageRow {
-  readonly id: string;
-  readonly channelId: string;
-  readonly sequence: number;
-  readonly clientMessageId: string;
-  readonly text: string;
-  readonly createdAt: Date;
-  readonly kind: MessageKind;
-  /** Unchecked here: {@link decodeEvent} reads it by `kind`. */
-  readonly event: unknown;
-  readonly authorUserId: string | null;
-  readonly authorName: string | null;
-  readonly authorImage: string | null;
-}
-
-/**
- * What a `people-added` row holds in `event`, checked when it is read: the
- * column's type is only what TypeScript is told, and a row that does not
- * match is a defect, never a line that names nobody.
- */
-const PeopleAddedEventRow = Schema.Struct({
-  addedUserIds: Schema.Array(Schema.String),
-  sharedHistory: Schema.Boolean,
-});
-
-const decodePeopleAddedEvent = Schema.decodeUnknownSync(PeopleAddedEventRow);
-
-/** What a row says besides its text: `null` for a written message, by its `kind`. */
-type DecodedEvent = PeopleAddedEvent | null;
-
-/**
- * The event of `row`, decoded by its kind. Every kind has its case, so a
- * new one fails to compile here until it is read; a kind this code does
- * not know (a row a newer server wrote) is a defect, never an empty
- * message from a person.
- */
-const decodeEvent = (row: MessageRow): DecodedEvent => {
-  const kind = row.kind;
-  switch (kind) {
-    case "text":
-      return null;
-    case "people-added":
-      return decodePeopleAddedEvent(row.event);
-    default:
-      return unknownKind(kind);
-  }
-};
-
-/** The end of {@link decodeEvent}'s switch: `never` for every kind TypeScript knows. */
-const unknownKind = (_kind: never): never => {
-  throw new Error("A message row has a kind this server cannot read.");
-};
-
-/**
- * `rows` as messages, each history line with the names its people's
- * accounts have now, read in one query. An account deleted since is simply
- * left out of the line.
- */
-const toChannelMessages = (db: EffectPgDatabase | Transaction, rows: ReadonlyArray<MessageRow>) =>
-  Effect.gen(function* () {
-    const events = rows.map(decodeEvent);
-    const namedUserIds = [...new Set(events.flatMap((event) => event?.addedUserIds ?? []))];
-    const names = new Map<string, string>();
-    if (namedUserIds.length > 0) {
-      const found = yield* db
-        .select({ id: users.id, name: users.name })
-        .from(users)
-        .where(inArray(users.id, namedUserIds))
-        .pipe(Effect.mapError(toDatabaseError));
-      for (const user of found) {
-        names.set(user.id, user.name);
-      }
-    }
-    return rows.map((row, index): ChannelMessage => {
-      const event = events[index] ?? null;
-      return {
-        id: row.id,
-        channelId: row.channelId,
-        sequence: row.sequence,
-        clientMessageId: row.clientMessageId,
-        // The foreign key sets the author to null when their user is deleted, so
-        // an author id always has its `users` row; the second check is for
-        // TypeScript, since a left join can give a null name.
-        author:
-          row.authorUserId === null || row.authorName === null
-            ? null
-            : { userId: row.authorUserId, name: row.authorName, image: row.authorImage },
-        text: row.text,
-        createdAt: row.createdAt,
-        event:
-          event === null
-            ? null
-            : {
-                kind: "people-added",
-                people: event.addedUserIds.flatMap((userId) => {
-                  const name = names.get(userId);
-                  return name === undefined ? [] : [{ userId, name }];
-                }),
-                sharedHistory: event.sharedHistory,
-              },
-      };
-    });
-  });
-
-/** One row as a message; see {@link toChannelMessages}. */
-const toChannelMessage = (db: EffectPgDatabase | Transaction, row: MessageRow) =>
-  toChannelMessages(db, [row]).pipe(
-    Effect.flatMap(([message]) =>
-      message === undefined
-        ? Effect.die(new Error("A message row was lost while reading it."))
-        : Effect.succeed(message),
-    ),
-  );
-
-/**
- * The messages of the channel `access` names that match `filter`, each with
- * its author. A left join, so a message whose author's account was deleted
- * is still read, with no author.
- */
-const selectMessages = (
-  db: EffectPgDatabase | Transaction,
-  access: ChannelAccess,
-  filter: SQL | undefined,
-) =>
-  db
-    .select(messageColumns)
-    .from(messages)
-    .leftJoin(users, eq(users.id, messages.authorUserId))
-    .where(
-      and(
-        eq(messages.workspaceId, access.workspaceId),
-        eq(messages.channelId, access.channelId),
-        filter,
-      ),
-    );
-
-/**
- * The channel's latest sequence: 0 when it has no message. Inside a write
- * that holds the channel's lock it is also the number of its entries, since
- * sequences have no gaps. `conversations.ts` uses it too; `index.ts` does
- * not export it.
- */
-export const readLatestSequence = (db: EffectPgDatabase | Transaction, access: ChannelAccess) =>
-  Effect.gen(function* () {
-    const [row] = yield* db
-      .select({ latest: sql`coalesce(max(${messages.sequence}), 0)`.mapWith(Number) })
-      .from(messages)
-      .where(
-        and(eq(messages.workspaceId, access.workspaceId), eq(messages.channelId, access.channelId)),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    return row?.latest ?? 0;
-  });
-
-/**
- * The bound on a page, held here as well as in the server's query check,
- * since this package is the one access layer: no caller can make Postgres
- * return an unbounded page. The server refuses a bad `limit` with a 400
- * first, so reaching this is a bug, and it is a defect.
- */
-const checkPageRequest = (limit: number, sequence: number | undefined) =>
-  Number.isSafeInteger(limit) &&
-  limit >= 1 &&
-  limit <= messagePageMaxLimit &&
-  (sequence === undefined || Number.isSafeInteger(sequence))
-    ? Effect.void
-    : Effect.die(
-        new Error(
-          `A page of messages takes a whole-number limit of 1 to ${messagePageMaxLimit} and a whole-number sequence.`,
-        ),
-      );
-
-/** Refuses a person `canReadChannel` does not allow, with the channel check's one error. */
-const checkCanRead = (access: ChannelAccess) =>
-  canReadChannel({
-    role: access.role,
-    visibility: access.visibility,
-    isInChannel: access.isInChannel,
-  })
-    ? Effect.void
-    : Effect.fail(new NoChannelAccess());
-
-/**
- * `rows` read one past `limit`, in the order the page was read, as the
- * page: at most `limit` messages in ascending order of sequence, and
- * whether the extra row was there. `latestSequence` is read after the
- * rows, outside a transaction, so it can only be later than them; taking
- * the larger of it and the page's last sequence keeps the promise that it
- * is never less, whatever happens to the channel in between.
- */
-const toPage = (
-  db: EffectPgDatabase,
-  rows: ReadonlyArray<MessageRow>,
-  limit: number,
-  order: "ascending" | "descending",
-  latestSequence: number,
-) =>
-  Effect.gen(function* () {
-    const pageRows = rows.slice(0, limit);
-    const ascending = order === "ascending" ? pageRows : pageRows.toReversed();
-    const pageMessages = yield* toChannelMessages(db, ascending);
-    const lastSequence = pageMessages.at(-1)?.sequence ?? 0;
-    return {
-      messages: pageMessages,
-      latestSequence: Math.max(latestSequence, lastSequence),
-      hasMore: rows.length > limit,
-    } satisfies ChannelMessagePage;
-  });
 
 /**
  * The refusal of a one-to-one whose other person is no longer an active
@@ -412,7 +162,20 @@ const checkConversationPerson = (
  *
  * A message this author already sent in this channel with the same
  * `clientMessageId` is answered as it was saved, and nothing is written:
- * the text of the retry is ignored.
+ * the text, the parent and the flag of the retry are ignored. That comes
+ * before every other check below, so a retry after a lost answer always
+ * gets the saved message.
+ *
+ * With `reply`, the message is a reply in that message's thread, checked
+ * after the one-to-one rule: a parent that is not a message of this
+ * channel fails with {@link ParentMessageNotFound} (one error, whichever
+ * channel or workspace it is in, or none), and a parent that is a reply or
+ * a history line with {@link ReplyNotAllowed} (`findReplyParent`). The
+ * reply is inserted and counted on its parent (`countReply`) in this same
+ * transaction, under the channel's lock: the summary is stored on the
+ * parent, not counted when read, so a page of the main list needs no
+ * aggregate per parent, and its `last_reply_sequence` gives clients an
+ * order to compare two summaries by.
  *
  * The sequence is the channel's largest one plus 1, read and written while
  * this transaction holds the channel row's lock. Every send to the channel
@@ -423,7 +186,8 @@ const checkConversationPerson = (
  * that fails rolls back before it commits a number, so it leaves no gap
  * either. The unique constraint on `(channel_id, sequence)` is the
  * backstop. Holding the lock also means a retry fired at the same moment
- * as the first send waits, then finds it.
+ * as the first send waits, then finds it. A reply takes the channel's
+ * next number like any message.
  *
  * The text is saved as given. The server checks it first
  * (`messageText.ts`); the `clientMessageId` must be a uuid, which the
@@ -431,13 +195,19 @@ const checkConversationPerson = (
  */
 export const sendMessage = (
   access: ChannelAccess,
-  input: { readonly clientMessageId: string; readonly text: string },
+  input: {
+    readonly clientMessageId: string;
+    readonly text: string;
+    readonly reply: ReplyTo | null;
+  },
 ): Effect.Effect<
   SentMessage,
   | NotAWorkspaceMember
   | NoChannelAccess
   | WorkspaceRoleNotAllowed
   | ConversationPersonGone
+  | ParentMessageNotFound
+  | ReplyNotAllowed
   | DatabaseError,
   Database
 > =>
@@ -480,6 +250,10 @@ export const sendMessage = (
         if (conversationPeopleIds !== null) {
           yield* checkConversationPerson(tx, access, conversationPeopleIds);
         }
+        const parentMessageId =
+          input.reply === null
+            ? null
+            : yield* findReplyParent(tx, access, input.reply.parentMessageId);
         const sequence = latestSequence + 1;
         const [inserted] = yield* tx
           .insert(messages)
@@ -491,6 +265,8 @@ export const sendMessage = (
             clientMessageId: input.clientMessageId,
             text: input.text,
             kind: "text",
+            parentMessageId,
+            alsoInChannel: input.reply?.alsoInChannel ?? false,
           })
           .returning({ id: messages.id })
           .pipe(Effect.mapError(toDatabaseError));
@@ -498,6 +274,10 @@ export const sendMessage = (
           // `insert ... returning` gives back the row it wrote.
           return yield* Effect.die(new Error("Saving a message returned no row."));
         }
+        if (parentMessageId !== null) {
+          yield* countReply(tx, access, inserted.id);
+        }
+        // Read after the count, so a reply carries its parent's new summary.
         const [row] = yield* selectMessages(tx, access, eq(messages.id, inserted.id)).pipe(
           Effect.mapError(toDatabaseError),
         );
@@ -514,9 +294,32 @@ export const sendMessage = (
   }).pipe(Effect.withSpan("sendMessage"));
 
 /**
- * The page of at most `limit` messages just before sequence `before`, or
- * the newest page when `before` is `undefined`, in ascending order.
- * `hasMore` says whether older messages exist before the page's first.
+ * The rows of a main-list page: every row but the plain replies
+ * ({@link isMainListRow}, which lets `messages_main_list_idx` serve it), at
+ * or below the channel's `latestSequence` and, for an older page, before
+ * `before`.
+ */
+export const mainListPageFilter = (input: {
+  readonly before: number | undefined;
+  readonly latestSequence: number;
+}) =>
+  and(
+    isMainListRow,
+    lte(messages.sequence, input.latestSequence),
+    input.before === undefined ? undefined : lt(messages.sequence, input.before),
+  );
+
+/**
+ * The page of at most `limit` main-list messages just before sequence
+ * `before`, or the newest page when `before` is `undefined`, in ascending
+ * order. Plain replies are left out, so the sequences can have gaps, and a
+ * page is short only at the start of the channel. `hasMore` says whether
+ * older main-list messages exist before the page's first.
+ *
+ * The latest sequence is read first, then the rows up to it (see
+ * `readLatestSequence`), so the newest page holds every main-list message
+ * up to its `latestSequence`: the desktop app takes it as known up to
+ * there.
  *
  * Who may: `canReadChannel`, else {@link NoChannelAccess}. This is a read,
  * so it trusts `access` from this request, as `listChannelMembers` does.
@@ -530,25 +333,23 @@ export const listMessagesBefore = (
     yield* checkPageRequest(input.limit, input.before);
     yield* checkCanRead(access);
     const drizzle = drizzleOf(yield* Database);
-    const rows = yield* selectMessages(
-      drizzle,
-      access,
-      input.before === undefined ? undefined : lt(messages.sequence, input.before),
-    )
-      .orderBy(desc(messages.sequence))
-      .limit(input.limit + 1)
-      .pipe(Effect.mapError(toDatabaseError));
     const latestSequence = yield* readLatestSequence(drizzle, access);
-    return yield* toPage(drizzle, rows, input.limit, "descending", latestSequence);
+    return yield* readPage(drizzle, access, {
+      filter: mainListPageFilter({ before: input.before, latestSequence }),
+      order: "descending",
+      limit: input.limit,
+      latestSequence,
+    });
   }).pipe(Effect.withSpan("listMessagesBefore"));
 
 /**
  * The page of at most `limit` messages just after sequence `after`, in
- * ascending order. `hasMore` says whether more messages exist after the
- * page's last, so a caller catching up asks again from there until it is
- * false.
+ * ascending order: every message, replies included, with no sequence
+ * missing, each reply with its parent's summary now. `hasMore` says
+ * whether more messages exist after the page's last, so a caller catching
+ * up asks again from there until it is false.
  *
- * Who may, and the limit: as {@link listMessagesBefore}.
+ * Who may, the limit and the latest sequence: as {@link listMessagesBefore}.
  */
 export const listMessagesAfter = (
   access: ChannelAccess,
@@ -558,12 +359,13 @@ export const listMessagesAfter = (
     yield* checkPageRequest(input.limit, input.after);
     yield* checkCanRead(access);
     const drizzle = drizzleOf(yield* Database);
-    const rows = yield* selectMessages(drizzle, access, gt(messages.sequence, input.after))
-      .orderBy(asc(messages.sequence))
-      .limit(input.limit + 1)
-      .pipe(Effect.mapError(toDatabaseError));
     const latestSequence = yield* readLatestSequence(drizzle, access);
-    return yield* toPage(drizzle, rows, input.limit, "ascending", latestSequence);
+    return yield* readPage(drizzle, access, {
+      filter: and(gt(messages.sequence, input.after), lte(messages.sequence, latestSequence)),
+      order: "ascending",
+      limit: input.limit,
+      latestSequence,
+    });
   }).pipe(Effect.withSpan("listMessagesAfter"));
 
 /** A channel the member is in, or a conversation in their list, with its latest sequence. */

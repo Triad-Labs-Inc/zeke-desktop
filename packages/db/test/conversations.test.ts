@@ -123,7 +123,7 @@ const makeTeam = Effect.gen(function* () {
   /** Sends `text` as `userId`. */
   const send = (userId: string, channelId: string, text: string) =>
     Effect.flatMap(accessOf(userId, channelId), (access) =>
-      sendMessage(access, { clientMessageId: crypto.randomUUID(), text }),
+      sendMessage(access, { clientMessageId: crypto.randomUUID(), text, reply: null }),
     );
   /** Every entry of the channel, as `userId` reads it, from the start. */
   const readAll = (userId: string, channelId: string) =>
@@ -1115,14 +1115,18 @@ describe("people who leave", () => {
           const group = yield* team.start(team.member, [team.otherMember, team.admin]);
           const savedId = crypto.randomUUID();
           const pairAccess = yield* team.accessOf(team.member, pair);
-          yield* sendMessage(pairAccess, { clientMessageId: savedId, text: "before" });
+          yield* sendMessage(pairAccess, { clientMessageId: savedId, text: "before", reply: null });
           yield* team.send(team.member, group, "before");
           const staleOther = yield* team.memberOf(team.otherMember);
           yield* removeWorkspaceMember(yield* team.memberOf(team.owner), team.otherMember);
 
           yield* expectFailure(team.send(team.member, pair, "after"), ConversationPersonGone);
           // A retry of a message saved before is still answered.
-          const retried = yield* sendMessage(pairAccess, { clientMessageId: savedId, text: "x" });
+          const retried = yield* sendMessage(pairAccess, {
+            clientMessageId: savedId,
+            text: "x",
+            reply: null,
+          });
           assert.strictEqual(retried.message.sequence, 1);
           assert.deepStrictEqual(sequencesOf(yield* team.readAll(team.member, pair)), [1]);
           yield* team.send(team.member, group, "after");

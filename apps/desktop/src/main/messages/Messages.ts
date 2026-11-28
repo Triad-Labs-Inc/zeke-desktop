@@ -1,10 +1,10 @@
 import {
-  ChannelNotFound,
   type Message,
   messagePageSize,
   type MessageSendOutcome,
   type MessagesViewEncoded,
   NotSignedIn,
+  type SendReplyRequest,
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
@@ -16,36 +16,38 @@ import {
   sessionNotices,
 } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
-import { isGone, type UnsentMessage } from "../cache/unsentMessages.ts";
+import {
+  beforePageStretch,
+  feedPageStretch,
+  newestPageStretch,
+  sentStretch,
+} from "../cache/messageRuns.ts";
+import type { UnsentMessage } from "../cache/unsentMessages.ts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
-import { type ChannelsCallFailure, type SendMessageFailure, ServerApi } from "../ServerApi.ts";
+import { ServerApi } from "../ServerApi.ts";
+import { makeLoadFailures } from "./loadFailures.ts";
+import {
+  forgetChannel,
+  forgetWorkspace,
+  keepLatestKnownOf,
+  raiseLatestKnown,
+  raiseLatestKnownOfWorkspace,
+} from "./latestKnown.ts";
 import {
   type CatchUpStep,
   catchUpPageSize,
-  confirmToken,
   confirmUpToDate,
   finishCatchUp,
   finishNewestLoad,
   finishOlderLoad,
   finishSavedSend,
-  finishSavedSendAfterLoad,
   followChannel,
-  forgetChannel,
-  forgetWorkspace,
-  isOnScreen,
-  keepLatestKnownOf,
-  markOffline,
-  markSending,
-  type MessagesState,
+  knownThrough,
   messagesForView,
+  type NewestPosts,
   newestLoadedIn,
-  newestLoadedSequence,
   newestPostsIn,
-  noMessages,
-  noteLatestSequence,
-  noteLatestSequences,
-  refuseToken,
   type StartedCatchUp,
   type StartedMessagesLoad,
   startCatchUp,
@@ -53,16 +55,25 @@ import {
   startOlderLoad,
 } from "./messageLists.ts";
 import {
+  confirmToken,
+  isOnScreen,
+  markOffline,
+  markSending,
+  type MessagesState,
+  noMessages,
+  refuseToken,
+} from "./messagesState.ts";
+import {
   canDeleteUnsent,
   channelsWaiting,
   classifySendFailure,
   followRefusals,
   goneNotice,
   goneRowsOf,
-  isNotSentOutOfList,
   maxUnexpectedAnswers,
   nextToSend,
   notGoneCountIn,
+  notSentListingOf,
   noTokenDoubts,
   probeChannel,
   queueFull,
@@ -76,6 +87,8 @@ import {
   unsentCountsOf,
   unsentRowsFor,
 } from "./sendQueue.ts";
+import { isThreadOpen, type OpenThreadPlace, parentExcerptOf } from "./threadLists.ts";
+import { makeThreadLoads } from "./threadLoads.ts";
 
 /**
  * The messages of the channel on screen, as the window may know them. It
@@ -219,7 +232,7 @@ const makeMessages = Effect.gen(function* () {
         current.offline.has(target.accountId) ||
         (target.token === undefined && !target.accountChecking);
       channel = messagesForView(current, {
-        unsent: unsentRowsFor(queue, target, current.sending, failedOnce, authorName),
+        rows: unsentRowsFor(queue, target, current.sending, failedOnce, authorName),
         sendQueueStatus: sendQueueStatusOf({
           offline,
           unconfirmed,
@@ -266,90 +279,25 @@ const makeMessages = Effect.gen(function* () {
 
   const isCurrentSession = (session: SignedInSession) => isCurrent(accounts, session);
 
-  /**
-   * What a failed load of `key`, sent with `token`, says is out of date: a
-   * workspace or channel that is gone for the person is taken away (its
-   * unsent messages stay queued, and are marked not sent when their send
-   * is refused), and a 401 asks for the accounts to be checked again.
-   * Returns whether the failure was one of these.
-   *
-   * A workspace or channel is taken away only while `token` is still the
-   * token the account holds, checked before anything changes: a refusal
-   * sent before a new sign-in says nothing about the newer session.
-   */
-  const repairAfter = (key: ChannelKey, token: string, failure: SendMessageFailure) =>
-    Effect.gen(function* () {
-      const session = { accountId: key.accountId, token };
-      const gone = failure instanceof WorkspaceNotFound || failure instanceof ChannelNotFound;
-      if (gone && !(yield* isCurrentSession(session))) {
-        return false;
-      }
-      if (failure instanceof WorkspaceNotFound) {
-        yield* updateState((current) => forgetWorkspace(current, key.accountId, key.workspaceId));
-        yield* channels.workspaceGone(session, key.workspaceId);
-        return true;
-      }
-      if (failure instanceof ChannelNotFound) {
-        yield* updateState((current) => forgetChannel(current, key));
-        yield* channels.channelGone(session, key.workspaceId, key.channelId);
-        return true;
-      }
-      if (failure instanceof NotSignedIn) {
-        yield* updateState((current) => refuseToken(current, token));
-        yield* checkAccountsLater;
-      }
-      return false;
-    });
-
-  /**
-   * After a failed load: logs it (`what` names the load), records the
-   * failure with `finish`, and repairs what the failure says is out of
-   * date. The view changes only if `finish` changed something (the load
-   * was still the latest of its kind).
-   *
-   * A workspace or channel found gone is acted on even for a load that is
-   * no longer the latest (the person switched channels while it was out),
-   * so the cache keeps nothing the server just refused. Only while the
-   * load's token is still the token the account holds (`repairAfter`,
-   * `Channels` and `Workspaces` check that), so a denial from before a new
-   * sign-in cannot take away access the newer session has. And a channel
-   * is not taken away when its workspace's channel list was saved since
-   * the load was sent (`channelSavesBefore`): that list may be newer than
-   * the refusal (the person was added back), and the next list load
-   * settles it either way.
-   *
-   * The trade-off of that last rule: a list the server sent before the
-   * removal, but saved after the request went out, also makes the late
-   * refusal ignored. The channel then stays in the list and the cache
-   * until the next list load, or the next answer of the latest sequences
-   * (`keepOnlyChannels`), takes it away.
-   */
-  const loadFailed = (
-    what: string,
-    load: StartedMessagesLoad,
-    channelSavesBefore: number,
-    failure: ChannelsCallFailure,
-    finish: (current: MessagesState) => MessagesState,
-  ) =>
-    Effect.gen(function* () {
-      yield* Effect.logWarning(`${what} failed: ${describeFailure(failure)}`);
-      const wasLatest = yield* modifyState((current) => {
-        const next = finish(current);
-        return [next !== current, next] as const;
-      });
-      if (wasLatest) {
-        yield* repairAfter(load, load.token, failure);
-        return;
-      }
-      // `repairAfter` checks the token.
-      const lateGone =
-        failure instanceof WorkspaceNotFound ||
-        (failure instanceof ChannelNotFound &&
-          (yield* cache.channelSaves(load.accountId, load.workspaceId)) === channelSavesBefore);
-      if (lateGone) {
-        yield* repairAfter(load, load.token, failure);
-      }
-    });
+  const { loadFailed } = makeLoadFailures({
+    modifyState,
+    cache,
+    channels,
+    isCurrentSession,
+    checkAccountsLater,
+  });
+  const threads = makeThreadLoads({
+    readState: Ref.get(state),
+    modifyState,
+    cache,
+    server,
+    loadFailed,
+    // Defined below; called only once a load got an answer.
+    answered: (accountId, token) =>
+      Effect.andThen(noteSuccess(accountId, token), serverAnswered(accountId)),
+    catchUp: () => catchUp,
+    scope,
+  });
 
   /**
    * Loads the newest page with `load`, saves it in the cache, and records
@@ -369,9 +317,11 @@ const makeMessages = Effect.gen(function* () {
         })
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {
-        yield* cache.saveMessages(load, answer.success.messages);
-        yield* updateState((current) =>
-          finishNewestLoad(current, load.load, { kind: "loaded", page: answer.success }),
+        yield* cache.saveMessages(load, newestPageStretch(answer.success));
+        yield* threads.start(
+          yield* modifyState((current) =>
+            finishNewestLoad(current, load.load, { kind: "loaded", page: answer.success }),
+          ),
         );
         yield* noteSuccess(load.accountId, load.token);
         yield* serverAnswered(load.accountId);
@@ -398,9 +348,11 @@ const makeMessages = Effect.gen(function* () {
         })
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {
-        yield* cache.saveMessages(load, answer.success.messages);
-        yield* updateState((current) =>
-          finishCatchUp(current, load.load, { kind: "loaded", page: answer.success }),
+        yield* cache.saveMessages(load, feedPageStretch(answer.success, load.after));
+        yield* threads.start(
+          yield* modifyState((current) =>
+            finishCatchUp(current, load, { kind: "loaded", page: answer.success }),
+          ),
         );
         yield* noteSuccess(load.accountId, load.token);
         yield* serverAnswered(load.accountId);
@@ -411,7 +363,7 @@ const makeMessages = Effect.gen(function* () {
         load,
         channelSavesBefore,
         answer.failure,
-        (current) => finishCatchUp(current, load.load, { kind: "failed" }),
+        (current) => finishCatchUp(current, load, { kind: "failed" }),
       );
       return false;
     });
@@ -425,41 +377,38 @@ const makeMessages = Effect.gen(function* () {
    * of, one load at a time (see `startCatchUp`), and waits for it. It
    * stops when nothing is missing, when another load is out (whoever runs
    * that one looks again after it), after a failure, and after a load that
-   * brought nothing newer (a notice ahead of what the server shows), so a
+   * took the run no further (a notice ahead of what the server shows), so a
    * server that keeps failing or disagreeing is not asked again and again:
    * the next notice, refresh or reconnect tries again.
    */
   const catchUp: Effect.Effect<void> = Effect.gen(function* () {
     let progressed = true;
     while (progressed) {
-      const newestBefore = newestLoadedSequence(yield* Ref.get(state));
+      const knownBefore = knownThrough(yield* Ref.get(state));
       const step = yield* modifyState(startCatchUp);
       if (step === undefined || !(yield* runStep(step))) {
         return;
       }
-      progressed = newestLoadedSequence(yield* Ref.get(state)) > newestBefore;
+      progressed = knownThrough(yield* Ref.get(state)) > knownBefore;
     }
   });
 
   /**
-   * Runs a step that looks for newer messages, then catches up with
-   * anything it found missing, or the live connection reported meanwhile.
+   * Runs a step that looks for newer messages, if any, then catches up
+   * with anything it found missing, or the live connection reported meanwhile.
    */
-  const runCheck = (step: CatchUpStep): Effect.Effect<void> =>
-    runStep(step).pipe(Effect.flatMap((answered) => (answered ? catchUp : Effect.void)));
+  const runCheck = (step: CatchUpStep | undefined): Effect.Effect<void> =>
+    step === undefined
+      ? Effect.void
+      : runStep(step).pipe(Effect.flatMap((answered) => (answered ? catchUp : Effect.void)));
 
   /** Looks for newer messages in the channel on screen, and waits for the answer. */
-  const checkForNewer = Effect.gen(function* () {
-    const started = yield* modifyState(startCheckForNewer);
-    if (started !== undefined) {
-      yield* runCheck(started);
-    }
-  });
+  const checkForNewer = Effect.flatMap(modifyState(startCheckForNewer), runCheck);
 
   const channelAdvanced = (key: ChannelKey, sequence: number) =>
     Effect.gen(function* () {
       // Not told to the window: the number is not in the view.
-      yield* Ref.update(state, (current) => noteLatestSequence(current, key, sequence));
+      yield* Ref.update(state, (current) => raiseLatestKnown(current, key, sequence));
       yield* catchUp;
     });
 
@@ -527,11 +476,14 @@ const makeMessages = Effect.gen(function* () {
       }
       // Not told to the window: the numbers are not in the view.
       yield* Ref.update(state, (current) =>
-        noteLatestSequences(current, session.accountId, workspaceId, sequences),
+        raiseLatestKnownOfWorkspace(current, session.accountId, workspaceId, sequences),
       );
       if (!onScreenHere) {
         return listed;
       }
+      // The server can be reached again: an open thread that did not load
+      // tries again.
+      yield* Effect.forkIn(threads.retry, scope);
       if (!sequences.some((channel) => channel.channelId === onScreen.channelId)) {
         // A channel the person only views is not in the answer.
         yield* checkForNewer;
@@ -564,7 +516,7 @@ const makeMessages = Effect.gen(function* () {
     const cached =
       onScreen !== undefined && (shown === undefined || !isSameChannel(shown, onScreen))
         ? yield* cache.newestMessages(onScreen, messagePageSize)
-        : [];
+        : undefined;
     const [started, changed] = yield* Ref.modify(state, (current) => {
       const [load, next] = followChannel(current, onScreen, cached);
       return [[load, next !== current] as const, next];
@@ -603,12 +555,14 @@ const makeMessages = Effect.gen(function* () {
 
   // The window calls this whenever it gets focus, and for Try again, so it
   // shows no notice. `startCheckForNewer` does nothing when there is no
-  // channel or no token. Every account's waiting messages try again now.
+  // channel or no token. Every account's waiting messages try again now,
+  // and so does an open thread whose last load did not work.
   const refresh = Effect.gen(function* () {
     for (const session of yield* accounts.signedInSessions) {
       yield* tryNow(session.accountId);
     }
     yield* checkForNewer;
+    yield* threads.retry;
   });
 
   const loadOlder = (accountId: string, workspaceId: string, channelId: string) =>
@@ -622,25 +576,20 @@ const makeMessages = Effect.gen(function* () {
       if (started === undefined) {
         return;
       }
-      // The cache first: its messages are one run, so they continue the
-      // list exactly when the newest of them is the one just before.
+      // The cache first, when its run holds the sequence just before.
       const cached = yield* cache.messagesBefore(started, started.before, messagePageSize);
-      const firstCached = cached[0]?.sequence;
-      if (firstCached !== undefined && cached.at(-1)?.sequence === started.before - 1) {
-        yield* updateState((current) =>
-          finishOlderLoad(current, started.load, {
-            kind: "cached",
-            messages: cached,
-            // Sequences start at 1 with no gaps.
-            hasOlder: firstCached > 1,
-          }),
+      if (cached !== undefined) {
+        yield* threads.start(
+          yield* modifyState((current) =>
+            finishOlderLoad(current, started, { kind: "cached", stretch: cached }),
+          ),
         );
         return;
       }
       const { token } = started;
       if (token === undefined) {
         // Without a token the server cannot be asked: as when it cannot be reached.
-        yield* updateState((current) => finishOlderLoad(current, started.load, { kind: "failed" }));
+        yield* modifyState((current) => finishOlderLoad(current, started, { kind: "failed" }));
         return;
       }
       const channelSavesBefore = yield* cache.channelSaves(started.accountId, workspaceId);
@@ -651,9 +600,11 @@ const makeMessages = Effect.gen(function* () {
         })
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {
-        yield* cache.saveMessages(started, answer.success.messages);
-        yield* updateState((current) =>
-          finishOlderLoad(current, started.load, { kind: "loaded", page: answer.success }),
+        yield* cache.saveMessages(started, beforePageStretch(answer.success, started.before));
+        yield* threads.start(
+          yield* modifyState((current) =>
+            finishOlderLoad(current, started, { kind: "loaded", page: answer.success }),
+          ),
         );
         yield* noteSuccess(started.accountId, token);
         return;
@@ -663,7 +614,7 @@ const makeMessages = Effect.gen(function* () {
         { ...started, token },
         channelSavesBefore,
         answer.failure,
-        (current) => finishOlderLoad(current, started.load, { kind: "failed" }),
+        (current) => finishOlderLoad(current, started, { kind: "failed" }),
       );
     });
 
@@ -695,48 +646,30 @@ const makeMessages = Effect.gen(function* () {
   /**
    * Records the server's answer to the send of `entry` with `token`: the
    * message saved. It leaves the queue in the same step that adds it to
-   * the list (`Cache.saveSentMessage`, then `addMessages` through
-   * `finishSavedSend`), so the window never sees it twice.
+   * the list (`Cache.saveMessages`, then `addMessages` through
+   * `finishSavedSend`), so the window never sees it twice. One the run
+   * cannot take is left out, here and in the cache (`joinRun`), and shown
+   * as being sent until the load that brings it answers (`SavedSendStep`).
    */
   const recordSaved = (key: ChannelKey, entry: UnsentMessage, token: string, message: Message) =>
     Effect.gen(function* () {
       const saved = { ...key, token, clientMessageId: entry.clientMessageId, message };
       // Not told to the window until the queue gave the message up too.
-      const step = yield* Ref.modify(state, (current) => {
-        const [next, updated] = finishSavedSend(current, saved);
-        return [
-          next,
-          next.kind === "shown" ? markSending(updated, entry.clientMessageId, false) : updated,
-        ] as const;
-      });
-      if (step.kind === "shown") {
-        // The message alone, saved with `saveSentMessage`: when others
-        // posted since the cached history (the person may have switched
-        // channels before this answer came), it is left out rather than
-        // replacing that history, and catching up brings it later.
-        yield* cache.saveSentMessage(key, message);
-        yield* publish;
-        if (step.reload !== undefined) {
-          yield* Effect.forkIn(runCheck({ kind: "newest", ...step.reload }), scope);
-        }
-        return;
-      }
-      // Others posted since the last load, so the message alone would
-      // replace the list: the newest page, which holds it, loads first.
-      // Meanwhile the message stays queued, shown as being sent. The page
-      // takes it out of the queue as it is saved (`Cache.saveMessages`),
-      // and `saveSentMessage` does, whatever the page brought.
-      yield* publish;
-      yield* loadNewest(step.load);
-      yield* cache.saveSentMessage(key, message);
-      yield* updateState((current) =>
-        markSending(
-          finishSavedSendAfterLoad(current, saved, step.load.load),
-          entry.clientMessageId,
-          false,
-        ),
+      const step = yield* Ref.modify(state, (current) => finishSavedSend(current, saved));
+      const leaveQueue = Effect.andThen(
+        cache.saveMessages(key, sentStretch(message)),
+        updateState((current) => markSending(current, entry.clientMessageId, false)),
       );
-      yield* catchUp;
+      switch (step.kind) {
+        case "done":
+          yield* leaveQueue;
+          yield* Effect.forkIn(runCheck(step.reload), scope);
+          return;
+        case "left-out":
+          yield* publish;
+          yield* runCheck(step.load);
+          yield* leaveQueue;
+      }
     });
 
   /**
@@ -925,6 +858,12 @@ const makeMessages = Effect.gen(function* () {
         .sendMessage(session.token, key.workspaceId, key.channelId, {
           clientMessageId,
           text: entry.text,
+          ...(entry.reply === null
+            ? {}
+            : {
+                parentMessageId: entry.reply.parentMessageId,
+                alsoInChannel: entry.reply.alsoInChannel,
+              }),
         })
         .pipe(Effect.result);
       // Whether this send was the person's Try again: only its own answer says.
@@ -1219,11 +1158,19 @@ const makeMessages = Effect.gen(function* () {
     workspaceId: string,
     channelId: string,
     text: string,
+    reply: SendReplyRequest | null,
   ): Effect.Effect<MessageSendOutcome> =>
     Effect.gen(function* () {
       yield* setNotice(null);
       const key = { accountId, workspaceId, channelId };
       if (!(yield* onScreenOrLog(key, "send a message"))) {
+        return "not-on-screen";
+      }
+      const current = yield* Ref.get(state);
+      if (reply !== null && !isThreadOpen(current, key, reply.parentMessageId)) {
+        yield* Effect.logWarning(
+          "The window sent a reply in a thread that is not open; nothing was done.",
+        );
         return "not-on-screen";
       }
       if (queueFull(yield* cache.unsentMessages(accountId), key) !== null) {
@@ -1247,6 +1194,7 @@ const makeMessages = Effect.gen(function* () {
         problem: null,
         workspaceName: names?.workspaceName ?? "",
         channelName: names?.channelName ?? "",
+        reply: reply === null ? null : { ...reply, ...parentExcerptOf(current) },
       });
       yield* tryNow(accountId, key);
       return "queued";
@@ -1261,14 +1209,14 @@ const makeMessages = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* setNotice(null);
       const key = { accountId, workspaceId, channelId };
-      // From its channel on screen, or from "Messages not sent" for a
-      // conversation out of the list (`isNotSentOutOfList`).
+      // From its channel on screen, or from "Messages not sent" where that
+      // offers Try again (`notSentListingOf`).
       const list = yield* channels.listOnScreen;
       const outOfList = (yield* cache.unsentMessages(accountId)).find(
         (candidate) =>
           candidate.clientMessageId === clientMessageId &&
           isSameChannel(candidate, key) &&
-          isNotSentOutOfList(candidate, list),
+          notSentListingOf(candidate, list)?.canTryAgain === true,
       );
       const entry =
         outOfList ?? (yield* queuedOnScreen(key, clientMessageId, "send a message again"));
@@ -1337,8 +1285,7 @@ const makeMessages = Effect.gen(function* () {
         const deletable = (yield* cache.unsentMessages(accountId))
           .filter(
             (entry) =>
-              asked.has(entry.clientMessageId) &&
-              (isGone(entry) || isNotSentOutOfList(entry, list)),
+              asked.has(entry.clientMessageId) && notSentListingOf(entry, list) !== undefined,
           )
           .map((entry) => entry.clientMessageId);
         if (deletable.length < asked.size) {
@@ -1479,6 +1426,22 @@ const makeMessages = Effect.gen(function* () {
     newestPostsIn: (key) =>
       Ref.get(state).pipe(Effect.map((current) => newestPostsIn(current, key))),
     loadOlder,
+    openThread: (accountId, workspaceId, channelId, parentMessageId) =>
+      Effect.gen(function* () {
+        yield* setNotice(null);
+        const key = { accountId, workspaceId, channelId };
+        if (yield* onScreenOrLog(key, "open a thread")) {
+          yield* threads.open(key, parentMessageId);
+        }
+      }),
+    closeThread: (accountId, workspaceId, channelId) =>
+      threads.close({ accountId, workspaceId, channelId }),
+    followOpenThread: threads.follow,
+    loadOlderReplies: (accountId, workspaceId, channelId, parentMessageId) =>
+      Effect.gen(function* () {
+        yield* setNotice(null);
+        yield* threads.loadOlder({ accountId, workspaceId, channelId }, parentMessageId);
+      }),
     send,
     retryUnsent,
     deleteUnsent,
@@ -1493,16 +1456,17 @@ export class Messages extends Context.Service<
     /** The view as it crosses IPC: the messages are stored already encoded. */
     readonly view: Effect.Effect<MessagesViewEncoded>;
     /**
-     * Looks for messages newer than the newest loaded in the channel on
-     * screen, and tries every account's waiting messages again now. It
-     * shows no notice, since the window calls it whenever it gets focus.
+     * Looks for messages newer than the run of the channel on screen, and
+     * tries every account's waiting messages, and an open thread's newest
+     * page that did not load, again now. It shows no notice, since the
+     * window calls it whenever it gets focus.
      */
     readonly refresh: Effect.Effect<void>;
     /**
      * The live connection says channel `key` has a new message: its latest
      * sequence is at least `sequence`. The number is kept for any channel,
      * so one opened later knows how far behind it is. When `key` is the
-     * channel on screen and that is past the newest loaded message, what is
+     * channel on screen and that is past the end of its run, what is
      * missing is fetched, and this waits for it; when a load is out
      * already, it only notes the number, which that load's caller then
      * catches up to. A number already reached does nothing.
@@ -1525,36 +1489,66 @@ export class Messages extends Context.Service<
       workspaceId: string,
     ): Effect.Effect<ReadonlyArray<string> | undefined>;
     /**
-     * The newest loaded message's sequence in `key` (0 when none is
+     * How far the app knows `key`, its run's `last` (0 when none is
      * loaded), or `undefined` when `key` is not the channel on screen.
      * For `Live`, which marks where someone's typing started.
      */
     newestLoadedIn(key: ChannelKey): Effect.Effect<number | undefined>;
     /**
-     * The sequence of each author's newest loaded message in `key`, by
-     * user id, or `undefined` when `key` is not the channel on screen. For
-     * `Live`, which ends the typing of someone whose message landed.
+     * Each author's newest loaded message in `key`, by text box and user
+     * id (`NewestPosts`), or `undefined` when `key` is not the channel on
+     * screen. For `Live`, which ends the typing of someone whose message
+     * landed in the box they typed in.
      */
-    newestPostsIn(key: ChannelKey): Effect.Effect<ReadonlyMap<string, number> | undefined>;
+    newestPostsIn(key: ChannelKey): Effect.Effect<NewestPosts | undefined>;
     /** Loads the page before the first loaded message, if there are older ones. */
     loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
+     * Opens the thread of `parentMessageId` beside the main list of the
+     * channel on screen, in place of any other, and loads its newest page
+     * (see `threadLists.ts`). Does nothing for a channel not on screen.
+     */
+    openThread(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      parentMessageId: string,
+    ): Effect.Effect<void>;
+    /** Closes the thread open in the channel on screen, if any. */
+    closeThread(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
+    /**
+     * Runs `follower` with where the open thread is each time a thread
+     * opens or closes (see `threadLoads.ts`).
+     */
+    followOpenThread(
+      follower: (open: OpenThreadPlace | undefined) => Effect.Effect<void>,
+    ): Effect.Effect<void>;
+    /** Loads the replies before the first loaded of the open thread `parentMessageId`, if any. */
+    loadOlderReplies(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      parentMessageId: string,
+    ): Effect.Effect<void>;
+    /**
      * Puts `text` at the end of the send queue as a new message of the
-     * channel on screen, with a new `clientMessageId` the main process
-     * makes, and starts sending it; it does not wait for the server.
-     * Returns what became of it: nothing is queued for a channel no longer
-     * on screen, or past the queue's caps (`sendQueue.ts`).
+     * channel on screen (with `reply`, a reply in the thread open there),
+     * with a new `clientMessageId` the main process makes, and starts
+     * sending it; it does not wait for the server. Returns what became of
+     * it: nothing is queued for a channel no longer on screen, a thread no
+     * longer open, or past the queue's caps (`sendQueue.ts`).
      */
     send(
       accountId: string,
       workspaceId: string,
       channelId: string,
       text: string,
+      reply: SendReplyRequest | null,
     ): Effect.Effect<MessageSendOutcome>;
     /**
      * Try again: sends the not-sent message `clientMessageId` of the channel on
-     * screen, or of a conversation out of the list on screen ("Messages not
-     * sent", `isNotSentOutOfList`), again, with its own text and id, so it is
+     * screen, or one "Messages not sent" offers to try again
+     * (`notSentListingOf`), again, with its own text and id, so it is
      * saved at most once. Does nothing for a message that is not queued
      * there, or not refused.
      */
@@ -1580,9 +1574,7 @@ export class Messages extends Context.Service<
     /**
      * Delete in "Messages not sent": takes the account's messages
      * `clientMessageIds` out of the queue for good, only those it lists
-     * (not sent because their channel or workspace is gone, `isGone`, or
-     * refused in a conversation out of the list on screen,
-     * `isNotSentOutOfList`), and only for an account that is not signed
+     * (`notSentListingOf`), and only for an account that is not signed
      * out. Others are left alone.
      */
     deleteGone(accountId: string, clientMessageIds: ReadonlyArray<string>): Effect.Effect<void>;

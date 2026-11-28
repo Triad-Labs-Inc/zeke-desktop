@@ -4,12 +4,15 @@ import {
   formatCharacterCount,
   InvalidWorkspaceRequest,
   messageMaxLength,
+  MessageNotFound,
   NotSignedIn,
+  ReplyNotAllowed,
   type SendQueueStatus,
   type QueueFullView,
   type GoneUnsentView,
   type UnsentCount,
   type UnsentMessageView,
+  type UnsentRepliesCount,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
@@ -193,7 +196,10 @@ export type SendFailureOutcome =
  * Every `ServerApi.sendMessage` failure, classified: the one place that
  * decides, by the failure alone. A one-to-one whose other person left has
  * its own refusal (`ConversationPersonGone`); a `WorkspaceActionNotAllowed`
- * is a channel the person must join to post in.
+ * is a channel the person must join to post in; a reply whose parent the
+ * server does not find has its own (`MessageNotFound`), which says
+ * nothing of the channel or the workspace, and so does a reply to a
+ * message that cannot have a thread (`ReplyNotAllowed`).
  */
 export const classifySendFailure = (failure: SendMessageFailure): SendFailureOutcome => {
   if (failure instanceof ServerUnreachable) {
@@ -211,6 +217,12 @@ export const classifySendFailure = (failure: SendMessageFailure): SendFailureOut
   }
   if (failure instanceof ConversationPersonGone) {
     return { kind: "refused", problem: "person-left", gone: undefined };
+  }
+  if (failure instanceof MessageNotFound) {
+    return { kind: "refused", problem: "thread-gone", gone: undefined };
+  }
+  if (failure instanceof ReplyNotAllowed) {
+    return { kind: "refused", problem: "cannot-reply", gone: undefined };
   }
   if (failure instanceof InvalidWorkspaceRequest) {
     return { kind: "refused", problem: "invalid", gone: undefined };
@@ -292,6 +304,8 @@ export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
   "was-gone": "You were not in this channel when Zeke tried to send it.",
   "not-done": "Zeke could not send it.",
   "person-left": "This person is no longer in the workspace.",
+  "thread-gone": "The message this replies to is not in this channel.",
+  "cannot-reply": "This message can't be replied to.",
 };
 
 /** Why `entry` was not sent, on its row: as `problemSentences`, in a conversation's words. */
@@ -344,12 +358,25 @@ export const canDeleteUnsent = (
   entry.status === "not-sent" ||
   (failed.has(entry.clientMessageId) && !sending.has(entry.clientMessageId));
 
+/** A queued reply's thread as the window gets it; `null` for a message of the channel. */
+const replyView = (entry: UnsentMessage) =>
+  entry.reply === null
+    ? null
+    : {
+        parentMessageId: entry.reply.parentMessageId,
+        parentExcerpt: entry.reply.parentExcerpt,
+        parentExcerptCut: entry.reply.parentExcerptCut,
+        alsoInChannel: entry.reply.alsoInChannel,
+      };
+
 /**
- * The rows of the channel `key`'s unsent messages, in the order written,
- * as the window gets them. A gone message is left out: it shows only in
- * "Messages not sent" ({@link goneRowsOf}), even while its channel is on
- * screen again only to be viewed. `failed` holds the ids of the messages
- * a try of which failed this run ({@link canDeleteUnsent}).
+ * The rows of the channel `key`'s unsent messages, replies included, in
+ * the order written, as the window gets them. A gone message is left out:
+ * it shows only in "Messages not sent" ({@link goneRowsOf}), even while
+ * its channel is on screen again only to be viewed. `failed` holds the
+ * ids of the messages a try of which failed this run
+ * ({@link canDeleteUnsent}). `messagesForView` splits them between the
+ * main list ({@link showsInMainList}) and the threads.
  */
 export const unsentRowsFor = (
   queue: ReadonlyArray<UnsentMessage>,
@@ -372,7 +399,33 @@ export const unsentRowsFor = (
       problem: entry.status === "not-sent" ? problemSentenceFor(entry) : null,
       canDelete: canDeleteUnsent(entry, sending, failed),
       authorName,
+      reply: replyView(entry),
     }));
+
+/** Whether an unsent message's row shows in the main list: all but the plain replies. */
+export const showsInMainList = (row: UnsentMessageView) =>
+  row.reply === null || row.reply.alsoInChannel;
+
+/** How many unsent replies each thread of `rows` holds, in the order of its first one. */
+export const unsentRepliesCountsOf = (
+  rows: ReadonlyArray<UnsentMessageView>,
+): ReadonlyArray<UnsentRepliesCount> => {
+  const counts = new Map<string, { parentMessageId: string; waiting: number; notSent: number }>();
+  for (const row of rows) {
+    if (row.reply === null) {
+      continue;
+    }
+    const { parentMessageId } = row.reply;
+    const count = counts.get(parentMessageId) ?? { parentMessageId, waiting: 0, notSent: 0 };
+    if (row.status === "not-sent") {
+      count.notSent += 1;
+    } else {
+      count.waiting += 1;
+    }
+    counts.set(parentMessageId, count);
+  }
+  return [...counts.values()];
+};
 
 /**
  * Whether the account of the channel on screen can send now (see
@@ -450,12 +503,50 @@ export const isNotSentOutOfList = (entry: UnsentMessage, list: ListOnScreen | un
   entry.workspaceId === list.workspaceId &&
   !list.channelIds.includes(entry.channelId);
 
+/** Whether the "Messages not sent" dialog says why a message it lists was not sent, and offers Try again. */
+export interface NotSentListing {
+  readonly saysWhy: boolean;
+  readonly canTryAgain: boolean;
+}
+
 /**
- * The messages of the accounts `shown` names that no channel on screen
- * can show, for the "Messages not sent" dialog, in the order written:
- * those whose channel or workspace is gone for the person (`isGone`), and
- * those refused in a conversation out of the list on screen
- * ({@link isNotSentOutOfList}), which say why and may be tried again.
+ * Whether the "Messages not sent" dialog lists `entry`, and how: the one
+ * rule for what the dialog shows and what its Delete and Try again may
+ * act on (`Messages.deleteGone`, `Messages.retryUnsent`). `undefined`
+ * for a message only its channel shows. It lists:
+ *
+ * - a message whose channel or workspace is gone for the person
+ *   (`isGone`), with Delete only;
+ * - a reply refused because its thread cannot be replied to, by the
+ *   reason the answer gave (`thread-gone`, `cannot-reply`): the panel of
+ *   a thread that is not found may be nowhere on screen, and the main
+ *   list never shows a plain reply. It says why, with Delete only, since
+ *   sending it again would be refused again;
+ * - a message refused in a conversation out of the list on screen
+ *   ({@link isNotSentOutOfList}), which says why and may be tried again.
+ */
+export const notSentListingOf = (
+  entry: UnsentMessage,
+  list: ListOnScreen | undefined,
+): NotSentListing | undefined => {
+  if (isGone(entry)) {
+    return { saysWhy: false, canTryAgain: false };
+  }
+  if (
+    entry.status === "not-sent" &&
+    (entry.problem === "thread-gone" || entry.problem === "cannot-reply")
+  ) {
+    return { saysWhy: true, canTryAgain: false };
+  }
+  if (isNotSentOutOfList(entry, list)) {
+    return { saysWhy: true, canTryAgain: true };
+  }
+  return undefined;
+};
+
+/**
+ * The messages of the accounts `shown` names that the "Messages not sent"
+ * dialog lists ({@link notSentListingOf}), in the order written.
  */
 export const goneRowsOf = (
   queue: ReadonlyArray<UnsentMessage>,
@@ -463,11 +554,8 @@ export const goneRowsOf = (
   list: ListOnScreen | undefined,
 ): ReadonlyArray<GoneUnsentView> =>
   queue.flatMap((entry) => {
-    if (!shown.has(entry.accountId)) {
-      return [];
-    }
-    const outOfList = isNotSentOutOfList(entry, list);
-    if (!outOfList && !isGone(entry)) {
+    const listing = notSentListingOf(entry, list);
+    if (!shown.has(entry.accountId) || listing === undefined) {
       return [];
     }
     return [
@@ -479,8 +567,9 @@ export const goneRowsOf = (
         channelName: entry.channelName,
         clientMessageId: entry.clientMessageId,
         text: entry.text,
-        problem: outOfList ? problemSentenceFor(entry) : null,
-        canTryAgain: outOfList,
+        problem: listing.saysWhy ? problemSentenceFor(entry) : null,
+        canTryAgain: listing.canTryAgain,
+        reply: replyView(entry),
       },
     ];
   });

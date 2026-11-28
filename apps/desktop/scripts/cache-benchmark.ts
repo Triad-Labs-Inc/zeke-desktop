@@ -8,8 +8,10 @@
  * 1,000,000) spread over `--channels` channels (default 1,000) in
  * workspaces of 100 channels each, plus one more workspace with a single
  * channel of `--huge` messages in one run (default 1,000,000; 0 leaves it
- * out), then times each operation the app runs, and deletes the folder.
- * Not run in CI: building the file takes a few minutes.
+ * out), plus one channel of `--replies` messages (default 100,000) whose
+ * newest rows are mostly replies in a few long threads, then times each
+ * operation the app runs, and deletes the folder. Not run in CI: building
+ * the file takes a few minutes.
  *
  * It writes through the same code the app uses, a page at a time, so the
  * build time is itself a measure of saving pages.
@@ -20,7 +22,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
-import type { ChannelView, Message } from "@zeke/shared";
+import type { ChannelView, Message, ThreadPage } from "@zeke/shared";
 import { messageMaxLength } from "@zeke/shared/messageText";
 import { maxUnsentPerAccount } from "@zeke/shared/unsentMessages";
 import { droppedChunkSize, openCacheDatabase } from "../src/main/cache/cacheDatabase.ts";
@@ -30,6 +32,13 @@ import {
   moveToDeletion,
   prepareCacheFile,
 } from "../src/main/cache/cacheFiles.ts";
+import {
+  beforePageStretch,
+  feedPageStretch,
+  type MessageStretch,
+  newestPageStretch,
+  threadPageClaim,
+} from "../src/main/cache/messageRuns.ts";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
 
 const { values } = parseArgs({
@@ -37,6 +46,7 @@ const { values } = parseArgs({
     messages: { type: "string", default: "1000000" },
     channels: { type: "string", default: "1000" },
     huge: { type: "string", default: "1000000" },
+    replies: { type: "string", default: "100000" },
   },
 });
 
@@ -53,6 +63,7 @@ const wholeNumber = (name: string, value: string, minimum: number) => {
 const totalMessages = wholeNumber("messages", values.messages, 1);
 const channelCount = wholeNumber("channels", values.channels, 1);
 const hugeCount = wholeNumber("huge", values.huge, 0);
+const repliesCount = wholeNumber("replies", values.replies, 0);
 if (channelCount > totalMessages) {
   console.error("--channels must not be more than --messages.");
   process.exit(1);
@@ -87,10 +98,24 @@ const messageOf = (channelId: string, sequence: number): Message => ({
   text: textFor(sequence),
   createdAt: DateTime.makeUnsafe(1_780_000_000_000 + sequence * 1000),
   event: null,
+  thread: null,
+  reply: null,
 });
 
 const pageOf = (channelId: string, first: number, count: number) =>
   Array.from({ length: count }, (_, index) => messageOf(channelId, first + index));
+
+/** Messages `first` to `first + count - 1` as a feed page holds them, every one. */
+const stretchOf = (channelId: string, first: number, count: number): MessageStretch =>
+  feedPageStretch(
+    {
+      _tag: "MessagePage",
+      messages: pageOf(channelId, first, count),
+      latestSequence: 0,
+      hasMore: false,
+    },
+    first - 1,
+  );
 
 const channelOf = (id: string, name: string, isGeneral: boolean): ChannelView => ({
   id,
@@ -179,7 +204,7 @@ try {
       database.saveMessages(
         workspaceId,
         channelId,
-        pageOf(channelId, first, Math.min(pageSize, perChannel - first + 1)),
+        stretchOf(channelId, first, Math.min(pageSize, perChannel - first + 1)),
       );
     }
   }
@@ -197,7 +222,7 @@ try {
       database.saveMessages(
         hugeWorkspaceId,
         hugeChannelId,
-        pageOf(hugeChannelId, first, Math.min(pageSize, hugeCount - first + 1)),
+        stretchOf(hugeChannelId, first, Math.min(pageSize, hugeCount - first + 1)),
       );
       if (first > hugeCount - 100 * pageSize) {
         lastPages.push(performance.now() - start);
@@ -248,12 +273,16 @@ try {
     const channelId = channelIdOf(channel);
     const after = newestSaved.get(channel) ?? perChannel;
     newestSaved.set(channel, after + 50);
-    database.saveMessages(workspaceOfChannel(channel), channelId, pageOf(channelId, after + 1, 50));
+    database.saveMessages(
+      workspaceOfChannel(channel),
+      channelId,
+      stretchOf(channelId, after + 1, 50),
+    );
   });
   record("save a page that overlaps the run (100, all known)", 100, (run) => {
     const channel = randomChannel(run);
     const channelId = channelIdOf(channel);
-    database.saveMessages(workspaceOfChannel(channel), channelId, pageOf(channelId, 101, 100));
+    database.saveMessages(workspaceOfChannel(channel), channelId, stretchOf(channelId, 101, 100));
   });
 
   if (hugeCount > 0) {
@@ -273,7 +302,7 @@ try {
       database.saveMessages(
         hugeWorkspaceId,
         hugeChannelId,
-        pageOf(hugeChannelId, hugeNewest + 1, 50),
+        stretchOf(hugeChannelId, hugeNewest + 1, 50),
       );
       hugeNewest += 50;
     });
@@ -281,7 +310,7 @@ try {
       database.saveMessages(
         hugeWorkspaceId,
         hugeChannelId,
-        pageOf(hugeChannelId, 1 + run * 100, 100),
+        stretchOf(hugeChannelId, 1 + run * 100, 100),
       ),
     );
     // The statement the two indexed lookups replaced, through a second
@@ -299,6 +328,159 @@ try {
     raw.close();
   }
 
+  if (repliesCount > 0) {
+    // A channel whose first thousand messages are written messages, and
+    // whose newest ones are replies in five long threads, one in fifty of
+    // them also sent to the channel: the newest page of its main list
+    // lies far back among the replies.
+    const threadsWorkspaceId = workspaceIdOf(workspaceCount + 1);
+    const threadsChannelId = idOf(4, 0);
+    database.replaceWorkspaces([
+      ...database.workspaces(),
+      { id: threadsWorkspaceId, name: "Threads", role: "member" },
+    ]);
+    database.replaceChannels(threadsWorkspaceId, [channelOf(threadsChannelId, "threads", true)]);
+    const parentCount = Math.min(1000, repliesCount);
+    const parents = Array.from({ length: parentCount }, (_, index) =>
+      messageOf(threadsChannelId, index + 1),
+    );
+    const threadParents = parents.slice(-5);
+    const counts = new Map<string, number>();
+    const replyOf = (sequence: number): Message => {
+      const parent = threadParents[sequence % threadParents.length] ?? parents[0]!;
+      const replyCount = (counts.get(parent.id) ?? 0) + 1;
+      counts.set(parent.id, replyCount);
+      const base = messageOf(threadsChannelId, sequence);
+      return {
+        ...base,
+        reply: {
+          parentMessageId: parent.id,
+          parentSequence: parent.sequence,
+          parentExcerpt: parent.text.slice(0, 80),
+          parentExcerptCut: parent.text.length > 80,
+          alsoInChannel: sequence % 50 === 0,
+          thread: { replyCount, lastReplyAt: base.createdAt, lastReplySequence: sequence },
+        },
+      };
+    };
+    const all = [
+      ...parents,
+      ...Array.from({ length: repliesCount - parentCount }, (_, index) =>
+        replyOf(parentCount + 1 + index),
+      ),
+    ];
+    console.log(
+      `Building one channel of ${repliesCount.toLocaleString("en")} messages, mostly replies…`,
+    );
+    for (let first = 0; first < all.length; first += pageSize) {
+      const messages = all.slice(first, first + pageSize);
+      database.saveMessages(
+        threadsWorkspaceId,
+        threadsChannelId,
+        feedPageStretch(
+          { _tag: "MessagePage", messages, latestSequence: 0, hasMore: false },
+          first,
+        ),
+      );
+    }
+    const latest = all.length;
+    const longest = threadParents[0]!;
+    const repliesOfLongest = all.filter((entry) => entry.reply?.parentMessageId === longest.id);
+    record("replies channel: read the newest main-list page (50), past the replies", 200, () =>
+      database.newestMessages(threadsWorkspaceId, threadsChannelId, 50),
+    );
+    record("replies channel: read an older main-list page (50)", 200, (run) =>
+      database.messagesBefore(threadsWorkspaceId, threadsChannelId, parentCount - run, 50),
+    );
+    // The thread was never opened: knowing it from the start takes a page
+    // that reaches back to the parent.
+    const threadPage = (replies: ReadonlyArray<Message>, hasMore: boolean): ThreadPage => ({
+      _tag: "ThreadPage",
+      parent: longest,
+      replies,
+      latestSequence: latest,
+      hasMore,
+    });
+    record("replies channel: save a thread's newest page (50)", 20, () =>
+      database.saveThreadPage(threadsWorkspaceId, threadsChannelId, {
+        parent: longest,
+        replies: repliesOfLongest.slice(-50),
+        claim: threadPageClaim(threadPage(repliesOfLongest.slice(-50), true), undefined),
+      }),
+    );
+    // Then its older pages, one after the other, as scrolling up the
+    // panel loads them, back to the parent.
+    const olderPages: Array<number> = [];
+    for (let end = repliesOfLongest.length - 50; end > 0; end -= 50) {
+      const replies = repliesOfLongest.slice(Math.max(0, end - 50), end);
+      const before = repliesOfLongest[end]?.sequence ?? latest;
+      olderPages.push(
+        ...time(1, () =>
+          database.saveThreadPage(threadsWorkspaceId, threadsChannelId, {
+            parent: longest,
+            replies,
+            claim: threadPageClaim(threadPage(replies, end > 50), before),
+          }),
+        ),
+      );
+    }
+    report("replies channel: save a thread's older page (50), back to the parent", olderPages);
+    record("replies channel: read a thread's newest replies (50)", 200, () =>
+      database.threadPage(threadsWorkspaceId, threadsChannelId, longest, undefined, 50),
+    );
+    record("replies channel: read a thread's older replies (50, mid-thread)", 200, (run) =>
+      database.threadPage(
+        threadsWorkspaceId,
+        threadsChannelId,
+        longest,
+        repliesOfLongest[Math.floor(repliesOfLongest.length / 2) - run]?.sequence ?? latest,
+        50,
+      ),
+    );
+    let newest = latest;
+    record("replies channel: save a feed page of 100 replies (summaries forward)", 50, () => {
+      const messages = Array.from({ length: 100 }, (_, index) => replyOf(newest + 1 + index));
+      database.saveMessages(
+        threadsWorkspaceId,
+        threadsChannelId,
+        feedPageStretch(
+          { _tag: "MessagePage", messages, latestSequence: 0, hasMore: false },
+          newest,
+        ),
+      );
+      newest += 100;
+    });
+    record("replies channel: save a newest page that ends where the run ends (50)", 50, () => {
+      const page = database.newestMessages(threadsWorkspaceId, threadsChannelId, 50);
+      database.saveMessages(
+        threadsWorkspaceId,
+        threadsChannelId,
+        newestPageStretch({
+          _tag: "MessagePage",
+          messages: page?.messages ?? [],
+          latestSequence: newest,
+          hasMore: true,
+        }),
+      );
+    });
+    record("replies channel: save an older main-list page (50)", 50, (run) => {
+      const before = parentCount - run * 10;
+      database.saveMessages(
+        threadsWorkspaceId,
+        threadsChannelId,
+        beforePageStretch(
+          {
+            _tag: "MessagePage",
+            messages: parents.slice(Math.max(0, before - 51), before - 1),
+            latestSequence: newest,
+            hasMore: true,
+          },
+          before,
+        ),
+      );
+    });
+  }
+
   // The send queue at its cap for one account (`@zeke/shared/unsentMessages`), with texts of
   // the longest length: the worst the main process can wait on.
   const queueSize = maxUnsentPerAccount;
@@ -313,6 +495,15 @@ try {
     problem: null,
     workspaceName: "benchmark",
     channelName: "benchmark",
+    reply:
+      index % 2 === 0
+        ? null
+        : {
+            parentMessageId: idOf(8, index),
+            parentExcerpt: "x",
+            parentExcerptCut: false,
+            alsoInChannel: false,
+          },
   });
   record(
     `queue: add a message (${messageMaxLength.toLocaleString("en")} characters)`,
@@ -342,7 +533,7 @@ try {
       database.saveMessages(
         workspaceOfChannel(channel),
         channelId,
-        pageOf(channelId, perChannel * 10, 50),
+        stretchOf(channelId, perChannel * 10, 50),
       );
     },
   );

@@ -78,7 +78,7 @@ const makeTeam = Effect.gen(function* () {
     clientMessageId: string = crypto.randomUUID(),
   ) =>
     Effect.flatMap(accessOf(userId, channelId), (access) =>
-      sendMessage(access, { clientMessageId, text }),
+      sendMessage(access, { clientMessageId, text, reply: null }),
     );
   /** Every message of the channel, as `userId` reads it, from the start. */
   const readAll = (userId: string, channelId: string) =>
@@ -157,6 +157,8 @@ describe("sendMessage", () => {
               text: "hello",
               createdAt: null,
               event: null,
+              thread: null,
+              reply: null,
             },
           );
           assert.instanceOf(first.message.createdAt, Date);
@@ -223,6 +225,7 @@ describe("sendMessage", () => {
               sendMessage(access, {
                 clientMessageId: crypto.randomUUID(),
                 text: `${access.userId} ${index}`,
+                reply: null,
               }),
             ),
           );
@@ -318,7 +321,7 @@ describe("sending the same clientMessageId again", () => {
           const clientMessageId = crypto.randomUUID();
           const results = yield* Effect.all(
             Array.from({ length: 10 }, () =>
-              sendMessage(access, { clientMessageId, text: "once" }),
+              sendMessage(access, { clientMessageId, text: "once", reply: null }),
             ),
             { concurrency: "unbounded" },
           );
@@ -391,7 +394,11 @@ describe("who may post and read", () => {
           const page = yield* listMessagesBefore(onlySees, { before: undefined, limit: 50 });
           assert.deepStrictEqual(sequencesOf(page), [1]);
           const refused = yield* Effect.flip(
-            sendMessage(onlySees, { clientMessageId: crypto.randomUUID(), text: "hi" }),
+            sendMessage(onlySees, {
+              clientMessageId: crypto.randomUUID(),
+              text: "hi",
+              reply: null,
+            }),
           );
           assert.instanceOf(refused, WorkspaceRoleNotAllowed);
 
@@ -400,6 +407,7 @@ describe("who may post and read", () => {
           const sent = yield* sendMessage(onlySees, {
             clientMessageId: crypto.randomUUID(),
             text: "joined",
+            reply: null,
           });
           assert.strictEqual(sent.message.sequence, 2);
         }),
@@ -419,7 +427,11 @@ describe("who may post and read", () => {
           yield* addChannelMember(creator, team.admin);
           yield* addChannelMember(yield* team.accessOf(team.admin, secret), team.guest);
           const send = (access: Effect.Success<ReturnType<typeof team.accessOf>>) =>
-            sendMessage(access, { clientMessageId: crypto.randomUUID(), text: "late" });
+            sendMessage(access, {
+              clientMessageId: crypto.randomUUID(),
+              text: "late",
+              reply: null,
+            });
 
           // Each access is read while it still works, then the rows change.
           const removedFromChannel = yield* team.accessOf(team.otherMember, secret);
@@ -552,7 +564,7 @@ describe("listMessagesBefore and listMessagesAfter", () => {
           yield* expectDefect(listMessagesBefore(access, { before: 1.5, limit: 10 }), "before");
           yield* expectDefect(listMessagesAfter(access, { after: Number.NaN, limit: 10 }), "after");
           yield* expectDefect(
-            sendMessage(access, { clientMessageId: "not-a-uuid", text: "hi" }),
+            sendMessage(access, { clientMessageId: "not-a-uuid", text: "hi", reply: null }),
             "clientMessageId",
           );
           yield* listMessagesBefore(access, { before: undefined, limit: 100 });
@@ -669,6 +681,7 @@ describe("another workspace", () => {
           const hers = yield* sendMessage(gracesAccess, {
             clientMessageId: crypto.randomUUID(),
             text: "hers",
+            reply: null,
           });
           assert.strictEqual(hers.message.sequence, 1);
           const page = yield* listMessagesAfter(gracesAccess, { after: 0, limit: 100 });

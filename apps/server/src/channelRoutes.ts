@@ -43,7 +43,8 @@ import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
  * - `POST channels/<channelId>/members` with `{ "userId": … }` and
  *   `DELETE channels/<channelId>/members/<userId>`: answer the
  *   `ChannelMemberList` after the change.
- * - `GET` and `POST channels/<channelId>/messages`, and
+ * - `GET` and `POST channels/<channelId>/messages`,
+ *   `GET channels/<channelId>/messages/<messageId>/replies` and
  *   `GET channel-sequences`: the message routes, in `messageRoutes.ts`.
  *
  * Every route that names a channel checks in this order: sign-in,
@@ -202,7 +203,11 @@ export const routeChannels = (
   workspaceId: string,
   segments: ReadonlyArray<string>,
 ) => {
-  const [collection, rawChannelId, item, rawUserId, ...rest] = segments;
+  const [collection, rawChannelId, item, ...itemPath] = segments;
+  if (collection === "channels" && rawChannelId !== undefined && item === "messages") {
+    return routeMessages(method, workspaceId, decodeSegment(rawChannelId), itemPath);
+  }
+  const [rawUserId, ...rest] = itemPath;
   if (rest.length > 0) {
     return undefined;
   }
@@ -230,9 +235,6 @@ export const routeChannels = (
     return method === "POST"
       ? answerFailures(joinOrLeaveChannel(workspaceId, channelId, item))
       : undefined;
-  }
-  if (item === "messages" && rawUserId === undefined) {
-    return routeMessages(method, workspaceId, channelId);
   }
   if (item === "members") {
     if (rawUserId === undefined) {

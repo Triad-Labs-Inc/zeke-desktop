@@ -6,11 +6,13 @@ import {
 } from "@zeke/shared";
 import {
   admitTyping,
+  isTypingMessage,
   type MessageLimiter,
   messageText,
   readClientMessage,
   stateChangeIntervalMilliseconds,
   typingForwardIntervalMilliseconds,
+  typingNotice,
 } from "../src/live/clientMessages.ts";
 
 /** How a room reads an app's raw messages and limits their rate (`clientMessages.ts`). */
@@ -103,12 +105,13 @@ describe("typing", () => {
     assert.isTrue(again.verdict.kind === "receive" && !again.verdict.typingAllowed);
     // Another channel has its own interval.
     assert.isTrue(
-      admitTyping(again.limiter, { channelId: secret, typing: true }, now + 600).allowed,
+      admitTyping(again.limiter, { _tag: "Typing", channelId: secret, typing: true }, now + 600)
+        .allowed,
     );
     assert.isTrue(
       admitTyping(
         again.limiter,
-        { channelId: general, typing: true },
+        { _tag: "Typing", channelId: general, typing: true },
         now + typingForwardIntervalMilliseconds,
       ).allowed,
     );
@@ -122,7 +125,7 @@ describe("typing", () => {
       const isTyping = index % 2 === 0;
       const admitted = admitTyping(
         limiter,
-        { channelId: general, typing: isTyping },
+        { _tag: "Typing", channelId: general, typing: isTyping },
         now + index * 100,
       );
       limiter = admitted.limiter;
@@ -132,19 +135,26 @@ describe("typing", () => {
     assert.deepStrictEqual(forwarded, ["true", "false"]);
     const later = admitTyping(
       limiter,
-      { channelId: general, typing: true },
+      { _tag: "Typing", channelId: general, typing: true },
       now + typingForwardIntervalMilliseconds,
     );
     assert.isTrue(later.allowed);
   });
 
   it("forwards typing:false only after a forwarded typing:true", () => {
-    assert.isFalse(admitTyping(fresh, { channelId: general, typing: false }, now).allowed);
-    const started = admitTyping(fresh, { channelId: general, typing: true }, now);
-    const stopped = admitTyping(started.limiter, { channelId: general, typing: false }, now + 10);
+    assert.isFalse(
+      admitTyping(fresh, { _tag: "Typing", channelId: general, typing: false }, now).allowed,
+    );
+    const started = admitTyping(fresh, { _tag: "Typing", channelId: general, typing: true }, now);
+    const stopped = admitTyping(
+      started.limiter,
+      { _tag: "Typing", channelId: general, typing: false },
+      now + 10,
+    );
     assert.isTrue(stopped.allowed);
     assert.isFalse(
-      admitTyping(stopped.limiter, { channelId: general, typing: false }, now + 20).allowed,
+      admitTyping(stopped.limiter, { _tag: "Typing", channelId: general, typing: false }, now + 20)
+        .allowed,
     );
   });
 
@@ -153,14 +163,111 @@ describe("typing", () => {
     for (let index = 0; index < 30; index += 1) {
       limiter = admitTyping(
         limiter,
-        { channelId: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`, typing: true },
+        {
+          _tag: "Typing",
+          channelId: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+          typing: true,
+        },
         now,
       ).limiter;
     }
     assert.strictEqual(limiter.typing.size, 30);
     const muchLater = admitTyping(
       limiter,
-      { channelId: general, typing: true },
+      { _tag: "Typing", channelId: general, typing: true },
+      now + liveTypingExpirySeconds * 1000,
+    );
+    assert.strictEqual(muchLater.limiter.typing.size, 1);
+  });
+});
+
+const parent = "00000000-0000-4000-8000-0000000000a1";
+const otherParent = "00000000-0000-4000-8000-0000000000a2";
+const threadTyping = (parentMessageId: string, typing: boolean) =>
+  ({ _tag: "ThreadTyping", channelId: general, parentMessageId, typing }) as const;
+const channelTyping = (typing: boolean) =>
+  ({ _tag: "Typing", channelId: general, typing }) as const;
+
+describe("typing in a thread", () => {
+  it("is read as a typing message of its own kind, with no text field", () => {
+    const read = readClientMessage(
+      undefined,
+      writeLiveClientMessage(threadTyping(parent, true)),
+      now,
+    );
+    assert.deepStrictEqual(read.verdict, {
+      kind: "receive",
+      message: threadTyping(parent, true),
+      typingAllowed: true,
+    });
+    assert.deepStrictEqual(typingNotice(threadTyping(parent, true), "ada"), {
+      _tag: "ThreadTyping",
+      channelId: general,
+      parentMessageId: parent,
+      userId: "ada",
+      typing: true,
+    });
+    // A field the app adds never reaches the notice.
+    const withText = readClientMessage(
+      undefined,
+      JSON.stringify({ ...threadTyping(parent, true), text: "secret draft" }),
+      now,
+    );
+    assert.isTrue(withText.verdict.kind === "receive");
+    if (withText.verdict.kind === "receive" && isTypingMessage(withText.verdict.message)) {
+      assert.notProperty(typingNotice(withText.verdict.message, "ada"), "text");
+    }
+  });
+
+  it("is throttled per thread, apart from the channel and from another thread", () => {
+    let limiter = readClientMessage(undefined, raw, now).limiter;
+    const admit = (message: Parameters<typeof admitTyping>[1], at: number) => {
+      const admitted = admitTyping(limiter, message, at);
+      limiter = admitted.limiter;
+      return admitted.allowed;
+    };
+    assert.isTrue(admit(threadTyping(parent, true), now + 10));
+    assert.isFalse(admit(threadTyping(parent, true), now + 500));
+    assert.isTrue(admit(threadTyping(otherParent, true), now + 600));
+    // The channel's own typing was forwarded at `now`: still held back by its own interval.
+    assert.isFalse(admit(channelTyping(true), now + 700));
+    assert.isTrue(admit(channelTyping(true), now + typingForwardIntervalMilliseconds));
+    assert.isTrue(admit(threadTyping(parent, true), now + 10 + typingForwardIntervalMilliseconds));
+  });
+
+  it("forwards typing:false only after a forwarded typing:true in that thread", () => {
+    const fresh: MessageLimiter = {
+      windowStartedAt: now,
+      messagesInWindow: 0,
+      typing: new Map(),
+      presenceTakenAt: Number.NEGATIVE_INFINITY,
+      viewingTakenAt: Number.NEGATIVE_INFINITY,
+    };
+    assert.isFalse(admitTyping(fresh, threadTyping(parent, false), now).allowed);
+    // The channel's true does not let the thread's false through, nor the other way round.
+    const inChannel = admitTyping(fresh, channelTyping(true), now);
+    assert.isFalse(admitTyping(inChannel.limiter, threadTyping(parent, false), now).allowed);
+    const started = admitTyping(fresh, threadTyping(parent, true), now);
+    assert.isFalse(admitTyping(started.limiter, threadTyping(otherParent, false), now).allowed);
+    assert.isFalse(admitTyping(started.limiter, channelTyping(false), now + 1).allowed);
+    const stopped = admitTyping(started.limiter, threadTyping(parent, false), now + 10);
+    assert.isTrue(stopped.allowed);
+    assert.isFalse(admitTyping(stopped.limiter, threadTyping(parent, false), now + 20).allowed);
+  });
+
+  it("is forgotten like channel typing, so the map stays small", () => {
+    let limiter = readClientMessage(undefined, raw, now).limiter;
+    for (let index = 0; index < 30; index += 1) {
+      limiter = admitTyping(
+        limiter,
+        threadTyping(`00000000-0000-4000-8000-${String(index).padStart(12, "0")}`, true),
+        now,
+      ).limiter;
+    }
+    assert.strictEqual(limiter.typing.size, 31);
+    const muchLater = admitTyping(
+      limiter,
+      threadTyping(parent, true),
       now + liveTypingExpirySeconds * 1000,
     );
     assert.strictEqual(muchLater.limiter.typing.size, 1);

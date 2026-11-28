@@ -1,6 +1,7 @@
 import {
   type LiveChannelMessage,
   type LiveNotice,
+  type LiveThreadTypingNotice,
   type LiveTypingNotice,
   type LiveView,
   liveTypingExpirySeconds,
@@ -83,7 +84,8 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   rail shows every workspace), and, for the selected workspace,
  *   `Members.refreshQuietly`, `Channels.refreshPeopleQuietly` and
  *   `Channels.refresh` (a person of a conversation left or came back).
- * - `Hello`, `Presence` and `Typing` are kept here, for the window.
+ * - `Hello`, `Presence`, `Typing` and `ThreadTyping` are kept here, for
+ *   the window: typing in a thread apart from typing in the channel.
  *
  * A burst of notices starts at most one more load of each (`coalesced.ts`).
  *
@@ -377,7 +379,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         }));
       });
 
-    const typingNotice = (running: RunningConnection, notice: LiveTypingNotice) =>
+    const typingNotice = (
+      running: RunningConnection,
+      notice: LiveTypingNotice | LiveThreadTypingNotice,
+    ) =>
       Effect.gen(function* () {
         // An account id is the person's Better Auth user id, the id the
         // room names people by: this is the person typing on another of
@@ -385,11 +390,17 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         if (notice.userId === running.accountId) {
           return;
         }
-        const timerKey = `${running.key} ${notice.channelId} ${notice.userId}`;
+        const place = {
+          channelId: notice.channelId,
+          parentMessageId: Predicate.isTagged(notice, "ThreadTyping")
+            ? notice.parentMessageId
+            : null,
+        };
+        const timerKey = `${running.key} ${notice.channelId} ${place.parentMessageId ?? ""} ${notice.userId}`;
         if (!notice.typing) {
           yield* updateConnection(running, (connection) => ({
             ...connection,
-            typing: stopTyping(connection.typing, notice.channelId, notice.userId),
+            typing: stopTyping(connection.typing, place, notice.userId),
           }));
           yield* FiberMap.remove(typingTimers, timerKey);
           return;
@@ -401,7 +412,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
           Number.POSITIVE_INFINITY;
         yield* updateConnection(running, (connection) => ({
           ...connection,
-          typing: startTyping(connection.typing, notice.channelId, notice.userId, now, since),
+          typing: startTyping(connection.typing, place, notice.userId, now, since),
         }));
         // Each new `typing: true` replaces the timer, so it ends after the last one.
         yield* FiberMap.run(
@@ -469,7 +480,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
           }));
           return;
         }
-        if (Predicate.isTagged(notice, "Typing")) {
+        if (Predicate.isTagged(notice, "Typing") || Predicate.isTagged(notice, "ThreadTyping")) {
           yield* typingNotice(running, notice);
           return;
         }
@@ -669,14 +680,15 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
 
     yield* workspaces.follow(reconcile);
     yield* channels.follow(channelsChanged);
+    yield* messages.followOpenThread(ownSignals.openThreadChanged);
     yield* reconcile;
 
     return Live.of({
       view,
       refresh,
       reportUse: ownSignals.reportUse,
-      reportTyping: (accountId, workspaceId, channelId, typing) =>
-        ownSignals.reportTyping({ accountId, workspaceId, channelId }, typing),
+      reportTyping: (accountId, workspaceId, channelId, parentMessageId, typing) =>
+        ownSignals.reportTyping({ accountId, workspaceId, channelId }, parentMessageId, typing),
     });
   });
 
@@ -697,7 +709,8 @@ export class Live extends Context.Service<
      */
     readonly reportUse: Effect.Effect<void>;
     /**
-     * The person is typing in the channel on screen (`typing`), or emptied
+     * The person is typing in the channel on screen (`typing`), in its own
+     * text box or, with `parentMessageId`, in that thread's; or emptied
      * the box or sent the message. The room hears `typing: true` at most
      * once every `liveTypingRepeatSeconds`, and `typing: false` once.
      */
@@ -705,6 +718,7 @@ export class Live extends Context.Service<
       accountId: string,
       workspaceId: string,
       channelId: string,
+      parentMessageId: string | null,
       typing: boolean,
     ): Effect.Effect<void>;
   }

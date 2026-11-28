@@ -1,5 +1,6 @@
 import { Option, Schema } from "effect";
 import { ChannelId } from "./Channels.ts";
+import { MessageId } from "./Messages.ts";
 import { workspacePath } from "./Workspaces.ts";
 
 /**
@@ -259,6 +260,24 @@ export const LiveTypingNotice = Schema.TaggedStruct("Typing", {
 
 export type LiveTypingNotice = typeof LiveTypingNotice.Type;
 
+/**
+ * Someone started or stopped typing a reply in the thread of message
+ * `parentMessageId` in a channel the person is in. It reaches exactly the
+ * people {@link LiveTypingNotice} would, under the same timings. The room
+ * does not know messages, so the id is only what the typist's app named:
+ * show it only for the thread on screen. A kind of its own, so an app that
+ * does not know threads ignores it rather than showing it as typing in
+ * the channel.
+ */
+export const LiveThreadTypingNotice = Schema.TaggedStruct("ThreadTyping", {
+  channelId: ChannelId,
+  parentMessageId: MessageId,
+  userId: Schema.String,
+  typing: Schema.Boolean,
+});
+
+export type LiveThreadTypingNotice = typeof LiveThreadTypingNotice.Type;
+
 /** Every notice the room sends to an app, as JSON text. */
 export const LiveNotice = Schema.Union([
   LiveHello,
@@ -267,6 +286,7 @@ export const LiveNotice = Schema.Union([
   LiveMembersChanged,
   LivePresenceNotice,
   LiveTypingNotice,
+  LiveThreadTypingNotice,
 ]);
 
 export type LiveNotice = typeof LiveNotice.Type;
@@ -333,8 +353,28 @@ export const LiveTyping = Schema.TaggedStruct("Typing", {
 
 export type LiveTyping = typeof LiveTyping.Type;
 
+/**
+ * The person is typing a reply in the thread of message `parentMessageId`
+ * in a channel, or stopped. The room forwards it as it forwards
+ * {@link LiveTyping}, throttled apart for each thread, and it counts
+ * toward {@link liveClientMessageLimit} the same way.
+ */
+export const LiveThreadTyping = Schema.TaggedStruct("ThreadTyping", {
+  channelId: ChannelId,
+  parentMessageId: MessageId,
+  typing: Schema.Boolean,
+});
+
+export type LiveThreadTyping = typeof LiveThreadTyping.Type;
+
 /** Every message an app may send to the room, as JSON text. */
-export const LiveClientMessage = Schema.Union([LiveActive, LiveAway, LiveViewing, LiveTyping]);
+export const LiveClientMessage = Schema.Union([
+  LiveActive,
+  LiveAway,
+  LiveViewing,
+  LiveTyping,
+  LiveThreadTyping,
+]);
 
 export type LiveClientMessage = typeof LiveClientMessage.Type;
 

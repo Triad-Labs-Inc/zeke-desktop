@@ -4,6 +4,8 @@ import {
   ConversationPersonGone,
   InvalidWorkspaceRequest,
   MemberNotFound,
+  MessageNotFound,
+  ReplyNotAllowed,
   NotSignedIn,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
@@ -18,6 +20,7 @@ import {
   followRefusals,
   goneNotice,
   goneRowsOf,
+  notSentListingOf,
   nextToSend,
   notGoneCountIn,
   noTokenDoubts,
@@ -25,6 +28,8 @@ import {
   problemSentences,
   queueFull,
   refusedOnSend,
+  showsInMainList,
+  unsentRepliesCountsOf,
   recentSuccessWindow,
   sendQueueStatusOf,
   sendRetryPause,
@@ -56,6 +61,7 @@ const unsent = (
   problem: null,
   workspaceName: "Analytical Engine",
   channelName: channelId,
+  reply: null,
   ...extra,
 });
 
@@ -79,6 +85,16 @@ describe("classifySendFailure", () => {
       "a 403",
       new WorkspaceActionNotAllowed({ message: "" }),
       { kind: "refused", problem: "not-in-channel", gone: undefined },
+    ],
+    [
+      "a 404 for a reply whose parent the server does not find, which says nothing of the channel",
+      new MessageNotFound({ message: "" }),
+      { kind: "refused", problem: "thread-gone", gone: undefined },
+    ],
+    [
+      "a 403 for a reply to a message that cannot have a thread",
+      new ReplyNotAllowed({ message: "" }),
+      { kind: "refused", problem: "cannot-reply", gone: undefined },
     ],
     [
       "a 403 for a one-to-one whose other person left",
@@ -453,5 +469,83 @@ describe("the channel's send status", () => {
     expect(status(false, false, true)).toBe("reading");
     expect(status(true, false, true)).toBe("offline");
     expect(status(true, true, true)).toBe("unconfirmed");
+  });
+});
+
+/** What makes an unsent message a reply in the thread of `parentMessageId`. */
+const thread = (parentMessageId: string, alsoInChannel = false) => ({
+  reply: { parentMessageId, parentExcerpt: "The question", parentExcerptCut: false, alsoInChannel },
+});
+
+describe("unsent replies", () => {
+  it("show in the main list only when also sent there, and count per thread", () => {
+    const queue = [
+      unsent(1),
+      unsent(2, "general", thread("p-1")),
+      unsent(3, "general", { ...thread("p-1", true), status: "not-sent", problem: "thread-gone" }),
+      unsent(4, "general", thread("p-2")),
+    ];
+    const rows = unsentRowsFor(
+      queue,
+      key("general"),
+      new Set([unsent(4).clientMessageId]),
+      new Set(),
+      "Ada",
+    );
+    expect(rows.filter(showsInMainList).map((row) => row.clientMessageId)).toEqual([
+      "id-general-1",
+      "id-general-3",
+    ]);
+    expect(rows[1]?.reply).toEqual({
+      parentMessageId: "p-1",
+      parentExcerpt: "The question",
+      parentExcerptCut: false,
+      alsoInChannel: false,
+    });
+    expect(rows[2]?.problem).toBe(problemSentences["thread-gone"]);
+    expect(unsentRepliesCountsOf(rows)).toEqual([
+      { parentMessageId: "p-1", waiting: 1, notSent: 1 },
+      { parentMessageId: "p-2", waiting: 1, notSent: 0 },
+    ]);
+  });
+
+  it("show in Messages not sent when their thread cannot be replied to, by the reason alone", () => {
+    const refused = [
+      unsent(1, "general", { ...thread("p-1"), ...notSent("thread-gone") }),
+      unsent(2, "general", { ...thread("p-2", true), ...notSent("cannot-reply") }),
+      // Refused for another reason: its thread's panel and line show it.
+      unsent(3, "general", { ...thread("p-3"), ...notSent("not-done") }),
+      // Waiting: not refused at all.
+      unsent(4, "general", thread("p-1")),
+    ];
+    expect(
+      goneRowsOf(refused, new Set(["ada"]), undefined).map((row) => [
+        row.clientMessageId,
+        row.problem,
+        row.canTryAgain,
+      ]),
+    ).toEqual([
+      ["id-general-1", problemSentences["thread-gone"], false],
+      ["id-general-2", problemSentences["cannot-reply"], false],
+    ]);
+    // The rule the dialog's actions ask is the same.
+    expect(refused.map((entry) => notSentListingOf(entry, undefined))).toEqual([
+      { saysWhy: true, canTryAgain: false },
+      { saysWhy: true, canTryAgain: false },
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("go in the order written with the channel's messages, and count toward its cap", () => {
+    const queue = [unsent(1, "general", thread("p-1")), unsent(2)];
+    expect(nextToSend(queue, key("general"), new Set())?.clientMessageId).toBe("id-general-1");
+    const full = Array.from({ length: maxUnsentPerChannel }, (_, index) =>
+      unsent(index, "general", index % 2 === 0 ? thread("p-1") : {}),
+    );
+    expect(queueFull(full, key("general"))).toEqual({
+      scope: "channel",
+      count: maxUnsentPerChannel,
+    });
   });
 });

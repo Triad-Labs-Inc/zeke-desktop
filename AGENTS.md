@@ -99,17 +99,26 @@ A pnpm workspace run by Turborepo.
   selection, `src/main/members` the people and invite links of the selected
   workspace, `src/main/channels` its channels and the remembered channel,
   `src/main/messages` the messages of the channel on screen and sending
-  them (`sendQueue.ts`, the rules of sending),
+  them (`sendQueue.ts`, the rules of sending; `messagesState.ts` the
+  state's shape; `messageLists.ts` the main
+  list; `openThread.ts`, `threadLists.ts` and `threadLoads.ts` the open
+  thread; `messageViews.ts` messages as the window gets them;
+  `latestKnown.ts` how far each channel has got; `loadFailures.ts` what a
+  failed call says is gone),
   `src/main/live` the live connections (`LiveSocket.ts` is the only code
   that touches `WebSocket`), `src/main/cache` the local cache (the only
   code that imports `node:sqlite`; a lint rule enforces it; it imports
-  from no feature folder, so `messageRuns.ts`, the rule of runs it shares
-  with the messages, and `unsentMessages.ts`, the send queue, live
-  there; `queueKeeper.ts` holds the queue in memory, `queueFiles.ts`
-  reduces an account's files to it), `src/main/invites` joining with an
-  invite.
+  from no feature folder, so `messageRuns.ts`, the rule of runs and of a
+  thread's knowledge it shares with the messages, and `unsentMessages.ts`,
+  the send queue, live there; `queueKeeper.ts` holds the queue in memory,
+  `queueFiles.ts` reduces an account's files to it, `unsentRows.ts` reads
+  its rows; `cacheMigrations.ts`
+  holds the layouts, `cacheMessages.ts` the statements on message rows,
+  `cacheSql.ts` what every statement module shares, `pendingRemovals.ts`
+  the removals not done yet), `src/main/invites` joining with an invite.
   What they share sits directly in `src/main`: `ServerApi.ts`, the server
-  calls; `channelKey.ts`, the key of a channel through an account;
+  calls, and `serverRefusals.ts`, what it reads of our server's refusals;
+  `channelKey.ts`, the key of a channel through an account;
   `appLinks.ts`, which receives the app's links from the operating system,
   and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
   file only this user can read; `appPage.ts`, which page and frame may call
@@ -122,7 +131,11 @@ A pnpm workspace run by Turborepo.
   cache benchmark (see Commands).
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
-  from them. See "The window's components and tokens" below.
+  from them. See "The window's components and tokens" below. The messages
+  are `message-list.tsx` (the main list), `thread-panel.tsx` (the open
+  thread) and `message-rows.tsx`, the rows both draw;
+  `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
+  words about threads.
 - `docker-compose.yml`: the local Postgres, on `127.0.0.1:54320`.
 - `apps/server`: the Cloudflare Worker. `src/Server.ts` declares it for the
   Stack; tests call its handlers without Cloudflare. `src/Auth.ts` is the
@@ -439,17 +452,48 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   `canReadChannel` and `canPostInChannel`: someone who sees a public
   channel without being in it reads it, and a post gets 403
   `WorkspaceActionNotAllowed`. Every operation in
-  `packages/db/src/messages.ts` takes a `ChannelAccess`.
-- A send always writes a `text` entry; other fields in its body are
-  ignored. Only `addConversationPeople` writes a history line.
+  `packages/db/src/messages.ts` and `threads.ts` takes a `ChannelAccess`;
+  `messageRows.ts` is how a row reads as a message, for both.
+- A send always writes a `text` entry; besides its text, only
+  `parentMessageId` and `alsoInChannel` in its body count, and other
+  fields are ignored. Only `addConversationPeople` writes a history line.
 - A send locks the sender's member row, then the channel row, and gives
   out the next sequence under that lock, in the insert's transaction
   (`sendMessage` in `packages/db/src/messages.ts` says why). The
-  `clientMessageId` makes a send happen once.
+  `clientMessageId` makes a send happen once, and that check comes first:
+  a retry gets the saved message whatever parent or flag it names.
+- A reply is a `messages` row with a parent, one level deep, sent by the
+  same `sendMessage`. Its parent's summary (`reply_count`,
+  `last_reply_*`) is stored and written in the reply's transaction under
+  the channel lock (`countReply`); never update it outside that lock.
+  Every reply read carries its parent's summary through one join.
+- A parent that is not a message of this channel (another channel's,
+  another workspace's, none, and for the thread route a reply or a
+  history line too) is one 404 `MessageNotFound` with one body
+  (`messageNotFound` in `Messages.ts`). Never tell them apart. A reply
+  to a reply or a history line is 403 `ReplyNotAllowed`, checked after
+  the "join first" 403 for someone only viewing the channel.
+- The newest and `before` pages hold main-list rows only (no plain
+  replies), through the partial index `messages_main_list_idx`: every
+  such query must repeat its condition through `isMainListRow` in
+  `schema.ts`, or Postgres cannot use it. The `after` page holds every
+  row. A page chooses its rows from `messages` alone, bounded there, and
+  joins authors and parents to those rows only (`selectMessages` in
+  `messageRows.ts`), so the limit applies before the joins whatever
+  Postgres guesses about them.
+- Each page reads the channel's latest sequence first, then the rows at
+  or below it, so the newest page's `latestSequence` is exact (the
+  desktop app takes it as known up to there). Do not read it after the
+  rows.
 - Length counts UTF-16 code units, as the window does (`messageText.ts`).
 - The send route takes a 64 KiB body, every other route 4 KiB (`messageRoutes.ts`).
 - Never log message text; `apps/server/test/messages.test.ts` checks the
   captured logs.
+- Deleting a message runs the parent foreign key's cascade, one query
+  per row, which scans the whole channel when Postgres' statistics are
+  older than the channel: an operation that deletes many messages must
+  plan for it (the tests' clean-up, `deleteWorkspacesOfUserForTests`,
+  runs `analyze messages` first). No shipped operation deletes them.
 
 ### Conversations on the server
 
@@ -499,6 +543,19 @@ conversation functions in `workspacePermissions.ts`. The traps:
   403 `ConversationPersonGone`; the other rule refusals are 403
   `WorkspaceActionNotAllowed` with a sentence that never says who shares
   which channel.
+- A shared history is copied with its threads in one statement
+  (`historyCopy.ts`): rows get new ids, so each copied reply's parent
+  must be the copy of its parent, never a row of the original; the
+  composite parent foreign key `(parent_message_id, channel_id)` refuses
+  one that is not. A copy's id is a name made from the new conversation's
+  id and the original's (`copyIdOf`), so the statement needs no join of
+  the copies to themselves, which Postgres runs as a nested loop over the
+  whole history when it guesses the conversation small. The copy limit
+  counts replies.
+- A reply is an entry like any other: it brings a hidden conversation
+  back and moves it up the list. It can never be a conversation's first
+  entry (its parent is there before it), so the first-entry path ignores
+  it.
 
 ### Live delivery on the server
 
@@ -566,10 +623,16 @@ touching either side.
   it knew. A guest is told `hidden`, never `offline`.
 - A note keeps a person's conversations (`conversationIds`, only those
   they opened or that have an entry) apart from their channels
-  (`channelIds`). Messages, typing and list changes route on both;
+  (`channelIds`). Messages, typing (in the channel and in its threads)
+  and list changes route on both;
   presence on `channelIds` only, so sharing a conversation never lets a
   guest hear more presence. A stored note without `conversationIds`
   decodes as none.
+- Typing in a thread is a kind of its own (`ThreadTyping`), so an app
+  that does not know it ignores it. The room cannot check the message id:
+  it forwards it exactly as `Typing`, to the same people, throttled per
+  connection and per channel and thread (`typingKey` in
+  `clientMessages.ts`), so it never holds back the channel's typing.
 - `Active`, `Away` and `Viewing` fan out or write attachments, so the room
   takes at most one of each kind per connection per
   `liveStateChangeIntervalSeconds` and ignores the rest
@@ -778,7 +841,7 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
 - The window shows the two apart: every list of channels in it goes
   through `ordinaryChannels` (`renderer/lib/conversations.ts`), and words
   about either through `placeName` there. A history line is drawn by
-  `HistoryLine` in `message-list.tsx`, never as a person's message, and
+  `HistoryLine` in `message-rows.tsx`, never as a person's message, and
   breaks message grouping (`messageGroups.ts`). The window offers
   "Message" only for people in `candidates`; the server still decides.
 
@@ -790,8 +853,26 @@ token, actions that name the channel, late answers dropped, a failed load
 kept as "unreachable", and a 401 handed to `Accounts`. The traps, each
 explained in the file named:
 
-- Messages from the server enter the state only through `addMessages`;
-  feed a new source through it (`messageLists.ts`).
+- Messages from the server enter the state only through `addMessages`,
+  as a stretch with the span it covers; feed a new source through it
+  (`messageLists.ts`). It feeds the open thread in the same step; a page
+  of a thread enters through `threadAfterPage` (`openThread.ts`). Every
+  function that records a load's answer returns the open thread's load
+  to start with the state (an answer can leave it `stale`), and
+  `Messages` starts it where it starts the other loads (`threads.start`).
+- A run is a span within which the app holds every main-list message
+  (all but the plain replies), stored, not read off the messages: the
+  main list has gaps, and the run's `last` can be past its last message.
+  Only a stretch that holds replies (a feed page, a send's answer)
+  extends `last`; the newest page or a `before` page that reaches past it
+  replaces the run (`joinRun` in `messageRuns.ts`). "How far the app
+  knows" is the run's `last` (`knownThrough`), never the last message's
+  sequence; a reload after a send looks after `last` (a feed page) so it
+  never drops the history. A send's answer never replaces or starts a
+  run, in the state as in the cache (`joinRun`): one the run cannot take
+  (there is none yet, or it would leave a gap) is left out, stays shown
+  as being sent, and the load after it brings it (the newest page when
+  there is no run).
 - A channel opens with its cached newest page, then asks for what came
   after it (`startCheckForNewer`); so does the window's focus. Between
   those, `channelAdvanced` is the one way in for what the live connection
@@ -799,6 +880,20 @@ explained in the file named:
   channel's latest sequence in one request. Catching up pages forward with
   the `after` route, one load at a time, and loads the newest page instead
   when more than `maxCatchUpDistance` is missing (`messageLists.ts`).
+- A thread's knowledge is `[knownFrom, run.last]`, decided the same in
+  the state and the cache by `knowledgeAfterThreadPage`: a page that
+  ends before the run's end joins only what is known, else it is
+  ignored and the thread asks again (`stale`). For the open thread,
+  every feed page that joins the run is known from where it read, with
+  or without a reply of it, so a page read while the channel moved on
+  still joins; the cache sets it only for the threads whose replies a
+  page carries. A run replaced forgets it. A thread's summary moves only forward (a larger
+  `lastReplySequence`), from any reply read, and a run replaced keeps the
+  newer summary of a parent the old run held too (`withSummariesKeptFrom`,
+  `keepNewerSummaries`): never take a summary because it arrived later.
+  A thread page whose latest sequence is past the run's end starts the
+  catch-up, and an open thread that did not load tries again when the
+  live connection opens or passes a check.
 - From send until saved, the main process owns a message's text and
   makes its `clientMessageId`; the window never gives one. Try again,
   `retryUnsentMessage`, is the only way to send a message that was not
@@ -806,11 +901,23 @@ explained in the file named:
   (`sendQueue.ts`). See "Sending offline in the desktop app".
 - A link opens only if `safeLinkUrl` allows it, asked in the window and
   again in the main process (`messageLinks.ts`).
-- Never log a message's text or a link; `test/Messages.test.ts` checks
-  the captured logs.
+- Never log a message's text, a parent's excerpt or a link;
+  `test/Messages.test.ts` and `test/Threads.test.ts` check the captured
+  logs.
 - Message text reaches the page only through `MessageText`, never as
-  HTML; rows are `memo` components of plain values, with no virtual list
-  (`message-list.tsx`).
+  HTML, and a parent's excerpt only as a text node (`withExcerpt` in
+  `renderer/lib/threads.ts`); rows are `memo` components of plain values,
+  with no virtual list (`message-rows.tsx`). Whether an excerpt was cut
+  is a field (`parentExcerptCut`), decided by `excerptOf` in
+  `messageText.ts`, which cuts as Postgres' `left()` does; never guess it
+  from the excerpt's length.
+- The window keeps no state about the open thread: the panel draws
+  `channel.thread` and is keyed by it, so the checkbox and the text box
+  start afresh per thread, and a view about another channel shows none.
+  The main list and the panel draw the same rows (`message-rows.tsx`);
+  what differs is passed in (`RowThread`, `noThread`), never a check of
+  which list a row is in. A thread's text box is `MessageComposer` with
+  `reply`, its draft kept apart (`draftKeyOf`).
 - A history line ("Ada added Linus") is a message with `event` set and
   empty text, with a sequence of its own: it enters through
   `addMessages` like any other. Copied history keeps each
@@ -867,14 +974,25 @@ account with an explicit state). The traps that cross files:
 - A queued message keeps a conversation's title after a mark in its
   channel name (`rememberedConversationName`), only to name a place that
   is gone. Why a send was refused comes from the answer's tag alone
-  (`classifySendFailure`): `ConversationPersonGone` is `person-left`.
+  (`classifySendFailure`): `ConversationPersonGone` is `person-left`,
+  `MessageNotFound` is `thread-gone` (the reply's parent, never the
+  channel or the workspace), `ReplyNotAllowed` is `cannot-reply`. A reply
+  refused for either reason shows in "Messages not sent" with Delete,
+  since its thread's panel may be nowhere on screen; what that dialog
+  lists, and what its Delete and Try again may act on, is one rule
+  (`notSentListingOf` in `sendQueue.ts`). A thread's panel shows its
+  unsent replies whatever the thread's status.
+- A reply is a queued message with `reply` (its parent, the parent's
+  excerpt, "also send to"), in the same queue, order, caps and statuses
+  as the channel's messages; it is queued only while its thread is open,
+  but sends, and is tried again, with the thread closed.
 - The queue is the person's own writing and outlives a lost token: a
   401, a token for someone else, a token that cannot be decrypted, an
   unreadable accounts file and Linux's one-run sign-ins delete the server
   copies only (`reduceToQueue`); the queue waits on the disk for the same
   account's next sign-in. Only the person deletes it: Delete (in the
-  channel, or "Messages not sent" for a channel that is gone or a
-  conversation out of the list), leaving a
+  channel, or "Messages not sent" for a channel that is gone, a
+  conversation out of the list or a reply its thread refused), leaving a
   channel or workspace, signing out, Remove. Leaving, signing out and
   Remove warn with the view's `unsentCounts`.
 - No recovery path deletes a file whose queue can be read, and none
@@ -926,7 +1044,17 @@ traps:
   finds a dead socket by the missing `pong`, not by waiting for `close`.
 - Presence and typing are dropped whenever the socket is down, and a
   person the room says is `hidden` is forgotten: no dot rather than a
-  stale or a leaking one. Typing is never stored or logged.
+  stale or a leaking one. Typing is never stored or logged. Typing in a
+  thread (`ThreadTyping`) is kept by its place (`TypingPlace`) apart
+  from the channel's, and the view lists it per thread; its parent id is
+  only what the typist's app named, so the window shows it only for the
+  thread it has open (`threadTypers`), in that panel's line, and the
+  channel's line shows `userIds` alone. Everything that ends typing names
+  the text box: a message ends its author's typing only in the box it was
+  written in (`newestPostsIn`; a reply also sent to the main list was
+  written in its thread), a `typing: false` from one box never stops the
+  other's, and a thread that closes stops the person's typing in it
+  (`Messages.followOpenThread`).
 - Names for the typing line come from the window's views
   (`renderer/lib/typing.ts`); the main process sends user ids, and an
   account id is the person's user id.
@@ -988,16 +1116,33 @@ Each file's header has the details; the traps:
   nor is what a saved workspace or channel list leaves out (noted as
   pending before the save): `Cache` keeps it pending in memory for the run, reads leave out what it
   names, and every call and a backoff timer try it again; whichever call
-  does it starts the deletion of the runs it dropped. A truncation of
+  does it starts the deletion of the runs it dropped. The pending
+  records are `pendingRemovals.ts`'s own: `Cache` notes and ends them
+  only through its named operations, which hold the rules of a newer list
+  cancelling a removal. A truncation of
   the write-ahead log that a reader held up (`busy = 1`), or that waits
   for a deletion a passing failure stopped, waits the same way. Nothing pending survives a restart (`PendingRemovals` says why).
-- A send's answer never replaces a channel's cached history
-  (`saveSentMessage`): alone it would leave a gap, so it waits for the
-  next catch-up.
+- A send's answer never replaces or starts a channel's cached run
+  (`joinRun`): alone it would leave a gap, or stand for history that is
+  not there, so it waits for the next load. A thread page takes the replies it shows saved out of
+  the queue in the same write, as `saveMessages` does.
 - A conversation is a `channels` row whose `conversation` column holds
   its people as JSON, and a history line keeps its `event` as JSON
   (layout 4); a value that does not read back makes the file unusable,
   as any other.
+- A run's span is on its channel row (`run_first`, `run_last`, layout
+  5); reads stay inside it, and a stretch writes only its rows inside the
+  span it claims. A run's gaps are legitimate, so a row deleted behind the
+  cache's back is no longer found. Replies are rows of the run; a
+  thread's knowledge is `thread_known_from` on its parent's row, so it
+  lives only while the parent is in the run. A thread page whose parent
+  is older than the span keeps the parent and its replies in the run all
+  the same, outside the span, so the thread opens offline and goes with
+  the run; every main-list read is bounded by the span, so the main list
+  never shows them. Every main-list read
+  repeats `messages_main_list_idx`'s `WHERE` word for word
+  (`mainListRow` in `cacheMessages.ts`), or SQLite walks the replies;
+  `test/cacheMessages.test.ts` checks each plan.
 - Every statement runs on the main process and must stay small and
   indexed: no aggregate over a run (`min()` with `max()` walks all of it;
   read each end with `ORDER BY ... LIMIT 1`). Check it with
@@ -1169,6 +1314,20 @@ waiting and starting again, and the whole flow against `pnpm alchemy dev`
 in a real Electron window are for a maintainer to confirm on a Mac. So
 are the cost of `fullfsync` on a Mac's disk and a queued message
 surviving a power cut: tests prove only that the settings are applied.
+
+The desktop side of threads (the run spans, the open thread and its
+loads, replies in the send queue, layout 5 of the cache and its
+migration, thread typing in `Live`, and the IPC calls) has run only with
+the fake server, fakes for Electron and real SQLite files under Node,
+and its screens ("Reply in thread", the line under a message, the mark
+on a reply, the panel and its text box) only in jsdom: the panel's width
+beside the list at a narrow window, hover and focus showing "Reply in
+thread", scrolling in the panel, and the dark theme are for a
+maintainer to confirm on a Mac. The thread pages and replies against
+the real server under `pnpm alchemy dev`, and the whole flow in a real
+Electron window, are for a maintainer to confirm, and so is the
+one-time migration of a large cache file to layout 5 (it builds two
+indexes over every message, which the benchmark does not time).
 
 `Messages` has run only with a fake server and fakes for Electron: the
 messages against a real server in a real Electron window, and links

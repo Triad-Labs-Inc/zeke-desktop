@@ -1,0 +1,148 @@
+import type { MessagesStatus, MessageViewEncoded, OlderMessagesStatus } from "@zeke/shared";
+import { type ChannelKey, isSameChannel } from "../channelKey.ts";
+import type { ChannelOnScreen } from "../channels/channelLists.ts";
+import type { SequenceSpan } from "../cache/messageRuns.ts";
+import type { LatestKnown } from "./latestKnown.ts";
+import type { OpenThread } from "./openThread.ts";
+
+/**
+ * The shape of the messages' state, which `Messages` keeps in one `Ref`,
+ * and the small rules every part of it uses: whether a channel is the one
+ * on screen, the tokens refused, and the sends out. The rules of the main
+ * list are in `messageLists.ts`, those of the open thread in
+ * `threadLists.ts` and `openThread.ts`, those of the latest sequences in
+ * `latestKnown.ts`. Plain values and pure functions.
+ */
+
+/** The messages of the channel on screen. */
+export interface ChannelMessages {
+  /** The channel the messages are for, and the token they are loaded with. */
+  readonly target: ChannelOnScreen;
+  readonly status: MessagesStatus;
+  /**
+   * The loaded main-list messages of `run`, oldest first, each already as
+   * the window gets it (see `messageViews.ts`).
+   */
+  readonly messages: ReadonlyArray<MessageViewEncoded>;
+  /**
+   * The span of the run the messages are of (see `messageLists.ts`);
+   * `undefined` until one is loaded.
+   */
+  readonly run: SequenceSpan | undefined;
+  /** Whether older messages exist before the first one loaded. */
+  readonly hasOlder: boolean;
+  readonly olderStatus: OlderMessagesStatus;
+  /** The number of the newest page's load still out, if any. */
+  readonly load: number | undefined;
+  /** The number of the older page's load still out, if any. */
+  readonly olderLoad: number | undefined;
+  /** The number of the catch-up load still out, if any. */
+  readonly catchUp: number | undefined;
+}
+
+export interface MessagesState {
+  /** `undefined` when no channel is on screen. */
+  readonly channel: ChannelMessages | undefined;
+  /**
+   * The thread open beside the main list, in the channel on screen; it
+   * closes when the channel changes (see `openThread.ts`).
+   */
+  readonly thread: OpenThread | undefined;
+  /** The number of the last load of any kind, to number the next one. */
+  readonly lastLoad: number;
+  /** The `clientMessageId` of each unsent message whose send is out. */
+  readonly sending: ReadonlySet<string>;
+  /** The accounts whose last send could not reach the server, until one gets an answer. */
+  readonly offline: ReadonlySet<string>;
+  /**
+   * Each channel's latest sequence as far as the app has heard. Ahead of
+   * the run's `last`, it is what `startCatchUp` loads up to. It forgets
+   * the channels found gone.
+   */
+  readonly latestKnown: LatestKnown;
+  /**
+   * The tokens the server answered 401 for, which `followChannel` does not
+   * load with and `Messages` does not send with by itself, each until the
+   * server answers it again or `Accounts` confirms it (`confirmToken`).
+   */
+  readonly refusedTokens: ReadonlySet<string>;
+  readonly notice: string | null;
+}
+
+export const noMessages: MessagesState = {
+  channel: undefined,
+  thread: undefined,
+  lastLoad: 0,
+  sending: new Set(),
+  offline: new Set(),
+  latestKnown: new Map(),
+  refusedTokens: new Set(),
+  notice: null,
+};
+
+/** The server answered 401 for `token`: `followChannel` stops loading with it. */
+export const refuseToken = (state: MessagesState, token: string): MessagesState =>
+  state.refusedTokens.has(token)
+    ? state
+    : { ...state, refusedTokens: new Set(state.refusedTokens).add(token) };
+
+/**
+ * `token` works again: `Accounts` confirmed it with the server after a 401
+ * for it, or the server answered a load with it. It may be used again by
+ * itself. The very same state for a token that is not refused.
+ */
+export const confirmToken = (state: MessagesState, token: string | undefined): MessagesState => {
+  if (token === undefined || !state.refusedTokens.has(token)) {
+    return state;
+  }
+  const refusedTokens = new Set(state.refusedTokens);
+  refusedTokens.delete(token);
+  return { ...state, refusedTokens };
+};
+
+/** Whether `key` is the channel on screen, whatever token it is loaded with. */
+export const isOnScreen = (state: MessagesState, key: ChannelKey) =>
+  state.channel !== undefined && isSameChannel(state.channel.target, key);
+
+/**
+ * Whether `key` is still the channel on screen, loaded with `token`: an
+ * action's follow-up applies only then.
+ */
+export const isTarget = (state: MessagesState, key: ChannelKey, token: string) =>
+  isOnScreen(state, key) && state.channel?.target.token === token;
+
+/** The state with `clientMessageId`'s send out (`sending`), or no longer out. */
+export const markSending = (
+  state: MessagesState,
+  clientMessageId: string,
+  sending: boolean,
+): MessagesState => {
+  if (state.sending.has(clientMessageId) === sending) {
+    return state;
+  }
+  const next = new Set(state.sending);
+  if (sending) {
+    next.add(clientMessageId);
+  } else {
+    next.delete(clientMessageId);
+  }
+  return { ...state, sending: next };
+};
+
+/** The state with `accountId` counted as offline for sending, or no longer. */
+export const markOffline = (
+  state: MessagesState,
+  accountId: string,
+  offline: boolean,
+): MessagesState => {
+  if (state.offline.has(accountId) === offline) {
+    return state;
+  }
+  const next = new Set(state.offline);
+  if (offline) {
+    next.add(accountId);
+  } else {
+    next.delete(accountId);
+  }
+  return { ...state, offline: next };
+};

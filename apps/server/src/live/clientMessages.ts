@@ -1,5 +1,9 @@
 import {
   type LiveClientMessage,
+  type LiveThreadTyping,
+  type LiveThreadTypingNotice,
+  type LiveTyping,
+  type LiveTypingNotice,
   liveClientMessageLimit,
   liveClientMessageMaxBytes,
   liveClientMessageWindowSeconds,
@@ -21,7 +25,7 @@ import { Predicate } from "effect";
 export interface MessageLimiter {
   readonly windowStartedAt: number;
   readonly messagesInWindow: number;
-  /** The typing the room forwarded recently, per channel. */
+  /** The typing the room forwarded recently, per {@link typingKey}. */
   readonly typing: ReadonlyMap<string, ForwardedTyping>;
   /** When the room last took an `Active` or `Away` from the connection. */
   readonly presenceTakenAt: number;
@@ -29,7 +33,7 @@ export interface MessageLimiter {
   readonly viewingTakenAt: number;
 }
 
-/** What the room last forwarded of one connection's typing in one channel. */
+/** What the room last forwarded of one connection's typing in one channel or thread. */
 export interface ForwardedTyping {
   /** When a `typing: true` was last forwarded. */
   readonly lastTrueAt: number;
@@ -37,15 +41,20 @@ export interface ForwardedTyping {
   readonly trueSinceFalse: boolean;
 }
 
-/** The shortest time between two forwarded `typing: true` of one connection in one channel. */
+/**
+ * The shortest time between two forwarded `typing: true` of one connection
+ * in one channel, and in one thread.
+ */
 export const typingForwardIntervalMilliseconds = 2_000;
 
 /**
- * How long the room remembers a channel's forwarded typing. Past both the
+ * How long the room remembers a channel's or a thread's forwarded typing. Past both the
  * forwarding interval and the time the apps show someone typing, an entry
  * changes nothing: the next `typing: true` passes, and a `typing: false`
  * is not needed, since the apps stopped showing the typing by themselves.
- * Forgetting it keeps the map small whatever channel ids a client sends.
+ * Forgetting it keeps the map small whatever channel and message ids a
+ * client sends: with the message limit, it holds a few dozen entries at
+ * most.
  */
 const typingMemoryMilliseconds = Math.max(
   typingForwardIntervalMilliseconds,
@@ -92,33 +101,74 @@ export const admitMessage = (
   return { limiter: next, allowed: next.messagesInWindow <= liveClientMessageLimit };
 };
 
+/** Typing in a channel, or in a thread of one: the room treats both alike. */
+export type TypingMessage = LiveTyping | LiveThreadTyping;
+
+/**
+ * Whether a message an app sent is typing. Typing in a thread is a kind of
+ * its own on the wire, so an app that does not know threads never takes it
+ * for typing in the channel.
+ */
+export const isTypingMessage = (message: LiveClientMessage): message is TypingMessage =>
+  Predicate.isTagged(message, "Typing") || Predicate.isTagged(message, "ThreadTyping");
+
+/**
+ * What a connection's typing is throttled by: its channel, or its channel
+ * and thread, so typing in a thread never holds back typing in the channel
+ * or in another thread. Ids hold no space, so the two never meet.
+ */
+const typingKey = (message: TypingMessage) =>
+  Predicate.isTagged(message, "ThreadTyping")
+    ? `${message.channelId} ${message.parentMessageId}`
+    : message.channelId;
+
+/**
+ * The notice that tells the others about `userId`'s typing: of the same
+ * kind as the message, with its ids and nothing else.
+ */
+export const typingNotice = (
+  message: TypingMessage,
+  userId: string,
+): LiveTypingNotice | LiveThreadTypingNotice =>
+  Predicate.isTagged(message, "ThreadTyping")
+    ? {
+        _tag: "ThreadTyping",
+        channelId: message.channelId,
+        parentMessageId: message.parentMessageId,
+        userId,
+        typing: message.typing,
+      }
+    : { _tag: "Typing", channelId: message.channelId, userId, typing: message.typing };
+
 /**
  * Whether a typing message may be forwarded: a `typing: true` at most once
- * per `typingForwardIntervalMilliseconds` per channel, and a `typing:
- * false` only after a forwarded `typing: true`. A `typing: false` does not
- * reset the interval: otherwise alternating true and false would forward
- * a notice for every message.
+ * per `typingForwardIntervalMilliseconds` per channel or thread
+ * ({@link typingKey}), and a `typing: false` only after a forwarded
+ * `typing: true` there. A `typing: false` does not reset the interval:
+ * otherwise alternating true and false would forward a notice for every
+ * message.
  */
 export const admitTyping = (
   limiter: MessageLimiter,
-  input: { readonly channelId: string; readonly typing: boolean },
+  message: TypingMessage,
   now: number,
 ): { readonly limiter: MessageLimiter; readonly allowed: boolean } => {
   const typing = new Map(
     [...limiter.typing].filter(([, entry]) => now - entry.lastTrueAt < typingMemoryMilliseconds),
   );
-  const entry = typing.get(input.channelId);
-  if (!input.typing) {
+  const key = typingKey(message);
+  const entry = typing.get(key);
+  if (!message.typing) {
     if (entry === undefined || !entry.trueSinceFalse) {
       return { limiter: { ...limiter, typing }, allowed: false };
     }
-    typing.set(input.channelId, { ...entry, trueSinceFalse: false });
+    typing.set(key, { ...entry, trueSinceFalse: false });
     return { limiter: { ...limiter, typing }, allowed: true };
   }
   if (entry !== undefined && now - entry.lastTrueAt < typingForwardIntervalMilliseconds) {
     return { limiter: { ...limiter, typing }, allowed: false };
   }
-  typing.set(input.channelId, { lastTrueAt: now, trueSinceFalse: true });
+  typing.set(key, { lastTrueAt: now, trueSinceFalse: true });
   return { limiter: { ...limiter, typing }, allowed: true };
 };
 
@@ -148,8 +198,8 @@ const admitStateChange = (
  * sooner than {@link stateChangeIntervalMilliseconds} after the last one
  * of its kind), or `receive` it
  * (see `receive` in `roomRouting.ts`). The limiter counts every message.
- * `typingAllowed` says whether the rate limit lets a typing message
- * through.
+ * `typingAllowed` says whether the rate limit lets a typing message (in a
+ * channel or a thread) through.
  */
 export const readClientMessage = (
   limiter: MessageLimiter | undefined,
@@ -175,7 +225,7 @@ export const readClientMessage = (
   if (read === "ignored") {
     return { limiter: admitted.limiter, verdict: { kind: "ignore" } };
   }
-  if (!Predicate.isTagged(read, "Typing")) {
+  if (!isTypingMessage(read)) {
     const change = admitStateChange(admitted.limiter, read, now);
     return {
       limiter: change.limiter,
