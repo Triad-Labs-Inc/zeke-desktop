@@ -14,6 +14,7 @@ import {
 import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { Conversations } from "./Conversations.ts";
 import { answerFailures, decodeJsonBody, privateResponse } from "./jsonRoutes.ts";
 import { Messages } from "./Messages.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
@@ -36,7 +37,8 @@ import { tellMessageSent } from "./tellRooms.ts";
  *   no query): answers `ChannelSequences`, the latest sequence of each
  *   channel the person is in and each conversation in their list, so the
  *   desktop app learns which moved on in one request after a reconnect,
- *   and the conversations out of their list that they can still reach
+ *   and, from `Conversations.unlisted`, the conversations with an entry
+ *   that they can still reach out of their list
  *   (`unlistedConversationIds`). It checks sign-in, then
  *   `Workspaces.memberOf`, so a person who is not a member, or a guest
  *   whose end date passed, gets the one `WorkspaceNotFound`.
@@ -204,12 +206,16 @@ const listChannelSequences = (rawWorkspaceId: string) =>
     if (new URL(request.originalUrl).search !== "") {
       return yield* invalidSequencesRequest;
     }
-    const sequences = yield* (yield* Messages).listSequences(member);
+    const channels = yield* (yield* Messages).listSequences(member);
+    const unlisted = yield* (yield* Conversations).unlisted(
+      member,
+      channels.map((channel) => channel.channelId),
+    );
     return yield* encodeChannelSequences(
       {
         _tag: "ChannelSequences",
-        channels: [...sequences.channels],
-        unlistedConversationIds: [...sequences.unlistedConversationIds],
+        channels: [...channels],
+        unlistedConversationIds: [...unlisted],
       },
       privateResponse,
     );

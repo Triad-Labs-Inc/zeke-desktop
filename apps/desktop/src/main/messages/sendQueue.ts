@@ -21,7 +21,8 @@ import {
 } from "@zeke/shared/unsentMessages";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { isGone, type UnsentMessage, type UnsentProblem } from "../cache/unsentMessages.ts";
-import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
+import type { UnlistedOnScreen } from "../channels/Channels.ts";
+import { type SendMessageFailure, ServerUnreachable } from "../ServerApi.ts";
 
 /**
  * The rules of sending what the person writes, as pure functions.
@@ -194,7 +195,7 @@ export type SendFailureOutcome =
  * its own refusal (`ConversationPersonGone`); a `WorkspaceActionNotAllowed`
  * is a channel the person must join to post in.
  */
-export const classifySendFailure = (failure: ChannelsCallFailure): SendFailureOutcome => {
+export const classifySendFailure = (failure: SendMessageFailure): SendFailureOutcome => {
   if (failure instanceof ServerUnreachable) {
     // `unavailable` is a 502, 503, 504 or 429 (see `ServerApi.ts`): the
     // server, or what stands in front of it, says to come back later.
@@ -429,25 +430,53 @@ export const unsentCountsOf = (queue: ReadonlyArray<UnsentMessage>): ReadonlyArr
 };
 
 /**
- * The messages of `queue` whose channel or workspace is gone for the
- * person (`isGone`), of the accounts `shown` names, for the
- * "Messages not sent" dialog.
+ * Whether `entry` is a message refused in a conversation out of the list
+ * on screen (`unlisted`, from `Channels.unlistedOnScreen`): no channel on screen shows it, so "Messages not
+ * sent" does, with Try again and Delete. A waiting one is left out: it is
+ * sent by itself, which brings its conversation back.
+ */
+export const isNotSentOutOfList = (entry: UnsentMessage, unlisted: UnlistedOnScreen | undefined) =>
+  unlisted !== undefined &&
+  entry.status === "not-sent" &&
+  !isGone(entry) &&
+  entry.accountId === unlisted.accountId &&
+  entry.workspaceId === unlisted.workspaceId &&
+  unlisted.channelIds.includes(entry.channelId);
+
+/**
+ * The messages of the accounts `shown` names that no channel on screen
+ * can show, for the "Messages not sent" dialog, in the order written:
+ * those whose channel or workspace is gone for the person (`isGone`), and
+ * those refused in a conversation out of the list on screen
+ * ({@link isNotSentOutOfList}), which say why and may be tried again.
  */
 export const goneRowsOf = (
   queue: ReadonlyArray<UnsentMessage>,
   shown: ReadonlySet<string>,
+  unlisted: UnlistedOnScreen | undefined,
 ): ReadonlyArray<GoneUnsentView> =>
-  queue
-    .filter((entry) => shown.has(entry.accountId) && isGone(entry))
-    .map((entry) => ({
-      accountId: entry.accountId,
-      workspaceId: entry.workspaceId,
-      workspaceName: entry.workspaceName,
-      channelId: entry.channelId,
-      channelName: entry.channelName,
-      clientMessageId: entry.clientMessageId,
-      text: entry.text,
-    }));
+  queue.flatMap((entry) => {
+    if (!shown.has(entry.accountId)) {
+      return [];
+    }
+    const outOfList = isNotSentOutOfList(entry, unlisted);
+    if (!outOfList && !isGone(entry)) {
+      return [];
+    }
+    return [
+      {
+        accountId: entry.accountId,
+        workspaceId: entry.workspaceId,
+        workspaceName: entry.workspaceName,
+        channelId: entry.channelId,
+        channelName: entry.channelName,
+        clientMessageId: entry.clientMessageId,
+        text: entry.text,
+        problem: outOfList ? problemSentenceFor(entry) : null,
+        canTryAgain: outOfList,
+      },
+    ];
+  });
 
 /**
  * What `Messages` remembers of tokens the server answered 401 for, beyond

@@ -5,7 +5,8 @@
 // These functions write what no shipped operation writes: they delete
 // workspaces, add members with any role (and a guest end date in the past),
 // expire invite links, delete a workspace's general channel or a member's
-// notes, and fill a channel with many messages at once. Tests use
+// notes, take away someone's reach of a conversation, and fill a channel
+// with many messages at once. Tests use
 // them to set up cases and to remove what they created. They still go
 // through the package, so the tables stay private.
 
@@ -20,6 +21,7 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import {
+  channelMembers,
   channels,
   messages,
   type WorkspaceRole,
@@ -125,6 +127,31 @@ export const deleteNotesForTests = (input: {
         and(
           eq(channels.workspaceId, input.workspaceId),
           eq(channels.peopleKey, peopleKey([input.userId])),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Deletes `userId`'s `channel_members` row of a conversation while they
+ * stay an active member, a state no shipped write leaves behind (leaving
+ * the workspace deletes it, rejoining puts it back). For tests of the
+ * writes that mend it (`restoreReach` in `conversations.ts`) only.
+ */
+export const removeConversationReachForTests = (input: {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly userId: string;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .delete(channelMembers)
+      .where(
+        and(
+          eq(channelMembers.workspaceId, input.workspaceId),
+          eq(channelMembers.channelId, input.channelId),
+          eq(channelMembers.userId, input.userId),
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));

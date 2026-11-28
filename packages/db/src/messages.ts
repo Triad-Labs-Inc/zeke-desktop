@@ -99,16 +99,22 @@ export interface ChannelMessage {
  * member of the workspace (`canPostInConversation`): new messages there are
  * refused. Reading it still works.
  */
-export class ConversationPartnerGone extends Schema.TaggedError<
-  ConversationPartnerGone,
+export class ConversationPersonGone extends Schema.TaggedError<
+  ConversationPersonGone,
   { readonly brand: unique symbol }
->()("ConversationPartnerGone", {}) {}
+>()("ConversationPersonGone", {}) {}
 
 /** What {@link sendMessage} answers. */
 export interface SentMessage {
   readonly message: ChannelMessage;
   /** The channel's latest sequence, read in the same transaction. */
   readonly latestSequence: number;
+  /**
+   * For a conversation, everyone its people key names, the sender among
+   * them: what the sender already sees in it, for the server to tell them
+   * when their routing notes cannot be read. `null` for a channel.
+   */
+  readonly conversationPeopleIds: ReadonlyArray<string> | null;
 }
 
 /**
@@ -360,8 +366,11 @@ const toPage = (
  * message in a conversation its sender could reach a moment before, and
  * the removed person can no longer read it.
  */
-const checkConversationPartner = (tx: Transaction, access: ChannelAccess, key: string) => {
-  const peopleIds = peopleOfKey(key);
+const checkConversationPerson = (
+  tx: Transaction,
+  access: ChannelAccess,
+  peopleIds: ReadonlyArray<string>,
+) => {
   if (peopleIds.length !== 2) {
     return Effect.void;
   }
@@ -382,7 +391,7 @@ const checkConversationPartner = (tx: Transaction, access: ChannelAccess, key: s
         const people = peopleIds.map((userId) => ({ isInWorkspace: active.has(userId) }));
         return canPostInConversation({ people })
           ? Effect.void
-          : Effect.fail(new ConversationPartnerGone());
+          : Effect.fail(new ConversationPersonGone());
       }),
     );
 };
@@ -397,7 +406,7 @@ const checkConversationPartner = (tx: Transaction, access: ChannelAccess, key: s
  * longer see the channel with {@link NoChannelAccess}, and one who sees it
  * but is not in it (`canPostInChannel`) with {@link WorkspaceRoleNotAllowed}.
  * In a one-to-one whose other person left the workspace, a new message
- * fails with {@link ConversationPartnerGone}; a retry of one saved before
+ * fails with {@link ConversationPersonGone}; a retry of one saved before
  * is still answered. Every message sent is a `text` entry: history lines
  * are written only by `addConversationPeople`.
  *
@@ -428,7 +437,7 @@ export const sendMessage = (
   | NotAWorkspaceMember
   | NoChannelAccess
   | WorkspaceRoleNotAllowed
-  | ConversationPartnerGone
+  | ConversationPersonGone
   | DatabaseError,
   Database
 > =>
@@ -440,6 +449,12 @@ export const sendMessage = (
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const { actor, channel } = yield* lockChannel(tx, access, []);
+        if (channel.kind === "conversation" && channel.peopleKey === null) {
+          // The `channels_kind_shape_check` constraint gives every conversation a key.
+          return yield* Effect.die(new Error("A conversation has no people key."));
+        }
+        const conversationPeopleIds =
+          channel.peopleKey === null ? null : peopleOfKey(channel.peopleKey);
         if (!canPostInChannel({ isInChannel: actor.isInChannel })) {
           // The tag every refused channel action uses. Here it means "not in
           // the channel", which the server answers as "Join this channel
@@ -456,14 +471,14 @@ export const sendMessage = (
         ).pipe(Effect.mapError(toDatabaseError));
         const latestSequence = yield* readLatestSequence(tx, access);
         if (saved !== undefined) {
-          return { message: yield* toChannelMessage(tx, saved), latestSequence };
+          return {
+            message: yield* toChannelMessage(tx, saved),
+            latestSequence,
+            conversationPeopleIds,
+          };
         }
-        if (channel.kind === "conversation") {
-          if (channel.peopleKey === null) {
-            // The `channels_kind_shape_check` constraint gives every conversation a key.
-            return yield* Effect.die(new Error("A conversation has no people key."));
-          }
-          yield* checkConversationPartner(tx, access, channel.peopleKey);
+        if (conversationPeopleIds !== null) {
+          yield* checkConversationPerson(tx, access, conversationPeopleIds);
         }
         const sequence = latestSequence + 1;
         const [inserted] = yield* tx
@@ -489,7 +504,11 @@ export const sendMessage = (
         if (row === undefined) {
           return yield* Effect.die(new Error("A message vanished inside its own transaction."));
         }
-        return { message: yield* toChannelMessage(tx, row), latestSequence: sequence };
+        return {
+          message: yield* toChannelMessage(tx, row),
+          latestSequence: sequence,
+          conversationPeopleIds,
+        };
       }),
     );
   }).pipe(Effect.withSpan("sendMessage"));

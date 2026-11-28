@@ -12,6 +12,7 @@ import {
   ChannelSequences,
   channelSequencesPath,
   ConversationCandidateList,
+  ConversationHidden,
   ConversationPersonGone,
   conversationCandidatesPath,
   conversationHistoryCopyLimit,
@@ -37,13 +38,16 @@ import {
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import { Auth } from "../src/Auth.ts";
+import { authFromBetterAuth } from "../src/betterAuth.ts";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
+import { RoutingNotes } from "../src/RoutingNotes.ts";
 import {
   fakeSignedInAuth,
   makeSignInServer,
   makeTestFetch,
   type TestSession,
 } from "./testBetterAuth.ts";
+import { makeRecordingRooms } from "./testRooms.ts";
 import {
   bearer,
   bodyText,
@@ -226,7 +230,7 @@ describe("the conversation routes", () => {
           assert.isNull(sent.message.event);
           assert.deepStrictEqual(
             takeTold(team).map((command) => command.kind),
-            ["ChannelMessage", "NotesRefreshed"],
+            ["ChannelMessage", "NotesRefreshed", "ChannelMessage"],
           );
           yield* expectJson(yield* send(team, team.linus, pair, "hi"), 200, MessageSent);
           const members = yield* expectJson(
@@ -299,19 +303,17 @@ describe("the conversation routes", () => {
             assert.deepStrictEqual(retriedTold[0].channelsChangedFor, [team.linus.user.id]);
           }
 
-          // Hiding: the answer is the person's list without it.
+          // Hiding: the answer says only that, and the list leaves it out.
           const hidden = yield* expectJson(
             yield* team.fetch(hideConversationPath(team.workspaceId, pair), {
               method: "POST",
               headers: jsonHeaders(team.ada.token),
             }),
             200,
-            ChannelList,
+            ConversationHidden,
           );
-          assert.notInclude(
-            hidden.conversations.map((entry) => entry.id),
-            pair,
-          );
+          assert.deepStrictEqual(hidden, { _tag: "ConversationHidden" });
+          assert.notInclude(yield* conversationIdsOf(team, team.ada), pair);
           assert.deepStrictEqual(takeTold(team), [
             {
               kind: "ChannelsChanged",
@@ -392,14 +394,15 @@ describe("the conversation routes", () => {
           const withMary = yield* shareAChannelWithMary(team);
           const pair = (yield* start(team, team.mary, [team.linus.user.id])).conversation.id;
           yield* expectJson(yield* send(team, team.mary, pair, "hello"), 200, MessageSent);
-          const hidden = yield* expectJson(
+          yield* expectJson(
             yield* team.fetch(hideConversationPath(team.workspaceId, pair), {
               method: "POST",
               headers: jsonHeaders(team.linus.token),
             }),
             200,
-            ChannelList,
+            ConversationHidden,
           );
+          const hidden = yield* listOf(team, team.linus);
           // Out of the list, but reachable: unlisted, in both answers.
           assert.notInclude(
             hidden.conversations.map((entry) => entry.id),
@@ -617,8 +620,11 @@ describe("the first entry of a conversation", () => {
             isPublic: false,
           });
           const refreshed = firstTold[1];
-          assert.strictEqual(firstTold.length, 2);
+          assert.strictEqual(firstTold.length, 3);
           assert.strictEqual(refreshed?.kind, "NotesRefreshed");
+          // Told again once the notes name it, for an app that had the
+          // empty conversation on screen before its note did.
+          assert.deepStrictEqual(firstTold[2], firstTold[0]);
           if (refreshed?.kind === "NotesRefreshed") {
             // Grace never opened it: her note did not name it until now.
             const everyone = [team.ada.user.id, team.grace.user.id].toSorted();
@@ -637,7 +643,7 @@ describe("the first entry of a conversation", () => {
           yield* expectJson(yield* first(), 200, MessageSent);
           assert.deepStrictEqual(
             takeTold(team).map((command) => command.kind),
-            ["ChannelMessage", "NotesRefreshed"],
+            ["ChannelMessage", "NotesRefreshed", "ChannelMessage"],
           );
           // A later entry refreshes no note.
           yield* expectJson(yield* send(team, team.grace, pair, "hi"), 200, MessageSent);
@@ -659,6 +665,63 @@ describe("the first entry of a conversation", () => {
             takeTold(team).map((command) => command.kind),
             ["ChannelMessage"],
           );
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the first entry of a conversation, when the notes cannot be read", () => {
+  it.live(
+    "still tells the conversation's people, and only them, to reload their list",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const recorded = makeRecordingRooms();
+          const realNotes = RoutingNotes.fromDatabase(team.database);
+          const fetch = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+            workspaces: team.workspaces,
+            members: team.members,
+            channels: team.channels,
+            conversations: team.conversations,
+            messages: team.messages,
+            routingNotes: RoutingNotes.of({
+              ...realNotes,
+              forChannel: () => Effect.fail(new WorkspacesUnavailable({ message: "Not now." })),
+            }),
+            rooms: recorded.rooms,
+          });
+          const trio = (yield* start(team, team.ada, [team.grace.user.id, team.linus.user.id]))
+            .conversation.id;
+          yield* expectJson(
+            yield* fetch(
+              channelMessagesPath(team.workspaceId, trio),
+              jsonRequest("POST", team.ada.token, {
+                clientMessageId: crypto.randomUUID(),
+                text: "hello",
+              }),
+            ),
+            200,
+            MessageSent,
+          );
+          const told = recorded.told.map((entry) => entry.command);
+          assert.deepStrictEqual(told[0], {
+            kind: "ChannelMessage",
+            channelId: trio,
+            sequence: 1,
+            isPublic: false,
+          });
+          assert.strictEqual(told.length, 2);
+          const reload = told[1];
+          assert.strictEqual(reload?.kind, "ChannelsChanged");
+          if (reload?.kind === "ChannelsChanged") {
+            assert.deepStrictEqual(
+              [...reload.userIds].toSorted(),
+              [team.ada.user.id, team.grace.user.id, team.linus.user.id].toSorted(),
+            );
+            assert.isNull(reload.inChannel);
+            assert.isFalse(reload.isPublic);
+          }
         }),
       ),
     timeout,

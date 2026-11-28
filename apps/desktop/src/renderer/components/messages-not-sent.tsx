@@ -77,8 +77,9 @@ export function deleteBatchesOf(
 
 /**
  * A button that opens "Messages not sent": the person's messages that
- * Zeke could not send because their channel or workspace is gone for
- * them (`goneUnsent` in the messages view), so they show in no channel.
+ * show in no channel (`goneUnsent` in the messages view): those Zeke could
+ * not send because their channel or workspace is gone for them, and those
+ * refused in a conversation they hid, which say why and offer Try again.
  * Grouped by workspace and channel, each with Delete, and Delete all,
  * which asks once more in an alert dialog, like every other destructive
  * confirmation. Their text can be selected and copied by hand (the window
@@ -122,6 +123,17 @@ export function MessagesNotSentButton({
     }
   };
 
+  const tryAgain = async (row: GoneUnsentView) => {
+    await messages.act(() =>
+      window.zeke.retryUnsentMessage(
+        row.accountId,
+        row.workspaceId,
+        row.channelId,
+        row.clientMessageId,
+      ),
+    );
+  };
+
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       {/*
@@ -138,8 +150,8 @@ export function MessagesNotSentButton({
         <DialogHeader>
           <DialogTitle>Messages not sent</DialogTitle>
           <DialogDescription>
-            Zeke could not send these because you are no longer in their channel or workspace. They
-            are only on this computer. Copy what you want to keep, then delete them.
+            Zeke could not send these, most often because you are no longer in their channel or
+            workspace. They are only on this computer. Copy what you want to keep, then delete them.
           </DialogDescription>
         </DialogHeader>
         {groups.map((group) => (
@@ -148,6 +160,7 @@ export function MessagesNotSentButton({
             group={group}
             onOpenLink={messages.openLink}
             onDelete={(row) => deleteRows([row])}
+            onTryAgain={tryAgain}
           />
         ))}
         {empty ? null : (
@@ -182,10 +195,12 @@ function NotSentGroup({
   group,
   onOpenLink,
   onDelete,
+  onTryAgain,
 }: {
   group: Group;
   onOpenLink: (url: string) => void;
   onDelete: (row: GoneUnsentView) => Promise<void>;
+  onTryAgain: (row: GoneUnsentView) => Promise<void>;
 }) {
   const titleId = useId();
   return (
@@ -200,6 +215,7 @@ function NotSentGroup({
             row={row}
             onOpenLink={onOpenLink}
             onDelete={onDelete}
+            onTryAgain={onTryAgain}
           />
         ))}
       </ul>
@@ -211,17 +227,35 @@ function NotSentRow({
   row,
   onOpenLink,
   onDelete,
+  onTryAgain,
 }: {
   row: GoneUnsentView;
   onOpenLink: (url: string) => void;
   onDelete: (row: GoneUnsentView) => Promise<void>;
+  onTryAgain: (row: GoneUnsentView) => Promise<void>;
 }) {
   const textId = useId();
   return (
     <li className="flex items-start gap-3 py-2">
-      <div id={textId} className="min-w-0 flex-1 select-text">
-        <MessageText text={row.text} onOpenLink={onOpenLink} />
+      <div className="min-w-0 flex-1">
+        <div id={textId} className="select-text">
+          <MessageText text={row.text} onOpenLink={onOpenLink} />
+        </div>
+        {row.problem === null ? null : (
+          <p className="text-xs/[18px] text-muted-foreground">{row.problem}</p>
+        )}
       </div>
+      {row.canTryAgain ? (
+        <Button
+          variant="outline"
+          className="px-2 py-0.5"
+          aria-describedby={textId}
+          pendingAnnouncement="Sending"
+          onClick={() => onTryAgain(row)}
+        >
+          Try again
+        </Button>
+      ) : null}
       <Button
         variant="ghost"
         className="px-2 py-0.5"

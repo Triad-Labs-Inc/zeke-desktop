@@ -189,7 +189,7 @@ export const withWorkspaceList = (
  * `queue` after the server listed the only channels the person is in, in
  * `workspaceId` (`channelIds`: a channel list, or the latest sequences),
  * and the conversations they can reach that the list leaves out
- * (`unlistedIds`, hidden or still empty): the messages of any channel in
+ * (`unlistedIds`, in practice hidden): the messages of any channel in
  * neither are gone, and a gone message of a listed channel is the
  * person's again, an ordinary "Not sent" message of that channel
  * (`was-gone`), which they may send again or delete there. The messages

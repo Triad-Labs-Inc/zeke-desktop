@@ -83,6 +83,8 @@ const view: MessagesViewEncoded = {
       channelName: "plans",
       clientMessageId: "40000000-0000-4000-8000-000000000003",
       text: "Gone with its channel",
+      problem: null,
+      canTryAgain: false,
     },
   ],
   uncheckedAccounts: ["grace"],

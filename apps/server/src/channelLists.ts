@@ -8,9 +8,10 @@ import { privateResponse } from "./jsonRoutes.ts";
 
 /**
  * The person's own `ChannelList`: their channels and the conversations in
- * their list, in one answer. `GET channels`, joining or leaving a channel,
- * and hiding a conversation answer it, so it lives here, apart from both
- * route files.
+ * their list, in one answer. `GET channels` and joining or leaving a
+ * channel answer it, and the conversation routes answer a conversation as
+ * `toConversation` writes it, so it lives here, apart from both route
+ * files.
  */
 
 const encodeChannelList = HttpServerResponse.schemaJson(ChannelList);

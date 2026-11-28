@@ -19,7 +19,7 @@ import { Cache } from "../cache/Cache.ts";
 import { isGone, type UnsentMessage } from "../cache/unsentMessages.ts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
-import { type ChannelsCallFailure, ServerApi } from "../ServerApi.ts";
+import { type ChannelsCallFailure, type SendMessageFailure, ServerApi } from "../ServerApi.ts";
 import {
   type CatchUpStep,
   catchUpPageSize,
@@ -59,6 +59,7 @@ import {
   followRefusals,
   goneNotice,
   goneRowsOf,
+  isNotSentOutOfList,
   maxUnexpectedAnswers,
   nextToSend,
   notGoneCountIn,
@@ -242,7 +243,7 @@ const makeMessages = Effect.gen(function* () {
       _tag: "MessagesView",
       channel,
       unsentCounts: unsentCountsOf(unsent),
-      goneUnsent: goneRowsOf(unsent, shown),
+      goneUnsent: goneRowsOf(unsent, shown, yield* channels.unlistedOnScreen),
       uncheckedAccounts,
       notice: current.notice,
     };
@@ -275,7 +276,7 @@ const makeMessages = Effect.gen(function* () {
    * token the account holds, checked before anything changes: a refusal
    * sent before a new sign-in says nothing about the newer session.
    */
-  const repairAfter = (key: ChannelKey, token: string, failure: ChannelsCallFailure) =>
+  const repairAfter = (key: ChannelKey, token: string, failure: SendMessageFailure) =>
     Effect.gen(function* () {
       const session = { accountId: key.accountId, token };
       const gone = failure instanceof WorkspaceNotFound || failure instanceof ChannelNotFound;
@@ -546,6 +547,9 @@ const makeMessages = Effect.gen(function* () {
       return listed;
     });
 
+  /** The conversations out of the list that the window was last told of (see `channelChanged`). */
+  let lastUnlistedKey = "";
+
   /**
    * Follows the channel on screen. `Channels` runs it inside each of its
    * changes, which are many, so it tells the window only when something
@@ -564,7 +568,16 @@ const makeMessages = Effect.gen(function* () {
       const [load, next] = followChannel(current, onScreen, cached);
       return [[load, next !== current] as const, next];
     });
-    if (changed) {
+    // "Messages not sent" shows the refused messages of the conversations
+    // out of the list, so a change of those is news for the window too.
+    const unlisted = yield* channels.unlistedOnScreen;
+    const unlistedKey =
+      unlisted === undefined
+        ? ""
+        : JSON.stringify([unlisted.accountId, unlisted.workspaceId, unlisted.channelIds]);
+    const unlistedChanged = unlistedKey !== lastUnlistedKey;
+    lastUnlistedKey = unlistedKey;
+    if (changed || unlistedChanged) {
       yield* publish;
     }
     if (started !== undefined) {
@@ -1248,7 +1261,17 @@ const makeMessages = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* setNotice(null);
       const key = { accountId, workspaceId, channelId };
-      const entry = yield* queuedOnScreen(key, clientMessageId, "send a message again");
+      // From its channel on screen, or from "Messages not sent" for a
+      // conversation out of the list (`isNotSentOutOfList`).
+      const unlistedNow = yield* channels.unlistedOnScreen;
+      const outOfList = (yield* cache.unsentMessages(accountId)).find(
+        (candidate) =>
+          candidate.clientMessageId === clientMessageId &&
+          isSameChannel(candidate, key) &&
+          isNotSentOutOfList(candidate, unlistedNow),
+      );
+      const entry =
+        outOfList ?? (yield* queuedOnScreen(key, clientMessageId, "send a message again"));
       if (entry === undefined || entry.status !== "not-sent") {
         return;
       }
@@ -1307,13 +1330,18 @@ const makeMessages = Effect.gen(function* () {
         return;
       }
       const asked = new Set(clientMessageIds);
+      const unlisted = yield* channels.unlistedOnScreen;
       const deletable = (yield* cache.unsentMessages(accountId))
-        .filter((entry) => asked.has(entry.clientMessageId) && isGone(entry))
+        .filter(
+          (entry) =>
+            asked.has(entry.clientMessageId) &&
+            (isGone(entry) || isNotSentOutOfList(entry, unlisted)),
+        )
         .map((entry) => entry.clientMessageId);
       if (deletable.length < asked.size) {
         // Usually sent again with Try again, or deleted, just before.
         yield* Effect.logInfo(
-          "The window asked to delete messages that are not unsent in a channel that is gone; those were left alone.",
+          'The window asked to delete messages that "Messages not sent" does not list; those were left alone.',
         );
       }
       if (deletable.length > 0) {
@@ -1521,8 +1549,10 @@ export class Messages extends Context.Service<
     ): Effect.Effect<MessageSendOutcome>;
     /**
      * Try again: sends the not-sent message `clientMessageId` of the channel on
-     * screen again, with its own text and id, so it is saved at most once.
-     * Does nothing for a message that is not queued there, or not refused.
+     * screen, or of a conversation out of the list on screen ("Messages not
+     * sent", `isNotSentOutOfList`), again, with its own text and id, so it is
+     * saved at most once. Does nothing for a message that is not queued
+     * there, or not refused.
      */
     retryUnsent(
       accountId: string,
@@ -1545,9 +1575,11 @@ export class Messages extends Context.Service<
     ): Effect.Effect<void>;
     /**
      * Delete in "Messages not sent": takes the account's messages
-     * `clientMessageIds` out of the queue for good, only those not sent
-     * because their channel or workspace is gone (`isGone`), and
-     * only for an account that is not signed out. Others are left alone.
+     * `clientMessageIds` out of the queue for good, only those it lists
+     * (not sent because their channel or workspace is gone, `isGone`, or
+     * refused in a conversation out of the list on screen,
+     * `isNotSentOutOfList`), and only for an account that is not signed
+     * out. Others are left alone.
      */
     deleteGone(accountId: string, clientMessageIds: ReadonlyArray<string>): Effect.Effect<void>;
     /** Opens a link from a message in the system browser, if `safeLinkUrl` allows it. */

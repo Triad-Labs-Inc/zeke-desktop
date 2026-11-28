@@ -276,7 +276,10 @@ export const installChannelRoutes = (server: FakeServer) => {
     isNotes: isNotesOf(conversation, viewerId),
   });
 
-  /** The conversations `userId` can reach that their list leaves out (`listUnlistedConversationIds`). */
+  /**
+   * The conversations with an entry that `userId` can reach and their list
+   * leaves out (`listUnlistedConversationIds`).
+   */
   const unlistedFor = (workspace: FakeWorkspace, userId: string) =>
     channels
       .filter(
@@ -284,6 +287,7 @@ export const installChannelRoutes = (server: FakeServer) => {
           channel.workspaceId === workspace.id &&
           channel.kind === "conversation" &&
           channel.members.has(userId) &&
+          hooks.latestOf(channel.id) > 0 &&
           !isListedFor(channel, userId),
       )
       .map((channel) => channel.id)
@@ -450,7 +454,7 @@ export const installChannelRoutes = (server: FakeServer) => {
         return refusedWith(conversationSentences.notesStayListed);
       }
       conversation.hiddenAfter.set(actor.id, hooks.latestOf(conversation.id));
-      return json(200, channelList(workspace, actor.id));
+      return json(200, { _tag: "ConversationHidden" });
     }
     if (action === "people") {
       const request = saysJson ? decodeBody(AddConversationPeopleRequest, body) : Option.none();

@@ -51,26 +51,50 @@ const inBackground = (work: Effect.Effect<void, never, Rooms | RoutingNotes | Wo
  * The first entry of a conversation was saved: it is now in the routing
  * note of everyone who can reach it (`isRoutedTo` in `@zeke/db`), and in
  * their lists. Their notes are read again, with who they are, and all of
- * them are told their channels changed, in one `NotesRefreshed`: whatever
- * order the room hears this and the message's own notice in, every one of
- * their apps reloads its list, finds the conversation, and reads the
- * message through the ordinary routes. If the read fails (logged by the
- * service), nobody is named, and they find it at their next check.
+ * them are told their channels changed, in one `NotesRefreshed`; then the
+ * room hears the message again. A notice may arrive twice by design (the
+ * app compares sequences), and the second one matters: someone with the
+ * empty conversation already on screen, whose note did not name it when
+ * the first notice arrived, would otherwise miss the message, since
+ * reloading the list does not read the messages of a selection that did
+ * not change.
+ *
+ * If the read fails (logged by the service), the conversation's people
+ * (`peopleIds`, from its people key: the sender sees them all already)
+ * are told to reload their list all the same, and find the message there;
+ * the room keeps their older notes until their next check.
  */
-const tellFirstEntry = (access: ChannelAccess) =>
+const tellFirstEntry = (
+  access: ChannelAccess,
+  sequence: number,
+  peopleIds: ReadonlyArray<string>,
+) =>
   inBackground(
     Effect.gen(function* () {
+      const rooms = yield* Rooms;
       const read = yield* (yield* RoutingNotes).forChannel(access).pipe(Effect.option);
       if (Option.isNone(read)) {
+        yield* rooms.tell(access.workspaceId, {
+          kind: "ChannelsChanged",
+          userIds: peopleIds,
+          inChannel: null,
+          isPublic: false,
+        });
         return;
       }
-      yield* (yield* Rooms).tell(access.workspaceId, {
+      yield* rooms.tell(access.workspaceId, {
         kind: "NotesRefreshed",
         read: read.value,
         channelsChangedFor: read.value.notes.map((note) => note.userId),
         inChannel: null,
         isPublic: false,
         membersChanged: false,
+      });
+      yield* rooms.tell(access.workspaceId, {
+        kind: "ChannelMessage",
+        channelId: access.channelId,
+        sequence,
+        isPublic: false,
       });
     }),
   );
@@ -89,8 +113,8 @@ export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
       sequence: sent.latestSequence,
       isPublic: access.visibility === "public",
     });
-    if (access.kind === "conversation" && sent.message.sequence === 1) {
-      yield* tellFirstEntry(access);
+    if (sent.conversationPeopleIds !== null && sent.message.sequence === 1) {
+      yield* tellFirstEntry(access, sent.latestSequence, sent.conversationPeopleIds);
     }
   });
 
@@ -185,7 +209,7 @@ const tellOwnListChanged = (scope: WorkspaceMember | ChannelAccess) =>
  * else hears: the others' notes and lists change with its first entry
  * ({@link tellMessageSent}).
  */
-const tellOpened = (scope: WorkspaceMember | ChannelAccess) =>
+export const tellConversationOpened = (scope: WorkspaceMember | ChannelAccess) =>
   inBackground(
     refreshNotes(scope, [scope.userId], {
       membersChanged: false,
@@ -194,15 +218,12 @@ const tellOpened = (scope: WorkspaceMember | ChannelAccess) =>
     }),
   );
 
-/** A conversation was started or opened: see {@link tellOpened}. */
-export const tellConversationStarted = (member: WorkspaceMember) => tellOpened(member);
-
 /**
  * People were added to the conversation `access` names. When that made a
  * new conversation, the room gets the notes of everyone in it, everyone in
  * it reloads their list (it starts with its history line), and both
  * conversations are told they advanced, by their history lines. When it
- * opened an existing one, only the person hears ({@link tellOpened}).
+ * opened an existing one, only the person hears ({@link tellConversationOpened}).
  */
 export const tellConversationPeopleAdded = (
   access: ChannelAccess,
@@ -210,7 +231,7 @@ export const tellConversationPeopleAdded = (
 ) => {
   const { historyLines } = added;
   if (historyLines === null) {
-    return tellOpened(access);
+    return tellConversationOpened(access);
   }
   return inBackground(
     Effect.gen(function* () {

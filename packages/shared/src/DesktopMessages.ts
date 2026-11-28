@@ -182,10 +182,13 @@ export const QueueFullView = Schema.Struct({
 export type QueueFullView = typeof QueueFullView.Type;
 
 /**
- * A message that was not sent because its channel or its workspace is
- * gone for the person, so it cannot be shown in its channel any more. The
- * names are the ones the channel and the workspace had when it was
- * written. The "Messages not sent" dialog lists these, with Delete.
+ * A message the "Messages not sent" dialog lists, with Delete, because no
+ * channel on screen can show it: one not sent because its channel or its
+ * workspace is gone for the person, or one refused (marked not sent) in a
+ * conversation the person can still reach but that is out of their list
+ * (they hid it, maybe on another computer), which offers Try again too.
+ * The names are the ones the channel and the workspace had when it was
+ * written.
  */
 export const GoneUnsentView = Schema.Struct({
   accountId: Schema.String,
@@ -200,6 +203,14 @@ export const GoneUnsentView = Schema.Struct({
   channelName: Schema.String,
   clientMessageId: Schema.String,
   text: Schema.String,
+  /**
+   * Why a message of a hidden conversation was not sent, as a sentence for
+   * people; `null` for one whose channel or workspace is gone, which the
+   * dialog explains once for all.
+   */
+  problem: Schema.NullOr(Schema.String),
+  /** Whether Try again may send it again: only a hidden conversation's. */
+  canTryAgain: Schema.Boolean,
 });
 
 export type GoneUnsentView = typeof GoneUnsentView.Type;
@@ -256,8 +267,10 @@ export const MessagesView = Schema.TaggedStruct("MessagesView", {
   unsentCounts: Schema.Array(UnsentCount),
   /**
    * The messages of every account that is not signed out that were not
-   * sent because their channel or workspace is gone for the person, in
-   * the order written. Shown only in the "Messages not sent" dialog.
+   * sent because their channel or workspace is gone for the person, and
+   * the not-sent messages of the conversations out of the list on screen
+   * that the person can still reach, in the order written. Shown only in
+   * the "Messages not sent" dialog.
    */
   goneUnsent: Schema.Array(GoneUnsentView),
   /**

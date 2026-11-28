@@ -445,8 +445,9 @@ export interface ZekeApi {
     text: string,
   ): Promise<MessageSendAnswerEncoded>;
   /**
-   * Try again: sends the not-sent message `clientMessageId` of `channel.unsent`
-   * again. It carries no text, so it can only ever resend that message,
+   * Try again: sends the not-sent message `clientMessageId` of `channel.unsent`,
+   * or of `goneUnsent` where it says `canTryAgain`, again. It carries no
+   * text, so it can only ever resend that message,
    * with the id that makes the server save it at most once. It does
    * nothing for a message that is not queued in that channel, or not
    * refused.

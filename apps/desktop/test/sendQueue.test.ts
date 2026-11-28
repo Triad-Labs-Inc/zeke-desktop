@@ -34,7 +34,11 @@ import {
   unsentCountsOf,
   unsentRowsFor,
 } from "../src/main/messages/sendQueue.ts";
-import { RequestNotEncoded, ServerUnreachable } from "../src/main/ServerApi.ts";
+import {
+  RequestNotEncoded,
+  type SendMessageFailure,
+  ServerUnreachable,
+} from "../src/main/ServerApi.ts";
 
 /** The rules of sending as pure functions (`sendQueue.ts`), case by case. */
 
@@ -111,23 +115,8 @@ describe("classifySendFailure", () => {
       new ChannelNameTaken({ message: "" }),
       { kind: "refused", problem: "not-done", gone: undefined },
     ],
-  ])("classifies %s", (_name, failure, expected) => {
+  ])("classifies %s", (_name, failure: SendMessageFailure, expected) => {
     expect(classifySendFailure(failure)).toEqual(expected);
-  });
-
-  it("decides by the answer alone, never by the name the queue kept", () => {
-    // A conversation's message refused as a channel's would be, and one
-    // whose name was never known refused as a person who left.
-    expect(classifySendFailure(new WorkspaceActionNotAllowed({ message: "" }))).toEqual({
-      kind: "refused",
-      problem: "not-in-channel",
-      gone: undefined,
-    });
-    expect(classifySendFailure(new ConversationPersonGone({ message: "" }))).toEqual({
-      kind: "refused",
-      problem: "person-left",
-      gone: undefined,
-    });
   });
 });
 
@@ -313,10 +302,40 @@ describe("the counts and rows the window gets", () => {
   });
 
   it("lists only gone messages in Messages not sent, of the accounts shown", () => {
-    expect(goneRowsOf(queue, new Set(["ada"])).map((row) => row.clientMessageId)).toEqual([
-      "id-plans-3",
+    const rows = goneRowsOf(queue, new Set(["ada"]), undefined);
+    expect(rows.map((row) => [row.clientMessageId, row.problem, row.canTryAgain])).toEqual([
+      ["id-plans-3", null, false],
     ]);
-    expect(goneRowsOf(queue, new Set(["grace"]))).toEqual([]);
+    expect(goneRowsOf(queue, new Set(["grace"]), undefined)).toEqual([]);
+  });
+
+  it("lists the refused messages of a conversation out of the list on screen, with Try again", () => {
+    const hidden = [
+      unsent(6, "hidden", notSent("person-left")),
+      // Waiting: it sends by itself, which brings its conversation back.
+      unsent(7, "hidden"),
+      unsent(8, "hidden", notSent("gone")),
+      // Not sent in a channel of the list: its channel shows it.
+      unsent(9, "general", notSent("invalid")),
+    ];
+    const unlisted = { accountId: "ada", workspaceId: "engine", channelIds: ["hidden"] };
+    expect(
+      goneRowsOf(hidden, new Set(["ada"]), unlisted).map((row) => [
+        row.clientMessageId,
+        row.problem,
+        row.canTryAgain,
+      ]),
+    ).toEqual([
+      ["id-hidden-6", problemSentences["person-left"], true],
+      ["id-hidden-8", null, false],
+    ]);
+    // Only for the workspace on screen, and the accounts shown.
+    expect(
+      goneRowsOf(hidden, new Set(["ada"]), { ...unlisted, workspaceId: "other" }).map(
+        (row) => row.clientMessageId,
+      ),
+    ).toEqual(["id-hidden-8"]);
+    expect(goneRowsOf(hidden, new Set(["grace"]), unlisted)).toEqual([]);
   });
 
   it("counts what a 404 makes gone: every message there that is not gone yet", () => {

@@ -14,6 +14,7 @@ import {
   ChannelNotFound,
   channelPath,
   ConversationCandidateList,
+  ConversationHidden,
   conversationCandidatesPath,
   type ConversationHistory,
   conversationPeoplePath,
@@ -152,6 +153,7 @@ const decodeLiveChecked = Schema.decodeUnknownEffect(LiveChecked);
 const decodeCandidates = Schema.decodeUnknownEffect(ConversationCandidateList);
 const decodeFoundConversation = Schema.decodeUnknownEffect(FoundConversation);
 const decodeOpenedConversation = Schema.decodeUnknownEffect(OpenedConversation);
+const decodeConversationHidden = Schema.decodeUnknownEffect(ConversationHidden);
 const encodeStartConversation = Schema.encodeEffect(StartConversationRequest);
 const encodeAddConversationPeople = Schema.encodeEffect(AddConversationPeopleRequest);
 
@@ -200,16 +202,16 @@ export type MembersCallFailure =
 /**
  * Every way a call on a workspace's channels can fail: a workspace call's
  * failures, the channel or the person not being there, a name that another
- * channel has, a message in a one-to-one whose other person left, and a
- * request the app could not encode.
+ * channel has, and a request the app could not encode.
  */
 export type ChannelsCallFailure =
-  | WorkspaceCallFailure
-  | ChannelNotFound
-  | MemberNotFound
-  | ChannelNameTaken
-  | ConversationPersonGone
-  | RequestNotEncoded;
+  WorkspaceCallFailure | ChannelNotFound | MemberNotFound | ChannelNameTaken | RequestNotEncoded;
+
+/**
+ * Every way a send can fail: a channel call's failures, and a message in a
+ * one-to-one whose other person left, which only a send answers.
+ */
+export type SendMessageFailure = ChannelsCallFailure | ConversationPersonGone;
 
 /**
  * The sentence our server sent with a `WorkspaceActionNotAllowed`, when it
@@ -406,7 +408,7 @@ export class ServerApi extends Context.Service<
       workspaceId: string,
       channelId: string,
       message: SendMessageRequest,
-    ): Effect.Effect<MessageSent, ChannelsCallFailure>;
+    ): Effect.Effect<MessageSent, SendMessageFailure>;
 
     /**
      * A page of a channel's messages, from `GET …/channels/<channelId>/messages`:
@@ -496,14 +498,13 @@ export class ServerApi extends Context.Service<
 
     /**
      * Hides a conversation from the token's person's list until its next
-     * message, at `POST …/conversations/<channelId>/hide`; answers their
-     * channels after it.
+     * message, at `POST …/conversations/<channelId>/hide`.
      */
     hideConversation(
       token: string,
       workspaceId: string,
       channelId: string,
-    ): Effect.Effect<ChannelList, ChannelsCallFailure>;
+    ): Effect.Effect<ConversationHidden, ChannelsCallFailure>;
 
     /** What an invite code is for, from `POST /api/invites/preview`. No token. */
     previewInvite(code: string): Effect.Effect<InvitePreview, InvitePreviewFailure>;
@@ -1114,7 +1115,7 @@ const makeServerApi = ({
         hideConversationPath(workspaceId, channelId),
         bodylessJsonRequest("POST", bearer(token)),
         [noSuchWorkspace, noSuchChannel],
-        decodeChannelList,
+        decodeConversationHidden,
       ),
 
     previewInvite: (code) =>

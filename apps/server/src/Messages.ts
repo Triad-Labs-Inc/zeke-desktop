@@ -5,7 +5,6 @@ import {
   type Database,
   listChannelSequences,
   listMessagesAfter,
-  listUnlistedConversationIds,
   listMessagesBefore,
   sendMessage,
   type SentMessage,
@@ -37,12 +36,6 @@ const joinChannelFirst = new WorkspaceActionNotAllowed({
 const personGone = new ConversationPersonGone({
   message: "This person is no longer in the workspace.",
 });
-
-/** What `listSequences` answers: see `ChannelSequences` in `@zeke/shared`. */
-export interface SequencesOfMember {
-  readonly channels: ReadonlyArray<ChannelSequenceOfMember>;
-  readonly unlistedConversationIds: ReadonlyArray<string>;
-}
 
 /**
  * Messages in a channel. The routes in `messageRoutes.ts` use this service
@@ -81,12 +74,11 @@ export class Messages extends Context.Service<
 
     /**
      * The latest sequence of each channel the member is in and each
-     * conversation in their list, then the conversations they can reach
-     * that are not listed.
+     * conversation in their list.
      */
     readonly listSequences: (
       member: WorkspaceMember,
-    ) => Effect.Effect<SequencesOfMember, WorkspacesUnavailable>;
+    ) => Effect.Effect<ReadonlyArray<ChannelSequenceOfMember>, WorkspacesUnavailable>;
   }
 >()("@zeke/server/Messages") {
   /**
@@ -115,7 +107,7 @@ export class Messages extends Context.Service<
           Effect.catchTags({
             ...channelFailures,
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
-            ConversationPartnerGone: () => Effect.fail(personGone),
+            ConversationPersonGone: () => Effect.fail(personGone),
           }),
         ),
 
@@ -126,16 +118,7 @@ export class Messages extends Context.Service<
         run(listMessagesAfter(access, input)).pipe(Effect.catchTags(readFailures)),
 
       listSequences: (member) =>
-        run(
-          Effect.gen(function* () {
-            const channels = yield* listChannelSequences(member);
-            const unlistedConversationIds = yield* listUnlistedConversationIds(
-              member,
-              channels.map((channel) => channel.channelId),
-            );
-            return { channels, unlistedConversationIds };
-          }),
-        ).pipe(Effect.catchTags(databaseFailures)),
+        run(listChannelSequences(member)).pipe(Effect.catchTags(databaseFailures)),
     });
   };
 }

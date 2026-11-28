@@ -19,7 +19,7 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import { type ChannelAccess, lockChannel, NoChannelAccess } from "./channels.ts";
-import { isListedFor } from "./conversationLists.ts";
+import { hasEntry, isListedFor } from "./conversationLists.ts";
 import { WorkspaceMemberNotFound } from "./members.ts";
 import { readLatestSequence } from "./messages.ts";
 import {
@@ -339,19 +339,26 @@ export const listConversationsOf = (
 
 /**
  * The conversations the member can reach now (a `channel_members` row,
- * while they are an active member) that are not in `listedIds`: the ones
- * missing from their list because they hid them, or because someone else
- * opened them and they are still empty. `GET channels` and
+ * while they are an active member) that have at least one entry and are
+ * not in `listedIds`: in practice the ones they hid. `GET channels` and
  * `channel-sequences` answer them beside what they list, so the desktop
  * app can tell a conversation that is only out of the list from one the
  * person lost (its unsent messages keep waiting for the first, and are
  * lost with the second).
  *
+ * An empty one someone else opened is left out, by the same bound as the
+ * routing note (`conversationLists.ts`): anyone may open one naming
+ * anyone, so without it this answer would grow without limit. The price:
+ * a message queued on another computer for a conversation hidden while
+ * still empty is marked not sent there, as if the conversation were gone,
+ * and waits in "Messages not sent"; opening the conversation again brings
+ * it back to it, with Try again.
+ *
  * `listedIds` is what the caller just listed, read before this: reading
- * all the reachable ones and taking the listed ones away, rather than
- * asking the list rule again, leaves no moment where a conversation
- * listed in one read and hidden by the next is in neither answer. This is
- * a read, so it trusts `member` from this request.
+ * the reachable ones and taking the listed ones away, rather than asking
+ * the list rule again, leaves no moment where a conversation listed in one
+ * read and hidden by the next is in neither answer. This is a read, so it
+ * trusts `member` from this request.
  */
 export const listUnlistedConversationIds = (
   member: WorkspaceMember,
@@ -382,6 +389,7 @@ export const listUnlistedConversationIds = (
           eq(channelMembers.userId, member.userId),
           eq(channels.kind, "conversation"),
           activeMember,
+          hasEntry,
         ),
       )
       .orderBy(asc(channelMembers.channelId))
@@ -983,9 +991,11 @@ export const hideConversation = (
  * for the people picker. That is everyone `canConverse` allows as a pair
  * with the asker (a guest gets only the people who share a channel with
  * them; anyone else gets every non-guest and the guests who share a
- * channel with them), and everyone the asker already has a one-to-one with
- * that they can reach, which opens whatever the rule says now
- * ({@link startConversation}). Empty for an asker who is no longer an
+ * channel with them), and everyone the asker shares a conversation with
+ * that they can reach and that has an entry, of any size: such a
+ * conversation opens whatever the rule says now ({@link startConversation}),
+ * so a hidden group with a guest who no longer shares a channel can be
+ * found again by naming its people. Empty for an asker who is no longer an
  * active member. This is a read, so it trusts `member` from this request.
  */
 export const listConversationCandidates = (
@@ -1029,9 +1039,11 @@ export const listConversationCandidates = (
         ofUser.push(row.channelId);
       }
     }
-    // The people keys of the conversations the asker can reach, to find
-    // their one-to-ones by the key of each pair.
-    const reachableKeys = new Set(
+    // Everyone named by a conversation with an entry that the asker can
+    // reach, any size: such a conversation opens whatever the rule says
+    // now, and so does a larger set built from its people again. An empty
+    // one is left out, so this read stays as bounded as the routing note.
+    const sharesConversation = new Set(
       (yield* drizzle
         .select({ peopleKey: channels.peopleKey })
         .from(channelMembers)
@@ -1047,9 +1059,12 @@ export const listConversationCandidates = (
             eq(channelMembers.workspaceId, member.workspaceId),
             eq(channelMembers.userId, member.userId),
             eq(channels.kind, "conversation"),
+            hasEntry,
           ),
         )
-        .pipe(Effect.mapError(toDatabaseError))).map((row) => row.peopleKey),
+        .pipe(Effect.mapError(toDatabaseError))).flatMap((row) =>
+        row.peopleKey === null ? [] : peopleOfKey(row.peopleKey),
+      ),
     );
     const people = yield* (
       drizzle
@@ -1081,6 +1096,6 @@ export const listConversationCandidates = (
     return people.filter(
       (person) =>
         person.userId !== member.userId &&
-        (mayConverse(person) || reachableKeys.has(peopleKey([member.userId, person.userId]))),
+        (mayConverse(person) || sharesConversation.has(person.userId)),
     );
   }).pipe(Effect.withSpan("listConversationCandidates"));

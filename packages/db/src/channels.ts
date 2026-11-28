@@ -371,8 +371,9 @@ export const findChannelAccess = (
  *    channel after `access` was read.
  *
  * It returns the actor with their role as it is now, the channel (with a
- * conversation's people key), the locked member rows and who of them is in the channel. `messages.ts` and
- * `conversations.ts` use it too; `index.ts` does not export it.
+ * conversation's people key), the locked member rows and who of them is
+ * in the channel. `messages.ts` and `conversations.ts` use it too;
+ * `index.ts` does not export it.
  */
 export const lockChannel = (
   tx: Transaction,

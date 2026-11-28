@@ -88,8 +88,10 @@ export class Conversations extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<ConversationOfMember>, WorkspacesUnavailable>;
 
     /**
-     * The conversations the member can reach that are not in `listedIds`,
-     * what the caller just listed (`listUnlistedConversationIds`).
+     * The conversations with an entry that the member can reach and that
+     * are not in `listedIds`, what the caller just listed
+     * (`listUnlistedConversationIds`). The one owner of that read, for
+     * `GET channels` and `channel-sequences` alike.
      */
     readonly unlisted: (
       member: WorkspaceMember,

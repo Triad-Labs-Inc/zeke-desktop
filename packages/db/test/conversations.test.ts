@@ -11,7 +11,7 @@ import {
   ChannelMemberNotFound,
   ConversationHistoryTooLong,
   ConversationNotAllowed,
-  ConversationPartnerGone,
+  ConversationPersonGone,
   ConversationTooLarge,
   createChannel,
   createWorkspace,
@@ -31,8 +31,8 @@ import {
   listConversationCandidates,
   listConversationsOf,
   listMessagesAfter,
-  listUnlistedConversationIds,
   listPublicChannels,
+  listUnlistedConversationIds,
   NoChannelAccess,
   NotAWorkspaceMember,
   removeChannelMember,
@@ -57,6 +57,7 @@ import {
   addWorkspaceMemberForTests,
   deleteNotesForTests,
   insertMessagesForTests,
+  removeConversationReachForTests,
 } from "../src/testing.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
@@ -649,7 +650,7 @@ describe("an existing conversation", () => {
             [true, false],
           );
           // Opening is not posting: a new message is still refused.
-          yield* expectFailure(team.send(team.member, pair, "hello?"), ConversationPartnerGone);
+          yield* expectFailure(team.send(team.member, pair, "hello?"), ConversationPersonGone);
           // Someone not yet in any conversation with them is refused as before.
           yield* expectFailure(
             startConversation(yield* team.memberOf(team.owner), [team.otherMember]),
@@ -691,7 +692,7 @@ describe("an existing conversation", () => {
   );
 
   it.live(
-    "puts the people the asker has a one-to-one with in the picker",
+    "puts the people the asker shares a conversation with an entry with in the picker, any size",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -701,20 +702,80 @@ describe("an existing conversation", () => {
               const people = yield* listConversationCandidates(yield* team.memberOf(userId));
               return people.map((person) => person.userId).toSorted();
             });
+          // An empty one-to-one, and an empty group, count for nothing.
           yield* team.start(team.member, [team.guest]);
+          const group = yield* team.start(team.owner, [team.guest, team.member]);
           yield* removeChannelMember(
             yield* team.accessOf(team.owner, team.guestsChannel),
             team.guest,
           );
-          assert.include(yield* candidatesOf(team.member), team.guest);
-          assert.deepStrictEqual(yield* candidatesOf(team.guest), [team.member]);
-          // Nobody else gains the guest.
+          assert.notInclude(yield* candidatesOf(team.member), team.guest);
           assert.notInclude(yield* candidatesOf(team.owner), team.guest);
+          assert.deepStrictEqual(yield* candidatesOf(team.guest), []);
+          // A group with an entry, hidden by everyone, counts for each of
+          // its people, so it can be assembled again.
+          yield* team.send(team.owner, group, "hello");
+          for (const userId of [team.owner, team.guest, team.member]) {
+            yield* hideConversation(yield* team.accessOf(userId, group));
+          }
+          assert.include(yield* candidatesOf(team.owner), team.guest);
+          assert.include(yield* candidatesOf(team.member), team.guest);
+          assert.deepStrictEqual(
+            yield* candidatesOf(team.guest),
+            [team.member, team.owner].toSorted(),
+          );
+          const reopened = yield* startConversation(yield* team.memberOf(team.guest), [
+            team.owner,
+            team.member,
+          ]);
+          assert.deepStrictEqual([reopened.conversation.id, reopened.created], [group, false]);
+          // Nobody else gains the guest.
+          assert.notInclude(yield* candidatesOf(team.admin), team.guest);
           assert.notInclude(yield* candidatesOf(team.otherMember), team.guest);
-          // Someone who left is never a candidate, one-to-one or not.
-          yield* team.start(team.member, [team.otherMember]);
+          // Someone who left is never a candidate, conversation or not.
+          const pair = yield* team.start(team.member, [team.otherMember]);
+          yield* team.send(team.member, pair, "bye");
           yield* leaveWorkspace(yield* team.memberOf(team.otherMember));
           assert.notInclude(yield* candidatesOf(team.member), team.otherMember);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "gives the actor back a reach of it they lost, when they open it or add people to reach it",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const pair = yield* team.start(team.member, [team.otherMember]);
+          yield* team.send(team.otherMember, pair, "hello");
+          const trio = yield* team.start(team.member, [team.otherMember, team.admin]);
+          for (const channelId of [pair, trio]) {
+            yield* removeConversationReachForTests({
+              workspaceId: team.workspaceId,
+              channelId,
+              userId: team.member,
+            });
+            yield* expectFailure(team.accessOf(team.member, channelId), NoChannelAccess);
+          }
+          // Opening the pair again mends the member's reach of it.
+          const opened = yield* startConversation(yield* team.memberOf(team.member), [
+            team.otherMember,
+          ]);
+          assert.deepStrictEqual([opened.conversation.id, opened.created], [pair, false]);
+          assert.include(yield* team.listed(team.member), pair);
+          assert.deepStrictEqual(sequencesOf(yield* team.readAll(team.member, pair)), [1]);
+          // Adding the admin to the pair opens the trio, and mends that reach too.
+          const added = yield* addConversationPeople(
+            yield* team.accessOf(team.member, pair),
+            [team.admin],
+            "shared",
+          );
+          assert.deepStrictEqual([added.conversation.id, added.created], [trio, false]);
+          assert.isNull(added.historyLines);
+          assert.include(yield* team.listed(team.member), trio);
+          yield* team.accessOf(team.member, trio);
         }),
       ),
     timeout,
@@ -723,7 +784,7 @@ describe("an existing conversation", () => {
 
 describe("listUnlistedConversationIds", () => {
   it.live(
-    "answers the conversations the person can reach that their list leaves out",
+    "answers the conversations with an entry the person can reach that their list leaves out",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -739,18 +800,20 @@ describe("listUnlistedConversationIds", () => {
           const hiddenPair = yield* team.start(team.member, [team.admin]);
           yield* team.send(team.admin, hiddenPair, "hi");
           yield* hideConversation(yield* team.accessOf(team.member, hiddenPair));
-          // Empty, opened by someone else.
-          const emptyPair = yield* team.start(team.owner, [team.member]);
+          // Empty ones are never named: opened by someone else, or opened
+          // and hidden by the person while still empty.
+          yield* team.start(team.owner, [team.member]);
+          const hiddenEmpty = yield* team.start(team.member, [team.guest]);
+          yield* hideConversation(yield* team.accessOf(team.member, hiddenEmpty));
           // Not theirs at all.
-          yield* team.start(team.owner, [team.admin]);
-          assert.deepStrictEqual(
-            yield* unlistedOf(team.member),
-            [hiddenPair, emptyPair].toSorted(),
-          );
-          // The rest of the call only takes away what the caller listed.
+          const notTheirs = yield* team.start(team.owner, [team.admin]);
+          yield* team.send(team.owner, notTheirs, "hi");
+          assert.deepStrictEqual(yield* unlistedOf(team.member), [hiddenPair]);
+          // The rest of the call only takes away what the caller listed
+          // (their notes, empty, are not named either).
           assert.deepStrictEqual(
             yield* listUnlistedConversationIds(yield* team.memberOf(team.member), []),
-            [yield* team.notesOf(team.member), listedPair, hiddenPair, emptyPair].toSorted(),
+            [listedPair, hiddenPair].toSorted(),
           );
           // A stale asker gets none.
           const stale = yield* team.memberOf(team.member);
@@ -783,7 +846,7 @@ describe("notes by their people key", () => {
           // One person left in its people, but its key still names two.
           assert.strictEqual(listed?.people.length, 1);
           assert.isFalse(listed?.isNotes);
-          yield* expectFailure(team.send(team.member, pair, "hello?"), ConversationPartnerGone);
+          yield* expectFailure(team.send(team.member, pair, "hello?"), ConversationPersonGone);
           yield* hideConversation(yield* team.accessOf(team.member, pair));
           assert.notInclude(yield* team.listed(team.member), pair);
           // Adding people is not refused as notes would be: the set is checked.
@@ -1047,7 +1110,7 @@ describe("people who leave", () => {
           const staleOther = yield* team.memberOf(team.otherMember);
           yield* removeWorkspaceMember(yield* team.memberOf(team.owner), team.otherMember);
 
-          yield* expectFailure(team.send(team.member, pair, "after"), ConversationPartnerGone);
+          yield* expectFailure(team.send(team.member, pair, "after"), ConversationPersonGone);
           // A retry of a message saved before is still answered.
           const retried = yield* sendMessage(pairAccess, { clientMessageId: savedId, text: "x" });
           assert.strictEqual(retried.message.sequence, 1);
@@ -1108,7 +1171,7 @@ describe("people who leave", () => {
           yield* setAccessEnd(team.workspaceId, team.guest, aMinuteAgo());
           yield* expectFailure(
             team.send(team.member, pair, "are you there?"),
-            ConversationPartnerGone,
+            ConversationPersonGone,
           );
           yield* expectFailure(team.accessOf(team.guest, pair), NotAWorkspaceMember);
           yield* setGuestAccessEnd(yield* team.memberOf(team.owner), team.guest, inAnHour());

@@ -2,6 +2,7 @@ import type { StartedConversation, WorkspaceMember } from "@zeke/db";
 import {
   AddConversationPeopleRequest,
   ConversationCandidateList,
+  ConversationHidden,
   conversationPeopleLimit,
   FindConversationRequest,
   FoundConversation,
@@ -11,7 +12,7 @@ import {
 } from "@zeke/shared";
 import { Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { channelListResponse, toConversation } from "./channelLists.ts";
+import { toConversation } from "./channelLists.ts";
 import { channelNotFound, Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
 import {
@@ -24,8 +25,8 @@ import {
 import { signedInMember } from "./signedInRequests.ts";
 import {
   tellConversationHidden,
+  tellConversationOpened,
   tellConversationPeopleAdded,
-  tellConversationStarted,
 } from "./tellRooms.ts";
 
 /**
@@ -47,7 +48,7 @@ import {
  *   `{ "userIds": […], "history": "shared" | "none" }`: makes, or opens, the
  *   conversation of the larger set (`OpenedConversation`).
  * - `POST conversations/<channelId>/hide`, no body: hides it from the
- *   person's own list until its next message; answers their `ChannelList`.
+ *   person's own list until its next message (`ConversationHidden`).
  *
  * Checks run in the order of every workspace route: sign-in, then
  * `Workspaces.memberOf`, then for `conversations/<channelId>/…` the channel
@@ -63,6 +64,7 @@ import {
 const encodeCandidates = HttpServerResponse.schemaJson(ConversationCandidateList);
 const encodeFound = HttpServerResponse.schemaJson(FoundConversation);
 const encodeOpened = HttpServerResponse.schemaJson(OpenedConversation);
+const encodeHidden = HttpServerResponse.schemaJson(ConversationHidden);
 
 const peopleRule = `the ids of the other people, each once, at most ${conversationPeopleLimit - 1}`;
 
@@ -130,7 +132,7 @@ const startConversation = (rawWorkspaceId: string) =>
     const member = yield* signedInMember(rawWorkspaceId);
     const body = yield* decodeJsonBody(StartConversationRequest, invalidStartRequest);
     const started = yield* (yield* Conversations).start(member, body.userIds);
-    yield* tellConversationStarted(member);
+    yield* tellConversationOpened(member);
     return yield* openedResponse(started);
   });
 
@@ -153,7 +155,7 @@ const hideConversation = (rawWorkspaceId: string, rawChannelId: string) =>
     yield* requireJsonContentType;
     yield* (yield* Conversations).hide(access);
     yield* tellConversationHidden(access);
-    return yield* channelListResponse(member);
+    return yield* encodeHidden({ _tag: "ConversationHidden" }, privateResponse);
   });
 
 /**

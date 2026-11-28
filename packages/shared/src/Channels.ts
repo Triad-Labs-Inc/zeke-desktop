@@ -134,18 +134,19 @@ export type Conversation = typeof Conversation.Type;
 /**
  * `GET /api/workspaces/<id>/channels`: the channels the signed-in person is
  * in, "general" first, then by name, and the conversations in their list:
- * their notes first, then by newest entry. Joining and leaving a channel,
- * and hiding a conversation, answer the same after the change.
+ * their notes first, then by newest entry. Joining and leaving a channel
+ * answer the same after the change.
  *
  * A conversation shows in the list when it is the person's notes, or when
  * it has an entry newer than the person last hid it (one someone else
  * opened shows with its first message). Whoever starts or opens one sees
  * it at once, even while it is empty.
  *
- * `unlistedConversationIds` are the conversations the person can reach now
- * that the list leaves out (hidden, or someone else's still empty): out of
- * the list, but not lost, so the desktop app keeps their unsent messages
- * waiting, and sending one brings the conversation back.
+ * `unlistedConversationIds` are the conversations with an entry that the
+ * person can reach now and the list leaves out (in practice, the ones they
+ * hid): out of the list, but not lost, so the desktop app keeps their
+ * unsent messages waiting, and sending one brings the conversation back.
+ * An empty one is never named, so this stays as bounded as the list.
  */
 export const ChannelList = Schema.TaggedStruct("ChannelList", {
   channels: Schema.Array(Channel),

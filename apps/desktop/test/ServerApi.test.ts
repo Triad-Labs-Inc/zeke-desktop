@@ -982,11 +982,8 @@ describe("ServerApi conversation calls", () => {
             group.conversation.people.map((person) => person.name),
             ["Ada", "Grace", "Linus"],
           );
-          const list = yield* api.hideConversation(token, id, started.conversation.id);
-          assert.notInclude(
-            list.conversations.map((conversation) => conversation.id),
-            started.conversation.id,
-          );
+          const hidden = yield* api.hideConversation(token, id, started.conversation.id);
+          assert.deepStrictEqual(hidden, { _tag: "ConversationHidden" });
           return [started.conversation.id, group.conversation.id] as const;
         }),
       );

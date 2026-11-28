@@ -12,7 +12,7 @@ describe("@zeke/db exports", () => {
       "ChannelNameInUse",
       "ConversationHistoryTooLong",
       "ConversationNotAllowed",
-      "ConversationPartnerGone",
+      "ConversationPersonGone",
       "ConversationTooLarge",
       "Database",
       "DatabaseError",
@@ -79,6 +79,7 @@ describe("@zeke/db exports", () => {
       "deleteWorkspacesOfUserForTests",
       "expireWorkspaceInvitesForTests",
       "insertMessagesForTests",
+      "removeConversationReachForTests",
     ]);
   });
 });

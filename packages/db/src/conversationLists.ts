@@ -18,17 +18,18 @@ import { peopleKey } from "./workspaces.ts";
  * - the latest sequence when they hid it: the next message brings it back
  *   by itself, with no write in the send path.
  *
- * Both are SQL conditions over a query that joins `channels` and the
- * person's own `conversation_people` row.
- */
-
-/**
  * A routing note names a conversation the person can reach when they
  * opened it themselves (-1) or when it has at least one entry, hidden or
  * not (its next message must reach them). An empty one someone else
  * started is left out: anyone may start one naming anyone, and every name
  * in a note rides in the live upgrade's header. Its first entry makes the
  * send route read everyone's note again (`tellRooms.ts` in the server).
+ * The same bound limits the conversations a person can reach but does not
+ * list (`listUnlistedConversationIds`): only those with an entry, so in
+ * practice the ones they hid.
+ *
+ * Each is an SQL condition over a query that joins `channels` (and, for
+ * the two that read it, the person's own `conversation_people` row).
  */
 
 /**
@@ -55,13 +56,18 @@ export const isListedFor = (userId: string) =>
   );
 
 /**
- * Whether the conversation of the outer query's `channels` row is in the
- * routing note of the person whose `conversation_people` row is joined (see
- * the top of this file). Reads one row of the `(channel_id, sequence)`
- * index.
+ * Whether the conversation of the outer query's `channels` row has at
+ * least one entry. Reads one row of the `(channel_id, sequence)` index.
  */
-export const isRoutedTo = sql<boolean>`(${conversationPeople.hiddenAfterSequence} = -1 or exists (
+export const hasEntry = sql<boolean>`exists (
   select 1 from ${messages}
   where ${messages.workspaceId} = ${channels.workspaceId}
     and ${messages.channelId} = ${channels.id}
-))`;
+)`;
+
+/**
+ * Whether the conversation of the outer query's `channels` row is in the
+ * routing note of the person whose `conversation_people` row is joined (see
+ * the top of this file).
+ */
+export const isRoutedTo = sql<boolean>`(${conversationPeople.hiddenAfterSequence} = -1 or ${hasEntry})`;

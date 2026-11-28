@@ -91,7 +91,7 @@ export {
   type ChannelMessageEvent,
   type ChannelMessagePage,
   type ChannelSequenceOfMember,
-  ConversationPartnerGone,
+  ConversationPersonGone,
   listChannelSequences,
   listMessagesAfter,
   listMessagesBefore,

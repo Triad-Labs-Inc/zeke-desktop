@@ -6,7 +6,7 @@ import {
   type MessagesViewEncoded,
   type WorkspacesView,
 } from "@zeke/shared";
-import { Effect, Logger } from "effect";
+import { Effect, Fiber, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
@@ -18,6 +18,7 @@ import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
   grace,
+  holdRequests,
   makeWorld,
   requestUrl,
   sealForTest,
@@ -214,6 +215,35 @@ describe("Conversations in the list", () => {
       assert.isFalse(
         withGrace?.conversation?.people.find((person) => person.userId === grace.id)?.isInWorkspace,
       );
+    }),
+  );
+
+  it.effect("loads the list once more when a conversation moved while a load was out", () =>
+    Effect.gen(function* () {
+      const { world, engine, withGrace, messageRoutes } = adaWorld();
+      const listPath = `/api/workspaces/${engine}/channels`;
+      const [loadsBefore, view] = yield* run(
+        world,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          const before = requestsTo(world, "GET", listPath).length;
+          const held = holdRequests(world, listPath, { count: 1 });
+          const refreshing = yield* Effect.forkChild(channels.refresh);
+          yield* waitForChannels(() => held.held() === 1);
+          // Grace writes while the load is out: its answer may be older.
+          messageRoutes.post(withGrace, grace, "Newest");
+          yield* channels.bumpConversation(
+            { accountId: ada.id, workspaceId: engine, channelId: withGrace.id },
+            2,
+          );
+          held.release();
+          yield* Fiber.join(refreshing);
+          return [before, yield* channels.view] as const;
+        }),
+      );
+      // The held load, then the one that follows it.
+      assert.strictEqual(requestsTo(world, "GET", listPath).length, loadsBefore + 2);
+      assert.deepStrictEqual(titlesOf(view), ["Ada (you)", "Grace", "Alan, Grace"]);
     }),
   );
 
@@ -616,6 +646,62 @@ describe("Adding people to a conversation", () => {
   );
 });
 
+/**
+ * Hides Ada's one-to-one with Grace while she has it on screen, with the
+ * hide saved on the server at once but its answer held until `meanwhile`
+ * ran (Grace writes, then `meanwhile` brings that news here). Returns
+ * whether the conversation stayed in the list and on screen at every
+ * change from the hide's start on, and the view at the end.
+ */
+const hideWhileNewsArrives = (meanwhile: Effect.Effect<void, never, Services>) =>
+  Effect.gen(function* () {
+    const { world, engine, withGrace, messageRoutes } = adaWorld();
+    const hidePath = `/api/workspaces/${engine}/conversations/${withGrace.id}/hide`;
+    return yield* run(
+      world,
+      Effect.gen(function* () {
+        const channels = yield* Channels;
+        yield* open(engine, withGrace.id);
+        const stayed: Array<boolean> = [];
+        yield* channels.follow(
+          Effect.gen(function* () {
+            const current = yield* channels.view;
+            stayed.push(
+              conversationsOf(current).some((channel) => channel.id === withGrace.id) &&
+                current.workspace?.selectedChannelId === withGrace.id,
+            );
+          }),
+        );
+        const answering = world.server.answer;
+        const held = Promise.withResolvers<void>();
+        const hideSaved = Promise.withResolvers<void>();
+        world.server.answer = async (input, init) => {
+          const answer = await answering(input, init);
+          if (init?.method === "POST" && requestUrl(input).pathname === hidePath) {
+            hideSaved.resolve();
+            await held.promise;
+          }
+          return answer;
+        };
+        const hiding = yield* Effect.forkChild(
+          channels.hideConversation(ada.id, engine, withGrace.id),
+        );
+        yield* Effect.promise(() => hideSaved.promise);
+        messageRoutes.post(withGrace, grace, "Still here?");
+        yield* meanwhile;
+        held.resolve();
+        yield* Fiber.join(hiding);
+        world.server.answer = answering;
+        yield* waitForChannels((current) => current.workspace?.status === "loaded");
+        return {
+          alwaysStayed: stayed.every((entry) => entry),
+          view: yield* channels.view,
+          selected: withGrace.id,
+        };
+      }),
+    );
+  });
+
 describe("Hiding a conversation", () => {
   it.effect("takes it out of the list and moves the selection on, with no notice", () =>
     Effect.gen(function* () {
@@ -724,6 +810,36 @@ describe("Hiding a conversation", () => {
     }),
   );
 
+  it.effect("keeps it when a newer entry moved it while the hide was out", () =>
+    Effect.gen(function* () {
+      const result = yield* hideWhileNewsArrives(
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          const onScreen = yield* channels.onScreen;
+          if (onScreen === undefined) return;
+          // The live notice of Grace's message, the conversation's second entry.
+          yield* channels.bumpConversation(onScreen, 2);
+        }),
+      );
+      assert.isTrue(result.alwaysStayed);
+      assert.include(titlesOf(result.view), "Grace");
+      assert.strictEqual(result.view.workspace?.selectedChannelId, result.selected);
+    }),
+  );
+
+  it.effect("keeps it when a list loaded while the hide was out", () =>
+    Effect.gen(function* () {
+      const result = yield* hideWhileNewsArrives(
+        Effect.gen(function* () {
+          yield* (yield* Channels).refresh;
+        }),
+      );
+      assert.isTrue(result.alwaysStayed);
+      assert.include(titlesOf(result.view), "Grace");
+      assert.strictEqual(result.view.workspace?.selectedChannelId, result.selected);
+    }),
+  );
+
   it.effect("never hides the notes", () =>
     Effect.gen(function* () {
       const { world, engine } = adaWorld();
@@ -822,6 +938,61 @@ describe("Messages in a conversation", () => {
         [["Are you there?", conversationSentences.personLeft, true]],
       );
     }),
+  );
+
+  it.effect(
+    "shows a Not sent message of a conversation hidden elsewhere in Messages not sent, to delete or try again",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, withGrace, workspace, messageRoutes } = adaWorld();
+        const [listed, afterDelete, afterRetry, back] = yield* run(
+          world,
+          Effect.gen(function* () {
+            const channels = yield* Channels;
+            const messages = yield* Messages;
+            yield* open(engine, withGrace.id);
+            workspace.roles.delete(grace.id);
+            yield* messages.send(ada.id, engine, withGrace.id, "Are you there?");
+            yield* messages.send(ada.id, engine, withGrace.id, "Hello?");
+            yield* waitForMessages(
+              (current) =>
+                current.channel?.unsent.filter((row) => row.status === "not-sent").length === 2,
+            );
+            // Hidden on Ada's other computer: out of the list here, still reachable.
+            withGrace.hiddenAfter.set(ada.id, 1);
+            yield* channels.refresh;
+            const shown = yield* waitForMessages((current) => current.goneUnsent.length === 2);
+            const [first, second] = shown.goneUnsent;
+            yield* messages.deleteGone(ada.id, [first?.clientMessageId ?? ""]);
+            const deleted = yield* waitForMessages((current) => current.goneUnsent.length === 1);
+            // Grace is back: Try again sends the other one, which brings the conversation back.
+            workspace.roles.set(grace.id, "member");
+            yield* messages.retryUnsent(
+              ada.id,
+              engine,
+              withGrace.id,
+              second?.clientMessageId ?? "",
+            );
+            yield* waitUntilSent(messageRoutes, withGrace.id, "Hello?");
+            const retried = yield* waitForMessages((current) => current.goneUnsent.length === 0);
+            yield* channels.refresh;
+            return [shown, deleted, retried, yield* channels.view] as const;
+          }),
+        );
+        assert.deepStrictEqual(
+          listed.goneUnsent.map((row) => [row.text, row.problem, row.canTryAgain]),
+          [
+            ["Are you there?", conversationSentences.personLeft, true],
+            ["Hello?", conversationSentences.personLeft, true],
+          ],
+        );
+        assert.deepStrictEqual(
+          afterDelete.goneUnsent.map((row) => row.text),
+          ["Hello?"],
+        );
+        assert.deepStrictEqual(afterRetry.unsentCounts, []);
+        assert.include(titlesOf(back), "Grace");
+      }),
   );
 
   it.effect(

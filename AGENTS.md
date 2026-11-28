@@ -476,11 +476,21 @@ conversation functions in `workspacePermissions.ts`. The traps:
   anyone, and a note rides in the live upgrade's header. So a start
   refreshes only the opener's note, and a send that saves a
   conversation's first entry hands the room everyone's note and tells
-  them all to reload their list (`tellMessageSent`).
+  them all to reload their list, then tells the message again for an app
+  that had it on screen before its note named it; if those notes cannot
+  be read, the people of its key are told to reload all the same
+  (`tellMessageSent`).
 - `GET channels` and `channel-sequences` also answer
-  `unlistedConversationIds`, reachable but out of the list
-  (`listUnlistedConversationIds`): the desktop app must not take those
-  for lost.
+  `unlistedConversationIds`, reachable but out of the list, and only
+  those with an entry, the routing note's bound (in practice: hidden;
+  `listUnlistedConversationIds`, read through `Conversations.unlisted`
+  alone): the desktop app must not take those for lost. A message queued
+  on another computer for a conversation hidden while still empty is
+  therefore marked gone there and waits in "Messages not sent"; opening
+  the conversation again brings it back with Try again.
+- The people picker (`listConversationCandidates`) adds everyone the
+  asker shares a reachable conversation with an entry with, of any size,
+  since that conversation opens whatever the rules say now.
 - A write locks the member rows of the whole set first, then (adding
   people) the original's row: the lock order next to `lockMemberRows`.
 - A one-to-one whose other person left refuses new messages with its own
@@ -751,10 +761,15 @@ handed to `Accounts`. `channelLists.ts` holds its rules as pure functions.
   (`refusalSentence` in `ServerApi.ts`, the one refusal whose message is
   read). Starting a conversation needs the server; offline it says so
   and keeps nothing for later.
-- Hiding a conversation takes it out here and loads the list again; the
-  hide's own answer is never applied, since it can be older than a list
-  loaded meanwhile. Its unsent messages keep waiting (it is unlisted, not
-  gone) and sending one brings it back.
+- Hiding a conversation takes it out here when the server answers
+  (`ConversationHidden`, which carries no list), unless a list was put in
+  place or a newer entry moved it while the hide was out (`hidesOut` in
+  `channelLists.ts`): that answer can be older than what is on screen.
+  Either way it loads the list again, numbered like any load. Its unsent
+  messages keep waiting (it is unlisted, not gone) and sending one brings
+  it back; one refused there shows in "Messages not sent" with Try again
+  and Delete while the conversation is out of the list on screen
+  (`isNotSentOutOfList` in `sendQueue.ts`).
 - The window shows the two apart: every list of channels in it goes
   through `ordinaryChannels` (`renderer/lib/conversations.ts`), and words
   about either through `placeName` there. A history line is drawn by
@@ -853,7 +868,8 @@ account with an explicit state). The traps that cross files:
   unreadable accounts file and Linux's one-run sign-ins delete the server
   copies only (`reduceToQueue`); the queue waits on the disk for the same
   account's next sign-in. Only the person deletes it: Delete (in the
-  channel, or "Messages not sent" for a channel that is gone), leaving a
+  channel, or "Messages not sent" for a channel that is gone or a
+  conversation out of the list), leaving a
   channel or workspace, signing out, Remove. Leaving, signing out and
   Remove warn with the view's `unsentCounts`.
 - No recovery path deletes a file whose queue can be read, and none
@@ -915,7 +931,9 @@ traps:
   channel list again (`Channels.listChangedBy`), and so does
   `MembersChanged` (`isInWorkspace`). A message in a conversation of the
   list moves it up here without a load (`Channels.bumpConversation`),
-  as the person's own saved send does.
+  as the person's own saved send does; a move while the list's load is
+  out makes one more load follow its answer (`loadAgainAfterBump`), so
+  the server's order wins.
 
 ### The local cache in the desktop app
 

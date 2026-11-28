@@ -137,17 +137,33 @@ export interface ChannelsState {
   readonly channels: ReadonlyArray<ChannelView>;
   /**
    * The conversations the person can reach that the list leaves out
-   * (hidden, or someone else's still empty), as the server last answered
+   * (those with an entry: in practice hidden), as the server last answered
    * with the list: out of the list, not lost, so the cache keeps their
    * unsent messages waiting (see `ChannelList`).
    */
   readonly unlistedConversationIds: ReadonlyArray<string>;
   /**
-   * The newest sequence a live notice told for each conversation of the
-   * list, so a notice no newer than one already heard does not move it
-   * again ({@link bumpConversation}).
+   * The newest sequence heard for each conversation of the list since the
+   * list was last put in place, from a live notice or the person's own
+   * send saved, so one no newer than one already heard does not move it
+   * again ({@link bumpConversation}). Emptied whenever a whole list is put
+   * in place, and for another workspace.
    */
   readonly conversationSequences: ReadonlyMap<string, number>;
+  /**
+   * Whether a conversation moved ({@link bumpConversation}) while the
+   * channel list's load was out: that load's answer can be older than the
+   * move and put the old order back, so one more load follows it
+   * ({@link loadAgainAfterBump}).
+   */
+  readonly bumpedDuringLoad: boolean;
+  /**
+   * The conversations whose hide is out and whose place has not changed
+   * since it was sent: no list was put in place, and no newer entry moved
+   * them. Only these leave the list when the hide is answered
+   * ({@link hideConversationHere}).
+   */
+  readonly hidesOut: ReadonlySet<string>;
   /** The number of the channel list's load still out, if any. */
   readonly load: number | undefined;
   /** The number of the last load of any list, to number the next one. */
@@ -169,6 +185,8 @@ export const noChannels = (remembered: ReadonlyArray<RememberedChannel>): Channe
   channels: [],
   unlistedConversationIds: [],
   conversationSequences: new Map(),
+  bumpedDuringLoad: false,
+  hidesOut: new Set(),
   load: undefined,
   lastLoad: 0,
   people: null,
@@ -322,24 +340,33 @@ export const followSelection = (
   return startLoad({ ...state, target });
 };
 
-/**
- * What a load answered: the list, and, for the person's own channel list
- * only, the conversations out of it they can still reach.
- */
+/** What a load answered: the list. */
 export interface LoadedList<A> {
   readonly list: ReadonlyArray<A>;
-  readonly unlistedConversationIds?: ReadonlyArray<string>;
 }
 
-/** What a load's answer was: the list, or a failure. */
-export type ChannelsLoadOutcome<A> =
-  ({ readonly kind: "loaded" } & LoadedList<A>) | { readonly kind: "failed" };
+/**
+ * What a load of the person's own channel list answered: the list, and the
+ * conversations out of it they can still reach (see `ChannelList`).
+ */
+export interface LoadedChannelList extends LoadedList<ChannelView> {
+  readonly unlistedConversationIds: ReadonlyArray<string>;
+}
 
-/** Records the answer of the channel list's load number `load`, if it is still the latest. */
+/** What a load's answer was: what it loaded, or a failure. */
+export type ChannelsLoadOutcome<Loaded> =
+  ({ readonly kind: "loaded" } & Loaded) | { readonly kind: "failed" };
+
+/**
+ * Records the answer of the channel list's load number `load`, if it is
+ * still the latest. A list put in place forgets the sequences heard and
+ * the hides out (see {@link ChannelsState}); `bumpedDuringLoad` stays for
+ * {@link loadAgainAfterBump}, and a failure clears it.
+ */
 export const finishLoad = (
   state: ChannelsState,
   load: number,
-  outcome: ChannelsLoadOutcome<ChannelView>,
+  outcome: ChannelsLoadOutcome<LoadedChannelList>,
 ): ChannelsState => {
   if (state.load !== load) {
     return state;
@@ -349,17 +376,29 @@ export const finishLoad = (
         ...state,
         status: "loaded",
         channels: outcome.list,
-        unlistedConversationIds: outcome.unlistedConversationIds ?? [],
+        unlistedConversationIds: outcome.unlistedConversationIds,
+        conversationSequences: new Map(),
+        hidesOut: new Set(),
         load: undefined,
       }
-    : { ...state, status: "unreachable", load: undefined };
+    : { ...state, status: "unreachable", load: undefined, bumpedDuringLoad: false };
 };
+
+/**
+ * After a channel list's answer was put in place: when a conversation
+ * moved while that load was out, starts one more load, so the server's
+ * order wins shortly after the move. Returns the load to start, if any.
+ */
+export const loadAgainAfterBump = (state: ChannelsState) =>
+  state.bumpedDuringLoad && state.load === undefined
+    ? startLoad({ ...state, bumpedDuringLoad: false })
+    : ([undefined, state] as const);
 
 /** Records the answer of a people load, if it is still the latest. */
 export const finishPeopleLoad = (
   state: ChannelsState,
   load: number,
-  outcome: ChannelsLoadOutcome<ChannelMember>,
+  outcome: ChannelsLoadOutcome<LoadedList<ChannelMember>>,
 ): ChannelsState => {
   const { people } = state;
   if (people === null || people.load !== load) {
@@ -374,7 +413,7 @@ export const finishPeopleLoad = (
 export const finishCandidatesLoad = (
   state: ChannelsState,
   load: number,
-  outcome: ChannelsLoadOutcome<ConversationCandidate>,
+  outcome: ChannelsLoadOutcome<LoadedList<ConversationCandidate>>,
 ): ChannelsState => {
   const { candidates } = state;
   if (candidates === null || candidates.load !== load) {
@@ -389,7 +428,7 @@ export const finishCandidatesLoad = (
 export const finishBrowseLoad = (
   state: ChannelsState,
   load: number,
-  outcome: ChannelsLoadOutcome<ChannelView>,
+  outcome: ChannelsLoadOutcome<LoadedList<ChannelView>>,
 ): ChannelsState => {
   const { browse } = state;
   if (browse === null || browse.load !== load) {
@@ -465,7 +504,7 @@ export const fromConversation = (conversation: Conversation, accountId: string):
  * The server's list of the person's channels and conversations, as the
  * state keeps it, with the conversations out of it they can still reach.
  */
-export const fromChannelList = (list: ChannelList, accountId: string) => ({
+export const fromChannelList = (list: ChannelList, accountId: string): LoadedChannelList => ({
   list: [
     ...list.channels.map(fromChannel),
     ...list.conversations.map((conversation) => fromConversation(conversation, accountId)),
@@ -485,7 +524,8 @@ export const fromChannelList = (list: ChannelList, accountId: string) => ({
  * one just joined would vanish. `finishLoad` applies only the answer of
  * the load whose number is recorded in `load`, so with none recorded it
  * drops that answer. A load started after this one gets a new number and
- * counts as usual.
+ * counts as usual. Like a load's answer, it forgets the sequences heard
+ * and the hides out.
  */
 export const setChannels = (
   state: ChannelsState,
@@ -496,6 +536,8 @@ export const setChannels = (
   status: "loaded",
   channels,
   unlistedConversationIds,
+  conversationSequences: new Map(),
+  hidesOut: new Set(),
   load: undefined,
   viewedChannel: freshViewedChannel(state.viewedChannel, channels),
   browse:
@@ -561,20 +603,34 @@ export const replaceChannel = (state: ChannelsState, channel: ChannelView): Chan
         },
 });
 
+/** The person asked to hide `channelId`: its hide is out (see {@link ChannelsState.hidesOut}). */
+export const startHide = (state: ChannelsState, channelId: string): ChannelsState => ({
+  ...state,
+  hidesOut: new Set([...state.hidesOut, channelId]),
+});
+
 /**
- * A conversation the person just hid: out of the list at once, and among
- * the unlisted ones, so what the cache saves meanwhile keeps its unsent
- * messages waiting. The server's own list comes from a load, started here
- * and numbered like any other, so an answer older than another already
- * applied is dropped; never from the hide's answer, which can arrive after
- * a newer list (a message brought the conversation back meanwhile).
+ * The server answered the hide of `channelId`. When nothing moved it
+ * while the hide was out (it is still in `hidesOut`), it leaves the list
+ * at once, so the selection moves on, and joins the unlisted ones, so
+ * what the cache saves meanwhile keeps its unsent messages waiting. When
+ * a list was put in place, or a newer entry moved it, meanwhile, the
+ * answer may be older than what is on screen (a message brought it back),
+ * so nothing is taken out. Either way the server's own list comes from a
+ * load, started here and numbered like any other, which drops the answer
+ * of any load sent before it.
  */
 export const hideConversationHere = (
   state: ChannelsState,
   channelId: string,
 ): readonly [StartedChannelsLoad | undefined, ChannelsState] => {
+  const hidesOut = new Set(state.hidesOut);
+  hidesOut.delete(channelId);
+  if (!state.hidesOut.has(channelId)) {
+    return startLoad({ ...state, hidesOut });
+  }
   // With no load out, `removeChannel` starts none: the one below replaces it.
-  const [, removed] = removeChannel({ ...state, load: undefined }, channelId);
+  const [, removed] = removeChannel({ ...state, load: undefined, hidesOut }, channelId);
   return startLoad({
     ...removed,
     unlistedConversationIds: [
@@ -588,9 +644,11 @@ export const hideConversationHere = (
  * A conversation of the list got an entry with sequence `sequence` at
  * `now`: it moves to the top of the conversations, after the notes, with
  * `now` as its newest entry, when that sequence is newer than any heard
- * for it before. A channel, a conversation the list lacks, or a sequence
- * already heard changes nothing (the same state). The next load of the
- * list puts the server's order back.
+ * for it since the list was put in place. A channel, a conversation the
+ * list lacks, or a sequence already heard changes nothing (the same
+ * state). A move while the list's load is out makes one more load follow
+ * that load's answer ({@link loadAgainAfterBump}), and a move cancels a
+ * hide still out ({@link hideConversationHere}).
  */
 export const bumpConversation = (
   state: ChannelsState,
@@ -608,11 +666,18 @@ export const bumpConversation = (
   }
   const conversationSequences = new Map(state.conversationSequences);
   conversationSequences.set(channelId, sequence);
+  const hidesOut = new Set(state.hidesOut);
+  hidesOut.delete(channelId);
   const bumped = addConversation(state, {
     ...conversation,
     conversation: { ...conversation.conversation, lastEntryAt: now },
   });
-  return { ...bumped, conversationSequences };
+  return {
+    ...bumped,
+    conversationSequences,
+    hidesOut,
+    bumpedDuringLoad: state.bumpedDuringLoad || state.load !== undefined,
+  };
 };
 
 /**

@@ -18,6 +18,7 @@ import {
   fromChannelList,
   hideConversationHere,
   isConversation,
+  loadAgainAfterBump,
   maxRememberedChannels,
   noChannels,
   placeNameOf,
@@ -29,6 +30,7 @@ import {
   setChannels,
   startBrowseLoad,
   startCandidatesLoad,
+  startHide,
   startLoad,
   startPeopleLoad,
   startViewingChannel,
@@ -70,7 +72,11 @@ const loadedWith = (
   remembered = noChannels([]).remembered,
 ) => {
   const [started, loading] = followSelection(noChannels(remembered), engine, []);
-  return finishLoad(loading, started?.load ?? 0, { kind: "loaded", list: channels });
+  return finishLoad(loading, started?.load ?? 0, {
+    kind: "loaded",
+    list: channels,
+    unlistedConversationIds: [],
+  });
 };
 
 describe("followSelection", () => {
@@ -100,6 +106,7 @@ describe("followSelection", () => {
     const late = finishLoad(other, first?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
+      unlistedConversationIds: [],
     });
     expect(late).toBe(other);
     expect(other.remembered).toEqual(remembered);
@@ -242,6 +249,7 @@ describe("the lists", () => {
     const late = finishLoad(left, refresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general"), channel("design")],
+      unlistedConversationIds: [],
     });
     expect(late.channels.map((candidate) => candidate.name)).toEqual(["general"]);
     // A load started afterwards still counts.
@@ -249,6 +257,7 @@ describe("the lists", () => {
     const loaded = finishLoad(loading, next?.load ?? 0, {
       kind: "loaded",
       list: [channel("general"), channel("lounge")],
+      unlistedConversationIds: [],
     });
     expect(loaded.channels.map((candidate) => candidate.name)).toEqual(["general", "lounge"]);
   });
@@ -260,6 +269,7 @@ describe("the lists", () => {
     const late = finishLoad(gone, refresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general"), channel("plans")],
+      unlistedConversationIds: [],
     });
     expect(late.channels.map((candidate) => candidate.name)).toEqual(["general"]);
     // No load out, no new one.
@@ -275,7 +285,11 @@ describe("the lists", () => {
     const [first, loading] = followSelection(noChannels([]), engine, cached);
     expect(loading.status).toBe("loading");
     const [fresh, gone] = removeChannel(loading, "id-plans");
-    const stale = finishLoad(gone, first?.load ?? 0, { kind: "loaded", list: cached });
+    const stale = finishLoad(gone, first?.load ?? 0, {
+      kind: "loaded",
+      list: cached,
+      unlistedConversationIds: [],
+    });
     expect(stale.channels.map((candidate) => candidate.name)).toEqual(["general"]);
     expect(stale.status).toBe("loading");
     // The new load, sent after the refusal, marks the list loaded.
@@ -283,6 +297,7 @@ describe("the lists", () => {
     const answer = finishLoad(stale, fresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
+      unlistedConversationIds: [],
     });
     expect(answer.status).toBe("loaded");
     expect(answer.channels.map((candidate) => candidate.name)).toEqual(["general"]);
@@ -296,10 +311,13 @@ describe("the lists", () => {
     // "Try again" starts a load, and a channel is found gone while it is out.
     const [retry, retrying] = startLoad(failed);
     const [fresh, gone] = removeChannel(retrying, "id-plans");
-    expect(finishLoad(gone, retry?.load ?? 0, { kind: "loaded", list: [] })).toBe(gone);
+    expect(
+      finishLoad(gone, retry?.load ?? 0, { kind: "loaded", list: [], unlistedConversationIds: [] }),
+    ).toBe(gone);
     const answer = finishLoad(gone, fresh?.load ?? 0, {
       kind: "loaded",
       list: [channel("general")],
+      unlistedConversationIds: [],
     });
     expect(answer.status).toBe("loaded");
   });
@@ -436,6 +454,7 @@ describe("viewing a channel without joining it", () => {
     const loaded = finishLoad(loading, started?.load ?? 0, {
       kind: "loaded",
       list: [channel("general"), channel("design"), channel("lounge")],
+      unlistedConversationIds: [],
     });
     // Until it is adopted, the viewed channel stays on screen.
     expect(selectedChannelId(loaded)).toBe("id-lounge");
@@ -606,7 +625,7 @@ describe("conversations in the list", () => {
     expect(loaded.unlistedConversationIds).toEqual(["id-hidden"]);
     const answered = setChannels(loaded, loaded.channels, ["id-other"]);
     expect(answered.unlistedConversationIds).toEqual(["id-other"]);
-    // A load of another list carries none.
+    // A failed load keeps the ids the list had.
     const failed = finishLoad(...startLoadOf(answered), { kind: "failed" });
     expect(failed.unlistedConversationIds).toEqual(["id-other"]);
   });
@@ -617,15 +636,19 @@ describe("conversations in the list", () => {
     ]);
     // A load is out when the hide is answered: its answer, sent before
     // the hide, no longer counts.
-    const [out, loading] = startLoad(state);
+    const [out, loading] = startLoad(startHide(state, "id-grace"));
     const [load, hidden] = hideConversationHere(loading, "id-grace");
     expect(hidden.channels.map((entry) => entry.id)).not.toContain("id-grace");
     expect(hidden.unlistedConversationIds).toEqual(["id-grace"]);
     expect(selectedChannelId(hidden)).toBe("id-general");
     expect(load?.load).toBeGreaterThan(out?.load ?? 0);
-    expect(finishLoad(hidden, out?.load ?? 0, { kind: "loaded", list: state.channels })).toBe(
-      hidden,
-    );
+    expect(
+      finishLoad(hidden, out?.load ?? 0, {
+        kind: "loaded",
+        list: state.channels,
+        unlistedConversationIds: [],
+      }),
+    ).toBe(hidden);
     // The new load's answer decides, whatever it says.
     const back = finishLoad(hidden, load?.load ?? 0, {
       kind: "loaded",
@@ -633,6 +656,105 @@ describe("conversations in the list", () => {
       unlistedConversationIds: [],
     });
     expect(back.channels.map((entry) => entry.id)).toContain("id-grace");
+  });
+
+  it("takes a hidden conversation out only when nothing moved it while the hide was out", () => {
+    const state = loadedWith(fromChannelList(serverList(), "ada").list, [
+      { accountId: "ada", workspaceId: engine.workspaceId, channelId: "id-grace" },
+    ]);
+    const now = DateTime.makeUnsafe("2026-11-28T12:00:00.000Z");
+    const hiding = startHide(state, "id-grace");
+
+    // A newer entry moved it, then the answer: it stays on screen, and a load follows.
+    const moved = bumpConversation(hiding, "id-grace", 9, now);
+    const [afterMove, keptAfterMove] = hideConversationHere(moved, "id-grace");
+    expect(idsOf(keptAfterMove)).toContain("id-grace");
+    expect(selectedChannelId(keptAfterMove)).toBe("id-grace");
+    expect(keptAfterMove.unlistedConversationIds).not.toContain("id-grace");
+    expect(afterMove).toBeDefined();
+
+    // A list was put in place, then the answer: likewise.
+    const listed = finishLoad(...startLoadOf(hiding), {
+      kind: "loaded",
+      list: state.channels,
+      unlistedConversationIds: [],
+    });
+    const [afterList, keptAfterList] = hideConversationHere(listed, "id-grace");
+    expect(idsOf(keptAfterList)).toContain("id-grace");
+    expect(selectedChannelId(keptAfterList)).toBe("id-grace");
+    expect(afterList).toBeDefined();
+    const answered = setChannels(hiding, state.channels, []);
+    expect(idsOf(hideConversationHere(answered, "id-grace")[1])).toContain("id-grace");
+
+    // The answer first, then the news: it leaves at once, and the news brings it back.
+    const [load, hidden] = hideConversationHere(hiding, "id-grace");
+    expect(idsOf(hidden)).not.toContain("id-grace");
+    expect(selectedChannelId(hidden)).toBe("id-general");
+    const back = finishLoad(hidden, load?.load ?? 0, {
+      kind: "loaded",
+      list: state.channels,
+      unlistedConversationIds: [],
+    });
+    expect(idsOf(back)).toContain("id-grace");
+    expect(selectedChannelId(back)).toBe("id-grace");
+  });
+
+  it("forgets the sequences heard whenever a whole list is put in place, and for another workspace", () => {
+    const state = loadedWith(fromChannelList(serverList(), "ada").list);
+    const now = DateTime.makeUnsafe("2026-11-28T12:00:00.000Z");
+    const heard = bumpConversation(state, "id-grace", 4, now);
+    expect(heard.conversationSequences.get("id-grace")).toBe(4);
+    const loaded = finishLoad(...startLoadOf(heard), {
+      kind: "loaded",
+      list: state.channels,
+      unlistedConversationIds: [],
+    });
+    expect(loaded.conversationSequences.size).toBe(0);
+    expect(setChannels(heard, state.channels, []).conversationSequences.size).toBe(0);
+    const [, other] = followSelection(
+      heard,
+      { ...engine, workspaceId: "00000000-0000-4000-8000-000000000002" },
+      [],
+    );
+    expect(other.conversationSequences.size).toBe(0);
+    // The same workspace with the same token keeps them.
+    expect(followSelection(heard, engine, [])[1].conversationSequences.get("id-grace")).toBe(4);
+  });
+
+  it("loads once more after an answer to a load that was out when a conversation moved", () => {
+    const state = loadedWith(fromChannelList(serverList(), "ada").list);
+    const now = DateTime.makeUnsafe("2026-11-28T12:00:00.000Z");
+    // A move with no load out needs none.
+    const quiet = bumpConversation(state, "id-group", 4, now);
+    expect(loadAgainAfterBump(quiet)[0]).toBeUndefined();
+    const [loading, number] = startLoadOf(state);
+    const moved = bumpConversation(loading, "id-group", 4, now);
+    // Not while that load is still out.
+    expect(loadAgainAfterBump(moved)[0]).toBeUndefined();
+    // Its answer, older than the move, puts the old order back for now…
+    const answered = finishLoad(moved, number, {
+      kind: "loaded",
+      list: state.channels,
+      unlistedConversationIds: [],
+    });
+    expect(answered.channels.map((entry) => entry.id).slice(2)).toEqual([
+      "id-notes",
+      "id-grace",
+      "id-group",
+    ]);
+    // …and one more load follows, once.
+    const [again, reloading] = loadAgainAfterBump(answered);
+    expect(again?.load).toBeGreaterThan(number);
+    expect(reloading.load).toBe(again?.load);
+    const settled = finishLoad(reloading, again?.load ?? 0, {
+      kind: "loaded",
+      list: state.channels,
+      unlistedConversationIds: [],
+    });
+    expect(loadAgainAfterBump(settled)[0]).toBeUndefined();
+    // A failed load clears it: nothing to correct.
+    const failed = finishLoad(moved, number, { kind: "failed" });
+    expect(loadAgainAfterBump(failed)[0]).toBeUndefined();
   });
 
   it("moves a conversation up for a newer entry only, and leaves channels and unknown ones alone", () => {
@@ -658,6 +780,9 @@ describe("conversations in the list", () => {
     expect(bumpConversation(state, "id-unknown", 9, now)).toBe(state);
   });
 });
+
+/** The ids of `state`'s list, in order. */
+const idsOf = (state: ChannelsState) => state.channels.map((entry) => entry.id);
 
 /** Starts a load of `state`'s list, as `finishLoad`'s first two arguments. */
 const startLoadOf = (state: ChannelsState) => {

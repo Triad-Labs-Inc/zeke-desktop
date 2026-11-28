@@ -64,7 +64,7 @@ import {
   isListed,
   isOnScreen,
   isTarget,
-  type LoadedList,
+  loadAgainAfterBump,
   noChannels,
   placeNameOf,
   rememberChoice,
@@ -75,6 +75,7 @@ import {
   type StartedChannelsLoad,
   startBrowseLoad,
   startCandidatesLoad,
+  startHide,
   startLoad,
   startPeopleLoad,
   startViewingChannel,
@@ -360,14 +361,14 @@ const makeChannels = Effect.gen(function* () {
    * Runs one load: sends `call`, then records its answer with `finish`
    * while it is still the latest load of its list.
    */
-  const runAnyLoad = <A>(
+  const runAnyLoad = <Loaded>(
     what: string,
     load: StartedChannelsLoad,
-    call: Effect.Effect<LoadedList<A>, ChannelsCallFailure>,
+    call: Effect.Effect<Loaded, ChannelsCallFailure>,
     finish: (
       current: ChannelsState,
       load: number,
-      outcome: ChannelsLoadOutcome<A>,
+      outcome: ChannelsLoadOutcome<Loaded>,
     ) => ChannelsState,
     channelId?: string,
   ): Effect.Effect<void> =>
@@ -401,7 +402,7 @@ const makeChannels = Effect.gen(function* () {
     yield* writeRememberedChannels(selectionFile, remembered);
   }).pipe(Semaphore.withPermit(writeLock));
 
-  const runLoad = (load: StartedChannelsLoad) =>
+  const runLoad = (load: StartedChannelsLoad): Effect.Effect<void> =>
     runAnyLoad(
       "channels",
       load,
@@ -409,7 +410,20 @@ const makeChannels = Effect.gen(function* () {
         .listChannels(load.token, load.workspaceId)
         .pipe(Effect.map((answer) => fromChannelList(answer, load.accountId))),
       finishLoad,
-    ).pipe(Effect.andThen(saveToCache), Effect.andThen(adoptViewed));
+    ).pipe(
+      Effect.andThen(saveToCache),
+      Effect.andThen(adoptViewed),
+      // A conversation moved while this load was out: one more load, so
+      // the server's order wins over an answer older than the move.
+      Effect.andThen(
+        Effect.gen(function* () {
+          const again = yield* modifyState(loadAgainAfterBump);
+          if (again !== undefined) {
+            yield* runLoad(again);
+          }
+        }),
+      ),
+    );
 
   /** Loads the person's channels again, and waits for the answer. */
   const reload = Effect.gen(function* () {
@@ -1116,15 +1130,17 @@ const makeChannels = Effect.gen(function* () {
       // Its unsent messages need no care here: the server lists it as
       // unlisted from now on, so they keep waiting and are sent by
       // themselves, which brings it back (see `withChannelList`).
+      // Nothing the window shows: no need to tell it.
+      yield* Ref.update(state, (latest) => startHide(latest, channelId));
       yield* act(
         accountId,
         workspaceId,
         channelId,
         (token) => server.hideConversation(token, workspaceId, channelId),
         // Out of the list here at once, so the selection moves on by
-        // itself, as after leaving a channel. The answer's own list is not
-        // applied: it can be older than a list loaded meanwhile (a message
-        // brought the conversation back), so the server's list comes from
+        // itself, as after leaving a channel, unless a list or a newer
+        // entry arrived while the hide was out (a message may have brought
+        // the conversation back). Either way the server's list comes from
         // an ordinary load, which drops a late answer, and whose save
         // takes the conversation's messages out of the cache.
         (session) =>
@@ -1159,6 +1175,17 @@ const makeChannels = Effect.gen(function* () {
   return Channels.of({
     view,
     onScreen: Ref.get(state).pipe(Effect.map(channelOnScreen)),
+    unlistedOnScreen: Ref.get(state).pipe(
+      Effect.map((current) =>
+        current.target === undefined
+          ? undefined
+          : {
+              accountId: current.target.accountId,
+              workspaceId: current.target.workspaceId,
+              channelIds: current.unlistedConversationIds,
+            },
+      ),
+    ),
     namesOf: (key) =>
       Ref.get(state).pipe(
         Effect.map((current) =>
@@ -1219,6 +1246,13 @@ const makeChannels = Effect.gen(function* () {
   });
 });
 
+/** What `Channels.unlistedOnScreen` answers: a workspace on screen, and its unlisted conversations. */
+export interface UnlistedOnScreen {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly channelIds: ReadonlyArray<string>;
+}
+
 export class Channels extends Context.Service<
   Channels,
   {
@@ -1229,6 +1263,14 @@ export class Channels extends Context.Service<
      * `Messages`. `undefined` when no channel is on screen.
      */
     readonly onScreen: Effect.Effect<ChannelOnScreen | undefined>;
+    /**
+     * The conversations of the workspace on screen that the person can
+     * reach but that are out of their list (in practice hidden), as the
+     * server last answered (`ChannelList`); `undefined` when no workspace
+     * is on screen. For `Messages`, whose "Messages not sent" shows their
+     * refused messages, which no channel on screen can.
+     */
+    readonly unlistedOnScreen: Effect.Effect<UnlistedOnScreen | undefined>;
     /**
      * The names of the workspace on screen and of its channel `key`, as the
      * lists know them; `undefined` when `key` is not in the workspace on

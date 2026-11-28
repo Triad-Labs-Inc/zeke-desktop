@@ -45,7 +45,7 @@ export const conversationPeoplePath = (workspaceId: string, channelId: string) =
 /**
  * `POST`, with `content-type: application/json` and no body: hides the
  * conversation from the person's own list until its next message. Answers
- * the person's `ChannelList` after the change. Not for their notes.
+ * {@link ConversationHidden}. Not for their notes.
  */
 export const hideConversationPath = (workspaceId: string, channelId: string) =>
   `${conversationPath(workspaceId, channelId)}/hide`;
@@ -126,6 +126,16 @@ export const OpenedConversation = Schema.TaggedStruct("OpenedConversation", {
 
 export type OpenedConversation = typeof OpenedConversation.Type;
 
+/**
+ * The answer to hiding a conversation: it is hidden, and nothing more. The
+ * desktop app loads the person's list itself, with a load numbered like
+ * any other, so an answer that arrives late cannot put an older list in
+ * place.
+ */
+export const ConversationHidden = Schema.TaggedStruct("ConversationHidden", {});
+
+export type ConversationHidden = typeof ConversationHidden.Type;
+
 /** The answer to finding a conversation: the one these people have, or `null`. */
 export const FoundConversation = Schema.TaggedStruct("FoundConversation", {
   conversation: Schema.NullOr(Conversation),
@@ -149,7 +159,8 @@ export type ConversationCandidate = typeof ConversationCandidate.Type;
  * signed-in person, they may message. A guest gets only the people who
  * share a channel with them; anyone else gets every non-guest and the
  * guests who share a channel with them; and everyone gets the people they
- * already have a one-to-one with, which opens whatever the rule says now.
+ * share a conversation with that has an entry, of any size, which opens
+ * whatever the rule says now.
  */
 export const ConversationCandidateList = Schema.TaggedStruct("ConversationCandidateList", {
   people: Schema.Array(ConversationCandidate),

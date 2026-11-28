@@ -983,6 +983,8 @@ const gone = (clientMessageId: string, text: string, channelName: string) => ({
   channelName,
   clientMessageId,
   text,
+  problem: null,
+  canTryAgain: false,
 });
 
 /** The messages view while offline, with `waiting` messages waiting in #general. */
@@ -1299,6 +1301,39 @@ describe("Unsent messages", () => {
     render(<App />);
     await textBox();
     expect(within(main()).getByRole("button", { name: "See messages not sent" })).toBeTruthy();
+  });
+
+  it("offers Try again, with the reason, for a message refused in a hidden conversation", async () => {
+    const refused = {
+      ...gone("h-1", "Are you there?", "@Grace"),
+      problem: "This person is no longer in the workspace.",
+      canTryAgain: true,
+    };
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: { ...messagesView(), goneUnsent: [gone("g-1", "First plan", "plans"), refused] },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await textBox();
+    await user.click(within(main()).getByRole("button", { name: "See messages not sent" }));
+    const dialog = await screen.findByRole("dialog", { name: "Messages not sent" });
+    expect(dialog.textContent).toContain("This person is no longer in the workspace.");
+    // Only the hidden conversation's message may be tried again.
+    expect(within(dialog).getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+    expect(
+      within(dialog).queryByRole("button", { name: "Try again", description: "First plan" }),
+    ).toBeNull();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Try again", description: "Are you there?" }),
+    );
+    expect(
+      zeke.messageCalls
+        .filter((call) => call.name === "retryUnsentMessage")
+        .map((call) => call.arguments),
+    ).toEqual([[adaAccount.id, engineId, "c-@Grace", "h-1"]]);
   });
 
   it("opens Messages not sent from the account's row in the Accounts dialog", async () => {
