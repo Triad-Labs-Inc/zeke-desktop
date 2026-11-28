@@ -7,7 +7,7 @@ import {
 } from "@zeke/shared";
 import { Effect, Fiber, Logger, Random, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
@@ -1367,6 +1367,70 @@ describe("Offline sending with the cache", () => {
       );
       assert.deepStrictEqual(cache, []);
     }),
+  );
+});
+
+describe("A cache folder Zeke cannot read", () => {
+  it.effect("starts, loads from the server and sends, with a file where the folder should be", () =>
+    Effect.gen(function* () {
+      const { folder, world, engine, general, messageRoutes } = cachedWorld();
+      writeFileSync(folder, "not a folder");
+      yield* start(
+        world,
+        Effect.gen(function* () {
+          yield* loadedFromServer;
+          yield* (yield* Messages).send(ada.id, engine, general.id, "Sent without a cache");
+          yield* waitForMessages((view) => view.unsentCounts.length === 0);
+        }),
+      );
+      assert.deepStrictEqual(
+        messageRoutes.messagesOf(general.id).map((message) => message.text),
+        ["Hello from Grace", "Hello from Ada", "Sent without a cache"],
+      );
+      assert.strictEqual(readFileSync(folder, "utf8"), "not a folder");
+    }),
+  );
+
+  // Root reads any folder, whatever its mode.
+  it.effect.skipIf(process.getuid?.() === 0)(
+    "starts with a folder it cannot list, and sends the queue an earlier run left first",
+    () =>
+      Effect.gen(function* () {
+        const { folder, world, engine, general, messageRoutes } = cachedWorld();
+        const fileName = cacheFileName(ada.id);
+        writeQueueFile(
+          folder,
+          fileName,
+          [
+            {
+              accountId: ada.id,
+              workspaceId: engine,
+              channelId: general.id,
+              clientMessageId: crypto.randomUUID(),
+              text: "Older",
+              status: "waiting",
+              problem: null,
+              workspaceName: "Analytical Engine",
+              channelName: "general",
+            },
+          ],
+          undefined,
+        );
+        renameCacheFile(folder, queueFileName(fileName), fileName);
+        chmodSync(folder, 0o000);
+        yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            yield* (yield* Messages).send(ada.id, engine, general.id, "Newer");
+            yield* waitForMessages((view) => view.unsentCounts.length === 0);
+          }),
+        ).pipe(Effect.ensuring(Effect.sync(() => chmodSync(folder, 0o700))));
+        assert.deepStrictEqual(
+          messageRoutes.messagesOf(general.id).map((message) => message.text),
+          ["Hello from Grace", "Hello from Ada", "Older", "Newer"],
+        );
+      }),
   );
 });
 

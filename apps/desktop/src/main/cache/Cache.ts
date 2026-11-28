@@ -1291,6 +1291,17 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         Effect.gen(function* () {
           const keep = new Set(accountIds.map(cacheFileName));
           const now = yield* Clock.currentTimeMillis;
+          // A folder that is there but cannot be read (no permission) may
+          // hold files: nothing is deleted, and each account's calls find
+          // out for themselves (`connect` skips while its kept files cannot
+          // be listed, so a queue there stays unread and nothing sends).
+          const listed = attempt(() => accountFileNamesIn(folder));
+          if (!listed.ok) {
+            yield* Effect.logWarning(
+              `The local cache could not read its folder (${describeCacheError(listed.error)}); it leaves every file as it is.`,
+            );
+            return;
+          }
           const failed = yield* Effect.sync(() => {
             // Accounts this run knows by id (none at start-up, usually).
             const known = new Map<string, string>();
@@ -1299,7 +1310,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             }
             let failures = 0;
             let lastError: unknown;
-            for (const fileName of accountFileNamesIn(folder)) {
+            for (const fileName of listed.value) {
               if (keep.has(fileName)) {
                 // Its file opens at its first call, which finishes a
                 // reduction left halfway too; done here as well, so a

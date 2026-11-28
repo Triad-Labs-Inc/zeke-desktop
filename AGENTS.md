@@ -346,6 +346,10 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   send that content type without a CORS preflight, which the server never
   grants.
 - Success is 200, not 201: the desktop app reads a body only from a 200.
+  A refusal (400, 403, 404, 409) must carry its tagged JSON body
+  (`routeFailures` in `src/jsonRoutes.ts`): the app takes one without it
+  for a proxy's page, an unexpected answer (`failureFor` in the desktop
+  `ServerApi.ts`).
 
 ### Invites and roles on the server
 
@@ -729,7 +733,9 @@ account with an explicit state). The traps that cross files:
   account's confirmation by `Accounts` counts) or since its last one
   (`unexpectedAnswerCounts`; otherwise it is an outage, and waits like
   one), and after `maxUnexpectedAnswers` it is "Not sent", so its channel
-  moves on. The answer to the person's Try again always counts. A waiting
+  moves on. A 400, 403 or 404 without our server's tag (a firewall's
+  page) is such an unexpected answer, never a refusal. The answer to the
+  person's Try again always counts. A waiting
   message that failed a try offers Delete while no send of it is out
   (`canDeleteUnsent`, checked again under `sendStartLock`).
 - A saved message leaves the queue in the same `Cache` call that saves
@@ -779,6 +785,11 @@ workspace in the rail; each file's header says its part. It follows
 `Workspaces` and `Channels` and calls `Channels`, `Members`, `Messages`
 and `Workspaces`; none of them depends on it. The traps:
 
+- An account checked again after the server confirmed it this run keeps
+  its connections until the check answers (`Accounts.liveSessions`,
+  `isConfirmed` in `accountChecks.ts`): one 401 checks every account, and
+  closing them all would blink everyone offline. Every other call still
+  waits for `signed-in`.
 - The token goes in the `Authorization` header, never in the address
   (`LiveSocket.ts`). The address comes from `serverAddress.ts`; a run with
   no server opens nothing.
@@ -868,6 +879,10 @@ Each file's header has the details; the traps:
   indexed: no aggregate over a run (`min()` with `max()` walks all of it;
   read each end with `ORDER BY ... LIMIT 1`). Check it with
   `EXPLAIN QUERY PLAN` and the cache benchmark.
+- A write of the send queue is on the disk when it returns (`durably`
+  in `cacheDatabase.ts`: `synchronous = FULL` and `fullfsync` around
+  it); server copies stay at `NORMAL`, since a power cut loses only what
+  the next catch-up brings back. Wrap any new queue write the same way.
 - Deleted text leaves the files only after `PRAGMA wal_checkpoint(TRUNCATE)`
   (`secure_delete` covers the main file, not older pages in `-wal`):
   `Cache.ts` runs it when the chunked deletion ends, or right after a
@@ -878,7 +893,10 @@ Each file's header has the details; the traps:
   built again through one seam, `keepUnusableCacheFile` (if that fails
   for a passing reason, not tried again for a minute); busy, locked, a
   full disk or an input/output error skips the call and keeps the file
-  (logged at most once a minute). SQLite may roll a transaction back by
+  (logged at most once a minute). A cache folder it cannot list (no
+  permission) is the same: nothing is deleted, and an account's queue
+  there stays unread, so nothing sends; a file in the folder's place
+  counts as no folder. SQLite may roll a transaction back by
   itself on such errors, so `inTransaction` rolls back only one still
   open and always rethrows the first error: a failed `ROLLBACK` reads as
   SQLITE_ERROR, which would throw the file away. A page of messages read

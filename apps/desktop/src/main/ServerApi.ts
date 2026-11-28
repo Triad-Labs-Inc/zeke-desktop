@@ -135,15 +135,34 @@ const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
 const decodeLiveChecked = Schema.decodeUnknownEffect(LiveChecked);
 
 /**
- * The server answers 404 for a workspace, a member, an invite link or a
- * channel that is not there (for this person), with the failure's tag in
- * the body. Only the tag is read.
+ * Our server answers every refusal with the failure's tag in a JSON body
+ * (`routeFailures` in the server's `jsonRoutes.ts`). Only the tag is read.
  */
-const NotFoundBody = Schema.Struct({ _tag: Schema.String });
+const RefusalBody = Schema.Struct({ _tag: Schema.String });
 
-/** The tag of a 404's body, if it has one. */
-const notFoundTagOf = (body: unknown) =>
-  Option.map(Schema.decodeUnknownOption(NotFoundBody)(body), ({ _tag: tag }) => tag);
+/** The tag of a refusal's body, if it has one. */
+const refusalTagOf = (body: unknown) =>
+  Option.getOrUndefined(
+    Option.map(Schema.decodeUnknownOption(RefusalBody)(body), ({ _tag: tag }) => tag),
+  );
+
+/**
+ * The status our server answers each refusal with, by its tag, as
+ * `routeFailures` in the server's `jsonRoutes.ts` says. A refusal counts
+ * only with this status and this tag together.
+ */
+const refusalStatuses: Readonly<Record<string, number>> = {
+  InvalidWorkspaceRequest: 400,
+  WorkspaceActionNotAllowed: 403,
+  WorkspaceNotFound: 404,
+  MemberNotFound: 404,
+  InviteNotFound: 404,
+  ChannelNotFound: 404,
+  ChannelNameTaken: 409,
+};
+
+/** Whether `status` is one our server refuses with, so its body is read. */
+const isRefusalStatus = (status: number) => Object.values(refusalStatuses).includes(status);
 
 /** Every way a workspace call can fail. None of them holds a token or a body. */
 export type WorkspaceCallFailure =
@@ -400,8 +419,8 @@ export class ServerApi extends Context.Service<
      * Checks the live connection again, at `POST …/live/check`: the server
      * reads the person's channels and role again and hands them to the
      * workspace's room, which keeps the connections of this session open
-     * (`liveCheckPath`). A 404 is `WorkspaceNotFound`: the person is no
-     * longer in the workspace.
+     * (`liveCheckPath`). A 404 tagged `WorkspaceNotFound` means the person
+     * is no longer in the workspace.
      */
     checkLive(token: string, workspaceId: string): Effect.Effect<LiveChecked, WorkspaceCallFailure>;
 
@@ -432,10 +451,11 @@ interface RequestOptions {
   readonly headers: Record<string, string>;
   readonly body?: string;
   /**
-   * Whether a 404's body is read too, to tell which thing was not found.
-   * Only the member, invite and channel routes need it.
+   * Whether the body of a 400, 403, 404 or 409 is read too, to tell our
+   * server's refusal from a proxy's page (see `failureFor`). Only the
+   * routes of our own server's code need it, not Better Auth's.
    */
-  readonly readNotFoundBody?: boolean;
+  readonly readRefusalBody?: boolean;
 }
 
 /**
@@ -468,19 +488,24 @@ const bodylessJsonRequest = (
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 
 /**
- * The failures a 404 can name, one value each. A call lists those its
- * route can answer, and a 404 fails with the one whose tag is in its body.
+ * Our server's refusals, one value each. A call lists the ones its route
+ * can answer, and a refusal fails with the one whose tag is in its body
+ * (see `failureFor`).
  */
+const notAllowed = new WorkspaceActionNotAllowed({ message: "Not allowed." });
+const invalidRequest = new InvalidWorkspaceRequest({ message: "Not a valid request." });
 const noSuchWorkspace = new WorkspaceNotFound({ message: "No such workspace." });
 const noSuchMember = new MemberNotFound({ message: "No such member." });
 const noSuchInvite = new InviteNotFound({ message: "No such invite." });
 const noSuchChannel = new ChannelNotFound({ message: "No such channel." });
 
-/**
- * The failure for a 409, which only creating and renaming a channel
- * answer: another channel has the name.
- */
+/** Only creating and renaming a channel answer it: another channel has the name. */
 const nameTaken = new ChannelNameTaken({ message: "Another channel has this name." });
+
+/** What every route under a workspace can refuse with: a role that may not, or a bad request. */
+const notAllowedOrInvalid = [notAllowed, invalidRequest] as const;
+
+const unexpectedAnswer = new ServerUnreachable({ reason: "unexpected-answer" });
 
 /**
  * A JSON body from a request Schema; see `RequestNotEncoded` for one that
@@ -494,21 +519,26 @@ const encodeBody = <A>(encode: Effect.Effect<A, unknown>) =>
   );
 
 /**
- * The failure a workspace route's status stands for, after a 200 was ruled
- * out. Only 401 says the token is dead; every other failure says nothing
- * about it. The server's messages are not read: the window has its own
- * sentences, and a body is read only from a 200.
+ * The failure an answer of our server's routes stands for, after a 200 was
+ * ruled out. Only 401 says the token is dead, by its status alone; every
+ * other failure says nothing about it.
+ *
+ * A 400, 403, 404 or 409 is our server's refusal only when its body
+ * carries the tag our server sends with that status, and the tag is one of
+ * `refusals`, those the route can answer. Anything else, such as a
+ * firewall's 403 or a proxy's 404 page, is an unexpected answer: acting on
+ * it as a refusal would mark a message "Not sent" or forget a workspace
+ * because of something that is not our server. Only the tag is read: the
+ * window has its own sentences.
  */
-const workspaceFailure = (status: number): WorkspaceCallFailure => {
+const failureFor = <Refusal extends { readonly _tag: string }>(
+  status: number,
+  body: unknown,
+  refusals: ReadonlyArray<Refusal>,
+): NotSignedIn | ServerUnreachable | Refusal => {
   switch (status) {
     case 401:
       return new NotSignedIn({ message: "Sign in to continue." });
-    case 403:
-      return new WorkspaceActionNotAllowed({ message: "Not allowed." });
-    case 404:
-      return new WorkspaceNotFound({ message: "No such workspace." });
-    case 400:
-      return new InvalidWorkspaceRequest({ message: "Not a valid request." });
     // The server, or a proxy in front of it, says to come back later: a
     // send keeps waiting for as long as it takes (see `sendQueue.ts`).
     case 429:
@@ -516,9 +546,12 @@ const workspaceFailure = (status: number): WorkspaceCallFailure => {
     case 503:
     case 504:
       return new ServerUnreachable({ reason: "unavailable" });
-    default:
-      return new ServerUnreachable({ reason: "unexpected-answer" });
   }
+  const tag = refusalTagOf(body);
+  const refusal = refusals.find(
+    ({ _tag: candidateTag }) => candidateTag === tag && refusalStatuses[candidateTag] === status,
+  );
+  return refusal ?? unexpectedAnswer;
 };
 
 const makeServerApi = ({
@@ -529,7 +562,9 @@ const makeServerApi = ({
   const origin = `${scheme}:/`;
 
   /**
-   * Sends one request and, for a 200, reads its JSON body. Every other
+   * Sends one request and, for a 200, reads its JSON body; with
+   * `readRefusalBody`, also for a 400, 403, 404 or 409, to tell our
+   * server's refusal from a proxy's page (`failureFor`). Every other
    * answer is decided by its status alone, so a body that stalls cannot
    * delay acting on a 401. The request and the body read are one promise
    * under one abort signal, so the timeout cancels both.
@@ -552,7 +587,8 @@ const makeServerApi = ({
             signal,
           });
           const readBody =
-            response.status === 200 || (response.status === 404 && init.readNotFoundBody === true);
+            response.status === 200 ||
+            (init.readRefusalBody === true && isRefusalStatus(response.status));
           if (!readBody) {
             // Not read, so let it go.
             response.body?.cancel().catch(() => {});
@@ -571,57 +607,32 @@ const makeServerApi = ({
       }),
     );
 
-  const unexpectedAnswer = new ServerUnreachable({ reason: "unexpected-answer" });
-
-  /** Sends a workspace request and decodes a 200's body with `decode`. */
-  const sendForWorkspaces = <A>(
-    path: string,
-    init: RequestOptions,
-    decode: (body: unknown) => Effect.Effect<A, unknown>,
-  ) =>
-    Effect.gen(function* () {
-      const { status, body } = yield* send(path, init);
-      if (status !== 200) {
-        return yield* workspaceFailure(status);
-      }
-      return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
-    });
-
   /**
-   * Sends a request on a workspace's members, invite links or channels and
-   * decodes a 200's body with `decode`. A 404 fails with the failure in
-   * `notFound` whose tag its body names; a 404 without one of those (a
-   * proxy's page, say) is an unexpected answer, so the app never forgets a
-   * workspace because of it. A 409 fails with `conflict`, for a call whose
-   * route answers one.
+   * Sends a request to a route under `/api/workspaces` and decodes a 200's
+   * body with `decode`. Any other answer fails as `failureFor` says, with
+   * `refusals` (the 404s and 409 this route can answer) added to the 403
+   * and 400 that every such route can.
    */
-  const sendReadingNotFound = <A, NotFound extends { readonly _tag: string }, Conflict = never>(
+  const sendReadingRefusals = <A, Refusal extends { readonly _tag: string } = never>(
     path: string,
     init: RequestOptions,
-    notFound: ReadonlyArray<NotFound>,
+    refusals: ReadonlyArray<Refusal>,
     decode: (body: unknown) => Effect.Effect<A, unknown>,
-    conflict?: Conflict,
-  ): Effect.Effect<A, WorkspaceCallFailure | NotFound | Conflict> =>
+  ): Effect.Effect<A, WorkspaceCallFailure | Refusal> =>
     Effect.gen(function* () {
-      const { status, body } = yield* send(path, { ...init, readNotFoundBody: true });
-      if (status === 404) {
-        const tag = Option.getOrUndefined(notFoundTagOf(body));
-        const failure = notFound.find(({ _tag: candidateTag }) => candidateTag === tag);
-        return yield* Effect.fail(failure ?? unexpectedAnswer);
-      }
-      if (status === 409 && conflict !== undefined) {
-        return yield* Effect.fail(conflict);
-      }
+      const { status, body } = yield* send(path, { ...init, readRefusalBody: true });
       if (status !== 200) {
-        return yield* workspaceFailure(status);
+        return yield* Effect.fail(failureFor(status, body, [...notAllowedOrInvalid, ...refusals]));
       }
       return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
     });
 
   /**
-   * Sends an invite code request. A 404 is the server's one answer for a
-   * code that is unknown, expired, revoked or used up; a 400 means the code
-   * was not even a code, which the invite page treats the same.
+   * Sends an invite code request. A 404 `InviteNotFound` is the server's
+   * one answer for a code that is unknown, expired, revoked or used up; a
+   * 400 `InvalidWorkspaceRequest` means the code was not even a code, which
+   * the invite page treats the same. Without those tags, either is an
+   * unexpected answer (`failureFor`).
    */
   const sendForInviteCode = <A>(
     path: string,
@@ -635,22 +646,15 @@ const makeServerApi = ({
       const requestBody = yield* encodeInviteCode({ code }).pipe(
         Effect.mapError(() => new InviteNotFound({ message: "No such invite." })),
       );
-      const { status, body } = yield* send(
-        path,
-        jsonRequest("POST", JSON.stringify(requestBody), headers),
-      );
+      const { status, body } = yield* send(path, {
+        ...jsonRequest("POST", JSON.stringify(requestBody), headers),
+        readRefusalBody: true,
+      });
       if (status === 200) {
         return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
       }
-      if (status === 404 || status === 400) {
-        return yield* new InviteNotFound({ message: "No such invite." });
-      }
-      if (status === 401) {
-        return yield* new NotSignedIn({ message: "Sign in to continue." });
-      }
-      return yield* new ServerUnreachable({
-        reason: status === 503 ? "unavailable" : "unexpected-answer",
-      });
+      const failure = failureFor(status, body, [noSuchInvite, invalidRequest]);
+      return yield* failure instanceof InvalidWorkspaceRequest ? noSuchInvite : failure;
     });
 
   const changeMember = (
@@ -661,7 +665,7 @@ const makeServerApi = ({
   ) =>
     Effect.gen(function* () {
       const body = yield* encodeBody(encodeChangeMember(change));
-      return yield* sendReadingNotFound(
+      return yield* sendReadingRefusals(
         workspaceMemberPath(workspaceId, userId),
         jsonRequest("PATCH", body, bearer(token)),
         [noSuchWorkspace, noSuchMember],
@@ -740,28 +744,31 @@ const makeServerApi = ({
       ),
 
     listWorkspaces: (token) =>
-      sendForWorkspaces(
+      sendReadingRefusals(
         workspacesPath,
         { method: "GET", headers: bearer(token) },
+        [],
         decodeWorkspaceList,
       ),
 
     createWorkspace: (token, name) =>
-      sendForWorkspaces(
+      sendReadingRefusals(
         workspacesPath,
         jsonRequest("POST", JSON.stringify({ name }), bearer(token)),
+        [],
         decodeWorkspace,
       ),
 
     renameWorkspace: (token, workspaceId, name) =>
-      sendForWorkspaces(
+      sendReadingRefusals(
         workspacePath(workspaceId),
         jsonRequest("PATCH", JSON.stringify({ name }), bearer(token)),
+        [noSuchWorkspace],
         decodeWorkspace,
       ),
 
     listMembers: (token, workspaceId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         workspaceMembersPath(workspaceId),
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace],
@@ -776,7 +783,7 @@ const makeServerApi = ({
       changeMember(token, workspaceId, userId, { accessEndsAt }),
 
     removeMember: (token, workspaceId, userId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         workspaceMemberPath(workspaceId, userId),
         bodylessJsonRequest("DELETE", bearer(token)),
         [noSuchWorkspace, noSuchMember],
@@ -784,7 +791,7 @@ const makeServerApi = ({
       ),
 
     leaveWorkspace: (token, workspaceId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         leaveWorkspacePath(workspaceId),
         bodylessJsonRequest("POST", bearer(token)),
         [noSuchWorkspace],
@@ -792,7 +799,7 @@ const makeServerApi = ({
       ),
 
     listInvites: (token, workspaceId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         workspaceInvitesPath(workspaceId),
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace],
@@ -809,7 +816,7 @@ const makeServerApi = ({
               : { role: invite.role, guestAccessEndsAt: invite.guestAccessEndsAt },
           ),
         );
-        return yield* sendReadingNotFound(
+        return yield* sendReadingRefusals(
           workspaceInvitesPath(workspaceId),
           jsonRequest("POST", body, bearer(token)),
           [noSuchWorkspace],
@@ -818,7 +825,7 @@ const makeServerApi = ({
       }),
 
     revokeInvite: (token, workspaceId, inviteId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         workspaceInvitePath(workspaceId, inviteId),
         bodylessJsonRequest("DELETE", bearer(token)),
         [noSuchWorkspace, noSuchInvite],
@@ -826,7 +833,7 @@ const makeServerApi = ({
       ),
 
     listChannels: (token, workspaceId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         workspaceChannelsPath(workspaceId),
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace],
@@ -834,7 +841,7 @@ const makeServerApi = ({
       ),
 
     listPublicChannels: (token, workspaceId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         publicChannelsPath(workspaceId),
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace],
@@ -844,29 +851,27 @@ const makeServerApi = ({
     createChannel: (token, workspaceId, channel) =>
       Effect.gen(function* () {
         const body = yield* encodeBody(encodeCreateChannel(channel));
-        return yield* sendReadingNotFound(
+        return yield* sendReadingRefusals(
           workspaceChannelsPath(workspaceId),
           jsonRequest("POST", body, bearer(token)),
-          [noSuchWorkspace],
+          [noSuchWorkspace, nameTaken],
           decodeChannel,
-          nameTaken,
         );
       }),
 
     renameChannel: (token, workspaceId, channelId, name) =>
       Effect.gen(function* () {
         const body = yield* encodeBody(encodeRenameChannel({ name }));
-        return yield* sendReadingNotFound(
+        return yield* sendReadingRefusals(
           channelPath(workspaceId, channelId),
           jsonRequest("PATCH", body, bearer(token)),
-          [noSuchWorkspace, noSuchChannel],
+          [noSuchWorkspace, noSuchChannel, nameTaken],
           decodeChannel,
-          nameTaken,
         );
       }),
 
     joinChannel: (token, workspaceId, channelId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         joinChannelPath(workspaceId, channelId),
         bodylessJsonRequest("POST", bearer(token)),
         [noSuchWorkspace, noSuchChannel],
@@ -874,7 +879,7 @@ const makeServerApi = ({
       ),
 
     leaveChannel: (token, workspaceId, channelId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         leaveChannelPath(workspaceId, channelId),
         bodylessJsonRequest("POST", bearer(token)),
         [noSuchWorkspace, noSuchChannel],
@@ -882,7 +887,7 @@ const makeServerApi = ({
       ),
 
     listChannelMembers: (token, workspaceId, channelId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         channelMembersPath(workspaceId, channelId),
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace, noSuchChannel],
@@ -892,7 +897,7 @@ const makeServerApi = ({
     addChannelMember: (token, workspaceId, channelId, userId) =>
       Effect.gen(function* () {
         const body = yield* encodeBody(encodeAddChannelMember({ userId }));
-        return yield* sendReadingNotFound(
+        return yield* sendReadingRefusals(
           channelMembersPath(workspaceId, channelId),
           jsonRequest("POST", body, bearer(token)),
           [noSuchWorkspace, noSuchChannel, noSuchMember],
@@ -901,7 +906,7 @@ const makeServerApi = ({
       }),
 
     removeChannelMember: (token, workspaceId, channelId, userId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         channelMemberPath(workspaceId, channelId, userId),
         bodylessJsonRequest("DELETE", bearer(token)),
         [noSuchWorkspace, noSuchChannel, noSuchMember],
@@ -911,7 +916,7 @@ const makeServerApi = ({
     sendMessage: (token, workspaceId, channelId, message) =>
       Effect.gen(function* () {
         const body = yield* encodeBody(encodeSendMessage(message));
-        return yield* sendReadingNotFound(
+        return yield* sendReadingRefusals(
           channelMessagesPath(workspaceId, channelId),
           jsonRequest("POST", body, bearer(token)),
           [noSuchWorkspace, noSuchChannel],
@@ -920,7 +925,7 @@ const makeServerApi = ({
       }),
 
     listMessagesBefore: (token, workspaceId, channelId, options) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         messagesBeforePath(workspaceId, channelId, options),
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace, noSuchChannel],
@@ -928,7 +933,7 @@ const makeServerApi = ({
       ),
 
     listMessagesAfter: (token, workspaceId, channelId, options) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         messagesAfterPath(workspaceId, channelId, options),
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace, noSuchChannel],
@@ -936,7 +941,7 @@ const makeServerApi = ({
       ),
 
     listChannelSequences: (token, workspaceId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         channelSequencesPath(workspaceId),
         { method: "GET", headers: bearer(token) },
         [noSuchWorkspace],
@@ -944,7 +949,7 @@ const makeServerApi = ({
       ),
 
     checkLive: (token, workspaceId) =>
-      sendReadingNotFound(
+      sendReadingRefusals(
         liveCheckPath(workspaceId),
         bodylessJsonRequest("POST", bearer(token)),
         [noSuchWorkspace],

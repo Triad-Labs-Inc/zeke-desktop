@@ -44,7 +44,8 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  * - Every failure is classified in one place ({@link classifySendFailure}):
  *   no connection, a timeout, a 502, 503, 504 or 429 keeps the message
  *   waiting for as long as it takes; any other answer the app does not
- *   expect (a 500, a 413, a body it cannot read) counts against the
+ *   expect (a 500, a 413, a body it cannot read, a 403 or 400 without
+ *   our server's tag, see `failureFor` in `ServerApi.ts`) counts against the
  *   message only while the server answers other calls
  *   ({@link unexpectedAnswerCounts}), and after
  *   {@link maxUnexpectedAnswers} it is "Not sent", so the ones after it
@@ -52,8 +53,8 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   down. The answer to the person's Try again always counts, and makes
  *   the message "Not sent" again at once. A 401 keeps it waiting and
  *   hands the token to `Accounts` (see {@link TokenDoubts} for when
- *   sending goes on by itself); a refusal (403, 400, 404) marks it "Not
- *   sent". A message "Not sent" offers Try again and Delete; one waiting
+ *   sending goes on by itself); a refusal (a 403, 400 or 404 with our
+ *   server's tag) marks it "Not sent". A message "Not sent" offers Try again and Delete; one waiting
  *   offers Delete once a try of it failed and while none is out
  *   ({@link unsentRowsFor}), so the person can always let the ones after
  *   it go.

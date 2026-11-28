@@ -22,8 +22,13 @@ import type { SignedInSession } from "../accounts/Accounts.ts";
  *
  * - There is one connection per signed-in account per workspace in the
  *   rail, not only the selected one, so presence and notices are ready
- *   when the person switches. Only a `signed-in` account's token is used,
- *   as for every workspace call (`wantedConnections`).
+ *   when the person switches. Only a token the server confirmed this run
+ *   is used (`wantedConnections`, over `Accounts.liveSessions`): a
+ *   `signed-in` one, or one being checked again after it was, so that
+ *   checking every account after one 401 does not close the other
+ *   accounts' connections and blink them offline for everyone else. A
+ *   check that drops the token, finds it someone else's or cannot reach
+ *   the server ends them.
  * - A connection that drops reconnects by itself after a pause that grows
  *   from one second, doubling up to thirty, each with up to half of it
  *   added or taken away at random, so a thousand apps that lost the server
@@ -34,9 +39,9 @@ import type { SignedInSession } from "../accounts/Accounts.ts";
  *   list in `packages/shared/src/Live.ts`.
  * - A token the server refused (401, or the room's "session ended") is not
  *   used again by itself (`refusedTokens`): `Accounts`, the one place that
- *   drops a token, checks it again, and while it does the account leaves
- *   `signed-in` and comes back, which would otherwise reconnect, be
- *   refused again, and loop when the server disagrees with itself. Only the
+ *   drops a token, checks it again, and if the server confirms it the
+ *   connection would otherwise reconnect, be refused again, and loop when
+ *   the server disagrees with itself. Only the
  *   window's refresh (when it gets focus) uses it again.
  * - Presence is what the room said last: the latest `Hello` snapshot,
  *   which replaces everything known (the room sends one when the socket
@@ -67,8 +72,8 @@ export interface WantedConnection {
 
 /**
  * The connections the app should hold: every workspace in the rail of
- * every `signed-in` account, with that account's token, except tokens the
- * server refused.
+ * every account in `sessions` (`Accounts.liveSessions`), with that
+ * account's token, except tokens the server refused.
  */
 export const wantedConnections = (
   workspaces: WorkspacesView,

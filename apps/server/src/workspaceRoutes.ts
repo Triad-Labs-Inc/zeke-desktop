@@ -43,6 +43,8 @@ import { Workspaces } from "./Workspaces.ts";
  *   `POST <id>/live/check`.
  *
  * Success is 200, never 201: the desktop app reads a body only from a 200.
+ * A refusal must carry its tagged body (`answerFailures`): the desktop app
+ * takes a 400, 403, 404 or 409 without it for a proxy's page.
  *
  * Every route checks in the same order: sign-in first, then membership of
  * the workspace the path names (`Workspaces.memberOf`), then (for a route

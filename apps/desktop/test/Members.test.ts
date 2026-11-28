@@ -284,7 +284,9 @@ describe("Changing people", () => {
         Effect.gen(function* () {
           const answering = world.server.answer;
           world.server.answer = async (input, init) =>
-            init?.method === "PATCH" ? new Response("{}", { status: 400 }) : answering(input, init);
+            init?.method === "PATCH"
+              ? new Response(JSON.stringify({ _tag: "InvalidWorkspaceRequest" }), { status: 400 })
+              : answering(input, init);
           yield* members.setGuestAccessEnd(ada.id, engine, linus.id, tomorrow());
           return yield* members.view;
         }),
@@ -360,7 +362,7 @@ describe("Changing people", () => {
           const answering = world.server.answer;
           world.server.answer = async (input, init) =>
             init?.method === "PATCH" || init?.method === "POST"
-              ? new Response("{}", { status: 400 })
+              ? new Response(JSON.stringify({ _tag: "InvalidWorkspaceRequest" }), { status: 400 })
               : answering(input, init);
           yield* members.setGuestAccessEnd(ada.id, engine, linus.id, null);
           assert.strictEqual((yield* members.view).notice, notices.notDone);

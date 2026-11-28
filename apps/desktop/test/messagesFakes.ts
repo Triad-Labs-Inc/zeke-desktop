@@ -249,15 +249,23 @@ export const installMessageRoutes = (
   return { messages, post, postMany, messagesOf };
 };
 
+/** The tag the real server sends with a refusal of a send, by its status. */
+const sendRefusalTags: Readonly<Record<number, string>> = {
+  400: "InvalidWorkspaceRequest",
+  403: "WorkspaceActionNotAllowed",
+};
+
 /**
  * Makes the server answer the next `count` sends (to `path`, or to any
  * channel) with `status`, saving nothing. Each is recorded in
- * `server.requests` like any other request.
+ * `server.requests` like any other request. The answer is JSON with the
+ * tag the real server sends with that status, or `body` as it is, such as
+ * the page a proxy in front of the server would answer.
  */
 export const answerSendsWith = (
   server: FakeServer,
   status: number,
-  { count = 1, path }: { count?: number; path?: string } = {},
+  { count = 1, path, body }: { count?: number; path?: string; body?: string } = {},
 ) => {
   const answering = server.answer;
   let answered = 0;
@@ -276,7 +284,10 @@ export const answerSendsWith = (
         headers: Object.fromEntries(new Headers(init.headers).entries()),
         body: typeof init.body === "string" ? init.body : undefined,
       });
-      return json(status, { _tag: "Refused", message: "No." });
+      if (body !== undefined) {
+        return new Response(body, { status, headers: { "content-type": "text/html" } });
+      }
+      return json(status, { _tag: sendRefusalTags[status] ?? "Refused", message: "No." });
     }
     return answering(input, init);
   };
