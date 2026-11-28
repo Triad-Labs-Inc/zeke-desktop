@@ -21,7 +21,8 @@ import {
 import { type ChannelAccess, lockChannel, NoChannelAccess } from "./channels.ts";
 import { hasEntry, isListedFor } from "./conversationLists.ts";
 import { WorkspaceMemberNotFound } from "./members.ts";
-import { readLatestSequence } from "./messages.ts";
+import { copyHistory } from "./historyCopy.ts";
+import { readLatestSequence } from "./messageRows.ts";
 import {
   channelMembers,
   channels,
@@ -781,9 +782,9 @@ const historyLine = (input: {
  *    the workspace makes the set fail with {@link ConversationNotAllowed},
  *    as a guest who shares no channel with someone does;
  * 4. then the conversation is created and, with `history: "shared"`,
- *    the original's entries are copied into it in one statement: the same
- *    sequences, authors, times, client ids, kinds and events (earlier
- *    history lines included), with new ids. More than
+ *    the original's entries are copied into it in one statement
+ *    ({@link copyHistory}): the same entries, threads included, with new
+ *    ids. More than
  *    `conversationHistoryCopyLimit` entries fail with
  *    {@link ConversationHistoryTooLong} before anything is written, never
  *    a silent cut;
@@ -881,30 +882,7 @@ export const addConversationPeople = (
           peopleIds,
         );
         if (history === "shared") {
-          yield* tx
-            .insert(messages)
-            .select(
-              tx
-                .select({
-                  workspaceId: sql<string>`${access.workspaceId}::uuid`.as("workspace_id"),
-                  channelId: sql<string>`${channelId}::uuid`.as("channel_id"),
-                  sequence: messages.sequence,
-                  authorUserId: messages.authorUserId,
-                  clientMessageId: messages.clientMessageId,
-                  text: messages.text,
-                  createdAt: messages.createdAt,
-                  kind: messages.kind,
-                  event: messages.event,
-                })
-                .from(messages)
-                .where(
-                  and(
-                    eq(messages.workspaceId, access.workspaceId),
-                    eq(messages.channelId, access.channelId),
-                  ),
-                ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
+          yield* copyHistory(tx, access, channelId);
         }
         const event: PeopleAddedEvent = {
           addedUserIds: namedUserIds,

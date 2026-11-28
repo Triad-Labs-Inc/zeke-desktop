@@ -6,6 +6,7 @@ import {
   InvalidWorkspaceRequest,
   InviteNotFound,
   MemberNotFound,
+  MessageNotFound,
   NotSignedIn,
   refusalStatuses,
   SignInUnavailable,
@@ -142,6 +143,7 @@ const routeFailures = [
   routeFailure(ChannelNotFound, refusalStatuses.ChannelNotFound),
   routeFailure(ChannelNameTaken, refusalStatuses.ChannelNameTaken),
   routeFailure(ConversationPersonGone, refusalStatuses.ConversationPersonGone),
+  routeFailure(MessageNotFound, refusalStatuses.MessageNotFound),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

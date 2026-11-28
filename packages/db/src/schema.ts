@@ -3,11 +3,13 @@ import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
   foreignKey,
   index,
+  integer,
   jsonb,
   pgTable,
   primaryKey,
@@ -489,6 +491,16 @@ export interface PeopleAddedEvent {
 }
 
 /**
+ * Whether a `messages` row shows in its channel's main list: every row but
+ * a plain reply (a reply not sent with `also_in_channel`). The partial
+ * index `messages_main_list_idx` is built on this condition, and every
+ * main-list query repeats it through {@link isMainListRow}: Postgres uses
+ * a partial index only for a query whose condition implies the index's.
+ */
+const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgColumn) =>
+  sql`(${parentMessageId} is null or ${alsoInChannel})`;
+
+/**
  * The messages of a channel. Rows are only ever added: no operation edits
  * or deletes a message, so there is no `updated_at`. Deleting the channel
  * (through its workspace) deletes its messages.
@@ -521,6 +533,17 @@ export interface PeopleAddedEvent {
  * `event` holds what it says. It takes a sequence like any message, so
  * pages, catch-up and live notices carry it with no second path. The CHECK
  * keeps `event` set exactly on rows that are not `text`.
+ *
+ * A reply in a thread is a row with `parent_message_id` set: a written
+ * message of the same channel that is not itself a reply (one level only,
+ * which `sendMessage` checks under the channel's lock, since a CHECK cannot
+ * look at another row). The composite foreign key keeps the parent in the
+ * reply's own channel. `also_in_channel` marks a reply that also shows in
+ * the main list (see {@link isMainListRow}). A parent holds its thread's
+ * summary, `reply_count`, `last_reply_at` and `last_reply_sequence`,
+ * written in each reply's transaction (`sendMessage` says why it is
+ * stored); the CHECKs keep it empty on every reply and whole on every
+ * parent with replies.
  */
 export const messages = pgTable(
   "messages",
@@ -535,6 +558,11 @@ export const messages = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     kind: text("kind", { enum: messageKinds }).default("text").notNull(),
     event: jsonb("event").$type<PeopleAddedEvent>(),
+    parentMessageId: uuid("parent_message_id"),
+    alsoInChannel: boolean("also_in_channel").default(false).notNull(),
+    replyCount: integer("reply_count").default(0).notNull(),
+    lastReplyAt: timestamp("last_reply_at", { withTimezone: true }),
+    lastReplySequence: bigint("last_reply_sequence", { mode: "number" }),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -555,9 +583,41 @@ export const messages = pgTable(
     ),
     // Serves the foreign key to `users` when a user is deleted.
     index("messages_author_user_id_idx").on(table.authorUserId),
+    // What the parent foreign key references.
+    unique("messages_id_channel_id_key").on(table.id, table.channelId),
+    // A reply's parent is a row of the same channel, also in a copied history.
+    foreignKey({
+      name: "messages_parent_fkey",
+      columns: [table.parentMessageId, table.channelId],
+      foreignColumns: [table.id, table.channelId],
+    }).onDelete("cascade"),
+    // The main list's pages, without the plain replies.
+    index("messages_main_list_idx")
+      .on(table.channelId, table.sequence)
+      .where(mainListCondition(table.parentMessageId, table.alsoInChannel)),
+    // A thread's pages. It also serves the parent foreign key on delete.
+    index("messages_thread_idx")
+      .on(table.parentMessageId, table.sequence)
+      .where(sql`${table.parentMessageId} is not null`),
     check("messages_sequence_check", sql`${table.sequence} >= 1`),
     // The same list as `messageKinds` above.
     check("messages_kind_check", sql`${table.kind} in ('text', 'people-added')`),
     check("messages_event_check", sql`(${table.kind} = 'text') = (${table.event} is null)`),
+    check(
+      "messages_also_in_channel_check",
+      sql`not ${table.alsoInChannel} or ${table.parentMessageId} is not null`,
+    ),
+    check(
+      "messages_reply_shape_check",
+      sql`${table.parentMessageId} is null or (${table.parentMessageId} <> ${table.id} and ${table.kind} = 'text' and ${table.replyCount} = 0)`,
+    ),
+    check("messages_reply_count_check", sql`${table.replyCount} >= 0`),
+    check(
+      "messages_thread_summary_check",
+      sql`(${table.replyCount} = 0) = (${table.lastReplyAt} is null) and (${table.replyCount} = 0) = (${table.lastReplySequence} is null)`,
+    ),
   ],
 );
+
+/** {@link mainListCondition} over `messages`, for every main-list query. */
+export const isMainListRow = mainListCondition(messages.parentMessageId, messages.alsoInChannel);

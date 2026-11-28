@@ -10,6 +10,7 @@ import {
   liveProtocolVersion,
 } from "@zeke/shared";
 import { Option, Predicate } from "effect";
+import { isTypingMessage, typingNotice } from "./clientMessages.ts";
 import {
   decodeStoredEndedSession,
   decodeStoredMember,
@@ -103,10 +104,10 @@ export type {
  *
  * - `ChannelMessage`: connections of people in the channel; for a public
  *   channel also connections of non-guests viewing it.
- * - `Typing`: connections of the other people in the channel. A typing
- *   message from a connection is forwarded only if its person is in the
- *   channel, so a client can never make the room speak about a channel it
- *   is not in.
+ * - `Typing` and `ThreadTyping` (typing in one of the channel's threads):
+ *   connections of the other people in the channel. A typing message from
+ *   a connection is forwarded only if its person is in the channel, so a
+ *   client can never make the room speak about a channel it is not in.
  * - `ChannelsChanged`: connections of the people the Worker names, and of
  *   the people in the channel it names (renamed, or someone joined, left,
  *   was added or was removed); for a public channel also of non-guests
@@ -1169,9 +1170,9 @@ export const receive = (
       closings: [],
     };
   }
-  if (Predicate.isTagged(message, "Typing")) {
-    // Only someone in the channel may type in it, as far as the room
-    // knows; typing the rate limit holds back is dropped.
+  if (isTypingMessage(message)) {
+    // Only someone in the channel may type in it or in its threads, as far
+    // as the room knows; typing the rate limit holds back is dropped.
     if (!reaches(member, message.channelId) || !input.typingAllowed) {
       return unchanged(state);
     }
@@ -1180,12 +1181,7 @@ export const receive = (
       deliveries: deliverTo(
         state,
         now,
-        {
-          _tag: "Typing",
-          channelId: message.channelId,
-          userId: member.userId,
-          typing: message.typing,
-        },
+        typingNotice(message, member.userId),
         (_other, otherMember) =>
           otherMember.userId !== member.userId && reaches(otherMember, message.channelId),
       ),

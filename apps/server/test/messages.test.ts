@@ -10,12 +10,14 @@ import {
   channelSequencesPath,
   InvalidWorkspaceRequest,
   joinChannelPath,
+  MessageNotFound,
   MessagePage,
   messagesAfterPath,
   messagesBeforePath,
   MessageSent,
   NotSignedIn,
   SignInUnavailable,
+  threadRepliesPath,
   Workspace,
   WorkspaceActionNotAllowed,
   workspaceChannelsPath,
@@ -142,6 +144,8 @@ describe("the message routes", () => {
               text,
               createdAt: null,
               event: null,
+              thread: null,
+              reply: null,
             },
           );
 
@@ -600,6 +604,7 @@ const everyRoute = (workspaceId: string, channelId: string, headers: Record<stri
     [path, { headers }],
     [channelSequencesPath(workspaceId), { headers }],
     [messagesAfterPath(workspaceId, channelId, { after: 0 }), { headers }],
+    [threadRepliesPath(workspaceId, channelId, crypto.randomUUID()), { headers }],
     [
       path,
       {
@@ -781,7 +786,7 @@ const body = (text: string) => ({ clientMessageId: crypto.randomUUID(), text });
 
 describe("the text of a message", () => {
   it.live(
-    "is never logged, when a send succeeds, is refused or fails",
+    "is never logged, when a send or a reply succeeds, is refused or fails, or a thread is read",
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
@@ -843,7 +848,27 @@ describe("the text of a message", () => {
             MessageSent,
           );
           const page = yield* working(path, { headers: bearer(team.linus.token) });
-          assert.include(yield* bodyText(page), secretText);
+          assert.include(yield* bodyText(page.clone()), secretText);
+          // A reply, a refused reply and a thread read carry the text in
+          // their answers only.
+          const parentId = (yield* expectJson(page, 200, MessagePage)).messages[0]?.id ?? "";
+          const reply = (parentMessageId: string) =>
+            jsonRequest("POST", team.linus.token, { ...body(secretText), parentMessageId });
+          const sentReply = yield* expectJson(
+            yield* working(path, reply(parentId)),
+            200,
+            MessageSent,
+          );
+          yield* expectJson(
+            yield* working(path, reply(sentReply.message.id)),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          yield* expectJson(yield* working(path, reply(crypto.randomUUID())), 404, MessageNotFound);
+          const thread = yield* working(threadRepliesPath(team.workspaceId, generalId, parentId), {
+            headers: bearer(team.linus.token),
+          });
+          assert.include(yield* bodyText(thread), secretText);
           for (const refusedText of [`${secretText}\u0000`, secretText.repeat(1_000)]) {
             yield* expectJson(
               yield* working(path, jsonRequest("POST", team.linus.token, body(refusedText))),
@@ -874,9 +899,9 @@ describe("the text of a message", () => {
 
           const everything = [...logLines, ...consoleLines].join("\n");
           assert.include(everything, "A workspace query failed: connection failed");
-          // The room was told of the saved message, and its failure logged,
+          // The room was told of the saved message and reply, and its failure logged,
           // without the text on either path.
-          assert.strictEqual(recorded.told.length, 1);
+          assert.strictEqual(recorded.told.length, 2);
           assert.include(everything, "Telling a room about a change failed.");
           assert.notInclude(JSON.stringify(recorded.told), secretText);
           assert.notInclude(everything, secretText);
