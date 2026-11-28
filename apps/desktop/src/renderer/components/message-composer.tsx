@@ -62,6 +62,15 @@ export function MessageComposer({
   queueLine: SendQueueLine | null;
 }) {
   const [state, setState] = useState(() => startComposer(messages.draftOf(entry, channel)));
+  // A text the main process did not queue was put back into this
+  // channel's draft (`MessagesController.putBack`): the box shows the
+  // draft again, which holds it and what was typed here since.
+  const putBackCount = messages.putBackCountOf(entry, channel);
+  const [seenPutBack, setSeenPutBack] = useState(putBackCount);
+  if (seenPutBack !== putBackCount) {
+    setSeenPutBack(putBackCount);
+    setState((current) => typeText(current, messages.draftOf(entry, channel)));
+  }
   // What the status line last told screen readers: only a change of kind
   // (offline, the sign-in checked, not saved) is announced again, not each
   // new count while the same thing holds.
@@ -126,12 +135,13 @@ export function MessageComposer({
       })
       .then(() => {
         const queued = outcome === "queued";
-        if (!queued && messages.draftOf(entry, channel) === "") {
-          // Not queued: the text is this channel's draft again, unless
-          // the person wrote another meanwhile, after switching back.
-          messages.setDraft(entry, channel, sent);
-        }
         setState((current) => answered(current, queued));
+        if (!queued) {
+          // Not queued: the text is this channel's draft again, before
+          // anything the person wrote there meanwhile, after switching
+          // back. A box of the channel on screen shows it (see above).
+          messages.putBack(entry, channel, sent);
+        }
       });
   };
 

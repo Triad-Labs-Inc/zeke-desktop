@@ -72,6 +72,7 @@ const view: MessagesViewEncoded = {
       text: "Gone with its channel",
     },
   ],
+  uncheckedAccounts: ["grace"],
   notice: null,
 };
 
@@ -87,12 +88,14 @@ describe("MessagesView", () => {
         channel: null,
         unsentCounts: [],
         goneUnsent: [],
+        uncheckedAccounts: [],
       }),
       {
         _tag: "MessagesView",
         channel: null,
         unsentCounts: [],
         goneUnsent: [],
+        uncheckedAccounts: [],
         notice: null,
       },
     );

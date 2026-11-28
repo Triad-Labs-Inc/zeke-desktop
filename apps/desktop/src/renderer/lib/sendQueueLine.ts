@@ -110,6 +110,16 @@ export function unsentWarning(count: number, action: string): string {
   return `${messagesCount(count)} ${count === 1 ? "has" : "have"} not been sent. ${action} deletes ${count === 1 ? "it" : "them"}.`;
 }
 
+/**
+ * The sentence a warning shows before an action that deletes an account's
+ * unsent messages when Zeke could not read them from this computer (the
+ * view's `uncheckedAccounts`): it cannot say how many there are, or that
+ * there are none.
+ */
+export function uncheckedUnsentWarning(action: string): string {
+  return `Zeke could not check for unsent messages. ${action} deletes any there are.`;
+}
+
 /** The line under the text box at a cap of the queue: why Send is off. */
 export function queueFullLine(cap: QueueFullView): string {
   return cap.scope === "channel"

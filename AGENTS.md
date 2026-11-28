@@ -724,8 +724,10 @@ account with an explicit state). The traps that cross files:
 - Every `sendMessage` failure is classified in one place
   (`classifySendFailure`). Only no connection, a timeout, 502, 503, 504
   and 429 (`ServerApi` reads those as `unavailable`) wait forever; any
-  other unexpected answer counts against the message, and after
-  `maxUnexpectedAnswers` it is "Not sent", so its channel moves on.
+  other unexpected answer counts against the message only while other
+  calls of the account succeed (`unexpectedAnswerCounts`; otherwise it is
+  an outage, and waits like one), and after `maxUnexpectedAnswers` it is
+  "Not sent", so its channel moves on.
 - A saved message leaves the queue in the same `Cache` call that saves
   the server's copy, before `addMessages` shows it, so the window never
   sees it twice. `Cache.followUnsent` tells `Messages` of every queue
@@ -733,9 +735,15 @@ account with an explicit state). The traps that cross files:
 - A 401 stops automatic sending with that token until `Accounts`
   confirms it again (`refusedTokens`), and that resumes it only once per
   token (`TokenDoubts`, kept per token, so two accounts refused at once
-  never mix): a server that disagrees with itself must not loop.
-- An answer of any kind to the try while offline sends every other
-  channel at once (`serverAnswered`), the last unexpected answer too.
+  never mix): a server that disagrees with itself must not loop. Only a
+  send that succeeds with the token clears all of that (`tokenWorked`),
+  never a load: loads that work while sends get 401 are that very case.
+- An answer to the try while offline sends every other channel at once
+  (`serverAnswered`), except an unexpected answer that does not count.
+- Nothing is sent for an account while its file may hold older unsent
+  messages this run could not read (`Cache.queueUnread`), so a channel's
+  order holds; Sign out and Remove then warn that Zeke could not check
+  (`uncheckedAccounts`).
 - A channel or workspace the server says is gone for the person (a 404,
   or a list that leaves it out, see `withGone` and `withChannelList`)
   marks all its queued messages gone, whatever their status: they show

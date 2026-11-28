@@ -5,6 +5,7 @@ import {
   shownText,
   startComposer,
   typeText,
+  withPutBack,
 } from "../src/renderer/lib/composerText.ts";
 
 describe("the text box", () => {
@@ -17,6 +18,11 @@ describe("the text box", () => {
   it("keeps the text when the main process did not answer, or did not queue it", () => {
     const handed = handOver(typeText(startComposer(""), "Hello"), "Hello");
     expect(answered(handed, false)).toEqual({ text: "Hello", handedOver: null });
+  });
+
+  it("puts a text not queued back before what was typed since, keeping both", () => {
+    expect(withPutBack("Not queued", "")).toBe("Not queued");
+    expect(withPutBack("Not queued", "Written since")).toBe("Not queued\nWritten since");
   });
 
   it("opens with the channel's draft", () => {

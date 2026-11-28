@@ -45,11 +45,14 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   no connection, a timeout, a 502, 503, 504 or 429 keeps the message
  *   waiting for as long as it takes; any other answer the app does not
  *   expect (a 500, a 413, a body it cannot read) counts against the
- *   message, and after {@link maxUnexpectedAnswers} in a row it is "Not
- *   sent", so the ones after it go; a 401 keeps it waiting and hands the
- *   token to `Accounts` (see {@link TokenDoubts} for when sending goes on
- *   by itself); a refusal (403, 400, 404) marks it "Not sent". A message
- *   "Not sent" offers Try again and Delete.
+ *   message only while the server answers other calls
+ *   ({@link unexpectedAnswerCounts}), and after
+ *   {@link maxUnexpectedAnswers} it is "Not sent", so the ones after it
+ *   go; while nothing else succeeds it is taken for the server being
+ *   down. A 401 keeps it waiting and hands the token to `Accounts` (see
+ *   {@link TokenDoubts} for when sending goes on by itself); a refusal
+ *   (403, 400, 404) marks it "Not sent". A message "Not sent" offers Try
+ *   again and Delete.
  * - After a failure that keeps messages waiting, the account counts as
  *   offline: one timer per account tries again after a pause that grows
  *   ({@link sendRetryPause}), and a try while offline sends one message of
@@ -89,11 +92,29 @@ export const sendRetryPause = (failures: number) =>
   Math.min(firstSendRetryPause * 2 ** Math.max(0, failures - 1), longestSendRetryPause);
 
 /**
- * How many answers the app does not expect one message may get in a row
- * before it is "Not sent": a few, since a server may fail for a moment,
- * but not forever, or the one message would hold up its channel.
+ * How many answers the app does not expect one message may get, counted
+ * as {@link unexpectedAnswerCounts} says, before it is "Not sent": a few,
+ * since a server may fail for a moment, but not forever, or the one
+ * message would hold up its channel.
  */
 export const maxUnexpectedAnswers = 3;
+
+/**
+ * Whether an answer the app does not expect (a 500, say) to a message's
+ * send counts against the message: only as a sign that this message is
+ * the problem, that is, while the server answers other calls. So it counts
+ * when it is the message's first (`previous` is `undefined`), or when a
+ * call with the account's session succeeded since the message's previous
+ * one (`successesNow`, how many have succeeded this run, is past
+ * `previous.successesThen`). Otherwise the server fails everything, as in
+ * an outage, and the message keeps waiting like when the server is down.
+ * A failure that keeps messages waiting (no connection, a 503) forgets
+ * `previous`, so the count starts again.
+ */
+export const unexpectedAnswerCounts = (
+  previous: { readonly successesThen: number } | undefined,
+  successesNow: number,
+) => previous === undefined || successesNow > previous.successesThen;
 
 /**
  * Whether one more message of `key` fits in its account's `queue`: `null`
@@ -360,6 +381,9 @@ export const goneRowsOf = (
  * - `doubted`: of those, the ones refused again since: the server
  *   disagrees with itself, so only the person's actions send with them
  *   (and ask `Accounts` to check), or it would loop.
+ *
+ * A send with a token that succeeds for the session the account holds
+ * forgets all of it for that token ({@link tokenWorked}).
  */
 export interface TokenDoubts {
   readonly beingChecked: ReadonlySet<string>;
@@ -412,4 +436,26 @@ export const refusedOnSend = (
     return { doubts, doubted: false };
   }
   return { doubts: { ...doubts, doubted: new Set(doubts.doubted).add(token) }, doubted: true };
+};
+
+/**
+ * A send with `token` succeeded, for the session its account holds: it is
+ * not being checked, resumed or doubted any more, so sending with it goes
+ * on by itself, and a later 401 is handled as the first. Returns `doubts`
+ * itself when nothing changed.
+ */
+export const tokenWorked = (doubts: TokenDoubts, token: string): TokenDoubts => {
+  if (!doubts.beingChecked.has(token) && !doubts.resumed.has(token) && !doubts.doubted.has(token)) {
+    return doubts;
+  }
+  const without = (tokens: ReadonlySet<string>) => {
+    const left = new Set(tokens);
+    left.delete(token);
+    return left;
+  };
+  return {
+    beingChecked: without(doubts.beingChecked),
+    resumed: without(doubts.resumed),
+    doubted: without(doubts.doubted),
+  };
 };

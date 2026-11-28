@@ -64,6 +64,32 @@ export const writeQueueFile = (
 };
 
 /**
+ * How many times in a row a reduction may stop on a kept file that fails
+ * for a passing reason (busy, an input/output error) before it carries on
+ * without it: a few, since such a failure usually passes, but not forever,
+ * or one stuck file would keep the account's server copies on the disk,
+ * and its new file away, for the rest of the run. The file is left in
+ * place, with its queue, and carried over later (`queueKeeper.ts`).
+ */
+export const maxKeptFileTries = 3;
+
+/** What {@link reduceToQueue} did. */
+export interface ReducedQueue {
+  /** The queue now on the disk. */
+  readonly queue: ReadonlyArray<UnsentMessage>;
+  /**
+   * Kept files whose queue is in `queue` but which could not be moved to
+   * deletion: never to be merged again, and deleted later.
+   */
+  readonly leftover: ReadonlyArray<string>;
+  /**
+   * Kept files skipped for a passing failure (`skipBusyKept`): left in
+   * place, their queue not in `queue`.
+   */
+  readonly stuck: ReadonlyArray<string>;
+}
+
+/**
  * Reduces the closed files of the account whose file is `fileName` to
  * its queue: the server copies go, the unsent messages stay. First it
  * finishes what an earlier reduction left halfway (`settleStagedQueue`).
@@ -76,9 +102,16 @@ export const writeQueueFile = (
  * file whose queue cannot be read at all (damaged, not a database): it
  * holds nothing of the person's that can be recovered. A newer layout's
  * file (kept, or the account's own, which is renamed to a kept name)
- * stays as it is, for the newer app. Returns the queue now on the disk.
- * Throws on a passing failure; whatever step it stopped at, the next try
- * finishes it without losing a message.
+ * stays as it is, for the newer app.
+ *
+ * Throws on a passing failure until the queue is on the disk; whatever
+ * step it stopped at, the next try finishes it without losing a message.
+ * A kept file that fails for a passing reason stops it too, unless
+ * `skipBusyKept` (after {@link maxKeptFileTries} tries): then it is left
+ * in place and named in `stuck`. Once the queue is on the disk, nothing
+ * throws: the caller must adopt that queue, since a retry that trusts its
+ * memory would write over it. The kept files it read are moved to
+ * deletion as best it can; those that stay are named in `leftover`.
  *
  * `accountId` only labels the messages it returns: a start-up sweep
  * passes none, since it knows files by their hash alone. `now` is the
@@ -94,6 +127,7 @@ export const reduceToQueue = ({
   inMemory,
   inMemoryIsWhole,
   alreadyHeld,
+  skipBusyKept,
 }: {
   readonly folder: string;
   readonly maxPageCount: number | undefined;
@@ -103,11 +137,13 @@ export const reduceToQueue = ({
   readonly inMemory: ReadonlyArray<UnsentMessage>;
   readonly inMemoryIsWhole: boolean;
   readonly alreadyHeld: ReadonlySet<string>;
-}): ReadonlyArray<UnsentMessage> => {
+  readonly skipBusyKept: boolean;
+}): ReducedQueue => {
   // A complete queue-only file from a reduction that stopped is now the
   // account's file, or a kept file read below.
   settleStagedQueue(folder, fileName, now);
   const toDelete: Array<string> = [];
+  const stuck: Array<string> = [];
   let queue: ReadonlyArray<UnsentMessage> = [];
   for (const kept of keptCacheFiles(folder, fileName)) {
     if (alreadyHeld.has(kept)) {
@@ -122,7 +158,11 @@ export const reduceToQueue = ({
     }
     const kind = classifyCacheFailure(read.error);
     if (kind === "passing") {
-      throw read.error;
+      if (!skipBusyKept) {
+        throw read.error;
+      }
+      // Left in place with its queue, which is carried over later.
+      stuck.push(kept);
     }
     if (kind === "unusable") {
       // Nothing in it can be read, so nothing of the person's is lost.
@@ -160,8 +200,9 @@ export const reduceToQueue = ({
   } else {
     moveToDeletion(folder, fileName);
   }
-  for (const kept of toDelete) {
-    moveToDeletion(folder, kept);
-  }
-  return queue;
+  // From here on the disk holds `queue`, and the kept files read are in
+  // it: a failure to move one must not throw, or the caller would keep
+  // its old memory and a retry would write over this queue without them.
+  const leftover = toDelete.filter((kept) => !attempt(() => moveToDeletion(folder, kept)).ok);
+  return { queue, leftover, stuck };
 };

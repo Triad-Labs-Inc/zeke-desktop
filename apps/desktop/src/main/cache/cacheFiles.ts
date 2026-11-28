@@ -29,7 +29,9 @@ import path from "node:path";
  * {@link moveToDeletion}: renamed at once, deleted in the background.
  *
  * - `<hash>.sqlite`, the account's file.
- *   Created by the first write that may start it (`Cache.ts`), or by
+ *   Created by the first write that may start it (`Cache.ts`), by the
+ *   first read when the account has kept files and no file (Zeke stopped
+ *   between keeping a file aside and building its replacement), or by
  *   {@link installQueueFile} (a queue-only file put in its place).
  *   Holds the server copies and the send queue; for an account that lost
  *   its token, only the queue.
@@ -61,12 +63,15 @@ import path from "node:path";
  *   May hold a queue. When its queue can be read, it is carried over into
  *   the account's file (or into the queue-only file the account is
  *   reduced to), and the kept file is moved to deletion once its messages
- *   are written there. When its queue cannot be read at all (damaged, not
- *   a database), it holds nothing of the person's the app can recover and
- *   does hold copies of server text: moved to deletion. A passing failure
- *   (busy, a full disk, an input/output error) keeps it, and it is tried
- *   again. A newer layout's file is never read, changed or deleted here
- *   (see below).
+ *   are written there (a move that fails is tried again, the file held so
+ *   it is never merged twice). When its queue cannot be read at all
+ *   (damaged, not a database), it holds nothing of the person's the app
+ *   can recover and does hold copies of server text: moved to deletion. A
+ *   passing failure (busy, a full disk, an input/output error) keeps it,
+ *   and it is tried again; after `maxKeptFileTries` in a row a reduction
+ *   goes on without it, and a carry-over tries it only after a pause, so
+ *   one stuck file blocks nothing. A newer layout's file is never read,
+ *   changed or deleted here (see below).
  *   At start-up: carried over at the first open for an account with a
  *   token; reduced with the account's file for any other.
  * - `*.deleted`, a file moved to deletion.

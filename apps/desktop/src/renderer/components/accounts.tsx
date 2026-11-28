@@ -1,7 +1,12 @@
 import type { AccountsViewEncoded } from "@zeke/shared";
 import { UsersIcon } from "lucide-react";
 import { messagesCount } from "@zeke/shared/unsentMessages";
-import { unsentCountOf, unsentWarning, waitingCountOf } from "../lib/sendQueueLine.ts";
+import {
+  uncheckedUnsentWarning,
+  unsentCountOf,
+  unsentWarning,
+  waitingCountOf,
+} from "../lib/sendQueueLine.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { MessagesNotSentButton } from "./messages-not-sent.tsx";
@@ -45,7 +50,9 @@ const statusLabel: Record<Account["status"], string> = {
  *
  * Signing out, or removing a signed-out account, deletes the messages it
  * has not sent yet (`unsentCounts`, from the messages view): then Sign out
- * and Remove ask first, saying how many. A row also says how many
+ * and Remove ask first, saying how many; when the main process could not
+ * read an account's unsent messages (`uncheckedAccounts`), they ask
+ * anyway, saying it could not check. A row also says how many
  * messages wait for a new sign-in, and opens "Messages not sent" for
  * those whose channel is gone.
  */
@@ -102,6 +109,7 @@ export function AccountsButton({
                 accounts={accounts}
                 messages={messages}
                 unsent={unsentCountOf(unsentCounts, account.id)}
+                unchecked={messages.view?.uncheckedAccounts.includes(account.id) ?? false}
                 waiting={waitingCountOf(unsentCounts, account.id)}
               />
             ))}
@@ -137,6 +145,7 @@ function AccountRow({
   accounts,
   messages,
   unsent,
+  unchecked,
   waiting,
 }: {
   account: Account;
@@ -144,6 +153,8 @@ function AccountRow({
   messages: MessagesController;
   /** How many messages of this account have not been sent: signing out deletes them. */
   unsent: number;
+  /** Whether its unsent messages could not be read, so `unsent` may miss some. */
+  unchecked: boolean;
   /** Of those, how many wait to be sent, and go by themselves after a new sign-in. */
   waiting: number;
 }) {
@@ -178,7 +189,7 @@ function AccountRow({
         {statusLabel[account.status]}
       </span>
       {/* A signed-out account has nothing to end on the server; it is only forgotten. */}
-      {unsent === 0 ? (
+      {unsent === 0 && !unchecked ? (
         <Button variant="outline" aria-label={`${action} ${account.email}`} onClick={signOut}>
           {action}
         </Button>
@@ -195,7 +206,9 @@ function AccountRow({
                 {signedOut ? "Remove" : "Sign out of"} {account.email}?
               </AlertDialogTitle>
               <AlertDialogDescription>
-                {unsentWarning(unsent, signedOut ? "Removing this account" : "Signing out")}
+                {unchecked
+                  ? uncheckedUnsentWarning(signedOut ? "Removing this account" : "Signing out")
+                  : unsentWarning(unsent, signedOut ? "Removing this account" : "Signing out")}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

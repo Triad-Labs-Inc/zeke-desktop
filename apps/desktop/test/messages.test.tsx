@@ -847,6 +847,34 @@ describe("The text box", () => {
     expect(sendCalls(zeke)).toHaveLength(1);
   });
 
+  it("keeps both texts when one not queued comes back after the person wrote another", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView(),
+      answerChannels: { selectChannel: channelsView(design) },
+    });
+    const held = holdSends(zeke);
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await textBox(), "Handed over{Enter}");
+    const sidebar = screen.getByRole("complementary", { name: "Workspace" });
+    await user.click(within(sidebar).getByRole("button", { name: "design" }));
+    await textBox("design");
+    // Back in #general while the call is out, the person writes another.
+    act(() => zeke.pushChannels(channelsView(general)));
+    await user.type(await textBox(), "Written since");
+    // A cap was reached meanwhile: the first was not queued.
+    await act(async () => held.answer(messagesView(), "queue-full"));
+    expect((await textBox()).value).toBe("Handed over\nWritten since");
+    // And it stays the draft when the person comes back again.
+    act(() => zeke.pushChannels(channelsView(design)));
+    await textBox("design");
+    act(() => zeke.pushChannels(channelsView(general)));
+    expect((await textBox()).value).toBe("Handed over\nWritten since");
+  });
+
   it("stops at a cap of the queue and says why", async () => {
     const full = Array.from({ length: 100 }, (_, index) => unsentRow(`u-${index}`, "Hi"));
     const zeke = stubZeke({
@@ -1342,6 +1370,29 @@ describe("Unsent messages", () => {
     await user.click(within(dialog).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(zeke.calls).toEqual([{ name: "signOut", argument: adaAccount.id }]);
+  });
+
+  it("warns before signing out when the unsent messages could not be checked", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      // The account's file was busy: none counted, but there may be some.
+      messages: { ...messagesView(), uncheckedAccounts: [adaAccount.id] },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Accounts" }));
+    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
+    await user.click(within(dialog).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
+    const confirm = await screen.findByRole("alertdialog", {
+      name: `Sign out of ${adaAccount.email}?`,
+    });
+    expect(confirm.textContent).toContain(
+      "Zeke could not check for unsent messages. Signing out deletes any there are.",
+    );
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(zeke.calls).toEqual([]);
   });
 
   it("says what a signed-out account still holds, and warns before Remove", async () => {

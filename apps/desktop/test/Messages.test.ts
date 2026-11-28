@@ -433,6 +433,50 @@ const trackSends = (world: TestWorld, path: string) => {
 const refuseSends = (world: TestWorld, path: string, status: number, count = 1) =>
   answerSendsWith(world.server, status, { count, path });
 
+/**
+ * Answers each send to `path` with the status `decide` gives, saving
+ * nothing, or as the server would when it gives `undefined`.
+ */
+const answerSendsBy = (world: TestWorld, path: string, decide: () => number | undefined) => {
+  const answering = world.server.answer;
+  world.server.answer = async (input, init) => {
+    const status =
+      init?.method === "POST" && requestUrl(input).pathname === path ? decide() : undefined;
+    if (status === undefined) {
+      return answering(input, init);
+    }
+    world.server.requests.push({
+      method: "POST",
+      path,
+      headers: Object.fromEntries(new Headers(init?.headers).entries()),
+      body: typeof init?.body === "string" ? init.body : undefined,
+    });
+    return new Response(JSON.stringify({ _tag: "Refused", message: "No." }), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  };
+};
+
+/**
+ * Makes a load of the channel on screen succeed: Grace posts in `channel`,
+ * and the live connection says so. The server answers the account's
+ * calls, so an unexpected answer to a send counts against the message.
+ */
+const loadSucceeds = (
+  messages: Messages["Service"],
+  messageRoutes: ReturnType<typeof adaWorld>["messageRoutes"],
+  engine: string,
+  channel: ReturnType<typeof adaWorld>["general"],
+) =>
+  Effect.gen(function* () {
+    const posted = messageRoutes.post(channel, grace, "Meanwhile");
+    yield* messages.channelAdvanced(
+      { accountId: ada.id, workspaceId: engine, channelId: channel.id },
+      posted.sequence,
+    );
+  });
+
 describe("Sending a message", () => {
   it.effect("queues it, shows it waiting, then sends it, after what others wrote meanwhile", () =>
     Effect.gen(function* () {
@@ -600,7 +644,7 @@ describe("Sending a message", () => {
   );
 
   it.effect(
-    "marks a message Not sent after a few unexpected answers in a row, and the next one goes",
+    "marks a message Not sent after a few unexpected answers while other calls succeed, and the next one goes",
     () =>
       Effect.gen(function* () {
         const { world, engine, general, messageRoutes } = adaWorld();
@@ -608,7 +652,7 @@ describe("Sending a message", () => {
         const view = yield* run(world, (messages) =>
           Effect.gen(function* () {
             // A 500, three times: not a refusal, but not something to wait
-            // for forever either.
+            // for forever either, while the server answers other calls.
             answerSendsWith(world.server, 500, { count: maxUnexpectedAnswers, path });
             yield* messages.send(ada.id, engine, general.id, "Unlucky");
             yield* messages.send(ada.id, engine, general.id, "Next");
@@ -621,6 +665,7 @@ describe("Sending a message", () => {
               ["Next", "waiting"],
             ]);
             for (const pause of [firstSendRetryPause, firstSendRetryPause * 2]) {
+              yield* loadSucceeds(messages, messageRoutes, engine, general);
               const before = requestsTo(world, "POST", path).length;
               yield* TestClock.adjust(pause);
               yield* waitForMessages(() => requestsTo(world, "POST", path).length > before);
@@ -644,6 +689,97 @@ describe("Sending a message", () => {
         );
         // Each try carried the same id: Try again would too.
         assert.strictEqual(new Set(clientIdsSentTo(world, path).slice(0, 3)).size, 1);
+      }),
+  );
+
+  it.effect(
+    "keeps every message waiting through an outage of unexpected answers, and sends them all once the server recovers",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, design, messageRoutes } = adaWorld();
+        let failing = true;
+        answerSendsBy(world, messagesPath(engine, general.id), () => (failing ? 500 : undefined));
+        answerSendsBy(world, messagesPath(engine, design.id), () => (failing ? 500 : undefined));
+        const sends = () => world.server.requests.filter((request) => request.method === "POST");
+        const [during, after] = yield* run(world, (messages, channels) =>
+          Effect.gen(function* () {
+            yield* messages.send(ada.id, engine, general.id, "First");
+            yield* messages.send(ada.id, engine, general.id, "Second");
+            yield* channels.select(ada.id, engine, design.id);
+            yield* loadedIn(design.id);
+            yield* messages.send(ada.id, engine, design.id, "Elsewhere");
+            // The server answers every send with a 500, for many tries.
+            for (let pause = 0; pause < 10; pause += 1) {
+              yield* TestClock.adjust(longestSendRetryPause);
+              for (let index = 0; index < 5; index += 1) yield* settle;
+            }
+            const outage = yield* messages.view;
+            failing = false;
+            yield* TestClock.adjust(longestSendRetryPause);
+            return [outage, yield* nothingQueued] as const;
+          }),
+        );
+        // Each message was tried more often than it may get unexpected answers.
+        assert.isAbove(sends().length, 3 * maxUnexpectedAnswers);
+        assert.deepStrictEqual(
+          during.unsentCounts.map((count) => [count.waiting, count.notSent]),
+          [
+            [2, 0],
+            [1, 0],
+          ],
+        );
+        assert.strictEqual(during.channel?.sendQueueStatus, "offline");
+        assert.deepStrictEqual(after.unsentCounts, []);
+        assert.deepStrictEqual(
+          messageRoutes
+            .messagesOf(general.id)
+            .map((message) => message.text)
+            .slice(-2),
+          ["First", "Second"],
+        );
+        assert.deepStrictEqual(
+          messageRoutes.messagesOf(design.id).map((message) => message.text),
+          ["Elsewhere"],
+        );
+      }),
+  );
+
+  it.effect(
+    "starts counting a message's unexpected answers again after a failure to reach the server",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const path = messagesPath(engine, general.id);
+        // Three 500s with other calls succeeding between, but a 503 among them.
+        const statuses: Array<number> = [500, 500, 503, 500];
+        answerSendsBy(world, path, () => statuses.shift());
+        const posts = () => requestsTo(world, "POST", path).length;
+        const view = yield* run(world, (messages) =>
+          Effect.gen(function* () {
+            yield* messages.send(ada.id, engine, general.id, "Steady");
+            yield* waitForMessages(() => posts() === 1);
+            yield* loadSucceeds(messages, messageRoutes, engine, general);
+            yield* TestClock.adjust(firstSendRetryPause);
+            yield* waitForMessages(() => posts() === 2);
+            yield* TestClock.adjust(firstSendRetryPause * 2);
+            yield* waitForMessages(() => posts() === 3);
+            // A load that succeeds after the 503 sends it again at once.
+            yield* loadSucceeds(messages, messageRoutes, engine, general);
+            yield* waitForMessages(() => posts() === 4);
+            const afterThird = yield* messages.view;
+            assert.deepStrictEqual(unsentOf(afterThird), [["Steady", "waiting"]]);
+            yield* TestClock.adjust(firstSendRetryPause);
+            return yield* nothingQueued;
+          }),
+        );
+        assert.deepStrictEqual(view.unsentCounts, []);
+        assert.deepStrictEqual(
+          messageRoutes
+            .messagesOf(general.id)
+            .map((message) => message.text)
+            .slice(-1),
+          ["Steady"],
+        );
       }),
   );
 
@@ -918,42 +1054,41 @@ describe("Sending a message", () => {
   );
 
   it.effect(
-    "sends the other channels at once when the try while offline gets its last unexpected answer",
+    "takes turns while offline, so a channel whose message keeps getting unexpected answers does not hold up the others",
     () =>
       Effect.gen(function* () {
         const { world, engine, general, design, messageRoutes } = adaWorld();
         const generalPath = messagesPath(engine, general.id);
+        // #general's message gets a 500 whatever happens.
+        answerSendsBy(world, generalPath, () => 500);
         const view = yield* run(world, (messages, channels) =>
           Effect.gen(function* () {
-            // Two of the unexpected answers a message may get, while online.
-            answerSendsWith(world.server, 500, {
-              count: maxUnexpectedAnswers - 1,
-              path: generalPath,
-            });
             yield* messages.send(ada.id, engine, general.id, "Unlucky");
             yield* waitForMessages(() => requestsTo(world, "POST", generalPath).length === 1);
-            yield* TestClock.adjust(firstSendRetryPause);
-            yield* waitForMessages(() => requestsTo(world, "POST", generalPath).length === 2);
-            // Then the connection drops, and a message waits in #design too.
+            // The connection drops, and a message waits in #design too.
             world.server.mode = "down";
             yield* channels.select(ada.id, engine, design.id);
             yield* waitForMessages((current) => current.channel?.channelId === design.id);
             yield* messages.send(ada.id, engine, design.id, "Waiting");
             yield* waitForMessages((current) => current.channel?.sendQueueStatus === "offline");
-            // The connection is back; the next try, one message of one
-            // channel (#general's, written first), gets the last unexpected answer.
-            answerSendsWith(world.server, 500, { count: 1, path: generalPath });
+            // The connection is back. Nothing else succeeds, so #general's
+            // 500 says the server is failing: the tries take turns, and
+            // #design's goes.
             world.server.mode = "up";
-            yield* TestClock.adjust(firstSendRetryPause);
-            // The server answered, so #design goes too, with nothing else happening.
+            for (let pause = 1; pause <= 4; pause += 1) {
+              yield* TestClock.adjust(longestSendRetryPause);
+              for (let index = 0; index < 5; index += 1) yield* settle;
+            }
             return yield* waitForMessages(() =>
               messageRoutes.messagesOf(design.id).some((message) => message.text === "Waiting"),
             );
           }),
         );
+        // #general's is still on this computer (waiting, or Not sent once
+        // the server answered other calls between its 500s).
         assert.deepStrictEqual(
-          view.unsentCounts.map((count) => [count.channelId, count.waiting, count.notSent]),
-          [[general.id, 0, 1]],
+          view.unsentCounts.map((count) => count.channelId),
+          [general.id],
         );
       }),
   );
@@ -1130,6 +1265,47 @@ describe("Sending a message", () => {
         // refused again, it waits for the person.
         assert.strictEqual(checks, 1);
         assert.strictEqual(sends, 2);
+      }),
+  );
+
+  it.effect(
+    "sends by itself again, and stops saying the sign-in is checked, once a send with a doubted token succeeds",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const path = messagesPath(engine, general.id);
+        let refusing = true;
+        answerSendsBy(world, path, () => (refusing ? 401 : undefined));
+        const [afterSend, later] = yield* run(world, (messages) =>
+          Effect.gen(function* () {
+            yield* messages.send(ada.id, engine, general.id, "Hello?");
+            // Refused, confirmed, refused again: the token is doubted.
+            yield* waitForMessages(() => requestsTo(world, "POST", path).length === 2);
+            for (let index = 0; index < 20; index += 1) yield* settle;
+            // The server takes it again; the person tries again.
+            refusing = false;
+            yield* messages.refresh;
+            const sent = yield* waitForMessages(
+              (view) => view.unsentCounts.length === 0 && view.channel?.sendQueueStatus === "idle",
+            );
+            // A message written offline goes by itself when the server returns.
+            world.server.mode = "down";
+            yield* messages.send(ada.id, engine, general.id, "Later");
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+            world.server.mode = "up";
+            yield* TestClock.adjust(firstSendRetryPause);
+            return [sent, yield* nothingQueued] as const;
+          }),
+        );
+        assert.strictEqual(afterSend.channel?.sendQueueStatus, "idle");
+        assert.strictEqual(later.channel?.sendQueueStatus, "idle");
+        assert.deepStrictEqual(
+          messageRoutes
+            .messagesOf(general.id)
+            .map((message) => message.text)
+            .slice(-2),
+          ["Hello?", "Later"],
+        );
       }),
   );
 

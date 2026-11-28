@@ -13,7 +13,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
-import { cacheFileName } from "../src/main/cache/cacheFiles.ts";
+import { cacheFileName, queueFileName, renameCacheFile } from "../src/main/cache/cacheFiles.ts";
+import { writeQueueFile } from "../src/main/cache/queueFiles.ts";
 import { firstRecheckPause } from "../src/main/accounts/accountChecks.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
 import { maxCatchUpDistance } from "../src/main/messages/messageLists.ts";
@@ -1095,6 +1096,108 @@ describe("Offline sending with the cache", () => {
       );
       assert.deepStrictEqual(textsOf(after)?.slice(-2), ["Written offline", "And this too"]);
     }),
+  );
+
+  it.effect(
+    "sends a queue an earlier run left by itself once an account that started offline is reachable",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = cachedWorld();
+        yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* loadedFromServer;
+            world.server.mode = "down";
+            yield* (yield* Messages).send(ada.id, engine, general.id, "Written offline");
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+          }),
+        );
+        // Zeke starts again with no connection; the window does nothing.
+        const view = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* waitForView((current) => current.accounts[0]?.status === "unreachable");
+            yield* waitForMessages((current) => current.unsentCounts[0]?.waiting === 1);
+            world.server.mode = "up";
+            // `Accounts` checks an unreachable account again by itself.
+            yield* TestClock.adjust(firstRecheckPause);
+            yield* waitForView((current) => current.accounts[0]?.status === "signed-in");
+            return yield* waitForMessages((current) => current.unsentCounts.length === 0);
+          }),
+        ).pipe(
+          // No randomness: the first pause is exactly `firstRecheckPause`.
+          Effect.provideService(Random.Random, {
+            nextDoubleUnsafe: () => 0.5,
+            nextIntUnsafe: () => 0,
+          }),
+        );
+        assert.deepStrictEqual(view.unsentCounts, []);
+        assert.deepStrictEqual(
+          messageRoutes.messagesOf(general.id).map((message) => message.text),
+          ["Hello from Grace", "Hello from Ada", "Written offline"],
+        );
+      }),
+  );
+
+  it.effect(
+    "sends nothing while the file holding older unsent messages cannot be read, then sends in order",
+    () =>
+      Effect.gen(function* () {
+        const { folder, world, engine, general, messageRoutes } = cachedWorld();
+        // An earlier run left one unsent message in Ada's file.
+        const fileName = cacheFileName(ada.id);
+        writeQueueFile(
+          folder,
+          fileName,
+          [
+            {
+              accountId: ada.id,
+              workspaceId: engine,
+              channelId: general.id,
+              clientMessageId: crypto.randomUUID(),
+              text: "Older",
+              status: "waiting",
+              problem: null,
+              workspaceName: "Analytical Engine",
+              channelName: "general",
+            },
+          ],
+          undefined,
+        );
+        renameCacheFile(folder, queueFileName(fileName), fileName);
+        // Another program holds the file as Zeke starts.
+        const raw = new DatabaseSync(cacheFileOf(folder));
+        // An exclusive lock keeps even readers out, in WAL mode too.
+        raw.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
+        raw.exec("UPDATE unsent_messages SET status = status");
+        const [unchecked, sentWhileBusy] = yield* start(
+          world,
+          Effect.gen(function* () {
+            yield* waitForView((view) => view.accounts[0]?.status === "signed-in");
+            yield* waitForChannels((view) => view.workspace?.status === "loaded");
+            yield* waitForMessages((view) => view.channel?.channelId === general.id);
+            yield* (yield* Messages).send(ada.id, engine, general.id, "Newer");
+            const busyView = yield* waitForMessages((view) => view.uncheckedAccounts.length > 0);
+            yield* settleMany;
+            const sent = messageRoutes.messagesOf(general.id).length;
+            raw.exec("COMMIT");
+            raw.close();
+            // The file is read again after the pause, and both go.
+            yield* TestClock.adjust("2 seconds");
+            yield* waitForMessages(
+              (view) => view.unsentCounts.length === 0 && view.uncheckedAccounts.length === 0,
+            );
+            return [busyView.uncheckedAccounts, sent] as const;
+          }),
+        );
+        assert.deepStrictEqual(unchecked, [ada.id]);
+        // Only the two messages there were before.
+        assert.strictEqual(sentWhileBusy, 2);
+        assert.deepStrictEqual(
+          messageRoutes.messagesOf(general.id).map((message) => message.text),
+          ["Hello from Grace", "Hello from Ada", "Older", "Newer"],
+        );
+      }),
   );
 
   it.effect("sends nothing twice when the app quit between the server saving and the answer", () =>

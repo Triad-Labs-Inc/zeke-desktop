@@ -68,6 +68,8 @@ import {
   sendQueueStatusOf,
   sendRetryPause,
   type TokenDoubts,
+  tokenWorked,
+  unexpectedAnswerCounts,
   unsentCountsOf,
   unsentRowsFor,
 } from "./sendQueue.ts";
@@ -152,10 +154,15 @@ const makeMessages = Effect.gen(function* () {
   //   per account that tries again after a failure (`sendQueue.ts`);
   const failedTries = new Map<string, number>();
   const retryTimers = yield* FiberMap.make<string>();
-  // - each message's answers the app did not expect, in a row, by id
-  //   (`maxUnexpectedAnswers`); forgotten once it is saved, not sent, sent
-  //   again with Try again, or out of the queue (`forgetLeftAnswers`);
-  const unexpectedAnswers = new Map<string, number>();
+  // - each message's answers the app did not expect, by id, that count
+  //   against it (`unexpectedAnswerCounts`), and how many calls of its
+  //   account had succeeded at the last one; forgotten once it is saved,
+  //   not sent, sent again with Try again, after a failure that keeps it
+  //   waiting, or once out of the queue (`forgetLeftAnswers`);
+  const unexpectedAnswers = new Map<string, { count: number; successesThen: number }>();
+  // - how many calls with each account's session succeeded this run, so an
+  //   unexpected answer knows whether the server answers other calls;
+  const successes = new Map<string, number>();
   // - each account's next turn of the try while offline (`probeChannel`);
   const probeTurns = new Map<string, number>();
   // - what is known of the tokens refused with a 401, per token
@@ -197,11 +204,18 @@ const makeMessages = Effect.gen(function* () {
     const shown = new Set(
       listed.filter((account) => account.status !== "signed-out").map((account) => account.id),
     );
+    const uncheckedAccounts: Array<string> = [];
+    for (const account of listed) {
+      if (yield* cache.queueUnread(account.id)) {
+        uncheckedAccounts.push(account.id);
+      }
+    }
     return {
       _tag: "MessagesView",
       channel,
       unsentCounts: unsentCountsOf(unsent),
       goneUnsent: goneRowsOf(unsent, shown),
+      uncheckedAccounts,
       notice: current.notice,
     };
   });
@@ -329,6 +343,7 @@ const makeMessages = Effect.gen(function* () {
         yield* updateState((current) =>
           finishNewestLoad(current, load.load, { kind: "loaded", page: answer.success }),
         );
+        noteSuccess(load.accountId);
         yield* serverAnswered(load.accountId);
         return true;
       }
@@ -357,6 +372,7 @@ const makeMessages = Effect.gen(function* () {
         yield* updateState((current) =>
           finishCatchUp(current, load.load, { kind: "loaded", page: answer.success }),
         );
+        noteSuccess(load.accountId);
         yield* serverAnswered(load.accountId);
         return true;
       }
@@ -457,6 +473,7 @@ const makeMessages = Effect.gen(function* () {
       }
       // The live connection opened or passed a check, and the server
       // answered: whatever waits to be sent goes now.
+      noteSuccess(session.accountId);
       yield* connectionReturned(session.accountId);
       const sequences = answer.success.channels;
       // The answer lists every channel the person is in there, so a cached
@@ -590,6 +607,7 @@ const makeMessages = Effect.gen(function* () {
         yield* updateState((current) =>
           finishOlderLoad(current, started.load, { kind: "loaded", page: answer.success }),
         );
+        noteSuccess(started.accountId);
         return;
       }
       yield* loadFailed(
@@ -691,6 +709,45 @@ const makeMessages = Effect.gen(function* () {
         yield* publish;
       }
       return wasOffline;
+    });
+
+  /**
+   * A call of the account succeeded: a sign that the server answers its
+   * calls (see `unexpectedAnswerCounts`).
+   */
+  const noteSuccess = (accountId: string) => {
+    successes.set(accountId, (successes.get(accountId) ?? 0) + 1);
+  };
+
+  /**
+   * A send with `session` succeeded (`noteSuccess`). For the session the
+   * account holds now, the server takes the token for sending again:
+   * whatever a 401 left on it (refused, resumed once, doubted:
+   * `TokenDoubts`) is forgotten, so sending goes on by itself again, and
+   * the window stops saying the sign-in is being checked. Only a send: a
+   * load that succeeds while sends get 401 is the server disagreeing with
+   * itself, which the doubts are there for; forgetting them then would
+   * bring back the loop they stop.
+   */
+  const sendSucceeded = (session: SignedInSession) =>
+    Effect.gen(function* () {
+      noteSuccess(session.accountId);
+      if (!(yield* isCurrentSession(session))) {
+        return;
+      }
+      // Read and written with no `yield*` between, so no other fiber's
+      // change to the doubts is lost.
+      const doubts = tokenWorked(tokenDoubts, session.token);
+      const wasDoubted = doubts !== tokenDoubts;
+      tokenDoubts = doubts;
+      const wasRefused = yield* Ref.modify(state, (current) => {
+        const next = confirmToken(current, session.token);
+        return [next !== current, next] as const;
+      });
+      if (wasDoubted || wasRefused) {
+        yield* publish;
+        yield* flushAccount(session.accountId, false);
+      }
     });
 
   /**
@@ -797,6 +854,7 @@ const makeMessages = Effect.gen(function* () {
       if (Result.isSuccess(answer)) {
         unexpectedAnswers.delete(clientMessageId);
         yield* recordSaved(key, entry, session.token, answer.success.message);
+        yield* sendSucceeded(session);
         yield* serverAnswered(key.accountId);
         return "answered";
       }
@@ -805,20 +863,37 @@ const makeMessages = Effect.gen(function* () {
       const outcome = classifySendFailure(failure);
       const sendEnded = updateState((current) => markSending(current, clientMessageId, false));
       if (outcome.kind === "keep-waiting") {
+        // The server is down or busy: says nothing against this message.
+        unexpectedAnswers.delete(clientMessageId);
         yield* sendEnded;
         yield* scheduleRetry(key.accountId, true);
         return "offline";
       }
       if (outcome.kind === "unexpected") {
+        // It counts against the message only while the server answers
+        // other calls (`unexpectedAnswerCounts`).
+        const successesNow = successes.get(key.accountId) ?? 0;
+        const counted = unexpectedAnswerCounts(
+          unexpectedAnswers.get(clientMessageId),
+          successesNow,
+        );
+        const answers = (unexpectedAnswers.get(clientMessageId)?.count ?? 0) + (counted ? 1 : 0);
+        unexpectedAnswers.set(clientMessageId, { count: answers, successesThen: successesNow });
+        if (!counted) {
+          // Nothing else succeeded since its last one: as far as the app
+          // can tell the server is failing, not this message, so it is
+          // treated as down (the offline probe, the growing pause).
+          yield* sendEnded;
+          yield* scheduleRetry(key.accountId, true);
+          return "offline";
+        }
         // The server answered, so it is reachable: the account's other
         // channels go now if it counted as offline. But not as the app
-        // expects: a few in a row may pass; more, and the message is not
-        // sent, so it stops holding up its channel. The retry this channel
-        // needs is set after, since being reachable stops the timer.
-        const answers = (unexpectedAnswers.get(clientMessageId) ?? 0) + 1;
+        // expects: a few may pass; more, and the message is not sent, so
+        // it stops holding up its channel. The retry this channel needs is
+        // set after, since being reachable stops the timer.
         yield* serverAnswered(key.accountId);
         if (answers < maxUnexpectedAnswers) {
-          unexpectedAnswers.set(clientMessageId, answers);
           yield* sendEnded;
           yield* scheduleRetry(key.accountId, false);
           return "later";
@@ -918,8 +993,18 @@ const makeMessages = Effect.gen(function* () {
     Effect.gen(function* () {
       const running = draining.get(accountId) ?? new Set<string>();
       const queue = yield* cache.unsentMessages(accountId);
+      if ((yield* sendingSession(accountId, byPerson)) === undefined) {
+        return;
+      }
+      if (yield* cache.queueUnread(accountId)) {
+        // The file may hold older messages this run could not read yet (it
+        // was busy): sending a newer one first would break the order of
+        // its channel. Tried again, the file read again, after the pause.
+        yield* scheduleRetry(accountId, false);
+        return;
+      }
       const waiting = channelsWaiting(queue).filter((key) => !running.has(slotOf(key)));
-      if (waiting.length === 0 || (yield* sendingSession(accountId, byPerson)) === undefined) {
+      if (waiting.length === 0) {
         return;
       }
       let toStart: ReadonlyArray<ChannelKey> = waiting;
@@ -1169,9 +1254,12 @@ const makeMessages = Effect.gen(function* () {
       yield* cache.unsentMessages(account.id);
     }
     const sessions = yield* accounts.signedInSessions;
+    const { refusedTokens } = yield* Ref.get(state);
+    // Read and written with no `yield*` between, so no other fiber's
+    // change to the doubts is lost.
     const followed = followRefusals(
       tokenDoubts,
-      (yield* Ref.get(state)).refusedTokens,
+      refusedTokens,
       new Set(sessions.map((session) => session.token)),
     );
     tokenDoubts = followed.doubts;

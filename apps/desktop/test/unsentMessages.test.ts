@@ -3,6 +3,7 @@ import type { Channel, Message, WorkspaceView } from "@zeke/shared";
 import { DateTime, Effect, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -22,8 +23,10 @@ import {
   keptCacheFiles,
   queueFileName,
   queueWritingFileName,
+  renameCacheFile,
 } from "../src/main/cache/cacheFiles.ts";
-import { reduceToQueue, writeQueueFile } from "../src/main/cache/queueFiles.ts";
+import { maxKeptFileTries, reduceToQueue, writeQueueFile } from "../src/main/cache/queueFiles.ts";
+import { keptFileRetryPause } from "../src/main/cache/queueKeeper.ts";
 import {
   mergeQueues,
   type UnsentMessage,
@@ -589,7 +592,7 @@ describe("the queue and the account's files", () => {
     writeQueueFile(folder, fileName, [unsent(1), unsent(2)], undefined);
     // The retry has not read the files (memory is not the whole queue) and
     // holds only a message queued meanwhile.
-    const queue = reduceToQueue({
+    const { queue } = reduceToQueue({
       folder,
       maxPageCount: undefined,
       now: 0,
@@ -598,6 +601,7 @@ describe("the queue and the account's files", () => {
       inMemory: [unsent(3)],
       inMemoryIsWhole: false,
       alreadyHeld: new Set(),
+      skipBusyKept: false,
     });
     assert.deepStrictEqual(textsOf(queue), ["Unsent 1", "Unsent 2", "Unsent 3"]);
     assert.deepStrictEqual(queueOnDisk(folder), [
@@ -760,6 +764,164 @@ describe("the queue and the account's files", () => {
       const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
       database.close();
       assert.strictEqual(version, cacheLayoutVersion);
+    }),
+  );
+});
+
+describe("the queue when a file keeps failing", () => {
+  it.effect(
+    "reduces the files without a kept file that stays busy, after a few tries, and carries it over later",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        yield* writeAdaQueue(folder, [1]);
+        // A kept file holding message 1; the account's file has moved on to 2.
+        copyAccountFile(folder, keptFileOf(ada, 1));
+        const raw = new DatabaseSync(path.join(folder, cacheFileName(ada)));
+        raw.exec("DELETE FROM unsent_messages");
+        raw
+          .prepare(
+            `INSERT INTO unsent_messages (client_message_id, workspace_id, channel_id, text,
+               status, problem, workspace_name, channel_name)
+             VALUES (?, ?, ?, 'Unsent 2', 'waiting', NULL, '', '')`,
+          )
+          .run(uuid(2), engine, generalId);
+        raw.close();
+        const release = holdLocked(path.join(folder, keptFileOf(ada, 1)));
+        const logs: Array<string> = [];
+        const [whileBusy, afterRelease] = yield* withCache(
+          folder,
+          (cache) =>
+            Effect.gen(function* () {
+              yield* cache.forgetAccount(ada, { keepUnsent: true });
+              // The timer tries again, with a growing pause.
+              for (let step = 0; step < 2 * maxKeptFileTries; step += 1) {
+                yield* TestClock.adjust("4 seconds");
+              }
+              const queue = yield* cache.unsentMessages(ada);
+              // The server copies are gone, so a new sign-in may use the file.
+              assert.strictEqual(serverCopyCount(folder), 0);
+              assert.deepStrictEqual(queueOnDisk(folder), ["Unsent 2 waiting"]);
+              // Left in place, with its queue.
+              assert.strictEqual(keptFilesOf(folder).length, 1);
+              release();
+              yield* cache.allowAccount(ada);
+              // The first call on the file carries it over.
+              yield* cache.workspaces(ada);
+              return [queue, yield* cache.unsentMessages(ada)] as const;
+            }),
+          logs,
+        );
+        assert.deepStrictEqual(textsOf(whileBusy), ["Unsent 2"]);
+        assert.deepStrictEqual(textsOf(afterRelease), ["Unsent 1", "Unsent 2"]);
+        assert.deepStrictEqual(keptFilesOf(folder), []);
+        assert.strictEqual(
+          logs.filter((line) => line.includes("left a file it kept aside in place")).length,
+          1,
+        );
+      }),
+  );
+
+  it.effect(
+    "stops opening a kept file that stays busy at every call, and tries it after a pause",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        yield* writeAdaQueue(folder, [1]);
+        copyAccountFile(folder, keptFileOf(ada, 1));
+        const raw = new DatabaseSync(path.join(folder, cacheFileName(ada)));
+        raw.exec("DELETE FROM unsent_messages");
+        raw.close();
+        const release = holdLocked(path.join(folder, keptFileOf(ada, 1)));
+        const [afterRelease, afterPause] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            for (let call = 0; call < maxKeptFileTries; call += 1) {
+              yield* cache.workspaces(ada);
+            }
+            release();
+            // Readable now, but the next calls do not open it again yet.
+            yield* cache.workspaces(ada);
+            const released = yield* cache.unsentMessages(ada);
+            yield* TestClock.adjust(keptFileRetryPause);
+            yield* cache.workspaces(ada);
+            return [released, yield* cache.unsentMessages(ada)] as const;
+          }),
+        );
+        assert.deepStrictEqual(afterRelease, []);
+        assert.deepStrictEqual(textsOf(afterPause), ["Unsent 1"]);
+        assert.deepStrictEqual(keptFilesOf(folder), []);
+      }),
+  );
+
+  it.effect(
+    "never brings back what signing out deleted when the token goes before the deletion is done",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        yield* writeAdaQueue(folder, [1]);
+        // A kept file holds message 1 too.
+        copyAccountFile(folder, keptFileOf(ada, 1));
+        const queue = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            // Nothing in the folder can be renamed: signing out cannot
+            // delete the files yet.
+            chmodSync(folder, 0o500);
+            yield* cache.forgetAccount(ada);
+            // A new sign-in, a message written, and the new token is
+            // dropped, all before the deletion is done.
+            yield* cache.allowAccount(ada);
+            yield* cache.queueUnsent(unsent(2));
+            yield* cache.forgetAccount(ada, { keepUnsent: true });
+            chmodSync(folder, 0o700);
+            for (let step = 0; step < 4; step += 1) {
+              yield* TestClock.adjust("2 seconds");
+            }
+            return yield* cache.unsentMessages(ada);
+          }),
+        );
+        assert.deepStrictEqual(textsOf(queue), ["Unsent 2"]);
+        assert.deepStrictEqual(queueOnDisk(folder), ["Unsent 2 waiting"]);
+        assert.deepStrictEqual(keptFilesOf(folder), []);
+      }),
+  );
+
+  it.effect("carries over a kept file found with no account's file beside it", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      yield* writeAdaQueue(folder, [1]);
+      // Zeke stopped after keeping the file aside, before building its
+      // replacement.
+      renameCacheFile(folder, cacheFileName(ada), keptFileOf(ada, 1));
+      const queue = yield* withCache(folder, (cache) => cache.unsentMessages(ada));
+      assert.deepStrictEqual(textsOf(queue), ["Unsent 1"]);
+      assert.deepStrictEqual(queueOnDisk(folder), ["Unsent 1 waiting"]);
+      assert.deepStrictEqual(keptFilesOf(folder), []);
+    }),
+  );
+
+  it.effect("writes the queue memory holds into a file built in place of a newer layout's", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const filePath = path.join(folder, cacheFileName(ada));
+      const queue = yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.queueUnsent(unsent(1));
+          // Reduced to its queue: memory holds the whole queue.
+          yield* cache.forgetAccount(ada, { keepUnsent: true });
+          // The file left is then a newer app's.
+          const raw = new DatabaseSync(filePath);
+          raw.exec(`PRAGMA user_version = ${cacheLayoutVersion + 1}`);
+          raw.close();
+          yield* cache.allowAccount(ada);
+          yield* cache.workspaces(ada);
+          return yield* cache.unsentMessages(ada);
+        }),
+      );
+      assert.deepStrictEqual(textsOf(queue), ["Unsent 1"]);
+      assert.deepStrictEqual(queueOnDisk(folder), ["Unsent 1 waiting"]);
+      // The newer app's file is kept as it was.
+      assert.strictEqual(keptFilesOf(folder).length, 1);
     }),
   );
 });

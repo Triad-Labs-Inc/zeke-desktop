@@ -24,6 +24,8 @@ import {
   queueFull,
   refusedOnSend,
   sendRetryPause,
+  tokenWorked,
+  unexpectedAnswerCounts,
   unsentCountsOf,
   unsentRowsFor,
 } from "../src/main/messages/sendQueue.ts";
@@ -310,5 +312,31 @@ describe("tokens the server refused", () => {
     const other = refusedOnSend(first.doubts, "token-b");
     expect(other.doubted).toBe(false);
     expect([...other.doubts.doubted]).toEqual(["token-a"]);
+  });
+  it("forgets everything about a token once a send with it succeeds, and only that one", () => {
+    const doubts = {
+      beingChecked: new Set(["token-b"]),
+      resumed: new Set(["token-a", "token-b"]),
+      doubted: new Set(["token-a"]),
+    };
+    const worked = tokenWorked(doubts, "token-a");
+    expect([...worked.resumed]).toEqual(["token-b"]);
+    expect([...worked.doubted]).toEqual([]);
+    expect([...worked.beingChecked]).toEqual(["token-b"]);
+    // Refused again later, it is handled as the first time.
+    expect(refusedOnSend(worked, "token-a").doubted).toBe(false);
+    // Nothing known of it: the same object.
+    expect(tokenWorked(worked, "token-c")).toBe(worked);
+  });
+});
+
+describe("answers the app does not expect", () => {
+  it("count against a message only while other calls of its account succeed", () => {
+    // The first counts.
+    expect(unexpectedAnswerCounts(undefined, 0)).toBe(true);
+    // Nothing succeeded since the last one: the server is failing.
+    expect(unexpectedAnswerCounts({ successesThen: 4 }, 4)).toBe(false);
+    // Something did: this message may be the problem.
+    expect(unexpectedAnswerCounts({ successesThen: 4 }, 5)).toBe(true);
   });
 });

@@ -12,7 +12,9 @@
  *   `queued`, the box empties and that channel's draft is cleared, even if
  *   the person has moved to another channel meanwhile. When it did not
  *   answer, or did not queue it (a cap was reached meanwhile), the text
- *   stays, editable: nothing says it will be sent.
+ *   stays, editable: nothing says it will be sent. When the person wrote
+ *   more in that channel meanwhile (after switching away and back), both
+ *   stay ({@link withPutBack}).
  * - At a cap of the queue (the view's `queueFull`), Send is off and the
  *   box says why.
  */
@@ -49,6 +51,15 @@ export function answered(state: ComposerState, queued: boolean): ComposerState {
     text: queued && state.text === state.handedOver ? "" : state.text,
     handedOver: null,
   };
+}
+
+/**
+ * The channel's draft once a text the main process did not queue (`sent`)
+ * is put back: before what was typed there since (`draft`), on a line of
+ * its own, so neither is lost.
+ */
+export function withPutBack(sent: string, draft: string): string {
+  return draft === "" ? sent : `${sent}\n${draft}`;
 }
 
 /** The text in the box: the handed-over text while the call is out. */

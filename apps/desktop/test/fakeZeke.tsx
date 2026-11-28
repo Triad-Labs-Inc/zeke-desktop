@@ -113,6 +113,7 @@ export const emptyMessages: MessagesViewEncoded = {
   channel: null,
   unsentCounts: [],
   goneUnsent: [],
+  uncheckedAccounts: [],
   notice: null,
 };
 
