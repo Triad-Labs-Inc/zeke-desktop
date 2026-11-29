@@ -727,6 +727,10 @@ explain. The traps:
   permission checks and read-after-write.
 - Changing the database's region, replicas or CPU architecture replaces
   it, which `RemovalPolicy.protect()` and deletion protection refuse.
+- The `prod` Worker runs next to its database (`productionWorkerPlacement`
+  in `serverDatabase.ts`, a Cloudflare placement hint). Its region and the
+  database's (`productionDatabaseRegion`) must move together, or every
+  database call pays the distance between them.
 - Only the `prod` Worker declares and binds the releases bucket,
   `zeke-desktop-releases` (`downloads/releasesBucket.ts`), chosen by the
   same `serverDatabase.ts` decision; every other stage answers 404 at

@@ -30,6 +30,20 @@ export type ConnectedDatabaseKind = Exclude<DatabaseKind, "none">;
 export const productionStage = "prod";
 
 /**
+ * Where the `prod` Worker handles requests: the Cloudflare data centre
+ * closest to this cloud region, the region of the production database
+ * (`productionDatabaseRegion` in `productionDatabase.ts`: PlanetScale's
+ * `us-east` is AWS us-east-1). A request makes several database calls in a
+ * row, so it should pay the distance to the caller once, not once per call.
+ * Change the two together. It lives here, not in `productionDatabase.ts`,
+ * because the Worker's own code must never import that file (see
+ * `connectServerDatabase`).
+ */
+export const productionWorkerPlacement: Cloudflare.WorkerPlacement = {
+  region: "aws:us-east-1",
+};
+
+/**
  * The decision itself, from whether the run is `alchemy dev` and its stage.
  * A Worker running on this machine always uses the local database, whatever
  * the stage, so `alchemy dev` never reaches PlanetScale or needs its
