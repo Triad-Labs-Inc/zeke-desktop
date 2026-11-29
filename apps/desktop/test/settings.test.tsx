@@ -10,6 +10,7 @@ import {
   emptyView,
   idleUpdates,
   installDialogShims,
+  installedOnMac,
   stubZeke,
   systemAppearance,
 } from "./fakeZeke.tsx";
@@ -407,6 +408,128 @@ describe("Settings' General section", () => {
     );
     expect(within(page).getByRole("alert").textContent).toBe("Could not save.");
     expect(zeke.appearanceCalls).toEqual([]);
+  });
+});
+
+/** Opens Settings at General and resolves to the "On this Mac" group, once drawn. */
+const openMacGroup = async (zeke: ReturnType<typeof stubZeke>) => {
+  act(() => zeke.pushOpenSettings("general"));
+  const page = await settingsPage("General");
+  return within(page).findByRole("region", { name: "On this Mac" });
+};
+
+describe("Settings' On this Mac group", () => {
+  it("is not drawn off macOS", async () => {
+    const zeke = stubZeke({ view: signedIn });
+    render(<App />);
+    act(() => zeke.pushOpenSettings("general"));
+    const page = await settingsPage("General");
+    await waitFor(() => expect(zeke.macOptionCalls).toContainEqual({ name: "getMacOptions" }));
+    expect(within(page).queryByRole("region", { name: "On this Mac" })).toBeNull();
+    expect(within(page).queryByRole("switch")).toBeNull();
+  });
+
+  it("shows both switches on macOS, named after their rows and described by their lines", async () => {
+    const zeke = stubZeke({ view: signedIn, macOptions: installedOnMac });
+    render(<App />);
+    const group = await openMacGroup(zeke);
+
+    const atLogin = within(group).getByRole("switch", { name: "Open Zeke when you log in" });
+    expect(atLogin.getAttribute("aria-checked")).toBe("false");
+    expect(atLogin.hasAttribute("disabled")).toBe(false);
+    expect(atLogin.getAttribute("aria-describedby")).not.toBeNull();
+    expect(
+      document.getElementById(atLogin.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toBe("So messages and notifications are there from the start.");
+
+    const keepRunning = within(group).getByRole("switch", {
+      name: "Keep Zeke running when the window is closed",
+    });
+    expect(keepRunning.getAttribute("aria-checked")).toBe("true");
+    expect(
+      document.getElementById(keepRunning.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toBe("Notifications keep arriving. Quit from the Dock or with ⌘Q.");
+  });
+
+  it("turns each option on and off with its switch", async () => {
+    const zeke = stubZeke({ view: signedIn, macOptions: installedOnMac });
+    const user = userEvent.setup();
+    render(<App />);
+    const group = await openMacGroup(zeke);
+
+    const atLogin = within(group).getByRole("switch", { name: "Open Zeke when you log in" });
+    await user.click(atLogin);
+    await waitFor(() => expect(atLogin.getAttribute("aria-checked")).toBe("true"));
+    const keepRunning = within(group).getByRole("switch", {
+      name: "Keep Zeke running when the window is closed",
+    });
+    await user.click(keepRunning);
+    await waitFor(() => expect(keepRunning.getAttribute("aria-checked")).toBe("false"));
+    expect(zeke.macOptionCalls.filter((call) => call.name !== "getMacOptions")).toEqual([
+      { name: "setOpenAtLogin", on: true },
+      { name: "setKeepRunning", on: false },
+    ]);
+  });
+
+  it("disables the login switch in a development run, and says why", async () => {
+    const zeke = stubZeke({
+      view: signedIn,
+      macOptions: { ...installedOnMac, canChangeOpenAtLogin: false },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const group = await openMacGroup(zeke);
+
+    const atLogin = within(group).getByRole("switch", { name: "Open Zeke when you log in" });
+    expect(atLogin.hasAttribute("disabled")).toBe(true);
+    expect(
+      document.getElementById(atLogin.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toContain("Only the installed app can open at login.");
+    await user.click(atLogin);
+    expect(zeke.macOptionCalls.filter((call) => call.name !== "getMacOptions")).toEqual([]);
+    // Keeping Zeke running still works there.
+    expect(
+      within(group)
+        .getByRole("switch", { name: "Keep Zeke running when the window is closed" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  it("shows what macOS did, with the notice, when it refuses the login item", async () => {
+    const zeke = stubZeke({
+      view: signedIn,
+      macOptions: installedOnMac,
+      answerMacOptions: {
+        setOpenAtLogin: { ...installedOnMac, notice: "macOS did not change this." },
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const group = await openMacGroup(zeke);
+
+    const atLogin = within(group).getByRole("switch", { name: "Open Zeke when you log in" });
+    await user.click(atLogin);
+    expect((await screen.findByRole("alert")).textContent).toBe("macOS did not change this.");
+    expect(atLogin.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("asks again when the window gets focus, and follows a pushed view", async () => {
+    const zeke = stubZeke({ view: signedIn, macOptions: installedOnMac });
+    render(<App />);
+    const group = await openMacGroup(zeke);
+    const asked = zeke.macOptionCalls.length;
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(zeke.macOptionCalls.length).toBe(asked + 1));
+
+    act(() => zeke.pushMacOptions({ ...installedOnMac, openAtLogin: true }));
+    expect(
+      within(group)
+        .getByRole("switch", { name: "Open Zeke when you log in" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
   });
 });
 

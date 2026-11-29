@@ -23,9 +23,11 @@ export const sendToAppWindows = (appPageUrl: string, channel: string, payload: u
 
 /**
  * Brings the app's windows to the front: restored if minimized, shown if
- * hidden, and focused, for a menu item that answers in the window. Only a
- * window whose main frame shows the app's own page, so one still loading
- * (hidden until it paints) is left to show itself.
+ * hidden (a close hides it on macOS; see `macOptions/windowClosing.ts`),
+ * and focused: for a menu item that answers in the window, an app link,
+ * a second copy started and the Dock icon. Only a window whose main
+ * frame shows the app's own page, so one still loading (hidden until it
+ * paints) is left to show itself.
  */
 export const showAppWindows = (appPageUrl: string) =>
   Effect.sync(() => {

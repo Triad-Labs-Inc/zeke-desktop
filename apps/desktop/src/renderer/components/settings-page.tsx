@@ -8,6 +8,7 @@ import {
 } from "../lib/settingsSections.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { AppearanceController } from "../lib/useAppearance.ts";
+import { useMacOptions } from "../lib/useMacOptions.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
@@ -18,6 +19,7 @@ import { Notice } from "./notice.tsx";
 import { ReleaseNotesList } from "./release-notes.tsx";
 import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
+import { Switch } from "./ui/switch.tsx";
 import { UpdatesSettings } from "./updates-settings.tsx";
 
 /**
@@ -122,7 +124,7 @@ export function SettingsPage({
   );
 }
 
-/** Settings' General section: the theme, for this computer. */
+/** Settings' General section: the theme, for this computer, and on macOS "On this Mac". */
 function GeneralSettings({ appearance }: { appearance: AppearanceController }) {
   const themeTitleId = useId();
   const chooseTheme = (theme: ThemeChoice | null) => {
@@ -155,6 +157,67 @@ function GeneralSettings({ appearance }: { appearance: AppearanceController }) {
         </SettingsRow>
       </SettingsGroup>
       <Notice text={appearance.notice} />
+      <MacSettings />
     </div>
+  );
+}
+
+/**
+ * The "On this Mac" group: opening Zeke at login, which only the
+ * installed app can change, and keeping Zeke running with its window
+ * closed. Not drawn at all off macOS, or until the main process answers.
+ */
+function MacSettings() {
+  const macOptions = useMacOptions();
+  const openAtLoginTitleId = useId();
+  const openAtLoginDescriptionId = useId();
+  const keepRunningTitleId = useId();
+  const keepRunningDescriptionId = useId();
+  const view = macOptions.view;
+  if (view === undefined || !view.applies) {
+    return null;
+  }
+  return (
+    <>
+      <SettingsGroup label="On this Mac">
+        <SettingsRow
+          titleId={openAtLoginTitleId}
+          descriptionId={openAtLoginDescriptionId}
+          title="Open Zeke when you log in"
+          description={
+            <>
+              <p>So messages and notifications are there from the start.</p>
+              {view.canChangeOpenAtLogin ? null : <p>Only the installed app can open at login.</p>}
+            </>
+          }
+        >
+          <Switch
+            aria-labelledby={openAtLoginTitleId}
+            aria-describedby={openAtLoginDescriptionId}
+            checked={view.openAtLogin}
+            disabled={!view.canChangeOpenAtLogin}
+            onCheckedChange={(open) => {
+              void macOptions.act(() => window.zeke.setOpenAtLogin(open));
+            }}
+          />
+        </SettingsRow>
+        <SettingsRow
+          titleId={keepRunningTitleId}
+          descriptionId={keepRunningDescriptionId}
+          title="Keep Zeke running when the window is closed"
+          description="Notifications keep arriving. Quit from the Dock or with ⌘Q."
+        >
+          <Switch
+            aria-labelledby={keepRunningTitleId}
+            aria-describedby={keepRunningDescriptionId}
+            checked={view.keepRunning}
+            onCheckedChange={(on) => {
+              void macOptions.act(() => window.zeke.setKeepRunning(on));
+            }}
+          />
+        </SettingsRow>
+      </SettingsGroup>
+      <Notice text={macOptions.notice} />
+    </>
   );
 }

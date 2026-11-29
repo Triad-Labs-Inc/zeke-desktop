@@ -1,6 +1,7 @@
 import { type DesktopBuild, desktopLinkScheme } from "@zeke/shared";
 import {
   app,
+  autoUpdater,
   BrowserWindow,
   ipcMain,
   type IpcMainInvokeEvent,
@@ -17,6 +18,7 @@ import {
   IpcChannel,
   joinChannels,
   liveChannels,
+  macOptionsChannels,
   membersChannels,
   messagesChannels,
   releaseNotesChannels,
@@ -46,6 +48,8 @@ import { electronChannelsListener } from "./channels/electronServices.ts";
 import { isAppSender } from "./appPage.ts";
 import { ipcSenderOf, sendToAppWindow, sendToAppWindows, showAppWindows } from "./appWindows.ts";
 import { makeHealthReport } from "./healthReport.ts";
+import { startMacOptions } from "./macOptions/electronServices.ts";
+import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
 import { Join } from "./invites/Join.ts";
 import { type JoinIpcHandlers, makeJoinIpcHandlers } from "./invites/joinIpc.ts";
@@ -80,53 +84,114 @@ const appPageUrl = () => {
     : pathToFileURL(rendererFile).href;
 };
 
-const createWindow = Effect.sync(() => {
-  // macOS hides its title bar and tells the page; elsewhere this adds nothing.
-  const frame = windowFrameFor(process.platform);
-  const mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    // The narrowest window that fits the rail (60), the sidebar (264), a
-    // message list of 360 and an open thread's panel (400) side by side.
-    minWidth: 1084,
-    minHeight: 600,
-    title: "Zeke",
-    // Hidden until the page has painted, so the empty white window never flashes.
-    show: false,
-    ...frame.windowOptions,
-    webPreferences: {
-      preload: path.join(import.meta.dirname, "../preload/index.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      ...frame.webPreferences,
-    },
-  });
-
-  mainWindow.once("ready-to-show", () => mainWindow.show());
-
-  // macOS hides the traffic lights in full screen, and the page then closes
-  // the strip it leaves for them (`renderer/lib/titleBar.ts`). The page
-  // cannot see it by itself: `display-mode: fullscreen` does not match here.
-  mainWindow.on("enter-full-screen", () =>
-    sendToAppWindow(mainWindow, appPageUrl(), IpcChannel.fullScreenChanged, true),
-  );
-  mainWindow.on("leave-full-screen", () =>
-    sendToAppWindow(mainWindow, appPageUrl(), IpcChannel.fullScreenChanged, false),
-  );
-
-  // The window shows only our own page: no pop-ups, no navigating away.
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
-
-  void mainWindow.loadURL(appPageUrl());
-});
+const onMac = process.platform === "darwin";
 
 /**
- * The menu's Settings…: tells the app's window to open Settings at
- * General. With no window open there is nothing to show it in.
+ * Whether the app is quitting: set by `before-quit`, which ⌘Q, the
+ * Dock's Quit, the menu's Quit, `app.quit()` and a logout or shutdown
+ * all emit before Electron closes the windows. Never set back: a quit
+ * nothing here cancels.
+ */
+let quitting = false;
+
+/**
+ * Whether an update's install is closing the windows. The install
+ * (`updater.install`, electron-updater's `quitAndInstall`) ends in
+ * Electron's `autoUpdater.quitAndInstall()`, which closes every window
+ * itself and quits only once they have all closed, without emitting
+ * `before-quit` first: a window that only hid would stop the install. It
+ * emits `before-quit-for-update` instead, before closing them. (When
+ * Squirrel.Mac has nothing staged yet, electron-updater waits for it,
+ * then takes the same path.) Set back when a new window is built after
+ * an install that failed once the windows had closed.
+ */
+let installingUpdate = false;
+
+/**
+ * Hides `window` in place of closing it. A full-screen window cannot
+ * simply hide on macOS: it would leave an empty black space behind. It
+ * leaves full screen first and hides once that is done.
+ */
+const hideWindow = (window: BrowserWindow) => {
+  if (window.isFullScreen()) {
+    window.once("leave-full-screen", () => window.hide());
+    window.setFullScreen(false);
+  } else {
+    window.hide();
+  }
+};
+
+/**
+ * Builds the app's window. `keepsRunning` is "Keep Zeke running when the
+ * window is closed", asked at each close, so the switch applies at once.
+ */
+const createWindow = (keepsRunning: () => boolean) =>
+  Effect.sync(() => {
+    // macOS hides its title bar and tells the page; elsewhere this adds nothing.
+    const frame = windowFrameFor(process.platform);
+    const mainWindow = new BrowserWindow({
+      width: 1280,
+      height: 800,
+      // The narrowest window that fits the rail (60), the sidebar (264), a
+      // message list of 360 and an open thread's panel (400) side by side.
+      minWidth: 1084,
+      minHeight: 600,
+      title: "Zeke",
+      // Hidden until the page has painted, so the empty white window never flashes.
+      show: false,
+      ...frame.windowOptions,
+      webPreferences: {
+        preload: path.join(import.meta.dirname, "../preload/index.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        ...frame.webPreferences,
+      },
+    });
+
+    mainWindow.once("ready-to-show", () => mainWindow.show());
+
+    // macOS hides the traffic lights in full screen, and the page then closes
+    // the strip it leaves for them (`renderer/lib/titleBar.ts`). The page
+    // cannot see it by itself: `display-mode: fullscreen` does not match here.
+    mainWindow.on("enter-full-screen", () =>
+      sendToAppWindow(mainWindow, appPageUrl(), IpcChannel.fullScreenChanged, true),
+    );
+    mainWindow.on("leave-full-screen", () =>
+      sendToAppWindow(mainWindow, appPageUrl(), IpcChannel.fullScreenChanged, false),
+    );
+
+    // The window shows only our own page: no pop-ups, no navigating away.
+    mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+
+    // On macOS with "keep running" on, a close hides the window, so the
+    // same page, with its live view and whatever the person typed, shows
+    // again from the Dock. A quit or an update's install always closes it
+    // (see `windowClosing.ts`); the page keeps running while hidden.
+    mainWindow.on("close", (event) => {
+      const action = closeActionFor({
+        onMac,
+        keepRunning: keepsRunning(),
+        quitting,
+        installingUpdate,
+      });
+      if (action === "hide") {
+        event.preventDefault();
+        hideWindow(mainWindow);
+      }
+    });
+
+    void mainWindow.loadURL(appPageUrl());
+  });
+
+/**
+ * The menu's Settings…: brings the window to the front, also a hidden
+ * one, and tells it to open Settings at General. With no window open
+ * there is nothing to show it in.
  */
 const openSettingsFromMenu = () => {
+  Effect.runSync(showAppWindows(appPageUrl()));
   Effect.runSync(sendToAppWindows(appPageUrl(), IpcChannel.openSettings, "general"));
 };
 
@@ -288,6 +353,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       earlierRunFiles: [
         path.join(userData, serverChoice.storageFolder, "accounts.json"),
         path.join(userData, "appearance.json"),
+        path.join(userData, "mac-options.json"),
       ],
     });
     // Ready at once, unlike the handlers above, which wait for the accounts.
@@ -303,6 +369,34 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     );
     answerWindowCalls(appearanceChannels, Promise.resolve(appearance.handlers));
 
+    // Before the window, whose close asks it. At the root of the user-data
+    // folder like the theme: it belongs to the computer. Off macOS it
+    // reads and writes nothing.
+    const macOptions = yield* startMacOptions(
+      appPageUrl(),
+      path.join(userData, "mac-options.json"),
+      {
+        onMac,
+        installed: build === "installed",
+      },
+    );
+    answerWindowCalls(macOptionsChannels, Promise.resolve(macOptions.handlers));
+
+    // A window that hid has not closed, so this runs only after a real
+    // close. Registered before the first window opens: without a listener
+    // Electron would quit on its own.
+    app.on("window-all-closed", () => {
+      if (
+        quitsWhenLastWindowCloses({
+          onMac,
+          keepRunning: macOptions.keepsRunning(),
+          installingUpdate,
+        })
+      ) {
+        app.quit();
+      }
+    });
+
     if (build === "installed" && process.platform === "darwin") {
       Menu.setApplicationMenu(
         Menu.buildFromTemplate(
@@ -316,11 +410,17 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     }
 
     yield* startRunner;
-    yield* createWindow;
+    yield* createWindow(macOptions.keepsRunning);
 
+    // The Dock icon clicked, or the app opened again: the window hidden by
+    // a close shows again as it was. A new one is built only when there is
+    // none, as after an update's install that closed it and then failed.
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) {
-        Effect.runSync(createWindow);
+        installingUpdate = false;
+        Effect.runSync(createWindow(macOptions.keepsRunning));
+      } else {
+        Effect.runSync(showAppWindows(appPageUrl()));
       }
     });
 
@@ -362,17 +462,25 @@ const main = Effect.gen(function* () {
 
   // Before the app is ready: macOS may deliver a sign-in or invite link
   // while the app is still starting.
-  const appLinks = claimAppLinks(desktopLinkScheme[build]);
+  // A link brings the window to the front, also one a close hid.
+  const appLinks = claimAppLinks(desktopLinkScheme[build], () =>
+    Effect.runSync(showAppWindows(appPageUrl())),
+  );
   if (!appLinks.isOnlyCopy) {
     // Another copy runs; it receives the link through `second-instance`.
     return yield* Effect.sync(() => app.quit());
   }
 
-  app.on("window-all-closed", () => {
-    if (process.platform !== "darwin") {
-      app.quit();
-    }
+  app.on("before-quit", () => {
+    quitting = true;
   });
+  // Electron's own updater on macOS, which electron-updater's install ends
+  // in (see `installingUpdate`). Only an installed release ever installs.
+  if (build === "installed" && onMac) {
+    autoUpdater.on("before-quit-for-update", () => {
+      installingUpdate = true;
+    });
+  }
 
   yield* Effect.promise(() => app.whenReady());
 

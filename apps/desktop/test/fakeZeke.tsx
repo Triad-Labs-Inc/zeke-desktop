@@ -7,6 +7,7 @@ import type {
   HealthReportEncoded,
   JoinViewEncoded,
   LiveViewEncoded,
+  MacOptionsViewEncoded,
   MembersViewEncoded,
   MessageSendOutcome,
   MessagesViewEncoded,
@@ -38,7 +39,9 @@ import type { TitleBar } from "../src/titleBar.ts";
  * `answerUpdates` and `pushUpdates`; release notes calls with
  * `releaseNotes`, `answerReleaseNotes` and `pushReleaseNotes`, recorded in
  * `releaseNotesCalls`; appearance calls with `appearance`
- * and `pushAppearance`, choosing the theme as the main process does; the
+ * and `pushAppearance`, choosing the theme as the main process does; Mac
+ * option calls with `macOptions` (off macOS by default), `answerMacOptions`
+ * and `pushMacOptions`, recorded in `macOptionCalls`; the
  * window's frame with `titleBar` (native by default), `isFullScreen` (not
  * full screen by default) and `pushFullScreen`; the menu's Settings… with
  * `pushOpenSettings`. Each
@@ -89,6 +92,25 @@ export const systemAppearance: AppearanceViewEncoded = {
   theme: "system",
   notice: null,
 };
+
+/** Off macOS: the "On this Mac" group does not apply. */
+export const notOnMac: MacOptionsViewEncoded = {
+  _tag: "MacOptionsView",
+  applies: false,
+  openAtLogin: false,
+  canChangeOpenAtLogin: false,
+  keepRunning: true,
+  notice: null,
+};
+
+/** The installed app on macOS, with the defaults: not at login, keep running. */
+export const installedOnMac: MacOptionsViewEncoded = {
+  ...notOnMac,
+  applies: true,
+  canChangeOpenAtLogin: true,
+};
+
+type MacOptionsCall = "setOpenAtLogin" | "setKeepRunning";
 
 export const emptyWorkspaces: WorkspacesViewEncoded = {
   _tag: "WorkspacesView",
@@ -288,6 +310,12 @@ export function stubZeke(
     /** The release notes view each call answers with; defaults to the current one. */
     answerReleaseNotes?: Partial<Record<ReleaseNotesCall, ReleaseNotesViewEncoded>>;
     appearance?: AppearanceViewEncoded;
+    macOptions?: MacOptionsViewEncoded;
+    /**
+     * The Mac options view each call answers with; by default the current
+     * one with the value asked for.
+     */
+    answerMacOptions?: Partial<Record<MacOptionsCall, MacOptionsViewEncoded>>;
     titleBar?: TitleBar;
     /** Answers the ask whether the window is full screen; defaults to not. */
     isFullScreen?: ZekeApi["isFullScreen"];
@@ -391,6 +419,19 @@ export function stubZeke(
   let currentAppearance = options.appearance ?? systemAppearance;
   const appearanceListeners = new Set<(view: AppearanceViewEncoded) => void>();
   const appearanceCalls: Array<{ name: "setTheme"; theme: ThemeChoice }> = [];
+
+  let currentMacOptions = options.macOptions ?? notOnMac;
+  const macOptionListeners = new Set<(view: MacOptionsViewEncoded) => void>();
+  const macOptionCalls: Array<{ name: MacOptionsCall | "getMacOptions"; on?: boolean }> = [];
+  const respondMacOptions = (name: MacOptionsCall, on: boolean) => {
+    macOptionCalls.push({ name, on });
+    const asked =
+      name === "setOpenAtLogin"
+        ? { ...currentMacOptions, openAtLogin: on }
+        : { ...currentMacOptions, keepRunning: on };
+    currentMacOptions = options.answerMacOptions?.[name] ?? asked;
+    return Promise.resolve(currentMacOptions);
+  };
 
   const fullScreenListeners = new Set<(fullScreen: boolean) => void>();
   const openSettingsListeners = new Set<(section: unknown) => void>();
@@ -578,6 +619,16 @@ export function stubZeke(
       appearanceListeners.add(listener);
       return () => appearanceListeners.delete(listener);
     },
+    getMacOptions: () => {
+      macOptionCalls.push({ name: "getMacOptions" });
+      return Promise.resolve(currentMacOptions);
+    },
+    setOpenAtLogin: (open) => respondMacOptions("setOpenAtLogin", open),
+    setKeepRunning: (on) => respondMacOptions("setKeepRunning", on),
+    onMacOptionsChanged: (listener) => {
+      macOptionListeners.add(listener);
+      return () => macOptionListeners.delete(listener);
+    },
     titleBar: options.titleBar ?? "native",
     isFullScreen: options.isFullScreen ?? (() => Promise.resolve(false)),
     onFullScreenChanged: (listener) => {
@@ -642,6 +693,11 @@ export function stubZeke(
     pushAppearance(view: AppearanceViewEncoded) {
       currentAppearance = view;
       for (const listener of appearanceListeners) listener(view);
+    },
+    macOptionCalls,
+    pushMacOptions(view: MacOptionsViewEncoded) {
+      currentMacOptions = view;
+      for (const listener of macOptionListeners) listener(view);
     },
     pushFullScreen(fullScreen: boolean) {
       for (const listener of fullScreenListeners) listener(fullScreen);
