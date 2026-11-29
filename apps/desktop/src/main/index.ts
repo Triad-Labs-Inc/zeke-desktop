@@ -19,6 +19,7 @@ import {
   liveChannels,
   membersChannels,
   messagesChannels,
+  releaseNotesChannels,
   updatesChannels,
   workspacesChannels,
 } from "../ipc.ts";
@@ -278,14 +279,20 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(joinChannels, joinHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
-    // Its setting, like the theme below, belongs to the computer.
-    const updates = yield* startUpdates(
-      build,
-      appPageUrl(),
-      path.join(app.getPath("userData"), "updates.json"),
-    );
+    // Its settings, like the theme below, belong to the computer. The
+    // accounts and the theme are files only an earlier run writes, read
+    // before anything here can write them.
+    const userData = app.getPath("userData");
+    const updates = yield* startUpdates(build, appPageUrl(), {
+      settingsFile: path.join(userData, "updates.json"),
+      earlierRunFiles: [
+        path.join(userData, serverChoice.storageFolder, "accounts.json"),
+        path.join(userData, "appearance.json"),
+      ],
+    });
     // Ready at once, unlike the handlers above, which wait for the accounts.
     answerWindowCalls(updatesChannels, Promise.resolve(updates.handlers));
+    answerWindowCalls(releaseNotesChannels, Promise.resolve(updates.releaseNotesHandlers));
 
     // Before the window, so it paints in the chosen theme. At the root of
     // the user-data folder, not per server: the theme belongs to the

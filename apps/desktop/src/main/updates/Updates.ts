@@ -19,7 +19,7 @@ import {
   isSameArchive,
   type ThisApp,
 } from "./updateRules.ts";
-import { readAutomaticDownloads, UpdatesFile, writeAutomaticDownloads } from "./updatesFile.ts";
+import { UpdatesSettings } from "./updatesFile.ts";
 
 /**
  * Updating the installed app on macOS. Only an installed release on macOS
@@ -325,7 +325,7 @@ const makeUpdates = (build: ThisBuild) =>
   Effect.gen(function* () {
     const updater = yield* Updater;
     const listener = yield* UpdatesListener;
-    const settingsFile = yield* UpdatesFile;
+    const settings = yield* UpdatesSettings;
     const scope = yield* Effect.scope;
 
     const state = yield* Ref.make<UpdatesState>({
@@ -333,7 +333,7 @@ const makeUpdates = (build: ThisBuild) =>
       notice: null,
       problem: null,
       lastCheckedAt: null,
-      automaticDownloads: yield* readAutomaticDownloads(settingsFile),
+      automaticDownloads: settings.atStart.automaticDownloads,
     });
     /** How far the download under way has come; the view shows it only while downloading. */
     const downloadProgress = yield* Ref.make<DownloadProgress | null>(null);
@@ -808,7 +808,7 @@ const makeUpdates = (build: ThisBuild) =>
     const setAutomaticDownloads = (on: boolean) =>
       Effect.gen(function* () {
         yield* Ref.update(state, (current) => ({ ...current, automaticDownloads: on }));
-        yield* writeAutomaticDownloads(settingsFile, on);
+        yield* settings.setAutomaticDownloads(on);
         yield* publish;
         if (on) {
           yield* downloadAvailable;

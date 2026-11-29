@@ -49,6 +49,11 @@
 # cancelled during it leaves the marker written. A version marked already
 # is left as it is.
 #
+# Neither action touches the release notes (`release-notes.json`): they
+# may still hold the version withdrawn, but every reader shows only the
+# versions up to the one the feed names or the one running, so its notes
+# show only on a Mac that already runs it.
+#
 # The Withdraw release workflow runs it:
 #
 #   apps/desktop/scripts/release-withdraw.sh go-back|mark <version>

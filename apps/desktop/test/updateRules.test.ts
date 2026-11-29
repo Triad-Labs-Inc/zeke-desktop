@@ -82,6 +82,8 @@ describe("isFeedRequest", () => {
       "https://work.zeke.so/download/mac/",
       "https://work.zeke.so/download/mac/Zeke-0.2.0-arm64.dmg",
       "https://work.zeke.so/download/mac/Zeke-0.2.0-mac.yml",
+      // The app fetches the release notes itself, never through electron-updater.
+      "https://work.zeke.so/download/mac/release-notes.json",
       "https://work.zeke.so/download/mac/Zeke-0.2.0%2Darm64-mac.zip",
       "https://work.zeke.so/download/mac/zeke-0.2.0-arm64-mac.zip",
       "https://work.zeke.so/download/mac/Zeke-0.2.0-arm64-mac.zip#part",

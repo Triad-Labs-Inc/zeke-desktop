@@ -4,16 +4,20 @@ import {
   macChips,
   macDownloadsPath,
   macReleaseFiles,
+  type PublishedRelease,
 } from "@zeke/shared";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { escapeHtml, pageDocument, pageFileResponse, pageLogo } from "../pages.ts";
+import { whatsNewBlock } from "./releaseNotesPage.ts";
 
 /**
  * The page a person downloads the Mac app from, and its script. Its
  * stylesheet, theme script, surrounding markup and security headers are the
- * ones the server's pages share (`pages.ts`). The only value in the HTML that is not written here is the
- * version, which `versionOfFeed` has already held to a plain `X.Y.Z`
- * release version, and which is escaped all the same.
+ * ones the server's pages share (`pages.ts`). The values in the HTML that
+ * are not written here are the version, which `versionOfFeed` has already
+ * held to a plain `X.Y.Z` release version, and that version's release
+ * notes, which the Schema held to plain text (`releaseNotesPage.ts`); both
+ * are escaped all the same.
  */
 export const downloadPageRoutes = {
   page: downloadPagePath,
@@ -44,8 +48,11 @@ const downloadLink = (version: string, chip: MacChip) => {
   return `<a class="download" id="${linkIdOf(chip)}" href="${escapeHtml(href)}"><span>${escapeHtml(chipNames[chip])}</span> ${note}</a>`;
 };
 
-/** The page when the feed names a version: one disk image per chip. */
-const availablePage = (version: string) =>
+/**
+ * The page when the feed names a version: one disk image per chip, and
+ * the version's headline when its notes are known.
+ */
+const availablePage = (version: string, release: PublishedRelease | undefined) =>
   pageDocument({
     title,
     scriptPath: downloadPageRoutes.script,
@@ -61,7 +68,7 @@ const availablePage = (version: string) =>
       <p class="muted small">
         Not sure which Mac you have? Open the Apple menu, then About This Mac.
         "Chip: Apple M…" is Apple silicon; "Processor: Intel" is Intel.
-      </p>`,
+      </p>${release === undefined ? "" : `\n      ${whatsNewBlock(release)}`}`,
   });
 
 /** The page with one sentence and no script, for when there is nothing to offer. */
@@ -79,15 +86,15 @@ const notePage = (sentence: string) =>
 const htmlType = "text/html; charset=utf-8";
 
 /**
- * The page for `version`, or the "nothing to download" page when there is
- * none to offer: no feed, a feed that names no version, or a version
- * withdrawn.
+ * The page for `version`, with `release`, its notes, when they are known;
+ * or the "nothing to download" page when there is none to offer: no feed,
+ * a feed that names no version, or a version withdrawn.
  */
-export const downloadPageResponse = (version: string | undefined) =>
+export const downloadPageResponse = (version: string | undefined, release?: PublishedRelease) =>
   pageFileResponse(
     version === undefined
       ? notePage("No download is available right now.")
-      : availablePage(version),
+      : availablePage(version, release),
     htmlType,
   );
 

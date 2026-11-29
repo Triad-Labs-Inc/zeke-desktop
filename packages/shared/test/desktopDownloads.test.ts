@@ -8,6 +8,8 @@ import {
   macFileOf,
   macFileUrlOf,
   macReleaseFiles,
+  macReleaseNotesFile,
+  macReleaseNotesMaxBytes,
   macUpdateArchiveMaxBytes,
   macUpdateFeedFile,
   macUpdateFeedUrl,
@@ -120,6 +122,19 @@ describe("macVersionFiles", () => {
     assert.isUndefined(macFileKinds.updateArchive.maxBytes);
   });
 
+  it("serves the release notes as JSON that each release replaces, up to 256 KiB", () => {
+    assert.deepStrictEqual(macFileKinds.releaseNotes, {
+      contentType: "application/json; charset=utf-8",
+      attachment: false,
+      immutable: false,
+      built: false,
+      maxBytes: macReleaseNotesMaxBytes,
+    });
+    assert.strictEqual(macReleaseNotesMaxBytes, 256 * 1024);
+    // Outside the bucket's lock, like the feed.
+    assert.isFalse(macReleaseNotesFile.startsWith(releaseFileNamePrefix));
+  });
+
   it("caps the archive a feed may announce at 1 GiB", () => {
     assert.strictEqual(macUpdateArchiveMaxBytes, 1024 ** 3);
   });
@@ -128,6 +143,10 @@ describe("macVersionFiles", () => {
 describe("macFileOf", () => {
   it("knows the feed and every file of a release version", () => {
     assert.deepStrictEqual(macFileOf(macUpdateFeedFile), { name: macUpdateFeedFile, kind: "feed" });
+    assert.deepStrictEqual(macFileOf("release-notes.json"), {
+      name: "release-notes.json",
+      kind: "releaseNotes",
+    });
     for (const version of ["1.2.3", "0.0.1", "10.20.30"]) {
       for (const file of macVersionFiles(version)) {
         assert.deepStrictEqual(macFileOf(file.name), file);
@@ -153,6 +172,9 @@ describe("macFileOf", () => {
       "Zeke-1.2.3-mac.zip",
       "latest-mac.yml.bak",
       "latest.yml",
+      "release-notes.json.bak",
+      "Release-notes.json",
+      "release-notes.yml",
       "../latest-mac.yml",
       "..%2Flatest-mac.yml",
       "Zeke-%2E%2E-arm64.dmg",

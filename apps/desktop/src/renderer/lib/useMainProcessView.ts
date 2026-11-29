@@ -30,7 +30,11 @@ export interface MainProcessView<View> {
  * `get` and `onChanged` must keep their identity between renders; pass
  * functions declared outside the component.
  */
-export function useMainProcessView<View extends { readonly notice: string | null }>(
+// `_tag` keeps the constraint from being a weak type (all optional), which
+// a view without a notice, such as the release notes', would not satisfy.
+export function useMainProcessView<
+  View extends { readonly _tag: string; readonly notice?: string | null },
+>(
   name: string,
   get: () => Promise<View>,
   onChanged: (listener: (view: View) => void) => () => void,
@@ -100,7 +104,9 @@ export interface MainProcessActions<View> {
  * {@link useMainProcessView} for a view whose actions a dialog waits on,
  * such as the workspaces or the members.
  */
-export function useMainProcessActions<View extends { readonly notice: string | null }>(
+export function useMainProcessActions<
+  View extends { readonly _tag: string; readonly notice: string | null },
+>(
   name: string,
   get: () => Promise<View>,
   onChanged: (listener: (view: View) => void) => () => void,

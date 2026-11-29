@@ -1,4 +1,5 @@
 import {
+  decodePublishedReleaseNotes,
   macBucketKeyOf,
   macDownloadsPath,
   macFeedMaxBytes,
@@ -6,8 +7,12 @@ import {
   macFileKinds,
   macFileOf,
   macReleaseFiles,
+  macReleaseNotesFile,
+  macReleaseNotesMaxBytes,
   macUpdateFeedFile,
+  type PublishedRelease,
 } from "@zeke/shared";
+import { compareReleaseVersions } from "@zeke/shared/releaseNotes";
 import { Effect, Option } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -21,16 +26,28 @@ import {
 } from "./downloadPage.ts";
 import { versionOfFeed } from "./feedVersion.ts";
 import { conditionsOutcomeOf } from "./preconditions.ts";
+import {
+  releaseNotesDownPageResponse,
+  releaseNotesPagePath,
+  releaseNotesPageResponse,
+} from "./releaseNotesPage.ts";
 
 /**
  * The desktop app's downloads, public and without sign-in:
  *
  * - `GET /download`: the page, offering the disk image of the version the
  *   feed names, one per chip, unless that version has a withdrawal marker
- *   (`downloadPage.ts`).
+ *   (`downloadPage.ts`), with that version's headline when the release
+ *   notes hold it.
+ * - `GET /download/release-notes`: every release's notes up to that same
+ *   version (`releaseNotesPage.ts`). The notes are `release-notes.json`,
+ *   decoded with the shared strict Schema; notes that are missing, too
+ *   large or do not decode are no notes, and the pages read as without
+ *   them. Their content is never logged.
  * - `GET /download/mac/<name>`: a published file, the update feed
- *   `latest-mac.yml` included, for the names `macFileOf` in `@zeke/shared`
- *   accepts; no other name reaches the store.
+ *   `latest-mac.yml` and the release notes `release-notes.json` included,
+ *   for the names `macFileOf` in `@zeke/shared` accepts; no other name
+ *   reaches the store.
  *   An installed app asks here for its updates (`macUpdateFeedUrl` in
  *   `@zeke/shared`), and for a version's withdrawal marker before it
  *   installs it (`macReleaseFiles.withdrawnMarker`): a missing file's 404
@@ -47,10 +64,11 @@ import { conditionsOutcomeOf } from "./preconditions.ts";
 
 const macFilePrefix = `${macDownloadsPath}/`;
 
-/** Whether a request path is the download page, its script or a Mac file. */
+/** Whether a request path is the download page, its script, the release notes page or a Mac file. */
 export const isDownloadsPath = (pathname: string) =>
   pathname === downloadPageRoutes.page ||
   pathname === downloadPageRoutes.script ||
+  pathname === releaseNotesPagePath ||
   pathname.startsWith(macFilePrefix);
 
 const notFound = () => HttpServerResponse.text("Not found", { status: 404 });
@@ -182,22 +200,78 @@ const sendMacFile = Effect.fnUntraced(function* (
 });
 
 /**
- * `GET /download`: the page for the version the feed names, unless that
- * version has a withdrawal marker: a withdrawal that stopped after writing
- * its markers, or a version marked while the feed still names it, is
- * never offered.
+ * The version the downloads offer: the one the feed names, unless that
+ * version has a withdrawal marker (a withdrawal that stopped after writing
+ * its markers, or a version marked while the feed still names it), which
+ * is never offered.
+ */
+const offeredVersion = Effect.fnUntraced(function* (files: ReleaseFiles) {
+  const feed = yield* files.readText(macBucketKeyOf(macUpdateFeedFile), macFeedMaxBytes);
+  const version = Option.getOrUndefined(Option.map(feed, versionOfFeed));
+  if (version === undefined) {
+    return undefined;
+  }
+  const marker = yield* files.stat(macBucketKeyOf(macReleaseFiles.withdrawnMarker(version)));
+  return Option.isSome(marker) ? undefined : version;
+});
+
+/**
+ * The releases of the published notes up to `version`, newest first; none
+ * when the notes are missing, cannot be read (too large, the store
+ * failing) or do not decode. Only fixed sentences are logged.
+ */
+const releasesUpTo = (files: ReleaseFiles, version: string) =>
+  files.readText(macBucketKeyOf(macReleaseNotesFile), macReleaseNotesMaxBytes).pipe(
+    Effect.flatMap((text) => {
+      if (Option.isNone(text)) {
+        return Effect.succeed<ReadonlyArray<PublishedRelease>>([]);
+      }
+      const notes = decodePublishedReleaseNotes(text.value);
+      return Option.isNone(notes)
+        ? Effect.logWarning("The release notes in the releases bucket do not decode.").pipe(
+            Effect.as<ReadonlyArray<PublishedRelease>>([]),
+          )
+        : Effect.succeed(
+            notes.value.releases.filter(
+              (release) => compareReleaseVersions(release.version, version) <= 0,
+            ),
+          );
+    }),
+    Effect.catchTag("DownloadsUnavailable", () =>
+      Effect.logWarning("The release notes in the releases bucket could not be read.").pipe(
+        Effect.as<ReadonlyArray<PublishedRelease>>([]),
+      ),
+    ),
+  );
+
+/**
+ * `GET /download`: the page for the version offered, with its headline
+ * when the release notes hold it; the page without notes otherwise.
  */
 const downloadPage = Effect.fnUntraced(
   function* (files: ReleaseFiles) {
-    const feed = yield* files.readText(macBucketKeyOf(macUpdateFeedFile), macFeedMaxBytes);
-    const version = Option.getOrUndefined(Option.map(feed, versionOfFeed));
+    const version = yield* offeredVersion(files);
     if (version === undefined) {
       return downloadPageResponse(undefined);
     }
-    const marker = yield* files.stat(macBucketKeyOf(macReleaseFiles.withdrawnMarker(version)));
-    return downloadPageResponse(Option.isSome(marker) ? undefined : version);
+    const releases = yield* releasesUpTo(files, version);
+    return downloadPageResponse(
+      version,
+      releases.find((release) => release.version === version),
+    );
   },
   Effect.catchTag("DownloadsUnavailable", () => Effect.succeed(downloadsDownPageResponse())),
+);
+
+/** `GET /download/release-notes`: every release's notes up to the version offered. */
+const releaseNotesPage = Effect.fnUntraced(
+  function* (files: ReleaseFiles) {
+    const version = yield* offeredVersion(files);
+    return releaseNotesPageResponse(
+      version === undefined ? [] : yield* releasesUpTo(files, version),
+    );
+  },
+  Effect.catchTag("DownloadsUnavailable", () => Effect.succeed(releaseNotesDownPageResponse())),
 );
 
 /** Answers a request whose path {@link isDownloadsPath} accepted. */
@@ -213,6 +287,9 @@ export const handleDownloadsRequest = Effect.gen(function* () {
   }
   if (pathname === downloadPageRoutes.script) {
     return downloadScriptResponse();
+  }
+  if (pathname === releaseNotesPagePath) {
+    return yield* releaseNotesPage(files.value);
   }
   const file = macFileOf(pathname.slice(macFilePrefix.length));
   if (file === undefined) {

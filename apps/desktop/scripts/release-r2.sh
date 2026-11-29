@@ -38,7 +38,8 @@ sha256_of() {
 
 # Writes one object. `new` writes only if the key is absent: R2 refuses with
 # 412 when it exists, and the bucket's lock refuses to replace a versioned
-# file anyway. `replace` overwrites, for the feed every installed app reads.
+# file anyway. `replace` overwrites, for the feed every installed app reads
+# and the release notes.
 put_object() {
   local mode="$1" key="$2" file="$3" content_type="$4"
   local md5
@@ -151,7 +152,7 @@ upload_new_files() {
 
 # Saves the feed that is live now as its version's copy, from the one line
 # `release-feed.ts outgoing-feed` printed, then reads it back from the
-# public address (step 6 in the header of release-upload.sh says why a
+# public address (step 7 in the header of release-upload.sh says why a
 # copy already there must hold the same bytes). `feed` is the feed to
 # publish, which check_public_copy needs only for an update archive.
 save_outgoing_feed() {
@@ -200,6 +201,19 @@ write_markers() {
     fi
     echo "ok: $public_url is served"
   done 3<<<"$uploads"
+}
+
+# Replaces the release notes, from the one line `release-feed.ts
+# notes-upload` printed, then reads them back from the public address:
+# a 200 with the same bytes. `feed` is the feed to publish, which
+# check_public_copy needs only for an update archive. A server that does
+# not serve the notes (one deployed before they existed answers 404)
+# stops the run here.
+replace_release_notes() {
+  local key file content_type public_url feed="$2"
+  IFS=$'\t' read -r key file content_type public_url <<<"$1"
+  put_object replace "$key" "$file" "$content_type"
+  check_public_copy "$public_url" "$file" "$feed"
 }
 
 # Replaces the feed every installed app reads, from the one line

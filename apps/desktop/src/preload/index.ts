@@ -6,6 +6,7 @@ import type {
   LiveViewEncoded,
   MembersViewEncoded,
   MessagesViewEncoded,
+  ReleaseNotesViewEncoded,
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
@@ -214,6 +215,16 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.updatesChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.updatesChanged, handler);
+    };
+  },
+  getReleaseNotes: () => ipcRenderer.invoke(IpcChannel.getReleaseNotes),
+  refreshReleaseNotes: () => ipcRenderer.invoke(IpcChannel.refreshReleaseNotes),
+  dismissUpdatedNotice: () => ipcRenderer.invoke(IpcChannel.dismissUpdatedNotice),
+  onReleaseNotesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: ReleaseNotesViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.releaseNotesChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.releaseNotesChanged, handler);
     };
   },
   getAppearance: () => ipcRenderer.invoke(IpcChannel.getAppearance),

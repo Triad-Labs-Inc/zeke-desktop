@@ -122,7 +122,7 @@ interface PageParts {
    * appearance through the stylesheet alone, and carries no script at all.
    */
   readonly scriptPath?: string;
-  /** `wide` for the download page's 400px column; others are 360px. */
+  /** `wide` for the 400px column of the download and release notes pages; others are 360px. */
   readonly column?: "narrow" | "wide";
   /** The column's content: escaped already, or written here. */
   readonly content: string;

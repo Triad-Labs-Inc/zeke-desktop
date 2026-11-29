@@ -1,13 +1,21 @@
 import type { ThemeChoice } from "@zeke/shared";
-import { MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
+import { ChevronLeftIcon, MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
-import { type SettingsSection, settingsSectionOf } from "../lib/settingsSections.ts";
+import {
+  type SettingsSection,
+  settingsSectionOf,
+  settingsSubpageLabels,
+} from "../lib/settingsSections.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { AppearanceController } from "../lib/useAppearance.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
+import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
+import type { SettingsController } from "../lib/useSettings.ts";
+import { readyVersionOf } from "../lib/updates.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import { AccountsSettings } from "./accounts.tsx";
 import { Notice } from "./notice.tsx";
+import { ReleaseNotesList } from "./release-notes.tsx";
 import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { UpdatesSettings } from "./updates-settings.tsx";
@@ -15,32 +23,50 @@ import { UpdatesSettings } from "./updates-settings.tsx";
 /**
  * The main column while Settings is open: the section's title and its
  * settings, 600 pixels wide at most, scrolling when taller than the
- * window. Its top 48 pixels move the window on macOS, as the other pages'
- * headers do. The title takes the focus when Settings opens, so a screen
- * reader announces the page; moving between sections leaves the focus in
- * the list.
+ * window. Its top 48 pixels move the window on macOS, as the other
+ * pages' headers do. The title takes the focus when Settings opens, so a
+ * screen reader announces the page; moving between sections leaves the
+ * focus in the list. A section's own page (Updates' release notes) shows
+ * in the section's place under a back row to it ("Back to Updates"). Its
+ * title takes the focus when it opens, since the button that opened it
+ * is gone; going back gives the focus to that button.
  */
 export function SettingsPage({
   section,
+  settings,
   accounts,
   messages,
   appearance,
   updates,
+  releaseNotes,
 }: {
   section: SettingsSection;
+  settings: SettingsController;
   accounts: AccountsController;
   messages: MessagesController;
   appearance: AppearanceController;
   updates: UpdatesController;
+  releaseNotes: ReleaseNotesController;
 }) {
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
   const { label, description } = settingsSectionOf(section);
+  const subpage = settings.subpage;
+  const releaseNotesButton = useRef<HTMLButtonElement>(null);
+  const previousSubpage = useRef(subpage);
 
-  // Once, when Settings opens.
+  // When Settings opens, and when a section's own page opens or closes.
   useEffect(() => {
-    title.current?.focus();
-  }, []);
+    const closed = previousSubpage.current === "release-notes" && subpage === undefined;
+    previousSubpage.current = subpage;
+    if (!closed) {
+      title.current?.focus();
+    } else if (document.activeElement === document.body) {
+      // The back row was used, and went away with the focus on it. A
+      // click in the section list keeps its focus there.
+      (releaseNotesButton.current ?? title.current)?.focus();
+    }
+  }, [subpage]);
 
   return (
     <main aria-labelledby={titleId} className="flex min-w-0 flex-1 flex-col bg-background">
@@ -48,15 +74,26 @@ export function SettingsPage({
       <div className="min-h-0 flex-1 overflow-y-auto px-16 pt-4 pb-16">
         <div className="flex w-full max-w-[600px] flex-col gap-8">
           <div className="flex flex-col gap-1">
+            {subpage === undefined ? null : (
+              <button
+                type="button"
+                aria-label={`Back to ${label}`}
+                onClick={() => settings.showSubpage(undefined)}
+                className="mb-2 flex h-6 max-w-full items-center gap-1 self-start rounded-sm text-[13px]/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              >
+                <ChevronLeftIcon aria-hidden="true" className="size-4 shrink-0" />
+                {label}
+              </button>
+            )}
             <h1
               ref={title}
               id={titleId}
               tabIndex={-1}
               className="font-display text-[26px]/8 font-bold outline-none"
             >
-              {label}
+              {subpage === undefined ? label : settingsSubpageLabels[subpage]}
             </h1>
-            {description === undefined ? null : (
+            {description === undefined || subpage !== undefined ? null : (
               <p className="text-muted-foreground">{description}</p>
             )}
           </div>
@@ -64,8 +101,20 @@ export function SettingsPage({
           {section === "accounts" ? (
             <AccountsSettings accounts={accounts} messages={messages} />
           ) : null}
-          {section === "updates" ? (
-            <UpdatesSettings updates={updates} hasDrafts={messages.hasDrafts} />
+          {section === "updates" && subpage === undefined ? (
+            <UpdatesSettings
+              updates={updates}
+              releaseNotes={releaseNotes}
+              hasDrafts={messages.hasDrafts}
+              releaseNotesButton={releaseNotesButton}
+              onOpenReleaseNotes={() => settings.showSubpage("release-notes")}
+            />
+          ) : null}
+          {section === "updates" && subpage === "release-notes" ? (
+            <ReleaseNotesList
+              releaseNotes={releaseNotes}
+              readyVersion={readyVersionOf(updates.view)}
+            />
           ) : null}
         </div>
       </div>

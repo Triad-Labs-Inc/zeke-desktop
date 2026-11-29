@@ -6,6 +6,7 @@ import { useJoin } from "../lib/useJoin.ts";
 import { useLive } from "../lib/useLive.ts";
 import { useMembers } from "../lib/useMembers.ts";
 import { useMessages } from "../lib/useMessages.ts";
+import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
 import { useSettings } from "../lib/useSettings.ts";
 import { useUpdates } from "../lib/useUpdates.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
@@ -18,15 +19,18 @@ import { SettingsPage } from "./settings-page.tsx";
 import { SettingsSidebar } from "./settings-sidebar.tsx";
 import { Sidebar, sidebarColumnClass } from "./sidebar.tsx";
 import { UpdateReady } from "./update-ready.tsx";
+import { UpdatedNotice } from "./updated-notice.tsx";
 
 /**
  * The window's frame: rail, sidebar and main area side by side, filling the
  * window, and the join dialog over them, which an invite link can open at
  * any time. An update ready to install shows at the sidebar column's
- * foot, once, whichever sidebar is above it. While Settings is open, its
- * own sidebar and page show in place of the workspace's, which stay
- * mounted and `hidden`, so an open form, the message list's scroll and an
- * open thread are as they were after Back; the rail stays.
+ * foot, once, whichever sidebar is above it, and so does "Updated to"
+ * after a restart into a new version, while no update is ready. While
+ * Settings is open, its own sidebar and page show in place of the
+ * workspace's, which stay mounted and `hidden`, so an open form, the
+ * message list's scroll and an open thread are as they were after Back;
+ * the rail stays.
  */
 export function AppShell() {
   const accounts = useAccounts();
@@ -37,6 +41,7 @@ export function AppShell() {
   const join = useJoin();
   const live = useLive();
   const updates = useUpdates();
+  const releaseNotes = useReleaseNotes();
   const appearance = useAppearance();
   const pages = useWorkspacePage(findSelectedEntry(workspaces.view));
   const workspaceSidebar = useRef<HTMLElement>(null);
@@ -88,6 +93,11 @@ export function AppShell() {
               />
             ) : null}
             <UpdateReady updates={updates} hasDrafts={messages.hasDrafts} />
+            <UpdatedNotice
+              releaseNotes={releaseNotes}
+              updates={updates}
+              onSeeWhatsNew={() => settings.open("updates", "release-notes")}
+            />
           </div>
         </div>
       </div>
@@ -106,10 +116,12 @@ export function AppShell() {
       {settingsOpen ? (
         <SettingsPage
           section={settingsSection}
+          settings={settings}
           accounts={accounts}
           messages={messages}
           appearance={appearance}
           updates={updates}
+          releaseNotes={releaseNotes}
         />
       ) : null}
       <JoinDialog

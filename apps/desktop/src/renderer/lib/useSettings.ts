@@ -1,14 +1,25 @@
 import type { WorkspacesViewEncoded } from "@zeke/shared";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { modalDialogIsOpen } from "./modalDialog.ts";
-import { isSettingsSection, type SettingsSection } from "./settingsSections.ts";
+import {
+  isSettingsSection,
+  type SettingsSection,
+  type SettingsSubpage,
+} from "./settingsSections.ts";
 import { findSelectedEntry } from "./workspaces.ts";
 
 export interface SettingsController {
   /** The section on screen, or `undefined` while Settings is closed. */
   readonly section: SettingsSection | undefined;
-  /** Opens Settings at `section` (General by default), or moves to it. */
-  readonly open: (section?: SettingsSection) => void;
+  /** The page inside the section on screen, or `undefined` for the section itself. */
+  readonly subpage: SettingsSubpage | undefined;
+  /**
+   * Opens Settings at `section` (General by default), or moves to it; at
+   * its `subpage` when one is named.
+   */
+  readonly open: (section?: SettingsSection, subpage?: SettingsSubpage) => void;
+  /** Shows `subpage` of the section on screen, or the section itself for `undefined`. */
+  readonly showSubpage: (subpage: SettingsSubpage | undefined) => void;
   /** Closes Settings: the window shows what it showed before. */
   readonly close: () => void;
 }
@@ -51,7 +62,9 @@ export function isSettingsShortcut(event: KeyboardEvent) {
 
 /**
  * Window state for Settings, which is a page of the window, not a dialog.
- * Like `useWorkspacePage`, it only says what is on screen. The workspace's
+ * Like `useWorkspacePage`, it only says what is on screen: the section,
+ * and a page of that section shown in its place (`subpage`, Updates'
+ * release notes), which moving to a section or closing leaves. The workspace's
  * sidebar and page stay mounted, hidden, underneath, so closing Settings
  * shows them exactly as they were. Settings closes by itself when the
  * selected workspace changes for any reason (a click in the rail, a
@@ -85,14 +98,18 @@ export function useSettings(
 ): SettingsController {
   const selectedKey = selectionKeyOf(workspacesView);
   // The section shown, with the selection when it was opened.
-  const [opened, setOpened] = useState<{ section: SettingsSection; key: SelectionKey }>();
+  const [opened, setOpened] = useState<{
+    section: SettingsSection;
+    key: SelectionKey;
+    subpage?: SettingsSubpage | undefined;
+  }>();
   // React's way to adjust state from a change of what it depends on.
   if (opened !== undefined && opened.key !== selectedKey) {
     if (opened.key === notLoadedYet || opened.section === "accounts") {
       // The workspaces' first answer is not a move: it stays open. So does
       // Accounts, where signing out moves the selection itself and the
       // notice about it must stay on screen.
-      setOpened({ section: opened.section, key: selectedKey });
+      setOpened({ ...opened, key: selectedKey });
     } else {
       // The selection moved: closed, and forgotten at once, so moving back
       // to that workspace does not open Settings again.
@@ -106,8 +123,15 @@ export function useSettings(
   const returnFocusTo = useRef<Element | null>(null);
 
   const open = useCallback(
-    (next: SettingsSection = "general") => setOpened({ section: next, key: selectedKey }),
+    (next: SettingsSection = "general", subpage?: SettingsSubpage) =>
+      setOpened({ section: next, key: selectedKey, subpage }),
     [selectedKey],
+  );
+
+  const showSubpage = useCallback(
+    (subpage: SettingsSubpage | undefined) =>
+      setOpened((current) => (current === undefined ? current : { ...current, subpage })),
+    [],
   );
 
   const close = useCallback(() => setOpened(undefined), []);
@@ -168,5 +192,5 @@ export function useSettings(
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, open, close]);
 
-  return { section, open, close };
+  return { section, subpage: opened?.subpage, open, showSubpage, close };
 }
