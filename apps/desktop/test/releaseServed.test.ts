@@ -54,8 +54,52 @@ describe("responseHeadOf", () => {
     });
   });
 
-  it("refuses a last block without a status line", () => {
-    for (const dumped of ["content-length: 12\r\n\r\n", ""]) {
+  // curl writes a chunked answer's trailers as a block after its headers.
+  it("reads the last block with a status line and ignores the trailers after it", () => {
+    const dumped =
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Digest\r\n\r\n" +
+      "Digest: sha-256=abc\r\n\r\n";
+    expect(responseHeadOf(archiveUrl, "GET", dumped)).toEqual({
+      url: archiveUrl,
+      method: "GET",
+      statusCode: 200,
+      headers: { "transfer-encoding": ["chunked"], trailer: ["Digest"] },
+    });
+    expect(() =>
+      checkAnswered200(
+        responseHeadOf(feedUrl, "GET", "HTTP/2 200\r\ncontent-length: 12\r\n\r\nx-t: 1\r\n\r\n"),
+      ),
+    ).not.toThrow();
+  });
+
+  it("reads headers named like an object's properties as ordinary headers", () => {
+    const head = answerOf(
+      archiveUrl,
+      "HTTP/2 200",
+      `content-length: ${arm64Zip.size}`,
+      "Constructor: x",
+      "__proto__: y",
+      "toString: z",
+    );
+    expect(Object.entries(head.headers)).toEqual([
+      ["content-length", [String(arm64Zip.size)]],
+      ["constructor", ["x"]],
+      ["__proto__", ["y"]],
+      ["tostring", ["z"]],
+    ]);
+    expect(() => checkServedResponse(head, feed)).not.toThrow();
+    expect(
+      refusal(() =>
+        checkServedResponse(
+          answerOf(archiveUrl, "HTTP/2 200", "Constructor: x", "content-encoding: gzip"),
+          feed,
+        ),
+      ),
+    ).toContain("arrives in a form every installed app cancels");
+  });
+
+  it("refuses a dump without a status line", () => {
+    for (const dumped of ["content-length: 12\r\n\r\n", "", "x: 1\r\n\r\ny: 2\r\n\r\n"]) {
       expect(refusal(() => responseHeadOf(archiveUrl, "GET", dumped))).toContain(
         "answered with no status line",
       );

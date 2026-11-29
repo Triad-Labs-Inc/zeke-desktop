@@ -37,6 +37,7 @@ import type { ArchiveDigest } from "../src/main/updates/updater.ts";
 import {
   isAcceptable,
   isArchiveToHandOver,
+  isNewerVersion,
   type MeasuredArchiveFacts,
   readAnnouncement,
 } from "../src/main/updates/updateRules.ts";
@@ -74,14 +75,16 @@ const highestVersion = (versions: Iterable<string>): string | undefined => {
 
 /**
  * Refuses a version that is not strictly higher than `than` (`undefined`
- * accepts any), with the sentence `refusal` writes about `than`.
+ * accepts any), with the sentence `refusal` writes about `than`. Higher as
+ * installed apps judge it (`isNewerVersion`); both are release versions,
+ * checked where they are read.
  */
 const checkHigherThan = (
   version: string,
   than: string | undefined,
   refusal: (than: string) => string,
 ) => {
-  if (than !== undefined && !semver.gt(version, than)) {
+  if (than !== undefined && !isNewerVersion(version, than)) {
     throw new ReleaseRefused(refusal(than));
   }
 };
@@ -212,6 +215,10 @@ const UpdateFeed = Schema.Struct({
 export type FeedFile = typeof FeedFile.Type;
 export type UpdateFeed = typeof UpdateFeed.Type;
 
+/** Whether `digest`, a measured file, has the SHA-512 and size `listed` states. */
+export const isListedDigest = (listed: FeedFile, digest: ArchiveDigest): boolean =>
+  listed.sha512 === digest.sha512 && listed.size === digest.size;
+
 /** The update archives of a version: the files a feed lists. */
 const updateArchivesOf = (version: string) =>
   macVersionFiles(version).filter((file) => file.kind === "updateArchive");
@@ -326,13 +333,13 @@ export const publishedFeedOf = (
     if (listed === undefined) {
       throw new ReleaseRefused(`electron-builder's feed does not list ${name}.`);
     }
-    const { sha512, size } = measured[chip];
-    if (listed.sha512 !== sha512 || listed.size !== size) {
+    const digest = measured[chip];
+    if (!isListedDigest(listed, digest)) {
       throw new ReleaseRefused(
         `${name} on disk is not the file electron-builder's feed describes (its SHA-512 or size differs).`,
       );
     }
-    return { url: name, sha512, size };
+    return { url: name, sha512: digest.sha512, size: digest.size };
   });
   return { version, files: archives, releaseDate: builderFeed.releaseDate };
 };

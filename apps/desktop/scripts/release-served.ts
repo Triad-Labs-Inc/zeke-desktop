@@ -17,30 +17,43 @@ import {
   responseLimit,
   withdrawalOf,
 } from "../src/main/updates/updateRules.ts";
-import { type FeedFile, ReleaseRefused, type UpdateFeed } from "./release-rules.ts";
+import { type FeedFile, isListedDigest, ReleaseRefused, type UpdateFeed } from "./release-rules.ts";
+
+/** The status code of a block's first line, if that line is an HTTP status line. */
+const statusCodeOf = (firstLine: string): string | undefined =>
+  /^HTTP\/[\d.]+ (\d{3})(?: |$)/.exec(firstLine)?.[1];
 
 /**
  * The last response in `text`, what `curl --dump-header` wrote for a
- * `method` request to `url` (one block per response, such as a
- * `100 Continue` before the answer, each with a status line first), as
- * the installed app's session sees a response. Refuses a last block with
- * no status line.
+ * `method` request to `url`, as the installed app's session sees a
+ * response. curl writes one block per response, each with a status line
+ * first (such as a `100 Continue` before the answer), and a response's
+ * trailers as a block after its headers, with no status line: the last
+ * block with a status line is the answer, and the trailers after it are
+ * ignored. Refuses a dump with no status line.
  */
 export const responseHeadOf = (url: string, method: "GET" | "HEAD", text: string): ResponseHead => {
-  const blocks = text.split(/\r?\n\r?\n/).filter((block) => block.trim() !== "");
-  const [statusLine = "", ...lines] = (blocks.at(-1) ?? "").split(/\r?\n/);
-  const code = /^HTTP\/[\d.]+ (\d{3})(?: |$)/.exec(statusLine)?.[1];
+  const blocks = text
+    .split(/\r?\n\r?\n/)
+    .filter((block) => block.trim() !== "")
+    .map((block) => block.split(/\r?\n/));
+  const [statusLine = "", ...lines] =
+    blocks.findLast(([firstLine = ""]) => statusCodeOf(firstLine) !== undefined) ?? [];
+  const code = statusCodeOf(statusLine);
   if (code === undefined) {
     throw new ReleaseRefused(`${url} answered with no status line, so its answer is unknown.`);
   }
-  const headers: Record<string, Array<string>> = {};
+  // A Map, so a header named like an object's property (`constructor`,
+  // `__proto__`) is a header like any other.
+  const headers = new Map<string, Array<string>>();
   for (const line of lines) {
     const colon = line.indexOf(":");
     if (colon <= 0) continue;
     const name = line.slice(0, colon).trim().toLowerCase();
-    headers[name] = [...(headers[name] ?? []), line.slice(colon + 1).trim()];
+    headers.set(name, [...(headers.get(name) ?? []), line.slice(colon + 1).trim()]);
   }
-  return { url, method, statusCode: Number(code), headers };
+  // `Object.fromEntries` defines own properties, `__proto__` included.
+  return { url, method, statusCode: Number(code), headers: Object.fromEntries(headers) };
 };
 
 /**
@@ -99,7 +112,7 @@ export const checkMarkerServed = (head: ResponseHead) => {
  * which a go-back does not read: they were judged when it was released.
  */
 export const checkServedAsListed = (listed: FeedFile, served: ArchiveDigest, url: string) => {
-  if (served.sha512 !== listed.sha512 || served.size !== listed.size) {
+  if (!isListedDigest(listed, served)) {
     throw new ReleaseRefused(
       `${url} does not serve the file the feed names (its SHA-512 or size differs), so the feed is not put back.`,
     );
