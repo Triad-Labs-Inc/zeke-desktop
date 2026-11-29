@@ -1,5 +1,6 @@
 import type {
   AccountsViewEncoded,
+  AppearanceViewEncoded,
   ChannelsViewEncoded,
   JoinViewEncoded,
   LiveViewEncoded,
@@ -207,6 +208,15 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.updatesChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.updatesChanged, handler);
+    };
+  },
+  getAppearance: () => ipcRenderer.invoke(IpcChannel.getAppearance),
+  setTheme: (theme) => ipcRenderer.invoke(IpcChannel.setTheme, { theme }),
+  onAppearanceChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: AppearanceViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.appearanceChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.appearanceChanged, handler);
     };
   },
 };

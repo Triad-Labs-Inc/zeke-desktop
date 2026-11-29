@@ -21,6 +21,7 @@ import {
   emptyWorkspaces,
   graceAccount,
   installDialogShims,
+  openAccountsDialog,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -1377,8 +1378,7 @@ describe("Unsent messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Accounts" }));
-    const accounts = await screen.findByRole("dialog", { name: "Accounts" });
+    const accounts = await openAccountsDialog(user);
     await user.click(within(accounts).getByRole("button", { name: "See messages not sent" }));
     const dialog = await screen.findByRole("dialog", { name: "Messages not sent" });
     expect(dialog.textContent).toContain("First plan");
@@ -1454,8 +1454,7 @@ describe("Unsent messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Accounts" }));
-    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
+    const dialog = await openAccountsDialog(user);
     await user.click(within(dialog).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
     const confirm = await screen.findByRole("alertdialog", {
       name: `Sign out of ${adaAccount.email}?`,
@@ -1484,8 +1483,7 @@ describe("Unsent messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Accounts" }));
-    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
+    const dialog = await openAccountsDialog(user);
     await user.click(within(dialog).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(zeke.calls).toEqual([{ name: "signOut", argument: adaAccount.id }]);
@@ -1501,8 +1499,7 @@ describe("Unsent messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Accounts" }));
-    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
+    const dialog = await openAccountsDialog(user);
     await user.click(within(dialog).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
     const confirm = await screen.findByRole("alertdialog", {
       name: `Sign out of ${adaAccount.email}?`,
@@ -1521,8 +1518,7 @@ describe("Unsent messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Accounts" }));
-    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
+    const dialog = await openAccountsDialog(user);
     expect(dialog.textContent).toContain(
       "1 message not sent yet. It sends after you sign in again.",
     );

@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   accountsChannels,
+  appearanceChannels,
   channelsChannels,
   IpcChannel,
   joinChannels,
@@ -25,6 +26,7 @@ import {
 } from "./accounts/electronServices.ts";
 import { type ServerChoice, serverAddressFor } from "./accounts/serverAddress.ts";
 import { appId } from "./appIdentity.ts";
+import { startAppearance } from "./appearance/electronServices.ts";
 import { type AppLinks, claimAppLinks } from "./appLinks.ts";
 import { installedAppMenu } from "./appMenu.ts";
 import { Cache } from "./cache/Cache.ts";
@@ -225,8 +227,19 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     // Ready at once, unlike the handlers above, which wait for the accounts.
     answerWindowCalls(updatesChannels, Promise.resolve(updates.handlers));
 
+    // Before the window, so it paints in the chosen theme. At the root of
+    // the user-data folder, not per server: the theme belongs to the
+    // computer, and applies before anyone signs in.
+    const appearance = yield* startAppearance(
+      appPageUrl(),
+      path.join(app.getPath("userData"), "appearance.json"),
+    );
+    answerWindowCalls(appearanceChannels, Promise.resolve(appearance.handlers));
+
     if (build === "installed" && process.platform === "darwin") {
-      Menu.setApplicationMenu(Menu.buildFromTemplate(installedAppMenu(updates.checkFromMenu)));
+      Menu.setApplicationMenu(
+        Menu.buildFromTemplate(installedAppMenu(updates.checkFromMenu, appearance.menu)),
+      );
     }
 
     yield* startRunner;

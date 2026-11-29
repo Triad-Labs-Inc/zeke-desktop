@@ -140,6 +140,7 @@ export {
   SignInCode,
   SignInProgress,
 } from "./DesktopAccounts.ts";
+export { AppearanceView, type AppearanceViewEncoded, ThemeChoice } from "./DesktopAppearance.ts";
 export {
   type DesktopBuild,
   desktopBuildQueryParameter,

@@ -1,5 +1,29 @@
+import type { ThemeChoice } from "@zeke/shared";
 import type { MenuItemConstructorOptions } from "electron";
 import { installedAppName } from "./appIdentity.ts";
+
+/** The theme items' part of the menu: which is chosen, and what a click does. */
+export interface ThemeMenu {
+  readonly chosen: ThemeChoice;
+  choose(theme: ThemeChoice): void;
+}
+
+/**
+ * The id of each theme item, so the appearance can check the one chosen
+ * in the window too. Adjacent radio items form one group: macOS checks the
+ * one clicked.
+ */
+export const themeMenuItemId: Record<ThemeChoice, string> = {
+  system: "theme-system",
+  light: "theme-light",
+  dark: "theme-dark",
+};
+
+const themeChoices: ReadonlyArray<{ readonly choice: ThemeChoice; readonly label: string }> = [
+  { choice: "system", label: "System" },
+  { choice: "light", label: "Light" },
+  { choice: "dark", label: "Dark" },
+];
 
 /**
  * The application menu of an installed build on macOS. A development run
@@ -13,15 +37,17 @@ import { installedAppName } from "./appIdentity.ts";
  * role but ours. macOS titles the first menu with the app's name. The View
  * menu is written out instead of taking the `viewMenu` role, which would
  * add Reload, Force Reload and Toggle Developer Tools with their
- * shortcuts: it keeps only text size and full screen.
+ * shortcuts: it keeps the theme (System, Light, Dark), text size and full
+ * screen.
  *
  * A plain template, without Electron, so tests can read it; `index.ts`
  * builds and sets the menu, with `checkForUpdates` from the updates, which
  * is `undefined` for a build that does not update itself (one signed ad
- * hoc): it gets no Check for Updates….
+ * hoc): it gets no Check for Updates…, and `theme` from the appearance.
  */
 export const installedAppMenu = (
   checkForUpdates: (() => void) | undefined,
+  theme: ThemeMenu,
 ): Array<MenuItemConstructorOptions> => [
   {
     label: installedAppName,
@@ -45,6 +71,14 @@ export const installedAppMenu = (
   {
     label: "View",
     submenu: [
+      ...themeChoices.map(({ choice, label }): MenuItemConstructorOptions => ({
+        id: themeMenuItemId[choice],
+        label,
+        type: "radio",
+        checked: theme.chosen === choice,
+        click: () => theme.choose(choice),
+      })),
+      { type: "separator" },
       { role: "resetZoom" },
       { role: "zoomIn" },
       { role: "zoomOut" },

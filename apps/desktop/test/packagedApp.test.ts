@@ -1,4 +1,4 @@
-import { desktopLinkScheme } from "@zeke/shared";
+import { desktopLinkScheme, type ThemeChoice } from "@zeke/shared";
 import { macChips, macReleaseFiles, macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
 import type { Configuration, MacConfiguration, TargetConfiguration } from "electron-builder";
 import type { MenuItemConstructorOptions } from "electron";
@@ -169,6 +169,18 @@ const rolesIn = (items: ReadonlyArray<MenuItemConstructorOptions>): Array<string
 /** What the menu's Check for Updates… runs, here nothing. */
 const checkForUpdates = () => {};
 
+/** The theme items' part, recording each theme a click chooses. */
+const themeMenu = (chosen: ThemeChoice) => {
+  const chosenThemes: Array<ThemeChoice> = [];
+  return { chosen, choose: (theme: ThemeChoice) => void chosenThemes.push(theme), chosenThemes };
+};
+
+/** The items of the View menu of `menu`. */
+const viewMenuItems = (menu: ReadonlyArray<MenuItemConstructorOptions>) => {
+  const submenu = menu.find((item) => item.label === "View")?.submenu;
+  return Array.isArray(submenu) ? submenu : [];
+};
+
 /** The labels, roles and separators of the app menu (the first) of `menu`. */
 const appMenuItems = (menu: ReadonlyArray<MenuItemConstructorOptions>) => {
   const submenu = menu[0]?.submenu;
@@ -176,7 +188,7 @@ const appMenuItems = (menu: ReadonlyArray<MenuItemConstructorOptions>) => {
 };
 
 describe("The installed app's menu", () => {
-  const menu = installedAppMenu(checkForUpdates);
+  const menu = installedAppMenu(checkForUpdates, themeMenu("system"));
   const roles = rolesIn(menu);
 
   it("has no reload or developer tools", () => {
@@ -208,9 +220,39 @@ describe("The installed app's menu", () => {
     expect(items[1]?.click).toBe(checkForUpdates);
   });
 
+  it("starts View with the three themes, the chosen one checked", () => {
+    const theme = themeMenu("dark");
+    const items = viewMenuItems(installedAppMenu(checkForUpdates, theme));
+    expect(
+      items.slice(0, 4).map(({ id, label, type, checked }) => ({ id, label, type, checked })),
+    ).toEqual([
+      { id: "theme-system", label: "System", type: "radio", checked: false },
+      { id: "theme-light", label: "Light", type: "radio", checked: false },
+      { id: "theme-dark", label: "Dark", type: "radio", checked: true },
+      { id: undefined, label: undefined, type: "separator", checked: undefined },
+    ]);
+    expect(items.slice(4).map((item) => item.role ?? item.type)).toEqual([
+      "resetZoom",
+      "zoomIn",
+      "zoomOut",
+      "separator",
+      "togglefullscreen",
+    ]);
+  });
+
+  it("chooses the theme of the item clicked", () => {
+    const theme = themeMenu("system");
+    const items = viewMenuItems(installedAppMenu(checkForUpdates, theme));
+    const click = items[1]?.click;
+    expect(click).toBeTypeOf("function");
+    // Electron passes the item, the window and the event; the click needs none of them.
+    if (click !== undefined) Reflect.apply(click, undefined, []);
+    expect(theme.chosenThemes).toEqual(["light"]);
+  });
+
   // A build signed ad hoc never updates itself: the item would do nothing.
   it("has no Check for Updates… in a build that does not update itself", () => {
-    const items = appMenuItems(installedAppMenu(undefined));
+    const items = appMenuItems(installedAppMenu(undefined, themeMenu("system")));
     expect(items.map((item) => item.role ?? item.label ?? item.type)).toEqual([
       "about",
       "separator",
