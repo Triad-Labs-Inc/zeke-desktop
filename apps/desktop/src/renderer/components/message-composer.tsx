@@ -10,9 +10,22 @@ import {
   type MouseEvent,
   type ReactNode,
   useId,
+  useMemo,
   useRef,
   useState,
 } from "react";
+import { activeFormats, applyFormat, type Format, insertText } from "../lib/textFormatting.ts";
+import { useComposerChoicesContext } from "../lib/useComposerChoices.ts";
+import { useTextEdits } from "../lib/useTextEdits.ts";
+import { EmojiButton } from "./composer-emoji.tsx";
+import {
+  FormattingRow,
+  FormattingShortcuts,
+  LinkPopover,
+  type LinkTarget,
+  linkTargetOf,
+} from "./composer-formatting.tsx";
+import { Toggle } from "./ui/toggle.tsx";
 import {
   broadcastNeedingWarning,
   type MentionCandidate,
@@ -85,6 +98,14 @@ const showCountFrom = 9_000;
  *   text. The box itself still shows names, never tokens. A message that
  *   names more than `maxMentionedPeople` people is not sent, and a line
  *   says why.
+ * - Formatting (`composer-formatting.tsx`): the row above the text, its
+ *   shortcuts (which work with the row hidden too) and the link box
+ *   insert or take away Markdown markers, through `useTextEdits`, so the
+ *   browser's undo keeps them. "Aa", first in the bottom row, shows or
+ *   hides the row in every box on this computer
+ *   (`useComposerChoicesContext`); hidden, the box is the text and the
+ *   bottom row. The emoji button (`composer-emoji.tsx`) inserts an emoji
+ *   at the caret.
  * - Sending `@channel` or `@here` to a channel of six people or more asks
  *   first, in an alert dialog: "Edit message" goes back to the text, which
  *   stays, and "Send anyway" sends. Not for a plain thread reply, where
@@ -164,6 +185,9 @@ export function MessageComposer({
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   // The broadcast a send waits on, while its warning shows.
   const [warning, setWarning] = useState<"channel" | "here" | null>(null);
+  const choices = useComposerChoicesContext();
+  // What the link box acts on while it is open.
+  const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
 
   const view = messagesOf(messages, entry, channel);
   const { text } = state;
@@ -188,6 +212,37 @@ export function MessageComposer({
     messages.setDraft(draftKey, next);
     messages.setPicked(draftKey, pickedStillIn(next, messages.pickedOf(draftKey)));
   };
+
+  const edits = useTextEdits(textarea, changeText);
+  const format = (chosen: Format) => {
+    const current = edits.current();
+    if (current !== undefined) {
+      edits.apply(applyFormat(current, chosen));
+    }
+  };
+  const openLinkBox = () => {
+    const current = edits.current();
+    if (current !== undefined && !sending) {
+      setLinkTarget(linkTargetOf(current));
+    }
+  };
+  const insertEmoji = (emoji: string) => {
+    const current = edits.current();
+    if (current !== undefined) {
+      edits.apply(insertText(current, emoji));
+      choices.rememberEmoji(emoji);
+    }
+  };
+  // The formats on at the caret, for the row's pressed buttons.
+  const shown = shownText(state);
+  const { start: selectionStart, end: selectionEnd } = edits.selection;
+  const active = useMemo(
+    () =>
+      choices.formattingShown
+        ? activeFormats({ text: shown, selectionStart, selectionEnd })
+        : new Set<never>(),
+    [choices.formattingShown, shown, selectionStart, selectionEnd],
+  );
 
   const pick = (candidate: MentionCandidate) => {
     const picked = messages.pickedOf(draftKey);
@@ -325,7 +380,8 @@ export function MessageComposer({
     if (event.button !== 0) {
       return;
     }
-    if (event.target instanceof Element && event.target.closest("button") !== null) {
+    // A button, or the emoji picker, which opens in place inside the row.
+    if (event.target instanceof Element && event.target.closest("button, [role=dialog]") !== null) {
       return;
     }
     event.preventDefault();
@@ -346,10 +402,18 @@ export function MessageComposer({
         <div
           ref={setBox}
           className={cn(
-            "flex flex-col rounded-lg border bg-background has-[textarea:focus]:ring-[3px] has-[textarea:focus]:ring-ring/50",
+            "group/box flex flex-col rounded-lg border bg-background has-[textarea:focus]:ring-[3px] has-[textarea:focus]:ring-ring/50",
             invalid ? "border-destructive" : "has-[textarea:focus]:border-border-strong",
           )}
         >
+          {choices.formattingShown ? (
+            <FormattingRow
+              active={active}
+              disabled={sending}
+              onFormat={format}
+              onLink={openLinkBox}
+            />
+          ) : null}
           <TriggerMenuInput
             render={
               <Textarea
@@ -373,18 +437,46 @@ export function MessageComposer({
                 }}
                 // One line is 36 pixels with the padding (10 + 22 + 4), so the
                 // empty box is 80 high with the bottom row (42) and the border
-                // (2), like the bars that stand in its place (`channel-page.tsx`).
+                // (2), like the bars that stand in its place (`channel-page.tsx`);
+                // the formatting row, when shown, adds its 38.
                 // Eight lines (190), then it scrolls.
                 className="max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent px-3.5 pt-2.5 pb-1 focus-visible:ring-0 dark:bg-transparent"
               />
             }
           />
-          {/* The bottom row: actions on the left ("@"), Send on the right. */}
+          {/* The bottom row: actions on the left ("Aa", emoji, "@"), Send on the right. */}
           <div
             className="flex h-[42px] items-center justify-between pr-[7px] pl-1.5"
             onMouseDown={focusTextFromRow}
           >
             <div className="flex items-center gap-1">
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Toggle
+                      size="icon"
+                      aria-label="Show formatting"
+                      pressed={choices.formattingShown}
+                      onPressedChange={(pressed) => choices.setFormattingShown(pressed)}
+                      // Keeps the focus in the text.
+                      onMouseDown={(event) => event.preventDefault()}
+                      className="text-[13px] font-semibold text-muted-foreground data-pressed:bg-transparent data-pressed:text-foreground data-pressed:underline data-pressed:underline-offset-4 hover:data-pressed:bg-accent"
+                    />
+                  }
+                >
+                  <span aria-hidden="true">Aa</span>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  {choices.formattingShown ? "Hide formatting" : "Show formatting"}
+                </TooltipContent>
+              </Tooltip>
+              <EmojiButton
+                anchor={box}
+                textarea={textarea}
+                disabled={sending}
+                recent={choices.recentEmoji}
+                onPick={insertEmoji}
+              />
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -431,6 +523,14 @@ export function MessageComposer({
         </div>
         <MentionPickerContent mentions={mentions} anchor={box} onPick={pick} />
       </TriggerMenu>
+      <FormattingShortcuts textarea={textarea} onFormat={format} onLink={openLinkBox} />
+      <LinkPopover
+        target={linkTarget}
+        anchor={box}
+        textarea={textarea}
+        onClose={() => setLinkTarget(null)}
+        onApply={edits.apply}
+      />
       <BroadcastWarning
         broadcast={warning}
         mentions={mentions}

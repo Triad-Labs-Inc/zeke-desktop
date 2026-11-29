@@ -5,6 +5,7 @@ import type {
   JoinViewEncoded,
   LiveViewEncoded,
   MacOptionsViewEncoded,
+  ComposerChoicesViewEncoded,
   MembersViewEncoded,
   MessagesViewEncoded,
   NotificationSettingsViewEncoded,
@@ -279,6 +280,16 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.macOptionsChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.macOptionsChanged, handler);
+    };
+  },
+  getComposerChoices: () => ipcRenderer.invoke(IpcChannel.getComposerChoices),
+  setFormattingShown: (shown) => ipcRenderer.invoke(IpcChannel.setFormattingShown, { shown }),
+  rememberEmoji: (emoji) => ipcRenderer.invoke(IpcChannel.rememberEmoji, { emoji }),
+  onComposerChoicesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: ComposerChoicesViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.composerChoicesChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.composerChoicesChanged, handler);
     };
   },
   // Read once, here: the main process adds it to a sandboxed preload's

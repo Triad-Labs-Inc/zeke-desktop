@@ -174,6 +174,12 @@ export {
 export { AppearanceView, type AppearanceViewEncoded, ThemeChoice } from "./DesktopAppearance.ts";
 export { MacOptionsView, type MacOptionsViewEncoded } from "./DesktopMacOptions.ts";
 export {
+  ComposerChoicesView,
+  type ComposerChoicesViewEncoded,
+  RecentEmoji,
+  recentEmojiLimit,
+} from "./DesktopComposer.ts";
+export {
   type DesktopBuild,
   desktopBuildQueryParameter,
   desktopCallbackPath,

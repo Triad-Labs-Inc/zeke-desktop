@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useAccounts } from "../lib/useAccounts.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
 import { useChannels } from "../lib/useChannels.ts";
+import { ComposerChoicesContext, useComposerChoices } from "../lib/useComposerChoices.ts";
 import { useJoin } from "../lib/useJoin.ts";
 import { useLive } from "../lib/useLive.ts";
 import { useMembers } from "../lib/useMembers.ts";
@@ -47,6 +48,7 @@ export function AppShell() {
   const releaseNotes = useReleaseNotes();
   const appearance = useAppearance();
   const notificationSettings = useNotificationSettings();
+  const composerChoices = useComposerChoices();
   const pages = useWorkspacePage(findSelectedEntry(workspaces.view));
   const workspaceSidebar = useRef<HTMLElement>(null);
   const settings = useSettings(workspaces.view, workspaceSidebar);
@@ -108,19 +110,21 @@ export function AppShell() {
         </div>
       </div>
       <div hidden={settingsOpen} className="flex min-w-0 flex-1">
-        <MainArea
-          accounts={accounts}
-          workspaces={workspaces}
-          members={members}
-          channels={channels}
-          messages={messages}
-          live={live}
-          unread={unread}
-          pages={pages}
-          coveredBySettings={settingsOpen}
-          closeSettings={settings.close}
-          onJoinWithCode={pasteInvite}
-        />
+        <ComposerChoicesContext value={composerChoices}>
+          <MainArea
+            accounts={accounts}
+            workspaces={workspaces}
+            members={members}
+            channels={channels}
+            messages={messages}
+            live={live}
+            unread={unread}
+            pages={pages}
+            coveredBySettings={settingsOpen}
+            closeSettings={settings.close}
+            onJoinWithCode={pasteInvite}
+          />
+        </ComposerChoicesContext>
       </div>
       {settingsOpen ? (
         <SettingsPage

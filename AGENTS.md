@@ -165,7 +165,10 @@ A pnpm workspace run by Turborepo.
   (`MacOptions.ts`, the login item and "keep running" with its file;
   `windowClosing.ts`, what closing the window does; `macOptionsIpc.ts`,
   the window's calls; `electronServices.ts`, the login item and the
-  window). `src/main/updates` updates the installed app
+  window). `src/main/composer` is the message box's choices on this
+  computer, its formatting row shown or hidden and the emoji used last
+  (`ComposerChoices.ts` with its file; `composerChoicesIpc.ts`, the
+  window's calls; `electronServices.ts`, the window). `src/main/updates` updates the installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
   `updater.ts`, what the steps ask of electron-updater; `updatesFile.ts`,
   `updates.json` (the automatic downloads setting and the version last
@@ -197,7 +200,10 @@ A pnpm workspace run by Turborepo.
   the window (how a token shows, what the text box sends, who the
   picker offers) and `lib/mentionPeople.ts` the people at hand for
   them; see "Mentions" below. `lib/titleBar.ts` marks `<html>` with the
-  title bar; see "The title bar on macOS" below. Settings is a page of the
+  title bar; see "The title bar on macOS" below. The message box is
+  `message-composer.tsx`, with `composer-formatting.tsx` (its formatting
+  row, shortcuts and link box) and `composer-emoji.tsx` (its emoji
+  picker); see "Formatting and emoji in the message box" below. Settings is a page of the
   window, not a dialog: `lib/useSettings.ts` opens and closes it (its
   rules are there), `lib/settingsSections.ts` lists its sections, and
   `settings-sidebar.tsx`, `settings-page.tsx` and `settings-rows.tsx`
@@ -242,9 +248,11 @@ A pnpm workspace run by Turborepo.
   sides name one), `unreadCounts.ts` (the unread count's cap and its
   "99+"), `mentionTokens.ts` (the mention tokens of a message's text),
   `messageMarkdown.ts` (how the window reads a message's text, and so the
-  one rule of where a token counts, `countedMentions`),
+  one rule of where a token counts, `countedMentions`, and where each
+  piece of formatting is, `formattingSpans`),
   `mentionClaims.ts` (what a text claims to mention, through that rule,
-  for the server and the window), `notifySettings.ts` (the notification
+  for the server and the window, and `plainMessageText`, a message as
+  plain text for a notification), `notifySettings.ts` (the notification
   settings' values, defaults and words, for the database's checks, the
   Schemas and the window), `threadSummaries.ts` (how many recent
   repliers a thread keeps, and `threadHasNewReplies`, the one rule of a
@@ -1051,6 +1059,7 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   with no server sends no token anywhere. `appearance.json`, the theme,
   `updates.json`, whether updates download automatically, and
   `mac-options.json`, whether Zeke keeps running with its window closed,
+  and `composer.json`, the message box's formatting row and recent emoji,
   hold nothing of an account's, so they sit at the root of the user-data
   folder for every server.
 - Never put `productName` in `apps/desktop/package.json`: it names the
@@ -1073,7 +1082,7 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   `members`, `appearance`, `macOptions`, `updates` and `notifications`
   (which brings the window forward through `appWindows.ts`); those of
   `workspaces`, `channels`, `messages`, `live`, `unread`,
-  `notificationSettings` and `invites` reach it through `appWindows.ts`;
+  `notificationSettings`, `composer` and `invites` reach it through `appWindows.ts`;
   `appMenu.ts` imports only its
   types. The rest of the main process code runs in tests with fakes, so
   keep Electron calls there.
@@ -1812,6 +1821,39 @@ still written, and in a channel `@channel` and `@here`, into tokens
 - A picked name goes in the text escaped (`writtenName`), so no name can
   put a token that counts in the text, even once edited.
 
+### Formatting and emoji in the message box
+
+The box stays a plain text area; formatting is the Markdown subset of
+`messageMarkdown.ts` (its header lists the exact syntax), which the
+server, the window and notifications read with the one parser. The
+traps:
+
+- `*text*` is italics, as it was before the formatting row existed, so
+  messages already sent keep their look: bold is `**text**`. Never
+  change what an existing construct means; add new ones. A mention
+  token counts wherever the parser shows a mention, inside quotes, lists
+  and strikethrough too (the server's `mentionClaimsOf` goes by it), so
+  a change to the parser is a change to who gets notified.
+- Which buttons show pressed, and which markers a button takes away,
+  come from the parser's own `formattingSpans` (`lib/textFormatting.ts`),
+  never from guessing at the characters, so the row cannot disagree
+  with how the message will look.
+- An edit goes into the text area through `document.execCommand`
+  (`lib/useTextEdits.ts`), the one way a page adds a step to a text
+  field's own undo; setting the value from code would empty it. jsdom
+  has no `execCommand`, so tests see the fallback.
+- The emoji picker is frimousse (MIT, `components/ui/emoji-picker.tsx`)
+  with Emojibase's data bundled (`lib/emojiData.ts`, a chunk loaded when
+  a picker first opens): nothing is fetched, as the Content Security
+  Policy demands. Emoji newer than `newestEmojiVersion` are left out,
+  since the system's font draws them.
+- The picker's popover opens in place inside the box's bottom row, so a
+  press in it must not count as a press on the row (`focusTextFromRow`
+  ignores `[role=dialog]`), or the focus leaves it and it closes.
+- The shortcuts (`FormattingShortcuts`) act only in the box that has the
+  focus: two boxes (the channel's and a thread's) register the same keys,
+  and `when` picks the one.
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -1914,6 +1956,17 @@ Opening a downloaded build past Gatekeeper, a link that starts the app
 cold, the Keychain prompt and the menu are for a maintainer to confirm on
 a Mac, and so is a real sign-in from the installed app against production
 (`docs/operations/production-deploy.md`).
+
+The message box's formatting (the row, its shortcuts and pressed
+buttons, the link box, "Aa", the emoji picker and its recent emoji,
+`src/main/composer`) has run only with fakes for Electron and its file,
+and its screens only in jsdom, where `document.execCommand` does not
+exist: undo after a format or an emoji, the picker's scrolling list and
+its native emoji, the popovers' place above the box, the shortcuts'
+keys on a Mac keyboard (and that no menu takes them), the row's look in
+both themes, and quotes, lists and code blocks in the message list and
+the thread panel in a real window are for a maintainer to confirm on a
+Mac.
 
 The theme picker (`src/main/appearance`, the View menu's theme items and
 the segmented control in Settings) has run only with fakes for Electron

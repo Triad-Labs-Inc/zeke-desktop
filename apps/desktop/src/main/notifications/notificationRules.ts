@@ -1,6 +1,6 @@
 import type { ChannelView, LiveMentionNotice, MessageMentions, UnreadView } from "@zeke/shared";
 import { spacedChannelName } from "@zeke/shared/channelNames";
-import { plainMentionText } from "@zeke/shared/mentionClaims";
+import { plainMessageText } from "@zeke/shared/mentionClaims";
 import {
   type ChannelNotify,
   defaultChannelNotify,
@@ -356,9 +356,11 @@ const hiddenBodyOf = (facts: ContentFacts) => {
 
 /**
  * The notification of a message: "Grace in # design" (a direct message:
- * "Grace"), the workspace's name below it, and the text, plain, with each
- * mention written as people read it ("@Ada", "@channel", "@here"; a person
- * the message does not name, "@unknown", as the window shows it), cut to
+ * "Grace"), the workspace's name below it, and the text, plain: its
+ * formatting markers left out (`plainMessageText`: `**bold**` is `bold`, a
+ * link its label, a list item `• item`), and each mention written as
+ * people read it ("@Ada", "@channel", "@here"; a person the message does
+ * not name, "@unknown", as the window shows it), cut to
  * {@link bodyMaxLength}. With "Show the message" off, the text is never
  * read: the body says only "Mentioned you" for a mention, "Sent you a
  * message" for a direct message, and "New message" for anything else (a
@@ -379,7 +381,7 @@ export const notificationContent = (facts: ContentFacts): NotificationContent =>
     };
   }
   const people = facts.mentions?.people ?? [];
-  const text = plainMentionText(
+  const text = plainMessageText(
     facts.text,
     (userId) => people.find((person) => person.userId === userId)?.name,
   );

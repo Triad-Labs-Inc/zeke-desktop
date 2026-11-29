@@ -19,6 +19,7 @@ import {
   joinChannels,
   liveChannels,
   macOptionsChannels,
+  composerChoicesChannels,
   membersChannels,
   messagesChannels,
   notificationSettingsChannels,
@@ -60,6 +61,7 @@ import {
 } from "./appWindows.ts";
 import { makeHealthReport } from "./healthReport.ts";
 import { startMacOptions } from "./macOptions/electronServices.ts";
+import { startComposerChoices } from "./composer/electronServices.ts";
 import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
 import { Join } from "./invites/Join.ts";
@@ -415,6 +417,14 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       },
     );
     answerWindowCalls(macOptionsChannels, Promise.resolve(macOptions.handlers));
+
+    // The message box's formatting row and recent emoji, at the root of the
+    // user-data folder like the theme: they belong to the computer.
+    const composerChoices = yield* startComposerChoices(
+      appPageUrl(),
+      path.join(userData, "composer.json"),
+    );
+    answerWindowCalls(composerChoicesChannels, Promise.resolve(composerChoices));
 
     // A window that hid has not closed, so this runs only after a real
     // close. Registered before the first window opens: without a listener

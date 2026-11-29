@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { mentionClaimsOf, mentionsNothing, plainMentionText } from "../src/mentionClaims.ts";
+import {
+  mentionClaimsOf,
+  mentionsNothing,
+  plainMentionText,
+  plainMessageText,
+} from "../src/mentionClaims.ts";
 import { countedMentions } from "../src/messageMarkdown.ts";
 
 /** Where a token counts: the one rule the server, the text box and the window share. */
@@ -37,6 +42,17 @@ describe("mentionClaimsOf", () => {
     );
   });
 
+  it("claims tokens in quotes, lists and strikethrough, as it did when those were plain text", () => {
+    assert.deepStrictEqual(mentionClaimsOf("> <@q>\n- <@b>\n1. <!here>\n~<@s>~ ~~<!channel>~~"), {
+      userIds: ["q", "b", "s"],
+      channel: true,
+      here: true,
+    });
+    for (const text of ["> `<@x>`", "- \\<@x>", "1. [<@x>](javascript:alert(1))"]) {
+      assert.isTrue(mentionsNothing(mentionClaimsOf(text)), text);
+    }
+  });
+
   it("says where each counted token is, line breaks read as \\n", () => {
     assert.deepStrictEqual(countedMentions("a\r\n<!here> `<@x>`"), [
       { token: { kind: "here" }, start: 2, end: 9 },
@@ -51,5 +67,31 @@ describe("plainMentionText", () => {
       plainMentionText("<@a> <@z> <!channel> <!here> `<@a>` <@ab", (id) => names.get(id)),
       "@Ada @unknown @channel @here `<@a>` ",
     );
+  });
+});
+
+describe("plainMessageText", () => {
+  const names = new Map([["a", "Ada"]]);
+  const plain = (text: string) => plainMessageText(text, (id) => names.get(id));
+
+  it("leaves the markers out and keeps what they mark", () => {
+    assert.strictEqual(
+      plain("**bold** *it* _it_ ~gone~ `code` [label](https://zeke.example)"),
+      "bold it it gone code label",
+    );
+    assert.strictEqual(plain("```\n**not bold**\n```"), "**not bold**");
+    assert.strictEqual(plain("> one\n> two"), "one\ntwo");
+    assert.strictEqual(plain("- a\n- b"), "• a\n• b");
+    assert.strictEqual(plain("3. c\n9. d"), "3. c\n4. d");
+    assert.strictEqual(plain("intro\n- a\noutro"), "intro\n• a\noutro");
+  });
+
+  it("writes mentions as words, and leaves what is not formatting as typed", () => {
+    assert.strictEqual(plain("<@a> <@z> **<!channel>** <!here>"), "@Ada @unknown @channel @here");
+    assert.strictEqual(
+      plain("<b>hi</b> [x](javascript:alert(1)) `<@a>`"),
+      "<b>hi</b> [x](javascript:alert(1)) <@a>",
+    );
+    assert.strictEqual(plain("\\*not italic\\*"), "*not italic*");
   });
 });

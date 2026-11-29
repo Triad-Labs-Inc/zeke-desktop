@@ -82,6 +82,10 @@ const hostileTexts: { text: string; shows: string[] }[] = [
   { text: "```html\n<script>alert(1)</script>\n```", shows: ["<script>alert(1)</script>"] },
   { text: "`<img src=x onerror=alert(1)>`", shows: ["<img src=x onerror=alert(1)>"] },
   { text: '**<b style="color:red">x</b>**', shows: ['<b style="color:red">x</b>'] },
+  { text: "- <script>alert(1)</script>\n- ok", shows: ["<script>alert(1)</script>", "ok"] },
+  { text: "> <img src=x onerror=alert(1)>", shows: ["<img src=x onerror=alert(1)>"] },
+  { text: "1. [x](javascript:alert(1))", shows: ["[x](javascript:alert(1))"] },
+  { text: '~<a href="javascript:alert(1)">x</a>~', shows: ['<a href="javascript:alert(1)">x</a>'] },
 ];
 
 /** For a link's `onOpenLink` in tests that do not click it. */
@@ -150,6 +154,44 @@ describe("MessageText", () => {
     expect(container.querySelector("p > code")?.textContent).toBe("code");
     expect(container.querySelector("pre > code")?.textContent).toBe("block");
     expect(container.querySelector("p")?.textContent).toBe("bold italic code\nnext line");
+  });
+
+  it("renders strikethrough, quotes and lists without their markers", () => {
+    const { container } = render(
+      <MessageText
+        text={"~gone~\n> said **this**\n> and that\n- one\n- two\n4. four\n5. five"}
+        onOpenLink={ignoreLink}
+      />,
+    );
+    expect(container.querySelector("s")?.textContent).toBe("gone");
+    expect(container.querySelector("blockquote")?.textContent).toBe("said this\nand that");
+    expect(container.querySelector("blockquote strong")?.textContent).toBe("this");
+    expect([...container.querySelectorAll("ul > li")].map((item) => item.textContent)).toEqual([
+      "one",
+      "two",
+    ]);
+    const numbered = container.querySelector("ol");
+    expect(numbered?.getAttribute("start")).toBe("4");
+    expect([...container.querySelectorAll("ol > li")].map((item) => item.textContent)).toEqual([
+      "four",
+      "five",
+    ]);
+    expect(container.textContent).not.toContain("> ");
+  });
+
+  it("shows a link's real address on hover in a list and a quote too", () => {
+    render(
+      <MessageText
+        text={
+          "- [https://accounts.google.com](https://evil.example/a)\n> [ok](https://zeke.example)"
+        }
+        onOpenLink={ignoreLink}
+      />,
+    );
+    expect(screen.getByRole("link", { name: "https://accounts.google.com" }).title).toBe(
+      "https://evil.example/a",
+    );
+    expect(screen.getByRole("link", { name: "ok" }).title).toBe("https://zeke.example/");
   });
 
   it("renders a link that is never followed, with no target and no referrer", () => {
