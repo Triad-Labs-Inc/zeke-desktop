@@ -2,7 +2,6 @@ import type { AccountsViewEncoded, ThemeChoice } from "@zeke/shared";
 import { MonitorIcon, MoonIcon, SunIcon, UsersIcon } from "lucide-react";
 import { messagesCount } from "@zeke/shared/unsentMessages";
 import { useId, useRef, useState } from "react";
-import { initialOf } from "../lib/initials.ts";
 import { roleName } from "../lib/roles.ts";
 import {
   uncheckedUnsentWarning,
@@ -17,6 +16,7 @@ import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { MessagesNotSentButton } from "./messages-not-sent.tsx";
 import { Notice } from "./notice.tsx";
+import { InitialAvatar } from "./person-avatar.tsx";
 import { NotRememberedNote, PendingSignIn } from "./sign-in.tsx";
 import {
   AlertDialog,
@@ -168,7 +168,7 @@ export function AccountMenu({
             {shown === undefined ? (
               <UsersIcon aria-hidden="true" />
             ) : (
-              <AccountInitial name={shown.name} />
+              <InitialAvatar userId={shown.id} name={shown.name} size="sm" />
             )}
           </TooltipTrigger>
           <TooltipContent side="right">Account menu</TooltipContent>
@@ -182,7 +182,7 @@ export function AccountMenu({
         >
           {shown === undefined ? null : (
             <div className="flex items-center gap-2.5 px-2 pt-1.5 pb-1">
-              <AccountInitial name={shown.name} />
+              <InitialAvatar userId={shown.id} name={shown.name} size="sm" />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm/5 font-semibold">{shown.name}</p>
                 {workspace === undefined ? null : (
@@ -258,18 +258,6 @@ export function AccountMenu({
         )}
       </AlertDialog>
     </>
-  );
-}
-
-/** A person's initial in a circle, on the menu's button and at the top of the menu. */
-function AccountInitial({ name }: { name: string }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-[13px]/none font-medium text-muted-foreground"
-    >
-      {initialOf(name)}
-    </span>
   );
 }
 

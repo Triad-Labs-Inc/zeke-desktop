@@ -938,6 +938,22 @@ const makeChannels = Effect.gen(function* () {
       yield* reloadPeople(channelId);
     });
 
+  const loadPeopleQuietly = (accountId: string, workspaceId: string, channelId: string) =>
+    Effect.gen(function* () {
+      // Unlike `loadPeople`, it neither clears the notice nor sets one when
+      // the account cannot call: the channel header asks for the people
+      // whenever a channel comes on screen, which must not hide a notice
+      // about the channel the person was on before.
+      if (!isOnScreen(yield* Ref.get(state), accountId, workspaceId)) {
+        return;
+      }
+      const lookup = yield* findSession(accounts, accountId);
+      if (!lookup.found) {
+        return;
+      }
+      yield* reloadPeople(channelId);
+    });
+
   const addPerson = (accountId: string, workspaceId: string, channelId: string, userId: string) =>
     channelAction(
       workspaceId,
@@ -1241,6 +1257,7 @@ const makeChannels = Effect.gen(function* () {
     join,
     leave,
     loadPeople,
+    loadPeopleQuietly,
     addPerson,
     removePerson,
     startConversation,
@@ -1382,6 +1399,16 @@ export class Channels extends Context.Service<
     leave(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /** Loads the people of a channel. */
     loadPeople(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
+    /**
+     * Loads the people of a channel without touching the notice, for the
+     * channel header's avatars. A failure shows only as the people's
+     * status, except a channel or workspace found gone, as for any load.
+     */
+    loadPeopleQuietly(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+    ): Effect.Effect<void>;
     addPerson(
       accountId: string,
       workspaceId: string,

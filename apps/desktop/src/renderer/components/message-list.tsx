@@ -156,6 +156,7 @@ function MessageList({
     () => unsentRepliesByThread(view.unsentReplies),
     [view.unsentReplies],
   );
+  const openThreadId = view.thread?.parentMessageId ?? null;
   const threadOf = useCallback(
     (message: MessageViewEncoded): RowThread => {
       if (message.reply !== null) {
@@ -175,9 +176,10 @@ function MessageList({
         lastReplyAt: message.thread?.lastReplyAt ?? null,
         unsentWaiting: unsent?.waiting ?? 0,
         unsentNotSent: unsent?.notSent ?? 0,
+        threadIsOpen: message.id === openThreadId,
       };
     },
-    [unsentReplies],
+    [unsentReplies, openThreadId],
   );
 
   return (
@@ -207,6 +209,7 @@ function MessageList({
             onOpenThread={actions.openThread}
           />
           <UnsentRows
+            viewerId={entry.accountId}
             rows={view.unsent}
             marksReplies
             onRetry={actions.retryUnsent}

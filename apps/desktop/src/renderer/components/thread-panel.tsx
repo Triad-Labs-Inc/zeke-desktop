@@ -106,9 +106,11 @@ export function ThreadPanel({
     <aside
       aria-labelledby={titleId}
       onKeyDown={onKeyDown}
-      // A fixed width, but never more than 45% of the page, so the main
-      // list keeps the rest at a narrow window.
-      className="flex w-[min(400px,45%)] shrink-0 flex-col border-l bg-background"
+      // 400 pixels wide, which the window's minimum width leaves room for
+      // (`createWindow`). It shrinks only when the window is narrower
+      // still (macOS split view can ignore the minimum): the main list
+      // keeps its own minimum of 360 (`channel-page.tsx`).
+      className="flex w-[400px] min-w-0 shrink flex-col border-l bg-background"
     >
       <header className="flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4">
         <h2
@@ -260,6 +262,7 @@ function ThreadStatus({
       {unsent.rows.length === 0 ? null : (
         <ol aria-label="Replies" className="pb-4">
           <UnsentRows
+            viewerId={unsent.entry.accountId}
             rows={unsent.rows}
             marksReplies={false}
             onRetry={actions.retryUnsent}
@@ -358,6 +361,7 @@ function ThreadReplies({
             onOpenThread={actions.openThread}
           />
           <UnsentRows
+            viewerId={entry.accountId}
             rows={thread.unsent}
             marksReplies={false}
             onRetry={actions.retryUnsent}

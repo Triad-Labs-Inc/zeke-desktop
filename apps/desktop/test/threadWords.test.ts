@@ -65,11 +65,17 @@ describe("the line under a message with replies", () => {
         { replyCount: 1, lastReplyAt: "2026-11-25T11:14:00.000Z", waiting: 0, notSent: 0 },
         now,
       ),
-    ).toEqual({ replies: "1 reply · Last reply 11:14", waiting: null, notSent: null });
+    ).toEqual({
+      replies: "1 reply",
+      lastReply: "Last reply 11:14",
+      waiting: null,
+      notSent: null,
+    });
     expect(
       threadLineWords({ replyCount: 0, lastReplyAt: null, waiting: 2, notSent: 1 }, now),
     ).toEqual({
       replies: null,
+      lastReply: null,
       waiting: "2 replies waiting to send",
       notSent: "1 reply not sent",
     });

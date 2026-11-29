@@ -9,7 +9,8 @@ import {
   canPostInConversation,
   canRenameChannel,
 } from "@zeke/shared/workspacePermissions";
-import { type ReactNode, useRef, useState } from "react";
+import { EllipsisIcon } from "lucide-react";
+import { type ReactNode, type Ref, useImperativeHandle, useRef, useState } from "react";
 import {
   type ChannelEntry,
   type ChannelsController,
@@ -33,7 +34,7 @@ import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { ChannelPeopleButton } from "./channel-people.tsx";
 import { BrowseChannelsButton } from "./channel-browse.tsx";
-import { ChannelLabel, RenameChannelButton } from "./channels.tsx";
+import { ChannelLabel, type DialogOpener, RenameChannelDialog } from "./channels.tsx";
 import {
   AddConversationPeopleButton,
   ConversationHeading,
@@ -52,13 +53,20 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /**
- * The selected channel's page: a header with its name, its people, and
- * Rename and Leave channel for those who may; then its messages
+ * The selected channel's page: a header with its name, its people, and a
+ * "Channel actions" menu with Rename and Leave channel for those who may;
+ * then its messages
  * (`message-list.tsx`) and, for someone in the channel, the text box
  * (`message-composer.tsx`), with who is typing under it. Someone reading a
  * public channel they have not joined gets "Join to post" in place of the
@@ -75,8 +83,8 @@ import { Button } from "./ui/button.tsx";
  * Buttons are chosen with `workspacePermissions.ts`, the person's role in
  * the workspace and the channel's own fields being the inputs; the server
  * decides, and a refusal comes back as the channels notice. When Rename or
- * Leave's dialog closes after its button has gone (the person left, or the
- * channel moved on), the page's heading takes focus.
+ * Leave's dialog closes after the menu's button has gone (the person left,
+ * or the channel moved on), the page's heading takes focus.
  *
  * A conversation (direct messages) is shown on the same page: its heading
  * is its people's names (with the other person's presence dot in a
@@ -192,15 +200,10 @@ export function ChannelPage({
             pages={pages}
           />
         )}
-        <RenameChannelButton
+        <ChannelActions
           entry={entry}
-          channel={renamable}
-          channels={channels}
-          focusWhenGone={focusHeading}
-        />
-        <LeaveChannelButton
-          entry={entry}
-          channel={leavable}
+          renamable={renamable}
+          leavable={leavable}
           channels={channels}
           messages={messages}
           focusWhenGone={focusHeading}
@@ -225,7 +228,10 @@ export function ChannelPage({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1">
-          <div className="flex min-w-0 flex-1 flex-col">
+          {/* At least 360 wide, so an open thread's panel shrinks before the
+              list does when the window is narrower than its minimum
+              (`createWindow`; macOS split view can ignore it). */}
+          <div className="flex min-w-[360px] flex-1 flex-col">
             {/* A list that could not load still shows its channels, and says so
                 in the sidebar; the messages say for themselves if they may be
                 out of date, so nothing here stands in front of them. */}
@@ -443,24 +449,109 @@ function CouldNotLoad({ channels }: { channels: ChannelsController }) {
 }
 
 /**
- * Leave channel and its confirmation, for a channel the person may leave;
- * the page passes no `channel` otherwise, as for `RenameChannelButton`.
- * The question names the channel it was opened for. After leaving, the
- * selection moves on, usually to "general", which nobody leaves, so the
- * button goes and focus moves to `focusWhenGone`.
+ * The header's "Channel actions" button and its menu: Rename and Leave
+ * channel, each only when the page passes its channel (`renamable`,
+ * `leavable`), and no button at all when neither applies. Each item opens
+ * its dialog, which is rendered here, outside the menu, so it stays open
+ * once the menu closes. Closing a dialog gives focus back to the button,
+ * or to `focusWhenGone` when the button has gone meanwhile.
  */
-function LeaveChannelButton({
+function ChannelActions({
   entry,
-  channel,
+  renamable,
+  leavable,
   channels,
   messages,
   focusWhenGone,
 }: {
   entry: AccountWorkspace;
-  channel: ChannelEntry | undefined;
+  renamable: ChannelEntry | undefined;
+  leavable: ChannelEntry | undefined;
   channels: ChannelsController;
   messages: MessagesController;
   focusWhenGone: () => HTMLElement | null;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const rename = useRef<DialogOpener>(null);
+  const leave = useRef<DialogOpener>(null);
+  const focusAfterDialog = () => (trigger.current?.isConnected ? trigger.current : focusWhenGone());
+
+  return (
+    <>
+      {renamable === undefined && leavable === undefined ? null : (
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      ref={trigger}
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Channel actions"
+                    />
+                  }
+                />
+              }
+            >
+              <EllipsisIcon aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Channel actions</TooltipContent>
+          </Tooltip>
+          <DropdownMenuContent>
+            {renamable === undefined ? null : (
+              <DropdownMenuItem onSelect={() => rename.current?.open()}>Rename</DropdownMenuItem>
+            )}
+            {leavable === undefined ? null : (
+              <DropdownMenuItem onSelect={() => leave.current?.open()}>
+                Leave channel
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+      <RenameChannelDialog
+        ref={rename}
+        entry={entry}
+        channel={renamable}
+        channels={channels}
+        finalFocus={focusAfterDialog}
+      />
+      <LeaveChannelDialog
+        ref={leave}
+        entry={entry}
+        channel={leavable}
+        channels={channels}
+        messages={messages}
+        finalFocus={focusAfterDialog}
+      />
+    </>
+  );
+}
+
+/**
+ * Leave channel's confirmation, opened from the "Channel actions" menu
+ * through `ref`, for a channel the person may leave; the page passes no
+ * `channel` otherwise, as for `RenameChannelDialog`. The question names
+ * the channel it was opened for. After leaving, the selection moves on,
+ * usually to "general", which nobody leaves, so the menu's button may go;
+ * closing puts focus on `finalFocus`.
+ */
+function LeaveChannelDialog({
+  ref,
+  entry,
+  channel,
+  channels,
+  messages,
+  finalFocus,
+}: {
+  ref: Ref<DialogOpener>;
+  entry: AccountWorkspace;
+  channel: ChannelEntry | undefined;
+  channels: ChannelsController;
+  messages: MessagesController;
+  finalFocus: () => HTMLElement | null;
 }) {
   const [open, setOpen] = useState(false);
   const [target, setTarget] = useState<ChannelEntry | undefined>(undefined);
@@ -486,12 +577,11 @@ function LeaveChannelButton({
     setOpen(true);
   };
 
+  useImperativeHandle(ref, () => ({ open: () => changeOpen(true) }));
+
   return (
     <AlertDialog open={open} onOpenChange={changeOpen}>
-      {channel === undefined ? null : (
-        <AlertDialogTrigger render={<Button variant="ghost" />}>Leave channel</AlertDialogTrigger>
-      )}
-      <AlertDialogContent finalFocus={channel === undefined ? focusWhenGone : "trigger"}>
+      <AlertDialogContent finalFocus={finalFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>Leave #{target?.name}?</AlertDialogTitle>
           <AlertDialogDescription>

@@ -1,7 +1,16 @@
 import type { ChannelVisibility } from "@zeke/shared";
 import { channelNameMaxLength, channelNameRule, isChannelName } from "@zeke/shared/channelNames";
 import { LockIcon, PlusIcon } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import { type ChannelEntry, type ChannelsController, toChannelName } from "../lib/useChannels.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { cn } from "../lib/utils.ts";
@@ -138,7 +147,7 @@ export function HeadingIconTrigger({ label, children }: { label: string; childre
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-6 shrink-0 text-muted-foreground hover:bg-sidebar-accent [&_svg]:size-3.5"
+                className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
                 aria-label={label}
               />
             }
@@ -274,25 +283,33 @@ export function CreateChannelButton({
   );
 }
 
+/** What a dialog with no trigger of its own offers whoever opens it, such as a menu item. */
+export interface DialogOpener {
+  open: () => void;
+}
+
 /**
- * The channel page's Rename button and its dialog, for those who may
- * rename the channel; the page passes no `channel` otherwise. It renames
- * the channel it was opened for even if the selection moves while it is
- * open, and an open dialog stays open, with its problem, until the person
- * closes it. Closing it then puts focus on `focusWhenGone` if the button
- * is no longer there. Render it even without a `channel`, so React keeps
- * its state.
+ * The Rename dialog, opened from the channel page's "Channel actions"
+ * menu through `ref` (`opener.current?.open()`), for those who may rename
+ * the channel; the page passes no `channel` otherwise, and opening does
+ * nothing then. It renames the channel it was opened for even if the
+ * selection moves while it is open, and an open dialog stays open, with
+ * its problem, until the person closes it. Closing it puts focus on
+ * `finalFocus`. Render it even without a `channel`, so React keeps its
+ * state.
  */
-export function RenameChannelButton({
+export function RenameChannelDialog({
+  ref,
   entry,
   channel,
   channels,
-  focusWhenGone,
+  finalFocus,
 }: {
+  ref: Ref<DialogOpener>;
   entry: AccountWorkspace;
   channel: ChannelEntry | undefined;
   channels: ChannelsController;
-  focusWhenGone: () => HTMLElement | null;
+  finalFocus: () => HTMLElement | null;
 }) {
   const [open, setOpen] = useState(false);
   // The channel the dialog was opened for, with its name at that moment.
@@ -321,6 +338,8 @@ export function RenameChannelButton({
     setOpen(true);
   };
 
+  useImperativeHandle(ref, () => ({ open: () => changeOpen(true) }));
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (target === undefined || pending || name === "") {
@@ -347,13 +366,7 @@ export function RenameChannelButton({
 
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
-      {channel === undefined ? null : (
-        <DialogTrigger render={<Button variant="ghost" />}>Rename</DialogTrigger>
-      )}
-      <DialogContent
-        className="sm:max-w-md"
-        finalFocus={channel === undefined ? focusWhenGone : "trigger"}
-      >
+      <DialogContent className="sm:max-w-md" finalFocus={finalFocus}>
         <DialogHeader>
           <DialogTitle>Rename channel</DialogTitle>
           <DialogDescription className="wrap-anywhere">

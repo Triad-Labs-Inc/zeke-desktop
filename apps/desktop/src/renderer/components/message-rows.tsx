@@ -6,12 +6,12 @@ import type {
 import { MessageSquareIcon } from "lucide-react";
 import { memo, type ReactNode, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
-import { initials } from "../lib/initials.ts";
 import { formatTime, layoutMessages } from "../lib/messageGroups.ts";
 import { threadExcerpt, threadLineWords, withExcerpt } from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
 import { MessageText } from "./message-text.tsx";
+import { InitialAvatar } from "./person-avatar.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -45,6 +45,11 @@ export interface RowThread {
   /** The person's replies there waiting to send, and not sent. */
   readonly unsentWaiting: number;
   readonly unsentNotSent: number;
+  /**
+   * The message's own thread is the one open in the panel: its row is
+   * tinted. Never for a reply shown in the main list.
+   */
+  readonly threadIsOpen: boolean;
 }
 
 type UnsentMessageEncoded = ChannelMessagesViewEncoded["unsent"][number];
@@ -57,6 +62,7 @@ export const noThread: RowThread = {
   lastReplyAt: null,
   unsentWaiting: 0,
   unsentNotSent: 0,
+  threadIsOpen: false,
 };
 
 /** The panel's rows: none offers a thread. */
@@ -89,6 +95,7 @@ export function MessageRows({
       <MessageRow
         key={message.id}
         text={message.text}
+        authorId={message.author?.userId ?? null}
         authorName={message.author?.name ?? null}
         sentAt={message.sentAt}
         startsGroup={startsGroup}
@@ -122,6 +129,7 @@ export function MessageRows({
  */
 export function UnsentRows({
   rows,
+  viewerId,
   marksReplies,
   onRetry,
   onDelete,
@@ -129,6 +137,8 @@ export function UnsentRows({
   onOpenThread,
 }: {
   rows: ReadonlyArray<UnsentMessageEncoded>;
+  /** The person's user id: they wrote every one of these. */
+  viewerId: string;
   marksReplies: boolean;
   onRetry: (clientMessageId: string) => Promise<unknown>;
   onDelete: (clientMessageId: string) => Promise<unknown>;
@@ -140,6 +150,7 @@ export function UnsentRows({
       key={row.clientMessageId}
       clientMessageId={row.clientMessageId}
       text={row.text}
+      authorId={viewerId}
       authorName={row.authorName}
       status={row.status}
       problem={row.problem}
@@ -254,18 +265,6 @@ function DayHeading({ label }: { label: string }) {
   );
 }
 
-/** The circle with a person's initials at the start of a group. */
-function Avatar({ name }: { name: string | null }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-[13px]/none font-semibold"
-    >
-      {name === null ? "?" : initials(name)}
-    </span>
-  );
-}
-
 /**
  * One message. Its props are the plain values it draws, never the message
  * object, and `memo` compares them, so a push from the main process (fresh
@@ -278,6 +277,9 @@ function Avatar({ name }: { name: string | null }) {
  * to a thread" mark above its text, and a message with replies (or the
  * person's unsent replies) the line under it. Each opens the thread.
  *
+ * With `threadIsOpen`, the message (not the day above it) sits on a band
+ * of `--thread-tint` the width of the list.
+ *
  * `content-visibility: auto` lets Chromium skip the row while it is off
  * screen. Until it has been drawn once, it counts as the estimated height
  * in `contain-intrinsic-size` (one line of text, a group's first message,
@@ -287,6 +289,7 @@ function Avatar({ name }: { name: string | null }) {
  */
 const MessageRow = memo(function MessageRow({
   text,
+  authorId,
   authorName,
   sentAt,
   startsGroup,
@@ -299,8 +302,11 @@ const MessageRow = memo(function MessageRow({
   lastReplyAt,
   unsentWaiting,
   unsentNotSent,
+  threadIsOpen,
 }: RowThread & {
   text: string;
+  /** `null`, as the name, for an account that no longer exists. */
+  authorId: string | null;
   /** `null` for an account that no longer exists. */
   authorName: string | null;
   sentAt: string;
@@ -318,11 +324,25 @@ const MessageRow = memo(function MessageRow({
         ? "[contain-intrinsic-size:auto_64px]"
         : "[contain-intrinsic-size:auto_22px]";
   return (
-    <li className={cn("group px-6 [content-visibility:auto]", estimatedHeight)}>
+    <li
+      // For tests: the band is the only sign on screen.
+      data-thread-open={threadIsOpen ? "true" : undefined}
+      className={cn("group px-6 [content-visibility:auto]", estimatedHeight)}
+    >
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
-      <div className={cn("relative flex gap-3", startsGroup && "pt-5")}>
+      {/* The band of a message whose thread is open reaches over the row's
+          padding, edge to edge, and leaves the day above out. It has 6
+          pixels of its own above and below the message; a group's gap
+          stays outside it, the same 20 pixels in all. */}
+      <div
+        className={cn(
+          "relative flex gap-3",
+          startsGroup && (threadIsOpen ? "mt-3.5" : "pt-5"),
+          threadIsOpen && "-mx-6 bg-thread-tint px-6 py-1.5",
+        )}
+      >
         {startsGroup ? (
-          <Avatar name={authorName} />
+          <InitialAvatar userId={authorId} name={authorName} />
         ) : (
           <>
             {/* Not shown, so a screen reader reads who wrote each message. */}
@@ -381,7 +401,11 @@ const MessageRow = memo(function MessageRow({
         {openThreadId === null ? null : (
           <Button
             variant="outline"
-            className="absolute top-0 right-0 gap-1 px-2 py-px text-xs/[18px] opacity-0 shadow-xs group-focus-within:opacity-100 group-hover:opacity-100"
+            className={cn(
+              "absolute top-0 right-0 gap-1 px-2 py-px text-xs/[18px] opacity-0 shadow-xs group-focus-within:opacity-100 group-hover:opacity-100",
+              // Inside the band's padding, where it sits on other rows.
+              threadIsOpen && "top-1.5 right-6",
+            )}
             onClick={() => onOpenThread(openThreadId)}
           >
             <MessageSquareIcon aria-hidden="true" className="size-3.5" />
@@ -394,11 +418,11 @@ const MessageRow = memo(function MessageRow({
 });
 
 /**
- * The line under a message with replies: "3 replies · Last reply 14:05",
- * and the person's replies there that the server has not saved yet ("1
- * reply not sent"), so a reply not sent is never out of sight while its
- * message is on screen. A button that opens the thread; nothing when
- * there is nothing to say.
+ * The line under a message with replies: "3 replies", then a quieter
+ * "Last reply 14:05", and the person's replies there that the server has
+ * not saved yet ("1 reply not sent"), so a reply not sent is never out of
+ * sight while its message is on screen. A button that opens the thread;
+ * nothing when there is nothing to say. Narrow, it wraps between parts.
  */
 function ThreadLine({
   parentMessageId,
@@ -420,27 +444,39 @@ function ThreadLine({
     return null;
   }
   const parts = [
-    { key: "replies", text: words.replies, className: undefined },
-    { key: "waiting", text: words.waiting, className: "text-muted-foreground" },
-    { key: "not-sent", text: words.notSent, className: "text-destructive" },
+    { key: "replies", text: words.replies, className: "text-[13px]/[18px] text-foreground" },
+    {
+      key: "last-reply",
+      text: words.lastReply,
+      className: "text-xs/[18px] font-normal text-muted-foreground",
+    },
+    {
+      key: "waiting",
+      text: words.waiting,
+      className: "text-xs/[18px] font-normal text-muted-foreground",
+    },
+    {
+      key: "not-sent",
+      text: words.notSent,
+      className: "text-xs/[18px] font-normal text-destructive",
+    },
   ].filter((part) => part.text !== null);
   return (
-    <div className="pt-0.5">
+    // 6 pixels under the message's text.
+    <div className="pt-1.5">
       <Button
         variant="link"
-        // The parts are coloured apart; the name reads them as one line.
+        // The parts are set apart by space on screen; the name reads them
+        // as one line.
         aria-label={parts.map((part) => part.text).join(" · ")}
-        className="h-auto max-w-full justify-start px-0 py-0.5 text-xs/[18px] whitespace-normal"
+        className="h-auto max-w-full flex-wrap items-baseline justify-start gap-0 gap-x-2 p-0 text-left whitespace-normal"
         onClick={() => onOpenThread(parentMessageId)}
       >
-        <span className="text-left">
-          {parts.map((part, index) => (
-            <span key={part.key}>
-              {index === 0 ? null : " · "}
-              <span className={part.className}>{part.text}</span>
-            </span>
-          ))}
-        </span>
+        {parts.map((part) => (
+          <span key={part.key} className={part.className}>
+            {part.text}
+          </span>
+        ))}
       </Button>
     </div>
   );
@@ -510,6 +546,29 @@ const HistoryLine = memo(function HistoryLine({
   );
 });
 
+/**
+ * How an unsent message's text looks. One waiting or being sent starts at
+ * full strength and dims only once its row has been on screen for a second,
+ * by a CSS animation (`--animate-unsent-dim` in styles.css), so a quick
+ * send never flickers. Both statuses share the one class on purpose: a new
+ * message is `waiting` for an instant before it is `sending`, and one that
+ * waits offline turns to `sending` and back at every try, and a class that
+ * changed with the status would start the animation again each time. One
+ * not sent is at full strength, with its reason under it.
+ */
+const textLook = {
+  waiting: "animate-unsent-dim",
+  sending: "animate-unsent-dim",
+  "not-sent": undefined,
+} as const;
+
+/**
+ * The status line of a message waiting or being sent appears with the
+ * dimming, a second after its row does. Its line is always in the layout
+ * and the accessibility tree, so nothing moves when it appears.
+ */
+const lateLabel = "opacity-0 animate-unsent-label";
+
 /** What an unsent message's row says about it. */
 const unsentStatusLabels = {
   waiting: "Waiting to send",
@@ -534,6 +593,7 @@ const unsentStatusLabels = {
 const UnsentRow = memo(function UnsentRow({
   clientMessageId,
   text,
+  authorId,
   authorName,
   status,
   problem,
@@ -548,6 +608,7 @@ const UnsentRow = memo(function UnsentRow({
 }: {
   clientMessageId: string;
   text: string;
+  authorId: string;
   authorName: string;
   status: UnsentMessageEncoded["status"];
   problem: string | null;
@@ -564,10 +625,10 @@ const UnsentRow = memo(function UnsentRow({
   const textId = useId();
   const reasonId = useId();
   return (
-    <li className="px-6">
+    <li data-status={status} className="px-6">
       <div className={cn("flex gap-3", startsGroup && "pt-5")}>
         {startsGroup ? (
-          <Avatar name={authorName} />
+          <InitialAvatar userId={authorId} name={authorName} />
         ) : (
           <>
             <span className="sr-only">{authorName}</span>
@@ -587,7 +648,7 @@ const UnsentRow = memo(function UnsentRow({
               onOpenThread={onOpenThread}
             />
           )}
-          <div id={textId} className={cn(status !== "not-sent" && "opacity-70")}>
+          <div id={textId} className={textLook[status]}>
             <MessageText text={text} onOpenLink={onOpenLink} />
           </div>
           {status === "not-sent" ? (
@@ -630,7 +691,7 @@ const UnsentRow = memo(function UnsentRow({
               </Button>
             </div>
           ) : (
-            <p className="text-xs/[18px] text-muted-foreground">{label}</p>
+            <p className={cn("text-xs/[18px] text-muted-foreground", lateLabel)}>{label}</p>
           )}
         </div>
       </div>

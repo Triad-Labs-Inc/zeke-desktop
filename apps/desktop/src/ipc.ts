@@ -65,6 +65,7 @@ export const IpcChannel = {
   joinChannel: "channels:join",
   leaveChannel: "channels:leave",
   loadChannelPeople: "channels:load-people",
+  loadChannelPeopleQuietly: "channels:load-people-quietly",
   addToChannel: "channels:add-person",
   removeFromChannel: "channels:remove-person",
   startConversation: "channels:start-conversation",
@@ -172,6 +173,7 @@ export const channelsChannels = [
   IpcChannel.joinChannel,
   IpcChannel.leaveChannel,
   IpcChannel.loadChannelPeople,
+  IpcChannel.loadChannelPeopleQuietly,
   IpcChannel.addToChannel,
   IpcChannel.removeFromChannel,
   IpcChannel.startConversation,
@@ -385,6 +387,15 @@ export interface ZekeApi {
   ): Promise<ChannelsViewEncoded>;
   /** Loads a channel's people into `workspace.people`. */
   loadChannelPeople(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+  ): Promise<ChannelsViewEncoded>;
+  /**
+   * `loadChannelPeople` without clearing or setting the notice, for the
+   * channel header, which loads them whenever a channel comes on screen.
+   */
+  loadChannelPeopleQuietly(
     accountId: string,
     workspaceId: string,
     channelId: string,

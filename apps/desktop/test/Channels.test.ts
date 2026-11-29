@@ -578,6 +578,28 @@ describe("Channel actions", () => {
     }),
   );
 
+  it.effect("loads a channel's people quietly, keeping the notice on screen", () =>
+    Effect.gen(function* () {
+      const { world, engine, design } = adaWorld();
+      const view = yield* run(world, (channels) =>
+        Effect.gen(function* () {
+          yield* channels.loadPeople(ada.id, engine, design.id);
+          design.members.delete(grace.id);
+          // The refusal leaves a notice, which the quiet load must not clear.
+          yield* channels.removePerson(ada.id, engine, design.id, grace.id);
+          design.members.add(grace.id);
+          yield* channels.loadPeopleQuietly(ada.id, engine, design.id);
+          return yield* channels.view;
+        }),
+      );
+      assert.strictEqual(view.notice, notices.personGone);
+      assert.deepStrictEqual(peopleOf(view), [
+        ["Ada", "owner", true],
+        ["Grace", "member", false],
+      ]);
+    }),
+  );
+
   it.effect("repairs nothing in another workspace after a refused removal", () =>
     Effect.gen(function* () {
       const { world, engine, compilers, design } = adaWorld();

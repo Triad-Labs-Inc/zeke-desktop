@@ -243,8 +243,10 @@ export function MessageComposer({
           onCompositionEnd={() => {
             composing.current = false;
           }}
-          // About eight lines, then it scrolls.
-          className="max-h-[184px] min-h-8 border-0 bg-transparent px-0 py-[5px] focus-visible:ring-0 dark:bg-transparent"
+          // One line is 30 pixels with the padding, so the empty box is 46 high with its
+          // padding and border, like the bars that stand in its place
+          // (`channel-page.tsx`). Eight lines, then it scrolls.
+          className="max-h-[184px] min-h-[30px] border-0 bg-transparent px-0 py-1 focus-visible:ring-0 dark:bg-transparent"
         />
         <Button
           variant="ghost"

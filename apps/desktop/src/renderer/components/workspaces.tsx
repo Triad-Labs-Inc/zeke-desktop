@@ -266,7 +266,7 @@ export function RenameWorkspaceButton({
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="size-7 shrink-0 hover:bg-sidebar-accent"
+                    className="size-7 shrink-0"
                     aria-label="Rename workspace"
                   />
                 }

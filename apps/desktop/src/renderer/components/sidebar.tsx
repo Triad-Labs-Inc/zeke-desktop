@@ -15,9 +15,12 @@ import { ConversationLabel, NewMessageButton } from "./conversations.tsx";
 import { Button } from "./ui/button.tsx";
 import { RenameWorkspaceButton } from "./workspaces.tsx";
 
-/** The look of a page in the sidebar: Members, and each channel. */
+/**
+ * The look of a page in the sidebar: Members, and each channel. Hover is
+ * lighter than the page on screen, which keeps its own colour while hovered.
+ */
 const pageButtonClass = cn(
-  "flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-sidebar-foreground hover:bg-sidebar-accent",
+  "flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-sidebar-foreground hover:not-aria-[current=page]:bg-accent",
   "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
   "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium",
   "[&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
@@ -64,7 +67,7 @@ export function Sidebar({
         ) : (
           <h2
             title={selected.workspace.name}
-            className="min-w-0 flex-1 truncate font-display text-base/5 font-bold text-sidebar-foreground"
+            className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold text-sidebar-foreground"
           >
             {selected.workspace.name}
           </h2>

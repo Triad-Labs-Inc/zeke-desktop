@@ -9,14 +9,13 @@ import {
   otherOfOneToOne,
   othersIn,
 } from "../lib/conversations.ts";
-import { initialOf } from "../lib/initials.ts";
 import { type ChannelsController, channelsOf, peopleCount } from "../lib/useChannels.ts";
 import type { Presence } from "../lib/useLive.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { HeadingIconTrigger, useMounted } from "./channels.tsx";
 import { Notice } from "./notice.tsx";
-import { PresenceDot } from "./person-avatar.tsx";
+import { InitialAvatar, PresenceDot } from "./person-avatar.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -110,12 +109,12 @@ export function ConversationLabel({
   const other = otherOfOneToOne(conversation, viewerId);
   return (
     <>
-      <span
-        aria-hidden="true"
-        className="flex size-4 shrink-0 items-center justify-center rounded-full bg-muted text-[10px]/none font-medium text-muted-foreground"
-      >
-        {initialOf(other?.name ?? title)}
-      </span>
+      <InitialAvatar
+        // The notes are the viewer's own, so they get the viewer's tint.
+        userId={conversation.conversation.isNotes ? viewerId : (other?.userId ?? null)}
+        name={other?.name ?? title}
+        size="2xs"
+      />
       <span title={title} className="min-w-0 truncate">
         {title}
       </span>
