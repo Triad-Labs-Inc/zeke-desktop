@@ -19,6 +19,7 @@ import { screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { ZekeApi } from "../src/ipc.ts";
+import type { TitleBar } from "../src/titleBar.ts";
 
 /**
  * A stand-in for the preload's `window.zeke`, for window tests in jsdom.
@@ -34,7 +35,9 @@ import type { ZekeApi } from "../src/ipc.ts";
  * `pushMessages`; join calls with `join`, `answerJoin` and `pushJoin`; live
  * calls with `live` and `pushLive`; update calls with `updates`,
  * `answerUpdates` and `pushUpdates`; appearance calls with `appearance`
- * and `pushAppearance`, choosing the theme as the main process does. Each
+ * and `pushAppearance`, choosing the theme as the main process does; the
+ * window's frame with `titleBar` (native by default), `isFullScreen` (not
+ * full screen by default) and `pushFullScreen`. Each
  * call's arguments are recorded in order (`workspaceCalls`, `memberCalls`,
  * `channelCalls`, `messageCalls`, `joinCalls`, `liveCalls`, `updateCalls`,
  * `appearanceCalls`), as the window passed them; an optional
@@ -252,6 +255,9 @@ export function stubZeke(
     /** The updates view each call answers with; defaults to the current one. */
     answerUpdates?: Partial<Record<UpdatesCall, UpdatesViewEncoded>>;
     appearance?: AppearanceViewEncoded;
+    titleBar?: TitleBar;
+    /** Answers the ask whether the window is full screen; defaults to not. */
+    isFullScreen?: ZekeApi["isFullScreen"];
   } = {},
 ) {
   let current = options.view ?? emptyView;
@@ -343,6 +349,8 @@ export function stubZeke(
   let currentAppearance = options.appearance ?? systemAppearance;
   const appearanceListeners = new Set<(view: AppearanceViewEncoded) => void>();
   const appearanceCalls: Array<{ name: "setTheme"; theme: ThemeChoice }> = [];
+
+  const fullScreenListeners = new Set<(fullScreen: boolean) => void>();
 
   const respond = (name: AccountsCall, argument?: string) => {
     calls.push(argument === undefined ? { name } : { name, argument });
@@ -517,6 +525,12 @@ export function stubZeke(
       appearanceListeners.add(listener);
       return () => appearanceListeners.delete(listener);
     },
+    titleBar: options.titleBar ?? "native",
+    isFullScreen: options.isFullScreen ?? (() => Promise.resolve(false)),
+    onFullScreenChanged: (listener) => {
+      fullScreenListeners.add(listener);
+      return () => fullScreenListeners.delete(listener);
+    },
   };
   vi.stubGlobal("zeke", zeke);
 
@@ -566,6 +580,9 @@ export function stubZeke(
     pushAppearance(view: AppearanceViewEncoded) {
       currentAppearance = view;
       for (const listener of appearanceListeners) listener(view);
+    },
+    pushFullScreen(fullScreen: boolean) {
+      for (const listener of fullScreenListeners) listener(fullScreen);
     },
   };
 }

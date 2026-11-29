@@ -22,6 +22,22 @@ export const sendToAppWindows = (appPageUrl: string, channel: string, payload: u
   });
 
 /**
+ * Sends `payload` on `channel` to `window` alone, only while its main
+ * frame shows the app's own page, as `sendToAppWindows` does: for what
+ * belongs to one window, such as whether it is full screen.
+ */
+export const sendToAppWindow = (
+  window: BrowserWindow,
+  appPageUrl: string,
+  channel: string,
+  payload: unknown,
+) => {
+  if (isAppPage(window.webContents.mainFrame.url, appPageUrl)) {
+    window.webContents.send(channel, payload);
+  }
+};
+
+/**
  * What an IPC call says about its sender, for `isAppSender`: whether it
  * came from the main frame of one of the app's windows, and that frame's
  * address.

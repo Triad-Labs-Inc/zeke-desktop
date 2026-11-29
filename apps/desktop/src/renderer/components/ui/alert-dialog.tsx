@@ -39,7 +39,7 @@ function AlertDialogContent({ className, children, ...props }: AlertDialogConten
       <AlertDialogBackdropPrimitive className="fixed inset-0 z-50 bg-black/20 dark:bg-black/50" />
       <AlertDialogContentPrimitive
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-background p-6 text-foreground sm:max-w-md",
+          "window-no-drag fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-background p-6 text-foreground sm:max-w-md",
           className,
         )}
         {...props}

@@ -163,7 +163,7 @@ export function ChannelPage({
 
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-background">
-      <header className="flex h-12 shrink-0 items-center gap-1 border-b px-6">
+      <header className="window-drag flex h-12 shrink-0 items-center gap-1 border-b px-6">
         <h1
           ref={heading}
           tabIndex={-1}

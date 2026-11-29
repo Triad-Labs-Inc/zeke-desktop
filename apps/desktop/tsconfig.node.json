@@ -10,6 +10,7 @@
     "src/preload",
     "src/runner",
     "src/ipc.ts",
+    "src/titleBar.ts",
     "scripts/**/*.ts",
     "test/**/*.ts"
   ]
