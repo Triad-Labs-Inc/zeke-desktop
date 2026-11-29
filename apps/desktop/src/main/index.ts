@@ -11,6 +11,7 @@ import {
   liveChannels,
   membersChannels,
   messagesChannels,
+  updatesChannels,
   workspacesChannels,
 } from "../ipc.ts";
 import { Accounts, defaultPendingSignInLifetime } from "./accounts/Accounts.ts";
@@ -49,6 +50,7 @@ import { electronMessagesListener } from "./messages/electronServices.ts";
 import { Messages } from "./messages/Messages.ts";
 import { makeMessagesIpcHandlers, type MessagesIpcHandlers } from "./messages/messagesIpc.ts";
 import { ServerApi } from "./ServerApi.ts";
+import { startUpdates } from "./updates/electronServices.ts";
 import { electronWorkspacesListener } from "./workspaces/electronServices.ts";
 import { nodeSelectionFile } from "./workspaces/SelectionFile.ts";
 import { Workspaces } from "./workspaces/Workspaces.ts";
@@ -218,8 +220,14 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(liveChannels, liveHandlers.promise);
     answerWindowCalls(joinChannels, joinHandlers.promise);
 
+    // Apart from the services below, so it never waits for a Keychain prompt.
+    const updates = yield* startUpdates(build, appPageUrl());
+    answerWindowCalls(updatesChannels, Promise.resolve(updates.handlers));
+
     if (build === "installed" && process.platform === "darwin") {
-      Menu.setApplicationMenu(Menu.buildFromTemplate(installedAppMenu));
+      Menu.setApplicationMenu(
+        Menu.buildFromTemplate(installedAppMenu({ checkForUpdates: updates.checkFromMenu })),
+      );
     }
 
     yield* startRunner;
@@ -283,7 +291,8 @@ const main = Effect.gen(function* () {
 
   yield* Effect.promise(() => app.whenReady());
 
-  return yield* runApp(build, serverChoice, appLinks);
+  // The scope keeps what `runApp` starts, the updates among it, until the app quits.
+  return yield* Effect.scoped(runApp(build, serverChoice, appLinks));
 });
 
 Effect.runFork(

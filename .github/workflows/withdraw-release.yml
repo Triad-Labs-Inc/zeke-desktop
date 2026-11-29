@@ -1,0 +1,77 @@
+# Withdraws the newest Mac release: puts an earlier published version's copy
+# of the feed (`Zeke-<version>-mac.yml`, kept in the bucket when that
+# version was released) back as the feed every installed app reads, then
+# reads it back from the public address (scripts/release-withdraw.sh).
+# Started by hand only, from main, with the version to go back to; it
+# refuses a version that is not lower than the published one.
+#
+# What it does and does not do:
+#
+# - Apps on a version older than the withdrawn one stop being offered it,
+#   and the download page offers the earlier version again.
+# - Apps that already installed the withdrawn version stay on it: an app
+#   never installs an older version. They move on only when a higher
+#   version is released.
+# - Nothing is deleted: the withdrawn version's files stay in the bucket
+#   for ever, so its version number can never be released again.
+#
+# It uses the `release` environment for the bucket's write key. See
+# docs/operations/releases.md.
+name: Withdraw release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: >-
+          The earlier published version to offer again, such as 1.2.0. It
+          must be lower than the version published now.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# One release or withdrawal at a time (release.yml uses the same group),
+# and never cancel one halfway.
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+jobs:
+  withdraw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    steps:
+      - name: Refuse any ref but main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::A release is withdrawn only from main, not ${GITHUB_REF}."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads the pnpm version from `packageManager` in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Put the earlier version's feed back
+        env:
+          # Passed through the environment, never written into the script.
+          VERSION: ${{ inputs.version }}
+          # The bucket `apps/server/src/downloads/releasesBucket.ts`
+          # declares; that file is the source of truth for its name.
+          RELEASES_BUCKET: zeke-desktop-releases
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: apps/desktop/scripts/release-withdraw.sh "${VERSION}"

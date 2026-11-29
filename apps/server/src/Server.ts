@@ -6,6 +6,8 @@ import { authFromBetterAuth, makeBetterAuth } from "./betterAuth.ts";
 import { Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
+import { Downloads } from "./Downloads.ts";
+import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
 import { handleRequest } from "./handleRequest.ts";
 import { Invites } from "./Invites.ts";
 import { roomsFromNamespace } from "./live/cloudflareRooms.ts";
@@ -131,6 +133,15 @@ export default class Server extends Cloudflare.Worker<Server>()(
         ? servicesWithoutDatabase
         : yield* makeDatabaseServices(serverDatabase);
 
+    // The desktop app's downloads and update feed, from the releases bucket
+    // that only the Worker with the production database has
+    // (`downloads/releasesBucket.ts`). The kind comes from the same decision
+    // as the database, in both phases, so the plan and the running Worker
+    // always agree on whether the bucket is bound. Everywhere else the
+    // download routes are the plain 404.
+    const downloads =
+      serverDatabase.kind === "production" ? yield* connectReleaseDownloads : Downloads.unavailable;
+
     return {
       fetch: handleRequest.pipe(
         Effect.provideService(DatabaseHealth, databaseHealth),
@@ -143,7 +154,8 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(Messages, messages),
         Effect.provideService(RoutingNotes, routingNotes),
         Effect.provideService(Rooms, rooms),
+        Effect.provideService(Downloads, downloads),
       ),
     };
-  }).pipe(Effect.provide(Cloudflare.Hyperdrive.ConnectBinding)),
+  }).pipe(Effect.provide([Cloudflare.Hyperdrive.ConnectBinding, Cloudflare.R2.ReadBucketBinding])),
 ) {}

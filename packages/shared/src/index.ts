@@ -161,6 +161,7 @@ export {
   WorkspaceView,
 } from "./DesktopWorkspaces.ts";
 export { JoinStatus, JoinView, type JoinViewEncoded, PendingInviteView } from "./DesktopJoin.ts";
+export { UpdateStatus, UpdatesView, type UpdatesViewEncoded } from "./DesktopUpdates.ts";
 export {
   AddConversationPeopleAnswer,
   type AddConversationPeopleAnswerEncoded,
@@ -296,6 +297,15 @@ export {
 } from "./workspacePermissions.ts";
 export { type RefusalTag, refusalStatuses } from "./refusalStatuses.ts";
 export { localServerOrigin, productionServerOrigin, serverOriginProblem } from "./serverOrigins.ts";
+export {
+  downloadPagePath,
+  type MacChip,
+  macChips,
+  macDownloadsPath,
+  macReleaseFiles,
+  macUpdateFeedFile,
+  macUpdateFeedUrl,
+} from "./desktopDownloads.ts";
 export {
   CreateWorkspaceRequest,
   InvalidWorkspaceRequest,

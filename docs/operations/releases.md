@@ -1,0 +1,501 @@
+# Releasing the Mac app
+
+How to publish a new version of Zeke for macOS, check it, pull it back,
+and set up what that needs once.
+
+A release is one version of the app. Pushing the tag `v<version>` on a
+commit of `main` starts the **Release** workflow
+(`.github/workflows/release.yml`). It builds the app for both chips, signs
+it with our Developer ID certificate, has Apple notarise it, checks the
+result, and uploads it to the R2 bucket `zeke-desktop-releases`. Then
+`https://work.zeke.so/download` offers the new DMGs, and every installed
+app finds the update at `macUpdateFeedUrl`
+(`packages/shared/src/desktopDownloads.ts`),
+`https://work.zeke.so/download/mac`. That address is written into every
+app ever installed and is the only place an app looks for updates, so it
+can never change: an app that asks elsewhere never updates again and has
+to be reinstalled by hand.
+
+> **Not run anywhere yet.** No release has been published. The Developer
+> ID certificate, notarisation, the Release and Withdraw release
+> workflows, the upload to R2, the bucket's lock and the download routes
+> on Cloudflare have run nowhere. The screens and fields named below come
+> from Apple's, GitHub's and Cloudflare's documentation, fetched on
+> 2026-11-29; where a page did not show a label, the step says
+> "Unconfirmed". What has run: the release rules, the update rules and the
+> download routes in tests with fakes, and the ad-hoc build on a macOS
+> runner (`packaged-app.md`).
+>
+> REHEARSAL-RESULT-PLACEHOLDER
+>
+> Expect to fix something on the first release, and read each step's
+> output.
+
+Do the first `prod` deploy (`production-deploy.md`) before anything here:
+it creates the bucket, and the workflow's first check reads the public
+feed at `https://work.zeke.so`.
+
+## Who can publish, and what the app trusts
+
+Every installed copy of Zeke runs whatever a release uploads, so it
+matters who can start one and what an app accepts.
+
+**Who can publish: whoever may create a `v*` tag.** A tag push runs the
+workflow file as it is at the tagged commit, with every secret of the
+GitHub `release` environment. Someone who can push a `v*` tag on any
+commit could therefore run an edited copy of the workflow with the
+signing certificate and the bucket's write key. The workflow's own check
+that the commit is on `main` runs inside that same file: it stops honest
+mistakes, not a person with tag rights. What limits it is outside the
+repository:
+
+- the `release` environment accepts only tags `v*` and the branch `main`
+  (setup step 4), so no other branch or tag reaches its secrets;
+- a tag ruleset lets only the people who release create, move or delete
+  `v*` tags (setup step 5);
+- once the repository is public, required reviewers on the environment
+  make a person approve each run (setup step 6).
+
+Anyone with admin rights on the repository can change the environment and
+the ruleset, so admin rights amount to release rights.
+
+**What an installed app trusts** (`apps/desktop/src/main/updates/updateRules.ts`):
+
+1. The feed address built into the signed app, over HTTPS to
+   `work.zeke.so`. Nothing at run time can change it.
+2. Only a version strictly newer than the one running. An app never
+   installs an older version.
+3. Only files named directly under the feed address.
+4. The archive's SHA-512 as the feed names it (electron-updater checks it
+   after the download).
+5. An archive holding exactly `Zeke.app`, whose `Info.plist` names the
+   announced version and our bundle id, `so.zeke.desktop`.
+6. Last, Squirrel.Mac, which installs the update, accepts the new app only
+   if its signature satisfies the running app's designated requirement:
+   signed by a Developer ID of the same team, with the same bundle id.
+
+**Someone who can write to the bucket** (the R2 token, or anyone who
+administers the Cloudflare account) cannot:
+
+- run their code on people's Macs through an update: an unsigned app, or
+  one signed by another team, fails rule 6;
+- serve an older genuine Zeke as a new version: rule 5 reads the real
+  version inside the archive;
+- replace a published file: the bucket's lock refuses to overwrite or
+  delete any `mac/Zeke-…` file, and each upload is written only if the
+  name is free.
+
+They can replace the feed, to hide a release or offer an older one again
+(installed apps ignore an older one). They can also add a DMG under a new
+name and point the download page at it with a feed of their own, so a
+**new** person downloading from the page gets their file. What protects
+that person is Gatekeeper: a DMG that is not signed and notarised is
+refused with a warning. A DMG signed and notarised by another developer
+would still open, which is why access to the bucket and the Cloudflare
+account must stay tight. Someone with Cloudflare admin rights can also
+remove the lock rule.
+
+**Someone who controls the network** can only block updates: the app
+talks HTTPS to a fixed host and checks everything above.
+
+**A stolen signing certificate** lets the thief sign apps as us, and an
+app they sign would pass rule 6. Revoke it (see the last section).
+
+**A compromised dependency in the release build** runs with the signing
+certificate and the API key in its environment during the packaging step.
+What limits it: the lockfile is frozen (`pnpm install --frozen-lockfile`),
+install scripts run only for the packages `allowBuilds` in
+`pnpm-workspace.yaml` allows, and each secret reaches only the one step
+that needs it.
+
+## One-time setup
+
+You need: the Apple Developer Program **Account Holder** for step 1, an
+App Store Connect **Admin** for step 2, a Cloudflare account admin for
+step 3, and a repository admin for steps 4 to 6. Work on your own Mac.
+
+Every value below goes into one secret of the GitHub `release`
+environment, named in the step. **Enter each secret by hand in GitHub's
+web page. Never paste one into a chat, an issue, a pull request or a file
+in the repository.**
+
+| Secret                       | What it is                                                          | Step |
+| ---------------------------- | ------------------------------------------------------------------- | ---- |
+| `MAC_CERTIFICATE_P12_BASE64` | The Developer ID Application certificate and key, `.p12`, in base64 | 1    |
+| `MAC_CERTIFICATE_PASSWORD`   | The `.p12` file's password                                          | 1    |
+| `APPLE_TEAM_ID`              | The Apple team's Team ID                                            | 1    |
+| `APPLE_API_KEY_P8`           | The App Store Connect API key's `.p8` file, whole                   | 2    |
+| `APPLE_API_KEY_ID`           | The API key's Key ID                                                | 2    |
+| `APPLE_API_ISSUER_ID`        | The API keys' Issuer ID                                             | 2    |
+| `CLOUDFLARE_ACCOUNT_ID`      | The Cloudflare account ID                                           | 3    |
+| `R2_ACCESS_KEY_ID`           | The R2 token's Access Key ID                                        | 3    |
+| `R2_SECRET_ACCESS_KEY`       | The R2 token's Secret Access Key                                    | 3    |
+
+Steps 1 to 3 produce the values; step 4 stores them. Do step 4 first
+and add each secret as you get it, so no value waits anywhere else.
+
+### 1. The Developer ID Application certificate
+
+Only the Account Holder can create a Developer ID certificate, and a team
+can have at most five Developer ID Application certificates
+([Apple](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)).
+
+1. **Create a certificate signing request**
+   ([Apple](https://developer.apple.com/help/account/certificates/create-a-certificate-signing-request/)).
+   Open **Keychain Access** (in `/Applications/Utilities`), choose
+   **Keychain Access > Certificate Assistant > Request a Certificate from
+   a Certificate Authority**. Fill **User Email Address** and **Common
+   Name** (such as `Zeke release`), leave **CA Email Address** empty,
+   choose **Saved to disk**, click **Continue** and save the
+   `.certSigningRequest` file. This also creates the private key in your
+   login keychain.
+2. At [developer.apple.com/account](https://developer.apple.com/account),
+   open **Certificates, Identifiers & Profiles**, click **Certificates** in
+   the sidebar, then the add button (**+**). Under **Software**, select
+   **Developer ID**, click **Continue**, and choose **Developer ID
+   Application**. **Choose File**, select the request file, **Continue**,
+   then **Download**.
+3. Double-click the downloaded `.cer` file. It appears in Keychain Access
+   under **My Certificates**, named `Developer ID Application: <team name>
+(<Team ID>)`, with the private key under it.
+4. **The Team ID** is the ten characters in parentheses in that name
+   ([Apple](https://developer.apple.com/help/account/certificates/certificates-overview/)).
+   It is also shown at [developer.apple.com/account](https://developer.apple.com/account)
+   under **Membership details** (Unconfirmed: Apple's help page did not
+   show that label). It goes in **`APPLE_TEAM_ID`**. The release checks
+   that every signature belongs to this team.
+5. **Export the certificate with its key.** In **My Certificates**, select
+   the certificate (not the key alone), choose **File > Export Items**,
+   pick the file format **Personal Information Exchange (.p12)**
+   (Unconfirmed: Apple's page names the **File Format** menu but not this
+   item), save it as `cert.p12`, and set a password when asked
+   ([Apple](https://support.apple.com/guide/keychain-access/import-and-export-keychain-items-kyca35961/mac)).
+   Make the password with `openssl rand -base64 24`. It goes in
+   **`MAC_CERTIFICATE_PASSWORD`**.
+6. Copy the file's base64 to the clipboard and paste it into
+   **`MAC_CERTIFICATE_P12_BASE64`** (step 4):
+
+   ```sh
+   base64 -i cert.p12 | pbcopy
+   ```
+
+7. Once GitHub has the secret, delete `cert.p12`, the
+   `.certSigningRequest` file and the downloaded `.cer` file:
+
+   ```sh
+   rm cert.p12
+   ```
+
+   The certificate and its private key stay in your login keychain;
+   whoever can use your Mac's login can sign as us. Once the secret works
+   (after the first release), delete them there too (Keychain Access,
+   select the certificate, **Delete**). If the secret is ever lost, make a
+   new certificate the same way; a new certificate of the same team keeps
+   updates working (see the last section).
+
+### 2. The App Store Connect API key
+
+notarytool signs in with a **Team** key: an individual key cannot use
+notarytool, and only an Admin can generate team keys
+([Apple](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api)).
+If the **Integrations** tab offers **Request Access**, the Account Holder
+must request API access first and wait for Apple to grant it.
+
+1. In [App Store Connect](https://appstoreconnect.apple.com), select
+   **Users and Access**, then the **Integrations** tab, then **App Store
+   Connect API** in the left column, and make sure **Team Keys** is
+   selected.
+2. Click **Generate API Key** (or the add button, **+**). **Name**:
+   `Zeke release notarisation`. Under **Access**, choose **Developer**.
+   Unconfirmed: Apple's pages do not say which role notarytool needs at
+   the least; Developer is the lowest role commonly used for it. If
+   notarisation fails with an authorisation error, make a new key with
+   **App Manager**. Click **Generate**.
+3. Click **Download API Key** next to the new key. The `AuthKey_<Key ID>.p8`
+   file can be downloaded **once**; Apple keeps no copy.
+4. Note the **Key ID** (in the key's row) and the **Issuer ID** (shown
+   above the list of keys; Unconfirmed: Apple's page does not say where).
+   They go in **`APPLE_API_KEY_ID`** and **`APPLE_API_ISSUER_ID`**.
+5. Copy the whole `.p8` file, including its `BEGIN` and `END` lines, into
+   **`APPLE_API_KEY_P8`**:
+
+   ```sh
+   pbcopy < AuthKey_*.p8
+   ```
+
+   Then delete the file. A lost key is replaced by revoking it and
+   generating a new one.
+
+### 3. The R2 upload token
+
+Only **after the first `prod` deploy** (`production-deploy.md`), which
+creates the bucket `zeke-desktop-releases`: a token can only be scoped to
+a bucket that exists.
+
+1. **The account ID.** In the Cloudflare dashboard, **Workers & Pages**,
+   the **Account Details** section, the copy button next to **Account ID**
+   ([Cloudflare](https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/)).
+   It goes in **`CLOUDFLARE_ACCOUNT_ID`**.
+2. Go to **R2 object storage**. Under **Account Details**, select
+   **Manage** next to **API Tokens**, then **Create Account API token**
+   ([Cloudflare](https://developers.cloudflare.com/r2/api/tokens/)). An
+   account token keeps working if the person who made it leaves the
+   account.
+3. Name it `zeke-desktop-release-upload`. **Permissions**: **Object Read &
+   Write**. Scope it to the bucket `zeke-desktop-releases` only
+   (Unconfirmed: Cloudflare's page says such a token can be scoped to a
+   set of buckets but does not name the control). Read is needed too: a
+   withdrawal reads an earlier version's feed from the bucket.
+4. **Create Account API token**. Copy the **Access Key ID** into
+   **`R2_ACCESS_KEY_ID`** and the **Secret Access Key** into
+   **`R2_SECRET_ACCESS_KEY`**. The secret is shown once.
+
+### 4. The GitHub `release` environment
+
+The repository's **Settings** > **Environments** > **New environment**,
+name `release`, **Configure environment**
+([GitHub](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)):
+
+1. **Deployment branches and tags**: choose **Selected branches and
+   tags**. **Add deployment branch or tag rule**, **Ref type** **Tag**,
+   pattern `v*`, **Add rule**. Again with **Ref type** **Branch**, pattern
+   `main`, **Add rule**: the Withdraw release workflow runs from `main`.
+2. **Environment secrets**: for each of the nine secrets in the table
+   above, **Add Secret**, the name exactly as written, the value, **Add
+   secret**.
+
+Leave **Required reviewers** empty while the repository is private: on
+GitHub's Free, Pro and Team plans they work only for public repositories.
+
+### 5. The tag ruleset
+
+**Settings** > **Rules** > **Rulesets** > **New ruleset** > **New tag
+ruleset**
+([GitHub](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)):
+
+1. **Ruleset name**: `release tags`. **Enforcement status**: **Active**.
+2. **Bypass list**: **Add bypass**. GitHub lets roles, teams and apps
+   bypass, not single people. Add a team of the organisation that holds
+   only the people who may release (create one first if needed), with
+   **Add Selected**. Do not add a role that people who do not release
+   also hold.
+3. **Target tags**: **Add a target**, include by pattern `v*`
+   (Unconfirmed: the exact name of the include option).
+4. **Tag protections**: select **Restrict creations**, **Restrict
+   updates** and **Restrict deletions**
+   ([GitHub](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)).
+5. **Create**.
+
+### 6. When the repository becomes public
+
+Back in **Settings** > **Environments** > `release`: select **Required
+reviewers**, add the people who may approve a release (up to six), select
+**Prevent self-review** if there are two or more, and **Save protection
+rules**. Deselect **Allow administrators to bypass configured protection
+rules**. Every release and withdrawal then waits for one approval before
+it gets a secret.
+
+## Cut a release
+
+1. **Raise the version** in a pull request: `version` in
+   `apps/desktop/package.json`, a plain `X.Y.Z` with no suffix, higher
+   than the published one (`https://work.zeke.so/download` shows it).
+   Merge it as any pull request.
+2. **Tag the merged commit and push the tag**, from a person in the
+   ruleset's bypass team:
+
+   ```sh
+   git fetch origin
+   git log -1 origin/main     # check it is the merged version change
+   git tag v1.2.0 origin/main
+   git push origin v1.2.0
+   ```
+
+3. **Watch the run**: **Actions** > **Release** > the run for the tag.
+   It takes from tens of minutes to two hours, most of it waiting for
+   Apple.
+
+**The `check` job** runs on Linux with no secret. Each refusal is a
+sentence in the job's log:
+
+| It says                                                              | Fix                                                                                                             |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| The tag … does not match apps/desktop/package.json                   | You tagged the wrong commit, or the version is not merged. Tag the commit whose `package.json` has the version. |
+| … is not a plain X.Y.Z version                                       | Remove the suffix in a new pull request and tag again with the new version.                                     |
+| The tagged commit … is not on main                                   | Tag a commit of `main`.                                                                                         |
+| Version … is not higher than …, the version the public feed names    | Raise the version in a new pull request.                                                                        |
+| … already exists: version … was published or partly published before | That version is spent. Raise the version.                                                                       |
+| Could not reach … / … answered …                                     | `work.zeke.so` did not answer as expected. Check `https://work.zeke.so/health`, then **Re-run all jobs**.       |
+
+A tag that was refused can stay; delete it only if it would confuse
+someone (bypass team only).
+
+**The `release` job** runs on a macOS runner with the environment's
+secrets. Its steps, and what a failure in each means:
+
+- **Build, sign and notarise the apps.** electron-builder signs both apps
+  with the certificate, then submits each to Apple and staples the
+  ticket. A signing error names the certificate: a wrong password, a
+  `.p12` without its private key, or an expired or revoked certificate.
+  "A signed build must be notarised, but … are not set" means an API key
+  secret is missing. A notarisation failure prints Apple's verdict and
+  the log ("Diagnostics from notarytool log"): a JSON list of `issues`,
+  each with the file's `path` and a `message`; fix what it names in a
+  pull request.
+- **Check every signature, and notarise the DMGs**
+  (`scripts/release-verify.sh`). It refuses an app or DMG whose signature
+  does not verify, is not of the team in `APPLE_TEAM_ID`, is not accepted
+  by Gatekeeper as notarised Developer ID, or has no stapled ticket; an
+  update archive that holds another version; and an app that fails
+  `packaged-app-check.ts --signed` (hardened runtime, entitlements,
+  contents). For a DMG Apple rejects, it prints the notarytool log too.
+  To read a submission's log later, on a Mac with any team API key:
+
+  ```sh
+  xcrun notarytool log <submission id> --key AuthKey_<Key ID>.p8 \
+    --key-id <Key ID> --issuer <Issuer ID> notary-log.json
+  ```
+
+- **Start the arm64 app and send it a link.** The signed app did not
+  start or did not take a link; see `packaged-app.md`.
+- **Write the feed to publish.** The zips on disk are not what
+  electron-builder's feed describes, or it lists an unexpected file.
+- **Upload, then replace the feed installed apps read.** Uploads every
+  DMG, zip and the version's copy of the feed, each only if absent, then
+  replaces `latest-mac.yml`, then reads every file back from
+  `https://work.zeke.so`. A failure before the feed is replaced leaves
+  installed apps and the page on the previous version.
+
+**When a version is spent.** Once any file of a version is in the bucket,
+its names can never be used again: the lock keeps the file, and the
+`check` job refuses the version. Raise the version and tag again. Before
+the upload step nothing is in the bucket: a failure that was only passing
+(Apple slow, a network error) can be retried with **Re-run failed jobs**
+on the same run; a failure that needs a code change needs a new commit,
+so a new version.
+
+**Cost.** GitHub bills macOS runners per minute at about ten times a
+Linux runner on a private repository ($0.062 against $0.006 a minute,
+[GitHub](https://docs.github.com/en/billing/concepts/product-billing/github-actions)),
+from the plan's included usage first. The job's two-hour limit caps a run
+at about $7.50. That is why nothing but a tag starts it. Public
+repositories pay nothing for standard runners.
+
+## Check a release
+
+1. Open `https://work.zeke.so/download`. It names the new version and
+   offers a DMG per chip.
+2. On a Mac that has never run Zeke (or after removing it, see
+   `packaged-app.md`), download the DMG for its chip, open it, drag Zeke to
+   Applications and open it. There must be no warning beyond macOS's
+   usual "downloaded from the internet" question.
+3. Check by hand, with the version you released:
+
+   ```sh
+   spctl --assess --type open --context context:primary-signature -vv ~/Downloads/Zeke-1.2.0-arm64.dmg
+   xcrun stapler validate ~/Downloads/Zeke-1.2.0-arm64.dmg
+   spctl --assess --type execute -vv /Applications/Zeke.app
+   codesign -dv --verbose=2 /Applications/Zeke.app
+   ```
+
+   Expect: both `spctl` lines print `accepted` and
+   `source=Notarized Developer ID`; `stapler` prints
+   `The validate action worked!`; `codesign` prints
+   `Identifier=so.zeke.desktop`, `Authority=Developer ID Application: …`,
+   our `TeamIdentifier`, and `flags=0x10000(runtime)`.
+
+4. **Update an older copy.** On a Mac with an older **released** Zeke
+   (a local build cannot update, see `packaged-app.md`), signed in: **Zeke**
+   menu > **Check for Updates…**. It answers "A new version is on its way",
+   and once downloaded, **Update ready** appears at the foot of the
+   sidebar. Click **Restart to update** (if a text box holds unsent text,
+   confirm with **Restart**). Zeke quits and opens again. **Zeke** > **About
+   Zeke** shows the new version, the accounts are still signed in, and no
+   Keychain prompt appeared.
+
+The first release cannot be checked this way: it needs an earlier release
+installed. Check it with the second.
+
+## Pull a bad release back
+
+**Actions** > **Withdraw release** > **Run workflow**, from the branch
+`main`, **version**: the earlier published version to offer again, such
+as `1.1.0`. It puts that version's copy of the feed back as the feed and
+reads it back from `https://work.zeke.so`
+(`scripts/release-withdraw.sh`).
+
+What it does, and does not do:
+
+- Apps on a version older than the withdrawn one stop being offered it,
+  and the download page offers the earlier version again.
+- Apps that already installed the withdrawn version stay on it: an app
+  never installs an older version. They move on only when a higher
+  version is released.
+- Nothing is deleted. The withdrawn version's files stay in the bucket
+  for ever (anyone with the address can still download them), and its
+  number is spent.
+- It cannot be undone except by releasing a new, higher version. It
+  refuses a version that is not lower than the published one, and there
+  is nothing to go back to before the first release.
+
+Then **fix forward**: fix the problem in a pull request with a higher
+version, and release it.
+
+## If the certificate expires, is revoked or leaks
+
+**The designated requirement.** An installed app accepts an update only
+if the new app satisfies the running app's designated requirement. See it
+with:
+
+```sh
+codesign -d -r- /Applications/Zeke.app
+```
+
+For a Developer ID build it reads like
+`identifier "so.zeke.desktop" and anchor apple generic and … certificate leaf[subject.OU] = <Team ID>`:
+it names the bundle id and the team, not the certificate. So:
+
+- **A new Developer ID Application certificate of the same team** keeps
+  updates working. Make it as in step 1 and replace the two certificate
+  secrets.
+- **Moving to another Apple team** strands every installed app: none of
+  them accepts an update signed by the new team, and each person has to
+  download and install the new build by hand. Do not change teams.
+
+**Expiry.** Per Apple, people "can still download, install, and run
+versions of your Mac applications that were signed with this
+certificate", but a new certificate is needed to sign anything new
+([Apple](https://developer.apple.com/help/account/certificates/certificates-overview/)).
+The Release workflow fails at signing until the secrets hold a new
+certificate. The expiry date shows in Keychain Access and under
+**Certificates**; make the next certificate before it.
+
+**Revocation.** An app signed with a revoked certificate "can no longer be
+installed nor launch if it's already installed"
+([Apple](https://developer.apple.com/support/developer-id/)). That
+includes every genuine copy of Zeke signed with it: revoking our own
+certificate stops every installed Zeke signed with it, and people must
+download a new build. Revoke only when the certificate's key has leaked:
+**Certificates, Identifiers & Profiles** > **Certificates**, select it,
+**Revoke**, and **Revoke** again (Account Holder or Admin,
+[Apple](https://developer.apple.com/help/account/certificates/revoke-a-certificate)).
+Apple's documentation also asks to report a compromised key to
+`product-security@apple.com`; notarisation keeps an audit trail, and Apple
+can revoke the tickets of builds you did not make
+([Apple](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)).
+Then make a new certificate (step 1) and release a new version.
+
+**If a secret leaks**, replace it and update its GitHub secret:
+
+| Leaked                                | Do                                                                                                                                                                                     |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The `.p12` and its password           | Revoke the certificate (above), make a new one, release.                                                                                                                               |
+| The App Store Connect API key (`.p8`) | Revoke it in **Users and Access** > **Integrations** > **Team Keys**, generate a new one (step 2). Nothing installed is affected.                                                      |
+| The R2 token                          | Delete it under **R2 object storage** > **API Tokens**, create a new one (step 3). Then compare the feed with the last release: published files cannot have changed, but the feed can. |
+| GitHub admin or tag rights            | Remove them, review the ruleset, the environment and recent **Release** runs.                                                                                                          |
+
+## Remove the app's update leftovers
+
+The updater's downloads and Squirrel.Mac's work folder live in
+`~/Library/Caches`; `packaged-app.md` lists them with everything else to
+remove.

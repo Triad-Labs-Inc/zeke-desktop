@@ -63,6 +63,11 @@ The build order is the `desktop` issues on the
 - **stage**: one separate deployed copy of the Alchemy Stack, such as `prod`
   or a pull request preview. Only `prod` has a database and an address of
   its own, `https://work.zeke.so`.
+- **release**: one version of the Mac app, built, signed with our Developer
+  ID, notarised and uploaded by the Release workflow when a `v<version>`
+  tag is pushed. See "Updates and releases" below.
+- **feed**: `latest-mac.yml` at `macUpdateFeedUrl`, the file that names the
+  newest release. Every installed app reads it to find updates.
 
 ## How it works
 
@@ -86,6 +91,13 @@ migrations on deploy. Any other deployed stage has no database and reports
 `database: "none"` from `/health`. One decision, `serverDatabase.ts`, says
 which kind of database a Worker gets. `prod` deploys only from the Deploy
 production workflow; see `docs/operations/production-deploy.md`.
+
+The installed Mac app updates itself. The Release workflow, started by a
+`v<version>` tag, uploads signed and notarised builds to an R2 bucket that
+only the `prod` Worker reads; the Worker serves them, the download page
+and the feed at `/download`. The app's main process checks the feed,
+downloads and checks an update, and installs it only when the person
+restarts. See `docs/operations/releases.md`.
 
 Better Auth answers who a person is. Our own tables answer which workspaces
 they belong to and what they may do there.
@@ -129,12 +141,17 @@ A pnpm workspace run by Turborepo.
   the main process; `appWindows.ts`, which reads Electron's real frames
   for that sender check and sends views to the window; `appIdentity.ts`,
   the bundle id and the installed app's name; and `appMenu.ts`, the
-  installed app's menu. See "Sign-in in the
+  installed app's menu. `src/main/updates` updates the installed app
+  (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
+  `electronServices.ts`, electron-updater and the dialogs). See "Sign-in in the
   desktop app", "Workspaces in the desktop app", "Members and invites in
   the desktop app", "Channels in the desktop app", "Messages in the
   desktop app", "Sending offline in the desktop app", "Live delivery in
-  the desktop app" and "The local cache in the desktop app" below. `scripts/` holds the Electron check, the
-  cache benchmark and the packaged app's checks (see Commands).
+  the desktop app", "The local cache in the desktop app" and "Updates and
+  releases" below. `scripts/` holds the Electron check, the
+  cache benchmark, the packaged app's checks (see Commands) and the
+  release scripts (`release-*`, with their rules in `release-rules.ts`),
+  which `.github/workflows/release.yml` and `withdraw-release.yml` run.
   `electron-builder.ts` packages the macOS app, with `build/` (its icon
   and entitlements); see `docs/operations/packaged-app.md`.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
@@ -157,7 +174,9 @@ A pnpm workspace run by Turborepo.
   namespace. `src/Rooms.ts`, `src/RoutingNotes.ts`, `src/tellRooms.ts` and
   `src/liveRoutes.ts` are the Worker's side. `checks/liveCheck.ts` proves it against `pnpm alchemy dev`
   (`docs/operations/live-check.md`). See "Live delivery on the server"
-  below.
+  below. `src/downloads` serves the download page and the Mac app's files
+  from the releases bucket (`releasesBucket.ts`), behind the `Downloads`
+  service (`src/Downloads.ts`).
 - The server's database, in `apps/server/src`: `serverDatabase.ts`, which
   kind a Worker gets and how it connects in each phase;
   `DatabaseHyperdrive.ts`, the Hyperdrive connection;
@@ -169,7 +188,9 @@ A pnpm workspace run by Turborepo.
   `workspaceNames.ts`, `channelNames.ts`, `messageText.ts`,
   `conversationTitles.ts` (a conversation's title, the one way both
   sides name one) and `unsentMessages.ts`, are for the window to use
-  without bundling Effect.
+  without bundling Effect. `desktopDownloads.ts` holds the feed's address
+  and every release file's name, which the server, the packager, the app
+  and the release scripts all read.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
@@ -228,10 +249,13 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   one channel of a million messages in one run (`--messages`,
   `--channels`, `--huge`). Not in CI; run it after changing a cache
   statement.
-- `pnpm --filter @zeke/desktop dist`: on a Mac, build the ad-hoc signed
-  DMGs, one per chip, in `apps/desktop/dist/` (`dist:dir`: the apps only).
-  Not run on every push; the Packaged app workflow runs it when started
-  by hand. See `docs/operations/packaged-app.md`.
+- `pnpm --filter @zeke/desktop dist`: on a Mac, build the DMGs and the
+  update zips, one per chip, and the feed `latest-mac.yml`, in
+  `apps/desktop/dist/` (`dist:dir`: the apps and the zips). Signed ad hoc
+  unless `CSC_LINK` or `CSC_NAME` names a Developer ID certificate. Not
+  run on every push; the Packaged app workflow runs it when started by
+  hand, and the Release workflow signs with it. See
+  `docs/operations/packaged-app.md`.
 
 ## Non-negotiable design decisions
 
@@ -699,6 +723,12 @@ explain. The traps:
   permission checks and read-after-write.
 - Changing the database's region, replicas or CPU architecture replaces
   it, which `RemovalPolicy.protect()` and deletion protection refuse.
+- Only the `prod` Worker declares and binds the releases bucket,
+  `zeke-desktop-releases` (`downloads/releasesBucket.ts`), chosen by the
+  same `serverDatabase.ts` decision; every other stage answers 404 at
+  `/download`. The bucket is protected and its lock keeps every
+  `mac/Zeke-…` file for ever: R2 refuses to overwrite or delete one, and
+  the bucket cannot be emptied while the rule exists.
 
 ### Sign-in in the desktop app
 
@@ -776,8 +806,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   (`<scheme>://invite#code=<code>`) alike, with the same early
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
-  `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`
-  and `members`; those of `workspaces`, `channels`, `messages`, `live` and
+  `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`,
+  `members` and `updates`; those of `workspaces`, `channels`, `messages`, `live` and
   `invites` reach it through `appWindows.ts`; `appMenu.ts` imports only its
   types. The rest of the main process code runs in tests with fakes, so
   keep Electron calls there.
@@ -1250,6 +1280,43 @@ Each file's header has the details; the traps:
 - Never log SQL, a value or a SQLite error's message; `errstr` is the
   most a log line carries (`test/localCache.test.ts` checks it).
 
+### Updates and releases
+
+How to publish, the setup and the threat list are in
+`docs/operations/releases.md`; the workflows' headers say who can publish.
+The traps:
+
+- Never change `macUpdateFeedUrl` or the names `macReleaseFiles` gives
+  (`packages/shared/src/desktopDownloads.ts`). Every installed app asks
+  that address for those names; an app that asks elsewhere never updates
+  again and must be reinstalled by hand.
+- An update is accepted only by the rules at the top of
+  `src/main/updates/updateRules.ts` (strictly newer, files only under the
+  feed address, an archive holding exactly Zeke of the announced version
+  and bundle id), and then by Squirrel.Mac's signature check. Keep every
+  one: the bucket is not trusted.
+- Never set the updater's `channel` (it turns on `allowDowngrade`), and
+  never turn on `autoDownload` or `autoInstallOnAppQuit`: nothing downloads
+  or installs unless `Updates.ts` asks, and nothing restarts unless the
+  person asks.
+- `updates/electronServices.ts` is the only file that imports
+  `electron-updater`. The window gets the `UpdatesView` and one action,
+  `installUpdate`, with no argument: no address, path or file crosses IPC.
+- Never log what the updater or R2 says (addresses, keys): only fixed
+  sentences.
+- The bucket's lock refuses to replace a published file, so a version
+  number whose files were ever uploaded (a failed or withdrawn release
+  too) is spent. The release uploads each new file only if absent and the
+  feed last (`releaseUploads` in `scripts/release-rules.ts`), so a run
+  that stops halfway still offers the previous version. Keep that order.
+- The Release workflow runs only on a `v*` tag, and its secrets live only
+  in the GitHub `release` environment, each in the `env` of the one step
+  that uses it; never hoist one to the job.
+- Installed apps accept only an update signed by the same Developer ID
+  team with the same bundle id. A renewed certificate of the same team is
+  fine; moving to another team strands every installed app.
+- Local builds are signed ad hoc and can never install an update.
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -1350,6 +1417,19 @@ Opening a downloaded build past Gatekeeper, a link that starts the app
 cold, the Keychain prompt and the menu are for a maintainer to confirm on
 a Mac, and so is a real sign-in from the installed app against production
 (`docs/operations/production-deploy.md`).
+
+Releases and updates have run nowhere for real: the Developer ID
+signature, notarisation and stapling, the Release and Withdraw release
+workflows, the upload to R2, the bucket and its lock, and the download
+routes on Cloudflare (the binding, streaming a 150 MB file through the
+Worker). The update rules, `Updates`, the release rules and the download
+routes have run in tests with fakes; the "Update ready" screen only in
+jsdom.
+REHEARSAL-RESULT-PLACEHOLDER
+An installed app finding, downloading and installing a real update from
+`https://work.zeke.so`, the Keychain staying quiet across it, and moving
+from an ad-hoc build to the first signed one are for a maintainer to
+confirm on a Mac, following `docs/operations/releases.md`.
 
 CI proves, inside the real Electron 45 binary on Linux, that the local
 cache's own tests pass under Electron's Node, that `node:sqlite` loads in

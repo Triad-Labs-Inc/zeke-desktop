@@ -6,6 +6,7 @@ import { Auth } from "../src/Auth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { Downloads } from "../src/Downloads.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
@@ -32,6 +33,7 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
       Effect.provideService(Messages, Messages.unavailable),
       Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
       Effect.provideService(Rooms, Rooms.unavailable),
+      Effect.provideService(Downloads, Downloads.unavailable),
     ),
   );
 

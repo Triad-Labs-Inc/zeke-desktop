@@ -3,13 +3,13 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { pageStyles } from "./pageStyles.ts";
 
 /**
- * What the server's two HTML pages, the sign-in page (`signInPage/`) and
- * the invite page (`invitePage/`), share: their security headers, HTML
- * escaping and one stylesheet.
+ * What the server's HTML pages, the sign-in page (`signInPage/`), the
+ * invite page (`invitePage/`) and the download page (`downloads/`), share:
+ * their security headers, HTML escaping and one stylesheet.
  */
 
 /**
- * Sent with both pages and their files. The policy allows only this
+ * Sent with every page and its files. The policy allows only this
  * origin's script, stylesheet and fetches: no inline script or style, no
  * images, no other site, no framing. `no-referrer` keeps the address, which
  * holds the desktop app's sign-in values or an invite code, out of other
@@ -38,7 +38,7 @@ export const pageFileResponse = (body: string, contentType: string) =>
   HttpServerResponse.text(body, { contentType, headers: securityHeaders });
 
 /**
- * The stylesheet both pages link to. It lives under the sign-in page's path
+ * The stylesheet every page links to. It lives under the sign-in page's path
  * because that page had it first.
  */
 export const pageStylePath = `${signInPagePath}/style.css`;

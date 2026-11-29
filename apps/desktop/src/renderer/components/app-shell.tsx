@@ -5,6 +5,7 @@ import { useJoin } from "../lib/useJoin.ts";
 import { useLive } from "../lib/useLive.ts";
 import { useMembers } from "../lib/useMembers.ts";
 import { useMessages } from "../lib/useMessages.ts";
+import { useUpdates } from "../lib/useUpdates.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
 import { useWorkspaces } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
@@ -12,11 +13,12 @@ import { JoinDialog } from "./join.tsx";
 import { MainArea } from "./main-area.tsx";
 import { Rail } from "./rail.tsx";
 import { Sidebar } from "./sidebar.tsx";
+import { UpdateReady } from "./update-ready.tsx";
 
 /**
  * The window's frame: rail, sidebar and main area side by side, filling the
  * window, and the join dialog over them, which an invite link can open at
- * any time.
+ * any time. An update ready to install shows at the sidebar's foot.
  */
 export function AppShell() {
   const accounts = useAccounts();
@@ -26,6 +28,7 @@ export function AppShell() {
   const messages = useMessages();
   const join = useJoin();
   const live = useLive();
+  const updates = useUpdates();
   const pages = useWorkspacePage(findSelectedEntry(workspaces.view));
   const [pastingInvite, setPastingInvite] = useState(false);
   const pasteInvite = () => setPastingInvite(true);
@@ -38,7 +41,13 @@ export function AppShell() {
         pages={pages}
         onJoinWithCode={pasteInvite}
       />
-      <Sidebar workspaces={workspaces} channels={channels} pages={pages} live={live} />
+      <Sidebar
+        workspaces={workspaces}
+        channels={channels}
+        pages={pages}
+        live={live}
+        footer={<UpdateReady updates={updates} hasDrafts={messages.hasDrafts} />}
+      />
       <MainArea
         accounts={accounts}
         workspaces={workspaces}

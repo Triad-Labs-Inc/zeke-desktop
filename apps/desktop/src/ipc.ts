@@ -12,6 +12,7 @@ import type {
   MessageSendAnswerEncoded,
   MessagesViewEncoded,
   SendReplyRequest,
+  UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 
@@ -89,6 +90,10 @@ export const IpcChannel = {
   reportTyping: "live:report-typing",
   /** Main to window: the selected workspace's connection, presence or typing changed. */
   liveChanged: "live:changed",
+  getUpdates: "updates:get",
+  installUpdate: "updates:install",
+  /** Main to window: an update is being fetched, is ready, or could not be installed. */
+  updatesChanged: "updates:changed",
 } as const;
 
 /**
@@ -198,13 +203,19 @@ export const liveChannels = [
 
 export type LiveChannel = (typeof liveChannels)[number];
 
+/** The channels the window invokes for updating the app, like `accountsChannels`. */
+export const updatesChannels = [IpcChannel.getUpdates, IpcChannel.installUpdate] as const;
+
+export type UpdatesChannel = (typeof updatesChannels)[number];
+
 /**
  * What the preload script exposes to the window as `window.zeke`. Account
  * calls answer with the whole `AccountsView`, workspace calls with the
  * whole `WorkspacesView`, members calls with the whole `MembersView`,
  * channels calls with the whole `ChannelsView`, messages calls with the
- * whole `MessagesView`, live calls with the whole `LiveView` and join
- * calls with the whole `JoinView`. None ever
+ * whole `MessagesView`, live calls with the whole `LiveView`, join
+ * calls with the whole `JoinView` and update calls with the whole
+ * `UpdatesView`. None ever
  * holds a token, and none holds an invite code except the `MembersView`'s
  * one link just created. Problems arrive in the view's `notice`.
  *
@@ -555,4 +566,15 @@ export interface ZekeApi {
   ): Promise<void>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onLiveChanged(listener: (view: LiveViewEncoded) => void): () => void;
+
+  /** Whether an update is ready, and the version running. */
+  getUpdates(): Promise<UpdatesViewEncoded>;
+  /**
+   * Quits and installs the update that is ready; does nothing when none
+   * is. The view says `restarting` meanwhile, and gives a notice if the
+   * update could not be installed.
+   */
+  installUpdate(): Promise<UpdatesViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onUpdatesChanged(listener: (view: UpdatesViewEncoded) => void): () => void;
 }

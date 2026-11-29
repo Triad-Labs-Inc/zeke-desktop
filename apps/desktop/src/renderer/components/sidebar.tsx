@@ -28,7 +28,8 @@ const pageButtonClass = cn(
  * its owner, and its pages: Members, the channels the person is in, then
  * their direct messages.
  * At its foot, a quiet "Reconnecting…" while the workspace's live
- * connection has been down for more than a moment. When Rename's dialog
+ * connection has been down for more than a moment, then `footer`, which
+ * the sidebar shows on every page, a workspace or not. When Rename's dialog
  * closes after its button has gone, the sidebar itself takes focus; see
  * `RenameWorkspaceButton` for the rest.
  */
@@ -37,11 +38,13 @@ export function Sidebar({
   channels,
   pages,
   live,
+  footer,
 }: {
   workspaces: WorkspacesController;
   channels: ChannelsController;
   pages: WorkspacePageController;
   live: LiveViewEncoded | undefined;
+  footer: ReactNode;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const reconnecting =
@@ -91,11 +94,14 @@ export function Sidebar({
           <SidebarConversations entry={selected} channels={channels} pages={pages} live={live} />
         </nav>
       )}
-      {reconnecting ? (
-        <p role="status" className="mt-auto px-2 text-[13px]/4 text-muted-foreground">
-          Reconnecting…
-        </p>
-      ) : null}
+      <div className="mt-auto flex flex-col gap-3">
+        {reconnecting ? (
+          <p role="status" className="px-2 text-[13px]/4 text-muted-foreground">
+            Reconnecting…
+          </p>
+        ) : null}
+        {footer}
+      </div>
     </aside>
   );
 }

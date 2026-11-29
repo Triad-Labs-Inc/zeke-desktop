@@ -1,0 +1,93 @@
+# What release-upload.sh and release-withdraw.sh share: writing to the
+# releases bucket in Cloudflare R2 through its S3 API with the AWS CLI, and
+# reading what was written back from the public address. Sourced, not run.
+#
+# Needs in the environment: CLOUDFLARE_ACCOUNT_ID, AWS_ACCESS_KEY_ID and
+# AWS_SECRET_ACCESS_KEY (an R2 API token with write access to the bucket),
+# and RELEASES_BUCKET. Never print them, and never run these scripts with
+# `set -x`.
+
+: "${CLOUDFLARE_ACCOUNT_ID:?CLOUDFLARE_ACCOUNT_ID is not set}"
+: "${AWS_ACCESS_KEY_ID:?AWS_ACCESS_KEY_ID is not set}"
+: "${AWS_SECRET_ACCESS_KEY:?AWS_SECRET_ACCESS_KEY is not set}"
+: "${RELEASES_BUCKET:?RELEASES_BUCKET is not set}"
+
+# R2 has one region, `auto`, which the AWS CLI must be given.
+export AWS_DEFAULT_REGION=auto
+# The AWS CLI otherwise adds its own checksum headers to every upload, which
+# R2's S3 documentation does not list for PutObject. Each upload sends the
+# Content-MD5 the documentation does list, and is read back afterwards.
+export AWS_REQUEST_CHECKSUM_CALCULATION=when_required
+export AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+# No pager, and no profile or config file of the runner's.
+export AWS_PAGER=""
+export AWS_CONFIG_FILE=/dev/null
+export AWS_SHARED_CREDENTIALS_FILE=/dev/null
+
+r2_endpoint="https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com"
+
+r2() {
+  aws s3api --endpoint-url "$r2_endpoint" "$@"
+}
+
+# The SHA-256 of a file, or of standard input with no argument.
+sha256_of() {
+  shasum -a 256 "$@" | cut -d " " -f 1
+}
+
+# Writes one object. `new` writes only if the key is absent: R2 refuses with
+# 412 when it exists, and the bucket's lock refuses to replace a versioned
+# file anyway. `replace` overwrites, for the feed every installed app reads.
+put_object() {
+  local mode="$1" key="$2" file="$3" content_type="$4"
+  local md5
+  md5="$(openssl dgst -md5 -binary "$file" | base64)"
+  local args=(--bucket "$RELEASES_BUCKET" --key "$key" --body "$file"
+    --content-type "$content_type" --content-md5 "$md5")
+  case "$mode" in
+    new) args+=(--if-none-match "*") ;;
+    replace) ;;
+    *)
+      echo "::error::Unknown upload mode '$mode'."
+      exit 1
+      ;;
+  esac
+  echo "Uploading $file to $key ($mode)"
+  r2 put-object "${args[@]}" >/dev/null
+}
+
+# Reads one object into a file.
+get_object() {
+  local key="$1" file="$2"
+  r2 get-object --bucket "$RELEASES_BUCKET" --key "$key" "$file" >/dev/null
+}
+
+# Fails unless the public address serves exactly the local file.
+check_public_copy() {
+  local url="$1" file="$2"
+  local expected actual
+  expected="$(sha256_of "$file")"
+  actual="$(curl --fail --silent --show-error --max-time 900 "$url" | sha256_of)"
+  if [ "$actual" != "$expected" ]; then
+    echo "::error::$url does not serve the uploaded $file (SHA-256 $actual, expected $expected)."
+    exit 1
+  fi
+  echo "ok: $url serves $file"
+}
+
+# Runs the uploads `release-feed.ts` printed, one per line of tab-separated
+# fields (mode, key, file, content type, public address), in their order,
+# stopping at the first failure: the feed every app reads is the last line,
+# so it is replaced only when everything before it is in place. Then reads
+# every file back from the public address.
+run_uploads() {
+  local uploads="$1"
+  local mode key file content_type public_url
+  # Read on descriptor 3, so no command in the loop can consume the list.
+  while IFS=$'\t' read -r mode key file content_type public_url <&3; do
+    put_object "$mode" "$key" "$file" "$content_type"
+  done 3<<<"$uploads"
+  while IFS=$'\t' read -r mode key file content_type public_url <&3; do
+    check_public_copy "$public_url" "$file"
+  done 3<<<"$uploads"
+}
