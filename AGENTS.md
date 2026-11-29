@@ -717,8 +717,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   person follows a thread they started, replied in, or were named in (by
   name, never `@channel` or `@here`), as Slack does; opening one follows
   nothing: `markThreadRead` moves a follower's row forward only, never
-  past the last reply, and writes nothing for anyone else (`following:
-false`, and no `ThreadRead`). A migration that changes
+  past the last reply, and writes nothing for anyone else
+  (`following: false`, and no `ThreadRead`). A migration that changes
   either must keep the backfill's promise: nothing shows "New" because
   of a deploy.
 - A parent that is not a message of this channel (another channel's,
@@ -1275,11 +1275,13 @@ explained in the file named:
   from its cached run asks only for what came after it, so a stale seen
   position there would bring "New" back. A `ThreadRead` lost while the
   app slept heals through a read: after each live open and passed check,
-  the channel on screen reads its newest page again
-  (`catchUpWorkspace`), one request, which heals the threads of that
-  page (and the open thread's parent when it is among them). A channel
-  not on screen heals at the first open or passed check while it is on
-  screen.
+  and after its catch-up, the channel on screen reads its newest page
+  again for its thread summaries alone (`refreshThreadSummaries`, one
+  request), which heals the threads of that page (and the open thread's
+  parent when it is among them). The page never enters as a stretch: a
+  newest page past the run's end would replace the run and drop the
+  history loaded before it. A channel not on screen heals at the first
+  open or passed check while it is on screen.
 - From send until saved, the main process owns a message's text and
   makes its `clientMessageId`; the window never gives one. Try again,
   `retryUnsentMessage`, is the only way to send a message that was not

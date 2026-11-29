@@ -1,4 +1,4 @@
-import { ChannelView, ConversationView, WorkspaceView } from "@zeke/shared";
+import { ChannelView, ConversationView, type Message, WorkspaceView } from "@zeke/shared";
 import { Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -696,6 +696,14 @@ const makeCacheDatabase = (database: DatabaseSync) => {
      * run, if the run holds it (see `moveSeenForward` in
      * `cacheMessages.ts`). One small statement; the queue is not touched.
      */
+    saveSummaries: (workspaceId: string, channelId: string, messages: ReadonlyArray<Message>) =>
+      inTransaction(database, () => {
+        const run = runOf(workspaceId, channelId);
+        if (run !== undefined) {
+          rows.moveSummariesForward(run.runId, messages);
+        }
+      }),
+
     saveThreadSeen: (
       workspaceId: string,
       channelId: string,

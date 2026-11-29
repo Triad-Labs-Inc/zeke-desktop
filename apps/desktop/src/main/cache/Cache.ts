@@ -995,6 +995,11 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           database.saveThreadPage(key.workspaceId, key.channelId, page);
           return false;
         }),
+      saveSummaries: (key, messages) =>
+        write(key.accountId, false, (database) => {
+          database.saveSummaries(key.workspaceId, key.channelId, messages);
+          return false;
+        }),
       saveThreadSeen: (key, parentMessageId, sequence) =>
         write(key.accountId, false, (database) => {
           database.saveThreadSeen(key.workspaceId, key.channelId, parentMessageId, sequence);
@@ -1343,6 +1348,14 @@ export class Cache extends Context.Service<
      */
     saveThreadSeen(key: ChannelKey, parentMessageId: string, sequence: number): Effect.Effect<void>;
     /**
+     * Moves forward, on the parents the channel's saved run holds, every
+     * thread summary `messages` tell of (and what the person has seen of
+     * each), by the forward-only rules of `cacheMessages.ts`. No message is
+     * added and the run is never replaced: for a page read only for its
+     * summaries.
+     */
+    saveSummaries(key: ChannelKey, messages: ReadonlyArray<Message>): Effect.Effect<void>;
+    /**
      * The account's unsent messages, in the order written. The first call
      * for an account reads them from its file; later calls answer from
      * memory.
@@ -1489,6 +1502,7 @@ export class Cache extends Context.Service<
         saveMessages: (key, stretch) => removeSaved(key, stretch.messages),
         saveThreadPage: () => Effect.void,
         saveThreadSeen: () => Effect.void,
+        saveSummaries: () => Effect.void,
         unsentMessages: (accountId) => Effect.sync(() => keeper.queueOf(accountId)),
         allUnsent: Effect.sync(() => keeper.all()),
         queueUnread: () => Effect.succeed(false),

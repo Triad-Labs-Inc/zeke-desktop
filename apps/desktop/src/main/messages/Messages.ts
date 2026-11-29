@@ -57,8 +57,8 @@ import {
   type StartedMessagesLoad,
   startCatchUp,
   startCheckForNewer,
-  startNewestLoad,
   startOlderLoad,
+  withSummariesFrom,
   withoutUnreachableReveal,
 } from "./messageLists.ts";
 import {
@@ -508,6 +508,37 @@ const makeMessages = Effect.gen(function* () {
       yield* catchUp;
     });
 
+  /**
+   * What a seen position changed on another computer did to the threads
+   * shown can be learnt only from a read: its `ThreadRead` notice may have
+   * been lost while this app slept, and the channels' sequences say
+   * nothing of threads. So, after a live open or passed check, the newest
+   * page of the channel on screen is read again, quietly, for its thread
+   * summaries alone: they move forward (`withSummariesFrom`, and the
+   * cache's forward-only statements) on the main list, the open thread's
+   * parent and the cached run. The page never enters as a stretch: a page
+   * past the run's end would replace the run and drop the history loaded
+   * before it, which only the catch-up's feed pages may extend. A failure
+   * changes nothing and says nothing.
+   */
+  const refreshThreadSummaries = (session: SignedInSession, key: ChannelKey) =>
+    Effect.gen(function* () {
+      const answer = yield* server
+        .listMessagesBefore(session.token, key.workspaceId, key.channelId, {
+          limit: messagePageSize,
+        })
+        .pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* Effect.logWarning(
+          `Reading the threads' summaries again failed: ${describeFailure(answer.failure)}`,
+        );
+        return;
+      }
+      const { messages } = answer.success;
+      yield* cache.saveSummaries(key, messages);
+      yield* updateState((current) => withSummariesFrom(current, key, messages));
+    });
+
   const catchUpWorkspace = (
     session: SignedInSession,
     workspaceId: string,
@@ -585,19 +616,8 @@ const makeMessages = Effect.gen(function* () {
         yield* checkForNewer;
         return answer.success;
       }
-      // What a seen position changed on another computer did to the
-      // threads shown can be learnt only from a read: its `ThreadRead`
-      // notice may have been lost while this app slept, and the sequences
-      // above say nothing of threads. So the newest page is read again,
-      // quietly; every summary it carries brings the person's seen state,
-      // which only moves forward (`mergeSummaries`), to the main list, the
-      // open thread's parent and the cached run. Then the catch-up, as
-      // after any newest page (`loadNewest`).
-      const newest = yield* modifyState(startNewestLoad);
-      if (newest !== undefined) {
-        yield* loadNewest(newest);
-      }
       yield* catchUp;
+      yield* refreshThreadSummaries(session, onScreen);
       const confirmed = yield* Ref.modify(state, (current) => {
         const next = confirmUpToDate(current, onScreen);
         return [next !== current, next] as const;

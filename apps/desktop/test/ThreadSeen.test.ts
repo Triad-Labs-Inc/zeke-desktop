@@ -572,4 +572,53 @@ describe("A thread's New", () => {
         );
       }),
   );
+
+  it.effect(
+    "keeps the history scrolled back to across a reconnect, and still heals a seen position",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, room, engine, general } = setup;
+        // A long channel, with Ada's thread near its end.
+        messageRoutes.postMany(general, grace, 120);
+        const late = messageRoutes.post(general, ada, "A late question");
+        const path = `/api/workspaces/${engine}/channels/${general.id}/messages`;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const reply = graceReplies(setup, late, "An answer");
+            yield* waitForMessages((current) => lineOf(current, late)?.hasNew === true);
+            // Ada scrolls back: an older page joins the run.
+            const messages = yield* Messages;
+            yield* messages.loadOlder(ada.id, engine, general.id);
+            const scrolledBack = yield* waitForMessages(
+              (current) => (current.channel?.messages.length ?? 0) > 50,
+            );
+            const firstBefore = scrolledBack.channel?.messages[0]?.sequence;
+            // While the app sleeps: three messages, and the thread seen elsewhere.
+            messageRoutes.postMany(general, grace, 3);
+            messageRoutes.setSeen(late.id, ada.id, reply.sequence);
+            room.openSockets(engine)[0]?.close(1001);
+            yield* settleALot;
+            yield* TestClock.adjust(1_000);
+            const healed = yield* waitForMessages(
+              (current) =>
+                lineOf(current, late)?.hasNew === false &&
+                current.channel?.messages.at(-1)?.sequence === reply.sequence + 3,
+            );
+            // The older rows stay, the missed messages came by the feed page.
+            assert.strictEqual(healed.channel?.messages[0]?.sequence, firstBefore);
+            assert.strictEqual(
+              healed.channel?.messages.length,
+              (scrolledBack.channel?.messages.length ?? 0) + 3,
+            );
+            const queries = world.server.requests
+              .filter((request) => request.method === "GET" && request.path.split("?")[0] === path)
+              .map((request) => request.path.split("?")[1] ?? "");
+            assert.include(queries, `after=${reply.sequence}&limit=100`);
+          }),
+        );
+      }),
+  );
 });

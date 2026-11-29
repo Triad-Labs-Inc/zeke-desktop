@@ -32,6 +32,7 @@ import {
   summariesIn,
   toMessageView,
   withNewerSummaries,
+  withNewerSummary,
   withSummariesKeptFrom,
 } from "./messageViews.ts";
 import { threadAfterStretch, threadForView } from "./openThread.ts";
@@ -630,6 +631,38 @@ export const addMessages = (
             olderStatus: "idle",
           }
         : { ...channel, messages, run },
+  };
+};
+
+/**
+ * The thread summaries `messages` tell of (a page read again only for
+ * them), merged forward onto the parents loaded in the main list and the
+ * open thread's parent, while `key` is the channel on screen; nothing
+ * else of the page enters. The very same state when nothing is newer.
+ */
+export const withSummariesFrom = (
+  state: MessagesState,
+  key: ChannelKey,
+  messages: ReadonlyArray<Message>,
+): MessagesState => {
+  const { channel, thread } = state;
+  if (channel === undefined || !isSameChannel(channel.target, key)) {
+    return state;
+  }
+  const summaries = summariesIn(messages, key.accountId);
+  const loaded = withNewerSummaries(channel.messages, summaries, key.accountId);
+  const parent =
+    thread?.parent === undefined
+      ? undefined
+      : withNewerSummary(thread.parent, summaries, key.accountId);
+  const parentChanged = thread !== undefined && parent !== thread.parent;
+  if (loaded === channel.messages && !parentChanged) {
+    return state;
+  }
+  return {
+    ...state,
+    channel: loaded === channel.messages ? channel : { ...channel, messages: loaded },
+    thread: parentChanged && thread !== undefined ? { ...thread, parent } : thread,
   };
 };
 
