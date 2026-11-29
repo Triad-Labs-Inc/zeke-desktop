@@ -44,14 +44,15 @@ export const UnreadWorkspaceView = Schema.Struct({
   workspaceId: Schema.String,
   /**
    * Only the channels with an unread message or mention; a channel
-   * missing here is read. Any at all, but a muted channel (`nothing`
-   * below), puts the rail's dot on the workspace.
+   * missing here is read. Any at all puts the rail's dot on the
+   * workspace, but a muted channel (`nothing` below) only for a mention.
    */
   channels: Schema.Array(UnreadChannelView),
   /**
    * The channels whose own notification setting is not `usual`, a change
    * from this computer still waiting for the server's answer included.
-   * `nothing` is a muted channel: greyed in the sidebar, with no rail dot.
+   * `nothing` is a muted channel: greyed in the sidebar, and on the
+   * sidebar, the rail and the Dock only for a mention of the person.
    */
   notifySettings: Schema.Array(UnreadChannelNotifyView),
 });

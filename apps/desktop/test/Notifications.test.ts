@@ -848,8 +848,10 @@ describe("The person's notification settings", () => {
           const settings = yield* NotificationSettings;
           yield* settings.save(ada.id, { ...defaultNotificationSettings, playSound: false });
           yield* waitForAdaSettings((account) => account.saving && !account.playSound);
-          // A second save while one is out changes nothing.
+          // A second choice while the save is out waits behind it, shown at
+          // once; the failure drops it too.
           yield* settings.save(ada.id, { ...defaultNotificationSettings, notifyAbout: "all" });
+          yield* waitForAdaSettings((account) => account.notifyAbout === "all");
           yield* waitUntil("held", () => held.held() === 1);
           held.release("fail");
           const after = yield* waitForAdaSettings((account) => !account.saving);
@@ -1153,6 +1155,92 @@ describe("The person's notification settings", () => {
             yield* unread.notifyOf({ accountId: ada.id, workspaceId: engine, channelId: plans.id }),
             heldSetting("nothing"),
           );
+        }),
+      );
+    }),
+  );
+
+  it.effect("save the newest of several quick choices, one save at a time", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* waitForAdaSettings((account) => account.status === "loaded");
+          const held = holdRequests(world, notificationSettingsPath, { count: 1 });
+          const settings = yield* NotificationSettings;
+          for (const notifyAbout of ["all", "nothing", "all", "direct-and-mentions"] as const) {
+            yield* settings.save(ada.id, {
+              ...defaultNotificationSettings,
+              notifyAbout,
+              playSound: false,
+            });
+          }
+          // The newest shows at once, though the first save is still out.
+          const shown = yield* waitForAdaSettings((account) => account.saving);
+          assert.strictEqual(shown.notifyAbout, "direct-and-mentions");
+          yield* waitUntil("held", () => held.held() === 1);
+          held.release();
+          yield* waitForAdaSettings((account) => !account.saving);
+          const puts = world.server.requests.filter(
+            (request) => request.method === "PUT" && request.path === notificationSettingsPath,
+          );
+          // The first, then only the newest of those made meanwhile.
+          assert.deepStrictEqual(
+            puts.map((request) => request.body),
+            ["all", "direct-and-mentions"].map((notifyAbout) =>
+              JSON.stringify({ notifyAbout, showMessage: true, playSound: false }),
+            ),
+          );
+          assert.strictEqual(
+            liveWorld.savedSettings.get(ada.id)?.notifyAbout,
+            "direct-and-mentions",
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("ask the workspace's answer once for a change made here, not again on its echo", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, plans, messageRoutes } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const sequencesAsks = () =>
+            world.server.requests.filter(
+              (request) => request.path === `/api/workspaces/${engine}/channel-sequences`,
+            ).length;
+          const unread = yield* Unread;
+          yield* settleALot;
+          const before = sequencesAsks();
+          yield* unread.setChannelNotify(
+            { accountId: ada.id, workspaceId: engine, channelId: plans.id },
+            "nothing",
+          );
+          yield* waitUntil("saved", () => messageRoutes.notifyOf(plans.id, ada.id) === "nothing");
+          yield* waitUntil("the save's reload", () => sequencesAsks() === before + 1);
+          yield* settleALot;
+          // The room's echo of the very change.
+          for (const socket of setup.room.openSockets(engine)) {
+            socket.notify({
+              _tag: "ChannelNotifyChanged",
+              channelId: plans.id,
+              setting: "nothing",
+            });
+          }
+          yield* settleALot;
+          assert.strictEqual(sequencesAsks(), before + 1);
+          // A change from another computer still asks.
+          messageRoutes.setNotify(plans.id, ada.id, "all");
+          for (const socket of setup.room.openSockets(engine)) {
+            socket.notify({ _tag: "ChannelNotifyChanged", channelId: plans.id, setting: "all" });
+          }
+          yield* waitUntil("another computer's change", () => sequencesAsks() === before + 2);
         }),
       );
     }),

@@ -88,12 +88,17 @@ export function isMutedIn(
 
 /**
  * Whether anything in the workspace is unread: the rail's dot. A muted
- * channel never counts, not even for a mention of the person, which its
- * own badge in the sidebar still shows.
+ * channel or conversation counts only for a mention of the person, as its
+ * row's badge and the Dock's do, so a number on the Dock always points at
+ * a dot; its plain unread messages show nowhere.
  */
 export function hasUnreadIn(view: UnreadViewEncoded | undefined, workspace: WorkspaceOf): boolean {
   const shown = workspaceIn(view, workspace);
-  return shown?.channels.some((channel) => !isMutedIn(view, workspace, channel.channelId)) ?? false;
+  return (
+    shown?.channels.some(
+      (channel) => channel.mentionCount > 0 || !isMutedIn(view, workspace, channel.channelId),
+    ) ?? false
+  );
 }
 
 /**

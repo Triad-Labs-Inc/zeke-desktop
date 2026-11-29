@@ -488,6 +488,30 @@ describe("a channel's own notification setting", () => {
     assert.isUndefined(readStateOf(withChannelNotify(newer, plans, "all"), plans)?.pendingNotify);
   });
 
+  it("comes from an answer that is older for the counts, a change still out here kept", () => {
+    // A notice counted past the answer's latest: the answer is older for the counts.
+    const counted = withChannelMessage(known(), plans, fromGrace(1), ada).state;
+    const olderAnswer = [
+      { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
+      {
+        channelId: "plans",
+        latestSequence: 0,
+        lastReadSequence: 0,
+        unreadCount: 0,
+        notifySetting: "nothing" as const,
+      },
+    ];
+    const muted = withSequencesAnswer(counted, ada, engine, olderAnswer);
+    assert.deepStrictEqual(shown(muted, plans), [0, 1, 1], "the count held stays");
+    assert.strictEqual(notifyOf(muted, plans), "nothing", "the mute made elsewhere is taken");
+    const pending = withNotifyPending(counted, plans, "all");
+    assert.strictEqual(
+      notifyOf(withSequencesAnswer(pending, ada, engine, olderAnswer), plans),
+      "all",
+      "a change of this computer's still out keeps showing",
+    );
+  });
+
   it("is in the view only when it is not `usual`, a muted channel counted as any other", () => {
     let state = withNotifyPending(known(), plans, "nothing");
     state = withChannelMessage(state, plans, fromGrace(1), ada).state;

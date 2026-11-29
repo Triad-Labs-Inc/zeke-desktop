@@ -16,6 +16,7 @@ import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   emptyUnread,
   heldNotifyOf,
+  isNotifySettled,
   type HeldNotify,
   onlyWorkspaces,
   settleVisit,
@@ -398,9 +399,18 @@ const makeUnread = Effect.gen(function* () {
     channelRead: (key, lastReadSequence) =>
       changeAndReload(key, (current) => withReadPosition(current, key, lastReadSequence)),
     channelNotifyChanged: (key, setting) =>
-      changeState((current) => withChannelNotify(current, key, setting)).pipe(
-        Effect.andThen(reloadAfterNotifyChange(key)),
-      ),
+      Effect.gen(function* () {
+        // The room's echo of a change this computer made and saw answered
+        // (the save's answer reloaded already): the setting held matches
+        // and nothing is pending, so it asks for no second answer.
+        const echoed =
+          isNotifySettled(yield* Ref.get(state), key, setting) &&
+          !pendingNotifies.has(channelKeyText(key));
+        yield* changeState((current) => withChannelNotify(current, key, setting));
+        if (!echoed) {
+          yield* reloadAfterNotifyChange(key);
+        }
+      }),
     notifyOf: (key) => Ref.get(state).pipe(Effect.map((current) => heldNotifyOf(current, key))),
     setChannelNotify,
     windowFocusChanged: (focused) => changeState((current) => withFocus(current, focused)),

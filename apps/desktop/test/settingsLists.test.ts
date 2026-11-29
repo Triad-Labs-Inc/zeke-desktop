@@ -88,39 +88,60 @@ describe("An account's notification settings", () => {
     assert.isUndefined(startLoad(state, "grace")[0]);
   });
 
-  it("save only once loaded, one at a time, shown at once", () => {
+  it("save only once loaded, the newest choice waiting behind the save out, shown at once", () => {
     const followed = followSessions(emptySettings, [ada]);
     assert.isUndefined(startSave(followed, ada.accountId, nothing)[0], "not loaded yet");
-    const [number, saving] = startSave(loaded(), ada.accountId, nothing);
-    assert.isDefined(number);
+    const [first, saving] = startSave(loaded(), ada.accountId, nothing);
+    assert.deepStrictEqual(first?.values, nothing);
     assert.deepStrictEqual(settingsOf(saving, ada.accountId), nothing);
     assert.isTrue(settingsForView(saving).accounts[0]?.saving);
-    assert.isUndefined(startSave(saving, ada.accountId, all)[0], "one save at a time");
-    const saved = finishSave(saving, ada.accountId, number ?? -1, {
+    // Two more choices while it is out: nothing sent, the newest shown.
+    const direct = { ...defaultNotificationSettings, notifyAbout: "direct-and-mentions" } as const;
+    const [none, waiting] = startSave(saving, ada.accountId, all);
+    assert.isUndefined(none);
+    const [noneAgain, newest] = startSave(waiting, ada.accountId, direct);
+    assert.isUndefined(noneAgain);
+    assert.deepStrictEqual(settingsOf(newest, ada.accountId), direct);
+    // The first save's answer does not put its older value back: the newest goes next.
+    const [next, afterFirst] = finishSave(newest, ada.accountId, first?.number ?? -1, {
       kind: "saved",
       values: nothing,
     });
-    assert.deepStrictEqual(settingsOf(saved, ada.accountId), nothing);
+    assert.deepStrictEqual(next?.values, direct);
+    assert.deepStrictEqual(settingsOf(afterFirst, ada.accountId), direct);
+    const [done, saved] = finishSave(afterFirst, ada.accountId, next?.number ?? -1, {
+      kind: "saved",
+      values: direct,
+    });
+    assert.isUndefined(done);
+    assert.deepStrictEqual(settingsOf(saved, ada.accountId), direct);
     assert.isFalse(settingsForView(saved).accounts[0]?.saving);
+    // An answer of a save no longer out changes nothing.
+    assert.strictEqual(
+      finishSave(saved, ada.accountId, first?.number ?? -1, { kind: "saved", values: all })[1],
+      saved,
+    );
   });
 
-  it("put back what the server holds, with a notice, when a save fails", () => {
-    const [number, saving] = startSave(loaded(), ada.accountId, nothing);
-    const failed = finishSave(saving, ada.accountId, number ?? -1, {
+  it("put back what the server holds, with a notice, when a save fails, and drop the choice waiting", () => {
+    const [first, saving] = startSave(loaded(), ada.accountId, nothing);
+    const [, waiting] = startSave(saving, ada.accountId, nothing);
+    const [next, failed] = finishSave(waiting, ada.accountId, first?.number ?? -1, {
       kind: "failed",
       notice: settingsNotices.notSaved,
     });
+    assert.isUndefined(next);
     assert.deepStrictEqual(settingsOf(failed, ada.accountId), all);
     assert.strictEqual(settingsForView(failed).accounts[0]?.notice, settingsNotices.notSaved);
     // The next save clears the notice.
-    const [, next] = startSave(failed, ada.accountId, nothing);
-    assert.isNull(settingsForView(next).accounts[0]?.notice);
+    const [, again] = startSave(failed, ada.accountId, nothing);
+    assert.isNull(settingsForView(again).accounts[0]?.notice);
   });
 
   it("drop a load sent before a save, whose answer is older", () => {
     const [loadNumber, loading] = startLoad(withLoadWanted(loaded(), ada.accountId), ada.accountId);
-    const [saveNumber, saving] = startSave(loading, ada.accountId, nothing);
-    const saved = finishSave(saving, ada.accountId, saveNumber ?? -1, {
+    const [save, saving] = startSave(loading, ada.accountId, nothing);
+    const [, saved] = finishSave(saving, ada.accountId, save?.number ?? -1, {
       kind: "saved",
       values: nothing,
     });

@@ -10,10 +10,9 @@ import {
 } from "../lib/useNotificationSettings.ts";
 import { Notice } from "./notice.tsx";
 import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
-import { sectionHeadingClass } from "./sidebar.tsx";
 import { Button } from "./ui/button.tsx";
-import { Checkbox } from "./ui/checkbox.tsx";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
+import { Switch } from "./ui/switch.tsx";
 
 type Account = AccountsViewEncoded["accounts"][number];
 
@@ -27,10 +26,14 @@ type Account = AccountsViewEncoded["accounts"][number];
  * notification shows the message, and whether it plays a sound.
  *
  * Each change is saved at once, whole, with the rest as the view shows
- * them; every control waits while a save is out, and until the settings
- * have come from the server (a save of the defaults would overwrite what
- * the server holds). A failed save puts back what the server has, and the
- * account's notice says so, in its part.
+ * them. The controls never wait for a save: the main process sends one at
+ * a time and the newest choice after it, and shows the newest throughout,
+ * so the arrow keys can walk the radio group. They wait only until the
+ * settings have come from the server (a save of the defaults would
+ * overwrite what the server holds). A failed save puts back what the
+ * server has, and the account's notice says so, in its part. An account
+ * the server could not be reached for, or whose settings did not load,
+ * says so with Try again.
  */
 export function NotificationSettingsSection({
   accounts,
@@ -77,11 +80,8 @@ function AccountNotificationSettings({
       <h2 id={forId} className="wrap-anywhere text-muted-foreground">
         For {account.name} ({account.email})
       </h2>
-      {settings === undefined || settings.status === "loading" ? (
-        <p role="status" className="text-muted-foreground">
-          Loading your notification settings…
-        </p>
-      ) : settings.status === "unreachable" ? (
+      {settings?.status === "unreachable" ||
+      (settings === undefined && account.status === "unreachable") ? (
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-muted-foreground">Zeke could not load your notification settings.</p>
           <Button
@@ -92,6 +92,10 @@ function AccountNotificationSettings({
             Try again
           </Button>
         </div>
+      ) : settings === undefined || settings.status === "loading" ? (
+        <p role="status" className="text-muted-foreground">
+          Loading your notification settings…
+        </p>
       ) : (
         <SettingsForm accountId={account.id} settings={settings} controller={controller} />
       )}
@@ -113,47 +117,37 @@ function SettingsForm({
   const showTitleId = useId();
   const showHintId = useId();
   const soundTitleId = useId();
-  const disabled = settings.saving;
   const current = {
     notifyAbout: settings.notifyAbout,
     showMessage: settings.showMessage,
     playSound: settings.playSound,
   };
   const save = (change: Partial<typeof current>) => {
-    if (!disabled) void saveSettings(controller, accountId, { ...current, ...change });
+    void saveSettings(controller, accountId, { ...current, ...change });
   };
 
   return (
     <div className="flex flex-col gap-4">
-      {/*
-        The group's heading, one level under the account's, names the radio
-        group itself: no region around it, so it is announced once.
-      */}
-      <div className="flex flex-col">
-        <h3 id={notifyLabelId} className={sectionHeadingClass}>
-          Notify me about
-        </h3>
-        <div className="py-4">
-          <RadioGroup
-            aria-labelledby={notifyLabelId}
-            value={settings.notifyAbout}
-            disabled={disabled}
-            onValueChange={(value) => {
-              const chosen = notifyAboutValues.find((candidate) => candidate === value);
-              if (chosen !== undefined && chosen !== settings.notifyAbout) {
-                save({ notifyAbout: chosen });
-              }
-            }}
-          >
-            {notifyAboutValues.map((value) => (
-              <label key={value} className="flex items-center gap-2.5 text-sm/5">
-                <RadioGroupItem value={value} />
-                <span>{notifyAboutLabels[value]}</span>
-              </label>
-            ))}
-          </RadioGroup>
-        </div>
-      </div>
+      <SettingsGroup label="Notify me about" headingLevel={3} labelId={notifyLabelId}>
+        <RadioGroup
+          aria-labelledby={notifyLabelId}
+          value={settings.notifyAbout}
+          className="py-4"
+          onValueChange={(value) => {
+            const chosen = notifyAboutValues.find((candidate) => candidate === value);
+            if (chosen !== undefined && chosen !== settings.notifyAbout) {
+              save({ notifyAbout: chosen });
+            }
+          }}
+        >
+          {notifyAboutValues.map((value) => (
+            <label key={value} className="flex items-center gap-2.5 text-sm/5">
+              <RadioGroupItem value={value} />
+              <span>{notifyAboutLabels[value]}</span>
+            </label>
+          ))}
+        </RadioGroup>
+      </SettingsGroup>
       <SettingsGroup>
         <SettingsRow
           titleId={showTitleId}
@@ -161,20 +155,18 @@ function SettingsForm({
           title="Show the message in each notification"
           description="Off: only who wrote and where."
         >
-          <Checkbox
+          <Switch
             aria-labelledby={showTitleId}
             aria-describedby={showHintId}
             checked={settings.showMessage}
-            disabled={disabled}
-            onCheckedChange={(next) => save({ showMessage: next === true })}
+            onCheckedChange={(next) => save({ showMessage: next })}
           />
         </SettingsRow>
         <SettingsRow titleId={soundTitleId} title="Play a sound">
-          <Checkbox
+          <Switch
             aria-labelledby={soundTitleId}
             checked={settings.playSound}
-            disabled={disabled}
-            onCheckedChange={(next) => save({ playSound: next === true })}
+            onCheckedChange={(next) => save({ playSound: next })}
           />
         </SettingsRow>
       </SettingsGroup>

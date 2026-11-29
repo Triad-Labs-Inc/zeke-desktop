@@ -1634,8 +1634,8 @@ rail, per channel the person is in, the read position, the unread count
 and how far that count goes, and the person's own notification setting
 of the channel (its view's `notifySettings`: a muted channel or
 conversation, `nothing`, is greyed in the sidebar with a badge only for
-its mentions, and puts no dot on the rail, `hasUnreadIn`). The rules and their reasons are at the top
-of `unreadLists.ts`. The traps:
+its mentions, and puts the dot on the rail only for those, `hasUnreadIn`).
+The rules and their reasons are at the top of `unreadLists.ts`. The traps:
 
 - It is memory only, never the local cache: the first `channel-sequences`
   answer after a start brings the server's read state back.
@@ -1706,8 +1706,10 @@ The traps:
 - The badge counts what the sidebar badges (`badgeCount`): each
   conversation's unread count and each channel's mention count; a muted
   conversation, like a muted channel, only its mentions. `Unread` itself
-  never learns a channel's kind. The rail's dot leaves a muted channel
-  out entirely, mentions too: the owner's choice.
+  never learns a channel's kind. The rail's dot agrees: a muted channel
+  or conversation lights it only for a mention of the person
+  (`hasUnreadIn`), as Slack does, so the Dock's number always points at
+  a dot; its plain unread messages show nowhere.
 - Which messages notify is the account's "Notify me about"
   (`NotificationSettings`, per account, loaded once the account is
   confirmed, after each live open and passed check, on the room's
@@ -1723,10 +1725,16 @@ The traps:
   for (only viewed, joined since) never gets "All new messages".
 - After a confirmed change of a channel's setting (the save's answer,
   the room's notice), `Unread` asks for the workspace's answer again, so
-  the answer applied last was read after the change.
+  the answer applied last was read after the change; not for the room's
+  echo of a change this computer saw answered (`isNotifySettled`). An
+  answer always brings the setting it read, even one older for the
+  counts, unless a change made here is still out.
 - The account's settings are the defaults until loaded, and the window
   offers no change before (a save is the whole object, which would
-  overwrite the server's with defaults). A channel's setting chosen in the
+  overwrite the server's with defaults). It never waits for a save: one
+  is out at a time, the newest choice waits behind it and shows at once
+  (`startSave` in `settingsLists.ts`), as a channel's does, so the arrow
+  keys can walk the radio group. A channel's setting chosen in the
   window goes through `Channels.runChannelAction`, so it follows the
   channel actions' rules and notices, and shows at once until the server
   answers (`pendingNotify` in `unreadLists.ts`).

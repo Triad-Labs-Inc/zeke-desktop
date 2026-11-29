@@ -26,7 +26,8 @@ export type ChannelNotify = (typeof channelNotifyValues)[number];
 
 /**
  * Whether a channel's own setting mutes it: no notification, greyed in the
- * sidebar with only its mentions badged, and no dot on the rail.
+ * sidebar, and its mentions alone badged there, on the rail and on the
+ * Dock.
  */
 export const isMutedSetting = (setting: ChannelNotify) => setting === "nothing";
 

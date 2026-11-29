@@ -12,18 +12,24 @@ import {
  *
  * Per account confirmed this run (`Accounts.liveSessions`, so one being
  * checked again keeps its settings), the state holds what the server is
- * known to hold, and a save waiting for its answer.
+ * known to hold, the save out, and the newest choice waiting behind it.
  *
  * - Until the first load answers, and while it fails, the window shows
  *   the defaults (`defaultNotificationSettings`), but nothing notifies
  *   ({@link settingsOf}): the defaults could notify for what the person
  *   turned off. A load that fails after one that answered keeps what that
  *   one said: it is still the latest the server is known to hold.
- * - The window may save only once the settings were loaded, and one save
- *   at a time ({@link startSave}): a save sends the whole settings, which
- *   would overwrite what the server holds with defaults it never had.
- * - A save shows at once (`saving`). Its answer is what the server saved;
- *   a failure puts back what the server holds, with a notice.
+ * - The window may save only once the settings were loaded
+ *   ({@link startSave}): a save sends the whole settings, which would
+ *   overwrite what the server holds with defaults it never had.
+ * - One save is out at a time, and the window never waits for it: a
+ *   choice made meanwhile (the arrow keys walking the radio group) waits
+ *   behind it, the newest replacing an older one, and goes when the save
+ *   out answers ({@link finishSave}), as a channel's own setting does
+ *   (`pendingNotifies` in `Unread.ts`). The newest choice shows at once
+ *   throughout, so an older save's answer never puts an older value back
+ *   on screen. A failure puts back what the server holds, drops the
+ *   choice waiting, and says so in a notice.
  * - Loads are numbered: only the latest counts, and a save starts a new
  *   number, so a load sent before the save cannot bring back the older
  *   settings after it.
@@ -39,8 +45,11 @@ export interface AccountSettings {
   readonly status: NotificationSettingsStatus;
   /** What the server is known to hold: the defaults until it answered. */
   readonly held: NotificationSettingsValues;
-  /** A save waiting for its answer, which shows meanwhile. */
-  readonly saving: NotificationSettingsValues | undefined;
+  /** The save out, by its number, waiting for its answer. */
+  readonly inFlight:
+    { readonly number: number; readonly values: NotificationSettingsValues } | undefined;
+  /** The newest choice made while a save was out, sent once it answers. */
+  readonly waiting: NotificationSettingsValues | undefined;
   readonly notice: string | null;
   /** The number of the latest load or save; an answer under another number is dropped. */
   readonly latest: number;
@@ -89,7 +98,8 @@ export const followSessions = (
             token: session.token,
             status: "loading",
             held: defaultNotificationSettings,
-            saving: undefined,
+            inFlight: undefined,
+            waiting: undefined,
             notice: null,
             latest: 0,
             needsLoad: true,
@@ -132,7 +142,7 @@ export const startLoad = (
   accountId: string,
 ): readonly [number | undefined, SettingsState] => {
   const account = state.accounts.get(accountId);
-  if (account === undefined || !account.needsLoad || account.saving !== undefined) {
+  if (account === undefined || !account.needsLoad || account.inFlight !== undefined) {
     return [undefined, state];
   }
   const number = state.lastNumber + 1;
@@ -166,36 +176,64 @@ export const finishLoad = (
     return { ...account, status: "loaded", held: answer };
   });
 
-/**
- * Starts a save of `values` for `accountId`: only once its settings were
- * loaded, and while no other save is out. Answers its number, or
- * `undefined` when it may not start.
- */
-export const startSave = (
+/** What a save step asks the caller to send next: `values` under `number`, or nothing. */
+export type SaveToSend =
+  { readonly number: number; readonly values: NotificationSettingsValues } | undefined;
+
+/** `account` with `values` sent as a new save, numbered after `state`'s last. */
+const sending = (
   state: SettingsState,
   accountId: string,
+  account: AccountSettings,
   values: NotificationSettingsValues,
-): readonly [number | undefined, SettingsState] => {
-  const account = state.accounts.get(accountId);
-  if (account === undefined || account.status !== "loaded" || account.saving !== undefined) {
-    return [undefined, state];
-  }
+): readonly [SaveToSend, SettingsState] => {
   const number = state.lastNumber + 1;
   return [
-    number,
+    { number, values },
     {
       lastNumber: number,
       accounts: new Map(state.accounts).set(accountId, {
         ...account,
-        saving: values,
-        notice: null,
+        inFlight: { number, values },
+        waiting: undefined,
         latest: number,
       }),
     },
   ];
 };
 
-/** A save answered, with what the server saved, or with the notice to show when it failed. */
+/**
+ * The person chose `values` for `accountId`: only once its settings were
+ * loaded. With no save out, answers the save to send; with one out, the
+ * choice waits behind it (replacing an older one) and nothing is sent now.
+ */
+export const startSave = (
+  state: SettingsState,
+  accountId: string,
+  values: NotificationSettingsValues,
+): readonly [SaveToSend, SettingsState] => {
+  const account = state.accounts.get(accountId);
+  if (account === undefined || account.status !== "loaded") {
+    return [undefined, state];
+  }
+  const cleared = { ...account, notice: null };
+  if (account.inFlight !== undefined) {
+    return [
+      undefined,
+      {
+        ...state,
+        accounts: new Map(state.accounts).set(accountId, { ...cleared, waiting: values }),
+      },
+    ];
+  }
+  return sending(state, accountId, cleared, values);
+};
+
+/**
+ * The save numbered `number` answered, with what the server saved, or
+ * with the notice to show when it failed. After a success, answers the
+ * choice that waited behind it, to send next.
+ */
 export const finishSave = (
   state: SettingsState,
   accountId: string,
@@ -203,15 +241,31 @@ export const finishSave = (
   outcome:
     | { readonly kind: "saved"; readonly values: NotificationSettingsValues }
     | { readonly kind: "failed"; readonly notice: string },
-): SettingsState =>
-  updateAccount(state, accountId, (account) => {
-    if (account.latest !== number) {
-      return account;
-    }
-    return outcome.kind === "saved"
-      ? { ...account, saving: undefined, held: outcome.values }
-      : { ...account, saving: undefined, notice: outcome.notice };
-  });
+): readonly [SaveToSend, SettingsState] => {
+  const account = state.accounts.get(accountId);
+  if (account?.inFlight?.number !== number) {
+    return [undefined, state];
+  }
+  if (outcome.kind === "failed") {
+    const failed = { ...account, inFlight: undefined, waiting: undefined, notice: outcome.notice };
+    return [undefined, { ...state, accounts: new Map(state.accounts).set(accountId, failed) }];
+  }
+  const saved = { ...account, inFlight: undefined, held: outcome.values };
+  if (account.waiting !== undefined) {
+    return sending(state, accountId, saved, account.waiting);
+  }
+  return [
+    undefined,
+    {
+      ...state,
+      accounts: new Map(state.accounts).set(accountId, { ...saved, waiting: undefined }),
+    },
+  ];
+};
+
+/** What `account` shows: the newest choice not yet saved, else what the server holds. */
+const shownOf = (account: AccountSettings) =>
+  account.waiting ?? account.inFlight?.values ?? account.held;
 
 /** A save could not even be sent (no `signed-in` token): only the notice says so. */
 export const withSaveRefused = (
@@ -232,9 +286,7 @@ export const settingsOf = (
   accountId: string,
 ): NotificationSettingsValues | undefined => {
   const account = state.accounts.get(accountId);
-  return account === undefined || account.status !== "loaded"
-    ? undefined
-    : (account.saving ?? account.held);
+  return account === undefined || account.status !== "loaded" ? undefined : shownOf(account);
 };
 
 /** The view the window gets. */
@@ -243,8 +295,8 @@ export const settingsForView = (state: SettingsState): NotificationSettingsView 
   accounts: [...state.accounts].map(([accountId, account]) => ({
     accountId,
     status: account.status,
-    ...(account.saving ?? account.held),
-    saving: account.saving !== undefined,
+    ...shownOf(account),
+    saving: account.inFlight !== undefined,
     notice: account.notice,
   })),
 });

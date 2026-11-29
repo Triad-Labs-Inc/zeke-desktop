@@ -12,19 +12,12 @@ import { type MainProcessView, useMainProcessView } from "./useMainProcessView.t
  * for a save; each account carries its own notice.
  */
 
-/** The view with the `notice` `useMainProcessView` expects; this view has one per account. */
-type ViewWithNotice = NotificationSettingsViewEncoded & { readonly notice: null };
+const getSettings = () => window.zeke.getNotificationSettings();
+const onSettingsChanged = (listener: (view: NotificationSettingsViewEncoded) => void) =>
+  window.zeke.onNotificationSettingsChanged(listener);
 
-const withNoNotice = (view: NotificationSettingsViewEncoded): ViewWithNotice => ({
-  ...view,
-  notice: null,
-});
-
-const getSettings = () => window.zeke.getNotificationSettings().then(withNoNotice);
-const onSettingsChanged = (listener: (view: ViewWithNotice) => void) =>
-  window.zeke.onNotificationSettingsChanged((view) => listener(withNoNotice(view)));
-
-export type NotificationSettingsController = MainProcessView<ViewWithNotice>;
+/** The view has no notice of its own: each account carries one. */
+export type NotificationSettingsController = MainProcessView<NotificationSettingsViewEncoded>;
 
 /** The latest notification settings; `view` is `undefined` until the main process first answers. */
 export function useNotificationSettings(): NotificationSettingsController {
@@ -45,12 +38,10 @@ export function saveSettings(
   accountId: string,
   settings: SaveNotificationSettingsRequest,
 ) {
-  return controller.act(() =>
-    window.zeke.saveNotificationSettings(accountId, settings).then(withNoNotice),
-  );
+  return controller.act(() => window.zeke.saveNotificationSettings(accountId, settings));
 }
 
 /** Try again: loads `accountId`'s settings again, after a load that failed. */
 export function reloadSettings(controller: NotificationSettingsController, accountId: string) {
-  return controller.act(() => window.zeke.reloadNotificationSettings(accountId).then(withNoNotice));
+  return controller.act(() => window.zeke.reloadNotificationSettings(accountId));
 }

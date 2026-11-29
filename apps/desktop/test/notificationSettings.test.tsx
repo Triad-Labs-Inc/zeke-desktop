@@ -113,13 +113,13 @@ describe("Settings' Notifications section", () => {
       },
     ]);
 
-    const show = within(dialog).getByRole("checkbox", {
+    const show = within(dialog).getByRole("switch", {
       name: "Show the message in each notification",
     });
     expect(show.getAttribute("aria-describedby")).not.toBeNull();
     expect(dialog.textContent).toContain("Off: only who wrote and where.");
     await user.click(show);
-    await user.click(within(dialog).getByRole("checkbox", { name: "Play a sound" }));
+    await user.click(within(dialog).getByRole("switch", { name: "Play a sound" }));
     expect(zeke.notificationSettingsCalls.slice(1)).toEqual([
       {
         accountId: adaAccount.id,
@@ -132,7 +132,7 @@ describe("Settings' Notifications section", () => {
     ]);
   });
 
-  it("offers no change while a save is out, and shows the account's notice", async () => {
+  it("keeps every control enabled while a save is out, so the arrow keys walk the group", async () => {
     const zeke = stubZeke({
       view: oneAccount,
       workspaces,
@@ -144,14 +144,37 @@ describe("Settings' Notifications section", () => {
     const user = userEvent.setup();
     render(<App />);
     const dialog = await openNotifications(user);
-    const sound = within(dialog).getByRole("checkbox", { name: "Play a sound" });
-    expect(sound.getAttribute("aria-disabled") ?? sound.getAttribute("disabled")).not.toBeNull();
-    await user.click(sound);
-    await user.click(within(dialog).getByRole("radio", { name: "Nothing" }));
-    expect(zeke.notificationSettingsCalls).toEqual([]);
+    const group = within(dialog).getByRole("radiogroup", { name: "Notify me about" });
+    const sound = within(dialog).getByRole("switch", { name: "Play a sound" });
+    expect(sound.getAttribute("aria-disabled")).not.toBe("true");
+    expect(sound.hasAttribute("disabled")).toBe(false);
+    // Each key press while saves are out still chooses and asks for a save;
+    // the main process sends the newest after the one out.
+    within(group).getByRole("radio", { name: "Direct messages and mentions" }).focus();
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{ArrowDown}");
+    expect(zeke.notificationSettingsCalls.map((call) => call.settings.notifyAbout)).toEqual([
+      "nothing",
+      "all",
+    ]);
     expect(within(dialog).getByRole("alert").textContent).toBe(
       "Zeke could not save your notification settings. Try again.",
     );
+  });
+
+  it("says so, with Try again, for an account the server could not be reached for", async () => {
+    const zeke = stubZeke({
+      view: { ...oneAccount, accounts: [{ ...adaAccount, status: "unreachable" }] },
+      workspaces,
+      notificationSettings: { _tag: "NotificationSettingsView", accounts: [] },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const dialog = await openNotifications(user);
+    expect(dialog.textContent).toContain("Zeke could not load your notification settings.");
+    expect(within(dialog).queryByRole("status")).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(zeke.notificationSettingsReloads).toEqual([adaAccount.id]));
   });
 
   it("says so while loading, and when the settings could not be loaded", async () => {
@@ -170,7 +193,7 @@ describe("Settings' Notifications section", () => {
     await waitFor(() =>
       expect(dialog.textContent).toContain("Zeke could not load your notification settings."),
     );
-    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    expect(within(dialog).queryByRole("switch")).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(zeke.notificationSettingsReloads).toEqual([adaAccount.id]));
   });
@@ -233,11 +256,11 @@ describe("Settings' Notifications section", () => {
         ],
       }),
     );
-    const graceSound = await within(part(graceAccount)).findByRole("checkbox", {
+    const graceSound = await within(part(graceAccount)).findByRole("switch", {
       name: "Play a sound",
     });
     await user.click(graceSound);
-    await user.click(within(part(adaAccount)).getByRole("checkbox", { name: "Play a sound" }));
+    await user.click(within(part(adaAccount)).getByRole("switch", { name: "Play a sound" }));
     expect(zeke.notificationSettingsCalls).toEqual([
       {
         accountId: graceAccount.id,

@@ -13,6 +13,7 @@ import {
   emptySettings,
   finishLoad,
   finishSave,
+  type SaveToSend,
   followSessions,
   type SettingsState,
   settingsForView,
@@ -141,6 +142,57 @@ const makeNotificationSettings = Effect.gen(function* () {
       yield* loadIfNeeded(accountId);
     });
 
+  const tryAgain = (accountId: string) =>
+    Effect.gen(function* () {
+      if (!(yield* Ref.get(state)).accounts.has(accountId)) {
+        // Not confirmed by the server yet (it could not be reached): the
+        // account is checked again, and its settings load once it is.
+        yield* checkAccountsLater;
+        return;
+      }
+      yield* reload(accountId);
+    });
+
+  /**
+   * Sends the save `next` for `accountId`, then each choice that waited
+   * behind it (`finishSave` answers it), one at a time.
+   */
+  const sendSaves = (accountId: string, token: string, first: SaveToSend) =>
+    Effect.gen(function* () {
+      let next = first;
+      while (next !== undefined) {
+        const { number, values } = next;
+        const answer = yield* server.saveNotificationSettings(token, values).pipe(Effect.result);
+        if (Result.isFailure(answer)) {
+          yield* Effect.logWarning(
+            `Saving the notification settings failed: ${describeFailure(answer.failure)}`,
+          );
+          if (answer.failure instanceof NotSignedIn) {
+            yield* checkAccountsLater;
+          }
+        }
+        next = yield* Ref.modify(state, (current) =>
+          finishSave(
+            current,
+            accountId,
+            number,
+            Result.isFailure(answer)
+              ? {
+                  kind: "failed",
+                  notice:
+                    answer.failure instanceof NotSignedIn
+                      ? settingsNotices.signInAgain
+                      : settingsNotices.notSaved,
+                }
+              : { kind: "saved", values: valuesOf(answer.success) },
+          ),
+        );
+        yield* publish;
+      }
+      // A notice that came while the saves were out waits for them.
+      yield* loadIfNeeded(accountId);
+    });
+
   const save = (accountId: string, values: NotificationSettingsValues) =>
     Effect.gen(function* () {
       const token = yield* tokenOf(accountId);
@@ -150,46 +202,13 @@ const makeNotificationSettings = Effect.gen(function* () {
         );
         return;
       }
-      const number = yield* Ref.modify(state, (current) => startSave(current, accountId, values));
-      if (number === undefined) {
-        yield* Effect.logWarning(
-          "The window saved notification settings that cannot be saved now; nothing was done.",
-        );
-        return;
+      const first = yield* Ref.modify(state, (current) => startSave(current, accountId, values));
+      yield* publish;
+      if (first !== undefined) {
+        // In the background: the window shows the choice at once, and is
+        // never held up; a choice made meanwhile waits behind this save.
+        yield* Effect.forkIn(sendSaves(accountId, token, first), scope);
       }
-      // In the background: the window shows the save at once, and its answer when it comes.
-      yield* Effect.forkIn(
-        Effect.gen(function* () {
-          const answer = yield* server.saveNotificationSettings(token, values).pipe(Effect.result);
-          if (Result.isFailure(answer)) {
-            yield* Effect.logWarning(
-              `Saving the notification settings failed: ${describeFailure(answer.failure)}`,
-            );
-            if (answer.failure instanceof NotSignedIn) {
-              yield* checkAccountsLater;
-            }
-            yield* update((current) =>
-              finishSave(current, accountId, number, {
-                kind: "failed",
-                notice:
-                  answer.failure instanceof NotSignedIn
-                    ? settingsNotices.signInAgain
-                    : settingsNotices.notSaved,
-              }),
-            );
-          } else {
-            yield* update((current) =>
-              finishSave(current, accountId, number, {
-                kind: "saved",
-                values: valuesOf(answer.success),
-              }),
-            );
-          }
-          // A notice that came while the save was out waits for it.
-          yield* loadIfNeeded(accountId);
-        }),
-        scope,
-      );
     });
 
   yield* accounts.follow(Effect.forkIn(accountsChanged, scope).pipe(Effect.asVoid));
@@ -200,6 +219,7 @@ const makeNotificationSettings = Effect.gen(function* () {
     settingsOf: (accountId) =>
       Ref.get(state).pipe(Effect.map((current) => settingsOf(current, accountId))),
     reload,
+    tryAgain,
     save,
   });
 });
@@ -220,10 +240,16 @@ export class NotificationSettings extends Context.Service<
      */
     reload(accountId: string): Effect.Effect<void>;
     /**
+     * For the window's Try again: loads them again, or, for an account the
+     * server has not confirmed yet (it could not be reached), checks the
+     * account again first (`Accounts.checkAccounts`). Returns at once.
+     */
+    tryAgain(accountId: string): Effect.Effect<void>;
+    /**
      * For the window: saves the account's settings, whole. Shown at once;
      * a failure puts back what the server holds, with the account's notice.
-     * Nothing happens before the settings were loaded, or while a save is
-     * out (see `startSave`).
+     * Nothing happens before the settings were loaded; a choice made while
+     * a save is out waits behind it, the newest only (see `startSave`).
      */
     save(accountId: string, values: NotificationSettingsValues): Effect.Effect<void>;
   }

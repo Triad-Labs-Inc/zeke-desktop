@@ -47,7 +47,7 @@ export const makeNotificationSettingsIpcHandlers = Effect.gen(function* () {
   const reload = (input: unknown) => {
     const request = decodeReload(input);
     return Option.isSome(request)
-      ? settings.reload(request.value.accountId)
+      ? settings.tryAgain(request.value.accountId)
       : Effect.logWarning(
           "The window asked to reload settings that are not valid; nothing was done.",
         );

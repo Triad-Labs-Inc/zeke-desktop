@@ -278,7 +278,15 @@ export const withSequencesAnswer = (
     next.set(
       answer.channelId,
       answerIsOlder
-        ? { ...confirmRead(known, answer.lastReadSequence).channel, markBlocked: false }
+        ? {
+            ...confirmRead(known, answer.lastReadSequence).channel,
+            markBlocked: false,
+            // The setting is not ordered by sequences: the answer's is the
+            // newest the server is known to hold (a mute made on another
+            // computer since), and a change of this computer's still out
+            // keeps showing.
+            notify: answer.notifySetting ?? defaultChannelNotify,
+          }
         : {
             notify: answer.notifySetting ?? defaultChannelNotify,
             pendingNotify: known?.pendingNotify,
@@ -470,6 +478,16 @@ export const heldNotifyOf = (state: UnreadState, key: ChannelKey): HeldNotify =>
   return channel === undefined
     ? { kind: "not-in-channel" }
     : { kind: "held", setting: channel.pendingNotify ?? channel.notify };
+};
+
+/**
+ * Whether the server is known to hold `setting` for channel `key`, with
+ * no change of this computer's waiting for its answer: a notice saying so
+ * changes nothing (`Unread.channelNotifyChanged` then asks no answer).
+ */
+export const isNotifySettled = (state: UnreadState, key: ChannelKey, setting: ChannelNotify) => {
+  const channel = readStateOf(state, key);
+  return channel !== undefined && channel.notify === setting && channel.pendingNotify === undefined;
 };
 
 /**
