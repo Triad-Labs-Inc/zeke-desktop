@@ -23,7 +23,21 @@ export interface MessageLayout {
   readonly startsGroup: boolean;
   /** The day separator above it ("Today"), or `null` when the day did not change. */
   readonly dayLabel: string | null;
+  /**
+   * When it was sent, as the start of a group writes it beside the name:
+   * the time ("19:18"), or with {@link DayStyle} `in-times` the day too
+   * ("Today at 19:18").
+   */
+  readonly when: string;
 }
+
+/**
+ * Where a list says which day its messages are from: on a line of its own
+ * above the first message of each day (the channel's list), or in the time
+ * beside the name of each group, with no lines (a thread's panel, which is
+ * narrow and short).
+ */
+export type DayStyle = "lines" | "in-times";
 
 /** A number for the local day of `date`, the same for every instant of that day. */
 const dayNumber = (date: Date) =>
@@ -37,26 +51,22 @@ const dayNumber = (date: Date) =>
  * different people), or when either is a history line ("Ada added
  * Linus…"), which the list draws apart from the messages around it.
  *
- * `shownAboveSentAt` is when the message drawn just above this list was
- * sent, for a list that continues under one: a thread's replies under the
- * message they answer. The first message then gets a day only when its
- * day differs from that one's, so the same day is not written twice. It
- * still starts a group.
+ * `days` says where the day is written ({@link DayStyle}). Either way the
+ * first message of a day starts a group, so with `in-times` every day's
+ * first message carries its day.
  */
 export function layoutMessages(
   messages: ReadonlyArray<MessageViewEncoded>,
   now: Date = new Date(),
-  shownAboveSentAt?: string,
+  days: DayStyle = "lines",
 ): MessageLayout[] {
   const layout: MessageLayout[] = [];
-  const dayShownAbove =
-    shownAboveSentAt === undefined ? undefined : dayNumber(new Date(shownAboveSentAt));
   let previous: { message: MessageViewEncoded; time: number; day: number } | undefined;
   for (const message of messages) {
     const sentAt = new Date(message.sentAt);
     const time = sentAt.getTime();
     const day = dayNumber(sentAt);
-    const newDay = day !== (previous === undefined ? dayShownAbove : previous.day);
+    const newDay = previous === undefined || day !== previous.day;
     const startsGroup =
       newDay ||
       previous === undefined ||
@@ -69,7 +79,8 @@ export function layoutMessages(
     layout.push({
       message,
       startsGroup,
-      dayLabel: newDay ? dayLabel(sentAt, now) : null,
+      dayLabel: newDay && days === "lines" ? dayLabel(sentAt, now) : null,
+      when: days === "lines" ? formatTime(message.sentAt) : dayAndTime(message.sentAt, now),
     });
     previous = { message, time, day };
   }
@@ -118,6 +129,30 @@ export function dayLabel(date: Date, now: Date): string {
 /** The time of an ISO 8601 instant, in hours and minutes ("9:41", "17:05"). */
 export function formatTime(iso: string): string {
   return formatFor("time", { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+}
+
+/**
+ * The day and time of an ISO 8601 instant, for a time that must say its
+ * day itself: "Today at 19:18", "Yesterday at 19:18", else the date ("23
+ * Nov at 19:18"), with the year when it is not this year.
+ */
+export function dayAndTime(iso: string, now: Date): string {
+  const date = new Date(iso);
+  const day = dayNumber(date);
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const dayWords =
+    day === dayNumber(now)
+      ? "Today"
+      : day === dayNumber(yesterday)
+        ? "Yesterday"
+        : date.getFullYear() === now.getFullYear()
+          ? formatFor("short-day", { day: "numeric", month: "short" }).format(date)
+          : formatFor("short-day-year", {
+              day: "numeric",
+              month: "short",
+              year: "numeric",
+            }).format(date);
+  return `${dayWords} at ${formatTime(iso)}`;
 }
 
 /**

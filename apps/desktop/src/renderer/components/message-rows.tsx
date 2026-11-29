@@ -6,7 +6,7 @@ import type {
 import { MessageSquareIcon } from "lucide-react";
 import { memo, type ReactNode, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
-import { formatTime, layoutMessages } from "../lib/messageGroups.ts";
+import { type DayStyle, formatTime, layoutMessages } from "../lib/messageGroups.ts";
 import { threadExcerpt, threadLineWords, withExcerpt } from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
@@ -76,19 +76,15 @@ export const offersNoThread = (): RowThread => noThread;
  */
 export function MessageRows({
   messages,
-  shownAboveSentAt,
+  days = "lines",
   viewerId,
   threadOf,
   onOpenLink,
   onOpenThread,
 }: {
   messages: ReadonlyArray<MessageViewEncoded>;
-  /**
-   * When the message drawn just above these rows was sent, for rows that
-   * continue under one (`layoutMessages`): the first row then repeats no
-   * day that message already shows.
-   */
-  shownAboveSentAt?: string;
+  /** Where the rows say their day: on lines between them, or in their times. */
+  days?: DayStyle;
   viewerId: string;
   threadOf: (message: MessageViewEncoded) => RowThread;
   onOpenLink: (url: string) => void;
@@ -96,11 +92,8 @@ export function MessageRows({
 }) {
   // "Today" and "Yesterday" are worked out from the clock whenever the
   // messages change, which every load and push does.
-  const layout = useMemo(
-    () => layoutMessages(messages, undefined, shownAboveSentAt),
-    [messages, shownAboveSentAt],
-  );
-  return layout.map(({ message, startsGroup, dayLabel }) =>
+  const layout = useMemo(() => layoutMessages(messages, undefined, days), [messages, days]);
+  return layout.map(({ message, startsGroup, dayLabel, when }) =>
     message.event === null ? (
       <MessageRow
         key={message.id}
@@ -108,6 +101,7 @@ export function MessageRows({
         authorId={message.author?.userId ?? null}
         authorName={message.author?.name ?? null}
         sentAt={message.sentAt}
+        when={when}
         startsGroup={startsGroup}
         dayLabel={dayLabel}
         onOpenLink={onOpenLink}
@@ -302,6 +296,7 @@ const MessageRow = memo(function MessageRow({
   authorId,
   authorName,
   sentAt,
+  when,
   startsGroup,
   dayLabel,
   onOpenLink,
@@ -320,6 +315,8 @@ const MessageRow = memo(function MessageRow({
   /** `null` for an account that no longer exists. */
   authorName: string | null;
   sentAt: string;
+  /** The time beside the name at the start of a group (`MessageLayout.when`). */
+  when: string;
   startsGroup: boolean;
   dayLabel: string | null;
   onOpenLink: (url: string) => void;
@@ -385,7 +382,7 @@ const MessageRow = memo(function MessageRow({
                 {name}
               </span>
               <time dateTime={sentAt} className="shrink-0 text-xs/[22px] text-muted-foreground">
-                {time}
+                {when}
               </time>
             </p>
           ) : null}
