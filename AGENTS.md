@@ -379,8 +379,22 @@ which hands a browser sign-in to the desktop app.
 - The sign-in page (`/sign-in`) has no build step. Its script is plain
   JavaScript that repeats a few lines of the Electron plugin's browser client,
   and `test/signInScript.test.ts` fails when the plugin stops agreeing with
-  it. Its stylesheet, `src/pageStyles.ts`, which the invite page shares,
-  copies its colours from the desktop `theme.css`; change both together.
+  it. Its stylesheet, `src/pageStyles.ts`, which the invite and download
+  pages share, copies its colours from the desktop `theme.css`; change both
+  together. Its header maps the page's own tokens (`--page`, `--field`,
+  `--track`, `--track-chosen`) to the desktop ones.
+- The pages' System, Light and Dark picker is `src/pageTheme.ts`, a classic
+  script loaded before the stylesheet so a remembered theme applies before
+  the first paint, with no inline script. Pages with no script of their own
+  get neither it nor the picker, and follow the system.
+- The pages' fonts (Geist, Geist Mono, Manrope, Latin only) are embedded as
+  base64 in `src/pageFonts/fontData.ts`, written by
+  `pnpm --filter @zeke/server embed-fonts` from the `@fontsource-variable`
+  packages, with their OFL licences beside it. Their names carry their hash,
+  which is what allows their year-long cache; a test fails when the data
+  and the packages differ. The favicon (`src/pageIcon.ts`) has a `<style>`
+  block, so it gets its own policy naming that block's hash; change both
+  together (a test recomputes it).
 - The code the page hands to the desktop app is the whole value of the
   plugin's cookie (base64url of `{identifier, state}`). The plugin's docs name
   the 32-character identifier inside it, which the server rejects.

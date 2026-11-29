@@ -1,44 +1,100 @@
+import { pageFontPath } from "./pageFonts/pageFonts.ts";
+
 /**
  * The stylesheet of the sign-in, invite and download pages, served as its own
  * file (`pageStylePath` in `pages.ts`) so the pages' Content-Security-Policy
- * can forbid inline styles. The colours exist here and in the desktop app
- * only.
+ * can forbid inline styles.
  *
  * The colours are the desktop window's, copied from
- * `apps/desktop/src/renderer/theme.css` (light `:root` and `.dark` values).
- * The server does not import from the desktop app, so update both together.
- * The pages follow the system appearance.
+ * `apps/desktop/src/renderer/theme.css`. The server does not import from the
+ * desktop app, so update both together. The page names a few tokens of its
+ * own, because it uses some desktop colours in other places:
+ *
+ * | Page token        | Light     | Dark      | Desktop token                         |
+ * | ----------------- | --------- | --------- | ------------------------------------- |
+ * | `--page`          | `#f7f6f3` | `#191816` | light `--sidebar`, dark `--background` |
+ * | `--field`         | `#ffffff` | `#22211f` | light `--background`, dark `--sidebar` |
+ * | `--track`         | `#f1f1ef` | `#22211f` | light `--secondary`, dark `--sidebar`  |
+ * | `--track-chosen`  | `#ffffff` | `#34312f` | dark `--sidebar-accent`                |
+ *
+ * The others (`--foreground`, `--muted-foreground`, `--border`, `--primary`,
+ * `--primary-foreground`, `--ring`) keep the desktop's names and values.
+ *
+ * The theme: light values on `:root`. The dark values are written once, in
+ * {@link darkTokens}, and used twice: when the system is dark and the person
+ * has not chosen Light, and when they have chosen Dark. The choice is the
+ * `data-theme` attribute the theme script (`pageTheme.ts`) sets on `<html>`;
+ * with none, the page follows the system, with no script.
  */
-export const pageStyles = `:root {
-  color-scheme: light dark;
-  --background: #ffffff;
+
+/** The dark theme's tokens, the body of two rules below. */
+const darkTokens = `color-scheme: dark;
+    --page: #191816;
+    --foreground: #f2f1ef;
+    --muted-foreground: #a39f9a;
+    --border: #2e2c2a;
+    --primary: #f2f1ef;
+    --primary-foreground: #191816;
+    --field: #22211f;
+    --track: #22211f;
+    --track-chosen: #34312f;
+    --track-chosen-shadow: none;
+    --ring: #a39f9a;
+    --logo-tile: #f7f6f3;
+    --logo-person: #37352f;
+    --logo-shadow: drop-shadow(0 6px 16px #00000066);`;
+
+// The Latin range of the `@fontsource-variable` files, so a browser fetches
+// a font only for text it can draw.
+const latinRange =
+  "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, " +
+  "U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD";
+
+const fontFace = (family: string, path: string, weights: string) => `@font-face {
+  font-family: "${family}";
+  font-style: normal;
+  font-weight: ${weights};
+  font-display: swap;
+  src: url("${path}") format("woff2");
+  unicode-range: ${latinRange};
+}`;
+
+export const pageStyles = `${fontFace("Geist", pageFontPath("geist"), "100 900")}
+
+${fontFace("Geist Mono", pageFontPath("geistMono"), "100 900")}
+
+${fontFace("Manrope", pageFontPath("manrope"), "200 800")}
+
+:root {
+  color-scheme: light;
+  --font-sans: "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-heading: "Manrope", "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --page: #f7f6f3;
   --foreground: #37352f;
-  --card: #ffffff;
   --muted-foreground: #72716e;
+  --border: #e9e9e7;
   --primary: #37352f;
   --primary-foreground: #ffffff;
-  --secondary: #f1f1ef;
-  --secondary-foreground: #37352f;
-  --border: #e9e9e7;
+  --field: #ffffff;
+  --track: #f1f1ef;
+  --track-chosen: #ffffff;
+  --track-chosen-shadow: 0 1px 2px #37352f1f;
   --ring: #787774;
-  --radius: 10px;
-  --shadow-md: 0px 6px 20px #37352f14;
+  --logo-tile: #37352f;
+  --logo-person: #f7f6f3;
+  --logo-ring: #c2603f;
+  --logo-shadow: drop-shadow(0 6px 16px #37352f26);
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
-    --background: #191816;
-    --foreground: #f2f1ef;
-    --card: #191816;
-    --muted-foreground: #a39f9a;
-    --primary: #f2f1ef;
-    --primary-foreground: #191816;
-    --secondary: #2a2927;
-    --secondary-foreground: #f2f1ef;
-    --border: #2e2c2a;
-    --ring: #a39f9a;
-    --shadow-md: 0px 6px 20px #00000066;
+  :root:not([data-theme="light"]) {
+    ${darkTokens}
   }
+}
+
+:root[data-theme="dark"] {
+  ${darkTokens}
 }
 
 * {
@@ -48,38 +104,70 @@ export const pageStyles = `:root {
 body {
   margin: 0;
   min-height: 100vh;
-  display: grid;
-  place-items: center;
-  padding: 1.5rem;
-  background: var(--background);
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 24px;
+  background: var(--page);
   color: var(--foreground);
-  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 400 14px/22px var(--font-sans);
+  -webkit-font-smoothing: antialiased;
 }
 
-main {
+/* Room under the content for the fixed theme picker (24px from the edge,
+   36px high), the same above so the column stays centred: on a short
+   window the last line scrolls clear of the picker. */
+body.has-picker {
+  padding-block: 84px;
+}
+
+.column {
   width: 100%;
-  max-width: 24rem;
-  padding: 2rem;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-md);
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+  text-align: center;
+}
+
+.column-wide {
+  max-width: 400px;
+}
+
+/* A section the script shows or hides as one, whose children are laid out
+   as groups of the column. */
+.group {
+  display: contents;
+}
+
+.intro {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* The line under the heading, when it sits in a section of its own. */
+.lede {
+  margin-top: -20px;
 }
 
 h1 {
-  margin: 0 0 1rem;
-  font-size: 1.25rem;
-  font-weight: 600;
+  margin: 0;
+  font: 700 26px/34px var(--font-heading);
+  letter-spacing: -0.01em;
 }
 
 h2 {
-  margin: 1.5rem 0 0.5rem;
-  font-size: 1rem;
-  font-weight: 600;
+  margin: 0;
+  font: 500 14px/22px var(--font-sans);
 }
 
 p {
-  margin: 0 0 1rem;
+  margin: 0;
 }
 
 .muted,
@@ -91,22 +179,81 @@ p {
   display: none;
 }
 
+.small {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.version {
+  color: var(--muted-foreground);
+  font: 400 12px/20px var(--font-mono);
+}
+
+.identity {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.identity strong {
+  font-weight: 600;
+}
+
+.logo {
+  display: block;
+  flex: none;
+}
+
+.logo-tile {
+  fill: var(--logo-tile);
+}
+
+.logo-person {
+  fill: var(--logo-person);
+}
+
+.logo-ring {
+  stroke: var(--logo-ring);
+}
+
+.logo-large {
+  filter: var(--logo-shadow);
+}
+
 button {
   width: 100%;
-  padding: 0.625rem 1rem;
-  font: inherit;
-  font-weight: 500;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 16px;
+  font: 500 14px/20px var(--font-sans);
   color: var(--primary-foreground);
   background: var(--primary);
   border: 1px solid var(--primary);
-  border-radius: calc(var(--radius) - 2px);
+  border-radius: 10px;
   cursor: pointer;
 }
 
+button svg {
+  flex: none;
+}
+
+button:hover:not(:disabled),
+a.download.suggested:hover {
+  opacity: 0.9;
+}
+
 button.secondary {
-  color: var(--secondary-foreground);
-  background: var(--secondary);
+  color: var(--foreground);
+  background: var(--field);
   border-color: var(--border);
+}
+
+button.secondary:hover:not(:disabled),
+a.download:not(.suggested):hover {
+  opacity: 1;
+  background: var(--track);
 }
 
 button:disabled {
@@ -114,17 +261,65 @@ button:disabled {
   cursor: default;
 }
 
-a.download {
-  display: block;
-  margin-bottom: 0.75rem;
-  padding: 0.625rem 1rem;
-  font-weight: 500;
-  text-align: center;
-  text-decoration: none;
-  color: var(--secondary-foreground);
-  background: var(--secondary);
+.fallback {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.fallback p {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  text-align: left;
+}
+
+.field label {
+  color: var(--muted-foreground);
+  font: 500 12px/16px var(--font-sans);
+}
+
+input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  font: 400 13px/20px var(--font-mono);
+  color: var(--foreground);
+  background: var(--field);
   border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
+  border-radius: 8px;
+}
+
+.downloads {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+a.download {
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px;
+  font: 500 14px/20px var(--font-sans);
+  text-align: left;
+  text-decoration: none;
+  color: var(--foreground);
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
 
 a.download.suggested {
@@ -134,7 +329,9 @@ a.download.suggested {
 }
 
 .suggested-note {
-  font-weight: 400;
+  flex: none;
+  font: 400 13px/20px var(--font-sans);
+  opacity: 0.7;
 }
 
 button:focus-visible,
@@ -144,24 +341,56 @@ a.download:focus-visible {
   outline-offset: 2px;
 }
 
-label {
-  display: block;
-  margin-bottom: 0.25rem;
-  font-weight: 500;
-}
-
-input {
-  width: 100%;
-  padding: 0.5rem;
-  font: 13px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  color: var(--foreground);
-  background: var(--secondary);
+.theme-picker {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  margin: 0;
+  padding: 3px;
+  display: flex;
+  gap: 2px;
+  background: var(--track);
   border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 4px);
+  border-radius: 999px;
 }
 
-.identity {
-  overflow-wrap: anywhere;
+.theme-picker label {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  color: var(--muted-foreground);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.theme-picker label:hover {
+  color: var(--foreground);
+}
+
+.theme-picker input:checked + label {
+  color: var(--foreground);
+  background: var(--track-chosen);
+  box-shadow: var(--track-chosen-shadow);
+}
+
+.theme-picker input:focus-visible + label {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+/* Read by screen readers, not drawn: the picker's legend, its radio
+   buttons (their labels are what is drawn) and its words. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 [hidden] {

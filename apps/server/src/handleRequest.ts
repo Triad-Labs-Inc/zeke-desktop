@@ -14,7 +14,10 @@ import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { handleDownloadsRequest, isDownloadsPath } from "./downloads/downloadRoutes.ts";
 import { invitePageResponse } from "./invitePage/invitePage.ts";
 import { handleInvitesRequest, isInvitesPath } from "./inviteRoutes.ts";
-import { pageStylePath, pageStyleResponse } from "./pages.ts";
+import { pageFontResponse } from "./pageFonts/pageFonts.ts";
+import { pageIconPath, pageIconResponse } from "./pageIcon.ts";
+import { pageStylePath, pageStyleResponse, pageThemeResponse } from "./pages.ts";
+import { pageThemePath } from "./pageTheme.ts";
 import { signInPageResponse } from "./signInPage/signInPage.ts";
 import { tellSessionEnded } from "./tellRooms.ts";
 import { handleWorkspacesRequest, isWorkspacesPath } from "./workspaceRoutes.ts";
@@ -114,8 +117,20 @@ export const handleRequest = Effect.gen(function* () {
   }
 
   if (isGet) {
+    // The files every page shares: on a server without sign-in too, since
+    // its pages still use them.
     if (pathname === pageStylePath) {
       return pageStyleResponse();
+    }
+    if (pathname === pageThemePath) {
+      return pageThemeResponse();
+    }
+    if (pathname === pageIconPath) {
+      return pageIconResponse();
+    }
+    const pageFont = pageFontResponse(pathname);
+    if (pageFont !== undefined) {
+      return pageFont;
     }
     const auth = yield* Auth;
     const signInPage = signInPageResponse(pathname, auth.signInAvailable);
