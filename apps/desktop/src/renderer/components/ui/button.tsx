@@ -17,10 +17,20 @@ const buttonVariants = cva(
         outline: "border border-input bg-background hover:bg-accent hover:text-accent-foreground",
         ghost: "hover:bg-accent hover:text-accent-foreground",
         link: "text-primary underline-offset-4 hover:underline",
+        // The message box's Send: `default` while it can send; while it
+        // cannot, no background and a pale icon, at full opacity (also
+        // while pending, which is disabled too) so that colour is the one
+        // shown.
+        send: [
+          "bg-primary text-primary-foreground hover:bg-primary/90",
+          "data-disabled:bg-transparent data-disabled:text-border-strong data-disabled:opacity-100 data-pending:opacity-100",
+        ],
       },
       size: {
         default: "px-3 py-1.5",
         icon: "size-8",
+        // An icon button in a 28-pixel row, such as the message box's.
+        "icon-row": "h-7 w-8",
       },
     },
     defaultVariants: {

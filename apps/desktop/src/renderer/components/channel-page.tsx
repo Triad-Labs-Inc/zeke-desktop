@@ -383,8 +383,11 @@ function ReadingBar({
   channels: ChannelsController;
 }) {
   return (
-    <div className="shrink-0 px-6 pb-5">
-      <div className="flex min-h-[46px] flex-wrap items-center gap-3 rounded-lg border bg-muted/40 py-[7px] pr-[7px] pl-3.5">
+    <div className="shrink-0 px-6 pb-7">
+      {/* As tall as the empty text box (80), with the space the box keeps
+          under it for its quiet line (28), so nothing moves when one replaces
+          the other (`message-composer.tsx`). */}
+      <div className="flex min-h-[80px] flex-wrap items-center gap-3 rounded-lg border bg-muted/40 py-[7px] pr-[7px] pl-3.5">
         <p className="min-w-0 flex-1 text-muted-foreground">
           You are reading <span className="wrap-anywhere">#{channel.name}</span>.
         </p>
@@ -422,8 +425,11 @@ function LeftWorkspaceBar({
 }) {
   const other = otherOfOneToOne(conversation, entry.accountId);
   return (
-    <div className="shrink-0 px-6 pb-5">
-      <div className="flex min-h-[46px] items-center rounded-lg border bg-muted/40 py-[7px] pr-[7px] pl-3.5">
+    <div className="shrink-0 px-6 pb-7">
+      {/* As tall as the empty text box (80), with the space the box keeps
+          under it for its quiet line (28), so nothing moves when one replaces
+          the other (`message-composer.tsx`). */}
+      <div className="flex min-h-[80px] items-center rounded-lg border bg-muted/40 py-[7px] pr-[7px] pl-3.5">
         <p className="min-w-0 flex-1 text-muted-foreground">
           <span className="wrap-anywhere">{other?.name ?? "This person"}</span> is no longer in this
           workspace.
