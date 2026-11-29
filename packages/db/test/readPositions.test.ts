@@ -368,9 +368,18 @@ describe("the backfill migration of read positions", () => {
             .where(eq(channelMembers.workspaceId, team.workspaceId));
           assert.deepStrictEqual(yield* team.readState(team.member, team.generalId), state(0, 3));
 
+          // Kept to this test's workspace: as written, the statement moves
+          // every row in the database, the other test files' too, which run
+          // at the same time and count from read positions of their own.
+          const ownRowsOnly = (statement: string) => {
+            if (!statement.endsWith(";")) {
+              throw new Error("The backfill's statement no longer ends as this test expects.");
+            }
+            return `${statement.slice(0, -1)} AND "member"."workspace_id" = '${team.workspaceId}';`;
+          };
           for (let run = 0; run < 2; run += 1) {
             for (const statement of yield* backfillStatements) {
-              yield* drizzle.execute(sql.raw(statement));
+              yield* drizzle.execute(sql.raw(ownRowsOnly(statement)));
             }
           }
 

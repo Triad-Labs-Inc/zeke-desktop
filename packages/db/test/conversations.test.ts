@@ -327,7 +327,12 @@ describe("the backfill migration of notes", () => {
 
             for (let run = 0; run < 2; run += 1) {
               for (const statement of yield* backfillStatements) {
-                yield* drizzle.execute(sql.raw(statement));
+                // The statement covers every member in the database, and the
+                // other test files delete workspaces while it runs: a member
+                // gone between its read and its insert fails the foreign
+                // key, which a production run, alone in its transaction,
+                // never meets. Tried again, it passes.
+                yield* drizzle.execute(sql.raw(statement)).pipe(Effect.retry({ times: 5 }));
               }
             }
 
