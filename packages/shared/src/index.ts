@@ -162,7 +162,14 @@ export {
   WorkspaceView,
 } from "./DesktopWorkspaces.ts";
 export { JoinStatus, JoinView, type JoinViewEncoded, PendingInviteView } from "./DesktopJoin.ts";
-export { UpdateStatus, UpdatesView, type UpdatesViewEncoded } from "./DesktopUpdates.ts";
+export {
+  UpdateChip,
+  UpdatePlatform,
+  UpdateProblem,
+  UpdateStatus,
+  UpdatesView,
+  type UpdatesViewEncoded,
+} from "./DesktopUpdates.ts";
 export {
   AddConversationPeopleAnswer,
   type AddConversationPeopleAnswerEncoded,

@@ -67,6 +67,7 @@ export function AppShell() {
             messages={messages}
             pages={pages}
             settings={settings}
+            updates={updates}
             onJoinWithCode={pasteInvite}
           />
           <div className={sidebarColumnClass}>
@@ -83,6 +84,7 @@ export function AppShell() {
                 section={settingsSection}
                 settings={settings}
                 workspaces={workspaces}
+                updates={updates}
               />
             ) : null}
             <UpdateReady updates={updates} hasDrafts={messages.hasDrafts} />
@@ -107,6 +109,7 @@ export function AppShell() {
           accounts={accounts}
           messages={messages}
           appearance={appearance}
+          updates={updates}
         />
       ) : null}
       <JoinDialog

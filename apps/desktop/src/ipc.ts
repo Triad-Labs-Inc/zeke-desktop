@@ -95,8 +95,11 @@ export const IpcChannel = {
   /** Main to window: the selected workspace's connection, presence or typing changed. */
   liveChanged: "live:changed",
   getUpdates: "updates:get",
+  checkForUpdates: "updates:check",
+  downloadUpdate: "updates:download",
+  setAutomaticDownloads: "updates:set-automatic-downloads",
   installUpdate: "updates:install",
-  /** Main to window: an update is being fetched, is ready, or could not be installed. */
+  /** Main to window: a check, a download or a restart moved on, or the setting changed. */
   updatesChanged: "updates:changed",
   getAppearance: "appearance:get",
   setTheme: "appearance:set-theme",
@@ -219,7 +222,13 @@ export const liveChannels = [
 export type LiveChannel = (typeof liveChannels)[number];
 
 /** The channels the window invokes for updating the app, like `accountsChannels`. */
-export const updatesChannels = [IpcChannel.getUpdates, IpcChannel.installUpdate] as const;
+export const updatesChannels = [
+  IpcChannel.getUpdates,
+  IpcChannel.checkForUpdates,
+  IpcChannel.downloadUpdate,
+  IpcChannel.setAutomaticDownloads,
+  IpcChannel.installUpdate,
+] as const;
 
 export type UpdatesChannel = (typeof updatesChannels)[number];
 
@@ -597,8 +606,19 @@ export interface ZekeApi {
   /** Calls `listener` with every new view; returns a function that stops it. */
   onLiveChanged(listener: (view: LiveViewEncoded) => void): () => void;
 
-  /** Whether an update is ready, and the version running. */
+  /** Where updating is, the version running and the setting. */
   getUpdates(): Promise<UpdatesViewEncoded>;
+  /**
+   * Checks for updates now, and downloads what it finds when automatic
+   * downloads are on; while an update is ready, asks the feed whether it
+   * is still the newest. Does nothing while a check, a download or a
+   * restart is under way. The view says how it ends.
+   */
+  checkForUpdates(): Promise<UpdatesViewEncoded>;
+  /** Downloads the version available (automatic downloads off); does nothing when none is. */
+  downloadUpdate(): Promise<UpdatesViewEncoded>;
+  /** Turns "Download updates automatically" on or off, for this computer. */
+  setAutomaticDownloads(on: boolean): Promise<UpdatesViewEncoded>;
   /**
    * Quits and installs the update that is ready; does nothing when none
    * is. The view says `restarting` meanwhile, and gives a notice if the

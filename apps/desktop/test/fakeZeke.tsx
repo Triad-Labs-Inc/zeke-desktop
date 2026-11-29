@@ -173,11 +173,18 @@ export const idleUpdates: UpdatesViewEncoded = {
   _tag: "UpdatesView",
   status: "idle",
   runningVersion: "0.1.0",
+  platform: "mac",
+  chip: "arm64",
   newVersion: null,
   notice: null,
+  problem: null,
+  lastCheckedAt: null,
+  receivedBytes: null,
+  totalBytes: null,
+  automaticDownloads: true,
 };
 
-type UpdatesCall = "installUpdate";
+type UpdatesCall = "checkForUpdates" | "downloadUpdate" | "setAutomaticDownloads" | "installUpdate";
 
 /** An argument a call was made with, as the window passed it. */
 type CallArgument = string | boolean | null | ReadonlyArray<string> | SendReplyRequest;
@@ -340,9 +347,9 @@ export function stubZeke(
 
   let currentUpdates = options.updates ?? idleUpdates;
   const updateListeners = new Set<(view: UpdatesViewEncoded) => void>();
-  const updateCalls: Array<{ name: UpdatesCall }> = [];
-  const respondUpdates = (name: UpdatesCall) => {
-    updateCalls.push({ name });
+  const updateCalls: Array<{ name: UpdatesCall; on?: boolean }> = [];
+  const respondUpdates = (name: UpdatesCall, on?: boolean) => {
+    updateCalls.push(on === undefined ? { name } : { name, on });
     currentUpdates = options.answerUpdates?.[name] ?? currentUpdates;
     return Promise.resolve(currentUpdates);
   };
@@ -512,6 +519,9 @@ export function stubZeke(
       return () => liveListeners.delete(listener);
     },
     getUpdates: () => Promise.resolve(currentUpdates),
+    checkForUpdates: () => respondUpdates("checkForUpdates"),
+    downloadUpdate: () => respondUpdates("downloadUpdate"),
+    setAutomaticDownloads: (on) => respondUpdates("setAutomaticDownloads", on),
     installUpdate: () => respondUpdates("installUpdate"),
     onUpdatesChanged: (listener) => {
       updateListeners.add(listener);

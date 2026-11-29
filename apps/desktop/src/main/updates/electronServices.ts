@@ -1,6 +1,6 @@
 import type { DesktopBuild } from "@zeke/shared";
 import { macFileUrlOf, macReleaseFiles } from "@zeke/shared/desktopDownloads";
-import { app, dialog, type MessageBoxOptions } from "electron";
+import { app } from "electron";
 import { Context, Effect, Layer } from "effect";
 import type { ProgressInfo } from "electron-updater";
 import { existsSync } from "node:fs";
@@ -20,14 +20,16 @@ import {
   updatesItself,
   withdrawalOf,
 } from "./updateRules.ts";
-import { type CheckAnswer, UpdatePrompt, Updates, UpdatesListener } from "./Updates.ts";
+import { nodeTextFile } from "../workspaces/SelectionFile.ts";
+import { thisBuildOf, Updates, UpdatesListener } from "./Updates.ts";
+import { UpdatesFile } from "./updatesFile.ts";
 import { encodeUpdatesView, makeUpdatesIpcHandlers } from "./updatesIpc.ts";
 
 /**
- * The Electron side of updating: electron-updater, the native message
- * boxes and the window. The only file that imports `electron-updater`, and
- * only when an installed release on macOS starts updating; tests provide
- * their own `Updater`, listener and prompt instead.
+ * The Electron side of updating: electron-updater, the setting's file and
+ * the window. The only file that imports `electron-updater`, and only when
+ * an installed release on macOS starts updating; tests provide their own
+ * `Updater`, listener and file instead.
  */
 
 /**
@@ -199,8 +201,13 @@ const electronUpdater = Layer.effect(
       // download starts beside the old one; an archive that finished anyway
       // is deleted. On failure, electron-updater empties its pending folder,
       // the partial file with it.
-      download: (announcement) =>
-        Effect.callback<DownloadedArchive, UpdaterFailed>((resume) => {
+      download: (announcement, onProgress) => {
+        // Only tells `Updates` how far it has come, for the window; the
+        // size rule below is `watchSize`'s alone.
+        const reportProgress = ({ transferred, total }: ProgressInfo) => {
+          Effect.runFork(onProgress({ received: transferred, total }));
+        };
+        return Effect.callback<DownloadedArchive, UpdaterFailed>((resume) => {
           const cancellation = new CancellationToken();
           const stop = () => {
             cancellation.cancel();
@@ -221,6 +228,7 @@ const electronUpdater = Layer.effect(
           };
           downloadUnderWay = { announcement, limit: 0 };
           updater.on("download-progress", watchSize);
+          updater.on("download-progress", reportProgress);
           const download = (async () => {
             const [file] = await updater.downloadUpdate(cancellation);
             if (file === undefined) {
@@ -230,6 +238,7 @@ const electronUpdater = Layer.effect(
           })().finally(() => {
             downloadUnderWay = undefined;
             updater.off("download-progress", watchSize);
+            updater.off("download-progress", reportProgress);
           });
           download.then(
             (downloaded) => resume(Effect.succeed(downloaded)),
@@ -245,7 +254,8 @@ const electronUpdater = Layer.effect(
               await rm(finished.file, { force: true }).catch(() => {});
             }
           });
-        }),
+        });
+      },
       readArchive: (file) => readArchive(file, installedAppName),
       measureArchive,
       discard: (file) =>
@@ -283,67 +293,9 @@ const electronUpdatesListener = (appPageUrl: string) =>
     }),
   );
 
-/** The message box for each answer to a check from the menu. Plain words. */
-const messageBoxFor = (answer: CheckAnswer): MessageBoxOptions => {
-  switch (answer.kind) {
-    case "up-to-date":
-      return {
-        type: "info",
-        message: "You're up to date",
-        detail: `Zeke ${answer.runningVersion} is the newest version.`,
-      };
-    case "downloading":
-      return {
-        type: "info",
-        message: "A new version is on its way",
-        detail: `Zeke ${answer.version} is being downloaded. Once it is ready, you can restart to update.`,
-      };
-    case "ready":
-      return {
-        type: "info",
-        message: "A new version is ready",
-        detail: `Zeke ${answer.version} is ready to install. Text you have typed but not sent will be lost when Zeke restarts.`,
-        buttons: ["Restart to update", "Later"],
-        defaultId: 0,
-        cancelId: 1,
-      };
-    case "restarting":
-      return {
-        type: "info",
-        message: "Zeke is restarting to update",
-        detail: `Zeke ${answer.version} will open once it is installed.`,
-      };
-    case "failed":
-      return {
-        type: "warning",
-        message: "Zeke could not check for updates.",
-        detail: "Check your connection and try again.",
-      };
-    case "stopped":
-      return {
-        type: "warning",
-        message: "Zeke could not install the update.",
-        detail: "Quit Zeke and open it again to try once more.",
-      };
-  }
-  // A new kind of answer fails to compile here until it has a box above.
-  return answer satisfies never;
-};
-
-/** Answers the menu with native message boxes. */
-const electronUpdatePrompt = Layer.succeed(
-  UpdatePrompt,
-  UpdatePrompt.of({
-    answerCheck: (answer) =>
-      Effect.promise(() => dialog.showMessageBox(messageBoxFor(answer))).pipe(
-        Effect.map(({ response }) => answer.kind === "ready" && response === 0),
-      ),
-    tellNotRestarted: (notice) =>
-      Effect.promise(() =>
-        dialog.showMessageBox({ type: "info", message: "Zeke did not restart", detail: notice }),
-      ).pipe(Effect.asVoid),
-  }),
-);
+/** The setting's file at `filePath`, at the root of the user-data folder. */
+const nodeUpdatesFile = (filePath: string) =>
+  Layer.succeed(UpdatesFile, UpdatesFile.of(nodeTextFile(filePath)));
 
 /**
  * Updating for this run: the working one for an installed release on
@@ -352,16 +304,21 @@ const electronUpdatePrompt = Layer.succeed(
  * that cannot even be set up leaves the app running without updates,
  * never stops it.
  */
-const updatesLayer = (build: DesktopBuild, appPageUrl: string) => {
-  const inert = Updates.inert(app.getVersion());
+const updatesLayer = (build: DesktopBuild, appPageUrl: string, settingsFilePath: string) => {
+  const thisBuild = thisBuildOf(process.platform, process.arch);
+  const inert = Updates.inert(app.getVersion(), thisBuild);
   const working = updatesItself({
     build,
     platform: process.platform,
     hasUpdateAddress: existsSync(path.join(process.resourcesPath, "app-update.yml")),
   });
   return working
-    ? Updates.layer.pipe(
-        Layer.provide([electronUpdater, electronUpdatesListener(appPageUrl), electronUpdatePrompt]),
+    ? Updates.layer(thisBuild).pipe(
+        Layer.provide([
+          electronUpdater,
+          electronUpdatesListener(appPageUrl),
+          nodeUpdatesFile(settingsFilePath),
+        ]),
         Layer.catchCause(() =>
           Layer.unwrap(Effect.logWarning("Zeke could not set up updating.").pipe(Effect.as(inert))),
         ),
@@ -372,19 +329,23 @@ const updatesLayer = (build: DesktopBuild, appPageUrl: string) => {
 /**
  * Starts updating, apart from the other services, so that neither waits
  * for the other: the accounts can wait for a Keychain prompt. It lives as
- * long as the scope it is started in. Returns the window's handlers and,
- * only for a run that updates itself, what the menu's Check for Updates…
- * runs: the menu offers nothing that would do nothing.
+ * long as the scope it is started in. `settingsFilePath` is `updates.json`.
+ * Returns the window's handlers and, only for a run that updates itself,
+ * what starts a check for the menu's Check for Updates…: the menu offers
+ * nothing that would do nothing.
  */
-export const startUpdates = (build: DesktopBuild, appPageUrl: string) =>
+export const startUpdates = (build: DesktopBuild, appPageUrl: string, settingsFilePath: string) =>
   Effect.gen(function* () {
-    const updates = Context.get(yield* Layer.build(updatesLayer(build, appPageUrl)), Updates);
+    const updates = Context.get(
+      yield* Layer.build(updatesLayer(build, appPageUrl, settingsFilePath)),
+      Updates,
+    );
     const selfUpdating = (yield* updates.view).status !== "unavailable";
     return {
       handlers: yield* makeUpdatesIpcHandlers.pipe(Effect.provideService(Updates, updates)),
-      checkFromMenu: selfUpdating
+      checkNow: selfUpdating
         ? () => {
-            Effect.runFork(updates.checkFromMenu);
+            Effect.runFork(updates.checkNow);
           }
         : undefined,
     };

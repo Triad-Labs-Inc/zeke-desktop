@@ -92,6 +92,12 @@
    */
   --border-strong: #c4c3bf;
   /*
+   * The logo's clay (zeke-mark.tsx): the dot that says an update is ready
+   * or available, and the ready card's icon (update-dot.tsx,
+   * updates-settings.tsx).
+   */
+  --clay: #c2603f;
+  /*
    * The strip over the rail and the sidebar that holds macOS's traffic
    * lights (app-shell.tsx). The main process's copy, which places the
    * lights, is `titleBarStripHeight` in src/main/windowFrame.ts; change both
@@ -113,6 +119,8 @@
   --avatar-6: #3f625f;
   --thread-tint: #3a3524;
   --border-strong: #4a4744;
+  /* The same hue, lighter, so it stands out on the dark rail and page. */
+  --clay: #d9785a;
   color-scheme: dark;
 }
 
@@ -128,6 +136,7 @@
   --color-avatar-6: var(--avatar-6);
   --color-thread-tint: var(--thread-tint);
   --color-border-strong: var(--border-strong);
+  --color-clay: var(--clay);
 
   /*
    * A message waiting or being sent shows at full strength. Only once its

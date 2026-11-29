@@ -22,6 +22,25 @@ export const sendToAppWindows = (appPageUrl: string, channel: string, payload: u
   });
 
 /**
+ * Brings the app's windows to the front: restored if minimized, shown if
+ * hidden, and focused, for a menu item that answers in the window. Only a
+ * window whose main frame shows the app's own page, so one still loading
+ * (hidden until it paints) is left to show itself.
+ */
+export const showAppWindows = (appPageUrl: string) =>
+  Effect.sync(() => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (isAppPage(window.webContents.mainFrame.url, appPageUrl)) {
+        if (window.isMinimized()) {
+          window.restore();
+        }
+        window.show();
+        window.focus();
+      }
+    }
+  });
+
+/**
  * Sends `payload` on `channel` to `window` alone, only while its main
  * frame shows the app's own page, as `sendToAppWindows` does: for what
  * belongs to one window, such as whether it is full screen.

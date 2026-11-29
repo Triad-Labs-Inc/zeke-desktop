@@ -1,6 +1,7 @@
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
+import type { UpdatesController } from "../lib/useUpdates.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { AccountMenu } from "./accounts.tsx";
@@ -22,6 +23,7 @@ export function Rail({
   messages,
   pages,
   settings,
+  updates,
   onJoinWithCode,
 }: {
   accounts: AccountsController;
@@ -31,6 +33,8 @@ export function Rail({
   pages: WorkspacePageController;
   /** Settings, which the account menu opens and picking a workspace closes. */
   settings: SettingsController;
+  /** Whether an update is ready or available, which the account menu shows and can restart into. */
+  updates: UpdatesController;
   onJoinWithCode: () => void;
 }) {
   return (
@@ -55,6 +59,7 @@ export function Rail({
         workspaces={workspaces}
         messages={messages}
         settings={settings}
+        updates={updates}
       />
       <AppStatus />
     </aside>

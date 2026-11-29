@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Duration, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
-import { notices, stepTimeouts, Updates } from "../src/main/updates/Updates.ts";
+import { notices, problems, stepTimeouts, Updates } from "../src/main/updates/Updates.ts";
 import {
   archiveOf,
   digestOf,
@@ -13,6 +13,8 @@ import {
   run,
   runningVersion,
   settle,
+  startView,
+  summaryOf,
   updaterFailed,
 } from "./updatesFakes.ts";
 
@@ -26,12 +28,11 @@ describe("After a failed install", () => {
           yield* passFirstCheck;
           yield* updates.installUpdate;
           yield* settle;
-          assert.deepStrictEqual(yield* updates.view, {
-            _tag: "UpdatesView",
+          assert.deepStrictEqual(summaryOf(yield* updates.view), {
             status: "stopped",
-            runningVersion,
             newVersion: null,
             notice: notices.installFailed,
+            problem: null,
           });
           assert.deepStrictEqual(fake.discarded, [downloadedFile]);
           assert.strictEqual(fake.installs, 1);
@@ -61,14 +62,14 @@ describe("After a failed install", () => {
           yield* passInterval;
           yield* updates.installUpdate;
           yield* settle;
-          fake.restartFromPrompt = true;
-          yield* updates.checkFromMenu;
+          yield* updates.checkNow;
+          yield* updates.downloadAvailable;
+          yield* updates.setAutomaticDownloads(true);
           yield* settle;
 
           assert.strictEqual(fake.checks, checks);
           assert.strictEqual(fake.downloads, 1);
           assert.strictEqual(fake.installs, 1);
-          assert.deepStrictEqual(fake.answers, [{ kind: "stopped" }]);
           assert.strictEqual((yield* updates.view).status, "stopped");
         }),
       (fake) => {
@@ -108,12 +109,11 @@ describe("After a failed install", () => {
           yield* updates.installUpdate;
           yield* settle;
           assert.deepStrictEqual(fake.discarded, [downloadedFile]);
-          assert.deepStrictEqual(yield* updates.view, {
-            _tag: "UpdatesView",
+          assert.deepStrictEqual(summaryOf(yield* updates.view), {
             status: "stopped",
-            runningVersion,
             newVersion: null,
             notice: notices.installFailed,
+            problem: null,
           });
         }),
       ),
@@ -141,15 +141,17 @@ describe("A withdrawn version", () => {
         Effect.gen(function* () {
           yield* passFirstCheck;
           assert.strictEqual(fake.downloads, 0);
-          assert.deepStrictEqual(yield* updates.view, {
-            _tag: "UpdatesView",
+          assert.deepStrictEqual(summaryOf(yield* updates.view), {
             status: "idle",
-            runningVersion,
             newVersion: null,
             notice: null,
+            problem: null,
           });
-          yield* updates.checkFromMenu;
-          assert.deepStrictEqual(fake.answers, [{ kind: "up-to-date", runningVersion }]);
+          yield* updates.checkNow;
+          yield* settle;
+          assert.strictEqual((yield* updates.view).status, "idle");
+          // The server answered: that counts as a check answered.
+          assert.isNotNull((yield* updates.view).lastCheckedAt);
           assert.strictEqual(fake.downloads, 0);
           // Asked afresh each time, never remembered.
           assert.deepStrictEqual(fake.withdrawalsAsked, ["0.2.0", "0.2.0"]);
@@ -176,9 +178,12 @@ describe("A withdrawn version", () => {
               assert.strictEqual(fake.downloads, 0);
               assert.strictEqual((yield* updates.view).status, "idle");
               assert.isNull((yield* updates.view).notice);
+              assert.isNull((yield* updates.view).problem);
               fake.withdrawal = Effect.succeed("unknown");
-              yield* updates.checkFromMenu;
-              assert.deepStrictEqual(fake.answers, [{ kind: "failed" }]);
+              yield* updates.checkNow;
+              yield* settle;
+              assert.deepStrictEqual((yield* updates.view).problem, problems.check);
+              assert.isNull((yield* updates.view).lastCheckedAt);
             }),
           (fake) => {
             fake.withdrawal = withdrawal;
@@ -200,15 +205,13 @@ describe("A withdrawn version", () => {
     ),
   );
 
-  it.effect("is dropped, unread, when Check for Updates… finds the one ready withdrawn", () =>
+  it.effect("is dropped, unread, when a check asked for finds the one ready withdrawn", () =>
     run((updates, fake) =>
       Effect.gen(function* () {
         yield* passFirstCheck;
         fake.withdrawal = Effect.succeed("withdrawn");
-        fake.restartFromPrompt = true;
-        yield* updates.checkFromMenu;
+        yield* updates.checkNow;
         yield* settle;
-        assert.deepStrictEqual(fake.answers, [{ kind: "up-to-date", runningVersion }]);
         assert.strictEqual(fake.installs, 0);
         assert.deepStrictEqual(fake.discarded, [downloadedFile]);
         assert.deepStrictEqual(fake.archivesMeasured, []);
@@ -227,12 +230,11 @@ describe("A withdrawn version", () => {
         assert.strictEqual(fake.installs, 0);
         assert.deepStrictEqual(fake.discarded, [downloadedFile]);
         assert.deepStrictEqual(fake.archivesMeasured, [downloadedFile]);
-        assert.deepStrictEqual(yield* updates.view, {
-          _tag: "UpdatesView",
+        assert.deepStrictEqual(summaryOf(yield* updates.view), {
           status: "idle",
-          runningVersion,
           newVersion: null,
           notice: notices.withdrawn,
+          problem: null,
         });
       }),
     ),
@@ -266,12 +268,11 @@ describe("A withdrawn version", () => {
         yield* settle;
         assert.strictEqual(fake.installs, 0);
         assert.deepStrictEqual(fake.discarded, []);
-        assert.deepStrictEqual(yield* updates.view, {
-          _tag: "UpdatesView",
+        assert.deepStrictEqual(summaryOf(yield* updates.view), {
           status: "ready",
-          runningVersion,
           newVersion: "0.2.0",
           notice: notices.notConfirmed,
+          problem: null,
         });
       }),
     ),
@@ -279,18 +280,25 @@ describe("A withdrawn version", () => {
 });
 
 describe("Updates in a run that never updates itself", () => {
-  it.effect("says updates are not available here, and does nothing", () =>
-    Effect.gen(function* () {
-      const updates = yield* Updates;
-      yield* updates.installUpdate;
-      yield* updates.checkFromMenu;
-      assert.deepStrictEqual(yield* updates.view, {
-        _tag: "UpdatesView",
-        status: "unavailable",
-        runningVersion,
-        newVersion: null,
-        notice: null,
-      });
-    }).pipe(Effect.provide(Layer.fresh(Updates.inert(runningVersion)))),
+  it.effect(
+    "says updates are not available here, with the version and chip, and does nothing",
+    () =>
+      Effect.gen(function* () {
+        const updates = yield* Updates;
+        yield* updates.installUpdate;
+        yield* updates.checkNow;
+        yield* updates.downloadAvailable;
+        yield* updates.setAutomaticDownloads(false);
+        assert.deepStrictEqual(yield* updates.view, {
+          ...startView,
+          status: "unavailable",
+          platform: "linux",
+          chip: "x64",
+        });
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(Updates.inert(runningVersion, { platform: "linux", chip: "x64" })),
+        ),
+      ),
   );
 });

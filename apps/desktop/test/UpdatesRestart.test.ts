@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Deferred, Effect, Fiber } from "effect";
+import { Deferred, Effect } from "effect";
 import { notices } from "../src/main/updates/Updates.ts";
 import {
   archiveOf,
@@ -11,8 +11,8 @@ import {
   passInterval,
   releaseOf,
   run,
-  runningVersion,
   settle,
+  summaryOf,
   updaterFailed,
 } from "./updatesFakes.ts";
 
@@ -56,12 +56,11 @@ describe("Restart to update", () => {
         yield* settle;
         assert.strictEqual(fake.installs, 0);
         assert.deepStrictEqual(fake.discarded, [downloadedFile]);
-        assert.deepStrictEqual(yield* updates.view, {
-          _tag: "UpdatesView",
+        assert.deepStrictEqual(summaryOf(yield* updates.view), {
           status: "idle",
-          runningVersion,
           newVersion: null,
           notice: notices.withdrawn,
+          problem: null,
         });
       }),
     ),
@@ -151,22 +150,19 @@ describe("Restart to update", () => {
             fake.archive = Effect.succeed(archive);
             const later = Deferred.makeUnsafe<void>();
             fake.download = Deferred.await(later).pipe(Effect.as(downloadOf("0.2.0")));
-            fake.restartFromPrompt = true;
-            yield* updates.checkFromMenu;
+            yield* updates.installUpdate;
             yield* settle;
             assert.strictEqual(fake.installs, 0);
             assert.deepStrictEqual(fake.discarded, [downloadedFile]);
-            assert.deepStrictEqual(fake.told, [notices.changed]);
-            assert.deepStrictEqual(yield* updates.view, {
-              _tag: "UpdatesView",
+            assert.deepStrictEqual(summaryOf(yield* updates.view), {
               status: "downloading",
-              runningVersion,
               newVersion: "0.2.0",
               notice: notices.changed,
+              problem: null,
             });
             assert.strictEqual(fake.downloads, 2);
-            // The first check, the menu's, and one asked afresh before the download again.
-            assert.strictEqual(fake.checks, 3);
+            // The first check, then one asked afresh before the download again.
+            assert.strictEqual(fake.checks, 2);
           }),
         );
       }
@@ -184,12 +180,11 @@ describe("Restart to update", () => {
         assert.strictEqual(fake.installs, 0);
         assert.deepStrictEqual(fake.discarded, [downloadedFile]);
         assert.strictEqual(fake.downloads, 1);
-        assert.deepStrictEqual(yield* updates.view, {
-          _tag: "UpdatesView",
+        assert.deepStrictEqual(summaryOf(yield* updates.view), {
           status: "idle",
-          runningVersion,
           newVersion: null,
           notice: notices.changed,
+          problem: null,
         });
       }),
     ),
@@ -207,20 +202,18 @@ describe("Restart to update", () => {
           yield* updates.installUpdate;
           yield* settle;
           assert.deepStrictEqual(fake.discarded, [downloadedFile]);
-          assert.deepStrictEqual(yield* updates.view, {
-            _tag: "UpdatesView",
+          assert.deepStrictEqual(summaryOf(yield* updates.view), {
             status: "checking",
-            runningVersion,
             newVersion: null,
             notice: notices.changed,
+            problem: null,
           });
-          // A check from the menu meanwhile waits for that check's answer.
-          const menu = yield* Effect.forkChild(updates.checkFromMenu);
+          // A check asked for meanwhile starts no second one.
+          yield* updates.checkNow;
           yield* settle;
-          assert.deepStrictEqual(fake.answers, []);
+          assert.strictEqual(fake.checks, 2);
           yield* Deferred.succeed(answered, undefined);
-          yield* Fiber.join(menu);
-          assert.deepStrictEqual(fake.answers, [{ kind: "up-to-date", runningVersion }]);
+          yield* settle;
           assert.strictEqual((yield* updates.view).status, "idle");
           assert.strictEqual(fake.installs, 0);
         }),
@@ -234,22 +227,22 @@ describe("Restart to update", () => {
         yield* passFirstCheck;
         fake.digest = Effect.succeed({ ...digestOf("0.2.0"), sha512: "other" });
         fake.discardDeletes = false;
-        fake.restartFromPrompt = true;
-        yield* updates.checkFromMenu;
+        yield* updates.installUpdate;
         yield* settle;
         assert.strictEqual(fake.installs, 0);
         assert.deepStrictEqual(fake.discarded, [downloadedFile]);
-        assert.deepStrictEqual(fake.told, [notices.installFailed]);
-        assert.deepStrictEqual(yield* updates.view, {
-          _tag: "UpdatesView",
+        assert.deepStrictEqual(summaryOf(yield* updates.view), {
           status: "stopped",
-          runningVersion,
           newVersion: null,
           notice: notices.installFailed,
+          problem: null,
         });
 
         const checks = fake.checks;
         yield* passInterval;
+        assert.strictEqual(fake.checks, checks);
+        yield* updates.checkNow;
+        yield* settle;
         assert.strictEqual(fake.checks, checks);
         assert.strictEqual(fake.downloads, 1);
         assert.strictEqual(fake.archivesRead.length, 2);
@@ -257,16 +250,18 @@ describe("Restart to update", () => {
     ),
   );
 
-  it.effect("answers the menu and installs when telling the window dies", () =>
+  it.effect("checks again and installs when telling the window dies", () =>
     run(
       (updates, fake) =>
         Effect.gen(function* () {
           yield* passFirstCheck;
           assert.strictEqual((yield* updates.view).status, "ready");
-          fake.restartFromPrompt = true;
-          yield* Effect.forkChild(updates.checkFromMenu);
+          yield* updates.checkNow;
           yield* settle;
-          assert.deepStrictEqual(fake.answers, [{ kind: "ready", version: "0.2.0" }]);
+          assert.strictEqual((yield* updates.view).status, "ready");
+          yield* updates.installUpdate;
+          yield* settle;
+          assert.strictEqual(fake.checks, 3);
           assert.strictEqual(fake.installs, 1);
           assert.strictEqual((yield* updates.view).status, "restarting");
         }),
@@ -304,12 +299,11 @@ describe("Restart to update", () => {
         yield* settle;
         assert.strictEqual(fake.installs, 0);
         assert.deepStrictEqual(fake.discarded, []);
-        assert.deepStrictEqual(yield* updates.view, {
-          _tag: "UpdatesView",
+        assert.deepStrictEqual(summaryOf(yield* updates.view), {
           status: "ready",
-          runningVersion,
           newVersion: "0.2.0",
           notice: notices.notConfirmed,
+          problem: null,
         });
         // Once the feed answers again, the person can restart.
         fake.check = Effect.succeed(newerRelease);

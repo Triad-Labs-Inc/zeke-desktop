@@ -5,10 +5,12 @@ import { type SettingsSection, settingsSectionOf } from "../lib/settingsSections
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { AppearanceController } from "../lib/useAppearance.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
+import type { UpdatesController } from "../lib/useUpdates.ts";
 import { AccountsSettings } from "./accounts.tsx";
 import { Notice } from "./notice.tsx";
 import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
+import { UpdatesSettings } from "./updates-settings.tsx";
 
 /**
  * The main column while Settings is open: the section's title and its
@@ -23,11 +25,13 @@ export function SettingsPage({
   accounts,
   messages,
   appearance,
+  updates,
 }: {
   section: SettingsSection;
   accounts: AccountsController;
   messages: MessagesController;
   appearance: AppearanceController;
+  updates: UpdatesController;
 }) {
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
@@ -59,6 +63,9 @@ export function SettingsPage({
           {section === "general" ? <GeneralSettings appearance={appearance} /> : null}
           {section === "accounts" ? (
             <AccountsSettings accounts={accounts} messages={messages} />
+          ) : null}
+          {section === "updates" ? (
+            <UpdatesSettings updates={updates} hasDrafts={messages.hasDrafts} />
           ) : null}
         </div>
       </div>
