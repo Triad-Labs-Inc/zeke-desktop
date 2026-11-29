@@ -106,6 +106,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.leaveChannel, { accountId, workspaceId, channelId }),
   loadChannelPeople: (accountId, workspaceId, channelId) =>
     ipcRenderer.invoke(IpcChannel.loadChannelPeople, { accountId, workspaceId, channelId }),
+  loadChannelPeopleQuietly: (accountId, workspaceId, channelId) =>
+    ipcRenderer.invoke(IpcChannel.loadChannelPeopleQuietly, { accountId, workspaceId, channelId }),
   addToChannel: (accountId, workspaceId, channelId, userId) =>
     ipcRenderer.invoke(IpcChannel.addToChannel, { accountId, workspaceId, channelId, userId }),
   removeFromChannel: (accountId, workspaceId, channelId, userId) =>

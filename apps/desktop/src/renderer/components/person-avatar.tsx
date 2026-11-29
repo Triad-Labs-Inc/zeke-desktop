@@ -1,6 +1,8 @@
+import { avatarTint } from "../lib/avatarTint.ts";
 import { initialOf } from "../lib/initials.ts";
 import type { Presence } from "../lib/useLive.ts";
 import { cn } from "../lib/utils.ts";
+import { Avatar, AvatarBadge, AvatarFallback, type AvatarSize } from "./ui/avatar.tsx";
 
 /** What each dot says to a screen reader. */
 const presenceLabel: Record<Presence, string> = {
@@ -17,33 +19,59 @@ const dotClass: Record<Presence, string> = {
 };
 
 /**
- * A person's initial in a circle, as the Members page and a channel's
- * people show them, with their presence as a small dot on its corner.
- * `presence` is `undefined` when the app does not know it (the connection
- * is down, or the room tells this person nothing about them): no dot then,
- * never a stale one.
+ * A person's initial on their tint (`avatarTint.ts`), the one avatar every
+ * screen draws for a person. `userId` and `name` are `null` for an author
+ * whose account was deleted: a neutral circle with "?". It is decoration:
+ * the person's name is always written beside it.
  */
-export function PersonAvatar({ name, presence }: { name: string; presence: Presence | undefined }) {
+export function InitialAvatar({
+  userId,
+  name,
+  size,
+}: {
+  userId: string | null;
+  name: string | null;
+  size?: AvatarSize;
+}) {
   return (
-    <span className="relative flex size-8 shrink-0">
-      <span
-        aria-hidden="true"
-        className="flex size-8 items-center justify-center rounded-full bg-muted font-medium text-muted-foreground"
-      >
+    <Avatar aria-hidden="true" size={size}>
+      <AvatarFallback className={avatarTint(userId)}>
+        {name === null ? "?" : initialOf(name)}
+      </AvatarFallback>
+    </Avatar>
+  );
+}
+
+/**
+ * A person's avatar as the Members page and a channel's people show them,
+ * with their presence as a small dot on its corner. `presence` is
+ * `undefined` when the app does not know it (the connection is down, or
+ * the room tells this person nothing about them): no dot then, never a
+ * stale one.
+ */
+export function PersonAvatar({
+  userId,
+  name,
+  presence,
+}: {
+  userId: string;
+  name: string;
+  presence: Presence | undefined;
+}) {
+  return (
+    <Avatar>
+      <AvatarFallback aria-hidden="true" className={avatarTint(userId)}>
         {initialOf(name)}
-      </span>
+      </AvatarFallback>
       {presence === undefined ? null : (
-        <span
+        <AvatarBadge
           role="img"
           aria-label={presenceLabel[presence]}
           title={presenceLabel[presence]}
-          className={cn(
-            "absolute -right-0.5 -bottom-0.5 size-3 rounded-full ring-2 ring-background",
-            dotClass[presence],
-          )}
+          className={dotClass[presence]}
         />
       )}
-    </span>
+    </Avatar>
   );
 }
 

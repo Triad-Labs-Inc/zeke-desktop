@@ -106,9 +106,11 @@ export function ThreadPanel({
     <aside
       aria-labelledby={titleId}
       onKeyDown={onKeyDown}
-      // A fixed width, but never more than 45% of the page, so the main
-      // list keeps the rest at a narrow window.
-      className="flex w-[min(400px,45%)] shrink-0 flex-col border-l bg-background"
+      // 400 pixels wide, which the window's minimum width leaves room for
+      // (`createWindow`). It shrinks only when the window is narrower
+      // still (macOS split view can ignore the minimum): the main list
+      // keeps its own minimum of 360 (`channel-page.tsx`).
+      className="flex w-[400px] min-w-0 shrink flex-col border-l bg-background"
     >
       <header className="flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4">
         <h2
@@ -260,6 +262,7 @@ function ThreadStatus({
       {unsent.rows.length === 0 ? null : (
         <ol aria-label="Replies" className="pb-4">
           <UnsentRows
+            viewerId={unsent.entry.accountId}
             rows={unsent.rows}
             marksReplies={false}
             onRetry={actions.retryUnsent}
@@ -314,6 +317,12 @@ function ThreadReplies({
     older: { hasOlder: thread.hasOlder, status: thread.olderStatus, load: loadOlder },
   });
   const replyCount = parent.thread?.replyCount ?? 0;
+  const loadingReplies =
+    thread.status === "loading" && thread.replies.length === 0 && replyCount > 0;
+  // The count's line is drawn, and nothing stands between it and the
+  // replies: no "Load older replies", no line about loading them.
+  const countJustAboveReplies =
+    replyCount > 0 && !thread.hasOlder && thread.olderStatus === "idle" && !loadingReplies;
 
   return (
     <section
@@ -325,6 +334,8 @@ function ThreadReplies({
         <ol>
           <MessageRows
             messages={[parent]}
+            // The panel draws no day lines: each time says its day.
+            days="in-times"
             viewerId={entry.accountId}
             threadOf={offersNoThread}
             onOpenLink={messages.openLink}
@@ -332,7 +343,7 @@ function ThreadReplies({
           />
         </ol>
         {replyCount === 0 ? null : (
-          <p className="flex items-center gap-3 px-6 pt-4 text-xs/[18px] text-muted-foreground">
+          <p className="flex items-center gap-3 px-6 pt-3 text-xs/[18px] text-muted-foreground">
             {repliesCount(replyCount)}
             <span aria-hidden="true" className="h-px flex-1 bg-muted" />
           </p>
@@ -344,20 +355,25 @@ function ThreadReplies({
           start={null}
           onLoad={loadOlder}
         />
-        {thread.status === "loading" && thread.replies.length === 0 && replyCount > 0 ? (
+        {loadingReplies ? (
           <p role="status" className="px-6 pt-2 text-muted-foreground">
             Loading the replies…
           </p>
         ) : null}
-        <ol aria-label="Replies">
+        {/* Right under the count, pulled up 8 pixels: a group brings 20
+            above itself, and the first reply sits 12 under the count, as
+            the count does under the message. */}
+        <ol aria-label="Replies" className={countJustAboveReplies ? "-mt-2" : undefined}>
           <MessageRows
             messages={thread.replies}
+            days="in-times"
             viewerId={entry.accountId}
             threadOf={offersNoThread}
             onOpenLink={messages.openLink}
             onOpenThread={actions.openThread}
           />
           <UnsentRows
+            viewerId={entry.accountId}
             rows={thread.unsent}
             marksReplies={false}
             onRetry={actions.retryUnsent}

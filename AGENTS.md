@@ -324,7 +324,11 @@ ui-sdk.dev) as the behaviour layer underneath.
   `src/renderer/theme.css` has the shape of a tweakcn export for Tailwind 4:
   paste an export's `:root`, `.dark` and `@theme inline` blocks over it.
   Values come from the Paper design file. Tokens shadcn has no name for live
-  in `styles.css`, where a paste does not delete them.
+  in `styles.css`, where a paste does not delete them: the presence dots
+  (`--online`, `--away`), the six avatar tints (`--avatar-1` to
+  `--avatar-6`; `lib/avatarTint.ts` picks one from a person's user id, so
+  never pick one any other way) and the band behind the message whose
+  thread is open (`--thread-tint`).
 - **Dark mode is a `.dark` class on `<html>`** that follows the operating
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
@@ -360,8 +364,10 @@ UI SDK traps:
   declared first in `styles.css` so our classes win.
 - Fonts are bundled, and `assetsInlineLimit` is 0, because the policy blocks
   remote fonts and `data:` fonts.
-- In jsdom tests, dialogs need the two small shims in `installDialogShims()`
-  in `test/fakeZeke.tsx`. The select's list works there with the same shims.
+- In jsdom tests, dialogs need the small shims in `installDialogShims()`
+  in `test/fakeZeke.tsx`. The select's list and the dropdown menu work
+  there with the same shims (the menu's arrow keys need
+  `scrollIntoView`).
 - An alert dialog's confirming button (`AlertDialogAction`) takes the call
   as its `action`: the dialog stays open, the button pending, until the
   returned Promise settles.
@@ -1416,9 +1422,10 @@ built window under its Content Security Policy, in Chromium, in light and
 dark and from the keyboard. A maintainer saw the layout, the dark theme and the
 fonts in the real Electron window on macOS the same day; the dialog and
 tooltip there are still for a maintainer to confirm, and so are the radio
-group, the select, the alert dialog and the checkbox
-(`components/ui/radio-group.tsx`, `select.tsx`, `alert-dialog.tsx`,
-`checkbox.tsx`), which have run only in jsdom tests.
+group, the select, the alert dialog, the checkbox, the avatar and the
+dropdown menu (`components/ui/radio-group.tsx`, `select.tsx`,
+`alert-dialog.tsx`, `checkbox.tsx`, `avatar.tsx`, `dropdown-menu.tsx`),
+which have run only in jsdom tests.
 
 Sign-in from the desktop app through the browser and two accounts signed in
 at once were proven on macOS on 2026-11-26 with throwaway code. A real Google

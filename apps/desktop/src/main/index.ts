@@ -73,8 +73,12 @@ const appPageUrl = () => {
 
 const createWindow = Effect.sync(() => {
   const mainWindow = new BrowserWindow({
-    width: 1100,
-    height: 720,
+    width: 1280,
+    height: 800,
+    // The narrowest window that fits the rail (60), the sidebar (264), a
+    // message list of 360 and an open thread's panel (400) side by side.
+    minWidth: 1084,
+    minHeight: 600,
     title: "Zeke",
     // Hidden until the page has painted, so the empty white window never flashes.
     show: false,

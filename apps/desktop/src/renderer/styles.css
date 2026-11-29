@@ -22,12 +22,32 @@
   /* Presence dots: online is a filled dot, away a ring (person-avatar.tsx). */
   --online: #2f9e5b;
   --away: #c98a1b;
+  /*
+   * Avatar tints: the six colours behind a person's initial, one per person
+   * (lib/avatarTint.ts). Soft enough for the normal text colour to read on.
+   */
+  --avatar-1: #e8d2c9;
+  --avatar-2: #c9d3e8;
+  --avatar-3: #d9d4c7;
+  --avatar-4: #cbdbcc;
+  --avatar-5: #d9cfe6;
+  --avatar-6: #c7dddb;
+  /* The band behind the message whose thread is open (message-rows.tsx). */
+  --thread-tint: #fbf4e2;
   color-scheme: light;
 }
 
 .dark {
   --online: #4cc47e;
   --away: #e3a83a;
+  /* The same hues, dark enough for the light text to read at 4.5:1 or more. */
+  --avatar-1: #7a5546;
+  --avatar-2: #47567a;
+  --avatar-3: #645c48;
+  --avatar-4: #4a6149;
+  --avatar-5: #5f4f78;
+  --avatar-6: #3f625f;
+  --thread-tint: #3a3524;
   color-scheme: dark;
 }
 
@@ -35,6 +55,33 @@
   --font-display: var(--font-display);
   --color-online: var(--online);
   --color-away: var(--away);
+  --color-avatar-1: var(--avatar-1);
+  --color-avatar-2: var(--avatar-2);
+  --color-avatar-3: var(--avatar-3);
+  --color-avatar-4: var(--avatar-4);
+  --color-avatar-5: var(--avatar-5);
+  --color-avatar-6: var(--avatar-6);
+  --color-thread-tint: var(--thread-tint);
+
+  /*
+   * A message waiting or being sent shows at full strength. Only once its
+   * row has been there a second does its text dim and its status line
+   * appear (`UnsentRow` in message-rows.tsx), so a quick send never flickers.
+   */
+  --animate-unsent-dim: unsent-dim 150ms ease-out 1s forwards;
+  --animate-unsent-label: unsent-label 150ms ease-out 1s forwards;
+
+  @keyframes unsent-dim {
+    to {
+      opacity: 0.7;
+    }
+  }
+
+  @keyframes unsent-label {
+    to {
+      opacity: 1;
+    }
+  }
 }
 
 @layer base {

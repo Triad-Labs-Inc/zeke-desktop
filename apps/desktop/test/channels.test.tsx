@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import {
   adaAccount,
+  chooseChannelAction,
   emptyChannels,
   emptyMembers,
   emptyView,
@@ -277,7 +278,7 @@ describe("The channel page", () => {
     render(<App />);
     await screen.findByRole("heading", { level: 1, name: "design" });
     const main = screen.getByRole("main");
-    await user.click(within(main).getByRole("button", { name: "Leave channel" }));
+    await chooseChannelAction(user, "Leave channel");
     const confirm = await screen.findByRole("alertdialog", { name: "Leave #design?" });
     expect(confirm.textContent).toContain("You can join it again from Browse channels.");
     await user.click(within(confirm).getByRole("button", { name: "Leave" }));
@@ -287,7 +288,8 @@ describe("The channel page", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     const heading = screen.getByRole("heading", { level: 1, name: "general" });
     expect(document.activeElement).toBe(heading);
-    expect(within(main).queryByRole("button", { name: "Leave channel" })).toBeNull();
+    // In "general", which nobody renames or leaves, the menu is gone.
+    expect(within(main).queryByRole("button", { name: "Channel actions" })).toBeNull();
   });
 
   it("warns that leaving a private channel needs someone to add you back", async () => {
@@ -298,7 +300,7 @@ describe("The channel page", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Leave channel" }));
+    await chooseChannelAction(user, "Leave channel");
     const confirm = await screen.findByRole("alertdialog", { name: "Leave #plans?" });
     expect(confirm.textContent).toContain("You will need someone in it to add you back.");
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
@@ -312,7 +314,7 @@ describe("The channel page", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Rename" }));
+    await chooseChannelAction(user, "Rename");
     const dialog = await screen.findByRole("dialog", { name: "Rename channel" });
     const field = within(dialog).getByRole("textbox", { name: "Channel name" });
     expect(field instanceof HTMLInputElement && field.value).toBe("design");
@@ -324,6 +326,86 @@ describe("The channel page", () => {
       { name: "renameChannel", arguments: [adaAccount.id, engineId, design.id, "art-room"] },
     ]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+describe("The channel actions menu", () => {
+  it("works from the keyboard, and gives focus back to its button", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(design),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const people = await screen.findByRole("button", { name: "3 people" });
+    const actions = screen.getByRole("button", { name: "Channel actions" });
+    people.focus();
+    await user.tab();
+    expect(document.activeElement).toBe(actions);
+
+    // Escape closes the menu and puts focus back on its button.
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menu");
+    expect(document.activeElement?.textContent).toBe("Rename");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(actions);
+
+    // The arrows move between the items, and Enter chooses one.
+    await user.keyboard("{ArrowDown}");
+    await screen.findByRole("menu");
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement?.textContent).toBe("Leave channel");
+    await user.keyboard("{ArrowUp}");
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: "Rename channel" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(actions);
+  });
+
+  it("gives focus back to its button after Leave's confirmation is cancelled", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(design),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await chooseChannelAction(user, "Leave channel");
+    const confirm = await screen.findByRole("alertdialog", { name: "Leave #design?" });
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Channel actions" }));
+  });
+
+  it("offers only what the person may do, and is not there when they may do neither", async () => {
+    const user = userEvent.setup();
+    // A member may leave a channel someone else created, but not rename it.
+    const theirs = channel("c-theirs", "theirs");
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(theirs, { channels: [general, theirs] }),
+    });
+    const rendered = render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Channel actions" }));
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Leave channel"]);
+    rendered.unmount();
+
+    // Nobody renames or leaves "general".
+    stubZeke({ view: oneAccount, workspaces: workspacesAs("member"), channels: channelsView() });
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "general" });
+    expect(screen.queryByRole("button", { name: "Channel actions" })).toBeNull();
   });
 });
 
@@ -497,6 +579,60 @@ describe("A channel's people", () => {
   ];
   const withPeople = (selected: ChannelEncoded) =>
     channelsView(selected, { people: { channelId: selected.id, status: "loaded", people } });
+
+  it("loads the people quietly when the channel opens, and shows them on the header button", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(design),
+      members: membersView,
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const button = await screen.findByRole("button", { name: "3 people" });
+    await waitFor(() =>
+      expect(zeke.quietPeopleLoads).toEqual([
+        { accountId: adaAccount.id, workspaceId: engineId, channelId: design.id },
+      ]),
+    );
+    // Until the people are there, the count stands alone beside an icon.
+    expect(button.textContent).toBe("3");
+    // The main process sends the view once they arrive.
+    act(() => zeke.pushChannels(withPeople(design)));
+    // Each person's initial, then the count; the button is still named by the count.
+    expect(button.textContent).toBe("AGA3");
+    expect(screen.getByRole("button", { name: "3 people" })).toBe(button);
+    await user.click(button);
+    expect(await screen.findByRole("dialog", { name: "People in #design" })).toBeTruthy();
+  });
+
+  it("shows nothing when the quiet load of the people fails", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(design),
+      quietPeopleLoad: "fail",
+    });
+    render(<App />);
+    const button = await screen.findByRole("button", { name: "3 people" });
+    await waitFor(() => expect(error).toHaveBeenCalled());
+    expect(zeke.quietPeopleLoads).toHaveLength(1);
+    expect(within(screen.getByRole("main")).queryByRole("alert")).toBeNull();
+    expect(button.textContent).toBe("3");
+  });
+
+  it("ignores people loaded for another channel", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(design, {
+        people: { channelId: plans.id, status: "loaded", people },
+      }),
+    });
+    render(<App />);
+    expect((await screen.findByRole("button", { name: "3 people" })).textContent).toBe("3");
+  });
 
   it("loads the people and the workspace's members when it opens", async () => {
     const zeke = stubZeke({
@@ -677,6 +813,25 @@ const names = (container: HTMLElement) =>
     .map((button) => button.getAttribute("aria-label") ?? button.textContent);
 
 /**
+ * The header's buttons, and the items of its "Channel actions" menu when
+ * it has one, which this opens and closes again.
+ */
+const headerActions = async (user: ReturnType<typeof userEvent.setup>, main: HTMLElement) => {
+  const buttons = names(within(main).getByRole("banner"));
+  if (!buttons.includes("Channel actions")) {
+    return buttons;
+  }
+  await user.click(within(main).getByRole("button", { name: "Channel actions" }));
+  const menu = await screen.findByRole("menu");
+  const items = within(menu)
+    .getAllByRole("menuitem")
+    .map((item) => item.textContent);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  return [...buttons, ...items];
+};
+
+/**
  * The buttons the person sees for `selected`, as `role`: in the sidebar's
  * heading, the channel header, and the people dialog.
  */
@@ -701,7 +856,7 @@ const buttonsAs = async (role: WorkspaceRole, selected: ChannelEncoded) => {
   await waitFor(channelList);
   const main = screen.getByRole("main");
   const inHeading = names(within(sidebar()).getByRole("region", { name: "Channels" }));
-  const inHeader = names(within(main).getByRole("banner"));
+  const inHeader = await headerActions(user, main);
   await user.click(within(main).getByRole("button", { name: "3 people" }));
   const dialog = await screen.findByRole("dialog", { name: `People in #${selected.name}` });
   const inPeople = names(dialog);

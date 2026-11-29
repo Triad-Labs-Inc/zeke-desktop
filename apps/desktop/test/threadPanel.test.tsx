@@ -492,9 +492,9 @@ describe("The thread panel", () => {
       expect.stringContaining("Third"),
     ]);
     // The second is grouped with the first: no avatar of its own.
-    expect(within(replies[0]!).getByText("AL")).toBeTruthy();
-    expect(within(replies[1]!).queryByText("AL")).toBeNull();
-    expect(within(replies[2]!).getByText("GH")).toBeTruthy();
+    expect(within(replies[0]!).getByText("A")).toBeTruthy();
+    expect(within(replies[1]!).queryByText("A")).toBeNull();
+    expect(within(replies[2]!).getByText("G")).toBeTruthy();
     // Replies in the panel offer no thread, and carry no mark.
     expect(within(shown).queryByRole("button", { name: "Reply in thread" })).toBeNull();
     expect(within(shown).queryByRole("button", { name: /replied to a thread/ })).toBeNull();
@@ -608,6 +608,32 @@ describe("The thread panel", () => {
     await waitFor(() => expect(queryPanel()).toBeNull());
     expect(callsNamed(zeke, "closeThread")).toEqual([at, at]);
     expect(document.activeElement).toBe(opener);
+  });
+
+  it("marks the message it hangs under in the main list, and no reply shown there", async () => {
+    const alsoSent = reply(5, "Yes, today", shipIt, true);
+    const zeke = renderThreads({ messages: messagesView({ messages: [shipIt, lunch, alsoSent] }) });
+    const list = await mainList();
+    const openRows = () =>
+      within(list)
+        .getAllByRole("listitem")
+        .filter((item) => item.dataset["threadOpen"] === "true");
+    expect(openRows()).toEqual([]);
+
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ messages: [shipIt, lunch, alsoSent], thread: openThread(shipIt) }),
+      ),
+    );
+    await findPanel();
+    expect(openRows()).toEqual([rowOf(list, "Shall we ship it?")]);
+
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ messages: [shipIt, lunch, alsoSent], thread: openThread(lunch) }),
+      ),
+    );
+    await waitFor(() => expect(openRows()).toEqual([rowOf(list, "Lunch?")]));
   });
 
   it("is replaced when another thread opens, and goes when the channel changes", async () => {

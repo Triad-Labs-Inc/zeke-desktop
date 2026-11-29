@@ -15,6 +15,7 @@ import { deleteBatchesOf } from "../src/renderer/components/messages-not-sent.ts
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import {
   adaAccount,
+  chooseChannelAction,
   emptyChannels,
   emptyMessages,
   emptyView,
@@ -281,7 +282,7 @@ function scrollTo(list: HTMLElement, top: number) {
 }
 
 describe("The message list", () => {
-  it("shows each author's name, initials and time, and groups one person's messages", async () => {
+  it("shows each author's name, initial and time, and groups one person's messages", async () => {
     const yesterday = "2026-11-24T10:00:00.000Z";
     stubZeke({
       view: oneAccount,
@@ -308,17 +309,18 @@ describe("The message list", () => {
 
     const [first, grouped, morning, gone] = [items[0]!, items[1]!, items[2]!, items[3]!];
     expect(first.textContent).toContain("Ada Lovelace");
-    expect(within(first).getByText("AL")).toBeTruthy();
+    expect(within(first).getByText("A")).toBeTruthy();
     expect(within(first).getByText(formatTime(yesterday)).getAttribute("datetime")).toBe(yesterday);
     // A grouped message has no avatar or visible name, but a screen reader
     // still reads who wrote it and when.
-    expect(within(grouped).queryByText("AL")).toBeNull();
+    expect(within(grouped).queryByText("A")).toBeNull();
     expect(within(grouped).getByText("Ada Lovelace").className).toContain("sr-only");
     expect(grouped.querySelector("time")?.getAttribute("datetime")).toBe(
       "2026-11-24T10:02:00.000Z",
     );
     expect(grouped.textContent).toContain("Grouped with the first");
-    expect(within(morning).getByText("GH")).toBeTruthy();
+    expect(within(morning).getByText("G")).toBeTruthy();
+    expect(within(gone).getByText("?")).toBeTruthy();
     expect(gone.textContent).toContain("Deleted account");
     expect(gone.textContent).toContain("From someone gone");
     // At the very top, with nothing older.
@@ -1060,6 +1062,14 @@ describe("Unsent messages", () => {
     expect(rows[1]?.textContent).toContain("Not sent. Join this channel to post in it.");
     expect(rows[2]?.textContent).toContain("Sending…");
     expect(rows[3]?.textContent).toContain("Waiting to send");
+    // Each row says where its message stands. One waiting or being sent
+    // dims, and shows its status line, only after a second (styles.css);
+    // the line stays in the page all along, for a screen reader.
+    expect(rows.slice(1).map((row) => row.dataset["status"])).toEqual([
+      "not-sent",
+      "sending",
+      "waiting",
+    ]);
     // Only a message not sent offers Try again and Delete, each described
     // by the message's reason and text for a screen reader.
     const tryAgain = within(list).getByRole("button", {
@@ -1413,12 +1423,12 @@ describe("Unsent messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Leave channel" }));
+    await chooseChannelAction(user, "Leave channel");
     const confirm = await screen.findByRole("alertdialog", { name: "Leave #design?" });
     expect(confirm.textContent).toContain("2 messages have not been sent. Leaving deletes them.");
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
     expect(zeke.channelCalls).toEqual([]);
-    await user.click(within(main()).getByRole("button", { name: "Leave channel" }));
+    await chooseChannelAction(user, "Leave channel");
     await user.click(
       within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Leave anyway" }),
     );
@@ -1437,7 +1447,7 @@ describe("Unsent messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "Leave channel" }));
+    await chooseChannelAction(user, "Leave channel");
     const confirm = await screen.findByRole("alertdialog", { name: "Leave #design?" });
     expect(confirm.textContent).toContain(
       "Zeke could not check for unsent messages. Leaving deletes any there are.",
@@ -1554,8 +1564,7 @@ describe("Reading a channel without joining it", () => {
     // The header lets them see who is in it, but not rename or leave it.
     const header = within(main()).getByRole("banner");
     expect(within(header).getByRole("button", { name: "1 person" })).toBeTruthy();
-    expect(within(header).queryByRole("button", { name: "Rename" })).toBeNull();
-    expect(within(header).queryByRole("button", { name: "Leave channel" })).toBeNull();
+    expect(within(header).queryByRole("button", { name: "Channel actions" })).toBeNull();
 
     await user.click(within(main()).getByRole("button", { name: "Join to post" }));
     expect(zeke.channelCalls).toEqual([

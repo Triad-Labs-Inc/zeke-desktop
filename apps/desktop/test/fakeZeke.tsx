@@ -28,7 +28,9 @@ import type { ZekeApi } from "../src/ipc.ts";
  * `pushWorkspaces`; members calls with `members`, `answerMembers` and
  * `pushMembers`; channels calls with `channels`, `answerChannels` and
  * `pushChannels` (adding people to a conversation answers
- * `addPeopleOutcome` too); messages calls with `messages`, `answerMessages` and
+ * `addPeopleOutcome` too; the channel header's quiet load of a channel's
+ * people answers `quietPeopleLoad` and is recorded apart, in
+ * `quietPeopleLoads`, since it runs whenever a channel is on screen); messages calls with `messages`, `answerMessages` and
  * `pushMessages`; join calls with `join`, `answerJoin` and `pushJoin`; live
  * calls with `live` and `pushLive`; update calls with `updates`,
  * `answerUpdates` and `pushUpdates`; appearance calls with `appearance`
@@ -224,6 +226,11 @@ export function stubZeke(
     /** The channels view each call answers with; defaults to the current one. */
     answerChannels?: Partial<Record<ChannelsCall, ChannelsViewEncoded>>;
     /**
+     * What `loadChannelPeopleQuietly` answers with, or "fail" for a call
+     * that never reaches the main process; defaults to the current view.
+     */
+    quietPeopleLoad?: ChannelsViewEncoded | "fail";
+    /**
      * What became of adding people to a conversation, or a function of the
      * history choice the window sent; `opened` by default.
      */
@@ -277,6 +284,7 @@ export function stubZeke(
     currentChannels = options.answerChannels?.[name] ?? currentChannels;
     return Promise.resolve(currentChannels);
   };
+  const quietPeopleLoads: Array<{ accountId: string; workspaceId: string; channelId: string }> = [];
 
   let currentMessages = options.messages ?? emptyMessages;
   const messageListeners = new Set<(view: MessagesViewEncoded) => void>();
@@ -414,6 +422,14 @@ export function stubZeke(
       respondChannels("leaveChannel", accountId, workspaceId, channelId),
     loadChannelPeople: (accountId, workspaceId, channelId) =>
       respondChannels("loadChannelPeople", accountId, workspaceId, channelId),
+    loadChannelPeopleQuietly: (accountId, workspaceId, channelId) => {
+      quietPeopleLoads.push({ accountId, workspaceId, channelId });
+      if (options.quietPeopleLoad === "fail") {
+        return Promise.reject(new Error("The main process did not answer."));
+      }
+      currentChannels = options.quietPeopleLoad ?? currentChannels;
+      return Promise.resolve(currentChannels);
+    },
     addToChannel: (accountId, workspaceId, channelId, userId) =>
       respondChannels("addToChannel", accountId, workspaceId, channelId, userId),
     removeFromChannel: (accountId, workspaceId, channelId, userId) =>
@@ -521,6 +537,7 @@ export function stubZeke(
       for (const listener of memberListeners) listener(view);
     },
     channelCalls,
+    quietPeopleLoads,
     pushChannels(view: ChannelsViewEncoded) {
       currentChannels = view;
       for (const listener of channelListeners) listener(view);
@@ -564,6 +581,15 @@ export async function openAccountsDialog(user: UserEvent) {
 }
 
 /**
+ * Chooses `item` ("Rename", "Leave channel") from the channel header's
+ * "Channel actions" menu, the way a person does.
+ */
+export async function chooseChannelAction(user: UserEvent, item: string) {
+  await user.click(await screen.findByRole("button", { name: "Channel actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: item }));
+}
+
+/**
  * jsdom has no Web Animations API; ui-sdk asks for running animations
  * before it unmounts a closed dialog. None run here. And jsdom has no
  * showPopover(), so ui-sdk renders dialogs into <body> but still sets the
@@ -573,6 +599,12 @@ export async function openAccountsDialog(user: UserEvent) {
 export function installDialogShims() {
   Object.defineProperty(Element.prototype, "getAnimations", {
     value: () => [],
+    configurable: true,
+  });
+  // A menu scrolls the item the arrow keys reach into view; jsdom lays
+  // nothing out, so there is nothing to scroll.
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    value: () => undefined,
     configurable: true,
   });
   document.head.append(

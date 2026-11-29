@@ -39,8 +39,10 @@ export function withExcerpt(words: string, excerpt: string): string {
 
 /** What the line under a message with replies, or with unsent replies, says. */
 export interface ThreadLineWords {
-  /** "3 replies · Last reply 14:05", or `null` before the first reply is saved. */
+  /** "3 replies", or `null` before the first reply is saved. */
   readonly replies: string | null;
+  /** "Last reply 14:05", `null` exactly when `replies` is. */
+  readonly lastReply: string | null;
   /** "1 reply waiting to send", or `null`. */
   readonly waiting: string | null;
   /** "1 reply not sent", or `null`. */
@@ -63,15 +65,17 @@ export function threadLineWords(
   },
   now: Date = new Date(),
 ): ThreadLineWords | null {
-  const replies =
-    thread.replyCount > 0 && thread.lastReplyAt !== null
-      ? `${repliesCount(thread.replyCount)} · Last reply ${shortWhen(thread.lastReplyAt, now)}`
+  const hasReplies = thread.replyCount > 0 && thread.lastReplyAt !== null;
+  const replies = hasReplies ? repliesCount(thread.replyCount) : null;
+  const lastReply =
+    hasReplies && thread.lastReplyAt !== null
+      ? `Last reply ${shortWhen(thread.lastReplyAt, now)}`
       : null;
   const waiting = thread.waiting > 0 ? `${repliesCount(thread.waiting)} waiting to send` : null;
   const notSent = thread.notSent > 0 ? `${repliesCount(thread.notSent)} not sent` : null;
   return replies === null && waiting === null && notSent === null
     ? null
-    : { replies, waiting, notSent };
+    : { replies, lastReply, waiting, notSent };
 }
 
 /** The person's unsent replies of each thread of the channel, by the thread's message. */

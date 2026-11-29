@@ -124,6 +124,12 @@ export const makeChannelsIpcHandlers = Effect.gen(function* () {
     [IpcChannel.loadChannelPeople]: withRequest(decodeChannel, "a people request", (request) =>
       channels.loadPeople(request.accountId, request.workspaceId, request.channelId),
     ),
+    [IpcChannel.loadChannelPeopleQuietly]: withRequest(
+      decodeChannel,
+      "a people request",
+      (request) =>
+        channels.loadPeopleQuietly(request.accountId, request.workspaceId, request.channelId),
+    ),
     [IpcChannel.addToChannel]: withRequest(decodePerson, "a person to add", (request) =>
       channels.addPerson(request.accountId, request.workspaceId, request.channelId, request.userId),
     ),
