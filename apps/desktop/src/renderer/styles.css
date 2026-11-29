@@ -94,9 +94,18 @@
   /*
    * The logo's clay (zeke-mark.tsx): the dot that says an update is ready
    * or available, and the ready card's icon (update-dot.tsx,
-   * updates-settings.tsx).
+   * updates-settings.tsx). It is also the colour of unread marks: a
+   * direct message's count badge (components/ui/badge.tsx), the rail's dot
+   * on a workspace with unread messages, and the "NEW" line in a channel
+   * (message-list.tsx); with the text that sits on it.
    */
   --clay: #c2603f;
+  --clay-foreground: #ffffff;
+  /*
+   * Both clays are the design's own values. White 11px text on them is
+   * below WCAG AA (about 4.2:1 here, 3.1:1 in dark): a known choice, and
+   * every mark also says itself in words to screen readers.
+   */
   /*
    * The strip over the rail and the sidebar that holds macOS's traffic
    * lights (app-shell.tsx). The main process's copy, which places the
@@ -121,6 +130,7 @@
   --border-strong: #4a4744;
   /* The same hue, lighter, so it stands out on the dark rail and page. */
   --clay: #d9785a;
+  --clay-foreground: #ffffff;
   color-scheme: dark;
 }
 
@@ -137,6 +147,7 @@
   --color-thread-tint: var(--thread-tint);
   --color-border-strong: var(--border-strong);
   --color-clay: var(--clay);
+  --color-clay-foreground: var(--clay-foreground);
 
   /*
    * A message waiting or being sent shows at full strength. Only once its

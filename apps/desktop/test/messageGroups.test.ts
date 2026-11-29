@@ -161,3 +161,37 @@ describe("layoutMessages", () => {
     expect(layoutMessages([], now)).toEqual([]);
   });
 });
+
+describe("the NEW line", () => {
+  it("goes on the first message past the read position that someone else wrote, and starts a group", () => {
+    const first = message("2026-11-25T17:00:00.000Z", grace);
+    const own = { ...message("2026-11-25T17:01:00.000Z", ada), isOwn: true };
+    const line = {
+      ...message("2026-11-25T17:01:30.000Z", grace),
+      text: "",
+      event: { _tag: "PeopleAdded" as const, people: [], sharedHistory: false },
+    };
+    const unread = message("2026-11-25T17:02:00.000Z", grace);
+    const next = message("2026-11-25T17:03:00.000Z", grace);
+    const rows = layoutMessages([first, own, line, unread, next], now, "lines", first.sequence);
+    expect(rows.map((row) => row.startsNew)).toEqual([false, false, false, true, false]);
+    // Grace's message right after her history line starts a group anyway;
+    // the next one, a minute later, does not.
+    expect(rows.map((row) => row.startsGroup)).toEqual([true, true, true, true, false]);
+  });
+
+  it("starts a group even inside one, and is drawn nowhere without a position", () => {
+    const first = message("2026-11-25T17:00:00.000Z", grace);
+    const second = message("2026-11-25T17:01:00.000Z", grace);
+    expect(
+      layoutMessages([first, second], now, "lines", first.sequence).map((row) => [
+        row.startsGroup,
+        row.startsNew,
+      ]),
+    ).toEqual([
+      [true, false],
+      [true, true],
+    ]);
+    expect(layoutMessages([first, second], now).some((row) => row.startsNew)).toBe(false);
+  });
+});

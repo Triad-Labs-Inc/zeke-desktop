@@ -148,11 +148,13 @@ const presenceSeenBy = (outcome: RoomOutcome, connectionId: string) =>
     )
     .toSorted();
 
+/** A history line saved at sequence 7: no author to count it by. */
 const message = (channelId: string, isPublic: boolean): RoomCommand => ({
   kind: "ChannelMessage",
   channelId,
   sequence: 7,
   isPublic,
+  sent: null,
 });
 
 /**
@@ -304,6 +306,72 @@ describe("a channel's new message", () => {
       recipients(applyCommand(state, message(secret, false), now), "ChannelMessage"),
       ["ada-1", "grace-1"],
     );
+  });
+});
+
+describe("a sent message's author", () => {
+  it("rides on the notice, so an app can count it as unread without asking", () => {
+    const outcome = applyCommand(
+      fullRoom(),
+      {
+        kind: "ChannelMessage",
+        channelId: secret,
+        sequence: 8,
+        isPublic: false,
+        sent: { authorUserId: null, inMainList: false },
+      },
+      now,
+    );
+    assert.deepStrictEqual(recipients(outcome, "ChannelMessage"), ["ada-1", "grace-1"]);
+    assert.deepStrictEqual(outcome.deliveries[0]?.notice, {
+      _tag: "ChannelMessage",
+      channelId: secret,
+      sequence: 8,
+      authorUserId: null,
+      inMainList: false,
+    });
+  });
+});
+
+describe("a channel read", () => {
+  it("reaches only the reader's own connections, every one of them", () => {
+    const state = connect(
+      fullRoom(),
+      { connection: connectionOf("ada", { connectionId: "ada-2" }), member: reread("ada") },
+      now,
+    ).state;
+    const outcome = applyCommand(
+      state,
+      { kind: "ChannelRead", userId: "ada", channelId: general, lastReadSequence: 12 },
+      now,
+    );
+    assert.strictEqual(outcome.state, state);
+    assert.deepStrictEqual(outcome.closings, []);
+    assert.deepStrictEqual(outcome.deliveries, [
+      {
+        connectionId: "ada-1",
+        notice: { _tag: "ChannelRead", channelId: general, lastReadSequence: 12 },
+      },
+      {
+        connectionId: "ada-2",
+        notice: { _tag: "ChannelRead", channelId: general, lastReadSequence: 12 },
+      },
+    ]);
+  });
+
+  it("reaches nobody when the reader has no live connection here", () => {
+    const outcome = applyCommand(
+      fullRoom(),
+      { kind: "ChannelRead", userId: "eve", channelId: general, lastReadSequence: 1 },
+      now,
+    );
+    assert.deepStrictEqual(outcome.deliveries, []);
+    const late = applyCommand(
+      fullRoom(),
+      { kind: "ChannelRead", userId: "ada", channelId: general, lastReadSequence: 1 },
+      now + day * 2,
+    );
+    assert.deepStrictEqual(late.deliveries, []);
   });
 });
 
@@ -1439,7 +1507,12 @@ describe("a conversation", () => {
         inChannel: null,
         isPublic: false,
         membersChanged: false,
-        thenMessage: { channelId: adaAndLinus, sequence: 1, isPublic: false },
+        thenMessage: {
+          channelId: adaAndLinus,
+          sequence: 1,
+          isPublic: false,
+          sent: { authorUserId: "ada", inMainList: true },
+        },
       },
       now,
     );
@@ -1450,7 +1523,13 @@ describe("a conversation", () => {
         { connectionId: "linus-1", notice: { _tag: "ChannelsChanged" } },
         {
           connectionId: "linus-1",
-          notice: { _tag: "ChannelMessage", channelId: adaAndLinus, sequence: 1 },
+          notice: {
+            _tag: "ChannelMessage",
+            channelId: adaAndLinus,
+            sequence: 1,
+            authorUserId: "ada",
+            inMainList: true,
+          },
         },
       ],
     );
@@ -1467,7 +1546,7 @@ describe("a conversation", () => {
         inChannel: null,
         isPublic: false,
         membersChanged: false,
-        thenMessage: { channelId: adaAndMary, sequence: 1, isPublic: false },
+        thenMessage: { channelId: adaAndMary, sequence: 1, isPublic: false, sent: null },
       },
       now,
     );

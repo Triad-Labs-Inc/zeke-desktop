@@ -1,0 +1,477 @@
+import { assert, describe, it } from "@effect/vitest";
+import type { UnreadView } from "@zeke/shared";
+import { Effect, Random } from "effect";
+import { TestClock } from "effect/testing";
+import type { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Channels } from "../src/main/channels/Channels.ts";
+import type { Live } from "../src/main/live/Live.ts";
+import type { Members } from "../src/main/members/Members.ts";
+import { Messages } from "../src/main/messages/Messages.ts";
+import { Unread } from "../src/main/unread/Unread.ts";
+import { markTrailingAfter } from "../src/main/unread/unreadLists.ts";
+import { encodeUnreadView, makeUnreadIpcHandlers } from "../src/main/unread/unreadIpc.ts";
+import { IpcChannel } from "../src/ipc.ts";
+import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import {
+  ada,
+  grace,
+  holdRequests,
+  makeWorld,
+  sealForTest,
+  settle,
+  type TestUser,
+  type TestWorld,
+  waitForView,
+} from "./accountsFakes.ts";
+import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { type LiveWorld, liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
+import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
+import {
+  type FakeMessage,
+  installMessageRoutes,
+  makeMessagesWorld,
+  waitForMessages,
+} from "./messagesFakes.ts";
+import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
+
+/**
+ * Unread marks in the main process, with the fake server and the fake room
+ * standing in for the other person: Grace writes on the fake server, the
+ * room tells Ada's app, and Ada's app counts, marks read and clears.
+ */
+
+type Services = Unread | Live | Messages | Channels | Members | Workspaces | Accounts;
+
+/**
+ * Ada, signed in here, owns the Analytical Engine, with Grace as a member,
+ * and is a member of Compilers. The Engine has "general" (Grace's message,
+ * then Ada's, neither read), and #plans, private, with both, empty.
+ * Compilers has its "general", empty.
+ */
+const adaWorld = () => {
+  const world = makeWorld();
+  installMemberRoutes(world.server);
+  const routes = installChannelRoutes(world.server);
+  const messageRoutes = installMessageRoutes(world.server, routes);
+  const liveWorld = makeLiveWorld(world);
+  const token = world.server.addSession(ada);
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
+  });
+  const engine = world.server.addWorkspace("Analytical Engine", [
+    [ada, "owner"],
+    [grace, "member"],
+  ]);
+  const compilers = world.server.addWorkspace("Compilers", [
+    [grace, "owner"],
+    [ada, "member"],
+  ]);
+  const workspaceOf = (id: string) => {
+    const found = world.server.workspaces.find((candidate) => candidate.id === id);
+    if (found === undefined) throw new Error("No workspace");
+    return found;
+  };
+  const general = routes.generalOf(workspaceOf(engine));
+  const compilersGeneral = routes.generalOf(workspaceOf(compilers));
+  const plans = routes.addChannel(engine, "plans", "private", [ada, grace], grace);
+  messageRoutes.post(general, grace, "Hello from Grace");
+  messageRoutes.post(general, ada, "Hello from Ada");
+  return {
+    world,
+    liveWorld,
+    room: liveWorld.room,
+    messageRoutes,
+    engine,
+    compilers,
+    general,
+    compilersGeneral,
+    plans,
+  };
+};
+
+type AdaWorld = ReturnType<typeof adaWorld>;
+
+/** No randomness: every pause is exactly its middle value. */
+const middleRandom: Random.Random = { nextDoubleUnsafe: () => 0.5, nextIntUnsafe: () => 0 };
+
+/** Runs `use` once start-up has settled and both of Ada's connections are open. */
+const run = <A, E>(
+  world: TestWorld,
+  liveWorld: LiveWorld,
+  use: (unread: Unread["Service"]) => Effect.Effect<A, E, Services>,
+) =>
+  Effect.gen(function* () {
+    yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
+    yield* waitForWorkspaces((view) =>
+      view.accounts.every((account) => account.status !== "loading"),
+    );
+    yield* waitForChannels((view) => view.workspace?.status === "loaded");
+    yield* waitForMessages((view) => view.channel?.status === "loaded");
+    yield* waitUntil("both connections open", () => liveWorld.room.openSockets().length === 2);
+    yield* waitForLive((view) => view.workspace?.connection === "connected");
+    return yield* use(yield* Unread);
+  }).pipe(
+    Effect.provide(
+      liveLayer(
+        world,
+        makeWorkspacesWorld(),
+        makeMembersWorld(),
+        makeChannelsWorld(),
+        makeMessagesWorld(),
+        liveWorld,
+      ),
+    ),
+    Effect.provideService(Random.Random, middleRandom),
+  );
+
+/** Lets background work run, without moving the clock. */
+const settleALot = Effect.gen(function* () {
+  for (let index = 0; index < 10; index += 1) yield* settle;
+});
+
+/** Waits until the unread view satisfies `done`. */
+const waitForUnread = (done: (view: UnreadView) => boolean) =>
+  Effect.gen(function* () {
+    const unread = yield* Unread;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const view = yield* unread.view;
+      if (done(view)) return view;
+      yield* settle;
+    }
+    return yield* Effect.die(
+      new Error(`The unread view never got there: ${JSON.stringify(yield* unread.view)}`),
+    );
+  });
+
+/** The unread count of `channelId` in `workspaceId`, 0 when read, from `view`. */
+const countIn = (view: UnreadView, workspaceId: string, channelId: string) =>
+  view.workspaces
+    .find((workspace) => workspace.workspaceId === workspaceId)
+    ?.channels.find((channel) => channel.channelId === channelId)?.unreadCount ?? 0;
+
+const hasUnreadIn = (view: UnreadView, workspaceId: string) =>
+  (view.workspaces.find((workspace) => workspace.workspaceId === workspaceId)?.channels.length ??
+    0) > 0;
+
+/** The read marks Ada's app posted, as `[channelId, sequence]`. */
+const marksPosted = (world: TestWorld) =>
+  world.server.requests
+    .filter((request) => request.method === "POST" && request.path.endsWith("/read"))
+    .map((request) => [request.path.split("/").at(-2), request.body]);
+
+/** Grace writes `text` in `channel` on the server, and the room tells Ada's app of it. */
+const graceWrites = (
+  { messageRoutes, room }: AdaWorld,
+  workspaceId: string,
+  channel: Parameters<AdaWorld["messageRoutes"]["post"]>[0],
+  text: string,
+): FakeMessage => {
+  const message = messageRoutes.post(channel, grace, text);
+  tell(room, workspaceId, channel.id, message.sequence, grace);
+  return message;
+};
+
+/** The room tells Ada's app that `author` wrote message `sequence` in the main list. */
+const tell = (
+  room: AdaWorld["room"],
+  workspaceId: string,
+  channelId: string,
+  sequence: number,
+  author: TestUser,
+  inMainList = true,
+) => {
+  for (const socket of room.openSockets(workspaceId)) {
+    socket.notify({
+      _tag: "ChannelMessage",
+      channelId,
+      sequence,
+      authorUserId: author.id,
+      inMainList,
+    });
+  }
+};
+
+describe("Unread marks", () => {
+  it.effect("count what someone else wrote in any workspace, from the server's answer on", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, compilers, general, compilersGeneral, plans } = setup;
+      yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          // The catch-up's answer: Grace's message in general is unread.
+          let view = yield* waitForUnread((current) => countIn(current, engine, general.id) === 1);
+          assert.isTrue(hasUnreadIn(view, engine));
+          assert.isFalse(hasUnreadIn(view, compilers));
+
+          graceWrites(setup, engine, plans, "In plans");
+          view = yield* waitForUnread((current) => countIn(current, engine, plans.id) === 1);
+          // A workspace not on screen gets its mark too.
+          graceWrites(setup, compilers, compilersGeneral, "Over here");
+          view = yield* waitForUnread((current) => hasUnreadIn(current, compilers));
+          assert.strictEqual(countIn(view, compilers, compilersGeneral.id), 1);
+          // The window has no focus here: nothing was marked read.
+          assert.deepStrictEqual(marksPosted(world), []);
+          // The window gets the same view, whatever it sends, and the
+          // pushes carried it too; none holds a token.
+          const handlers = yield* makeUnreadIpcHandlers;
+          const answer = yield* handlers[IpcChannel.getUnread]({ accountId: "someone else" });
+          assert.deepStrictEqual(answer, encodeUnreadView(view));
+          assert.deepStrictEqual(liveWorld.unreadViews.at(-1), view);
+          assert.notInclude(
+            JSON.stringify(liveWorld.unreadViews),
+            world.server.sessions.keys().next().value ?? "-",
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("never count Ada's own messages, plain replies, history lines or a notice twice", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, plans, messageRoutes } = setup;
+      yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          yield* waitForUnread((current) => current.workspaces.length === 2);
+          const own = messageRoutes.post(plans, ada, "Mine");
+          tell(setup.room, engine, plans.id, own.sequence, ada);
+          const parent = graceWrites(setup, engine, plans, "Parent");
+          yield* waitForUnread((current) => countIn(current, engine, plans.id) === 1);
+          const reply = messageRoutes.reply(parent, grace, "A plain reply");
+          tell(setup.room, engine, plans.id, reply.sequence, grace, false);
+          // A history line's notice says nothing about who wrote it.
+          const line = messageRoutes.post(plans, grace, "", crypto.randomUUID(), {
+            people: [ada],
+            sharedHistory: false,
+          });
+          for (const socket of setup.room.openSockets(engine)) {
+            socket.notify({ _tag: "ChannelMessage", channelId: plans.id, sequence: line.sequence });
+          }
+          // The same notice again, and one older.
+          tell(setup.room, engine, plans.id, parent.sequence, grace);
+          tell(setup.room, engine, plans.id, reply.sequence, grace);
+          yield* settleALot;
+          assert.strictEqual(countIn(yield* (yield* Unread).view, engine, plans.id), 1);
+          // The history line's notice, which says nothing about who wrote
+          // it, asked the server once; the next message counts.
+          const next = messageRoutes.post(plans, grace, "Next");
+          tell(setup.room, engine, plans.id, next.sequence, grace);
+          yield* waitForUnread((current) => countIn(current, engine, plans.id) === 2);
+          assert.deepStrictEqual(
+            world.server.requests.filter((request) =>
+              request.path.endsWith(`/${engine}/channel-sequences`),
+            ).length,
+            2,
+            "the catch-up's, and one for the history line",
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("mark the channel on screen read only while the window has focus", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, general, plans, messageRoutes } = setup;
+      yield* run(world, liveWorld, (unread) =>
+        Effect.gen(function* () {
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 1);
+          // General is on screen, its page shown: focus marks it read, up to what was counted.
+          yield* unread.channelPageShown(true);
+          yield* unread.windowFocusChanged(true);
+          let view = yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+          // The "NEW" line follows the read position from before.
+          assert.deepStrictEqual(view.newLine, {
+            accountId: ada.id,
+            workspaceId: engine,
+            channelId: general.id,
+            afterSequence: 0,
+          });
+          yield* waitUntil("the mark is posted", () => marksPosted(world).length === 1);
+          assert.deepStrictEqual(marksPosted(world), [
+            [general.id, JSON.stringify({ sequence: 2 })],
+          ]);
+          assert.strictEqual(messageRoutes.readPositionOf(general.id, ada.id), 2);
+
+          // A message that arrives while she looks is read at once, with no new line.
+          graceWrites(setup, engine, general, "While you look");
+          yield* waitUntil("marked at once", () => marksPosted(world).length === 2);
+          view = yield* unread.view;
+          assert.strictEqual(countIn(view, engine, general.id), 0);
+          assert.strictEqual(view.newLine?.afterSequence, 0);
+
+          // Without focus, plans stays unread on screen until focus comes back.
+          yield* unread.windowFocusChanged(false);
+          graceWrites(setup, engine, plans, "Plans one");
+          yield* waitForUnread((current) => countIn(current, engine, plans.id) === 1);
+          yield* (yield* Channels).select(ada.id, engine, plans.id);
+          yield* waitForMessages((current) => current.channel?.channelId === plans.id);
+          yield* settleALot;
+          view = yield* unread.view;
+          assert.strictEqual(countIn(view, engine, plans.id), 1);
+          // Another channel ended general's line, and none is drawn without focus.
+          assert.isNull(view.newLine);
+          assert.lengthOf(marksPosted(world), 2);
+          yield* unread.windowFocusChanged(true);
+          view = yield* waitForUnread((current) => countIn(current, engine, plans.id) === 0);
+          assert.deepStrictEqual(view.newLine?.channelId, plans.id);
+          assert.strictEqual(view.newLine?.afterSequence, 0);
+          yield* waitUntil("plans is posted", () => marksPosted(world).length === 3);
+
+          // Back to general, which is read: no line this time.
+          yield* (yield* Channels).select(ada.id, engine, general.id);
+          yield* settleALot;
+          assert.isNull((yield* unread.view).newLine);
+
+          // With Members shown in place of the channel, nothing is marked.
+          yield* unread.channelPageShown(false);
+          graceWrites(setup, engine, general, "While on Members");
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 1);
+          yield* settleALot;
+          assert.lengthOf(marksPosted(world), 3);
+          yield* unread.channelPageShown(true);
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+          yield* waitUntil("general is posted again", () => marksPosted(world).length === 4);
+        }),
+      );
+    }),
+  );
+
+  it.effect("clear what another of Ada's computers read, and ask again for what it leaves", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, plans, messageRoutes, room } = setup;
+      const sequencesAsked = () =>
+        world.server.requests.filter((request) =>
+          request.path.endsWith(`/${engine}/channel-sequences`),
+        ).length;
+      yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          yield* waitForUnread((current) => current.workspaces.length === 2);
+          graceWrites(setup, engine, plans, "One");
+          graceWrites(setup, engine, plans, "Two");
+          graceWrites(setup, engine, plans, "Three");
+          yield* waitForUnread((current) => countIn(current, engine, plans.id) === 3);
+          const askedBefore = sequencesAsked();
+
+          // Read up to the second elsewhere: how many that leaves is the server's to say.
+          messageRoutes.setReadPosition(plans.id, ada.id, 2);
+          for (const socket of room.openSockets(engine)) {
+            socket.notify({ _tag: "ChannelRead", channelId: plans.id, lastReadSequence: 2 });
+          }
+          yield* waitForUnread((current) => countIn(current, engine, plans.id) === 1);
+          assert.strictEqual(sequencesAsked(), askedBefore + 1);
+
+          // Read to the end elsewhere: cleared here with no request.
+          messageRoutes.setReadPosition(plans.id, ada.id, 3);
+          for (const socket of room.openSockets(engine)) {
+            socket.notify({ _tag: "ChannelRead", channelId: plans.id, lastReadSequence: 3 });
+          }
+          yield* waitForUnread((current) => countIn(current, engine, plans.id) === 0);
+          yield* settleALot;
+          assert.strictEqual(sequencesAsked(), askedBefore + 1);
+          assert.deepStrictEqual(marksPosted(world), []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("put a count right from the next answer when notices were lost", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, plans, messageRoutes, room } = setup;
+      yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          yield* waitForUnread((current) => current.workspaces.length === 2);
+          // Two messages whose notices never arrived.
+          messageRoutes.post(plans, grace, "Lost one");
+          messageRoutes.post(plans, grace, "Lost two");
+          yield* settleALot;
+          assert.strictEqual(countIn(yield* (yield* Unread).view, engine, plans.id), 0);
+          // The connection drops and opens again: its catch-up brings both.
+          room.openSockets(engine)[0]?.close(1001);
+          yield* settleALot;
+          yield* TestClock.adjust(1_000);
+          yield* waitForUnread((current) => countIn(current, engine, plans.id) === 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect("undo a mark that fails, and post it again at the next trigger, not before", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, general, messageRoutes } = setup;
+      const reads = holdRequests(world, `/api/workspaces/${engine}/channels/${general.id}/read`, {
+        count: 1,
+      });
+      yield* run(world, liveWorld, (unread) =>
+        Effect.gen(function* () {
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 1);
+          yield* unread.channelPageShown(true);
+          yield* unread.windowFocusChanged(true);
+          // Shown read at once, while the mark is out.
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+          yield* waitUntil("the mark is out", () => reads.held() === 1);
+          reads.release("fail");
+          // Undone: the count comes back, and nothing is posted again by itself.
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 1);
+          yield* settleALot;
+          assert.deepStrictEqual(marksPosted(world), []);
+          assert.strictEqual(messageRoutes.readPositionOf(general.id, ada.id), 0);
+          // Focus coming back is a trigger.
+          yield* unread.windowFocusChanged(false);
+          yield* unread.windowFocusChanged(true);
+          yield* waitUntil("posted again", () => marksPosted(world).length === 1);
+          yield* waitForUnread((current) => countIn(current, engine, general.id) === 0);
+          assert.strictEqual(messageRoutes.readPositionOf(general.id, ada.id), 2);
+        }),
+      );
+    }),
+  );
+
+  it.effect(`mark a position trailing by ${markTrailingAfter} with nothing unread`, () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, plans, messageRoutes, room } = setup;
+      yield* run(world, liveWorld, (unread) =>
+        Effect.gen(function* () {
+          yield* waitForUnread((current) => current.workspaces.length === 2);
+          yield* (yield* Channels).select(ada.id, engine, plans.id);
+          yield* waitForMessages((current) => current.channel?.channelId === plans.id);
+          yield* settleALot;
+          yield* unread.channelPageShown(true);
+          yield* unread.windowFocusChanged(true);
+          // Ada writes in plans, from another computer: nothing is unread.
+          for (let index = 0; index < markTrailingAfter; index += 1) {
+            const own = messageRoutes.post(plans, ada, `Mine ${index}`);
+            tell(room, engine, plans.id, own.sequence, ada);
+            yield* settle;
+          }
+          yield* waitUntil("plans is marked", () => marksPosted(world).length === 1);
+          assert.deepStrictEqual(marksPosted(world), [
+            [plans.id, JSON.stringify({ sequence: markTrailingAfter })],
+          ]);
+          assert.strictEqual(countIn(yield* unread.view, engine, plans.id), 0);
+        }),
+      );
+    }),
+  );
+
+  it.effect("stop counting a channel Ada leaves, at once", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, plans } = setup;
+      yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          yield* waitForUnread((current) => current.workspaces.length === 2);
+          graceWrites(setup, engine, plans, "In plans");
+          yield* waitForUnread((current) => countIn(current, engine, plans.id) === 1);
+          yield* (yield* Channels).leave(ada.id, engine, plans.id);
+          yield* waitForUnread((current) => countIn(current, engine, plans.id) === 0);
+        }),
+      );
+    }),
+  );
+});

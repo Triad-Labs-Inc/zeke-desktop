@@ -645,23 +645,30 @@ describe("the channel sequences route", () => {
             Effect.gen(function* () {
               const response = yield* read(team, session, workspaceChannelsPath(team.workspaceId));
               const list = yield* expectJson(response, 200, ChannelList);
-              return { channelId: list.conversations[0]?.id ?? "", latestSequence: 0 };
+              return {
+                channelId: list.conversations[0]?.id ?? "",
+                latestSequence: 0,
+                lastReadSequence: 0,
+                unreadCount: 0,
+              };
             });
 
           // Linus is in general and his private channel, not in Ada's public one.
           assert.deepStrictEqual(
             (yield* latestOf(team.linus)).channels,
             sortedById([
-              { channelId: generalId, latestSequence: 2 },
-              { channelId: secret.id, latestSequence: 0 },
+              // His own messages are never unread for him.
+              { channelId: generalId, latestSequence: 2, lastReadSequence: 0, unreadCount: 0 },
+              { channelId: secret.id, latestSequence: 0, lastReadSequence: 0, unreadCount: 0 },
               yield* notesOf(team.linus),
             ]),
           );
           assert.deepStrictEqual(
             (yield* latestOf(team.ada)).channels,
             sortedById([
-              { channelId: generalId, latestSequence: 2 },
-              { channelId: news.id, latestSequence: 1 },
+              // Linus's two are unread for Ada.
+              { channelId: generalId, latestSequence: 2, lastReadSequence: 0, unreadCount: 2 },
+              { channelId: news.id, latestSequence: 1, lastReadSequence: 0, unreadCount: 0 },
               yield* notesOf(team.ada),
             ]),
           );
@@ -678,7 +685,11 @@ describe("the channel sequences route", () => {
           );
           assert.deepStrictEqual(
             (yield* latestOf(team.mary)).channels,
-            sortedById([{ channelId: news.id, latestSequence: 1 }, marysNotes]),
+            // Added after "news": what came before is not new to her.
+            sortedById([
+              { channelId: news.id, latestSequence: 1, lastReadSequence: 1, unreadCount: 0 },
+              marysNotes,
+            ]),
           );
 
           // Eve, outside the team, and a guest whose access ended get the

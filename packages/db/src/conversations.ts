@@ -560,7 +560,8 @@ const findByPeopleKey = (
  * names them, as `restoreConversations` in `workspaces.ts` does when they
  * rejoin. An active member of a conversation's people always has it, so
  * this only mends a row lost some other way, and only after the checks of
- * a new conversation passed.
+ * a new conversation passed. Its read position starts at 0, a
+ * conversation's start (`readPositions.ts`).
  */
 const restoreReach = (tx: Transaction, workspaceId: string, channelId: string, userId: string) =>
   tx
@@ -571,14 +572,18 @@ const restoreReach = (tx: Transaction, workspaceId: string, channelId: string, u
 
 /**
  * Creates the conversation of `peopleIds` (sorted, the actor among them),
- * with every one of them in its people and able to reach it. Call it only
- * after locking their member rows and {@link checkPeople}.
+ * with every one of them in its people and able to reach it, each read up
+ * to `readThrough`: 0 for a new conversation, whose every entry is
+ * addressed to them, or the last sequence of a history about to be copied
+ * into it, which is not new (`readPositions.ts`). Call it only after
+ * locking their member rows and {@link checkPeople}.
  */
 const createConversation = (
   tx: Transaction,
   workspaceId: string,
   actorUserId: string,
   peopleIds: ReadonlyArray<string>,
+  readThrough: number,
 ) =>
   Effect.gen(function* () {
     const [created] = yield* tx
@@ -598,7 +603,10 @@ const createConversation = (
     }
     const rows = peopleIds.map((userId) => ({ channelId: created.id, workspaceId, userId }));
     yield* tx.insert(conversationPeople).values(rows).pipe(Effect.mapError(toDatabaseError));
-    yield* tx.insert(channelMembers).values(rows).pipe(Effect.mapError(toDatabaseError));
+    yield* tx
+      .insert(channelMembers)
+      .values(rows.map((row) => ({ ...row, lastReadSequence: readThrough })))
+      .pipe(Effect.mapError(toDatabaseError));
     return created.id;
   });
 
@@ -726,7 +734,13 @@ export const startConversation = (
         }
         let channelId: string;
         if (existing === undefined) {
-          channelId = yield* createConversation(tx, member.workspaceId, member.userId, peopleIds);
+          channelId = yield* createConversation(
+            tx,
+            member.workspaceId,
+            member.userId,
+            peopleIds,
+            0,
+          );
         } else {
           channelId = existing.id;
           if (!existing.isReachable) {
@@ -880,6 +894,7 @@ export const addConversationPeople = (
           access.workspaceId,
           actor.userId,
           peopleIds,
+          history === "shared" ? originalLatest : 0,
         );
         if (history === "shared") {
           yield* copyHistory(tx, access, channelId);

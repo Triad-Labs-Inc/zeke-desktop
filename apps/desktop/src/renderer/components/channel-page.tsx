@@ -1,4 +1,4 @@
-import type { LiveViewEncoded } from "@zeke/shared";
+import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import {
   canAddPeopleToConversation,
   canBrowseChannels,
@@ -29,6 +29,7 @@ import { namesOf, typingLine } from "../lib/typing.ts";
 import { liveOf, presenceOf, type WorkspaceLive } from "../lib/useLive.ts";
 import { leaveUnsentWarning, sendQueueLine, unsentCountOf } from "../lib/sendQueueLine.ts";
 import type { MembersController } from "../lib/useMembers.ts";
+import { newLineIn } from "../lib/useUnread.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -99,6 +100,7 @@ export function ChannelPage({
   members,
   messages,
   live,
+  unread,
   pages,
   notices,
 }: {
@@ -107,6 +109,8 @@ export function ChannelPage({
   members: MembersController;
   messages: MessagesController;
   live: LiveViewEncoded | undefined;
+  /** What is unread, for the "NEW" line; `undefined` until the main process answers. */
+  unread: UnreadViewEncoded | undefined;
   pages: WorkspacePageController;
   /** The notices to show above the page. */
   notices: ReactNode;
@@ -243,6 +247,11 @@ export function ChannelPage({
               messages={messages}
               canPost={canPost}
               offlineLineShown={queueLine?.kind === "offline"}
+              newAfterSequence={newLineIn(
+                unread,
+                { accountId: entry.accountId, workspaceId: entry.workspace.id },
+                channel.id,
+              )}
             />
             {postingBar ?? (
               <MessageComposer

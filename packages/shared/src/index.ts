@@ -56,6 +56,8 @@ export {
   StartConversationRequest,
 } from "./Conversations.ts";
 export {
+  channelReadPath,
+  ChannelReadPosition,
   ChannelSequence,
   ChannelSequences,
   channelSequencesPath,
@@ -75,6 +77,7 @@ export {
   MessageSent,
   MessageReply,
   MessageText,
+  MarkChannelReadRequest,
   ReplyNotAllowed,
   SendMessageRequest,
   excerptOf,
@@ -87,6 +90,7 @@ export {
   LiveActive,
   LiveAway,
   LiveChannelMessage,
+  LiveChannelRead,
   LiveChannelsChanged,
   LiveChecked,
   LiveClientMessage,
@@ -233,6 +237,13 @@ export {
   type LiveViewEncoded,
   WorkspaceLiveView,
 } from "./DesktopLive.ts";
+export {
+  UnreadChannelView,
+  UnreadNewLine,
+  UnreadView,
+  type UnreadViewEncoded,
+  UnreadWorkspaceView,
+} from "./DesktopUnread.ts";
 export {
   CalendarDate,
   CreatedInviteView,

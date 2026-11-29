@@ -1,4 +1,5 @@
 import {
+  type ChannelSequences,
   type Message,
   messagePageSize,
   type MessageSendOutcome,
@@ -415,7 +416,7 @@ const makeMessages = Effect.gen(function* () {
   const catchUpWorkspace = (
     session: SignedInSession,
     workspaceId: string,
-  ): Effect.Effect<ReadonlyArray<string> | undefined> =>
+  ): Effect.Effect<ChannelSequences | undefined> =>
     Effect.gen(function* () {
       // Read before the request goes out: see `keepOnlyChannels` below.
       const channelSavesBefore = yield* cache.channelSaves(session.accountId, workspaceId);
@@ -479,7 +480,7 @@ const makeMessages = Effect.gen(function* () {
         raiseLatestKnownOfWorkspace(current, session.accountId, workspaceId, sequences),
       );
       if (!onScreenHere) {
-        return listed;
+        return answer.success;
       }
       // The server can be reached again: an open thread that did not load
       // tries again.
@@ -487,7 +488,7 @@ const makeMessages = Effect.gen(function* () {
       if (!sequences.some((channel) => channel.channelId === onScreen.channelId)) {
         // A channel the person only views is not in the answer.
         yield* checkForNewer;
-        return listed;
+        return answer.success;
       }
       yield* catchUp;
       const confirmed = yield* Ref.modify(state, (current) => {
@@ -497,7 +498,7 @@ const makeMessages = Effect.gen(function* () {
       if (confirmed) {
         yield* publish;
       }
-      return listed;
+      return answer.success;
     });
 
   /** The list on screen the window was last told of (see `channelChanged`). */
@@ -1480,14 +1481,15 @@ export class Messages extends Context.Service<
      * channel on screen if it is one of them and behind; any other channel
      * catches up when it is opened. A channel on screen that is not in the
      * answer (one only viewed) looks for newer messages itself. Answers the
-     * channels the server listed (its conversations among them), or
-     * `undefined` when it could not ask, for `Live` to see whether the
-     * channel list lacks one.
+     * server's answer (the channels it listed, conversations among them,
+     * with the person's read state in each), or `undefined` when it could
+     * not ask, for `Live` to see whether the channel list lacks one and to
+     * hand the read state to `Unread`.
      */
     catchUpWorkspace(
       session: SignedInSession,
       workspaceId: string,
-    ): Effect.Effect<ReadonlyArray<string> | undefined>;
+    ): Effect.Effect<ChannelSequences | undefined>;
     /**
      * How far the app knows `key`, its run's `last` (0 when none is
      * loaded), or `undefined` when `key` is not the channel on screen.

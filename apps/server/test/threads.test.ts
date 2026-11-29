@@ -120,13 +120,22 @@ describe("sending a reply", () => {
           });
           assert.strictEqual(alsoSent.message.reply?.alsoInChannel, true);
           assert.isNull(reply.message.thread);
-          // The room hears the channel's new sequence, as for any message.
+          // The room hears the channel's new sequence, as for any message,
+          // with who wrote it and whether it is in the main list.
           const told = team.recordedRooms.told.map((entry) => entry.command);
+          assert.deepInclude(told, {
+            kind: "ChannelMessage",
+            channelId: generalId,
+            sequence: 2,
+            isPublic: true,
+            sent: { authorUserId: team.ada.user.id, inMainList: false },
+          });
           assert.deepInclude(told, {
             kind: "ChannelMessage",
             channelId: generalId,
             sequence: 3,
             isPublic: true,
+            sent: { authorUserId: team.grace.user.id, inMainList: true },
           });
 
           const newest = yield* expectJson(

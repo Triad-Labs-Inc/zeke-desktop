@@ -1,10 +1,11 @@
-import type { LiveViewEncoded } from "@zeke/shared";
+import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
 import type { MembersController } from "../lib/useMembers.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
+import { useReportChannelPageShown } from "../lib/useUnread.ts";
 import { allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelPage } from "./channel-page.tsx";
 import { MembersPage } from "./members.tsx";
@@ -36,7 +37,9 @@ export function MainArea({
   channels,
   messages,
   live,
+  unread,
   pages,
+  coveredBySettings,
   onJoinWithCode,
 }: {
   accounts: AccountsController;
@@ -46,11 +49,21 @@ export function MainArea({
   messages: MessagesController;
   /** The live view, for presence and typing; `undefined` until the main process answers. */
   live: LiveViewEncoded | undefined;
+  /** What is unread, for the "NEW" line in the channel on screen. */
+  unread: UnreadViewEncoded | undefined;
   pages: WorkspacePageController;
+  /**
+   * Whether Settings covers the main column, which then stays mounted,
+   * hidden: the channel is not on screen, so it is not marked read.
+   */
+  coveredBySettings: boolean;
   onJoinWithCode: () => void;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const signedIn = accounts.view !== undefined && hasUsableAccount(accounts.view);
+  const channelPageShown =
+    signedIn && selected !== undefined && pages.page === "channel" && !coveredBySettings;
+  useReportChannelPageShown(channelPageShown);
   // The notices outlive what they are about ("You are no longer in …"),
   // so they show above every page.
   const notice = signedIn ? (
@@ -73,6 +86,7 @@ export function MainArea({
         members={members}
         messages={messages}
         live={live}
+        unread={unread}
         pages={pages}
         notices={notice}
       />

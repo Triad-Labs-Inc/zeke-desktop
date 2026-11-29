@@ -881,7 +881,13 @@ describe("threads in conversations", () => {
           // Newest entry first, after the notes.
           assert.isBelow(afterReply.indexOf(pair), afterReply.indexOf(group));
           const sequences = yield* listChannelSequences(ownerOf);
-          assert.deepInclude(sequences, { channelId: pair, latestSequence: 2 });
+          // The owner has not read it: the parent counts, the plain reply does not.
+          assert.deepInclude(sequences, {
+            channelId: pair,
+            latestSequence: 2,
+            lastReadSequence: 0,
+            unreadCount: 1,
+          });
         }),
       ),
     timeout,

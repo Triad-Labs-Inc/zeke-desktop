@@ -1,6 +1,8 @@
+import type { UnreadViewEncoded } from "@zeke/shared";
 import { PencilIcon, PlusIcon } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
 import { type AccountsController, hasUsableAccount, signedInAccounts } from "../lib/useAccounts.ts";
+import { hasUnreadIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { initialOf } from "../lib/initials.ts";
@@ -33,15 +35,19 @@ interface Controllers {
 /**
  * The rail's workspaces: every signed-in account's together, one square
  * each with the name's first letter. Clicking one shows its channel. The
- * list scrolls inside the rail when it is long.
+ * list scrolls inside the rail when it is long. Another workspace with
+ * unread messages carries a clay dot at its top right; the one on screen
+ * never does, since its sidebar shows what is unread.
  */
 export function WorkspaceRailList({
   accounts,
   workspaces,
   pages,
+  unread,
   onPick,
 }: Controllers & {
   pages: WorkspacePageController;
+  unread: UnreadViewEncoded | undefined;
   /** Called when a workspace is clicked, before it is shown; closes Settings. */
   onPick: () => void;
 }) {
@@ -64,6 +70,10 @@ export function WorkspaceRailList({
                 selected?.accountId === entry.accountId &&
                 selected.workspace.id === entry.workspace.id
               }
+              hasUnread={hasUnreadIn(unread, {
+                accountId: entry.accountId,
+                workspaceId: entry.workspace.id,
+              })}
               email={
                 showEmail
                   ? accounts.view?.accounts.find((account) => account.id === entry.accountId)?.email
@@ -83,6 +93,7 @@ export function WorkspaceRailList({
 function WorkspaceSquare({
   entry,
   selected,
+  hasUnread,
   email,
   workspaces,
   pages,
@@ -90,12 +101,15 @@ function WorkspaceSquare({
 }: {
   entry: AccountWorkspace;
   selected: boolean;
+  /** Whether anything in it is unread; shown only when it is not the one on screen. */
+  hasUnread: boolean;
   email: string | undefined;
   workspaces: WorkspacesController;
   pages: WorkspacePageController;
   onPick: () => void;
 }) {
   const { accountId, workspace } = entry;
+  const showsDot = hasUnread && !selected;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -103,10 +117,10 @@ function WorkspaceSquare({
           <Button
             variant="ghost"
             size="icon"
-            aria-label={workspace.name}
+            aria-label={showsDot ? `${workspace.name}, unread messages` : workspace.name}
             aria-current={selected ? "true" : undefined}
             className={cn(
-              "rounded-md font-display text-base/5 font-bold",
+              "relative rounded-md font-display text-base/5 font-bold",
               selected
                 ? "bg-sidebar-primary text-sidebar-primary-foreground ring-2 ring-sidebar-primary ring-offset-2 ring-offset-sidebar hover:bg-sidebar-primary hover:text-sidebar-primary-foreground"
                 : "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent/70",
@@ -121,6 +135,14 @@ function WorkspaceSquare({
         }
       >
         <span aria-hidden="true">{initialOf(workspace.name)}</span>
+        {showsDot ? (
+          // 12 pixels at the square's corner, ringed in the rail's colour
+          // so it stands clear of the square.
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-1 -right-1 size-3 rounded-full bg-clay ring-2 ring-sidebar"
+          />
+        ) : null}
       </TooltipTrigger>
       <TooltipContent side="right">
         <span className="block">{workspace.name}</span>

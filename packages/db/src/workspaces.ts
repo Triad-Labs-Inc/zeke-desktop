@@ -18,6 +18,7 @@ import {
   workspaceMembers,
   workspaces,
 } from "./schema.ts";
+import { latestSequenceOf } from "./latestSequence.ts";
 
 /**
  * Workspaces and who belongs to them.
@@ -149,6 +150,7 @@ export const createWorkspace = (input: {
         if (general === undefined) {
           return yield* Effect.die(new Error("Creating a general channel returned no row."));
         }
+        // The read position starts at 0, the new channel's latest sequence.
         yield* tx
           .insert(channelMembers)
           .values({ channelId: general.id, workspaceId: workspace.id, userId: input.userId })
@@ -335,7 +337,13 @@ export const addToGeneralChannel = (tx: Transaction, workspaceId: string, userId
     }
     return yield* tx
       .insert(channelMembers)
-      .values({ channelId: general.id, workspaceId, userId })
+      .values({
+        channelId: general.id,
+        workspaceId,
+        userId,
+        // What "general" said before they joined is not new to them.
+        lastReadSequence: latestSequenceOf(workspaceId, general.id),
+      })
       .onConflictDoNothing()
       .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
   });
@@ -415,6 +423,8 @@ export const restoreConversations = (tx: Transaction, workspaceId: string, userI
       .where(
         and(eq(conversationPeople.workspaceId, workspaceId), eq(conversationPeople.userId, userId)),
       );
+    // Each row's read position starts at 0, a conversation's start
+    // (`readPositions.ts`): what was said while they were away was said to them.
     return yield* tx
       .insert(channelMembers)
       .select(theirs)

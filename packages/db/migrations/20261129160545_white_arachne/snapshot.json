@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "37674450-6df6-4dd1-b93f-280724393170",
+  "prevIds": [
+    "94033d40-9b2d-4846-b16d-4e06ea544401"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "channel_members",
+        "last_read_sequence"
+      ],
+      "writes": [
+        "s|col|public.channel_members.last_read_sequence",
+        "n|col|public.channel_members.last_read_sequence",
+        "e|col|public.channel_members.last_read_sequence"
+      ],
+      "reads": [
+        "n|tbl|public.channel_members",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_members",
+        "name": "last_read_sequence",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

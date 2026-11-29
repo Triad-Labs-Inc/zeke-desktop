@@ -136,10 +136,14 @@ A pnpm workspace run by Turborepo.
   its rows; `cacheMigrations.ts`
   holds the layouts, `cacheMessages.ts` the statements on message rows,
   `cacheSql.ts` what every statement module shares, `pendingRemovals.ts`
-  the removals not done yet), `src/main/invites` joining with an invite.
+  the removals not done yet), `src/main/invites` joining with an invite,
+  `src/main/unread` the unread marks (`unreadLists.ts`, the rules;
+  `Unread.ts`, the state and the calls).
   What they share sits directly in `src/main`: `ServerApi.ts`, the server
   calls, and `serverRefusals.ts`, what it reads of our server's refusals;
   `channelKey.ts`, the key of a channel through an account;
+  `coalesced.ts`, at most one more run of a load while one is out (`Live`
+  and `Unread` share it);
   `appLinks.ts`, which receives the app's links from the operating system,
   and `readAppLink.ts`, which reads them; `privateFile.ts`, which writes a
   file only this user can read; `appPage.ts`, which page and frame may call
@@ -223,7 +227,8 @@ A pnpm workspace run by Turborepo.
   window share. Files with a lowercase name and no Effect import, such as
   `workspaceNames.ts`, `channelNames.ts`, `messageText.ts`,
   `conversationTitles.ts` (a conversation's title, the one way both
-  sides name one), `unsentMessages.ts` and `releaseNotes.ts` (the release
+  sides name one), `unreadCounts.ts` (the unread count's cap and its
+  "99+"), `unsentMessages.ts` and `releaseNotes.ts` (the release
   notes' format and parser), are for the window to use without bundling
   Effect. `desktopDownloads.ts` holds the feed's address
   and every release file's name, which the server, the packager, the app
@@ -363,7 +368,9 @@ ui-sdk.dev) as the behaviour layer underneath.
   `--border` (`--border-strong`: the focused message box, and Send's icon
   while there is nothing to send) and the logo's clay (`--clay`: the dot
   that says an update is ready or available, `update-dot.tsx`, and the
-  ready card's icon).
+  ready card's icon), which is also the colour of unread marks, with the
+  text on it (`--clay-foreground`: a direct message's count, the rail's
+  dot, the "NEW" line).
 - **Dark mode is a `.dark` class on `<html>`** that follows the operating
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
@@ -623,6 +630,12 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   their channel rows. A guest whose end date passed keeps them and gets them
   back when the date is extended; a new invite after that starts afresh and
   deletes them.
+- `channel_members.last_read_sequence` is the person's read position
+  (`packages/db/src/readPositions.ts` says the rules). Every insert into
+  `channel_members` sets where it starts on purpose: a join, an add or
+  "general" at the channel's latest sequence, read in the insert's own
+  statement; a conversation at 0, or at the last copied sequence when
+  adding people copies a history. A new insert must decide too.
 
 ### Messages on the server
 
@@ -667,6 +680,21 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 - The send route takes a 64 KiB body, every other route 4 KiB (`messageRoutes.ts`).
 - Never log message text; `apps/server/test/messages.test.ts` checks the
   captured logs.
+- Unread is worked out when listed, never kept on a send: the send path
+  writes nothing for read positions. `channel-sequences` is the one
+  source of read state (`lastReadSequence`, and `unreadCount`, counted
+  in its one query through `messages_main_list_idx`, capped at
+  `unreadCountCap` by a `limit`); `GET channels` carries none. Only
+  written main-list messages someone else wrote count (a deleted author
+  counts as someone else). `POST …/read` (`markChannelRead`) moves a
+  position forward only, never past the channel's latest sequence, in one
+  statement, for someone in the channel only. The count's `limit` bounds
+  the rows that match, not those it walks past (the person's own, history
+  lines): the desktop app keeps that walk short by marking the channel on
+  screen once its position trails by `markTrailingAfter`, nothing unread
+  or not (`packages/db/src/readPositions.ts` says why). The two fields are
+  optional in `ChannelSequence`, so an app reads a rolled-back server's
+  answer, with no read state.
 - Deleting a message runs the parent foreign key's cascade, one query
   per row, which scans the whole channel when Postgres' statistics are
   older than the channel: an operation that deletes many messages must
@@ -806,6 +834,13 @@ touching either side.
   presence on `channelIds` only, so sharing a conversation never lets a
   guest hear more presence. A stored note without `conversationIds`
   decodes as none.
+- A sent message's `ChannelMessage` also says who wrote it and whether
+  it is in the main list (`authorUserId`, `inMainList`, from the saved
+  message in `tellMessageSent`; never for a history line, nor for a
+  retry answered behind the latest sequence), so an app counts it as
+  unread without a request. `ChannelRead` goes to the reader's own
+  connections only (`channelRead` in `roomRouting.ts`): nobody learns how
+  far someone else has read.
 - Typing in a thread is a kind of its own (`ThreadTyping`), so an app
   that does not know it ignores it. The room cannot check the message id:
   it forwards it exactly as `Typing`, to the same people, throttled per
@@ -945,8 +980,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`,
-  `members`, `appearance`, `macOptions` and `updates`; those of `workspaces`, `channels`, `messages`, `live` and
-  `invites` reach it through `appWindows.ts`; `appMenu.ts` imports only its
+  `members`, `appearance`, `macOptions` and `updates`; those of `workspaces`, `channels`, `messages`, `live`,
+  `unread` and `invites` reach it through `appWindows.ts`; `appMenu.ts` imports only its
   types. The rest of the main process code runs in tests with fakes, so
   keep Electron calls there.
 
@@ -1242,8 +1277,8 @@ account with an explicit state). The traps that cross files:
 `Live` (`src/main/live`) holds one WebSocket per confirmed account (see
 the first trap) per workspace in the rail; each file's header says its
 part. It follows `Workspaces` and `Channels` and calls `Channels`,
-`Members`, `Messages` and `Workspaces`; none of them depends on it. The
-traps:
+`Members`, `Messages`, `Unread` and `Workspaces`; none of them depends
+on it. The traps:
 
 - An account checked again after the server confirmed it this run keeps
   its connections until the check answers (`Accounts.liveSessions`,
@@ -1513,6 +1548,39 @@ The traps:
   look for one (`updatesItself`), and their menu has no Check for
   Updates….
 
+### Unread marks in the desktop app
+
+`Unread` (`src/main/unread`) keeps, per account and workspace in the
+rail, per channel the person is in, the read position, the unread count
+and how far that count goes. The rules and their reasons are at the top
+of `unreadLists.ts`. The traps:
+
+- It is memory only, never the local cache: the first `channel-sequences`
+  answer after a start brings the server's read state back.
+- `Live` feeds it and it depends on neither `Live` nor `Messages`: the
+  `channel-sequences` answer the catch-up already fetches
+  (`Messages.catchUpWorkspace` returns it), and the `ChannelMessage` and
+  `ChannelRead` notices. A notice it cannot count exactly (a gap in the
+  sequences, one that does not say who wrote it, a channel it does not
+  know, a read position that leaves part of a count) asks for that
+  workspace's answer again, coalesced. A channel that leaves the list on
+  screen (left, hidden, gone) is dropped at once.
+- The channel on screen is marked read only while an app window has
+  focus, as Electron's own window events say (`followAppWindowFocus` in
+  `appWindows.ts`, wired in `index.ts`), and while the window shows the
+  channel's page, not Members or Settings (`reportChannelPageShown`, the
+  one thing the page tells, since only it knows its page). The mark shows at once,
+  kept unconfirmed until the server answers, and posts with the account's
+  `signed-in` token. A failed post shows no notice: the mark is undone and
+  waits for the next trigger (an answer, focus, the page shown again, a
+  notice for the channel, opening it), never a loop (`withMarkFailed`). A
+  channel only viewed has no read state and is never marked.
+- The "NEW" line belongs to one stay of a channel on screen: decided when
+  it comes on screen or the window gets focus back, never by a message
+  that arrives while the person watches, and gone once another channel
+  comes on screen. The window draws it in the main list only
+  (`layoutMessages`), and counts its height in the row's estimate.
+
 ### Guests
 
 A guest sees only the channels they were invited to and can message only the
@@ -1727,6 +1795,19 @@ there: macOS App Nap may delay the timers of an app whose window is
 hidden, and a heartbeat delayed past three intervals would make the
 room's silence sweep close a healthy app (it reconnects, but shows as
 offline meanwhile).
+
+Unread marks have run only in tests: the read positions, the count, the
+mark route and the backfill migration against the local Postgres; the
+room's rules directly; `Unread` with the fake server, the fake room and
+no Electron (its window focus comes from tests); and the sidebar's marks,
+the direct messages' count, the rail's dot and the "NEW" line only in
+jsdom. Electron's window focus and blur in a real window, a window
+hidden on close counting as not focused (the channel stays unread and
+notifications show; it rests on Electron emitting blur when the window
+hides), two computers
+of the same person clearing each other's marks, the clay colours in both
+themes, and the "NEW" line's place while scrolling a long history are
+for a maintainer to confirm on a Mac against `pnpm alchemy dev`.
 
 Offline sending (the send queue, its retries, the "Waiting to send" and
 "Not sent" rows, the line under the text box, "Messages not sent" and

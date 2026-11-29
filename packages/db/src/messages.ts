@@ -1,5 +1,6 @@
 import { canPostInChannel, canPostInConversation } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, gt, inArray, lt, lte, or } from "drizzle-orm";
+import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -10,7 +11,8 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
-import { isListedFor, latestSequenceOf } from "./conversationLists.ts";
+import { isListedFor } from "./conversationLists.ts";
+import { latestSequenceOf } from "./latestSequence.ts";
 import {
   type ChannelMessage,
   type ChannelMessagePage,
@@ -29,6 +31,7 @@ import {
   messages,
   workspaceMembers,
 } from "./schema.ts";
+import { unreadCountOf } from "./readPositions.ts";
 import {
   countReply,
   findReplyParent,
@@ -368,11 +371,18 @@ export const listMessagesAfter = (
     });
   }).pipe(Effect.withSpan("listMessagesAfter"));
 
-/** A channel the member is in, or a conversation in their list, with its latest sequence. */
+/**
+ * A channel the member is in, or a conversation in their list, with its
+ * latest sequence and how far they have read it.
+ */
 export interface ChannelSequenceOfMember {
   readonly channelId: string;
   /** 0 when the channel has no message yet. */
   readonly latestSequence: number;
+  /** The member's read position (`readPositions.ts`). */
+  readonly lastReadSequence: number;
+  /** The messages unread for them, at most `unreadCountCap` (`unreadCountOf`). */
+  readonly unreadCount: number;
 }
 
 /**
@@ -388,54 +398,67 @@ export interface ChannelSequenceOfMember {
  * conversations. Empty for a person whose member row is no longer active,
  * as `listChannelsOf` is. Each latest sequence is read from the
  * `(channel_id, sequence)` unique index, scoped by the workspace.
+ *
+ * Each channel also carries the member's read position and its unread
+ * count, worked out here in the same query (`unreadCountOf`, served by
+ * `messages_main_list_idx` and capped), so no send ever writes read state.
  */
 export const listChannelSequences = (
   member: WorkspaceMember,
 ): Effect.Effect<ReadonlyArray<ChannelSequenceOfMember>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    return yield* (
-      drizzle
-        .select({
-          channelId: channelMembers.channelId,
-          latestSequence: latestSequenceOf(channelMembers.workspaceId, channelMembers.channelId),
-        })
-        .from(channelMembers)
-        .innerJoin(
-          workspaceMembers,
-          and(
-            eq(workspaceMembers.workspaceId, channelMembers.workspaceId),
-            eq(workspaceMembers.userId, channelMembers.userId),
-          ),
-        )
-        .innerJoin(
-          channels,
-          and(
-            eq(channels.id, channelMembers.channelId),
-            eq(channels.workspaceId, channelMembers.workspaceId),
-          ),
-        )
-        // Only a conversation has a row here.
-        .leftJoin(
-          conversationPeople,
-          and(
-            eq(conversationPeople.channelId, channelMembers.channelId),
-            eq(conversationPeople.workspaceId, channelMembers.workspaceId),
-            eq(conversationPeople.userId, channelMembers.userId),
-          ),
-        )
-        .where(
-          and(
-            eq(channelMembers.workspaceId, member.workspaceId),
-            eq(channelMembers.userId, member.userId),
-            activeMember,
-            or(
-              eq(channels.kind, "channel"),
-              and(eq(channels.kind, "conversation"), isListedFor(member.userId)),
-            ),
-          ),
-        )
-        .orderBy(asc(channelMembers.channelId))
-        .pipe(Effect.mapError(toDatabaseError))
-    );
+    return yield* channelSequencesQuery(drizzle, member).pipe(Effect.mapError(toDatabaseError));
   }).pipe(Effect.withSpan("listChannelSequences"));
+
+/**
+ * The query of {@link listChannelSequences}. Its own function so a test can
+ * `EXPLAIN` exactly what it runs.
+ */
+export const channelSequencesQuery = (
+  db: EffectPgDatabase | Transaction,
+  member: WorkspaceMember,
+) =>
+  db
+    .select({
+      channelId: channelMembers.channelId,
+      latestSequence: latestSequenceOf(channelMembers.workspaceId, channelMembers.channelId),
+      lastReadSequence: channelMembers.lastReadSequence,
+      unreadCount: unreadCountOf(channelMembers),
+    })
+    .from(channelMembers)
+    .innerJoin(
+      workspaceMembers,
+      and(
+        eq(workspaceMembers.workspaceId, channelMembers.workspaceId),
+        eq(workspaceMembers.userId, channelMembers.userId),
+      ),
+    )
+    .innerJoin(
+      channels,
+      and(
+        eq(channels.id, channelMembers.channelId),
+        eq(channels.workspaceId, channelMembers.workspaceId),
+      ),
+    )
+    // Only a conversation has a row here.
+    .leftJoin(
+      conversationPeople,
+      and(
+        eq(conversationPeople.channelId, channelMembers.channelId),
+        eq(conversationPeople.workspaceId, channelMembers.workspaceId),
+        eq(conversationPeople.userId, channelMembers.userId),
+      ),
+    )
+    .where(
+      and(
+        eq(channelMembers.workspaceId, member.workspaceId),
+        eq(channelMembers.userId, member.userId),
+        activeMember,
+        or(
+          eq(channels.kind, "channel"),
+          and(eq(channels.kind, "conversation"), isListedFor(member.userId)),
+        ),
+      ),
+    )
+    .orderBy(asc(channelMembers.channelId));

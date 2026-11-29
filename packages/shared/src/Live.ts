@@ -197,10 +197,19 @@ export type LiveHello = typeof LiveHello.Type;
  * `messagesAfterPath` from there. Sent to the people in the channel, and,
  * for a public channel, to anyone but a guest whose app says it is viewing
  * it ({@link LiveViewing}).
+ *
+ * For a message someone sent, the notice also says who wrote it
+ * (`authorUserId`, `null` for an account that is gone) and whether it shows
+ * in the main list (`inMainList`: not a plain reply), so the app can count
+ * it as unread in a channel it does not have on screen without asking for
+ * it. A notice without them, as for a history line, never counts as
+ * unread. Apps from before these fields ignore them.
  */
 export const LiveChannelMessage = Schema.TaggedStruct("ChannelMessage", {
   channelId: ChannelId,
   sequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  authorUserId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  inMainList: Schema.optionalKey(Schema.Boolean),
 });
 
 export type LiveChannelMessage = typeof LiveChannelMessage.Type;
@@ -278,10 +287,25 @@ export const LiveThreadTypingNotice = Schema.TaggedStruct("ThreadTyping", {
 
 export type LiveThreadTypingNotice = typeof LiveThreadTypingNotice.Type;
 
+/**
+ * The person read a channel on one of their computers: their read position
+ * there is now `lastReadSequence` (see `channelReadPath`). Sent only to the
+ * person's own connections, so their other computers clear the channel's
+ * unread mark too. Read positions only move forward: one older than what
+ * the app knows changes nothing.
+ */
+export const LiveChannelRead = Schema.TaggedStruct("ChannelRead", {
+  channelId: ChannelId,
+  lastReadSequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+export type LiveChannelRead = typeof LiveChannelRead.Type;
+
 /** Every notice the room sends to an app, as JSON text. */
 export const LiveNotice = Schema.Union([
   LiveHello,
   LiveChannelMessage,
+  LiveChannelRead,
   LiveChannelsChanged,
   LiveMembersChanged,
   LivePresenceNotice,

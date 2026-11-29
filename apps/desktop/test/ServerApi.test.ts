@@ -1490,12 +1490,47 @@ describe("ServerApi live calls", () => {
             api.listChannelSequences(token, missing).pipe(Effect.flip),
           ]),
         );
-        assert.deepInclude(sequences.channels, { channelId: design.id, latestSequence: 3 });
+        assert.deepInclude(sequences.channels, {
+          channelId: design.id,
+          latestSequence: 3,
+          // Grace's three are unread for Ada.
+          lastReadSequence: 0,
+          unreadCount: 3,
+        });
         assert.strictEqual(gone.name, "WorkspaceNotFound");
         const [request] = server.requests;
         assert.strictEqual(request?.method, "GET");
         assert.strictEqual(request?.path, `/api/workspaces/${id}/channel-sequences`);
         assert.strictEqual(request?.headers["authorization"], `Bearer ${token}`);
+      }),
+  );
+
+  it.effect(
+    "mark a channel read with a POST of the sequence, and answer the position the server keeps",
+    () =>
+      Effect.gen(function* () {
+        const { server, token, id, design } = messagesServer();
+        const [moved, cut, gone] = yield* withFetch(server.fetch, (api) =>
+          Effect.all([
+            api.markChannelRead(token, id, design.id, 2),
+            api.markChannelRead(token, id, design.id, 50),
+            api.markChannelRead(token, id, crypto.randomUUID(), 1).pipe(Effect.flip),
+          ]),
+        );
+        assert.deepStrictEqual(moved, {
+          _tag: "ChannelReadPosition",
+          channelId: design.id,
+          lastReadSequence: 2,
+        });
+        // Never past the channel's latest sequence.
+        assert.strictEqual(cut.lastReadSequence, 3);
+        assert.strictEqual(gone.name, "ChannelNotFound");
+        const [request] = server.requests;
+        assert.strictEqual(request?.method, "POST");
+        assert.strictEqual(request?.path, `/api/workspaces/${id}/channels/${design.id}/read`);
+        assert.strictEqual(request?.headers["authorization"], `Bearer ${token}`);
+        assert.strictEqual(request?.headers["content-type"], "application/json");
+        assert.strictEqual(request?.body, JSON.stringify({ sequence: 2 }));
       }),
   );
 

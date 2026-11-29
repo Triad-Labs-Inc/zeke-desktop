@@ -6,6 +6,7 @@ import type {
 } from "@zeke/db";
 import { Context, Effect, Option } from "effect";
 import type { SignedInUser } from "./Auth.ts";
+import type { RoomSentMessage } from "./live/roomProtocol.ts";
 import { Rooms } from "./Rooms.ts";
 import { RoutingNotes } from "./RoutingNotes.ts";
 import { Workspaces } from "./Workspaces.ts";
@@ -69,6 +70,7 @@ const inBackground = (work: Effect.Effect<void, never, Rooms | RoutingNotes | Wo
 const tellFirstEntry = (
   access: ChannelAccess,
   sequence: number,
+  sent: RoomSentMessage | null,
   peopleIds: ReadonlyArray<string>,
 ) =>
   inBackground(
@@ -83,28 +85,59 @@ const tellFirstEntry = (
         inChannel: null,
         isPublic: false,
         membersChanged: false,
-        thenMessage: { channelId: access.channelId, sequence, isPublic: false },
+        thenMessage: { channelId: access.channelId, sequence, isPublic: false, sent },
       });
     }),
   );
 
 /**
- * A message was saved: the channel's latest sequence, and whether the
- * channel is public. A conversation's first entry (sequence 1) also hands
- * the room its people's notes ({@link tellFirstEntry}); a retry answered
- * with that same saved message does it again, which is harmless.
+ * A message was saved: the channel's latest sequence, whether the channel
+ * is public, and, from the saved message, who wrote it and whether it
+ * shows in the main list, so an app can count it as unread without asking
+ * for it. A conversation's first entry (sequence 1) also hands the room
+ * its people's notes ({@link tellFirstEntry}); a retry answered with that
+ * same saved message does it again, which is harmless.
+ *
+ * The notice's sequence is the channel's latest. For a new message that is
+ * the message's own; a retry answered with a message saved earlier can be
+ * behind it, and then the notice says nothing about who wrote the latest
+ * one (`sent: null`): its own notice went out when it was saved, and the
+ * app's next `channel-sequences` answer counts it in any case.
  */
 export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
   Effect.gen(function* () {
+    const sentMessage: RoomSentMessage | null =
+      sent.message.sequence === sent.latestSequence
+        ? {
+            authorUserId: sent.message.author?.userId ?? null,
+            inMainList: sent.message.reply === null || sent.message.reply.alsoInChannel,
+          }
+        : null;
     yield* (yield* Rooms).tell(access.workspaceId, {
       kind: "ChannelMessage",
       channelId: access.channelId,
       sequence: sent.latestSequence,
       isPublic: access.visibility === "public",
+      sent: sentMessage,
     });
     if (sent.conversationPeopleIds !== null && sent.message.sequence === 1) {
-      yield* tellFirstEntry(access, sent.latestSequence, sent.conversationPeopleIds);
+      yield* tellFirstEntry(access, sent.latestSequence, sentMessage, sent.conversationPeopleIds);
     }
+  });
+
+/**
+ * The person moved their read position in a channel: their own other
+ * computers hear it (`ChannelRead`), so the channel's unread mark clears
+ * there too. Nobody else hears it.
+ */
+export const tellChannelRead = (access: ChannelAccess, lastReadSequence: number) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(access.workspaceId, {
+      kind: "ChannelRead",
+      userId: access.userId,
+      channelId: access.channelId,
+      lastReadSequence,
+    });
   });
 
 /**
@@ -236,12 +269,14 @@ export const tellConversationPeopleAdded = (
         channelId: access.channelId,
         sequence: historyLines.original,
         isPublic: false,
+        sent: null,
       });
       yield* rooms.tell(access.workspaceId, {
         kind: "ChannelMessage",
         channelId: added.conversation.id,
         sequence: historyLines.conversation,
         isPublic: false,
+        sent: null,
       });
     }),
   );

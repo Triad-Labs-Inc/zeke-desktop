@@ -154,11 +154,24 @@ export interface RoomNotesRead {
 }
 
 /**
+ * Who wrote a message someone sent, and whether it shows in the main list
+ * (not a plain reply): what the app needs to count it as unread without
+ * asking for it. `null` for a history line, which never counts.
+ */
+export interface RoomSentMessage {
+  readonly authorUserId: string | null;
+  readonly inMainList: boolean;
+}
+
+/**
  * What the Worker tells a room after a write. Plain values: they cross the
  * Worker's RPC call to the room as they are.
  *
  * - `ChannelMessage`: a message was saved; `sequence` is the channel's
- *   latest, `isPublic` from the sender's `ChannelAccess`.
+ *   latest, `isPublic` from the sender's `ChannelAccess`, `sent` who wrote
+ *   it (see {@link RoomSentMessage}).
+ * - `ChannelRead`: the person `userId` moved their read position in a
+ *   channel: tell their own connections, and nobody else's.
  * - `ChannelsChanged`: tell `userIds`, and everyone in `inChannel` (a
  *   renamed channel), that their channel list changed; when it is public,
  *   also the non-guests viewing it.
@@ -185,6 +198,13 @@ export type RoomCommand =
       readonly channelId: string;
       readonly sequence: number;
       readonly isPublic: boolean;
+      readonly sent: RoomSentMessage | null;
+    }
+  | {
+      readonly kind: "ChannelRead";
+      readonly userId: string;
+      readonly channelId: string;
+      readonly lastReadSequence: number;
     }
   | {
       readonly kind: "ChannelsChanged";
@@ -218,6 +238,7 @@ export type RoomCommand =
         readonly channelId: string;
         readonly sequence: number;
         readonly isPublic: boolean;
+        readonly sent: RoomSentMessage | null;
       } | null;
     }
   | { readonly kind: "AccessEnded"; readonly userIds: ReadonlyArray<string> }

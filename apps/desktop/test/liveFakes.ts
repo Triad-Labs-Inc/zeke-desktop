@@ -2,6 +2,7 @@ import {
   type LiveClientMessage,
   type LiveNotice,
   type LiveView,
+  type UnreadView,
   livePing,
   livePong,
   readLiveClientMessage,
@@ -15,6 +16,7 @@ import {
   type RawSocketHandlers,
 } from "../src/main/live/LiveSocket.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
+import { Unread, UnreadListener } from "../src/main/unread/Unread.ts";
 import {
   type FakeServer,
   isActiveMember,
@@ -186,18 +188,38 @@ export const makeLiveListener = () => {
   return Object.assign(views, { layer });
 };
 
+/** Collects every unread view the window would have been sent. */
+export const makeUnreadListener = () => {
+  const views: Array<UnreadView> = [];
+  const layer = Layer.succeed(
+    UnreadListener,
+    UnreadListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
+  );
+  return Object.assign(views, { layer });
+};
+
 export interface LiveWorld {
   readonly room: FakeRoom;
   readonly liveViews: ReturnType<typeof makeLiveListener>;
+  readonly unreadViews: ReturnType<typeof makeUnreadListener>;
 }
 
 /** The live world over `world`'s server; installs the check route on it. */
 export const makeLiveWorld = (world: TestWorld): LiveWorld => {
   installLiveCheckRoute(world.server);
-  return { room: makeFakeRoom(world.server), liveViews: makeLiveListener() };
+  return {
+    room: makeFakeRoom(world.server),
+    liveViews: makeLiveListener(),
+    unreadViews: makeUnreadListener(),
+  };
 };
 
-/** `Live` on top of every other service, as the app builds them; every service is provided. */
+/**
+ * `Live` on top of every other service, as the app builds them; every
+ * service is provided. `Unread` starts as if no window had focus, as no
+ * Electron tells it otherwise here: a test gives focus with
+ * `Unread.windowFocusChanged`.
+ */
 export const liveLayer = (
   world: TestWorld,
   workspacesWorld: WorkspacesWorld,
@@ -209,11 +231,21 @@ export const liveLayer = (
 ) => {
   const address = serverAddressOf(options.accounts);
   const server = ServerApi.layer({ serverAddress: address, scheme, fetch: world.server.fetch });
+  const messages = messagesLayer(
+    world,
+    workspacesWorld,
+    membersWorld,
+    channelsWorld,
+    messagesWorld,
+    options,
+  );
+  const unread = Unread.layer.pipe(
+    Layer.provide([server, liveWorld.unreadViews.layer]),
+    Layer.provideMerge(messages),
+  );
   return Live.layer({ serverAddress: address }).pipe(
     Layer.provide([server, liveWorld.room.layer, liveWorld.liveViews.layer]),
-    Layer.provideMerge(
-      messagesLayer(world, workspacesWorld, membersWorld, channelsWorld, messagesWorld, options),
-    ),
+    Layer.provideMerge(unread),
   );
 };
 

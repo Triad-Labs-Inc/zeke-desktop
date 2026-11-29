@@ -8,6 +8,7 @@ import { useMembers } from "../lib/useMembers.ts";
 import { useMessages } from "../lib/useMessages.ts";
 import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
 import { useSettings } from "../lib/useSettings.ts";
+import { useUnread } from "../lib/useUnread.ts";
 import { useUpdates } from "../lib/useUpdates.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
 import { useWorkspaces } from "../lib/useWorkspaces.ts";
@@ -40,6 +41,7 @@ export function AppShell() {
   const messages = useMessages();
   const join = useJoin();
   const live = useLive();
+  const unread = useUnread();
   const updates = useUpdates();
   const releaseNotes = useReleaseNotes();
   const appearance = useAppearance();
@@ -73,6 +75,7 @@ export function AppShell() {
             pages={pages}
             settings={settings}
             updates={updates}
+            unread={unread}
             onJoinWithCode={pasteInvite}
           />
           <div className={sidebarColumnClass}>
@@ -83,6 +86,7 @@ export function AppShell() {
               channels={channels}
               pages={pages}
               live={live}
+              unread={unread}
             />
             {settingsOpen ? (
               <SettingsSidebar
@@ -109,7 +113,9 @@ export function AppShell() {
           channels={channels}
           messages={messages}
           live={live}
+          unread={unread}
           pages={pages}
+          coveredBySettings={settingsOpen}
           onJoinWithCode={pasteInvite}
         />
       </div>

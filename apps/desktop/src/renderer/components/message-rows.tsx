@@ -72,11 +72,14 @@ export const offersNoThread = (): RowThread => noThread;
  * The rows of `messages`, oldest first, grouped and with a day above each
  * new day (`layoutMessages`): written messages as {@link MessageRow},
  * history lines as {@link HistoryLine}. `threadOf` says what each written
- * one shows about threads. Goes inside an `<ol>`.
+ * one shows about threads. With `newAfterSequence` (the main list only),
+ * the "NEW" line sits above the first message past it that someone else
+ * wrote. Goes inside an `<ol>`.
  */
 export function MessageRows({
   messages,
   days = "lines",
+  newAfterSequence = null,
   viewerId,
   threadOf,
   onOpenLink,
@@ -85,6 +88,8 @@ export function MessageRows({
   messages: ReadonlyArray<MessageViewEncoded>;
   /** Where the rows say their day: on lines between them, or in their times. */
   days?: DayStyle;
+  /** The read position the "NEW" line follows, or `null` for none. */
+  newAfterSequence?: number | null;
   viewerId: string;
   threadOf: (message: MessageViewEncoded) => RowThread;
   onOpenLink: (url: string) => void;
@@ -92,8 +97,11 @@ export function MessageRows({
 }) {
   // "Today" and "Yesterday" are worked out from the clock whenever the
   // messages change, which every load and push does.
-  const layout = useMemo(() => layoutMessages(messages, undefined, days), [messages, days]);
-  return layout.map(({ message, startsGroup, dayLabel, when }) =>
+  const layout = useMemo(
+    () => layoutMessages(messages, undefined, days, newAfterSequence),
+    [messages, days, newAfterSequence],
+  );
+  return layout.map(({ message, startsGroup, dayLabel, startsNew, when }) =>
     message.event === null ? (
       <MessageRow
         key={message.id}
@@ -104,6 +112,7 @@ export function MessageRows({
         when={when}
         startsGroup={startsGroup}
         dayLabel={dayLabel}
+        startsNew={startsNew}
         onOpenLink={onOpenLink}
         onOpenThread={onOpenThread}
         {...threadOf(message)}
@@ -258,6 +267,24 @@ export function CouldNotLoadMessages({
   );
 }
 
+/**
+ * The "NEW" line above the first unread message: a 1-pixel clay rule
+ * across the list with "NEW" at its right end. 30 pixels high with its
+ * space above, which `MessageRow` adds to its estimated height.
+ */
+function NewLine() {
+  return (
+    <div
+      role="separator"
+      aria-label="New messages"
+      className="flex items-center gap-2 pt-4 text-[11px]/[14px] font-semibold tracking-[0.06em] text-clay"
+    >
+      <span aria-hidden="true" className="h-px flex-1 bg-clay" />
+      <span aria-hidden="true">NEW</span>
+    </div>
+  );
+}
+
 /** The day above the first message of a day: "Today", "Monday 23 November". */
 function DayHeading({ label }: { label: string }) {
   return (
@@ -284,12 +311,16 @@ function DayHeading({ label }: { label: string }) {
  * With `threadIsOpen`, the message (not the day above it) sits on a band
  * of `--thread-tint` the width of the list.
  *
+ * With `startsNew`, the "NEW" line sits above it (under its day, if it has
+ * one); the layout makes such a message start a group, so its author
+ * shows.
+ *
  * `content-visibility: auto` lets Chromium skip the row while it is off
  * screen. Until it has been drawn once, it counts as the estimated height
  * in `contain-intrinsic-size` (one line of text, a group's first message,
- * or one with a day above it); `auto` then remembers the real height. It
- * also clips what the row draws outside itself, so nothing in it sticks
- * out.
+ * or one with a day above it, each 30 pixels more under the "NEW" line);
+ * `auto` then remembers the real height. It also clips what the row draws
+ * outside itself, so nothing in it sticks out.
  */
 const MessageRow = memo(function MessageRow({
   text,
@@ -299,6 +330,7 @@ const MessageRow = memo(function MessageRow({
   when,
   startsGroup,
   dayLabel,
+  startsNew,
   onOpenLink,
   onOpenThread,
   openThreadId,
@@ -319,13 +351,19 @@ const MessageRow = memo(function MessageRow({
   when: string;
   startsGroup: boolean;
   dayLabel: string | null;
+  /** Whether the "NEW" line sits above it. */
+  startsNew: boolean;
   onOpenLink: (url: string) => void;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
   const time = formatTime(sentAt);
   const name = authorName ?? "Deleted account";
-  const estimatedHeight =
-    dayLabel !== null
+  // Written out whole, so Tailwind finds each class in the source.
+  const estimatedHeight = startsNew
+    ? dayLabel !== null
+      ? "[contain-intrinsic-size:auto_132px]"
+      : "[contain-intrinsic-size:auto_94px]"
+    : dayLabel !== null
       ? "[contain-intrinsic-size:auto_102px]"
       : startsGroup
         ? "[contain-intrinsic-size:auto_64px]"
@@ -337,6 +375,7 @@ const MessageRow = memo(function MessageRow({
       className={cn("group px-6 [content-visibility:auto]", estimatedHeight)}
     >
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
+      {startsNew ? <NewLine /> : null}
       {/* The band of a message whose thread is open reaches over the row's
           padding, edge to edge, and leaves the day above out. It has 6
           pixels of its own above and below the message; a group's gap

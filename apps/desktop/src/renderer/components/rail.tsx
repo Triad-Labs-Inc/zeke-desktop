@@ -1,3 +1,4 @@
+import type { UnreadViewEncoded } from "@zeke/shared";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
@@ -24,6 +25,7 @@ export function Rail({
   pages,
   settings,
   updates,
+  unread,
   onJoinWithCode,
 }: {
   accounts: AccountsController;
@@ -35,6 +37,8 @@ export function Rail({
   settings: SettingsController;
   /** Whether an update is ready or available, which the account menu shows and can restart into. */
   updates: UpdatesController;
+  /** Which workspaces have unread messages, for their dots. */
+  unread: UnreadViewEncoded | undefined;
   onJoinWithCode: () => void;
 }) {
   return (
@@ -47,6 +51,7 @@ export function Rail({
         accounts={accounts}
         workspaces={workspaces}
         pages={pages}
+        unread={unread}
         onPick={settings.close}
       />
       <div className="flex flex-col items-center gap-1">

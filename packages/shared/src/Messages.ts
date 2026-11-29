@@ -7,6 +7,7 @@ import {
   messageTextProblem,
   threadExcerptLength,
 } from "./messageText.ts";
+import { unreadCountCap } from "./unreadCounts.ts";
 import { workspacePath } from "./Workspaces.ts";
 
 /**
@@ -358,10 +359,24 @@ export type MessageSent = typeof MessageSent.Type;
 export const channelSequencesPath = (workspaceId: string) =>
   `${workspacePath(workspaceId)}/channel-sequences`;
 
-/** One channel's latest sequence: 0 when it has no message yet. */
+/**
+ * One channel's latest sequence (0 when it has no message yet), with the
+ * person's read position there and how many messages are unread for them:
+ * written messages in the main list past their read position that someone
+ * else wrote, counted up to {@link unreadCountCap}.
+ *
+ * The read state is optional so that an app still reads the answer of a
+ * server from before read positions (a rollback): a channel without it
+ * simply has no read state until an answer carries it. Every server since
+ * sends both.
+ */
 export const ChannelSequence = Schema.Struct({
   channelId: ChannelId,
   latestSequence: LatestSequence,
+  lastReadSequence: Schema.optionalKey(LatestSequence),
+  unreadCount: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(unreadCountCap)),
+  ),
 });
 
 export type ChannelSequence = typeof ChannelSequence.Type;
@@ -372,7 +387,8 @@ export type ChannelSequence = typeof ChannelSequence.Type;
  * them, each with its latest sequence. Public channels they only see are
  * left out: the app keeps no copy of those, and reads one again when it is
  * opened. `unlistedConversationIds` are as in `ChannelList`: reachable,
- * out of the list, not lost.
+ * out of the list, not lost. This is the one place the app learns read
+ * state from; `GET …/channels` carries none.
  */
 export const ChannelSequences = Schema.TaggedStruct("ChannelSequences", {
   channels: Schema.Array(ChannelSequence),
@@ -380,3 +396,32 @@ export const ChannelSequences = Schema.TaggedStruct("ChannelSequences", {
 });
 
 export type ChannelSequences = typeof ChannelSequences.Type;
+
+/**
+ * `POST` the person's read position in one channel ({@link MarkChannelReadRequest}),
+ * answered with {@link ChannelReadPosition}. Only someone in the channel
+ * has one: someone viewing a public channel they have not joined is
+ * refused (403 `WorkspaceActionNotAllowed`).
+ */
+export const channelReadPath = (workspaceId: string, channelId: string) =>
+  `${channelPath(workspaceId, channelId)}/read`;
+
+/**
+ * The JSON body of `POST …/channels/<channelId>/read`: the sequence the
+ * person has read up to. The server keeps the larger of it and what it
+ * had, and never goes past the channel's latest sequence. Other fields are
+ * ignored.
+ */
+export const MarkChannelReadRequest = Schema.Struct({
+  sequence: LatestSequence,
+});
+
+export type MarkChannelReadRequest = typeof MarkChannelReadRequest.Type;
+
+/** The answer to marking a channel read: the read position now stored. */
+export const ChannelReadPosition = Schema.TaggedStruct("ChannelReadPosition", {
+  channelId: ChannelId,
+  lastReadSequence: LatestSequence,
+});
+
+export type ChannelReadPosition = typeof ChannelReadPosition.Type;

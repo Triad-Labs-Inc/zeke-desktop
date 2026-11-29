@@ -63,15 +63,27 @@ export function ChannelMark({
  * A channel's mark and name, cut short with an ellipsis when long (the
  * whole name is its `title`). A private channel's accessible name ends
  * with ", private", since the lock itself is hidden from screen readers.
+ * With `unread` (the sidebar's list), the mark and the name are semibold in
+ * the text colour, and the accessible name ends with ", unread".
  */
-export function ChannelLabel({ channel }: { channel: Pick<ChannelEntry, "name" | "visibility"> }) {
+export function ChannelLabel({
+  channel,
+  unread = false,
+}: {
+  channel: Pick<ChannelEntry, "name" | "visibility">;
+  unread?: boolean;
+}) {
   return (
     <>
-      <ChannelMark visibility={channel.visibility} />
-      <span title={channel.name} className="min-w-0 truncate">
+      <ChannelMark
+        visibility={channel.visibility}
+        className={cn(unread && "font-semibold text-foreground [&_svg]:text-foreground")}
+      />
+      <span title={channel.name} className={cn("min-w-0 truncate", unread && "font-semibold")}>
         {channel.name}
       </span>
       {channel.visibility === "private" ? <span className="sr-only">, private</span> : null}
+      {unread ? <span className="sr-only">, unread</span> : null}
     </>
   );
 }

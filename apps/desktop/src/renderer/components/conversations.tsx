@@ -1,5 +1,6 @@
 import type { AddConversationPeopleOutcome, ConversationCandidatesView } from "@zeke/shared";
 import { conversationTitle } from "@zeke/shared/conversationTitles";
+import { unreadCountLabel } from "@zeke/shared/unreadCounts";
 import { conversationPeopleLimit } from "@zeke/shared/workspacePermissions";
 import { SquarePenIcon, UserPlusIcon, UsersRoundIcon } from "lucide-react";
 import { type ReactNode, useId, useRef, useState } from "react";
@@ -12,6 +13,7 @@ import {
 import { type ChannelsController, channelsOf, peopleCount } from "../lib/useChannels.ts";
 import type { Presence } from "../lib/useLive.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
+import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { HeadingIconTrigger, useMounted } from "./channels.tsx";
 import { Notice } from "./notice.tsx";
@@ -27,6 +29,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "./ui/alert-dialog.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
 import {
@@ -85,24 +88,30 @@ export function ConversationLabel({
   conversation,
   viewerId,
   presenceOf,
+  unreadCount = 0,
 }: {
   conversation: ConversationEntry;
   viewerId: string;
   presenceOf: (userId: string) => Presence | undefined;
+  /** Its unread messages, for the clay count at the row's right (the sidebar's list). */
+  unreadCount?: number;
 }) {
   const title = conversationTitle(conversation.conversation.people, viewerId);
   const others = othersIn(conversation, viewerId);
+  const unread = unreadCount > 0;
+  const count = unread ? <UnreadCount count={unreadCount} /> : null;
   if (others.length > 1) {
     return (
       <>
         <UsersRoundIcon aria-hidden="true" />
-        <span title={title} className="min-w-0 flex-1 truncate">
+        <span title={title} className={cn("min-w-0 flex-1 truncate", unread && "font-semibold")}>
           {title}
         </span>
         <span aria-hidden="true" className="shrink-0 text-xs/4 text-muted-foreground">
           {conversation.memberCount}
         </span>
         <span className="sr-only">, {peopleCount(conversation.memberCount)}</span>
+        {count}
       </>
     );
   }
@@ -115,10 +124,28 @@ export function ConversationLabel({
         name={other?.name ?? title}
         size="2xs"
       />
-      <span title={title} className="min-w-0 truncate">
+      <span title={title} className={cn("min-w-0 truncate", unread && "font-semibold")}>
         {title}
       </span>
       {other === undefined ? null : <PresenceDot presence={presenceOf(other.userId)} />}
+      {count === null ? null : <span className="ml-auto flex shrink-0 pl-1">{count}</span>}
+    </>
+  );
+}
+
+/**
+ * A conversation's count of unread messages: the clay pill, "99+" past 99,
+ * read to screen readers as words ("3 unread messages").
+ */
+function UnreadCount({ count }: { count: number }) {
+  return (
+    <>
+      <Badge variant="count" aria-hidden="true">
+        {unreadCountLabel(count)}
+      </Badge>
+      <span className="sr-only">
+        , {count > 99 ? "more than 99" : count} unread {count === 1 ? "message" : "messages"}
+      </span>
     </>
   );
 }
