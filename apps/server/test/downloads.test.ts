@@ -1,19 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
-import { macChips, macReleaseFiles, macUpdateFeedFile } from "@zeke/shared";
+import { macBucketKeyOf, macChips, macReleaseFiles, macUpdateFeedFile } from "@zeke/shared";
 import { Effect, Option } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
-import { Downloads, DownloadsUnavailable, type StoredFileRead } from "../src/Downloads.ts";
+import { Downloads, DownloadsUnavailable } from "../src/Downloads.ts";
 import { requestedRangeOf, spanOf } from "../src/downloads/byteRanges.ts";
-import {
-  bucketKeyOf,
-  downloadFileKindOf,
-  versionedNamePrefix,
-  versionOfFeed,
-} from "../src/downloads/downloadFiles.ts";
+import { versionOfFeed } from "../src/downloads/feedVersion.ts";
+import { conditionsOutcomeOf } from "../src/downloads/preconditions.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
@@ -42,59 +38,53 @@ const fakeFile = (text: string | Uint8Array, etag: string): FakeFile => ({
 
 const streamOf = (bytes: Uint8Array) => new Blob([bytes.slice()]).stream();
 
-/**
- * An in-memory `Downloads` that keeps the keys it was asked for. Its
- * conditions are the two that matter here: `If-None-Match` and `If-Match`
- * against the one entity tag.
- */
+/** An in-memory `Downloads` that keeps the keys it was asked for, and which it read. */
 const makeFakeDownloads = (files: Readonly<Record<string, FakeFile>>) => {
-  const keysRead: Array<string> = [];
+  const keysAsked: Array<string> = [];
+  const bodiesRead: Array<string> = [];
   const fileAt = (key: string) => {
-    keysRead.push(key);
+    keysAsked.push(key);
     return Option.fromNullishOr(files[key]);
   };
-  const downloads = Downloads.of({
-    available: true,
-    sizeOf: (key) => Effect.succeed(Option.map(fileAt(key), (file) => file.bytes.length)),
-    read: (key, { conditions, span }) =>
-      Effect.sync((): StoredFileRead => {
-        const file = fileAt(key);
-        if (Option.isNone(file)) {
-          return { outcome: "missing" };
-        }
-        const { bytes, etag } = file.value;
-        const ifNoneMatch = conditions.get("if-none-match");
-        const ifMatch = conditions.get("if-match");
-        if (
-          (ifNoneMatch !== null && ifNoneMatch === etag) ||
-          (ifMatch !== null && ifMatch !== etag)
-        ) {
-          return { outcome: "preconditionFailed", etag };
-        }
-        const body =
-          span === undefined ? bytes : bytes.subarray(span.offset, span.offset + span.length);
-        return { outcome: "found", etag, size: bytes.length, body: streamOf(body) };
-      }),
-    readText: (key) =>
-      Effect.succeed(Option.map(fileAt(key), (file) => new TextDecoder().decode(file.bytes))),
-  });
-  return { downloads, keysRead };
+  const downloads = Downloads.of(
+    Option.some({
+      stat: (key) =>
+        Effect.sync(() =>
+          Option.map(fileAt(key), ({ bytes, etag }) => ({ etag, size: bytes.length })),
+        ),
+      read: (key, span) =>
+        Effect.sync(() => {
+          bodiesRead.push(key);
+          return Option.map(fileAt(key), ({ bytes, etag }) => ({
+            etag,
+            size: bytes.length,
+            body: streamOf(
+              span === undefined ? bytes : bytes.subarray(span.offset, span.offset + span.length),
+            ),
+          }));
+        }),
+      readText: (key) =>
+        Effect.succeed(Option.map(fileAt(key), (file) => new TextDecoder().decode(file.bytes))),
+    }),
+  );
+  return { downloads, keysAsked, bodiesRead };
 };
 
 const storedFiles = {
-  [bucketKeyOf(macUpdateFeedFile)]: fakeFile(feedText, '"feed"'),
-  [bucketKeyOf(diskImage)]: fakeFile(diskImageBytes, '"dmg"'),
-  [bucketKeyOf(updateArchive)]: fakeFile("zip bytes", '"zip"'),
-  [bucketKeyOf(feedCopy)]: fakeFile(feedText, '"copy"'),
+  [macBucketKeyOf(macUpdateFeedFile)]: fakeFile(feedText, '"feed"'),
+  [macBucketKeyOf(diskImage)]: fakeFile(diskImageBytes, '"dmg"'),
+  [macBucketKeyOf(updateArchive)]: fakeFile("zip bytes", '"zip"'),
+  [macBucketKeyOf(feedCopy)]: fakeFile(feedText, '"copy"'),
 };
 
 /** A store that fails every read. */
-const failingDownloads = Downloads.of({
-  available: true,
-  sizeOf: () => Effect.fail(new DownloadsUnavailable()),
-  read: () => Effect.fail(new DownloadsUnavailable()),
-  readText: () => Effect.fail(new DownloadsUnavailable()),
-});
+const failingDownloads = Downloads.of(
+  Option.some({
+    stat: () => Effect.fail(new DownloadsUnavailable()),
+    read: () => Effect.fail(new DownloadsUnavailable()),
+    readText: () => Effect.fail(new DownloadsUnavailable()),
+  }),
+);
 
 /** The Worker's handler with `downloads` and no database. */
 const fetchWith = (downloads: Downloads["Service"], path: string, init?: RequestInit) =>
@@ -124,56 +114,10 @@ const textOf = (response: Response) => Effect.promise(() => response.text());
 
 const macPath = (name: string) => `/download/mac/${name}`;
 
-describe("downloadFileKindOf", () => {
-  it("accepts the feed and every name the release gives a version", () => {
-    for (const release of ["1.2.3", "0.0.1", "10.20.30", "1.0.0-beta.1", "2.0.0-rc-1"]) {
-      const names = [
-        ...macChips.map((chip) => macReleaseFiles.diskImage(release, chip)),
-        ...macChips.map((chip) => macReleaseFiles.updateArchive(release, chip)),
-        macReleaseFiles.feedCopy(release),
-      ];
-      for (const name of names) {
-        assert.isDefined(downloadFileKindOf(name), name);
-        assert.isTrue(name.startsWith(versionedNamePrefix), name);
-      }
-    }
-    assert.isDefined(downloadFileKindOf(macUpdateFeedFile));
-    assert.isFalse(macUpdateFeedFile.startsWith(versionedNamePrefix));
-  });
-
-  it("refuses every other name", () => {
-    for (const name of [
-      "",
-      "Zeke-.dmg",
-      "Zeke--arm64.dmg",
-      "Zeke-1.2-arm64.dmg",
-      "Zeke-01.2.3-arm64.dmg",
-      "Zeke-1.2.3+build.1-arm64.dmg",
-      "Zeke-1.2.3-ppc.dmg",
-      "Zeke-1.2.3-arm64.DMG",
-      "zeke-1.2.3-arm64.dmg",
-      "Zeke-1.2.3-arm64.dmg.part",
-      "Zeke-1.2.3-arm64.zip",
-      "Zeke-1.2.3-arm64.yml",
-      "Zeke-1.2.3-mac.zip",
-      "latest-mac.yml.bak",
-      "latest.yml",
-      "../latest-mac.yml",
-      "..%2Flatest-mac.yml",
-      "Zeke-%2E%2E-arm64.dmg",
-      "Zeke-1.2.3/../x-arm64.dmg",
-      "Zeke-1.2.3\\..\\x-arm64.dmg",
-      "Zeke-1.2.3 -arm64.dmg",
-    ]) {
-      assert.isUndefined(downloadFileKindOf(name), name);
-    }
-  });
-});
-
 describe("versionOfFeed", () => {
   it("reads the top-level version, quoted or not", () => {
     assert.strictEqual(versionOfFeed(feedText), version);
-    assert.strictEqual(versionOfFeed("version: '1.0.0-beta.2'\n"), "1.0.0-beta.2");
+    assert.strictEqual(versionOfFeed("version: '1.0.2'\n"), "1.0.2");
     assert.strictEqual(versionOfFeed('path: x\nversion: "3.0.0"\n'), "3.0.0");
   });
 
@@ -182,6 +126,8 @@ describe("versionOfFeed", () => {
       "",
       "files:\n  version: 1.0.0\n",
       "version: 1.0\n",
+      "version: 1.0.0-beta.1\n",
+      "version: 01.0.0\n",
       "version: <script>alert(1)</script>\n",
       "version: 1.0.0 <b>\n",
       "version: '1.0.0\"\n",
@@ -196,6 +142,40 @@ const spanFor = (range: string, size: number) => {
   const requested = requestedRangeOf({ range });
   return requested === undefined ? "whole" : (spanOf(requested, size) ?? "unsatisfiable");
 };
+
+describe("conditionsOutcomeOf", () => {
+  const etag = '"dmg"';
+  const outcome = (headers: Record<string, string>) => conditionsOutcomeOf(headers, etag);
+
+  it("sends the file when no condition is given or every condition passes", () => {
+    assert.strictEqual(outcome({}), "send");
+    assert.strictEqual(outcome({ "if-match": '"dmg"' }), "send");
+    assert.strictEqual(outcome({ "if-match": '"a", "dmg"' }), "send");
+    assert.strictEqual(outcome({ "if-match": "*" }), "send");
+    assert.strictEqual(outcome({ "if-none-match": '"other"' }), "send");
+  });
+
+  it("answers 412 when If-Match names no strong match, whatever If-None-Match says", () => {
+    assert.strictEqual(outcome({ "if-match": '"other"' }), 412);
+    assert.strictEqual(outcome({ "if-match": 'W/"dmg"' }), 412);
+    assert.strictEqual(outcome({ "if-match": '"other"', "if-none-match": '"dmg"' }), 412);
+  });
+
+  it("answers 304 when If-None-Match names the file weakly, after If-Match passed", () => {
+    assert.strictEqual(outcome({ "if-none-match": '"dmg"' }), 304);
+    assert.strictEqual(outcome({ "if-none-match": 'W/"dmg"' }), 304);
+    assert.strictEqual(outcome({ "if-none-match": '"a", W/"dmg"' }), 304);
+    assert.strictEqual(outcome({ "if-none-match": "*" }), 304);
+    assert.strictEqual(outcome({ "if-match": '"dmg"', "if-none-match": '"dmg"' }), 304);
+  });
+
+  it("ignores the date conditions, which it does not evaluate", () => {
+    const longAgo = "Thu, 01 Jan 1970 00:00:00 GMT";
+    const future = "Fri, 01 Jan 2100 00:00:00 GMT";
+    assert.strictEqual(outcome({ "if-unmodified-since": longAgo }), "send");
+    assert.strictEqual(outcome({ "if-modified-since": future }), "send");
+  });
+});
 
 describe("requestedRangeOf and spanOf", () => {
   it("reads one range in each form and keeps it inside the file", () => {
@@ -267,13 +247,22 @@ describe("GET /download/mac/<name>", () => {
     }),
   );
 
-  it.effect("answers HEAD with the headers of GET and no body", () =>
+  it.effect("answers HEAD as a whole GET, whatever range it names, without reading the body", () =>
     Effect.gen(function* () {
-      const response = yield* fetchStored(macPath(diskImage), { method: "HEAD" });
-      assert.strictEqual(response.status, 200);
-      assert.strictEqual(response.headers.get("content-length"), "10");
-      assert.strictEqual(response.headers.get("etag"), '"dmg"');
-      assert.strictEqual(yield* textOf(response), "");
+      const { downloads, bodiesRead } = makeFakeDownloads(storedFiles);
+      for (const headers of [{}, { range: "bytes=2-5" }, { range: "bytes=10-" }]) {
+        const response = yield* fetchWith(downloads, macPath(diskImage), {
+          method: "HEAD",
+          headers,
+        });
+        assert.strictEqual(response.status, 200);
+        assert.strictEqual(response.headers.get("content-length"), "10");
+        assert.strictEqual(response.headers.get("accept-ranges"), "bytes");
+        assert.strictEqual(response.headers.get("etag"), '"dmg"');
+        assert.isNull(response.headers.get("content-range"));
+        assert.strictEqual(yield* textOf(response), "");
+      }
+      assert.deepStrictEqual(bodiesRead, []);
     }),
   );
 
@@ -340,25 +329,66 @@ describe("GET /download/mac/<name>", () => {
 
       const failed = yield* fetchStored(macPath(diskImage), { headers: { "if-match": '"other"' } });
       assert.strictEqual(failed.status, 412);
+      assert.strictEqual(failed.headers.get("cache-control"), "no-store");
+
+      const feed = yield* fetchStored(macPath(macUpdateFeedFile), {
+        headers: { "if-none-match": '"feed"' },
+      });
+      assert.strictEqual(feed.status, 304);
+      assert.strictEqual(feed.headers.get("cache-control"), "no-store");
     }),
   );
 
-  it.effect("answers 404 for an accepted name with no file", () =>
+  it.effect("evaluates the conditions before the range, and reads no body for them", () =>
+    Effect.gen(function* () {
+      const { downloads, bodiesRead } = makeFakeDownloads(storedFiles);
+      const passedThenMatched = yield* fetchWith(downloads, macPath(diskImage), {
+        headers: { "if-match": '"dmg"', "if-none-match": '"dmg"' },
+      });
+      assert.strictEqual(passedThenMatched.status, 304);
+      const unsatisfiable = yield* fetchWith(downloads, macPath(diskImage), {
+        headers: { "if-none-match": '"dmg"', range: "bytes=10-" },
+      });
+      assert.strictEqual(unsatisfiable.status, 304);
+      const failedWithRange = yield* fetchWith(downloads, macPath(diskImage), {
+        headers: { "if-match": '"other"', range: "bytes=0-1" },
+      });
+      assert.strictEqual(failedWithRange.status, 412);
+      assert.deepStrictEqual(bodiesRead, []);
+
+      const ranged = yield* fetchWith(downloads, macPath(diskImage), {
+        headers: { "if-match": '"dmg"', range: "bytes=0-1" },
+      });
+      assert.strictEqual(ranged.status, 206);
+      assert.strictEqual(yield* textOf(ranged), "01");
+    }),
+  );
+
+  it.effect("answers 404 for an accepted name with no file, for no cache to keep", () =>
     Effect.gen(function* () {
       const missing = macReleaseFiles.diskImage("9.9.9", "x64");
-      const response = yield* fetchStored(macPath(missing));
-      assert.strictEqual(response.status, 404);
-      const ranged = yield* fetchStored(macPath(missing), { headers: { range: "bytes=0-1" } });
-      assert.strictEqual(ranged.status, 404);
+      for (const [path, init] of [
+        [macPath(missing), {}],
+        [macPath(missing), { headers: { range: "bytes=0-1" } }],
+        [macPath(missing), { method: "HEAD" }],
+      ] as const) {
+        const response = yield* fetchStored(path, init);
+        assert.strictEqual(response.status, 404);
+        assert.strictEqual(response.headers.get("cache-control"), "no-store");
+      }
+      const noFeed = yield* fetchWith(makeFakeDownloads({}).downloads, macPath(macUpdateFeedFile));
+      assert.strictEqual(noFeed.status, 404);
+      assert.strictEqual(noFeed.headers.get("cache-control"), "no-store");
     }),
   );
 
   it.effect("answers any other name or path with 404 without asking the store", () =>
     Effect.gen(function* () {
-      const { downloads, keysRead } = makeFakeDownloads(storedFiles);
+      const { downloads, keysAsked } = makeFakeDownloads(storedFiles);
       for (const path of [
         "/download/mac/",
         "/download/mac/latest.yml",
+        "/download/mac/Zeke-1.0.0-beta.1-arm64.dmg",
         "/download/mac/x/latest-mac.yml",
         "/download/mac/..%2Flatest-mac.yml",
         `/download/mac/${diskImage}%2F`,
@@ -368,7 +398,7 @@ describe("GET /download/mac/<name>", () => {
         const response = yield* fetchWith(downloads, path);
         assert.strictEqual(response.status, 404, path);
       }
-      assert.deepStrictEqual(keysRead, []);
+      assert.deepStrictEqual(keysAsked, []);
     }),
   );
 
@@ -424,7 +454,7 @@ describe("GET /download", () => {
     Effect.gen(function* () {
       for (const files of [
         {},
-        { [bucketKeyOf(macUpdateFeedFile)]: fakeFile("version: <b>1.0.0</b>\n", '"x"') },
+        { [macBucketKeyOf(macUpdateFeedFile)]: fakeFile("version: <b>1.0.0</b>\n", '"x"') },
       ]) {
         const response = yield* fetchWith(makeFakeDownloads(files).downloads, "/download");
         assert.strictEqual(response.status, 200);
@@ -445,11 +475,11 @@ describe("GET /download", () => {
   );
 });
 
-describe("a server without downloads (Downloads.unavailable)", () => {
+describe("a server without downloads (Downloads.none)", () => {
   it.effect("answers the page, its script and every file with the plain 404", () =>
     Effect.gen(function* () {
       for (const path of ["/download", "/download/script.js", macPath(macUpdateFeedFile)]) {
-        const response = yield* fetchWith(Downloads.unavailable, path);
+        const response = yield* fetchWith(Downloads.none, path);
         assert.strictEqual(response.status, 404, path);
         assert.strictEqual(yield* textOf(response), "Not found");
       }

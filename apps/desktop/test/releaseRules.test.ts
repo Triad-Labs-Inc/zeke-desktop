@@ -2,18 +2,20 @@ import { macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
 import { describe, expect, it } from "vitest";
 import {
   checkHigherThanPublished,
-  checkPlainVersion,
+  checkReleaseVersion,
   feedCopyKeyOf,
   feedText,
+  feedUpload,
   type FileDigest,
   publishedFeedOf,
+  publishedVersionFrom,
   readFeed,
   ReleaseRefused,
-  releaseFileNames,
-  releaseUploads,
+  releaseBinaries,
   uploadLines,
   versionOfTag,
-  withdrawalUploads,
+  versionUploads,
+  withdrawalUpload,
 } from "../scripts/release-rules.ts";
 
 const arm64Zip = { url: "Zeke-1.2.0-arm64-mac.zip", sha512: "YXJtNjQ=", size: 100 };
@@ -89,14 +91,37 @@ describe("checkHigherThanPublished", () => {
   });
 });
 
-describe("releaseFileNames", () => {
-  it("names both DMGs, both update archives and the feed's copy", () => {
-    expect(releaseFileNames("1.2.0")).toEqual([
-      "Zeke-1.2.0-arm64.dmg",
-      "Zeke-1.2.0-x64.dmg",
-      "Zeke-1.2.0-arm64-mac.zip",
-      "Zeke-1.2.0-x64-mac.zip",
-      "Zeke-1.2.0-mac.yml",
+/** What the server answered for the feed. */
+const answer = (status: number, text = "") => ({ status, text });
+
+describe("publishedVersionFrom", () => {
+  it("reads the version of a feed that answered 200", () => {
+    expect(publishedVersionFrom(answer(200, builderFeedText), undefined)).toBe("1.2.0");
+  });
+
+  it("takes a missing feed for nothing published only where the download page exists", () => {
+    expect(publishedVersionFrom(answer(404), 200)).toBeUndefined();
+    expect(refusal(() => publishedVersionFrom(answer(404), 404))).toContain(
+      "production's download routes are not deployed",
+    );
+    expect(refusal(() => publishedVersionFrom(answer(404), 503))).toContain("answered 503");
+  });
+
+  it("refuses any other answer for the feed", () => {
+    expect(refusal(() => publishedVersionFrom(answer(503), undefined))).toContain("answered 503");
+    expect(refusal(() => publishedVersionFrom(answer(200, "just text"), undefined))).toContain(
+      "not an update feed",
+    );
+  });
+});
+
+describe("releaseBinaries", () => {
+  it("names both DMGs and both update archives, where the build wrote them", () => {
+    expect(releaseBinaries("1.2.0", "dist").map(({ kind, file }) => [kind, file])).toEqual([
+      ["diskImage", "dist/Zeke-1.2.0-arm64.dmg"],
+      ["diskImage", "dist/Zeke-1.2.0-x64.dmg"],
+      ["updateArchive", "dist/Zeke-1.2.0-arm64-mac.zip"],
+      ["updateArchive", "dist/Zeke-1.2.0-x64-mac.zip"],
     ]);
   });
 });
@@ -189,7 +214,7 @@ describe("feedText", () => {
   });
 
   // The download page reads the version from this one line
-  // (`versionOfFeed` in apps/server/src/downloads/downloadFiles.ts), and
+  // (`versionOfFeed` in apps/server/src/downloads/feedVersion.ts), and
   // electron-updater's YAML 1.1 parser would read an unquoted date as a Date.
   it("writes the version on a top-level line and quotes the release date", () => {
     expect(text).toMatch(/^version: 1\.2\.0$/m);
@@ -198,17 +223,16 @@ describe("feedText", () => {
   });
 });
 
-describe("releaseUploads", () => {
-  const uploads = releaseUploads("1.2.0", "dist", "published.yml");
+describe("versionUploads and feedUpload", () => {
+  const uploads = versionUploads("1.2.0", "dist", "published.yml");
 
-  it("writes every versioned file only if absent, and replaces the feed last", () => {
-    expect(uploads.map(({ mode, key, file }) => [mode, key, file])).toEqual([
-      ["new", "mac/Zeke-1.2.0-arm64.dmg", "dist/Zeke-1.2.0-arm64.dmg"],
-      ["new", "mac/Zeke-1.2.0-x64.dmg", "dist/Zeke-1.2.0-x64.dmg"],
-      ["new", "mac/Zeke-1.2.0-arm64-mac.zip", "dist/Zeke-1.2.0-arm64-mac.zip"],
-      ["new", "mac/Zeke-1.2.0-x64-mac.zip", "dist/Zeke-1.2.0-x64-mac.zip"],
-      ["new", "mac/Zeke-1.2.0-mac.yml", "published.yml"],
-      ["replace", "mac/latest-mac.yml", "published.yml"],
+  it("uploads every file of the version, the published feed as its copy", () => {
+    expect(uploads.map(({ key, file, contentType }) => [key, file, contentType])).toEqual([
+      ["mac/Zeke-1.2.0-arm64.dmg", "dist/Zeke-1.2.0-arm64.dmg", "application/x-apple-diskimage"],
+      ["mac/Zeke-1.2.0-x64.dmg", "dist/Zeke-1.2.0-x64.dmg", "application/x-apple-diskimage"],
+      ["mac/Zeke-1.2.0-arm64-mac.zip", "dist/Zeke-1.2.0-arm64-mac.zip", "application/zip"],
+      ["mac/Zeke-1.2.0-x64-mac.zip", "dist/Zeke-1.2.0-x64-mac.zip", "application/zip"],
+      ["mac/Zeke-1.2.0-mac.yml", "published.yml", "text/yaml; charset=utf-8"],
     ]);
   });
 
@@ -218,11 +242,10 @@ describe("releaseUploads", () => {
     );
   });
 
-  it("prints one line of five tab-separated fields per upload", () => {
-    const lines = uploadLines(uploads).split("\n");
-    expect(lines).toHaveLength(uploads.length);
-    expect(lines.at(-1)).toBe(
-      `replace\tmac/latest-mac.yml\tpublished.yml\ttext/yaml; charset=utf-8\t${macUpdateFeedUrl}/latest-mac.yml`,
+  it("prints one line of four tab-separated fields per upload", () => {
+    expect(uploadLines(uploads).split("\n")).toHaveLength(uploads.length);
+    expect(uploadLines([feedUpload("published.yml")])).toBe(
+      `mac/latest-mac.yml\tpublished.yml\ttext/yaml; charset=utf-8\t${macUpdateFeedUrl}/latest-mac.yml`,
     );
   });
 });
@@ -241,22 +264,19 @@ const feedOf = (version: string) =>
     "a feed",
   );
 
-describe("withdrawalUploads", () => {
+describe("withdrawalUpload", () => {
   it("puts an earlier version's copy back as the feed", () => {
-    expect(withdrawalUploads("1.1.0", feedOf("1.1.0"), "copy.yml", feedOf("1.2.0"))).toEqual([
-      {
-        mode: "replace",
-        key: "mac/latest-mac.yml",
-        file: "copy.yml",
-        contentType: "text/yaml; charset=utf-8",
-        publicUrl: `${macUpdateFeedUrl}/latest-mac.yml`,
-      },
-    ]);
+    expect(withdrawalUpload("1.1.0", feedOf("1.1.0"), "copy.yml", feedOf("1.2.0"))).toEqual({
+      key: "mac/latest-mac.yml",
+      file: "copy.yml",
+      contentType: "text/yaml; charset=utf-8",
+      publicUrl: `${macUpdateFeedUrl}/latest-mac.yml`,
+    });
   });
 
   it("refuses a copy that is not exactly that version's feed", () => {
     expect(
-      refusal(() => withdrawalUploads("1.1.0", feedOf("1.0.0"), "copy.yml", feedOf("1.2.0"))),
+      refusal(() => withdrawalUpload("1.1.0", feedOf("1.0.0"), "copy.yml", feedOf("1.2.0"))),
     ).toContain("is not the feed of version 1.1.0");
     const copy = feedOf("1.1.0");
     const withDiskImage = {
@@ -264,16 +284,16 @@ describe("withdrawalUploads", () => {
       files: [...copy.files, { url: "Zeke-1.1.0-x64.dmg", sha512: "eA==", size: 1 }],
     } as const;
     expect(
-      refusal(() => withdrawalUploads("1.1.0", withDiskImage, "copy.yml", feedOf("1.2.0"))),
+      refusal(() => withdrawalUpload("1.1.0", withDiskImage, "copy.yml", feedOf("1.2.0"))),
     ).toContain("is not the feed of version 1.1.0");
   });
 
   it("refuses a version that is not lower than the published one", () => {
     expect(
-      refusal(() => withdrawalUploads("1.2.0", feedOf("1.2.0"), "copy.yml", feedOf("1.2.0"))),
+      refusal(() => withdrawalUpload("1.2.0", feedOf("1.2.0"), "copy.yml", feedOf("1.2.0"))),
     ).toContain("not lower");
     expect(
-      refusal(() => withdrawalUploads("1.3.0", feedOf("1.3.0"), "copy.yml", feedOf("1.2.0"))),
+      refusal(() => withdrawalUpload("1.3.0", feedOf("1.3.0"), "copy.yml", feedOf("1.2.0"))),
     ).toContain("not lower");
   });
 });
@@ -285,6 +305,6 @@ describe("feedCopyKeyOf", () => {
 
   it("refuses anything but a plain version", () => {
     expect(refusal(() => feedCopyKeyOf("../1.1.0"))).toContain("plain X.Y.Z");
-    expect(() => checkPlainVersion("10.0.1", "A version")).not.toThrow();
+    expect(() => checkReleaseVersion("10.0.1", "A version")).not.toThrow();
   });
 });

@@ -12,7 +12,9 @@
  * - a tag that is not `v` + `version` in apps/desktop/package.json, or a
  *   version that is not plain `X.Y.Z`;
  * - a commit that is not on `main`;
- * - a version that is not higher than the one the public feed names;
+ * - a version that is not higher than the one the public feed names, and,
+ *   when there is no feed, a server whose download page is missing too:
+ *   production without the download routes;
  * - a version any of whose files is already published: a published file
  *   stays in the bucket for ever, a withdrawn version's too, so a version
  *   number is never used twice.
@@ -23,18 +25,14 @@
  */
 import { spawnSync } from "node:child_process";
 import packageJson from "../package.json" with { type: "json" };
+import { macVersionFiles } from "@zeke/shared/desktopDownloads";
+import { publishedVersion, requestPublic } from "./release-public.ts";
 import {
   checkHigherThanPublished,
-  publicFeedUrl,
   publicUrlOf,
-  readFeed,
   ReleaseRefused,
-  releaseFileNames,
   versionOfTag,
 } from "./release-rules.ts";
-
-/** How long one request to the public server may take. */
-const requestTimeoutMs = 30_000;
 
 const requiredEnv = (name: string) => {
   const value = process.env[name];
@@ -42,21 +40,6 @@ const requiredEnv = (name: string) => {
     throw new ReleaseRefused(`${name} is not set; this check runs in GitHub Actions.`);
   }
   return value;
-};
-
-/** A request to the public server; a redirect is refused, as the server sends none. */
-const request = async (url: string, method: "GET" | "HEAD") => {
-  try {
-    return await fetch(url, {
-      method,
-      redirect: "error",
-      signal: AbortSignal.timeout(requestTimeoutMs),
-    });
-  } catch (error) {
-    throw new ReleaseRefused(
-      `Could not reach ${url} (${String(error)}), so the release cannot be checked.`,
-    );
-  }
 };
 
 const checkCommitIsOnMain = (commit: string) => {
@@ -72,24 +55,10 @@ const checkCommitIsOnMain = (commit: string) => {
   }
 };
 
-/** The version the public feed names, or `undefined` when nothing is published yet. */
-const publishedVersion = async (): Promise<string | undefined> => {
-  const response = await request(publicFeedUrl, "GET");
-  if (response.status === 404) {
-    return undefined;
-  }
-  if (response.status !== 200) {
-    throw new ReleaseRefused(
-      `${publicFeedUrl} answered ${response.status}, so the published version is unknown.`,
-    );
-  }
-  return readFeed(await response.text(), publicFeedUrl).version;
-};
-
 const checkNothingPublishedFor = async (version: string) => {
-  for (const name of releaseFileNames(version)) {
+  for (const { name } of macVersionFiles(version)) {
     const url = publicUrlOf(name);
-    const response = await request(url, "HEAD");
+    const response = await requestPublic(url, "HEAD");
     if (response.status === 200) {
       throw new ReleaseRefused(
         `${url} already exists: version ${version} was published or partly published before, and its files can never be replaced. Raise the version in apps/desktop/package.json.`,

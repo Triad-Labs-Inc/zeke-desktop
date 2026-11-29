@@ -1,8 +1,8 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
+import { macBucketKeyOf, releaseFileNamePrefix } from "@zeke/shared";
 import { RemovalPolicy, RuntimeContext } from "alchemy";
 import { Effect, Option } from "effect";
-import { Downloads, DownloadsUnavailable, type StoredFileRead } from "../Downloads.ts";
-import { bucketKeyOf, versionedNamePrefix } from "./downloadFiles.ts";
+import { Downloads, DownloadsUnavailable, type StoredFile } from "../Downloads.ts";
 
 /**
  * The R2 bucket that holds the desktop app's published files, and the
@@ -16,7 +16,8 @@ import { bucketKeyOf, versionedNamePrefix } from "./downloadFiles.ts";
  *   would leave the bucket and its files.
  * - No public access: no `r2.dev` address and no custom domain. The Worker
  *   is the only way in, read-only, through its binding.
- * - The lock keeps every versioned file (`mac/Zeke-…`) exactly as it was
+ * - The lock keeps every versioned file (`mac/Zeke-…`, the names that start
+ *   with `releaseFileNamePrefix` in `@zeke/shared`) exactly as it was
  *   first uploaded: while the rule exists, R2 refuses to overwrite or
  *   delete it, whoever signs the request, the upload token included. Only
  *   someone allowed to change the bucket's settings can remove the rule,
@@ -34,7 +35,7 @@ const declareReleasesBucket = Cloudflare.R2.Bucket("ReleasesBucket", {
     {
       id: "published-files-are-permanent",
       enabled: true,
-      prefix: bucketKeyOf(versionedNamePrefix),
+      prefix: macBucketKeyOf(releaseFileNamePrefix),
       condition: { type: "Indefinite" },
     },
   ],
@@ -66,51 +67,42 @@ const answerFailure = <A>(
     ),
   );
 
-/**
- * What R2's `get` answered, as a `StoredFileRead`. With `onlyIf`, R2 answers
- * the object without a body when a condition rules the body out.
- */
-const toStoredFileRead = (
-  object: Cloudflare.R2.ObjectBody | Cloudflare.R2.R2Object | null,
-): Effect.Effect<StoredFileRead> => {
-  if (object === null) {
-    return Effect.succeed({ outcome: "missing" });
-  }
-  if (!("body" in object)) {
-    return Effect.succeed({ outcome: "preconditionFailed", etag: object.httpEtag });
-  }
-  // The platform's own stream goes straight into the response, so the
-  // Worker streams the file without touching each chunk.
-  if (object.readable === undefined) {
-    return Effect.die("The R2 binding gave no native body stream.");
-  }
-  return Effect.succeed({
-    outcome: "found",
-    etag: object.httpEtag,
-    size: object.size,
-    body: object.readable,
-  });
-};
+/** What R2 knows of an object, as a `StoredFile`. */
+const storedFileOf = (object: Cloudflare.R2.R2Object): StoredFile => ({
+  etag: object.httpEtag,
+  size: object.size,
+});
 
 /** The `Downloads` service over the bucket, through the Worker's binding. */
 const downloadsFromBucket = (bucket: Cloudflare.R2.ReadBucketClient) =>
-  Downloads.of({
-    available: true,
-    sizeOf: (key) =>
-      answerFailure(bucket.head(key)).pipe(
-        Effect.map((object) => Option.map(Option.fromNullishOr(object), ({ size }) => size)),
-      ),
-    read: (key, { conditions, span }) =>
-      answerFailure(
-        bucket.get(key, { onlyIf: conditions, ...(span === undefined ? {} : { range: span }) }),
-      ).pipe(Effect.flatMap(toStoredFileRead)),
-    readText: (key) =>
-      answerFailure(bucket.get(key)).pipe(
-        Effect.flatMap((object) =>
-          object === null ? Effect.succeedNone : answerFailure(object.text()).pipe(Effect.asSome),
+  Downloads.of(
+    Option.some({
+      stat: (key) =>
+        answerFailure(bucket.head(key)).pipe(
+          Effect.map((object) => Option.map(Option.fromNullishOr(object), storedFileOf)),
         ),
-      ),
-  });
+      read: (key, span) =>
+        answerFailure(bucket.get(key, span === undefined ? {} : { range: span })).pipe(
+          Effect.flatMap((object) => {
+            if (object === null) {
+              return Effect.succeedNone;
+            }
+            // The platform's own stream goes straight into the response, so
+            // the Worker streams the file without touching each chunk.
+            if (object.readable === undefined) {
+              return Effect.die("The R2 binding gave no native body stream.");
+            }
+            return Effect.succeedSome({ ...storedFileOf(object), body: object.readable });
+          }),
+        ),
+      readText: (key) =>
+        answerFailure(bucket.get(key)).pipe(
+          Effect.flatMap((object) =>
+            object === null ? Effect.succeedNone : answerFailure(object.text()).pipe(Effect.asSome),
+          ),
+        ),
+    }),
+  );
 
 /**
  * Declares the bucket, binds it to the Worker and returns the `Downloads`

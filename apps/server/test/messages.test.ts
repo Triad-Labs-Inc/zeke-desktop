@@ -830,7 +830,7 @@ describe("the text of a message", () => {
                 Effect.provideService(Messages, messages),
                 Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
                 Effect.provideService(Rooms, rooms),
-                Effect.provideService(Downloads, Downloads.unavailable),
+                Effect.provideService(Downloads, Downloads.none),
                 Effect.provide(Logger.layer([collectLogs])),
               ),
             );

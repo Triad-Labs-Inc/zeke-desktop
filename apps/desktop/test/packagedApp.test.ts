@@ -83,8 +83,21 @@ describe("The packager settings", () => {
     }
   });
 
-  it("write the one update address into the app, for a provider that uploads nothing", () => {
-    expect(packagerConfig.publish).toEqual({ provider: "generic", url: macUpdateFeedUrl });
+  it("write the one update address into a release, for a provider that uploads nothing", () => {
+    expect(packagerConfigFor(releaseEnvironment).publish).toEqual({
+      provider: "generic",
+      url: macUpdateFeedUrl,
+    });
+  });
+
+  // An ad-hoc build could never install an update, so it never looks for one.
+  it("write no update address into any other build", () => {
+    expect(packagerConfigFor({}).publish).toBeNull();
+  });
+
+  // See `extendInfo` in `electron-builder.ts` and the top of `updateRules.ts`.
+  it("have Squirrel.Mac refuse to install a lower version", () => {
+    expect(macOf(packagerConfig).extendInfo).toEqual({ ElectronSquirrelPreventDowngrades: true });
   });
 
   // See `electronFuses` in `electron-builder.ts`.
@@ -118,13 +131,16 @@ describe("The packager settings", () => {
       expect(macOf(config)).toMatchObject({ hardenedRuntime: true, notarize: true });
       expect(config.dmg?.sign).toBe(true);
       expect(config.forceCodeSigning).toBe(true);
-      // Signing changes nothing else.
-      expect({ ...config, mac: {}, dmg: {}, forceCodeSigning: false }).toEqual({
-        ...packagerConfigFor({}),
+      // Signing changes nothing else but the update address.
+      const unsigned = packagerConfigFor({});
+      expect({ ...config, mac: {}, dmg: {}, forceCodeSigning: false, publish: null }).toEqual({
+        ...unsigned,
         mac: {},
         dmg: {},
         forceCodeSigning: false,
       });
+      const { identity: _identity, ...unsignedMac } = macOf(unsigned);
+      expect({ ...macOf(config), hardenedRuntime: false, notarize: false }).toEqual(unsignedMac);
     }
   });
 

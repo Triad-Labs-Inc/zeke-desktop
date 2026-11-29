@@ -54,7 +54,7 @@ describe("Updates", () => {
           assert.strictEqual(fake.checks, 3);
         }),
       (fake) => {
-        fake.check = Effect.succeed(undefined);
+        fake.check = Effect.undefined;
       },
     ),
   );
@@ -137,30 +137,35 @@ describe("Updates", () => {
     ),
   );
 
-  it.effect(
-    "counts a check or a download that never ends as failed, so later checks still run",
-    () =>
-      run(
+  it.effect("stops a check or a download that never ends, so later checks still run", () =>
+    Effect.gen(function* () {
+      let interrupted = 0;
+      const stuck = Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => interrupted++)));
+      yield* run(
         (updates, fake) =>
           Effect.gen(function* () {
             yield* passFirstCheck;
             yield* TestClock.adjust(stepTimeouts.check);
             yield* settle;
             assert.strictEqual((yield* updates.view).status, "idle");
+            assert.strictEqual(interrupted, 1);
 
             fake.check = Effect.succeed(newerRelease);
-            fake.download = Effect.never;
+            fake.download = stuck;
             yield* passInterval;
             assert.strictEqual((yield* updates.view).status, "downloading");
             yield* TestClock.adjust(stepTimeouts.download);
             yield* settle;
             assert.strictEqual((yield* updates.view).status, "idle");
             assert.isNull((yield* updates.view).notice);
+            // The updater was told to stop each time, not left working.
+            assert.strictEqual(interrupted, 2);
           }),
         (fake) => {
-          fake.check = Effect.never;
+          fake.check = stuck;
         },
-      ),
+      );
+    }),
   );
 
   it.effect("waits quietly after a failed download", () =>
@@ -251,6 +256,9 @@ describe("Updates", () => {
         assert.strictEqual(fake.installs, 1);
         assert.strictEqual((yield* updates.view).status, "restarting");
         assert.strictEqual((yield* updates.view).newVersion, "0.2.0");
+        // It asked the feed once more, and downloaded nothing again.
+        assert.strictEqual(fake.checks, 2);
+        assert.strictEqual(fake.downloads, 1);
         // Asking again does not hand it over twice.
         yield* updates.installUpdate;
         yield* settle;
@@ -283,15 +291,98 @@ describe("Updates", () => {
     ),
   );
 
-  it.effect("counts an install that never finishes as failed", () =>
-    run((updates) =>
+  it.effect("shows restarting until Squirrel.Mac answers, however late", () =>
+    run(
+      (updates) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          yield* updates.installUpdate;
+          yield* settle;
+          yield* TestClock.adjust(Duration.minutes(30));
+          yield* settle;
+          assert.strictEqual((yield* updates.view).status, "restarting");
+          assert.isNull((yield* updates.view).notice);
+          yield* TestClock.adjust(Duration.minutes(30));
+          yield* settle;
+          assert.strictEqual((yield* updates.view).notice, notices.installFailed);
+        }),
+      (fake) => {
+        fake.install = Effect.sleep(Duration.hours(1)).pipe(Effect.andThen(updaterFailed));
+      },
+    ),
+  );
+
+  it.effect("drops a ready update the feed no longer announces, instead of installing it", () =>
+    run((updates, fake) =>
       Effect.gen(function* () {
         yield* passFirstCheck;
+        // The release was withdrawn: the feed names the running version again.
+        fake.check = Effect.undefined;
         yield* updates.installUpdate;
         yield* settle;
-        yield* TestClock.adjust(stepTimeouts.install);
+        assert.strictEqual(fake.installs, 0);
+        assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+        assert.deepStrictEqual(yield* updates.view, {
+          _tag: "UpdatesView",
+          status: "idle",
+          runningVersion,
+          newVersion: null,
+          notice: notices.withdrawn,
+        });
+      }),
+    ),
+  );
+
+  it.effect("drops a ready update for the newer one the feed announces now", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        const newer = Deferred.makeUnsafe<void>();
+        fake.check = Effect.succeed({ version: "0.3.0", fileUrls: ["Zeke-0.3.0-arm64-mac.zip"] });
+        fake.download = Deferred.await(newer).pipe(Effect.as(downloadedFile));
+        fake.archive = Effect.succeed(archiveOf("0.3.0"));
+        yield* updates.installUpdate;
         yield* settle;
-        assert.strictEqual((yield* updates.view).notice, notices.installFailed);
+        assert.strictEqual(fake.installs, 0);
+        assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+        assert.deepStrictEqual(
+          [(yield* updates.view).status, (yield* updates.view).newVersion],
+          ["downloading", "0.3.0"],
+        );
+        assert.strictEqual((yield* updates.view).notice, notices.withdrawn);
+        yield* Deferred.succeed(newer, undefined);
+        yield* settle;
+        assert.deepStrictEqual(
+          [(yield* updates.view).status, (yield* updates.view).newVersion],
+          ["ready", "0.3.0"],
+        );
+        assert.isNull((yield* updates.view).notice);
+        assert.strictEqual(fake.installs, 0);
+      }),
+    ),
+  );
+
+  it.effect("keeps a ready update, uninstalled, when the feed cannot confirm it", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        fake.check = updaterFailed;
+        yield* updates.installUpdate;
+        yield* settle;
+        assert.strictEqual(fake.installs, 0);
+        assert.deepStrictEqual(fake.discarded, []);
+        assert.deepStrictEqual(yield* updates.view, {
+          _tag: "UpdatesView",
+          status: "ready",
+          runningVersion,
+          newVersion: "0.2.0",
+          notice: notices.notConfirmed,
+        });
+        // Once the feed answers again, the person can restart.
+        fake.check = Effect.succeed(newerRelease);
+        yield* updates.installUpdate;
+        yield* settle;
+        assert.strictEqual(fake.installs, 1);
       }),
     ),
   );
@@ -306,7 +397,7 @@ describe("Check for Updates… in the menu", () => {
           assert.deepStrictEqual(fake.answers, [{ kind: "up-to-date", runningVersion }]);
         }),
       (fake) => {
-        fake.check = Effect.succeed(undefined);
+        fake.check = Effect.undefined;
       },
     ),
   );
@@ -337,7 +428,7 @@ describe("Check for Updates… in the menu", () => {
     ),
   );
 
-  it.effect("offers to restart when one is ready, and restarts only if the person chooses", () =>
+  it.effect("asks the feed again when one is ready, and restarts only if the person chooses", () =>
     run((updates, fake) =>
       Effect.gen(function* () {
         yield* passFirstCheck;
@@ -345,12 +436,44 @@ describe("Check for Updates… in the menu", () => {
         yield* settle;
         assert.deepStrictEqual(fake.answers, [{ kind: "ready", version: "0.2.0" }]);
         assert.strictEqual(fake.installs, 0);
-        assert.strictEqual(fake.checks, 1);
+        assert.strictEqual(fake.checks, 2);
+        assert.strictEqual(fake.downloads, 1);
+        assert.strictEqual((yield* updates.view).status, "ready");
 
         fake.restartFromPrompt = true;
         yield* updates.checkFromMenu;
         yield* settle;
         assert.strictEqual(fake.installs, 1);
+      }),
+    ),
+  );
+
+  it.effect("says it is up to date when the feed no longer announces the one ready", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        fake.check = Effect.undefined;
+        fake.restartFromPrompt = true;
+        yield* updates.checkFromMenu;
+        yield* settle;
+        assert.deepStrictEqual(fake.answers, [{ kind: "up-to-date", runningVersion }]);
+        assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+        assert.strictEqual((yield* updates.view).status, "idle");
+        assert.strictEqual(fake.installs, 0);
+      }),
+    ),
+  );
+
+  it.effect("says it could not check, and keeps the one ready, when the feed is unreachable", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        fake.check = updaterFailed;
+        yield* updates.checkFromMenu;
+        yield* settle;
+        assert.deepStrictEqual(fake.answers, [{ kind: "failed" }]);
+        assert.deepStrictEqual(fake.discarded, []);
+        assert.strictEqual((yield* updates.view).status, "ready");
       }),
     ),
   );

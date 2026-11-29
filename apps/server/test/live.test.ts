@@ -694,7 +694,7 @@ const fetchWithRooms = (
       Effect.provideService(Messages, team.messages),
       Effect.provideService(RoutingNotes, routingNotes),
       Effect.provideService(Rooms, rooms),
-      Effect.provideService(Downloads, Downloads.unavailable),
+      Effect.provideService(Downloads, Downloads.none),
       Effect.provide(Logger.layer([collectLogs])),
     ),
   );

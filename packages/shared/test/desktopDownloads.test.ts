@@ -1,5 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
-import { macChips, macReleaseFiles, macUpdateFeedFile, macUpdateFeedUrl } from "../src/index.ts";
+import {
+  isReleaseVersion,
+  macBucketKeyOf,
+  macChips,
+  macFileOf,
+  macReleaseFiles,
+  macUpdateFeedFile,
+  macUpdateFeedUrl,
+  macVersionFiles,
+  releaseFileNamePrefix,
+} from "../src/index.ts";
 
 describe("macUpdateFeedUrl", () => {
   it("is the address every installed app asks for updates, which must never change", () => {
@@ -19,5 +29,86 @@ describe("macReleaseFiles", () => {
     assert.strictEqual(macReleaseFiles.diskImage("1.2.3", "arm64"), "Zeke-1.2.3-arm64.dmg");
     assert.strictEqual(macReleaseFiles.updateArchive("1.2.3", "x64"), "Zeke-1.2.3-x64-mac.zip");
     assert.strictEqual(macReleaseFiles.feedCopy("1.2.3"), "Zeke-1.2.3-mac.yml");
+  });
+});
+
+describe("isReleaseVersion", () => {
+  it("accepts plain X.Y.Z only", () => {
+    for (const version of ["0.0.1", "1.2.3", "10.20.30"]) {
+      assert.isTrue(isReleaseVersion(version), version);
+    }
+    for (const version of [
+      "",
+      "1.2",
+      "01.2.3",
+      "1.2.3-beta.1",
+      "1.2.3+build",
+      "v1.2.3",
+      "1.2.3 ",
+    ]) {
+      assert.isFalse(isReleaseVersion(version), version);
+    }
+  });
+});
+
+describe("macVersionFiles", () => {
+  it("lists both DMGs, both update archives and the feed's copy, under the locked prefix", () => {
+    assert.deepStrictEqual(macVersionFiles("1.2.0"), [
+      { name: "Zeke-1.2.0-arm64.dmg", kind: "diskImage", chip: "arm64" },
+      { name: "Zeke-1.2.0-x64.dmg", kind: "diskImage", chip: "x64" },
+      { name: "Zeke-1.2.0-arm64-mac.zip", kind: "updateArchive", chip: "arm64" },
+      { name: "Zeke-1.2.0-x64-mac.zip", kind: "updateArchive", chip: "x64" },
+      { name: "Zeke-1.2.0-mac.yml", kind: "feedCopy" },
+    ]);
+    for (const { name } of macVersionFiles("1.2.0")) {
+      assert.isTrue(name.startsWith(releaseFileNamePrefix), name);
+    }
+    assert.isFalse(macUpdateFeedFile.startsWith(releaseFileNamePrefix));
+  });
+});
+
+describe("macFileOf", () => {
+  it("knows the feed and every file of a release version", () => {
+    assert.deepStrictEqual(macFileOf(macUpdateFeedFile), { name: macUpdateFeedFile, kind: "feed" });
+    for (const version of ["1.2.3", "0.0.1", "10.20.30"]) {
+      for (const file of macVersionFiles(version)) {
+        assert.deepStrictEqual(macFileOf(file.name), file);
+      }
+    }
+  });
+
+  it("knows no other name", () => {
+    for (const name of [
+      "",
+      "Zeke-.dmg",
+      "Zeke--arm64.dmg",
+      "Zeke-1.2-arm64.dmg",
+      "Zeke-01.2.3-arm64.dmg",
+      "Zeke-1.0.0-beta.1-arm64.dmg",
+      "Zeke-1.2.3+build.1-arm64.dmg",
+      "Zeke-1.2.3-ppc.dmg",
+      "Zeke-1.2.3-arm64.DMG",
+      "zeke-1.2.3-arm64.dmg",
+      "Zeke-1.2.3-arm64.dmg.part",
+      "Zeke-1.2.3-arm64.zip",
+      "Zeke-1.2.3-arm64.yml",
+      "Zeke-1.2.3-mac.zip",
+      "latest-mac.yml.bak",
+      "latest.yml",
+      "../latest-mac.yml",
+      "..%2Flatest-mac.yml",
+      "Zeke-%2E%2E-arm64.dmg",
+      "Zeke-1.2.3/../x-arm64.dmg",
+      "Zeke-1.2.3\\..\\x-arm64.dmg",
+      "Zeke-1.2.3 -arm64.dmg",
+    ]) {
+      assert.isUndefined(macFileOf(name), name);
+    }
+  });
+});
+
+describe("macBucketKeyOf", () => {
+  it("puts every Mac file under mac/", () => {
+    assert.strictEqual(macBucketKeyOf("Zeke-1.2.3-mac.yml"), "mac/Zeke-1.2.3-mac.yml");
   });
 });

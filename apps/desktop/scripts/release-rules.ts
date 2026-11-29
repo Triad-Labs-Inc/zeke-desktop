@@ -1,36 +1,37 @@
 /**
  * The rules of a desktop release, as pure functions: which tag and version
- * may be released, which files a release uploads and in what order, and
- * the update feed it publishes. The release workflows' scripts
- * (`release-check.ts`, `release-feed.ts`) do the reading and writing
- * around them; `test/releaseRules.test.ts` tests them. See
+ * may be released, what the public server's answers say is published,
+ * which files a release uploads, and the update feed it publishes. The
+ * files and their kinds are the catalogue in `@zeke/shared/desktopDownloads`.
+ * The release workflows' scripts (`release-check.ts`, `release-feed.ts`,
+ * `release-public.ts`) do the reading and writing around them;
+ * `test/releaseRules.test.ts` tests them. See
  * `.github/workflows/release.yml`.
  *
  * Every refusal is a `ReleaseRefused` whose message is a sentence for the
  * person who started the release.
  */
 import {
-  macChips,
+  downloadPagePath,
+  isReleaseVersion,
+  macBucketKeyOf,
+  type MacFile,
+  macFileKinds,
   macReleaseFiles,
   macUpdateFeedFile,
   macUpdateFeedUrl,
+  macVersionFiles,
 } from "@zeke/shared/desktopDownloads";
+import { productionServerOrigin } from "@zeke/shared/serverOrigins";
 import { Option, Schema } from "effect";
 import semver from "semver";
 import { parse, stringify } from "yaml";
 
 export class ReleaseRefused extends Error {}
 
-/**
- * A released version: plain `X.Y.Z`. The server would serve a pre-release
- * too, but electron-updater offers a pre-release only to an app that runs
- * one, so a release never has a suffix.
- */
-const plainVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
-
-/** Refuses a version that is not plain `X.Y.Z`; `source` says where it came from. */
-export const checkPlainVersion = (version: string, source: string) => {
-  if (!plainVersion.test(version)) {
+/** Refuses a version that is not plain `X.Y.Z` (`isReleaseVersion`); `source` says where it came from. */
+export const checkReleaseVersion = (version: string, source: string) => {
+  if (!isReleaseVersion(version)) {
     throw new ReleaseRefused(
       `${source}, ${version}, is not a plain X.Y.Z version: a release has no pre-release or build suffix.`,
     );
@@ -39,7 +40,7 @@ export const checkPlainVersion = (version: string, source: string) => {
 
 /** The version a tag releases, or a refusal: the tag must be `v` + `version` in `package.json`. */
 export const versionOfTag = (tag: string, packageVersion: string): string => {
-  checkPlainVersion(packageVersion, "The version in apps/desktop/package.json");
+  checkReleaseVersion(packageVersion, "The version in apps/desktop/package.json");
   if (tag !== `v${packageVersion}`) {
     throw new ReleaseRefused(
       `The tag ${tag} does not match apps/desktop/package.json, whose version is ${packageVersion}: tag the commit v${packageVersion}.`,
@@ -62,18 +63,50 @@ export const checkHigherThanPublished = (version: string, published: string | un
   }
 };
 
-/** Every file a version publishes under its own name, as `macReleaseFiles` names them. */
-export const releaseFileNames = (version: string): ReadonlyArray<string> => [
-  ...macChips.map((chip) => macReleaseFiles.diskImage(version, chip)),
-  ...macChips.map((chip) => macReleaseFiles.updateArchive(version, chip)),
-  macReleaseFiles.feedCopy(version),
-];
-
 /** The public address of a published file: the server serves the bucket's `mac/` folder there. */
 export const publicUrlOf = (name: string) => `${macUpdateFeedUrl}/${name}`;
 
 /** The public address of the feed every installed app reads. */
 export const publicFeedUrl = publicUrlOf(macUpdateFeedFile);
+
+/**
+ * The public address of the download page. The server serves it exactly
+ * where it has the releases bucket, so it tells a server with nothing
+ * published from one without the download routes.
+ */
+export const publicDownloadPageUrl = `${productionServerOrigin}${downloadPagePath}`;
+
+/**
+ * The version the public feed names, from what the server answered, or
+ * `undefined` when nothing is published yet. A missing feed means that only
+ * where the download page answers 200 (`downloadPageStatus`, asked only
+ * when the feed answered 404): a deployment without the download routes,
+ * or another stage, answers 404 to both.
+ */
+export const publishedVersionFrom = (
+  feed: { readonly status: number; readonly text: string },
+  downloadPageStatus: number | undefined,
+): string | undefined => {
+  if (feed.status === 200) {
+    return readFeed(feed.text, publicFeedUrl).version;
+  }
+  if (feed.status !== 404) {
+    throw new ReleaseRefused(
+      `${publicFeedUrl} answered ${feed.status}, so the published version is unknown.`,
+    );
+  }
+  if (downloadPageStatus === 200) {
+    return undefined;
+  }
+  if (downloadPageStatus === 404) {
+    throw new ReleaseRefused(
+      `${publicDownloadPageUrl} answered 404: production's download routes are not deployed, so nothing can be published. Deploy production first.`,
+    );
+  }
+  throw new ReleaseRefused(
+    `${publicFeedUrl} answered 404 and ${publicDownloadPageUrl} answered ${String(downloadPageStatus)}, so the published version is unknown.`,
+  );
+};
 
 /** One file of an update feed, with the fields electron-updater reads from it. */
 const FeedFile = Schema.Struct({
@@ -90,6 +123,10 @@ const UpdateFeed = Schema.Struct({
 
 export type FeedFile = typeof FeedFile.Type;
 export type UpdateFeed = typeof UpdateFeed.Type;
+
+/** The update archives of a version: the files a feed lists. */
+const updateArchivesOf = (version: string) =>
+  macVersionFiles(version).filter((file) => file.kind === "updateArchive");
 
 /**
  * The top-level fields an update feed may have. `path` and `sha512` repeat
@@ -142,8 +179,7 @@ export interface FileDigest {
  * and stapling a DMG after the build changes its bytes, and an installed
  * app updates only from a zip, so the published feed lists the two zips
  * alone. Each zip's hash and size must be what was measured on disk, and
- * every file electron-builder lists must have a name `macReleaseFiles`
- * gives this version.
+ * every file electron-builder lists must be one of this version's files.
  */
 export const publishedFeedOf = (
   builderFeed: UpdateFeed,
@@ -155,7 +191,7 @@ export const publishedFeedOf = (
       `electron-builder's feed names version ${builderFeed.version}, not ${version}.`,
     );
   }
-  const expectedNames = new Set(releaseFileNames(version));
+  const expectedNames = new Set(macVersionFiles(version).map((file) => file.name));
   for (const file of builderFeed.files) {
     if (!expectedNames.has(file.url)) {
       throw new ReleaseRefused(
@@ -163,8 +199,7 @@ export const publishedFeedOf = (
       );
     }
   }
-  const archives = macChips.map((chip): FeedFile => {
-    const name = macReleaseFiles.updateArchive(version, chip);
+  const archives = updateArchivesOf(version).map(({ name }): FeedFile => {
     const listed = builderFeed.files.find((file) => file.url === name);
     if (listed === undefined) {
       throw new ReleaseRefused(`electron-builder's feed does not list ${name}.`);
@@ -194,7 +229,9 @@ export const feedText = (feed: UpdateFeed) => stringify(feed, { version: "1.1" }
  * version and its two update archives, nothing else.
  */
 const checkFeedOfVersion = (feed: UpdateFeed, version: string, source: string) => {
-  const expected = macChips.map((chip) => macReleaseFiles.updateArchive(version, chip)).toSorted();
+  const expected = updateArchivesOf(version)
+    .map((file) => file.name)
+    .toSorted();
   const listed = feed.files.map((file) => file.url).toSorted();
   if (feed.version !== version || listed.join("\n") !== expected.join("\n")) {
     throw new ReleaseRefused(
@@ -204,56 +241,31 @@ const checkFeedOfVersion = (feed: UpdateFeed, version: string, source: string) =
 };
 
 /**
- * One object a release writes to the bucket. `new` objects are written
- * only if absent; `replace` overwrites (only the feed every app reads).
- * `publicUrl` is where it is read back from to check what was published.
+ * One object a release or a withdrawal writes to the bucket, and
+ * `publicUrl`, where it is read back from to check what was published.
+ * Whether it is written only if absent or replaces is the shell script's
+ * choice: every file of a version only if absent, the feed replaced.
  */
 export interface Upload {
-  readonly mode: "new" | "replace";
   readonly key: string;
   readonly file: string;
   readonly contentType: string;
   readonly publicUrl: string;
 }
 
-/**
- * The bucket's key of a published file. The server reads `mac/<name>`
- * (`bucketKeyOf` in apps/server/src/downloads/downloadFiles.ts).
- */
-const bucketKeyOf = (name: string) => `mac/${name}`;
-
-/**
- * The types the bucket stores. The server answers with its own types
- * (`downloadFiles.ts`); these keep the objects right when read otherwise.
- */
-const contentTypes = {
-  diskImage: "application/x-apple-diskimage",
-  updateArchive: "application/zip",
-  feed: "text/yaml; charset=utf-8",
-};
-
-/** The upload that puts `feedFile` in place as the feed every installed app reads. */
-const feedUpload = (feedFile: string): Upload => ({
-  mode: "replace",
-  key: bucketKeyOf(macUpdateFeedFile),
-  file: feedFile,
-  contentType: contentTypes.feed,
-  publicUrl: publicFeedUrl,
-});
-
-/** The upload of a versioned file, written only if absent. */
-const newFileUpload = (name: string, file: string, contentType: string): Upload => ({
-  mode: "new",
-  key: bucketKeyOf(name),
+const uploadOf = ({ name, kind }: MacFile, file: string): Upload => ({
+  key: macBucketKeyOf(name),
   file,
-  contentType,
+  contentType: macFileKinds[kind].contentType,
   publicUrl: publicUrlOf(name),
 });
 
+/** The upload that puts `feedFile` in place as the feed every installed app reads. */
+export const feedUpload = (feedFile: string): Upload =>
+  uploadOf({ name: macUpdateFeedFile, kind: "feed" }, feedFile);
+
 /** A DMG or an update archive of a release, and where the build wrote it. */
-export interface ReleaseBinary {
-  readonly kind: "diskImage" | "updateArchive";
-  readonly name: string;
+export interface ReleaseBinary extends MacFile {
   readonly file: string;
 }
 
@@ -262,35 +274,30 @@ export const releaseBinaries = (
   version: string,
   distFolder: string,
 ): ReadonlyArray<ReleaseBinary> =>
-  (["diskImage", "updateArchive"] as const).flatMap((kind) =>
-    macChips.map((chip) => {
-      const name = macReleaseFiles[kind](version, chip);
-      return { kind, name, file: `${distFolder}/${name}` };
-    }),
-  );
+  macVersionFiles(version)
+    .filter((file) => file.kind !== "feedCopy")
+    .map((file) => ({ ...file, file: `${distFolder}/${file.name}` }));
 
 /**
- * What a release uploads, in order. Every versioned file comes first and
- * is written only if absent; the feed that every installed app reads comes
- * last, so a run that stops halfway leaves installed apps offered the
- * previous version, never a version whose files are missing.
+ * The files of version `version` a release uploads, each written only if
+ * absent: the DMGs and update archives from `distFolder`, and
+ * `publishedFeedFile` as the version's copy of the feed. The feed every
+ * installed app reads is {@link feedUpload}, replaced only once all of
+ * these are uploaded and read back.
  */
-export const releaseUploads = (
+export const versionUploads = (
   version: string,
   distFolder: string,
   publishedFeedFile: string,
-): ReadonlyArray<Upload> => [
-  ...releaseBinaries(version, distFolder).map(({ kind, name, file }) =>
-    newFileUpload(name, file, contentTypes[kind]),
-  ),
-  newFileUpload(macReleaseFiles.feedCopy(version), publishedFeedFile, contentTypes.feed),
-  feedUpload(publishedFeedFile),
-];
+): ReadonlyArray<Upload> =>
+  macVersionFiles(version).map((file) =>
+    uploadOf(file, file.kind === "feedCopy" ? publishedFeedFile : `${distFolder}/${file.name}`),
+  );
 
 /** The bucket's key of version `version`'s copy of the feed, which a withdrawal puts back. */
 export const feedCopyKeyOf = (version: string) => {
-  checkPlainVersion(version, "The version to go back to");
-  return bucketKeyOf(macReleaseFiles.feedCopy(version));
+  checkReleaseVersion(version, "The version to go back to");
+  return macBucketKeyOf(macReleaseFiles.feedCopy(version));
 };
 
 /**
@@ -300,25 +307,23 @@ export const feedCopyKeyOf = (version: string) => {
  * one the public feed names now: a withdrawal goes back, and putting a
  * higher version's feed back would offer a release that was withdrawn.
  */
-export const withdrawalUploads = (
+export const withdrawalUpload = (
   version: string,
   copy: UpdateFeed,
   copyFile: string,
   current: UpdateFeed,
-): ReadonlyArray<Upload> => {
+): Upload => {
   checkFeedOfVersion(copy, version, `The bucket's ${macReleaseFiles.feedCopy(version)}`);
   if (!semver.lt(version, current.version)) {
     throw new ReleaseRefused(
       `Version ${version} is not lower than ${current.version}, the version the public feed names now: a withdrawal goes back to an earlier version.`,
     );
   }
-  return [feedUpload(copyFile)];
+  return feedUpload(copyFile);
 };
 
 /** Uploads as lines of tab-separated fields, for the shell scripts that run them. */
 export const uploadLines = (uploads: ReadonlyArray<Upload>) =>
   uploads
-    .map(({ mode, key, file, contentType, publicUrl }) =>
-      [mode, key, file, contentType, publicUrl].join("\t"),
-    )
+    .map(({ key, file, contentType, publicUrl }) => [key, file, contentType, publicUrl].join("\t"))
     .join("\n");

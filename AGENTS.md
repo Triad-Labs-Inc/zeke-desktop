@@ -1291,10 +1291,13 @@ The traps:
   that address for those names; an app that asks elsewhere never updates
   again and must be reinstalled by hand.
 - An update is accepted only by the rules at the top of
-  `src/main/updates/updateRules.ts` (strictly newer, files only under the
-  feed address, an archive holding exactly Zeke of the announced version
-  and bundle id), and then by Squirrel.Mac's signature check. Keep every
-  one: the bucket is not trusted.
+  `src/main/updates/updateRules.ts` (strictly newer plain `X.Y.Z`, files
+  and requests only under the feed address, an archive holding exactly
+  Zeke of the announced version and bundle id with no two entries that
+  collide on a case-insensitive disk, and still announced at Restart), and
+  then by Squirrel.Mac's signature and downgrade checks
+  (`ElectronSquirrelPreventDowngrades` in `electron-builder.ts`). Keep
+  every one: the bucket is not trusted.
 - Never set the updater's `channel` (it turns on `allowDowngrade`), and
   never turn on `autoDownload` or `autoInstallOnAppQuit`: nothing downloads
   or installs unless `Updates.ts` asks, and nothing restarts unless the
@@ -1306,16 +1309,20 @@ The traps:
   sentences.
 - The bucket's lock refuses to replace a published file, so a version
   number whose files were ever uploaded (a failed or withdrawn release
-  too) is spent. The release uploads each new file only if absent and the
-  feed last (`releaseUploads` in `scripts/release-rules.ts`), so a run
-  that stops halfway still offers the previous version. Keep that order.
+  too) is spent. The release uploads each new file only if absent, reads
+  each back, checks again that its version is higher than the published
+  one, and replaces the feed last (`scripts/release-upload.sh`), so a run
+  that stops halfway still offers the previous version and a re-run of an
+  old run never moves the feed back. Keep that order.
 - The Release workflow runs only on a `v*` tag, and its secrets live only
   in the GitHub `release` environment, each in the `env` of the one step
   that uses it; never hoist one to the job.
 - Installed apps accept only an update signed by the same Developer ID
   team with the same bundle id. A renewed certificate of the same team is
   fine; moving to another team strands every installed app.
-- Local builds are signed ad hoc and can never install an update.
+- Local builds are signed ad hoc and can never install an update, so they
+  get no update address (`publish: null`, no `app-update.yml`) and never
+  look for one (`updatesItself`).
 
 ### Guests
 

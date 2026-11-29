@@ -33,7 +33,7 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
       Effect.provideService(Messages, Messages.unavailable),
       Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
       Effect.provideService(Rooms, Rooms.unavailable),
-      Effect.provideService(Downloads, Downloads.unavailable),
+      Effect.provideService(Downloads, Downloads.none),
     ),
   );
 

@@ -87,9 +87,14 @@ export const packagerConfigFor = (env: NodeJS.ProcessEnv): Configuration => {
       // The zip's name (`macReleaseFiles.updateArchive`). `${arch}` is
       // written out: electron-builder's default leaves it out for one chip,
       // and electron-updater picks the Apple silicon zip by "arm64" in its
-      // name.
+      // name. `test/packagedApp.test.ts` pins both names to the contract.
       artifactName: "${productName}-${version}-${arch}-mac.${ext}",
       category: "public.app-category.productivity",
+      // Squirrel.Mac refuses to install an app whose
+      // `CFBundleShortVersionString` (here `version`, plain `X.Y.Z`) is
+      // lower than the running one's. It checks the bundle it extracted,
+      // the very one it installs; see the top of `updateRules.ts`.
+      extendInfo: { ElectronSquirrelPreventDowngrades: true },
       // A release is signed with the Developer ID Application certificate
       // electron-builder finds from `CSC_LINK` or `CSC_NAME`, with the
       // hardened runtime, then notarised with notarytool and stapled
@@ -103,7 +108,7 @@ export const packagerConfigFor = (env: NodeJS.ProcessEnv): Configuration => {
       // an ad-hoc signature, as electron-builder's docs advise: its library
       // validation would refuse Electron's frameworks. Such a build can
       // never install an update: Squirrel.Mac accepts only an update signed
-      // like the running app.
+      // like the running app. So it gets no update address (`publish`).
       ...(release ? {} : { identity: "-" }),
       hardenedRuntime: release,
       notarize: release,
@@ -119,12 +124,14 @@ export const packagerConfigFor = (env: NodeJS.ProcessEnv): Configuration => {
       artifactName: "${productName}-${version}-${arch}.${ext}",
       sign: release,
     },
-    // electron-builder writes this address into the app
+    // For a release, electron-builder writes this address into the app
     // (`Resources/app-update.yml`) and writes the feed, `latest-mac.yml`,
     // beside the zips. A generic server is never uploaded to, and the
     // `dist` scripts pass `--publish never` besides; the release job
-    // uploads the files.
-    publish: { provider: "generic", url: macUpdateFeedUrl },
+    // uploads the files. Any other build gets `null`, so neither file is
+    // written and the app never looks for updates (`updatesItself`); left
+    // unset, electron-builder would guess a provider from the environment.
+    publish: release ? { provider: "generic", url: macUpdateFeedUrl } : null,
   };
 };
 

@@ -1,10 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
+import { macChips, macReleaseFiles } from "@zeke/shared/desktopDownloads";
 import { Effect, Result } from "effect";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import packageJson from "../package.json" with { type: "json" };
+import { installedAppName } from "../src/main/appIdentity.ts";
 import { readArchive } from "../src/main/updates/updateArchive.ts";
+import { holdsOnlyTheApp } from "../src/main/updates/updateRules.ts";
 
 /** The tools macOS ships, which the updater uses; a Linux runner may lack `zip`. */
 const hasZipTools = existsSync("/usr/bin/zip") && existsSync("/usr/bin/unzip");
@@ -50,6 +54,29 @@ describe.skipIf(!hasZipTools)("readArchive", () => {
         assert.isTrue(Result.isFailure(yield* Effect.result(readArchive(missing, "Zeke"))));
       } finally {
         rmSync(folder, { recursive: true, force: true });
+      }
+    }),
+  );
+});
+
+/** The update zips `pnpm --filter @zeke/desktop dist` built, when it was run here. */
+const builtArchives = macChips
+  .map((chip) =>
+    path.join(
+      import.meta.dirname,
+      "..",
+      "dist",
+      macReleaseFiles.updateArchive(packageJson.version, chip),
+    ),
+  )
+  .filter((file) => existsSync(file));
+
+describe.skipIf(!hasZipTools || builtArchives.length === 0)("A built update zip", () => {
+  it.effect("holds only the app, by the rules an installed app applies", () =>
+    Effect.gen(function* () {
+      for (const file of builtArchives) {
+        const { entries } = yield* readArchive(file, installedAppName);
+        assert.isTrue(holdsOnlyTheApp(entries, installedAppName), path.basename(file));
       }
     }),
   );

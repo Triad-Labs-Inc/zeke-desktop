@@ -1,8 +1,8 @@
 name: Packaged app
 
 # Builds the unsigned macOS DMGs and checks the packaged app; see
-# docs/operations/packaged-app.md. Started by hand only: GitHub bills a
-# macOS runner's minutes at a multiple of a Linux runner's.
+# docs/operations/packaged-app.md. Started by hand only: a minute of a
+# macOS runner costs about ten times a Linux runner's.
 on:
   workflow_dispatch:
 

@@ -9,30 +9,41 @@
  *   node release-feed.ts binaries <version> <dist folder>
  *     Prints each DMG and update archive as its kind and its file,
  *     tab-separated, one per line.
- *   node release-feed.ts uploads <version> <dist folder> <published feed>
- *     Prints what a release uploads, in order (see `uploadLines`).
+ *   node release-feed.ts version-uploads <version> <dist folder> <published feed>
+ *     Prints the files of the version a release uploads, each only if
+ *     absent (see `uploadLines`).
+ *   node release-feed.ts feed-upload <published feed>
+ *     Prints the upload that replaces the feed every installed app reads.
+ *   node release-feed.ts check-higher <version>
+ *     Refuses unless the version is higher than the one the public feed
+ *     names now; run right before the feed is replaced.
  *   node release-feed.ts withdrawal-sources <version>
  *     Prints, tab-separated, the bucket key of that version's copy of the
  *     feed and the public address of the feed apps read now.
  *   node release-feed.ts withdrawal <version> <copy of its feed> <current public feed>
- *     Prints what a withdrawal to that version uploads, after checking it.
+ *     Prints the feed upload a withdrawal to that version makes, after
+ *     checking it.
  *
  * Exits 1 with a sentence when a rule refuses, and 2 on wrong arguments.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { publishedVersion } from "./release-public.ts";
 import {
+  checkHigherThanPublished,
+  checkReleaseVersion,
   feedCopyKeyOf,
   feedText,
+  feedUpload,
   type FileDigest,
   publicFeedUrl,
   publishedFeedOf,
   readFeed,
   ReleaseRefused,
   releaseBinaries,
-  releaseUploads,
   uploadLines,
-  withdrawalUploads,
+  versionUploads,
+  withdrawalUpload,
 } from "./release-rules.ts";
 
 /** A file's SHA-512 in base64, as electron-builder writes it, and its size. */
@@ -58,7 +69,7 @@ const write = (builderFeedFile: string, distFolder: string, version: string, out
 /** A command: the names of its arguments, all required, and what it does with them. */
 interface Command {
   readonly parameters: ReadonlyArray<string>;
-  readonly run: (args: ReadonlyArray<string>) => void;
+  readonly run: (args: ReadonlyArray<string>) => void | Promise<void>;
 }
 
 const commands: Record<string, Command> = {
@@ -75,10 +86,27 @@ const commands: Record<string, Command> = {
       }
     },
   },
-  uploads: {
+  "version-uploads": {
     parameters: ["version", "dist folder", "published feed"],
     run: ([version = "", distFolder = "", feedFile = ""]) => {
-      console.log(uploadLines(releaseUploads(version, distFolder, feedFile)));
+      console.log(uploadLines(versionUploads(version, distFolder, feedFile)));
+    },
+  },
+  "feed-upload": {
+    parameters: ["published feed"],
+    run: ([feedFile = ""]) => {
+      console.log(uploadLines([feedUpload(feedFile)]));
+    },
+  },
+  "check-higher": {
+    parameters: ["version"],
+    run: async ([version = ""]) => {
+      checkReleaseVersion(version, "The version to publish");
+      const published = await publishedVersion();
+      checkHigherThanPublished(version, published);
+      console.log(
+        `ok: ${version} is higher than the published version (${published ?? "none yet"})`,
+      );
     },
   },
   "withdrawal-sources": {
@@ -90,13 +118,13 @@ const commands: Record<string, Command> = {
   withdrawal: {
     parameters: ["version", "copy of its feed", "current public feed"],
     run: ([version = "", copyFile = "", currentFeedFile = ""]) => {
-      const uploads = withdrawalUploads(
+      const upload = withdrawalUpload(
         version,
         readFeedFile(copyFile),
         copyFile,
         readFeedFile(currentFeedFile),
       );
-      console.log(uploadLines(uploads));
+      console.log(uploadLines([upload]));
     },
   },
 };
@@ -112,7 +140,7 @@ if (command === undefined || args.length !== command.parameters.length || args.i
   process.exit(2);
 }
 try {
-  command.run(args);
+  await command.run(args);
 } catch (error) {
   if (!(error instanceof ReleaseRefused)) throw error;
   console.error(`::error::${error.message}`);

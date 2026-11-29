@@ -299,12 +299,20 @@ export { type RefusalTag, refusalStatuses } from "./refusalStatuses.ts";
 export { localServerOrigin, productionServerOrigin, serverOriginProblem } from "./serverOrigins.ts";
 export {
   downloadPagePath,
+  isReleaseVersion,
+  macBucketKeyOf,
   type MacChip,
   macChips,
   macDownloadsPath,
+  type MacFile,
+  macFileKinds,
+  type MacFileKind,
+  macFileOf,
   macReleaseFiles,
   macUpdateFeedFile,
   macUpdateFeedUrl,
+  macVersionFiles,
+  releaseFileNamePrefix,
 } from "./desktopDownloads.ts";
 export {
   CreateWorkspaceRequest,

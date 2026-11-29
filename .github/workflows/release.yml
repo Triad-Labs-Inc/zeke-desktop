@@ -13,9 +13,15 @@
 # and stapled; checks every signature, notarisation ticket and the app
 # inside each update archive, and notarises the DMGs
 # (scripts/release-verify.sh); starts the arm64 app; and uploads to the R2
-# bucket, the feed every installed app reads last of all
-# (scripts/release-upload.sh). A run that fails before that last upload
-# changes nothing for installed apps; its version number is spent.
+# bucket (scripts/release-upload.sh): the version's files first, each read
+# back from the public address, then, after checking again that the
+# version is higher than the one the public feed names, the feed every
+# installed app reads. That second check stops a re-run of an old run from
+# moving the feed back after a newer release; only the Withdraw release
+# workflow may. A run that fails before the feed is replaced changes
+# nothing for installed apps. If it uploaded none of the version's files,
+# the same tag can run again; once any was uploaded, the version number is
+# spent (release-check.ts refuses it) and the next try needs a new one.
 #
 # Who can publish: whoever can push a `v*` tag. A tag push runs this file
 # AS IT IS AT THE TAGGED COMMIT, and its `release` job gets every secret of

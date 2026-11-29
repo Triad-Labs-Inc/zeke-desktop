@@ -140,7 +140,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
     // always agree on whether the bucket is bound. Everywhere else the
     // download routes are the plain 404.
     const downloads =
-      serverDatabase.kind === "production" ? yield* connectReleaseDownloads : Downloads.unavailable;
+      serverDatabase.kind === "production" ? yield* connectReleaseDownloads : Downloads.none;
 
     return {
       fetch: handleRequest.pipe(

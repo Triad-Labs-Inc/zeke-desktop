@@ -1,11 +1,12 @@
 import { productionServerOrigin } from "./serverOrigins.ts";
 
 /**
- * Where the desktop app is downloaded from and where an installed app looks
- * for its updates. The server serves these paths, the packager writes the
- * update address into every app, the release job uploads files under these
- * names, and the app accepts an update only from this address: they all
- * read it here.
+ * Where the desktop app is downloaded from, where an installed app looks
+ * for its updates, and the catalogue of the files a release publishes. The
+ * server serves these paths and names, the packager writes the update
+ * address into every release build, the release job uploads files under
+ * these names, and the app accepts an update only from this address: they
+ * all read it here.
  *
  * This file imports only `serverOrigins.ts`, which imports nothing, so the
  * desktop main process, the packager settings and a browser script can use
@@ -39,19 +40,110 @@ export const macChips = ["arm64", "x64"] as const;
 
 export type MacChip = (typeof macChips)[number];
 
+const releaseVersionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+
+/**
+ * Whether `text` is a version a release can have: plain `X.Y.Z`, without
+ * leading zeros, a pre-release or build metadata. electron-updater offers a
+ * pre-release only to an app that runs one, so a release never has a
+ * suffix, and nothing else can name a file the server serves.
+ */
+export const isReleaseVersion = (text: string) => releaseVersionPattern.test(text);
+
+/**
+ * The text every name of a version's files starts with, and the feed's name
+ * does not. The bucket's lock keeps every file whose name starts with it as
+ * it was uploaded (`apps/server/src/downloads/releasesBucket.ts`).
+ */
+export const releaseFileNamePrefix = "Zeke-";
+
 /**
  * The names of one version's files. The update archive of the arm64 app
  * must contain `arm64` and the x64 one must not: electron-updater chooses
- * between them by that word.
+ * between them by that word. A version contains no `-`, so the version is
+ * the text between the prefix and the next `-`.
  */
 export const macReleaseFiles = {
   /** The disk image a person downloads and installs from. */
-  diskImage: (version: string, chip: MacChip) => `Zeke-${version}-${chip}.dmg`,
+  diskImage: (version: string, chip: MacChip) => `${releaseFileNamePrefix}${version}-${chip}.dmg`,
   /** The archive an installed app updates itself from. */
-  updateArchive: (version: string, chip: MacChip) => `Zeke-${version}-${chip}-mac.zip`,
+  updateArchive: (version: string, chip: MacChip) =>
+    `${releaseFileNamePrefix}${version}-${chip}-mac.zip`,
   /**
    * A copy of the feed as it was when this version was released, kept so
    * the feed can be put back to an earlier version.
    */
-  feedCopy: (version: string) => `Zeke-${version}-mac.yml`,
+  feedCopy: (version: string) => `${releaseFileNamePrefix}${version}-mac.yml`,
 };
+
+/** The kinds of file the Mac downloads hold: a version's three, and the feed. */
+export type MacFileKind = keyof typeof macReleaseFiles | "feed";
+
+/** How each kind of file is stored and served. */
+export const macFileKinds: Record<
+  MacFileKind,
+  {
+    readonly contentType: string;
+    /**
+     * Whether a browser saves it as a file rather than showing it.
+     */
+    readonly attachment: boolean;
+    /**
+     * Whether it never changes once published: every file of a version is
+     * under the bucket's lock, so caches may keep it for ever and a byte
+     * range of it means the same bytes on every request. The feed is
+     * replaced by each release, and a stale feed would keep offering a
+     * withdrawn release.
+     */
+    readonly immutable: boolean;
+  }
+> = {
+  diskImage: { contentType: "application/x-apple-diskimage", attachment: true, immutable: true },
+  updateArchive: { contentType: "application/zip", attachment: true, immutable: true },
+  feedCopy: { contentType: "text/yaml; charset=utf-8", attachment: false, immutable: true },
+  feed: { contentType: "text/yaml; charset=utf-8", attachment: false, immutable: false },
+};
+
+/** One file of the Mac downloads: its name, its kind, and the chip of a DMG or an archive. */
+export interface MacFile {
+  readonly name: string;
+  readonly kind: MacFileKind;
+  readonly chip?: MacChip;
+}
+
+/** Every file version `version` publishes: both DMGs, both update archives, the feed's copy. */
+export const macVersionFiles = (version: string): ReadonlyArray<MacFile> => [
+  ...macChips.map((chip): MacFile => ({
+    name: macReleaseFiles.diskImage(version, chip),
+    kind: "diskImage",
+    chip,
+  })),
+  ...macChips.map((chip): MacFile => ({
+    name: macReleaseFiles.updateArchive(version, chip),
+    kind: "updateArchive",
+    chip,
+  })),
+  { name: macReleaseFiles.feedCopy(version), kind: "feedCopy" },
+];
+
+/**
+ * The file `name` names: the feed, or a file {@link macVersionFiles} gives
+ * a release version; `undefined` for any other name. A version is
+ * {@link isReleaseVersion}, so a name with `/`, `%`, `..` or anything else
+ * outside the catalogue never matches.
+ */
+export const macFileOf = (name: string): MacFile | undefined => {
+  if (name === macUpdateFeedFile) {
+    return { name, kind: "feed" };
+  }
+  if (!name.startsWith(releaseFileNamePrefix)) {
+    return undefined;
+  }
+  const [version = ""] = name.slice(releaseFileNamePrefix.length).split("-", 1);
+  return isReleaseVersion(version)
+    ? macVersionFiles(version).find((file) => file.name === name)
+    : undefined;
+};
+
+/** The bucket's key of a Mac file: every Mac file sits under `mac/`. */
+export const macBucketKeyOf = (name: string) => `mac/${name}`;

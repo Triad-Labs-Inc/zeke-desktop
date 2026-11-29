@@ -75,19 +75,30 @@ check_public_copy() {
   echo "ok: $url serves $file"
 }
 
-# Runs the uploads `release-feed.ts` printed, one per line of tab-separated
-# fields (mode, key, file, content type, public address), in their order,
-# stopping at the first failure: the feed every app reads is the last line,
-# so it is replaced only when everything before it is in place. Then reads
-# every file back from the public address.
-run_uploads() {
+# Uploads a version's files, each only if absent, from the lines
+# `release-feed.ts version-uploads` printed (key, file, content type,
+# public address, tab-separated), stopping at the first failure; then reads
+# every one back from the public address. Nothing installed apps read
+# changes here: the feed is replaced afterwards, by replace_feed.
+upload_new_files() {
   local uploads="$1"
-  local mode key file content_type public_url
+  local key file content_type public_url
   # Read on descriptor 3, so no command in the loop can consume the list.
-  while IFS=$'\t' read -r mode key file content_type public_url <&3; do
-    put_object "$mode" "$key" "$file" "$content_type"
+  while IFS=$'\t' read -r key file content_type public_url <&3; do
+    put_object new "$key" "$file" "$content_type"
   done 3<<<"$uploads"
-  while IFS=$'\t' read -r mode key file content_type public_url <&3; do
+  while IFS=$'\t' read -r key file content_type public_url <&3; do
     check_public_copy "$public_url" "$file"
   done 3<<<"$uploads"
+}
+
+# Replaces the feed every installed app reads, from the one line
+# `release-feed.ts feed-upload` or `withdrawal` printed, then reads it back
+# from the public address: the same bytes are the feed of the intended
+# version, since the caller checked that file's version.
+replace_feed() {
+  local key file content_type public_url
+  IFS=$'\t' read -r key file content_type public_url <<<"$1"
+  put_object replace "$key" "$file" "$content_type"
+  check_public_copy "$public_url" "$file"
 }

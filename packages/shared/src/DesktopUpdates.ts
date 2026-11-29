@@ -13,8 +13,8 @@ import { Schema } from "effect";
  * - `downloading`: a newer version is being downloaded and checked.
  * - `ready`: a newer version is downloaded and checked. Nothing happens
  *   until the person restarts to update.
- * - `restarting`: the person asked; Zeke is handing the update to macOS
- *   and will quit.
+ * - `restarting`: the person asked; Zeke is confirming the update with the
+ *   feed, then handing it to macOS, and will quit.
  */
 export const UpdateStatus = Schema.Literals([
   "unavailable",

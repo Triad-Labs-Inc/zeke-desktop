@@ -222,6 +222,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
 
     // Apart from the services below, so it never waits for a Keychain prompt.
     const updates = yield* startUpdates(build, appPageUrl());
+    // Ready at once, unlike the handlers above, which wait for the accounts.
     answerWindowCalls(updatesChannels, Promise.resolve(updates.handlers));
 
     if (build === "installed" && process.platform === "darwin") {

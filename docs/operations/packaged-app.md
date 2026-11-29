@@ -28,8 +28,8 @@ This builds, in `apps/desktop/dist/`, one DMG per chip
 for Intel), the update zip of each (`Zeke-<version>-arm64-mac.zip`,
 `Zeke-<version>-x64-mac.zip`) and the feed that names them,
 `latest-mac.yml`. The apps themselves are in `dist/mac-arm64/Zeke.app` and
-`dist/mac/Zeke.app`. `pnpm --filter @zeke/desktop dist:dir` builds the
-apps and the zips, without the DMGs, which is quicker. The `.blockmap`
+`dist/mac/Zeke.app`. `pnpm --filter @zeke/desktop dist:dir` builds only
+the apps, which is quicker. The `.blockmap`
 files beside the zips are never published. Neither script uploads
 anything (`--publish never`).
 
@@ -40,8 +40,8 @@ node scripts/packaged-app-check.ts dist/mac-arm64/Zeke.app dist/mac/Zeke.app
 scripts/packaged-app-launch-check.sh dist/mac-arm64/Zeke.app
 ```
 
-The first reads the bundle, its archive, its fuses and the update address
-in `Resources/app-update.yml`. The second starts
+The first reads the bundle, its archive and its fuses, and checks that an
+ad-hoc build has no update address (`Resources/app-update.yml`). The second starts
 the app, checks that it holds its single-instance lock in its own data
 folder and never creates a development run's, that macOS opens
 `zeke-desktop://` links with it, and that such a link starts no second
@@ -233,7 +233,8 @@ A development run and a local build never do.
 - **Nothing restarts by itself.** A newer version is downloaded and
   checked in the background; then **Update ready** appears at the foot of
   the sidebar with **Restart to update**, for as long as the person
-  likes.
+  likes. Restarting asks the feed once more, and installs only if it still
+  announces that version.
 - **What restarting loses**: text typed into a box and not sent, which
   lives only in the window (the button asks first when there is some).
   Messages sent or waiting to send are safe: the send queue is on disk.

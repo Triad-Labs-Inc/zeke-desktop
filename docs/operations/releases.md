@@ -63,24 +63,30 @@ the ruleset, so admin rights amount to release rights.
 
 1. The feed address built into the signed app, over HTTPS to
    `work.zeke.so`. Nothing at run time can change it.
-2. Only a version strictly newer than the one running. An app never
-   installs an older version.
-3. Only files named directly under the feed address.
+2. Only a version strictly newer than the one running, written plain
+   `X.Y.Z`. An app never installs an older version.
+3. Only files named directly under the feed address. electron-updater's
+   session cancels every other request, a redirect's included.
 4. The archive's SHA-512 as the feed names it (electron-updater checks it
    after the download).
-5. An archive holding exactly `Zeke.app`, whose `Info.plist` names the
-   announced version and our bundle id, `so.zeke.desktop`.
-6. Last, Squirrel.Mac, which installs the update, accepts the new app only
+5. An archive holding exactly `Zeke.app`, with no two entries that would
+   land on the same file of a case-insensitive disk, whose `Info.plist`
+   names the announced version and our bundle id, `so.zeke.desktop`.
+6. At **Restart to update**, the feed must still announce that version.
+7. Last, Squirrel.Mac, which installs the update, accepts the new app only
    if its signature satisfies the running app's designated requirement:
-   signed by a Developer ID of the same team, with the same bundle id.
+   signed by a Developer ID of the same team, with the same bundle id; and,
+   with `ElectronSquirrelPreventDowngrades` in its `Info.plist`, only if
+   the app it extracted is not a lower version than the running one.
 
 **Someone who can write to the bucket** (the R2 token, or anyone who
 administers the Cloudflare account) cannot:
 
 - run their code on people's Macs through an update: an unsigned app, or
-  one signed by another team, fails rule 6;
+  one signed by another team, fails rule 7;
 - serve an older genuine Zeke as a new version: rule 5 reads the real
-  version inside the archive;
+  version inside the archive, and rule 7 reads it again in the app
+  Squirrel.Mac extracted;
 - replace a published file: the bucket's lock refuses to overwrite or
   delete any `mac/Zeke-…` file, and each upload is written only if the
   name is free.
@@ -99,7 +105,7 @@ remove the lock rule.
 talks HTTPS to a fixed host and checks everything above.
 
 **A stolen signing certificate** lets the thief sign apps as us, and an
-app they sign would pass rule 6. Revoke it (see the last section).
+app they sign would pass rule 7. Revoke it (see the last section).
 
 **A compromised dependency in the release build** runs with the signing
 certificate and the API key in its environment during the packaging step.
@@ -326,6 +332,7 @@ sentence in the job's log:
 | Version … is not higher than …, the version the public feed names    | Raise the version in a new pull request.                                                                        |
 | … already exists: version … was published or partly published before | That version is spent. Raise the version.                                                                       |
 | Could not reach … / … answered …                                     | `work.zeke.so` did not answer as expected. Check `https://work.zeke.so/health`, then **Re-run all jobs**.       |
+| … answered 404: production's download routes are not deployed        | Deploy production (`production-deploy.md`), then **Re-run all jobs**.                                           |
 
 A tag that was refused can stay; delete it only if it would confuse
 someone (bypass team only).
@@ -361,10 +368,11 @@ secrets. Its steps, and what a failure in each means:
 - **Write the feed to publish.** The zips on disk are not what
   electron-builder's feed describes, or it lists an unexpected file.
 - **Upload, then replace the feed installed apps read.** Uploads every
-  DMG, zip and the version's copy of the feed, each only if absent, then
-  replaces `latest-mac.yml`, then reads every file back from
-  `https://work.zeke.so`. A failure before the feed is replaced leaves
-  installed apps and the page on the previous version.
+  DMG, zip and the version's copy of the feed, each only if absent, and
+  reads each back from `https://work.zeke.so`; then checks again that the
+  version is higher than the one the public feed names; only then
+  replaces `latest-mac.yml`, and reads it back. A failure before the feed
+  is replaced leaves installed apps and the page on the previous version.
 
 **When a version is spent.** Once any file of a version is in the bucket,
 its names can never be used again: the lock keeps the file, and the
@@ -427,7 +435,10 @@ reads it back from `https://work.zeke.so`
 What it does, and does not do:
 
 - Apps on a version older than the withdrawn one stop being offered it,
-  and the download page offers the earlier version again.
+  and the download page offers the earlier version again. An app that
+  already downloaded it drops it when the person clicks **Restart to
+  update** or chooses **Check for Updates…**, since the feed no longer
+  announces it.
 - Apps that already installed the withdrawn version stay on it: an app
   never installs an older version. They move on only when a higher
   version is released.

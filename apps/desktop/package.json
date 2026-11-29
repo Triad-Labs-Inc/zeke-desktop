@@ -9,7 +9,7 @@
     "build": "electron-vite build",
     "start": "install-electron && electron-vite preview",
     "dist": "electron-vite build && electron-builder --mac --publish never",
-    "dist:dir": "electron-vite build && electron-builder --mac zip --arm64 --x64 --publish never",
+    "dist:dir": "electron-vite build && electron-builder --mac dir --arm64 --x64 --publish never",
     "typecheck": "effect-tsgo tsc -p tsconfig.node.json && effect-tsgo tsc -p tsconfig.web.json",
     "test": "vitest run",
     "electron-check": "install-electron && node scripts/electron-check.mjs",

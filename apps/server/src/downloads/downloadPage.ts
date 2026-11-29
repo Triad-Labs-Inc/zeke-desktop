@@ -12,8 +12,8 @@ import { escapeHtml, pageFileResponse, pageStylePath } from "../pages.ts";
  * The page a person downloads the Mac app from, and its script. Its
  * stylesheet and security headers are the ones the server's pages share
  * (`pages.ts`). The only value in the HTML that is not written here is the
- * version, which `versionOfFeed` has already held to strict semantic
- * versioning, and which is escaped all the same.
+ * version, which `versionOfFeed` has already held to a plain `X.Y.Z`
+ * release version, and which is escaped all the same.
  */
 export const downloadPageRoutes = {
   page: downloadPagePath,

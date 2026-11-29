@@ -87,7 +87,7 @@ export const makeTestHandler = (auth: Auth["Service"], services: TestServices = 
       Effect.provideService(Messages, services.messages ?? Messages.unavailable),
       Effect.provideService(RoutingNotes, services.routingNotes ?? RoutingNotes.unavailable),
       Effect.provideService(Rooms, services.rooms ?? Rooms.unavailable),
-      Effect.provideService(Downloads, Downloads.unavailable),
+      Effect.provideService(Downloads, Downloads.none),
     ),
   );
   return (path: string, init?: RequestInit) =>

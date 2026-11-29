@@ -4,8 +4,9 @@
  *
  * - `Info.plist` names the bundle id of `electron-builder.ts`, the version
  *   of `package.json` and the installed link scheme, not the development
- *   one, and carries the hash of `app.asar`'s header that the integrity
- *   fuse compares at start-up.
+ *   one, carries the hash of `app.asar`'s header that the integrity fuse
+ *   compares at start-up, and sets `ElectronSquirrelPreventDowngrades`, so
+ *   Squirrel.Mac refuses an update older than the running app.
  * - The `package.json` inside `app.asar` has `productName` set to the
  *   installed name (see `installedAppName`).
  * - `app.asar` holds the main process, the runner, the preload and the
@@ -13,8 +14,10 @@
  *   map, TypeScript or `.env` file in `out/`.
  * - The main process holds the production server's address.
  * - Every Electron fuse `electron-builder.ts` sets is set so in the binary.
- * - `Resources/app-update.yml` sends electron-updater to the generic feed
- *   at `macUpdateFeedUrl`, and nowhere else.
+ * - Only a release build carries an update address: without `--signed`
+ *   there is no `Resources/app-update.yml`; with it, that file sends
+ *   electron-updater to the generic feed at `macUpdateFeedUrl`, and
+ *   nowhere else.
  * - With `--signed`, for a release: the app is signed with a Developer ID
  *   Application certificate, with the hardened runtime, and its
  *   entitlements are exactly `build/entitlements.mac.plist`'s. This reads
@@ -38,10 +41,11 @@ import { Schema } from "effect";
 import type { Configuration } from "electron-builder";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import plist from "plist";
+import { parse as parseYaml } from "yaml";
 import { packagerConfigFor } from "../electron-builder.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { installedServerAddress } from "../src/main/accounts/serverAddress.ts";
@@ -78,7 +82,11 @@ const InfoPlist = Schema.Struct({
     Schema.String,
     Schema.Struct({ algorithm: Schema.String, hash: Schema.String }),
   ),
+  ElectronSquirrelPreventDowngrades: Schema.optional(Schema.Boolean),
 });
+
+/** The fields of `app-update.yml` this script reads; other fields are ignored. */
+const UpdateSettings = Schema.Struct({ provider: Schema.String, url: Schema.String });
 
 /** The field of the archive's `package.json` this script reads. */
 const ArchiveManifest = Schema.Struct({ productName: Schema.optional(Schema.String) });
@@ -113,21 +121,6 @@ const forbiddenReason = (file: string): string | undefined => {
   if (file.split("/").some((part) => part.startsWith(".env"))) return "is an environment file";
   return undefined;
 };
-
-/**
- * The settings in `app-update.yml`, which electron-builder writes as one
- * `key: value` line each.
- */
-const readUpdateSettings = (text: string): Map<string, string> =>
-  new Map(
-    text
-      .split("\n")
-      .filter((line) => line.trim() !== "")
-      .map((line) => {
-        const separator = line.indexOf(": ");
-        return [line.slice(0, separator), line.slice(separator + 2)];
-      }),
-  );
 
 /** What `codesign` prints about the app, run without a shell. */
 const codesign = (args: Array<string>, appPath: string) => {
@@ -187,6 +180,10 @@ const checkApp = async (appPath: string, signed: boolean): Promise<boolean> => {
     !schemes.includes(desktopLinkScheme.development),
     `does not claim ${desktopLinkScheme.development}:// links`,
   );
+  check(
+    info.ElectronSquirrelPreventDowngrades === true,
+    `Info.plist sets ElectronSquirrelPreventDowngrades (${String(info.ElectronSquirrelPreventDowngrades)})`,
+  );
 
   const wire = await getCurrentFuseWire(appPath);
   check(wire.version === FuseVersion.V1, `Electron's fuse wire is version 1 (${wire.version})`);
@@ -240,20 +237,25 @@ const checkApp = async (appPath: string, signed: boolean): Promise<boolean> => {
   );
   console.log(`  app.asar: ${files.length} files`);
 
-  const updateSettings = readUpdateSettings(
-    readFileSync(path.join(appPath, "Contents", "Resources", "app-update.yml"), "utf8"),
-  );
-  check(
-    updateSettings.get("provider") === "generic",
-    `app-update.yml names the generic provider (${String(updateSettings.get("provider"))})`,
-  );
-  check(
-    updateSettings.get("url") === macUpdateFeedUrl,
-    `app-update.yml names the feed ${macUpdateFeedUrl} (${String(updateSettings.get("url"))})`,
-  );
-
+  const updateSettingsFile = path.join(appPath, "Contents", "Resources", "app-update.yml");
   if (signed) {
+    const updateSettings = Schema.decodeUnknownSync(UpdateSettings)(
+      parseYaml(readFileSync(updateSettingsFile, "utf8")),
+    );
+    check(
+      updateSettings.provider === "generic",
+      `app-update.yml names the generic provider (${updateSettings.provider})`,
+    );
+    check(
+      updateSettings.url === macUpdateFeedUrl,
+      `app-update.yml names the feed ${macUpdateFeedUrl} (${updateSettings.url})`,
+    );
     checkReleaseSignature(appPath, check);
+  } else {
+    check(
+      !existsSync(updateSettingsFile),
+      "has no app-update.yml: only a release build looks for updates",
+    );
   }
   return passed;
 };
