@@ -317,6 +317,10 @@ function ThreadReplies({
     older: { hasOlder: thread.hasOlder, status: thread.olderStatus, load: loadOlder },
   });
   const replyCount = parent.thread?.replyCount ?? 0;
+  // When the panel opened. A thread started today shows no day above its
+  // first message: the panel's top is no place to say "Today". One from an
+  // earlier day keeps its day, since its time alone would not say which.
+  const [openedAt] = useState(() => new Date().toISOString());
   const loadingReplies =
     thread.status === "loading" && thread.replies.length === 0 && replyCount > 0;
   // The count's line is drawn, and nothing stands between it and the
@@ -334,6 +338,7 @@ function ThreadReplies({
         <ol>
           <MessageRows
             messages={[parent]}
+            shownAboveSentAt={openedAt}
             viewerId={entry.accountId}
             threadOf={offersNoThread}
             onOpenLink={messages.openLink}
