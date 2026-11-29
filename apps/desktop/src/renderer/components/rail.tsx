@@ -1,8 +1,9 @@
 import type { AccountsController } from "../lib/useAccounts.ts";
+import type { AppearanceController } from "../lib/useAppearance.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
-import { AccountsButton } from "./accounts.tsx";
+import { AccountMenu } from "./accounts.tsx";
 import { AppStatus } from "./app-status.tsx";
 import { JoinWithCodeRailButton } from "./join.tsx";
 import { CreateWorkspaceButton, WorkspaceRailList } from "./workspaces.tsx";
@@ -10,7 +11,7 @@ import { CreateWorkspaceButton, WorkspaceRailList } from "./workspaces.tsx";
 /**
  * The narrow column on the far left: the Zeke mark on top, then the
  * workspaces, the buttons that create one and join one with a code, and
- * Accounts and App status
+ * the account menu and App status
  * at the bottom. A long list of workspaces scrolls; the bottom buttons stay
  * put.
  */
@@ -19,6 +20,7 @@ export function Rail({
   workspaces,
   messages,
   pages,
+  appearance,
   onJoinWithCode,
 }: {
   accounts: AccountsController;
@@ -26,6 +28,8 @@ export function Rail({
   messages: MessagesController;
   workspaces: WorkspacesController;
   pages: WorkspacePageController;
+  /** The theme, which the account menu chooses. */
+  appearance: AppearanceController;
   onJoinWithCode: () => void;
 }) {
   return (
@@ -45,7 +49,12 @@ export function Rail({
         <JoinWithCodeRailButton accounts={accounts} onOpen={onJoinWithCode} />
       </div>
       <div className="flex-1" />
-      <AccountsButton accounts={accounts} messages={messages} />
+      <AccountMenu
+        accounts={accounts}
+        workspaces={workspaces}
+        messages={messages}
+        appearance={appearance}
+      />
       <AppStatus />
     </aside>
   );

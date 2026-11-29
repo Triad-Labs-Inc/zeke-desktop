@@ -2,6 +2,7 @@ import type {
   AccountsViewEncoded,
   AddConversationPeopleAnswerEncoded,
   AddConversationPeopleHistory,
+  AppearanceViewEncoded,
   ChannelsViewEncoded,
   ChannelVisibility,
   GrantableRole,
@@ -12,6 +13,7 @@ import type {
   MessageSendAnswerEncoded,
   MessagesViewEncoded,
   SendReplyRequest,
+  ThemeChoice,
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
@@ -94,6 +96,10 @@ export const IpcChannel = {
   installUpdate: "updates:install",
   /** Main to window: an update is being fetched, is ready, or could not be installed. */
   updatesChanged: "updates:changed",
+  getAppearance: "appearance:get",
+  setTheme: "appearance:set-theme",
+  /** Main to window: the theme was chosen, here or in the menu. */
+  appearanceChanged: "appearance:changed",
 } as const;
 
 /**
@@ -208,14 +214,20 @@ export const updatesChannels = [IpcChannel.getUpdates, IpcChannel.installUpdate]
 
 export type UpdatesChannel = (typeof updatesChannels)[number];
 
+/** The channels the window invokes for the theme, like `accountsChannels`. */
+export const appearanceChannels = [IpcChannel.getAppearance, IpcChannel.setTheme] as const;
+
+export type AppearanceChannel = (typeof appearanceChannels)[number];
+
 /**
  * What the preload script exposes to the window as `window.zeke`. Account
  * calls answer with the whole `AccountsView`, workspace calls with the
  * whole `WorkspacesView`, members calls with the whole `MembersView`,
  * channels calls with the whole `ChannelsView`, messages calls with the
  * whole `MessagesView`, live calls with the whole `LiveView`, join
- * calls with the whole `JoinView` and update calls with the whole
- * `UpdatesView`. None ever
+ * calls with the whole `JoinView`, update calls with the whole
+ * `UpdatesView` and appearance calls with the whole `AppearanceView`.
+ * None ever
  * holds a token, and none holds an invite code except the `MembersView`'s
  * one link just created. Problems arrive in the view's `notice`.
  *
@@ -577,4 +589,11 @@ export interface ZekeApi {
   installUpdate(): Promise<UpdatesViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onUpdatesChanged(listener: (view: UpdatesViewEncoded) => void): () => void;
+
+  /** The theme chosen on this computer: System, Light or Dark. */
+  getAppearance(): Promise<AppearanceViewEncoded>;
+  /** Chooses the theme for this computer, for every account. */
+  setTheme(theme: ThemeChoice): Promise<AppearanceViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onAppearanceChanged(listener: (view: AppearanceViewEncoded) => void): () => void;
 }

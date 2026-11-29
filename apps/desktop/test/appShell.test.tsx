@@ -4,7 +4,14 @@ import { userEvent } from "@testing-library/user-event";
 import type { HealthReportEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
-import { adaAccount, emptyView, installDialogShims, report, stubZeke } from "./fakeZeke.tsx";
+import {
+  adaAccount,
+  emptyView,
+  installDialogShims,
+  openAccountsDialog,
+  report,
+  stubZeke,
+} from "./fakeZeke.tsx";
 
 installDialogShims();
 
@@ -29,8 +36,7 @@ describe("AppShell", () => {
     render(<App />);
 
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Accounts" }));
-    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
+    const dialog = await openAccountsDialog(user);
     expect(await within(dialog).findByText("ada@test.invalid")).toBeTruthy();
     await user.keyboard("{Escape}");
 

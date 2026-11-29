@@ -141,7 +141,10 @@ A pnpm workspace run by Turborepo.
   the main process; `appWindows.ts`, which reads Electron's real frames
   for that sender check and sends views to the window; `appIdentity.ts`,
   the bundle id and the installed app's name; and `appMenu.ts`, the
-  installed app's menu. `src/main/updates` updates the installed app
+  installed app's menu. `src/main/appearance` is the theme chosen on this
+  computer (`Appearance.ts`, the choice and its file; `appearanceIpc.ts`,
+  the window's calls; `electronServices.ts`, `nativeTheme` and the menu's
+  check marks). `src/main/updates` updates the installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
   `updater.ts`, what the steps ask of electron-updater;
   `electronServices.ts`, electron-updater and the dialogs). See "Sign-in in the
@@ -325,7 +328,13 @@ ui-sdk.dev) as the behaviour layer underneath.
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
   first paint; `lib/systemAppearance.ts` keeps it in step afterwards. The
-  main process shows the window only once the page has painted.
+  main process shows the window only once the page has painted. The
+  person's choice (System, Light or Dark, in the rail's account menu and
+  the installed Mac app's View menu) never touches the class: the main
+  process sets `nativeTheme.themeSource` to it before the window opens, so
+  `prefers-color-scheme` answers with it. It is remembered per computer in
+  `appearance.json` at the root of the user-data folder
+  (`src/main/appearance`).
 - **We own the components.** One file per component in `components/ui`, in
   shadcn's shape: its component and prop names, `cn()`, `cva` variants. The
   inside of each is written over UI SDK parts. Add a component when a screen
@@ -797,7 +806,9 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   it: every saved token is checked at start-up, and another server's 401
   would drop it. The build's own server keeps them in the user-data folder;
   any other origin gets `servers/<hash>` there (`serverAddress.ts`). A run
-  with no server sends no token anywhere.
+  with no server sends no token anywhere. `appearance.json`, the theme,
+  holds nothing of an account's, so it sits at the root of the user-data
+  folder for every server.
 - Never put `productName` in `apps/desktop/package.json`: it names the
   data folder and Keychain item, so a development run would share the
   installed app's (`installedAppName` in `src/main/appIdentity.ts` says
@@ -815,7 +826,7 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`,
-  `members` and `updates`; those of `workspaces`, `channels`, `messages`, `live` and
+  `members`, `appearance` and `updates`; those of `workspaces`, `channels`, `messages`, `live` and
   `invites` reach it through `appWindows.ts`; `appMenu.ts` imports only its
   types. The rest of the main process code runs in tests with fakes, so
   keep Electron calls there.
@@ -1440,6 +1451,13 @@ Opening a downloaded build past Gatekeeper, a link that starts the app
 cold, the Keychain prompt and the menu are for a maintainer to confirm on
 a Mac, and so is a real sign-in from the installed app against production
 (`docs/operations/production-deploy.md`).
+
+The theme picker (`src/main/appearance`, the View menu's theme items and
+the account menu with its popover and segmented control) has run only
+with fakes for Electron and its file, and its screens only in jsdom:
+`nativeTheme` itself, the native menu's check marks, no flash of the
+other theme at start, and the popover's position and look in both themes
+in a real window are for a maintainer to confirm on a Mac.
 
 Releases and updates have run nowhere for real: the Developer ID
 signature, notarisation and stapling, the Release and Withdraw release

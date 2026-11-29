@@ -3,7 +3,14 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
-import { adaAccount, emptyView, graceAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
+import {
+  adaAccount,
+  emptyView,
+  graceAccount,
+  installDialogShims,
+  openAccountsDialog,
+  stubZeke,
+} from "./fakeZeke.tsx";
 
 installDialogShims();
 
@@ -83,8 +90,7 @@ describe("Sign-in in the main area", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(await screen.findByRole("button", { name: "Accounts" }));
-    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
+    const dialog = await openAccountsDialog(user);
     await user.click(within(dialog).getByRole("button", { name: "Check again" }));
     act(() => zeke.push({ ...emptyView, accounts: [adaAccount] }));
     await act(async () =>
@@ -137,8 +143,7 @@ describe("The Accounts dialog", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(await screen.findByRole("button", { name: "Accounts" }));
-    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
+    const dialog = await openAccountsDialog(user);
     const list = within(dialog).getByRole("list", { name: "Accounts" });
     const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
@@ -160,8 +165,7 @@ describe("The Accounts dialog", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(await screen.findByRole("button", { name: "Accounts" }));
-    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
+    const dialog = await openAccountsDialog(user);
     expect(within(dialog).getByRole("button", { name: "Remove grace@test.invalid" })).toBeTruthy();
 
     await user.click(within(dialog).getByRole("button", { name: "Add account" }));
