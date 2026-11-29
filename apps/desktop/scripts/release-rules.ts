@@ -23,7 +23,6 @@ import {
   macFileKinds,
   macFileUrlOf,
   macReleaseFiles,
-  macUpdateArchiveMaxBytes,
   macUpdateFeedFile,
   macVersionFileOf,
   macVersionFiles,
@@ -298,9 +297,10 @@ export const builtApps = (distFolder: string) =>
  * app updates only from a zip, so the published feed lists the two zips
  * alone. Each zip's hash and size must be `measured`, what `measureArchive`
  * (`src/main/updates/updateArchive.ts`) read from each chip's zip on
- * disk, each zip at most `macUpdateArchiveMaxBytes` (an installed app
- * refuses a feed announcing a larger one), and every file electron-builder
- * lists must be one of this version's files.
+ * disk, and every file electron-builder lists must be one of this
+ * version's files. Whether installed apps accept the feed (a zip's size
+ * among the rest) is `checkArchiveForApps`, which the release workflow
+ * runs on this feed before any upload.
  */
 export const publishedFeedOf = (
   builderFeed: UpdateFeed,
@@ -330,11 +330,6 @@ export const publishedFeedOf = (
     if (listed.sha512 !== sha512 || listed.size !== size) {
       throw new ReleaseRefused(
         `${name} on disk is not the file electron-builder's feed describes (its SHA-512 or size differs).`,
-      );
-    }
-    if (size > macUpdateArchiveMaxBytes) {
-      throw new ReleaseRefused(
-        `${name} is ${size} bytes, more than the ${macUpdateArchiveMaxBytes} an installed app accepts from a feed: every installed app would refuse this release.`,
       );
     }
     return { url: name, sha512, size };

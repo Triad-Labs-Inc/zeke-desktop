@@ -25,7 +25,7 @@ import {
  * (`current`), and `bucket` holds no withdrawal marker for it: a
  * withdrawal goes back, and only to a version that was never marked. The
  * withdrawal then checks that the public address serves each archive the
- * copy names (`checkServedDownload` in `release-served.ts`) before it writes the markers
+ * copy names (`checkServedResponse` and `checkServedAsListed` in `release-served.ts`) before it writes the markers
  * ({@link withdrawalMarkers}) and puts the copy back.
  */
 export const checkWithdrawal = (

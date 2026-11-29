@@ -1,10 +1,11 @@
 import { macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
 import { describe, expect, it } from "vitest";
 import {
+  checkAnswered200,
+  checkMarkerServed,
   checkServedAsListed,
-  checkServedDownload,
   checkServedResponse,
-  lastResponseOf,
+  responseHeadOf,
   servedDownloadsOf,
 } from "../scripts/release-served.ts";
 import { arm64Zip, feedOf, refusal } from "./releaseFixtures.ts";
@@ -32,130 +33,167 @@ describe("checkServedAsListed", () => {
   });
 });
 
-describe("lastResponseOf", () => {
+const feedUrl = `${macUpdateFeedUrl}/latest-mac.yml`;
+const archiveUrl = `${macUpdateFeedUrl}/${arm64Zip.url}`;
+const feed = feedOf("1.2.0");
+
+/** A `GET`'s answer to `url`, as `curl --dump-header` writes it, status line first. */
+const answerOf = (url: string, statusLine: string, ...lines: ReadonlyArray<string>) =>
+  responseHeadOf(url, "GET", [statusLine, ...lines, "", ""].join("\r\n"));
+
+describe("responseHeadOf", () => {
   it("reads the last response's status and headers, names in lower case, every value kept", () => {
     const dumped =
       "HTTP/1.1 100 Continue\r\n\r\n" +
       "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nVary: a\r\nvary: b\r\n\r\n";
-    const { status, headers } = lastResponseOf(dumped);
-    expect(status).toBe(200);
-    expect(headers.get("content-length")).toEqual(["12"]);
-    expect(headers.get("vary")).toEqual(["a", "b"]);
-    expect(headers.has("http/1.1 100 continue")).toBe(false);
+    expect(responseHeadOf(archiveUrl, "GET", dumped)).toEqual({
+      url: archiveUrl,
+      method: "GET",
+      statusCode: 200,
+      headers: { "content-length": ["12"], vary: ["a", "b"] },
+    });
   });
 
-  it("reads no status from a block without a status line", () => {
-    expect(lastResponseOf("content-length: 12\r\n\r\n").status).toBeUndefined();
-    expect(lastResponseOf("").status).toBeUndefined();
+  it("refuses a last block without a status line", () => {
+    for (const dumped of ["content-length: 12\r\n\r\n", ""]) {
+      expect(refusal(() => responseHeadOf(archiveUrl, "GET", dumped))).toContain(
+        "answered with no status line",
+      );
+    }
   });
 });
 
-/** A response as `curl --dump-header` writes it, status line first. */
-const responseOf = (statusLine: string, ...lines: ReadonlyArray<string>) =>
-  lastResponseOf([statusLine, ...lines, "", ""].join("\r\n"));
-
-/** A response as `curl --dump-header` writes it for one HTTP/2 200. */
-const headersOf = (...lines: ReadonlyArray<string>) => responseOf("HTTP/2 200", ...lines);
-
 describe("checkServedResponse", () => {
-  const feedUrl = `${macUpdateFeedUrl}/latest-mac.yml`;
-  const archiveUrl = `${macUpdateFeedUrl}/${arm64Zip.url}`;
-
-  it("accepts the feed and an archive served unencoded with their exact length", () => {
+  it("accepts the feed and an archive served unencoded with a length they may hold", () => {
     for (const url of [feedUrl, archiveUrl]) {
-      expect(() => checkServedResponse(url, headersOf("content-length: 100"), 100)).not.toThrow();
-      expect(() =>
-        checkServedResponse(
+      for (const head of [
+        answerOf(url, "HTTP/2 200", `content-length: ${arm64Zip.size}`),
+        answerOf(
           url,
-          headersOf("content-length: 100", "content-encoding: identity"),
-          100,
+          "HTTP/2 200",
+          `content-length: ${arm64Zip.size}`,
+          "content-encoding: identity",
         ),
-      ).not.toThrow();
+      ]) {
+        expect(() => checkServedResponse(head, feed)).not.toThrow();
+      }
     }
+  });
+
+  it("accepts a 200 after a 100 Continue", () => {
+    const head = responseHeadOf(
+      archiveUrl,
+      "GET",
+      `HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: ${arm64Zip.size}\r\n\r\n`,
+    );
+    expect(() => checkServedResponse(head, feed)).not.toThrow();
   });
 
   // Every installed app cancels such an answer (rule 2) and would never update.
-  it("refuses a compressed answer, a missing or wrong length, and a chunked one", () => {
+  it("refuses a compressed answer, a missing or doubled length, and one longer than announced", () => {
     for (const url of [feedUrl, archiveUrl]) {
-      expect(
-        refusal(() =>
-          checkServedResponse(url, headersOf("content-length: 80", "content-encoding: gzip"), 100),
-        ),
-      ).toContain("content-encoding gzip");
-      expect(
-        refusal(() => checkServedResponse(url, headersOf("transfer-encoding: chunked"), 100)),
-      ).toContain("content-length missing");
-      expect(
-        refusal(() => checkServedResponse(url, headersOf("content-length: 99"), 100)),
-      ).toContain("content-length 99, not its size, 100");
-      expect(
-        refusal(() =>
-          checkServedResponse(url, headersOf("content-length: 100", "content-length: 100"), 100),
-        ),
-      ).toContain("every installed app cancels");
+      for (const lines of [
+        ["content-length: 80", "content-encoding: gzip"],
+        ["transfer-encoding: chunked"],
+        ["content-length: 100", "content-length: 100"],
+      ]) {
+        expect(
+          refusal(() => checkServedResponse(answerOf(url, "HTTP/2 200", ...lines), feed)),
+        ).toContain("arrives in a form every installed app cancels");
+      }
     }
+    expect(
+      refusal(() =>
+        checkServedResponse(
+          answerOf(archiveUrl, "HTTP/2 200", `content-length: ${arm64Zip.size + 1}`),
+          feed,
+        ),
+      ),
+    ).toContain("arrives in a form every installed app cancels");
+  });
+
+  // An installed app downloads only an archive the feed announces.
+  it("refuses an archive the announcing feed does not name", () => {
+    const head = answerOf(
+      `${macUpdateFeedUrl}/Zeke-1.3.0-arm64-mac.zip`,
+      "HTTP/2 200",
+      "content-length: 100",
+    );
+    expect(refusal(() => checkServedResponse(head, feed))).toContain(
+      "arrives in a form every installed app cancels",
+    );
   });
 
   // Installed apps follow no redirect, so a 302 carrying the file's bytes
-  // and length still never reaches them; for a marker, only a 200 says it exists.
+  // and length still never reaches them.
   it("refuses any final status but 200, for every file", () => {
     for (const name of [
       "latest-mac.yml",
       arm64Zip.url,
       "Zeke-1.2.0-arm64.dmg",
-      "Zeke-1.2.0-withdrawn",
+      "Zeke-1.1.0-mac.yml",
     ]) {
       const url = `${macUpdateFeedUrl}/${name}`;
-      expect(
-        refusal(() =>
-          checkServedResponse(
-            url,
-            responseOf(
-              "HTTP/1.1 302 Found",
-              "location: https://example.com/",
-              "content-length: 100",
-            ),
-            100,
-          ),
-        ),
-      ).toContain(`${url} answered 302, not 200`);
-      expect(
-        refusal(() => checkServedResponse(url, lastResponseOf("content-length: 100\r\n\r\n"), 100)),
-      ).toContain("with no status line");
+      const head = answerOf(
+        url,
+        "HTTP/1.1 302 Found",
+        "location: https://example.com/",
+        "content-length: 100",
+      );
+      expect(refusal(() => checkServedResponse(head, feed))).toContain(
+        `${url} answered 302, not 200`,
+      );
     }
   });
 
-  it("accepts a 200 after a 100 Continue", () => {
-    const response = lastResponseOf(
-      "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n",
-    );
-    expect(() => checkServedResponse(archiveUrl, response, 100)).not.toThrow();
-  });
-
+  // Installed apps never fetch them: the scripts need only the 200.
   it("leaves the other files' framing alone", () => {
-    for (const name of ["Zeke-1.2.0-arm64.dmg", "Zeke-1.2.0-mac.yml", "other.txt"]) {
-      expect(() =>
-        checkServedResponse(
-          `${macUpdateFeedUrl}/${name}`,
-          headersOf("content-encoding: gzip"),
-          100,
-        ),
-      ).not.toThrow();
+    for (const name of ["Zeke-1.2.0-arm64.dmg", "Zeke-1.2.0-mac.yml"]) {
+      const head = answerOf(`${macUpdateFeedUrl}/${name}`, "HTTP/2 200", "content-encoding: gzip");
+      expect(() => checkServedResponse(head, feed)).not.toThrow();
     }
   });
 });
 
-describe("servedDownloadsOf and checkServedDownload", () => {
-  const [download] = servedDownloadsOf(feedOf("1.2.0"), "work");
-  const served = { sha512: arm64Zip.sha512, size: arm64Zip.size };
+describe("checkAnswered200", () => {
+  // go-back reads the current feed only to learn its version: a feed whose
+  // framing a release's read-back refused must still be withdrawable.
+  it("accepts a feed answered 200 without a length, which checkServedResponse refuses", () => {
+    const head = answerOf(feedUrl, "HTTP/2 200", "transfer-encoding: chunked");
+    expect(() => checkAnswered200(head)).not.toThrow();
+    expect(refusal(() => checkServedResponse(head, feed))).toContain("every installed app cancels");
+  });
 
+  it("refuses any other final status", () => {
+    expect(
+      refusal(() => checkAnswered200(answerOf(feedUrl, "HTTP/2 302", "location: /"))),
+    ).toContain("answered 302, not 200");
+  });
+});
+
+describe("checkMarkerServed", () => {
+  const markerUrl = `${macUpdateFeedUrl}/Zeke-1.2.0-withdrawn`;
+  const headOf = (statusLine: string) =>
+    responseHeadOf(markerUrl, "HEAD", `${statusLine}\r\ncontent-length: 60\r\n\r\n`);
+
+  it("accepts the 200 that tells installed apps the marker exists", () => {
+    expect(() => checkMarkerServed(headOf("HTTP/2 200"))).not.toThrow();
+  });
+
+  // Only a 200 says "withdrawn" (rule 6); a 404 says the marker is absent.
+  it("refuses any other answer", () => {
+    for (const statusLine of ["HTTP/2 404", "HTTP/2 302", "HTTP/2 503"]) {
+      expect(refusal(() => checkMarkerServed(headOf(statusLine)))).toContain(
+        "does not tell installed apps that the version is withdrawn",
+      );
+    }
+  });
+});
+
+describe("servedDownloadsOf", () => {
   it("fetches each archive of the feed into the folder, its headers beside it", () => {
     expect(
-      servedDownloadsOf(feedOf("1.2.0"), "work").map(({ url, body, headers }) => [
-        url,
-        body,
-        headers,
-      ]),
+      servedDownloadsOf(feed, "work").map(({ url, body, headers }) => [url, body, headers]),
     ).toEqual([
       [
         `${macUpdateFeedUrl}/Zeke-1.2.0-arm64-mac.zip`,
@@ -168,52 +206,5 @@ describe("servedDownloadsOf and checkServedDownload", () => {
         "work/Zeke-1.2.0-x64-mac.zip.headers",
       ],
     ]);
-  });
-
-  it("accepts an archive served as listed, unencoded, with its exact length", () => {
-    if (download === undefined) throw new Error("Expected a download.");
-    expect(() =>
-      checkServedDownload(download, served, headersOf(`content-length: ${arm64Zip.size}`)),
-    ).not.toThrow();
-  });
-
-  // A go-back must not put back a feed whose archives every app would cancel.
-  it("refuses an archive served with other bytes, or without its exact length", () => {
-    if (download === undefined) throw new Error("Expected a download.");
-    expect(
-      refusal(() =>
-        checkServedDownload(
-          download,
-          { ...served, sha512: "b3RoZXI=" },
-          headersOf(`content-length: ${arm64Zip.size}`),
-        ),
-      ),
-    ).toContain("does not serve the file the feed names");
-    expect(
-      refusal(() => checkServedDownload(download, served, headersOf("transfer-encoding: chunked"))),
-    ).toContain("content-length missing");
-    expect(
-      refusal(() =>
-        checkServedDownload(
-          download,
-          served,
-          headersOf(`content-length: ${arm64Zip.size}`, "content-encoding: br"),
-        ),
-      ),
-    ).toContain("content-encoding br");
-  });
-
-  // A go-back must not put back a feed whose archives installed apps cannot download.
-  it("refuses an archive answered with a redirect, even with its bytes and length", () => {
-    if (download === undefined) throw new Error("Expected a download.");
-    expect(
-      refusal(() =>
-        checkServedDownload(
-          download,
-          served,
-          responseOf("HTTP/2 302", `content-length: ${arm64Zip.size}`, "location: /elsewhere"),
-        ),
-      ),
-    ).toContain("answered 302, not 200");
   });
 });

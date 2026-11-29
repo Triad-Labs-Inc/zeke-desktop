@@ -9,8 +9,10 @@
 # 2. uploads the DMGs and the update archives, each only if absent;
 # 3. reads each back from the public address and compares its SHA-256, so
 #    the feed never names a file the server cannot serve, and refuses an
-#    update archive that arrives compressed or without its exact
-#    content-length, which every installed app would cancel: this is
+#    update archive that installed apps would cancel while downloading it
+#    from this release's feed (compressed, or without a declared length
+#    within its size: `responseLimit` in src/main/updates/updateRules.ts):
+#    this is
 #    before the feed moves, so such an archive is never announced (the
 #    feed's own answer is checked the same way in step 7, after it is
 #    replaced: a refusal there fails the run loudly with the feed already
@@ -75,13 +77,13 @@ binary_uploads="$(node "$scripts/release-feed.ts" binary-uploads "$version" "$di
 feed_upload="$(node "$scripts/release-feed.ts" feed-upload "$version" "$feed")"
 list_keys "$(node "$scripts/release-feed.ts" versioned-prefix)" "$listing"
 node "$scripts/release-feed.ts" check-above-bucket "$version" "$listing"
-upload_new_files "$binary_uploads"
+upload_new_files "$binary_uploads" "$feed"
 outgoing_upload="$(node "$scripts/release-feed.ts" outgoing-feed "$version" "$outgoing_feed")"
 # outgoing-feed left its file empty when no feed is published.
 markers="$(node "$scripts/release-feed.ts" leapt-over-markers "$version" "$listing" "$marker" "$outgoing_feed")"
 write_markers "$markers"
 if [ -n "$outgoing_upload" ]; then
-  save_outgoing_feed "$outgoing_upload"
+  save_outgoing_feed "$outgoing_upload" "$feed"
 fi
 replace_feed "$feed_upload"
 echo "Version $version is published."

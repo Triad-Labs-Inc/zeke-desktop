@@ -78,29 +78,45 @@ list_keys() {
 r2_temp="$(mktemp -d)"
 trap 'rm -rf "$r2_temp"' EXIT
 
-# Fetches the public address `url` as installed apps' client asks for it,
-# with the accept-encoding Chromium sends and following no redirect, saving
-# the decoded body (`--compressed`) to `body` and the raw response headers,
-# status lines included, to `headers`, for `release-feed.ts served-response`
-# and `withdrawal` to judge (`checkServedResponse` in release-served.ts:
-# the final status must be 200). `--fail` alone would pass a redirect.
+# Fetches the public address `url` with `method`, GET or HEAD, as installed
+# apps' client asks for it, with the accept-encoding Chromium sends and
+# following no redirect, saving the decoded body (`--compressed`) to `body`
+# (/dev/null for a HEAD) and the raw response headers, status lines
+# included, to `headers`, for a `release-feed.ts` command to judge
+# (`served-response`, `served-marker`, `served-status`, `withdrawal`).
+#
+# `--fail` makes curl exit 22 on a status of 400 or more, such as the 404
+# of a marker that does not exist, and 0 on any other answer, a 200 or a
+# redirect; so a 0 is never enough, and the headers are always judged
+# afterwards. Under `set -euo pipefail` a failing call stops the script,
+# unless it is the condition of an `if` or the left side of `||`, where
+# the caller handles it (write_markers stops with its own message).
 fetch_public() {
-  local url="$1" body="$2" headers="$3"
-  curl --fail --silent --show-error --max-time 900 --compressed \
+  local method="$1" url="$2" body="$3" headers="$4"
+  local args
+  case "$method" in
+    GET) args=(--max-time 900) ;;
+    HEAD) args=(--max-time 30 --head) ;;
+    *)
+      echo "::error::Unknown request method '$method'."
+      exit 1
+      ;;
+  esac
+  curl --fail --silent --show-error --compressed "${args[@]}" \
     -H 'accept-encoding: gzip, deflate, br' --dump-header "$headers" --output "$body" "$url"
 }
 
 # Fails unless the public address serves exactly the local file with a
-# final 200, and, for the feed or an update archive, serves it as every
-# installed app accepts it (`release-feed.ts served-response`): it must
-# arrive unencoded with its exact content-length, or every installed app
-# would cancel it and never update.
+# final 200 and, for the feed or an update archive, in a form every
+# installed app lets through while `announcing`, a feed, is announced
+# (`release-feed.ts served-response`): otherwise every installed app would
+# cancel it and never update.
 check_public_copy() {
-  local url="$1" file="$2"
+  local url="$1" file="$2" announcing="$3"
   local body="$r2_temp/served" headers="$r2_temp/served.headers"
   local expected actual
-  fetch_public "$url" "$body" "$headers"
-  node "$scripts/release-feed.ts" served-response "$url" "$file" "$headers"
+  fetch_public GET "$url" "$body" "$headers"
+  node "$scripts/release-feed.ts" served-response "$url" "$headers" "$announcing"
   expected="$(sha256_of "$file")"
   actual="$(sha256_of "$body")"
   rm -f "$body" "$headers"
@@ -114,26 +130,28 @@ check_public_copy() {
 # Uploads files of a version, each only if absent, from the lines
 # `release-feed.ts binary-uploads` printed (key, file, content type, public
 # address, tab-separated), stopping at the first failure; then reads every
-# one back from the public address. Nothing installed apps read changes
-# here: the feed is replaced afterwards, by replace_feed.
+# one back from the public address, an update archive as installed apps
+# download it from `feed`, the feed to publish. Nothing installed apps read
+# changes here: the feed is replaced afterwards, by replace_feed.
 upload_new_files() {
-  local uploads="$1"
+  local uploads="$1" feed="$2"
   local key file content_type public_url
   # Read on descriptor 3, so no command in the loop can consume the list.
   while IFS=$'\t' read -r key file content_type public_url <&3; do
     put_object new "$key" "$file" "$content_type"
   done 3<<<"$uploads"
   while IFS=$'\t' read -r key file content_type public_url <&3; do
-    check_public_copy "$public_url" "$file"
+    check_public_copy "$public_url" "$file" "$feed"
   done 3<<<"$uploads"
 }
 
 # Saves the feed that is live now as its version's copy, from the one line
 # `release-feed.ts outgoing-feed` printed, then reads it back from the
-# public address (step 5 in the header of release-upload.sh says why a
-# copy already there must hold the same bytes).
+# public address (step 6 in the header of release-upload.sh says why a
+# copy already there must hold the same bytes). `feed` is the feed to
+# publish, which check_public_copy needs only for an update archive.
 save_outgoing_feed() {
-  local key file content_type public_url
+  local key file content_type public_url feed="$2"
   IFS=$'\t' read -r key file content_type public_url <<<"$1"
   if ! put_object new "$key" "$file" "$content_type"; then
     local existing="$r2_temp/existing-copy"
@@ -144,17 +162,21 @@ save_outgoing_feed() {
     fi
     echo "ok: $key already holds the live feed"
   fi
-  check_public_copy "$public_url" "$file"
+  check_public_copy "$public_url" "$file" "$feed"
 }
 
 # Writes withdrawal markers (what one is: `macReleaseFiles.withdrawnMarker`
 # in packages/shared/src/desktopDownloads.ts), each only if absent, from
 # the lines `release-feed.ts withdrawal`, `leapt-over-markers` or `mark`
-# printed; then asks the public address for each, as installed apps do,
-# and requires a final 200, the only answer that tells them a marker
-# exists (`release-feed.ts served-response`). A marker that could not be
-# written must already be served (a run that stopped after writing it),
-# whatever its bytes, or this stops before the feed changes.
+# printed; then asks the public address for each with a HEAD, as installed
+# apps do, and requires the answer that tells them a marker exists
+# (`release-feed.ts served-marker`, a 200). Nothing is read before the
+# writes. After them, a 404 makes fetch_public fail, and any other answer
+# but a 200 makes served-marker fail; either is the condition of the `if`
+# below, so `set -e` does not end the script there, and it stops with its
+# own message. A marker that could not be written must already be served
+# (a run that stopped after writing it), whatever its bytes, or this stops
+# before the feed changes.
 write_markers() {
   local uploads="$1"
   local key file content_type public_url
@@ -167,9 +189,8 @@ write_markers() {
   done 3<<<"$uploads"
   while IFS=$'\t' read -r key file content_type public_url <&3; do
     [ -n "$key" ] || continue
-    if ! curl --fail --silent --show-error --head --max-time 30 \
-      --dump-header "$headers" --output /dev/null "$public_url" ||
-      ! node "$scripts/release-feed.ts" served-response "$public_url" "$file" "$headers"; then
+    if ! fetch_public HEAD "$public_url" /dev/null "$headers" ||
+      ! node "$scripts/release-feed.ts" served-marker "$public_url" "$headers"; then
       echo "::error::$public_url does not serve the marker $key, so the run stops here, before any change to the feed."
       exit 1
     fi
@@ -185,5 +206,5 @@ replace_feed() {
   local key file content_type public_url
   IFS=$'\t' read -r key file content_type public_url <<<"$1"
   put_object replace "$key" "$file" "$content_type"
-  check_public_copy "$public_url" "$file"
+  check_public_copy "$public_url" "$file" "$file"
 }

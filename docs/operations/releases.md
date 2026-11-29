@@ -555,8 +555,8 @@ installed. Check it with the second.
    so an app would never update if Cloudflare compressed the feed. The
    download routes forbid it with `no-transform`, and only production
    shows what Cloudflare actually sends. The release job refuses an
-   archive (before the feed moves) or a feed (after) that arrives
-   compressed or without its exact length; look for yourself with a
+   archive (before the feed moves) or a feed (after) that installed apps
+   would cancel, judged by their own rule; look for yourself with a
    `GET` (a `HEAD` cannot show a `GET`'s framing), printing the headers
    and discarding the body, for the feed and one update archive:
 
@@ -580,8 +580,8 @@ version that was live and was never marked withdrawn. Only a version that a late
 a copy of its feed: that release saved the feed it replaced. The workflow
 checks that `https://work.zeke.so` serves that version's update zips as
 its copy describes them and as installed apps accept them (requested as
-their client requests, each must arrive unencoded with its exact
-`content-length`), writes a permanent withdrawal marker
+their client requests, each must arrive unencoded with a
+`content-length`, judged by their own rule), writes a permanent withdrawal marker
 (`Zeke-<version>-withdrawn`) for the withdrawn version and every version
 it skips over, checks that the server serves each, puts the copy back as
 the feed and reads it back (`scripts/release-withdraw.sh`). Installed

@@ -279,27 +279,6 @@ describe("publishedFeedOf", () => {
       );
     }
   });
-
-  // An installed app refuses a feed that announces a larger archive.
-  it("refuses a zip larger than an installed app accepts", () => {
-    const oversized = { sha512: arm64Zip.sha512, size: macUpdateArchiveMaxBytes + 1 };
-    const feed = readFeed(
-      builderFeedText.replace("size: 100", `size: ${oversized.size}`),
-      "the feed",
-    );
-    const measured = { ...measuredZips, arm64: oversized };
-    expect(refusal(() => publishedFeedOf(feed, "1.2.0", measured))).toContain(
-      "every installed app would refuse this release",
-    );
-    const atCeiling = { ...oversized, size: macUpdateArchiveMaxBytes };
-    expect(
-      publishedFeedOf(
-        readFeed(builderFeedText.replace("size: 100", `size: ${atCeiling.size}`), "the feed"),
-        "1.2.0",
-        { ...measuredZips, arm64: atCeiling },
-      ).files[0]?.size,
-    ).toBe(macUpdateArchiveMaxBytes);
-  });
 });
 
 describe("feedText", () => {

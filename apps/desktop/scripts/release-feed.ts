@@ -6,7 +6,7 @@
  * parameters and what it does. Uploads print as `uploadLines`. Exits 1
  * with a sentence when a rule refuses, and 2 on wrong arguments.
  */
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { type MacChip, macChips, macReleaseFiles } from "@zeke/shared/desktopDownloads";
 import { Effect, Option, Schema } from "effect";
 import { installedAppName } from "../src/main/appIdentity.ts";
@@ -42,9 +42,11 @@ import {
   versionedKeyPrefix,
 } from "./release-rules.ts";
 import {
-  checkServedDownload,
+  checkAnswered200,
+  checkMarkerServed,
+  checkServedAsListed,
   checkServedResponse,
-  lastResponseOf,
+  responseHeadOf,
   servedDownloadsOf,
 } from "./release-served.ts";
 
@@ -63,8 +65,9 @@ const updateArchiveIn = (distFolder: string, version: string, chip: MacChip) => 
   return { fileName, file: `${distFolder}/${fileName}` };
 };
 
-/** The last response `curl --dump-header` wrote to `file`. */
-const readResponseFile = (file: string) => lastResponseOf(readFileSync(file, "utf8"));
+/** The last response `curl --dump-header` wrote to `file`, for a `method` request to `url`. */
+const readResponseFile = (url: string, method: "GET" | "HEAD", file: string) =>
+  responseHeadOf(url, method, readFileSync(file, "utf8"));
 
 const readFeedFile = (file: string) => readFeed(readFileSync(file, "utf8"), file);
 
@@ -309,7 +312,7 @@ const commands: Record<string, Command> = {
   },
   withdrawal: {
     summary:
-      "Refuses a go-back whose archives were not served as installed apps accept them, then prints its markers (`checkServedDownload`, `withdrawalMarkers`).",
+      "Refuses a go-back whose archives were not served as installed apps accept them, then prints its markers (`checkServedResponse`, `checkServedAsListed`, `withdrawalMarkers`).",
     parameters: [
       "version",
       "copy of its feed",
@@ -333,8 +336,8 @@ const commands: Record<string, Command> = {
         listingFile,
       );
       for (const download of servedDownloadsOf(copy, folder)) {
-        const response = readResponseFile(download.headers);
-        checkServedDownload(download, await measure(download.body), response);
+        checkServedResponse(readResponseFile(download.url, "GET", download.headers), copy);
+        checkServedAsListed(download.listed, await measure(download.body), download.url);
         // Standard error: standard output carries only the marker uploads.
         console.error(
           `ok: ${download.url} serves the file the feed names, as installed apps accept it`,
@@ -365,10 +368,26 @@ const commands: Record<string, Command> = {
   },
   "served-response": {
     summary:
-      "Refuses an answer installed apps would not receive or would cancel (`checkServedResponse`).",
-    parameters: ["public address", "file", "headers file"],
-    run: ([url = "", file = "", headersFile = ""]) => {
-      checkServedResponse(url, readResponseFile(headersFile), statSync(file).size);
+      "Refuses a GET's answer that is not a 200, or that installed apps would cancel while that feed is announced (`checkServedResponse`).",
+    parameters: ["public address", "headers file", "announcing feed"],
+    run: ([url = "", headersFile = "", feedFile = ""]) => {
+      checkServedResponse(readResponseFile(url, "GET", headersFile), readFeedFile(feedFile));
+    },
+  },
+  "served-marker": {
+    summary:
+      "Refuses a HEAD's answer that does not tell installed apps a marker exists (`checkMarkerServed`).",
+    parameters: ["public address", "headers file"],
+    run: ([url = "", headersFile = ""]) => {
+      checkMarkerServed(readResponseFile(url, "HEAD", headersFile));
+    },
+  },
+  "served-status": {
+    summary:
+      "Refuses a GET's answer that is not a 200, for a read only the scripts use (`checkAnswered200`).",
+    parameters: ["public address", "headers file"],
+    run: ([url = "", headersFile = ""]) => {
+      checkAnswered200(readResponseFile(url, "GET", headersFile));
     },
   },
 };

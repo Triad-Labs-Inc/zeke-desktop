@@ -14,8 +14,13 @@
 #    it; then fetches every update archive the copy names as installed
 #    apps' client asks for it (`fetch_public` in release-r2.sh, as a
 #    release checks its own), and refuses unless each arrives with the
-#    SHA-512 and size the copy states, unencoded, with one content-length
-#    equal to its size: every installed app would cancel any other answer;
+#    SHA-512 and size the copy states, in a form installed apps let
+#    through while downloading it from the copy (`responseLimit` in
+#    src/main/updates/updateRules.ts): every installed app would cancel any
+#    other answer. The current feed is read only to learn its version, so
+#    it needs only a 200 and a feed the release can read, not an installed
+#    app's framing: a release whose read-back of the feed failed on its
+#    framing must still be withdrawable;
 # 3. writes a marker, only if absent, for every version above it up to the
 #    live one that has a file in the bucket: the version withdrawn and
 #    every version skipped over; then checks that the public address
@@ -78,13 +83,13 @@ case "$action" in
     sources="$(node "$scripts/release-feed.ts" withdrawal-sources "$version")"
     IFS=$'\t' read -r copy_key feed_url <<<"$sources"
     get_object "$copy_key" "$copy"
-    fetch_public "$feed_url" "$current" "$current.headers"
-    node "$scripts/release-feed.ts" served-response "$feed_url" "$current" "$current.headers"
+    fetch_public GET "$feed_url" "$current" "$current.headers"
+    node "$scripts/release-feed.ts" served-status "$feed_url" "$current.headers"
     downloads="$(node "$scripts/release-feed.ts" withdrawal-downloads "$version" "$copy" "$current" "$listing" "$work")"
     # Read on descriptor 3, so no command in the loop can consume the list.
     while IFS=$'\t' read -r url body headers <&3; do
       echo "Fetching $url as installed apps do"
-      fetch_public "$url" "$body" "$headers"
+      fetch_public GET "$url" "$body" "$headers"
     done 3<<<"$downloads"
     markers="$(node "$scripts/release-feed.ts" withdrawal "$version" "$copy" "$current" "$listing" "$marker" "$work")"
     feed_upload="$(node "$scripts/release-feed.ts" feed-upload "$version" "$copy")"
