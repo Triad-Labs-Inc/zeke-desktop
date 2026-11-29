@@ -398,6 +398,9 @@ export const channels = pgTable(
  * guest whose end date has passed keeps their rows (their member row stays
  * too), and the checks in `channels.ts` refuse them until the date is
  * extended.
+ *
+ * `last_read_sequence` is this person's read position: `readPositions.ts`
+ * says the rules, and where each new row starts.
  */
 export const channelMembers = pgTable(
   "channel_members",
@@ -406,6 +409,7 @@ export const channelMembers = pgTable(
     workspaceId: uuid("workspace_id").notNull(),
     userId: text("user_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    lastReadSequence: bigint("last_read_sequence", { mode: "number" }).default(0).notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.channelId, table.userId] }),

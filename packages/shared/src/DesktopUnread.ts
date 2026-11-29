@@ -1,0 +1,63 @@
+import { Schema } from "effect";
+
+/**
+ * What the desktop window may know about unread messages: which channels
+ * and conversations of each workspace in the rail have messages the person
+ * has not read, how many, and where the "NEW" line goes in the channel on
+ * screen. The main process works it out from the server's read positions
+ * and the live notices (`src/main/unread` in the desktop app) and sends it
+ * over IPC; like the other views, it never carries a session token, and it
+ * holds no message text.
+ */
+
+/** One channel or conversation with unread messages. */
+export const UnreadChannelView = Schema.Struct({
+  channelId: Schema.String,
+  /**
+   * How many messages are unread, 1 or more. The server stops counting at
+   * `unreadCountCap`, and the window shows anything past 99 as "99+".
+   */
+  unreadCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+
+export type UnreadChannelView = typeof UnreadChannelView.Type;
+
+/** The unread channels of one workspace in the rail, reached through one account. */
+export const UnreadWorkspaceView = Schema.Struct({
+  accountId: Schema.String,
+  workspaceId: Schema.String,
+  /**
+   * Only the channels with something unread; a channel missing here is
+   * read. Any at all puts the rail's dot on the workspace.
+   */
+  channels: Schema.Array(UnreadChannelView),
+});
+
+export type UnreadWorkspaceView = typeof UnreadWorkspaceView.Type;
+
+/**
+ * Where the "NEW" line goes in the channel on screen: above the first
+ * message of the main list with a sequence past `afterSequence` that
+ * someone else wrote. It is set when the channel comes on screen with
+ * unread messages (or the window gets focus back while it has some), and
+ * stays until another channel comes on screen.
+ */
+export const UnreadNewLine = Schema.Struct({
+  accountId: Schema.String,
+  workspaceId: Schema.String,
+  channelId: Schema.String,
+  afterSequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+export type UnreadNewLine = typeof UnreadNewLine.Type;
+
+/** Everything the window needs to show what is unread. */
+export const UnreadView = Schema.TaggedStruct("UnreadView", {
+  /** Every workspace the main process knows read state for, in no particular order. */
+  workspaces: Schema.Array(UnreadWorkspaceView),
+  /** The "NEW" line of the channel on screen, or `null` for none. */
+  newLine: Schema.NullOr(UnreadNewLine),
+});
+
+export type UnreadView = typeof UnreadView.Type;
+export type UnreadViewEncoded = typeof UnreadView.Encoded;

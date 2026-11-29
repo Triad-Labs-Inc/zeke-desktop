@@ -1,0 +1,512 @@
+import type { ChannelSequence, UnreadView } from "@zeke/shared";
+import { unreadCountCap } from "@zeke/shared/unreadCounts";
+import { type ChannelKey, isSameChannel } from "../channelKey.ts";
+
+/**
+ * The rules of unread marks, as pure functions over {@link UnreadState}.
+ * `Unread.ts` holds the state, runs these, and makes the calls they ask
+ * for. Everything here is kept in memory only: the server holds the read
+ * positions, and the first `channel-sequences` answer after a start brings
+ * them back, so the local cache keeps none.
+ *
+ * Per account and workspace, per channel the person is in (a conversation
+ * too), the state holds ({@link ChannelReadState}) the person's read
+ * position as shown here, the position the server is known to hold, how
+ * many messages past it are unread, and how far that count goes
+ * (`countedThrough`, the latest sequence it covers). Two sources feed it:
+ *
+ * - a `channel-sequences` answer, which the catch-up after every live
+ *   open and passed check fetches anyway. It is the server's own count
+ *   (`unreadCountOf` in `@zeke/db`), so it replaces what was counted here,
+ *   except where this app already knows a later sequence, or has a mark
+ *   of its own at the same sequence still waiting for the server's answer
+ *   ({@link withSequencesAnswer}): an answer can be older than either. A
+ *   channel the answer gives no read state for (a server from before read
+ *   positions) has none here.
+ * - the live notices. A `ChannelMessage` past what was counted adds one
+ *   when it is in the main list and someone else wrote it
+ *   ({@link withChannelMessage}). What cannot be counted exactly here asks
+ *   for the workspace's answer again (`needsReload`): a notice that skips
+ *   sequences, one that does not say who wrote it (a history line's, a
+ *   retry's), and a read position (another computer's `ChannelRead`, or
+ *   the server's answer to a mark) that leaves part of a count uncovered.
+ *
+ * A channel the state does not know (a public channel only viewed, a
+ * channel joined since the last answer, a conversation that just reached
+ * the person) gets no count from a notice. A notice that would count in
+ * one asks for the answer again, which lists it if the person is in it;
+ * a channel only viewed is never listed, so it never has read state and
+ * is never marked read. The channel on screen never asks: a public
+ * channel only viewed hears every message while it is on screen, and
+ * asking for each would cost a request per message. One joined since the
+ * last answer is counted from the next answer, which the live check or
+ * the next notice after it leaves the screen brings.
+ *
+ * Marking read happens only for the channel on screen, while its page is
+ * what the window shows and the window has focus ({@link settleVisit}). It
+ * is shown at once: the position moves to what was counted and the count
+ * to 0, the count kept aside (`hiddenUnread`) until the server answers. A
+ * mark the server confirms is done; a mark that fails is undone
+ * ({@link withMarkFailed}): the count comes back and the channel waits for
+ * the next trigger (an answer, the window's focus, the page shown again,
+ * a notice for the channel, opening it again) before it is posted again,
+ * so a server that keeps refusing never makes a loop.
+ *
+ * It is also marked when nothing is unread but its read position trails
+ * what was counted by {@link markTrailingAfter}: the server's count walks
+ * every row past the position, the person's own included (see
+ * `readPositions.ts` in `@zeke/db`), so a position that never moves (the
+ * notes space, where nothing ever counts) would make every catch-up walk
+ * the channel's whole history.
+ *
+ * The "NEW" line belongs to one visit of a channel ({@link Visit}): the
+ * time it stays on screen. It is decided once per arrival, when the
+ * channel comes on screen, its page is shown again, or the window gets
+ * focus back, at the first moment it can be marked and its read state is
+ * known; it marks the read position from before that mark. Messages that
+ * arrive while the person watches are read at once and draw no line; the
+ * line stays where it is until another channel comes on screen.
+ */
+
+/**
+ * How far a read position may trail what was counted, with nothing unread,
+ * before the channel on screen is marked anyway: past it the server's
+ * count reads that many rows that cannot count (see the top of this file).
+ * 50 keeps each count's walk short, and costs one mark per 50 of the
+ * person's own messages.
+ */
+export const markTrailingAfter = 50;
+
+/** One channel's read state. */
+export interface ChannelReadState {
+  /** The read position as shown here, a mark waiting for the server's answer included. */
+  readonly lastReadSequence: number;
+  /** The read position the server is known to hold. */
+  readonly confirmedReadSequence: number;
+  /** Unread messages past `lastReadSequence`, at most `unreadCountCap`. */
+  readonly unreadCount: number;
+  /** The latest sequence the count covers: a notice at or below it is counted already. */
+  readonly countedThrough: number;
+  /** Unread messages a mark not yet confirmed took out of the count, given back if it fails. */
+  readonly hiddenUnread: number;
+  /** A mark failed: none is posted again until the next trigger (see the top of this file). */
+  readonly markBlocked: boolean;
+}
+
+/** The read state of one workspace through one account. */
+export interface WorkspaceReadState {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  /** By channel id. */
+  readonly channels: ReadonlyMap<string, ChannelReadState>;
+}
+
+/** One stay of a channel on screen: see the top of this file. */
+export interface Visit {
+  readonly key: ChannelKey;
+  /** Whether the next settle that can mark, with known read state, decides the line. */
+  readonly lineMayStart: boolean;
+  /** The read position the "NEW" line follows, or `null` for no line. */
+  readonly newAfterSequence: number | null;
+}
+
+export interface UnreadState {
+  /** By {@link workspaceKey}. */
+  readonly workspaces: ReadonlyMap<string, WorkspaceReadState>;
+  /** The channel on screen, or `undefined` when none is. */
+  readonly visit: Visit | undefined;
+  /** Whether one of the app's windows has focus, as Electron says. */
+  readonly focused: boolean;
+  /** Whether the window shows the channel's page (not Members, say), as the window says. */
+  readonly pageShown: boolean;
+}
+
+export const emptyUnread: UnreadState = {
+  workspaces: new Map(),
+  visit: undefined,
+  focused: false,
+  pageShown: false,
+};
+
+/** The key of one workspace through one account; no two pairs of ids share one. */
+export const workspaceKey = (accountId: string, workspaceId: string) =>
+  JSON.stringify([accountId, workspaceId]);
+
+const keyOfChannel = (key: ChannelKey) => workspaceKey(key.accountId, key.workspaceId);
+
+/** The read state of channel `key`, if the state knows it. */
+export const readStateOf = (state: UnreadState, key: ChannelKey) =>
+  state.workspaces.get(keyOfChannel(key))?.channels.get(key.channelId);
+
+/** `state` with channel `key`'s read state replaced by `next`. */
+const withChannel = (state: UnreadState, key: ChannelKey, next: ChannelReadState): UnreadState => {
+  const workspace = state.workspaces.get(keyOfChannel(key));
+  if (workspace === undefined) {
+    return state;
+  }
+  return {
+    ...state,
+    workspaces: new Map(state.workspaces).set(keyOfChannel(key), {
+      ...workspace,
+      channels: new Map(workspace.channels).set(key.channelId, next),
+    }),
+  };
+};
+
+/** `state` with `update` applied to channel `key`'s read state, if it knows it. */
+const updateChannel = (
+  state: UnreadState,
+  key: ChannelKey,
+  update: (channel: ChannelReadState) => ChannelReadState,
+): UnreadState => {
+  const channel = readStateOf(state, key);
+  return channel === undefined ? state : withChannel(state, key, update(channel));
+};
+
+/** A new state, and whether to ask the server for the workspace's answer again. */
+export interface WithReload {
+  readonly state: UnreadState;
+  readonly needsReload: boolean;
+}
+
+/**
+ * `channel` with the server known to hold `position`: the shown position
+ * moves up to it, a count it covers entirely becomes 0, and a mark it
+ * confirms gives up what it kept aside. `needsReload` says a newer
+ * position stops short of what was counted while some of it is counted
+ * unread: how many of those it read only the server can say (a mark
+ * posted before more messages were counted, a read on another computer).
+ */
+const confirmRead = (
+  channel: ChannelReadState,
+  position: number,
+): { readonly channel: ChannelReadState; readonly needsReload: boolean } => {
+  const confirmedReadSequence = Math.max(channel.confirmedReadSequence, position);
+  const lastReadSequence = Math.max(channel.lastReadSequence, position);
+  if (position >= channel.countedThrough) {
+    return {
+      channel: {
+        ...channel,
+        confirmedReadSequence,
+        lastReadSequence,
+        unreadCount: 0,
+        hiddenUnread: 0,
+      },
+      needsReload: false,
+    };
+  }
+  return {
+    channel: {
+      ...channel,
+      confirmedReadSequence,
+      lastReadSequence,
+      hiddenUnread: confirmedReadSequence >= lastReadSequence ? 0 : channel.hiddenUnread,
+    },
+    needsReload: position > channel.confirmedReadSequence && channel.unreadCount > 0,
+  };
+};
+
+/**
+ * Takes a `channel-sequences` answer for a workspace. It lists every
+ * channel the person is in there, so a channel it leaves out is dropped,
+ * and so is one it gives no read state for. For each other channel, the
+ * answer replaces what is held, unless the held state knows a later
+ * sequence than the answer's latest (a notice counted after the answer was
+ * read), or the same sequence with a mark of its own still waiting for the
+ * server (a mark made after it was read). Then the held count stays, with
+ * the answer's read position taken as the server's. An answer is a
+ * trigger: a channel whose mark failed may be marked again.
+ */
+export const withSequencesAnswer = (
+  state: UnreadState,
+  accountId: string,
+  workspaceId: string,
+  channels: ReadonlyArray<ChannelSequence>,
+): UnreadState => {
+  const key = workspaceKey(accountId, workspaceId);
+  const held = state.workspaces.get(key)?.channels;
+  const next = new Map<string, ChannelReadState>();
+  for (const answer of channels) {
+    if (answer.lastReadSequence === undefined || answer.unreadCount === undefined) {
+      continue;
+    }
+    const known = held?.get(answer.channelId);
+    const markWaiting = known !== undefined && known.lastReadSequence > known.confirmedReadSequence;
+    const answerIsOlder =
+      known !== undefined &&
+      (known.countedThrough > answer.latestSequence ||
+        (known.countedThrough === answer.latestSequence &&
+          markWaiting &&
+          known.lastReadSequence > answer.lastReadSequence));
+    next.set(
+      answer.channelId,
+      answerIsOlder
+        ? { ...confirmRead(known, answer.lastReadSequence).channel, markBlocked: false }
+        : {
+            lastReadSequence: answer.lastReadSequence,
+            confirmedReadSequence: answer.lastReadSequence,
+            unreadCount: answer.unreadCount,
+            countedThrough: answer.latestSequence,
+            hiddenUnread: 0,
+            markBlocked: false,
+          },
+    );
+  }
+  return {
+    ...state,
+    workspaces: new Map(state.workspaces).set(key, { accountId, workspaceId, channels: next }),
+  };
+};
+
+/** What a live `ChannelMessage` says, as {@link withChannelMessage} reads it. */
+export interface ChannelMessageNotice {
+  readonly sequence: number;
+  /** `undefined` when the notice does not say (a history line, a retry, an older server). */
+  readonly authorUserId?: string | null;
+  readonly inMainList?: boolean;
+}
+
+/**
+ * Takes a `ChannelMessage` notice for channel `key`; `ownUserId` is the
+ * account's person (an account id is their user id). A notice at or below
+ * what was counted changes nothing, so a duplicate or a late one never
+ * counts twice. One past it that says who wrote it moves the count on to
+ * its sequence, adding one when it is in the main list and someone else
+ * wrote it (a deleted author, `null`, counts as someone else). One past it
+ * that does not say is unknown: it moves nothing, so the notice that does
+ * say is still counted, and asks for the answer again. A notice that skips
+ * sequences means notices were lost or are arriving out of order: what it
+ * skipped cannot be counted here, so it asks too. So does a notice that
+ * would count in a channel the state does not know, unless that channel is
+ * on screen (see the top of this file). A notice for a known channel is a
+ * trigger: a channel whose mark failed may be marked again.
+ */
+export const withChannelMessage = (
+  state: UnreadState,
+  key: ChannelKey,
+  notice: ChannelMessageNotice,
+  ownUserId: string,
+): WithReload => {
+  const channel = readStateOf(state, key);
+  const says = notice.authorUserId !== undefined && notice.inMainList !== undefined;
+  const counts = says && notice.inMainList && notice.authorUserId !== ownUserId;
+  if (channel === undefined) {
+    const onScreen = state.visit !== undefined && isSameChannel(state.visit.key, key);
+    return {
+      state,
+      needsReload: counts && !onScreen && state.workspaces.has(keyOfChannel(key)),
+    };
+  }
+  if (notice.sequence <= channel.countedThrough) {
+    return { state, needsReload: false };
+  }
+  const unblocked = { ...channel, markBlocked: false };
+  if (!says) {
+    return { state: withChannel(state, key, unblocked), needsReload: true };
+  }
+  return {
+    state: withChannel(state, key, {
+      ...unblocked,
+      unreadCount: counts ? Math.min(channel.unreadCount + 1, unreadCountCap) : channel.unreadCount,
+      countedThrough: notice.sequence,
+    }),
+    needsReload: notice.sequence > channel.countedThrough + 1,
+  };
+};
+
+/**
+ * Takes a read position the server holds for channel `key`: a
+ * `ChannelRead` notice (the person read it on another computer, or this
+ * one: the room tells all of their connections), or the server's answer to
+ * a mark posted from here. It only ever moves forward, so an older one
+ * changes nothing; see `confirmRead` for when it asks again.
+ */
+export const withReadPosition = (
+  state: UnreadState,
+  key: ChannelKey,
+  lastReadSequence: number,
+): WithReload => {
+  const channel = readStateOf(state, key);
+  if (channel === undefined) {
+    return { state, needsReload: false };
+  }
+  const confirmed = confirmRead(channel, lastReadSequence);
+  return { state: withChannel(state, key, confirmed.channel), needsReload: confirmed.needsReload };
+};
+
+/**
+ * A mark of channel `key` could not be posted, or the server refused it:
+ * it is undone. The shown position goes back to the server's, the count it
+ * kept aside comes back, and no mark is posted again until the next
+ * trigger (see the top of this file).
+ */
+export const withMarkFailed = (state: UnreadState, key: ChannelKey): UnreadState =>
+  updateChannel(state, key, (channel) => ({
+    ...channel,
+    lastReadSequence: channel.confirmedReadSequence,
+    unreadCount: Math.min(channel.unreadCount + channel.hiddenUnread, unreadCountCap),
+    hiddenUnread: 0,
+    markBlocked: true,
+  }));
+
+/**
+ * Keeps the read state of the workspaces `keep` names ({@link workspaceKey})
+ * only: those of the rail, through accounts that are signed in. A
+ * workspace the rail drops takes its read state with it.
+ */
+export const onlyWorkspaces = (state: UnreadState, keep: ReadonlySet<string>): UnreadState => {
+  const kept = [...state.workspaces].filter(([key]) => keep.has(key));
+  return kept.length === state.workspaces.size ? state : { ...state, workspaces: new Map(kept) };
+};
+
+/**
+ * Drops the read state of `channelIds` in one workspace: the person left
+ * them, hid them, or they are gone, as the channel list on screen says, so
+ * the sidebar and the rail stop counting them at once. One that comes back
+ * (a hidden conversation's next message) asks for the answer again, which
+ * lists it.
+ */
+export const withoutChannels = (
+  state: UnreadState,
+  accountId: string,
+  workspaceId: string,
+  channelIds: ReadonlyArray<string>,
+): UnreadState => {
+  const key = workspaceKey(accountId, workspaceId);
+  const workspace = state.workspaces.get(key);
+  if (workspace === undefined || !channelIds.some((id) => workspace.channels.has(id))) {
+    return state;
+  }
+  const channels = new Map(workspace.channels);
+  for (const channelId of channelIds) {
+    channels.delete(channelId);
+  }
+  return { ...state, workspaces: new Map(state.workspaces).set(key, { ...workspace, channels }) };
+};
+
+/** `visit` after an arrival: its line may be decided, and its channel's failed mark tried again. */
+const arrived = (state: UnreadState, visit: Visit): UnreadState =>
+  updateChannel({ ...state, visit: { ...visit, lineMayStart: true } }, visit.key, (channel) =>
+    channel.markBlocked ? { ...channel, markBlocked: false } : channel,
+  );
+
+/**
+ * Follows the channel on screen: another channel (or none) ends the visit,
+ * and with it the "NEW" line, and starts a new one, an arrival. The same
+ * channel changes nothing.
+ */
+export const withChannelOnScreen = (
+  state: UnreadState,
+  onScreen: ChannelKey | undefined,
+): UnreadState => {
+  if (onScreen === undefined) {
+    return state.visit === undefined ? state : { ...state, visit: undefined };
+  }
+  if (state.visit !== undefined && isSameChannel(state.visit.key, onScreen)) {
+    return state;
+  }
+  return arrived(state, {
+    key: {
+      accountId: onScreen.accountId,
+      workspaceId: onScreen.workspaceId,
+      channelId: onScreen.channelId,
+    },
+    lineMayStart: true,
+    newAfterSequence: null,
+  });
+};
+
+/**
+ * Follows the window's focus. Getting it back is an arrival like opening
+ * the channel: the next settle may draw a "NEW" line, if there is none yet.
+ */
+export const withFocus = (state: UnreadState, focused: boolean): UnreadState => {
+  if (focused === state.focused) {
+    return state;
+  }
+  const next = { ...state, focused };
+  return focused && next.visit !== undefined ? arrived(next, next.visit) : next;
+};
+
+/**
+ * Follows whether the window shows the channel's page. Coming back to it
+ * (from Members, say) is an arrival too.
+ */
+export const withPageShown = (state: UnreadState, pageShown: boolean): UnreadState => {
+  if (pageShown === state.pageShown) {
+    return state;
+  }
+  const next = { ...state, pageShown };
+  return pageShown && next.visit !== undefined ? arrived(next, next.visit) : next;
+};
+
+/** A read position to post: channel `key` read up to `sequence`. */
+export interface MarkRead {
+  readonly key: ChannelKey;
+  readonly sequence: number;
+}
+
+/**
+ * What to do for the channel on screen now. Nothing while its page is not
+ * shown, the window has no focus, its read state is not known, or its last
+ * mark failed and no trigger came since. Otherwise, at the first settle
+ * after an arrival, the "NEW" line is decided (see the top of this file);
+ * then, if anything is unread, or the read position trails what was
+ * counted by {@link markTrailingAfter}, it is marked read here at once and
+ * `mark` says what to post.
+ */
+export const settleVisit = (
+  state: UnreadState,
+): { readonly state: UnreadState; readonly mark: MarkRead | undefined } => {
+  const { visit } = state;
+  if (visit === undefined || !state.focused || !state.pageShown) {
+    return { state, mark: undefined };
+  }
+  const channel = readStateOf(state, visit.key);
+  if (channel === undefined || channel.markBlocked) {
+    return { state, mark: undefined };
+  }
+  let next = state;
+  if (visit.lineMayStart) {
+    next = {
+      ...next,
+      visit: {
+        ...visit,
+        lineMayStart: false,
+        newAfterSequence:
+          visit.newAfterSequence === null && channel.unreadCount > 0
+            ? channel.lastReadSequence
+            : visit.newAfterSequence,
+      },
+    };
+  }
+  const trails = channel.countedThrough - channel.lastReadSequence >= markTrailingAfter;
+  if (channel.unreadCount === 0 && !trails) {
+    return { state: next, mark: undefined };
+  }
+  return {
+    state: withChannel(next, visit.key, {
+      ...channel,
+      lastReadSequence: Math.max(channel.lastReadSequence, channel.countedThrough),
+      unreadCount: 0,
+      hiddenUnread: Math.min(channel.hiddenUnread + channel.unreadCount, unreadCountCap),
+    }),
+    mark: { key: visit.key, sequence: channel.countedThrough },
+  };
+};
+
+/** The view the window gets. */
+export const unreadForView = (state: UnreadState): UnreadView => ({
+  _tag: "UnreadView",
+  workspaces: [...state.workspaces.values()].map(({ accountId, workspaceId, channels }) => ({
+    accountId,
+    workspaceId,
+    channels: [...channels]
+      .filter(([, channel]) => channel.unreadCount > 0)
+      .map(([channelId, channel]) => ({ channelId, unreadCount: channel.unreadCount })),
+  })),
+  newLine:
+    state.visit === undefined || state.visit.newAfterSequence === null
+      ? null
+      : { ...state.visit.key, afterSequence: state.visit.newAfterSequence },
+});

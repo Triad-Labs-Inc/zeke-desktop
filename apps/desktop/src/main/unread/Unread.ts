@@ -1,0 +1,351 @@
+import {
+  type ChannelSequences,
+  type LiveChannelMessage,
+  NotSignedIn,
+  type UnreadView,
+} from "@zeke/shared";
+import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
+import { Accounts } from "../accounts/Accounts.ts";
+import { describeFailure } from "../accounts/accountSessions.ts";
+import { type ChannelKey, channelKeyText } from "../channelKey.ts";
+import { Channels } from "../channels/Channels.ts";
+import { makeCoalesced } from "../coalesced.ts";
+import { ServerApi } from "../ServerApi.ts";
+import { Workspaces } from "../workspaces/Workspaces.ts";
+import {
+  emptyUnread,
+  onlyWorkspaces,
+  settleVisit,
+  type UnreadState,
+  unreadForView,
+  type WithReload,
+  withChannelMessage,
+  withChannelOnScreen,
+  withFocus,
+  withMarkFailed,
+  withoutChannels,
+  withPageShown,
+  withReadPosition,
+  withSequencesAnswer,
+  workspaceKey,
+} from "./unreadLists.ts";
+
+/**
+ * Unread marks: which channels and conversations of each workspace in the
+ * rail have messages the person has not read, and marking the channel on
+ * screen read. The rules, and why, are at the top of `unreadLists.ts`;
+ * this file holds the state, in memory only, and makes the calls.
+ *
+ * It follows the workspaces (`Workspaces.follow`, to drop the read state
+ * of a workspace that left the rail) and the channel on screen and its
+ * list (`Channels.follow`: a channel that leaves the list, left or hidden,
+ * is dropped at once). `Live` feeds it, through its narrow calls, with
+ * what the server says: every `channel-sequences` answer its catch-up
+ * fetches (`sequencesRead`), and the `ChannelMessage` and `ChannelRead`
+ * notices. It depends on none of `Live`, `Messages` or `Members`. The
+ * window's real focus comes from Electron's window events, through
+ * `index.ts` (`windowFocusChanged`), never from the page; the page says
+ * only whether it shows the channel's page or another one, such as
+ * Members (`channelPageShown`), which only it knows.
+ *
+ * Calls to the server carry a `signed-in` account's token only. Marking
+ * read posts one mark at a time per channel, so a burst of messages read
+ * at once makes at most one more request (`makeCoalesced`). A mark that
+ * fails is undone and waits for the next trigger (`withMarkFailed`); asking
+ * for a workspace's `channel-sequences` again, when something cannot be
+ * counted exactly, is coalesced the same way per workspace, and a failed
+ * one waits for the next notice or live check. Neither shows a notice. A
+ * 401 asks `Accounts` to check the account, the one place that drops a
+ * token.
+ *
+ * Nothing here logs a token, an id or a notice: every log line is a fixed
+ * sentence, with at most a failure's name.
+ */
+
+/** Hears about every change, to pass it on to the window. */
+export class UnreadListener extends Context.Service<
+  UnreadListener,
+  { changed(view: UnreadView): Effect.Effect<void> }
+>()("@zeke/desktop/UnreadListener") {}
+
+/** The channel list on screen as `Channels.listOnScreen` gave it last. */
+interface ListSeen {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly channelIds: ReadonlyArray<string>;
+}
+
+const makeUnread = Effect.gen(function* () {
+  const accounts = yield* Accounts;
+  const workspaces = yield* Workspaces;
+  const channels = yield* Channels;
+  const server = yield* ServerApi;
+  const listener = yield* UnreadListener;
+  // Marks and reloads run in the layer's scope.
+  const scope = yield* Effect.scope;
+  const coalesced = yield* makeCoalesced(scope);
+
+  const state = yield* Ref.make<UnreadState>(emptyUnread);
+  // Changes are made one at a time, so a settle and its publish see the
+  // state they made, and the window never gets an older view last.
+  const lock = yield* Semaphore.make(1);
+  const lastPublished = yield* Ref.make("");
+  /** The latest sequence to post for each channel waiting for its mark, by `channelKeyText`. */
+  const pendingMarks = new Map<string, { readonly key: ChannelKey; readonly sequence: number }>();
+  let listSeen: ListSeen | undefined;
+
+  const view = Ref.get(state).pipe(Effect.map(unreadForView));
+
+  /** Tells the window, when the view changed. */
+  const publish = Effect.gen(function* () {
+    const current = yield* view;
+    const text = JSON.stringify(current);
+    const changed = yield* Ref.modify(lastPublished, (last) => [last !== text, text] as const);
+    if (changed) {
+      yield* listener.changed(current);
+    }
+  });
+
+  const checkAccountsLater = Effect.forkIn(accounts.checkAccounts, scope).pipe(Effect.asVoid);
+
+  /** The account's `signed-in` token, if it has one. */
+  const tokenOf = (accountId: string) =>
+    Effect.map(
+      accounts.signedInSessions,
+      (sessions) => sessions.find((session) => session.accountId === accountId)?.token,
+    );
+
+  /**
+   * Applies `update`, settles the channel on screen, tells the window, and
+   * answers what `update` answered beside the state.
+   */
+  function change<A>(
+    update: (current: UnreadState) => readonly [A, UnreadState],
+  ): Effect.Effect<A> {
+    return Effect.gen(function* () {
+      const answer = yield* Ref.modify(state, update);
+      yield* settle;
+      yield* publish;
+      return answer;
+    }).pipe(Semaphore.withPermit(lock));
+  }
+
+  /** {@link change} for an update that answers only the state. */
+  const changeState = (update: (current: UnreadState) => UnreadState) =>
+    change((current) => [undefined, update(current)] as const);
+
+  /** {@link change} for an update that may need the workspace's answer again, which it then asks for. */
+  const changeAndReload = (key: ChannelKey, update: (current: UnreadState) => WithReload) =>
+    Effect.gen(function* () {
+      const needsReload = yield* change((current) => {
+        const next = update(current);
+        return [next.needsReload, next.state] as const;
+      });
+      if (needsReload) {
+        yield* reload(key.accountId, key.workspaceId);
+      }
+    });
+
+  /** Posts the newest read position waiting for `markKey`, if any. */
+  const postMark = (markKey: string) =>
+    Effect.gen(function* () {
+      const pending = pendingMarks.get(markKey);
+      pendingMarks.delete(markKey);
+      if (pending === undefined) {
+        return;
+      }
+      const token = yield* tokenOf(pending.key.accountId);
+      if (token === undefined) {
+        // Signed out or being checked: undone, posted again at the next trigger.
+        yield* changeState((current) => withMarkFailed(current, pending.key));
+        return;
+      }
+      const answer = yield* server
+        .markChannelRead(token, pending.key.workspaceId, pending.key.channelId, pending.sequence)
+        .pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* Effect.logWarning(
+          `Marking a channel read failed: ${describeFailure(answer.failure)}`,
+        );
+        if (answer.failure instanceof NotSignedIn) {
+          yield* checkAccountsLater;
+        }
+        // A newer mark of the same channel waits for the next trigger too.
+        pendingMarks.delete(markKey);
+        yield* changeState((current) => withMarkFailed(current, pending.key));
+        return;
+      }
+      yield* changeAndReload(pending.key, (current) =>
+        withReadPosition(current, pending.key, answer.success.lastReadSequence),
+      );
+    });
+
+  /**
+   * Settles the channel on screen (`settleVisit`): decides its "NEW" line
+   * and marks it read, when it can be. Nothing while the account has no
+   * `signed-in` token, so nothing is shown read that could not be posted;
+   * the change that signs it in settles again. Runs inside {@link change}.
+   */
+  const settle = Effect.gen(function* () {
+    const onScreen = yield* channels.onScreen;
+    if (onScreen === undefined || onScreen.token === undefined) {
+      return;
+    }
+    const mark = yield* Ref.modify(state, (current) => {
+      const settled = settleVisit(current);
+      return [settled.mark, settled.state] as const;
+    });
+    if (mark === undefined) {
+      return;
+    }
+    const markKey = channelKeyText(mark.key);
+    const waiting = pendingMarks.get(markKey);
+    pendingMarks.set(markKey, {
+      key: mark.key,
+      sequence: Math.max(mark.sequence, waiting?.sequence ?? 0),
+    });
+    yield* coalesced(`mark ${markKey}`, postMark(markKey));
+  });
+
+  /**
+   * Asks the server again for the read state of a workspace, with the
+   * account's `signed-in` token; at most one more request while one is out.
+   */
+  const reload = (accountId: string, workspaceId: string): Effect.Effect<void> =>
+    coalesced(
+      `sequences ${workspaceKey(accountId, workspaceId)}`,
+      Effect.gen(function* () {
+        const token = yield* tokenOf(accountId);
+        if (token === undefined) {
+          return;
+        }
+        const answer = yield* server.listChannelSequences(token, workspaceId).pipe(Effect.result);
+        if (Result.isFailure(answer)) {
+          yield* Effect.logWarning(
+            `Loading the channels' read state failed: ${describeFailure(answer.failure)}`,
+          );
+          if (answer.failure instanceof NotSignedIn) {
+            yield* checkAccountsLater;
+          }
+          return;
+        }
+        yield* sequencesRead(accountId, workspaceId, answer.success);
+      }),
+    );
+
+  const sequencesRead = (accountId: string, workspaceId: string, answer: ChannelSequences) =>
+    Effect.gen(function* () {
+      // Only for a workspace still in the rail: a late answer must not
+      // bring back one that left it.
+      const inRail = (yield* workspaces.view).accounts.some(
+        (list) =>
+          list.accountId === accountId &&
+          list.workspaces.some((workspace) => workspace.id === workspaceId),
+      );
+      if (!inRail) {
+        return;
+      }
+      yield* changeState((current) =>
+        withSequencesAnswer(current, accountId, workspaceId, answer.channels),
+      );
+    });
+
+  /** Drops the read state of every workspace no longer in the rail. */
+  const workspacesChanged = Effect.gen(function* () {
+    const keep = new Set(
+      (yield* workspaces.view).accounts.flatMap((list) =>
+        list.workspaces.map((workspace) => workspaceKey(list.accountId, workspace.id)),
+      ),
+    );
+    yield* changeState((current) => onlyWorkspaces(current, keep));
+  });
+
+  /**
+   * The channels the list on screen held before and no longer holds, in
+   * the same workspace: left, hidden or gone. Only a change of a list seen
+   * before counts, so a list still loading, or a cached one older than
+   * the server's answer, drops nothing it never held.
+   */
+  const leftTheList = Effect.gen(function* () {
+    const list = yield* channels.listOnScreen;
+    const before = listSeen;
+    listSeen = list;
+    if (
+      list === undefined ||
+      before === undefined ||
+      before.accountId !== list.accountId ||
+      before.workspaceId !== list.workspaceId
+    ) {
+      return undefined;
+    }
+    const now = new Set(list.channelIds);
+    return { ...list, channelIds: before.channelIds.filter((id) => !now.has(id)) };
+  });
+
+  /** Follows the channel on screen and its list, and settles it. */
+  const channelsChanged = Effect.gen(function* () {
+    const onScreen = yield* channels.onScreen;
+    const left = yield* leftTheList;
+    yield* changeState((current) => {
+      const next = withChannelOnScreen(current, onScreen);
+      return left === undefined || left.channelIds.length === 0
+        ? next
+        : withoutChannels(next, left.accountId, left.workspaceId, left.channelIds);
+    });
+  });
+
+  // Run inside the followed services' changes, so the work goes to its
+  // own fiber: it never holds up the change that ran it.
+  yield* workspaces.follow(Effect.forkIn(workspacesChanged, scope).pipe(Effect.asVoid));
+  yield* channels.follow(Effect.forkIn(channelsChanged, scope).pipe(Effect.asVoid));
+  yield* workspacesChanged;
+  yield* channelsChanged;
+
+  return Unread.of({
+    view,
+    sequencesRead,
+    // An account id is the person's user id: their own messages never count.
+    channelMessage: (key, notice) =>
+      changeAndReload(key, (current) => withChannelMessage(current, key, notice, key.accountId)),
+    channelRead: (key, lastReadSequence) =>
+      changeAndReload(key, (current) => withReadPosition(current, key, lastReadSequence)),
+    windowFocusChanged: (focused) => changeState((current) => withFocus(current, focused)),
+    channelPageShown: (shown) => changeState((current) => withPageShown(current, shown)),
+  });
+});
+
+export class Unread extends Context.Service<
+  Unread,
+  {
+    readonly view: Effect.Effect<UnreadView>;
+    /**
+     * For `Live`: a `channel-sequences` answer for `workspaceId` through
+     * `accountId`, as the catch-up fetched it. It replaces the
+     * workspace's read state, except where what is held is newer
+     * (`withSequencesAnswer`).
+     */
+    sequencesRead(
+      accountId: string,
+      workspaceId: string,
+      answer: ChannelSequences,
+    ): Effect.Effect<void>;
+    /** For `Live`: the room said channel `key` has a new message. */
+    channelMessage(key: ChannelKey, notice: LiveChannelMessage): Effect.Effect<void>;
+    /** For `Live`: the person read channel `key` up to `lastReadSequence`, maybe elsewhere. */
+    channelRead(key: ChannelKey, lastReadSequence: number): Effect.Effect<void>;
+    /**
+     * For `index.ts`: whether one of the app's windows has focus, from
+     * Electron's own window events. With focus, and the channel's page
+     * shown, the channel on screen is marked read.
+     */
+    windowFocusChanged(focused: boolean): Effect.Effect<void>;
+    /**
+     * For the window: whether it shows the channel's page, rather than
+     * another page (Members) of the workspace. Only the window knows which
+     * page it shows; it cannot claim focus with it.
+     */
+    channelPageShown(shown: boolean): Effect.Effect<void>;
+  }
+>()("@zeke/desktop/Unread") {
+  static readonly layer = Layer.effect(Unread, makeUnread);
+}

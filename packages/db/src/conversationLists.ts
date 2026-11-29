@@ -1,4 +1,5 @@
-import { type AnyColumn, or, sql } from "drizzle-orm";
+import { or, sql } from "drizzle-orm";
+import { latestSequenceOf } from "./latestSequence.ts";
 import { channels, conversationPeople, messages } from "./schema.ts";
 import { peopleKey } from "./workspaces.ts";
 
@@ -31,18 +32,6 @@ import { peopleKey } from "./workspaces.ts";
  * Each is an SQL condition over a query that joins `channels` (and, for
  * the two that read it, the person's own `conversation_people` row).
  */
-
-/**
- * The latest sequence of the channel `channelId` names (a column of the
- * outer query) in the workspace `workspaceId` names: 0 when it has no
- * entry. Read from the `(channel_id, sequence)` unique index.
- */
-export const latestSequenceOf = (workspaceId: AnyColumn, channelId: AnyColumn) =>
-  sql<number>`coalesce((
-    select max(${messages.sequence}) from ${messages}
-    where ${messages.workspaceId} = ${workspaceId}
-      and ${messages.channelId} = ${channelId}
-  ), 0)`.mapWith(Number);
 
 /**
  * Whether the conversation of the outer query's `channels` row shows in

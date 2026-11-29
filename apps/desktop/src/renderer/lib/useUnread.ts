@@ -1,0 +1,93 @@
+import type { UnreadViewEncoded } from "@zeke/shared";
+import { useEffect } from "react";
+import { useMainProcessView } from "./useMainProcessView.ts";
+
+/**
+ * The unread marks, as the main process pushes them: which channels of
+ * each workspace in the rail are unread, how many, and the "NEW" line of
+ * the channel on screen. The window only shows them: the main process
+ * marks the channel on screen read by itself while the window has focus.
+ */
+
+/** The view with the `notice` `useMainProcessView` expects; the unread view has none. */
+type UnreadViewWithNotice = UnreadViewEncoded & { readonly notice: null };
+
+const withNoNotice = (view: UnreadViewEncoded): UnreadViewWithNotice => ({ ...view, notice: null });
+
+const getUnread = () => window.zeke.getUnread().then(withNoNotice);
+const onUnreadChanged = (listener: (view: UnreadViewWithNotice) => void) =>
+  window.zeke.onUnreadChanged((view) => listener(withNoNotice(view)));
+
+/** The latest unread view; `undefined` until the main process first answers. */
+export function useUnread(): UnreadViewEncoded | undefined {
+  return useMainProcessView("unread marks", getUnread, onUnreadChanged).view;
+}
+
+/** One workspace through one account, as the unread view names it. */
+interface WorkspaceOf {
+  readonly accountId: string;
+  readonly workspaceId: string;
+}
+
+const workspaceIn = (
+  view: UnreadViewEncoded | undefined,
+  { accountId, workspaceId }: WorkspaceOf,
+) =>
+  view?.workspaces.find(
+    (workspace) => workspace.accountId === accountId && workspace.workspaceId === workspaceId,
+  );
+
+/** How many messages of `channelId` are unread; 0 when it is read or not known. */
+export function unreadCountIn(
+  view: UnreadViewEncoded | undefined,
+  workspace: WorkspaceOf,
+  channelId: string,
+): number {
+  return (
+    workspaceIn(view, workspace)?.channels.find((channel) => channel.channelId === channelId)
+      ?.unreadCount ?? 0
+  );
+}
+
+/** Whether anything in the workspace is unread: the rail's dot. */
+export function hasUnreadIn(view: UnreadViewEncoded | undefined, workspace: WorkspaceOf): boolean {
+  return (workspaceIn(view, workspace)?.channels.length ?? 0) > 0;
+}
+
+/**
+ * The read position the "NEW" line follows in `channelId`, or `null` for
+ * no line: only when the view's line is about this very channel.
+ */
+export function newLineIn(
+  view: UnreadViewEncoded | undefined,
+  workspace: WorkspaceOf,
+  channelId: string,
+): number | null {
+  const line = view?.newLine;
+  return line !== null &&
+    line !== undefined &&
+    line.accountId === workspace.accountId &&
+    line.workspaceId === workspace.workspaceId &&
+    line.channelId === channelId
+    ? line.afterSequence
+    : null;
+}
+
+/**
+ * Tells the main process whether the window shows the selected channel's
+ * page (`shown`), rather than another page such as Members: a channel is
+ * marked read only while its page is what the window shows. Told again on
+ * every change, and `false` when the component goes.
+ */
+export function useReportChannelPageShown(shown: boolean) {
+  useEffect(() => {
+    const report = (value: boolean) =>
+      window.zeke
+        .reportChannelPageShown(value)
+        .catch((error: unknown) => console.error("Could not report the page shown", error));
+    void report(shown);
+    return () => {
+      void report(false);
+    };
+  }, [shown]);
+}

@@ -14,6 +14,7 @@ import type {
   ReleaseNotesViewEncoded,
   SendReplyRequest,
   ThemeChoice,
+  UnreadViewEncoded,
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
@@ -35,7 +36,9 @@ import type { TitleBar } from "../src/titleBar.ts";
  * people answers `quietPeopleLoad` and is recorded apart, in
  * `quietPeopleLoads`, since it runs whenever a channel is on screen); messages calls with `messages`, `answerMessages` and
  * `pushMessages`; join calls with `join`, `answerJoin` and `pushJoin`; live
- * calls with `live` and `pushLive`; update calls with `updates`,
+ * calls with `live` and `pushLive`; unread marks with `unread` and
+ * `pushUnread`, and the window's reports of showing the channel's page in
+ * `channelPageReports`; update calls with `updates`,
  * `answerUpdates` and `pushUpdates`; release notes calls with
  * `releaseNotes`, `answerReleaseNotes` and `pushReleaseNotes`, recorded in
  * `releaseNotesCalls`; appearance calls with `appearance`
@@ -192,6 +195,8 @@ type JoinCall = "pasteInviteCode" | "retryInvite" | "joinWorkspace" | "dismissIn
 
 export const emptyLive: LiveViewEncoded = { _tag: "LiveView", workspace: null };
 
+export const emptyUnread: UnreadViewEncoded = { _tag: "UnreadView", workspaces: [], newLine: null };
+
 type LiveCall = "refreshLive" | "reportLiveUse" | "reportTyping";
 
 export const idleUpdates: UpdatesViewEncoded = {
@@ -303,6 +308,7 @@ export function stubZeke(
     /** The join view each call answers with; defaults to the current one. */
     answerJoin?: Partial<Record<JoinCall, JoinViewEncoded>>;
     live?: LiveViewEncoded;
+    unread?: UnreadViewEncoded;
     updates?: UpdatesViewEncoded;
     /** The updates view each call answers with; defaults to the current one. */
     answerUpdates?: Partial<Record<UpdatesCall, UpdatesViewEncoded>>;
@@ -397,6 +403,11 @@ export function stubZeke(
     liveCalls.push({ name, arguments: args });
     return Promise.resolve(currentLive);
   };
+
+  let currentUnread = options.unread ?? emptyUnread;
+  const unreadListeners = new Set<(view: UnreadViewEncoded) => void>();
+  /** What the window said about showing the channel's page, in order. */
+  const channelPageReports: Array<boolean> = [];
 
   let currentUpdates = options.updates ?? idleUpdates;
   const updateListeners = new Set<(view: UpdatesViewEncoded) => void>();
@@ -593,6 +604,15 @@ export function stubZeke(
       liveListeners.add(listener);
       return () => liveListeners.delete(listener);
     },
+    getUnread: () => Promise.resolve(currentUnread),
+    reportChannelPageShown: (shown) => {
+      channelPageReports.push(shown);
+      return Promise.resolve();
+    },
+    onUnreadChanged: (listener) => {
+      unreadListeners.add(listener);
+      return () => unreadListeners.delete(listener);
+    },
     getUpdates: () => Promise.resolve(currentUpdates),
     checkForUpdates: () => respondUpdates("checkForUpdates"),
     downloadUpdate: () => respondUpdates("downloadUpdate"),
@@ -678,6 +698,11 @@ export function stubZeke(
     pushLive(view: LiveViewEncoded) {
       currentLive = view;
       for (const listener of liveListeners) listener(view);
+    },
+    channelPageReports,
+    pushUnread(view: UnreadViewEncoded) {
+      currentUnread = view;
+      for (const listener of unreadListeners) listener(view);
     },
     updateCalls,
     pushUpdates(view: UpdatesViewEncoded) {

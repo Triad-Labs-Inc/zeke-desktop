@@ -31,6 +31,11 @@ import {
  * ones, marked "Waiting to send", "Sending…" or "Not sent" (with Try
  * again and Delete); they show even before anything else has loaded.
  *
+ * When the channel came on screen with unread messages, a clay "NEW"
+ * line sits above the first of them someone else wrote
+ * (`newAfterSequence`, from the main process's unread view), and stays
+ * there while the channel is on screen.
+ *
  * Every written message offers "Reply in thread", and one with replies
  * the line under it; a reply sent with "Also send to" carries its
  * "replied to a thread" mark. Each opens the thread in the panel beside
@@ -45,6 +50,7 @@ export function MessagePane({
   messages,
   canPost,
   offlineLineShown = false,
+  newAfterSequence = null,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -55,6 +61,8 @@ export function MessagePane({
    * quiet "some may be missing" line under the messages.
    */
   offlineLineShown?: boolean;
+  /** The read position the "NEW" line follows, or `null` for none. */
+  newAfterSequence?: number | null;
 }) {
   const view = messagesOf(messages, entry, channel);
   // The person's unsent messages show even before anything else has loaded.
@@ -95,6 +103,7 @@ export function MessagePane({
       view={view}
       messages={messages}
       offlineLineShown={offlineLineShown}
+      newAfterSequence={newAfterSequence}
     />
   );
 }
@@ -129,12 +138,14 @@ function MessageList({
   view,
   messages,
   offlineLineShown,
+  newAfterSequence,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
   view: ChannelMessagesViewEncoded;
   messages: MessagesController;
   offlineLineShown: boolean;
+  newAfterSequence: number | null;
 }) {
   const actions = useMessageActions(messages, entry, channel);
   const loadOlder = () =>
@@ -203,6 +214,7 @@ function MessageList({
         <ol>
           <MessageRows
             messages={view.messages}
+            newAfterSequence={newAfterSequence}
             viewerId={entry.accountId}
             threadOf={threadOf}
             onOpenLink={messages.openLink}

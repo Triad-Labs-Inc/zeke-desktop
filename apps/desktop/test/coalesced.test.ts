@@ -1,9 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Deferred, Effect, Logger, Ref } from "effect";
-import { makeCoalesced } from "../src/main/live/coalesced.ts";
+import { makeCoalesced } from "../src/main/coalesced.ts";
 import { settle } from "./accountsFakes.ts";
 
-/** `coalesced` (`src/main/live/coalesced.ts`), which `Live` runs every load after a notice through. */
+/** `coalesced` (`src/main/coalesced.ts`), which `Live` and `Unread` run every load after a notice through. */
 
 const settleALot = Effect.gen(function* () {
   for (let index = 0; index < 10; index += 1) yield* settle;
@@ -48,7 +48,7 @@ describe("coalesced", () => {
       }).pipe(Effect.scoped, Effect.provide(Logger.layer([collectLogs])));
       assert.strictEqual(yield* Ref.get(runs), 2);
       assert.lengthOf(logLines, 1);
-      assert.include(logLines[0], "A load after a live notice failed unexpectedly.");
+      assert.include(logLines[0], "A coalesced load failed unexpectedly.");
       assert.notInclude(logLines[0], "secret-token-in-a-defect");
     }),
   );

@@ -1,10 +1,11 @@
-import type { LiveViewEncoded } from "@zeke/shared";
+import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { canBrowseChannels, canCreateChannels } from "@zeke/shared/workspacePermissions";
 import { UsersRoundIcon } from "lucide-react";
 import { type ReactNode, type RefObject, useId } from "react";
 import { conversationsIn, ordinaryChannels } from "../lib/conversations.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import { liveOf, presenceOf } from "../lib/useLive.ts";
+import { unreadCountIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
@@ -41,7 +42,8 @@ export const sidebarBodyClass =
 /**
  * The workspace's sidebar: the selected workspace's name, with Rename for
  * its owner, and its pages: Members, the channels the person is in, then
- * their direct messages.
+ * their direct messages. An unread channel's name is semibold; a direct
+ * message with unread messages also shows how many.
  * At its foot, a quiet "Reconnecting…" while the workspace's live
  * connection has been down for more than a moment. When Rename's dialog
  * closes after its button has gone, the sidebar itself takes focus; see
@@ -56,6 +58,7 @@ export function Sidebar({
   channels,
   pages,
   live,
+  unread,
 }: {
   ref: RefObject<HTMLElement | null>;
   hidden: boolean;
@@ -63,6 +66,8 @@ export function Sidebar({
   channels: ChannelsController;
   pages: WorkspacePageController;
   live: LiveViewEncoded | undefined;
+  /** What is unread; `undefined` until the main process answers. */
+  unread: UnreadViewEncoded | undefined;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const reconnecting =
@@ -108,8 +113,14 @@ export function Sidebar({
               </button>
             </li>
           </ul>
-          <SidebarChannels entry={selected} channels={channels} pages={pages} />
-          <SidebarConversations entry={selected} channels={channels} pages={pages} live={live} />
+          <SidebarChannels entry={selected} channels={channels} pages={pages} unread={unread} />
+          <SidebarConversations
+            entry={selected}
+            channels={channels}
+            pages={pages}
+            live={live}
+            unread={unread}
+          />
         </nav>
       )}
       {reconnecting ? (
@@ -156,10 +167,12 @@ function SidebarChannels({
   entry,
   channels,
   pages,
+  unread,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
   pages: WorkspacePageController;
+  unread: UnreadViewEncoded | undefined;
 }) {
   const headingId = useId();
   const shown = channelsOf(channels, entry);
@@ -198,7 +211,16 @@ function SidebarChannels({
                   }}
                   className={pageButtonClass}
                 >
-                  <ChannelLabel channel={channel} />
+                  <ChannelLabel
+                    channel={channel}
+                    unread={
+                      unreadCountIn(
+                        unread,
+                        { accountId: entry.accountId, workspaceId: entry.workspace.id },
+                        channel.id,
+                      ) > 0
+                    }
+                  />
                 </button>
               </li>
             ))}
@@ -233,11 +255,13 @@ function SidebarConversations({
   channels,
   pages,
   live,
+  unread,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
   pages: WorkspacePageController;
   live: LiveViewEncoded | undefined;
+  unread: UnreadViewEncoded | undefined;
 }) {
   const headingId = useId();
   const shown = channelsOf(channels, entry);
@@ -271,6 +295,11 @@ function SidebarConversations({
                   conversation={conversation}
                   viewerId={entry.accountId}
                   presenceOf={(userId) => presenceOf(shownLive, userId)}
+                  unreadCount={unreadCountIn(
+                    unread,
+                    { accountId: entry.accountId, workspaceId: entry.workspace.id },
+                    conversation.id,
+                  )}
                 />
               </button>
             </li>

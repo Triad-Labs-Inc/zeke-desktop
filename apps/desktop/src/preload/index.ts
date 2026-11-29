@@ -8,6 +8,7 @@ import type {
   MembersViewEncoded,
   MessagesViewEncoded,
   ReleaseNotesViewEncoded,
+  UnreadViewEncoded,
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
@@ -204,6 +205,16 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.liveChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.liveChanged, handler);
+    };
+  },
+  getUnread: () => ipcRenderer.invoke(IpcChannel.getUnread),
+  reportChannelPageShown: (shown) =>
+    ipcRenderer.invoke(IpcChannel.reportChannelPageShown, { shown }),
+  onUnreadChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: UnreadViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.unreadChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.unreadChanged, handler);
     };
   },
   getUpdates: () => ipcRenderer.invoke(IpcChannel.getUpdates),

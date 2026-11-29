@@ -24,6 +24,12 @@ export interface MessageLayout {
   /** The day separator above it ("Today"), or `null` when the day did not change. */
   readonly dayLabel: string | null;
   /**
+   * Whether the "NEW" line sits above it: the first message past the read
+   * position the line follows that someone else wrote (see
+   * {@link layoutMessages}).
+   */
+  readonly startsNew: boolean;
+  /**
    * When it was sent, as the start of a group writes it beside the name:
    * the time ("19:18"), or with {@link DayStyle} `in-times` the day too
    * ("Today at 19:18").
@@ -54,20 +60,38 @@ const dayNumber = (date: Date) =>
  * `days` says where the day is written ({@link DayStyle}). Either way the
  * first message of a day starts a group, so with `in-times` every day's
  * first message carries its day.
+ *
+ * With `newAfterSequence`, the first written message with a larger
+ * sequence that the person did not write starts the "NEW" line, and a
+ * group, so the first unread message shows its author. The person's own
+ * messages and history lines never count as unread, so they never carry
+ * it.
  */
 export function layoutMessages(
   messages: ReadonlyArray<MessageViewEncoded>,
   now: Date = new Date(),
   days: DayStyle = "lines",
+  newAfterSequence: number | null = null,
 ): MessageLayout[] {
   const layout: MessageLayout[] = [];
   let previous: { message: MessageViewEncoded; time: number; day: number } | undefined;
+  let newLineDrawn = newAfterSequence === null;
   for (const message of messages) {
     const sentAt = new Date(message.sentAt);
     const time = sentAt.getTime();
     const day = dayNumber(sentAt);
     const newDay = previous === undefined || day !== previous.day;
+    const startsNew =
+      !newLineDrawn &&
+      newAfterSequence !== null &&
+      message.sequence > newAfterSequence &&
+      !message.isOwn &&
+      message.event === null;
+    if (startsNew) {
+      newLineDrawn = true;
+    }
     const startsGroup =
+      startsNew ||
       newDay ||
       previous === undefined ||
       message.event !== null ||
@@ -80,6 +104,7 @@ export function layoutMessages(
       message,
       startsGroup,
       dayLabel: newDay && days === "lines" ? dayLabel(sentAt, now) : null,
+      startsNew,
       when: days === "lines" ? formatTime(message.sentAt) : dayAndTime(message.sentAt, now),
     });
     previous = { message, time, day };

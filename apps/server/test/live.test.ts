@@ -395,10 +395,11 @@ describe("every write tells the workspace's room", () => {
           yield* expectJson(yield* send(generalId), 200, MessageSent);
           yield* expectJson(yield* send(generalId), 200, MessageSent);
           yield* expectJson(yield* send(secret.id), 200, MessageSent);
+          const sent = { authorUserId: team.ada.user.id, inMainList: true };
           assert.deepStrictEqual(takeTold(team), [
-            { kind: "ChannelMessage", channelId: generalId, sequence: 1, isPublic: true },
-            { kind: "ChannelMessage", channelId: generalId, sequence: 2, isPublic: true },
-            { kind: "ChannelMessage", channelId: secret.id, sequence: 1, isPublic: false },
+            { kind: "ChannelMessage", channelId: generalId, sequence: 1, isPublic: true, sent },
+            { kind: "ChannelMessage", channelId: generalId, sequence: 2, isPublic: true, sent },
+            { kind: "ChannelMessage", channelId: secret.id, sequence: 1, isPublic: false, sent },
           ]);
           // A refused send tells nothing: Mary, a guest, is not in general.
           const refused = yield* team.fetch(

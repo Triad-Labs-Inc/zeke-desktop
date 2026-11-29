@@ -1,7 +1,9 @@
 import type { ChannelMessage, ChannelMessagePage, ThreadSummaryDetails } from "@zeke/db";
 import {
+  ChannelReadPosition,
   ChannelSequences,
   InvalidWorkspaceRequest,
+  MarkChannelReadRequest,
   type Message,
   MessagePage,
   formatCharacterCount,
@@ -20,7 +22,7 @@ import { Conversations } from "./Conversations.ts";
 import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
 import { Messages } from "./Messages.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
-import { tellMessageSent } from "./tellRooms.ts";
+import { tellChannelRead, tellMessageSent } from "./tellRooms.ts";
 
 /**
  * The message routes, under `/api/workspaces/<id>/channels/<channelId>`;
@@ -46,9 +48,16 @@ import { tellMessageSent } from "./tellRooms.ts";
  *   `threadRepliesPath`. A message id that is not a uuid, not a message of
  *   this channel, a reply or a history line is the one 404
  *   `MessageNotFound`, checked after the query.
+ * - `POST read` with `{ "sequence": <a whole number of 0 or more> }`:
+ *   moves the person's read position in the channel forward to it, never
+ *   past the channel's latest sequence, and answers `ChannelReadPosition`
+ *   with the position stored. Someone who only sees a public channel, not
+ *   being in it, gets 403 `WorkspaceActionNotAllowed`. The person's own
+ *   connections then hear `ChannelRead`, so their other computers follow.
  * - `GET /api/workspaces/<id>/channel-sequences` (no channel in the path,
  *   no query): answers `ChannelSequences`, the latest sequence of each
- *   channel the person is in and each conversation in their list, so the
+ *   channel the person is in and each conversation in their list, with
+ *   their read position and unread count in each, so the
  *   desktop app learns which moved on in one request after a reconnect,
  *   and, from `Conversations.unlisted`, the conversations with an entry
  *   that they can still reach out of their list
@@ -72,6 +81,7 @@ const encodeMessagePage = HttpServerResponse.schemaJson(MessagePage);
 const encodeChannelSequences = HttpServerResponse.schemaJson(ChannelSequences);
 const encodeMessageSent = HttpServerResponse.schemaJson(MessageSent);
 const encodeThreadPage = HttpServerResponse.schemaJson(ThreadPage);
+const encodeChannelReadPosition = HttpServerResponse.schemaJson(ChannelReadPosition);
 
 /**
  * The most body bytes a message may take. A text holds at most
@@ -271,6 +281,27 @@ const listThreadReplies = (rawWorkspaceId: string, rawChannelId: string, rawMess
       privateResponse,
     );
   });
+
+const invalidMarkReadRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "sequence": <a whole number of 0 or more> }.',
+});
+
+/** `POST /api/workspaces/<id>/channels/<channelId>/read`. */
+const markChannelRead = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const body = yield* decodeJsonBody(MarkChannelReadRequest, invalidMarkReadRequest);
+    const lastReadSequence = yield* (yield* Messages).markRead(access, body.sequence);
+    yield* tellChannelRead(access, lastReadSequence);
+    return yield* encodeChannelReadPosition(
+      { _tag: "ChannelReadPosition", channelId: access.channelId, lastReadSequence },
+      privateResponse,
+    );
+  });
+
+/** The route for `method` on `…/channels/<channelId>/read`, or `undefined`. */
+export const routeChannelRead = (method: string, rawWorkspaceId: string, rawChannelId: string) =>
+  method === "POST" ? answerFailures(markChannelRead(rawWorkspaceId, rawChannelId)) : undefined;
 
 const invalidSequencesRequest = new InvalidWorkspaceRequest({
   message: "Ask for the channels' latest sequences with no query.",

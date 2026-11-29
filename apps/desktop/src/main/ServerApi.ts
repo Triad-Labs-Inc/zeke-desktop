@@ -47,8 +47,11 @@ import {
   MessageNotFound,
   MessagePage,
   messagesAfterPath,
+  ChannelReadPosition,
+  channelReadPath,
   ChannelSequences,
   channelSequencesPath,
+  MarkChannelReadRequest,
   messagesBeforePath,
   MessageSent,
   channelMessagesPath,
@@ -167,6 +170,8 @@ const encodeAddChannelMember = Schema.encodeEffect(AddChannelMemberRequest);
 const decodeMessagePage = Schema.decodeUnknownEffect(MessagePage);
 const decodeThreadPage = Schema.decodeUnknownEffect(ThreadPage);
 const decodeChannelSequences = Schema.decodeUnknownEffect(ChannelSequences);
+const decodeChannelReadPosition = Schema.decodeUnknownEffect(ChannelReadPosition);
+const encodeMarkChannelRead = Schema.encodeEffect(MarkChannelReadRequest);
 const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
 const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
 const decodeLiveChecked = Schema.decodeUnknownEffect(LiveChecked);
@@ -454,6 +459,20 @@ export class ServerApi extends Context.Service<
       token: string,
       workspaceId: string,
     ): Effect.Effect<ChannelSequences, ChannelsCallFailure>;
+
+    /**
+     * Moves the token's person's read position in a channel forward to
+     * `sequence`, at `POST …/channels/<channelId>/read`, and answers the
+     * position the server now holds (never past the channel's latest
+     * sequence). A 403 `WorkspaceActionNotAllowed` means the person is not
+     * in the channel.
+     */
+    markChannelRead(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      sequence: number,
+    ): Effect.Effect<ChannelReadPosition, ChannelsCallFailure>;
 
     /**
      * Checks the live connection again, at `POST …/live/check`: the server
@@ -1036,6 +1055,17 @@ const makeServerApi = ({
         [noSuchWorkspace],
         decodeChannelSequences,
       ),
+
+    markChannelRead: (token, workspaceId, channelId, sequence) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeMarkChannelRead({ sequence }));
+        return yield* sendReadingRefusals(
+          channelReadPath(workspaceId, channelId),
+          jsonRequest("POST", body, bearer(token)),
+          [noSuchWorkspace, noSuchChannel],
+          decodeChannelReadPosition,
+        );
+      }),
 
     checkLive: (token, workspaceId) =>
       sendReadingRefusals(

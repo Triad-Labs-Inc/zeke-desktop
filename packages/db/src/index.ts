@@ -104,6 +104,7 @@ export {
   sendMessage,
   type SentMessage,
 } from "./messages.ts";
+export { markChannelRead } from "./readPositions.ts";
 export {
   listThreadReplies,
   ParentMessageNotFound,

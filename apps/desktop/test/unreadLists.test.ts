@@ -1,0 +1,315 @@
+import { assert, describe, it } from "@effect/vitest";
+import type { ChannelKey } from "../src/main/channelKey.ts";
+import {
+  emptyUnread,
+  markTrailingAfter,
+  onlyWorkspaces,
+  readStateOf,
+  settleVisit,
+  type UnreadState,
+  unreadForView,
+  withChannelMessage,
+  withChannelOnScreen,
+  withFocus,
+  withMarkFailed,
+  withoutChannels,
+  withPageShown,
+  withReadPosition,
+  withSequencesAnswer,
+  workspaceKey,
+} from "../src/main/unread/unreadLists.ts";
+
+/** The rules of unread marks, run directly. */
+
+const ada = "ada";
+const grace = "grace";
+const engine = "engine";
+const general = { accountId: ada, workspaceId: engine, channelId: "general" };
+const plans = { accountId: ada, workspaceId: engine, channelId: "plans" };
+
+type Answer = {
+  readonly channelId: string;
+  readonly latestSequence: number;
+  readonly lastReadSequence?: number;
+  readonly unreadCount?: number;
+};
+
+/** A state that knows general and plans of the Engine, as an answer said. */
+const known = (
+  channels: ReadonlyArray<Answer> = [
+    { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
+    { channelId: "plans", latestSequence: 0, lastReadSequence: 0, unreadCount: 0 },
+  ],
+): UnreadState => withSequencesAnswer(emptyUnread, ada, engine, channels);
+
+/** General as a notes space: nothing unread, read up to 0, `latest` messages long. */
+const notes = (latest: number) =>
+  known([{ channelId: "general", latestSequence: latest, lastReadSequence: 0, unreadCount: 0 }]);
+
+const fromGrace = (sequence: number) => ({ sequence, authorUserId: grace, inMainList: true });
+
+/** The numbers the marks show for `key`: position, count, counted through. */
+const shown = (state: UnreadState, key: ChannelKey) => {
+  const channel = readStateOf(state, key);
+  return channel === undefined
+    ? undefined
+    : [channel.lastReadSequence, channel.unreadCount, channel.countedThrough];
+};
+
+/** `key` on screen, its page shown and the window focused: where marks happen. */
+const watching = (state: UnreadState, key: ChannelKey) =>
+  withPageShown(withFocus(withChannelOnScreen(state, key), true), true);
+
+describe("a channel-sequences answer", () => {
+  it("replaces what was held, and drops a channel it no longer lists", () => {
+    const state = withSequencesAnswer(known(), ada, engine, [
+      { channelId: "general", latestSequence: 7, lastReadSequence: 7, unreadCount: 0 },
+    ]);
+    assert.deepStrictEqual(shown(state, general), [7, 0, 7]);
+    assert.isUndefined(readStateOf(state, plans));
+  });
+
+  it("gives no read state to a channel it says nothing about (a server from before)", () => {
+    const state = known([{ channelId: "general", latestSequence: 5 }]);
+    assert.isUndefined(readStateOf(state, general));
+    assert.isUndefined(settleVisit(watching(state, general)).mark);
+  });
+
+  it("gives way to a notice counted after it was read", () => {
+    const counted = withChannelMessage(known(), general, fromGrace(6), ada).state;
+    const state = withSequencesAnswer(counted, ada, engine, [
+      { channelId: "general", latestSequence: 5, lastReadSequence: 4, unreadCount: 1 },
+    ]);
+    assert.deepStrictEqual(shown(state, general), [4, 3, 6]);
+  });
+
+  it("gives way to a mark made here still waiting at the same sequence", () => {
+    const marked = settleVisit(watching(known(), general)).state;
+    const state = withSequencesAnswer(marked, ada, engine, [
+      { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
+    ]);
+    assert.strictEqual(readStateOf(state, general)?.unreadCount, 0);
+  });
+});
+
+describe("a ChannelMessage notice", () => {
+  it("counts someone else's message in the main list once", () => {
+    let state = known();
+    state = withChannelMessage(state, general, fromGrace(6), ada).state;
+    state = withChannelMessage(state, general, fromGrace(6), ada).state;
+    state = withChannelMessage(state, general, fromGrace(4), ada).state;
+    assert.deepStrictEqual(shown(state, general), [3, 3, 6]);
+  });
+
+  it("moves the count on without counting the person's own or a plain reply", () => {
+    let state = known();
+    for (const notice of [
+      { sequence: 6, authorUserId: ada, inMainList: true },
+      { sequence: 7, authorUserId: grace, inMainList: false },
+    ]) {
+      const next = withChannelMessage(state, general, notice, ada);
+      assert.isFalse(next.needsReload);
+      state = next.state;
+    }
+    assert.deepStrictEqual(shown(state, general), [3, 2, 7]);
+  });
+
+  it("asks about a notice that does not say who wrote it, without moving, so the real one still counts", () => {
+    const before = known();
+    const unknown = withChannelMessage(before, general, { sequence: 6 }, ada);
+    assert.isTrue(unknown.needsReload);
+    assert.deepStrictEqual(shown(unknown.state, general), [3, 2, 5]);
+    const real = withChannelMessage(unknown.state, general, fromGrace(6), ada);
+    assert.deepStrictEqual(shown(real.state, general), [3, 3, 6]);
+  });
+
+  it("counts a deleted author as someone else, and stops at the cap", () => {
+    let state = known([
+      { channelId: "general", latestSequence: 5, lastReadSequence: 0, unreadCount: 99 },
+    ]);
+    state = withChannelMessage(state, general, { ...fromGrace(6), authorUserId: null }, ada).state;
+    state = withChannelMessage(state, general, fromGrace(7), ada).state;
+    assert.strictEqual(readStateOf(state, general)?.unreadCount, 100);
+  });
+
+  it("never asks for the channel on screen it does not know: one only viewed hears every message", () => {
+    const viewed = { ...general, channelId: "viewed" };
+    const state = withChannelOnScreen(known(), viewed);
+    const next = withChannelMessage(state, viewed, fromGrace(1), ada);
+    assert.isFalse(next.needsReload);
+    assert.strictEqual(next.state, state);
+  });
+
+  it("asks again after a gap, or for a channel it does not know", () => {
+    const gap = withChannelMessage(known(), general, fromGrace(9), ada);
+    assert.isTrue(gap.needsReload);
+    assert.strictEqual(readStateOf(gap.state, general)?.unreadCount, 3);
+    const before = known();
+    const unknown = withChannelMessage(
+      before,
+      { ...general, channelId: "joined-since" },
+      fromGrace(1),
+      ada,
+    );
+    assert.isTrue(unknown.needsReload);
+    assert.strictEqual(unknown.state, before);
+    // Nothing to ask about a message that would not count, or a workspace never answered.
+    assert.isFalse(
+      withChannelMessage(known(), { ...general, channelId: "x" }, { sequence: 1 }, ada).needsReload,
+    );
+    assert.isFalse(withChannelMessage(emptyUnread, general, fromGrace(1), ada).needsReload);
+  });
+});
+
+describe("a read position from the server", () => {
+  it("clears a count it covers, and asks again for one it leaves", () => {
+    const covered = withReadPosition(known(), general, 5);
+    assert.isFalse(covered.needsReload);
+    assert.deepStrictEqual(shown(covered.state, general), [5, 0, 5]);
+    const partly = withReadPosition(known(), general, 4);
+    assert.isTrue(partly.needsReload);
+    assert.strictEqual(readStateOf(partly.state, general)?.lastReadSequence, 4);
+    // Older than what is held: nothing.
+    const before = known();
+    const older = withReadPosition(before, general, 2);
+    assert.deepStrictEqual(shown(older.state, general), shown(before, general));
+    assert.isFalse(older.needsReload);
+  });
+
+  it("asks again when a mark's answer stops short of what was counted since it was posted", () => {
+    let state = settleVisit(watching(known(), general)).state;
+    // The person moved on; Grace wrote twice more meanwhile.
+    state = withChannelOnScreen(state, plans);
+    state = withChannelMessage(state, general, fromGrace(6), ada).state;
+    state = withChannelMessage(state, general, fromGrace(7), ada).state;
+    const answered = withReadPosition(state, general, 5);
+    assert.isTrue(answered.needsReload);
+    assert.deepStrictEqual(shown(answered.state, general), [5, 2, 7]);
+  });
+});
+
+describe("marking read", () => {
+  it("happens only with focus and the channel's page shown, and draws the line from the position before", () => {
+    const onScreen = withChannelOnScreen(known(), general);
+    assert.isUndefined(settleVisit(onScreen).mark);
+    assert.isUndefined(settleVisit(withFocus(onScreen, true)).mark);
+    assert.isUndefined(settleVisit(withPageShown(onScreen, true)).mark);
+    const settled = settleVisit(watching(known(), general));
+    assert.deepStrictEqual(settled.mark, { key: general, sequence: 5 });
+    assert.deepStrictEqual(shown(settled.state, general), [5, 0, 5]);
+    assert.deepStrictEqual(unreadForView(settled.state).newLine, { ...general, afterSequence: 3 });
+  });
+
+  it("is undone when it fails, and posted again only at the next trigger", () => {
+    const settled = settleVisit(watching(known(), general));
+    const failed = withMarkFailed(settled.state, general);
+    assert.deepStrictEqual(shown(failed, general), [3, 2, 5]);
+    // Settling again is no trigger: no loop.
+    assert.isUndefined(settleVisit(failed).mark);
+    // Each trigger lets it post again.
+    const triggers = [
+      withFocus(withFocus(failed, false), true),
+      withPageShown(withPageShown(failed, false), true),
+      withChannelMessage(failed, general, fromGrace(6), ada).state,
+      withSequencesAnswer(failed, ada, engine, [
+        { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
+      ]),
+      withChannelOnScreen(withChannelOnScreen(failed, plans), general),
+    ];
+    for (const trigger of triggers) {
+      assert.isDefined(settleVisit(trigger).mark);
+    }
+  });
+
+  it("gives back what several marks took when they fail, and confirms them when answered", () => {
+    let state = settleVisit(watching(known(), general)).state;
+    state = settleVisit(withChannelMessage(state, general, fromGrace(6), ada).state).state;
+    assert.deepStrictEqual(shown(state, general), [6, 0, 6]);
+    assert.deepStrictEqual(shown(withMarkFailed(state, general), general), [3, 3, 6]);
+    const confirmed = withReadPosition(state, general, 6).state;
+    assert.deepStrictEqual(shown(withMarkFailed(confirmed, general), general), [6, 0, 6]);
+  });
+
+  it("reads a message that arrives while the person watches at once, with no line", () => {
+    const read = known([
+      { channelId: "general", latestSequence: 5, lastReadSequence: 5, unreadCount: 0 },
+    ]);
+    let state = settleVisit(watching(read, general)).state;
+    state = withChannelMessage(state, general, fromGrace(6), ada).state;
+    const settled = settleVisit(state);
+    assert.deepStrictEqual(settled.mark, { key: general, sequence: 6 });
+    assert.isNull(unreadForView(settled.state).newLine);
+  });
+
+  it(`marks a position trailing by ${markTrailingAfter} with nothing unread, so the server's count stays short`, () => {
+    assert.isUndefined(settleVisit(watching(notes(markTrailingAfter - 1), general)).mark);
+    const settled = settleVisit(watching(notes(markTrailingAfter), general));
+    assert.deepStrictEqual(settled.mark, { key: general, sequence: markTrailingAfter });
+    assert.isNull(unreadForView(settled.state).newLine);
+    // Once marked, settling again posts nothing more.
+    assert.isUndefined(settleVisit(settled.state).mark);
+  });
+
+  it("draws a line when focus comes back to unread messages, and keeps the first line", () => {
+    const read = known([
+      { channelId: "general", latestSequence: 5, lastReadSequence: 5, unreadCount: 0 },
+    ]);
+    let state = settleVisit(watching(read, general)).state;
+    state = withFocus(state, false);
+    state = withChannelMessage(state, general, fromGrace(6), ada).state;
+    assert.isUndefined(settleVisit(state).mark);
+    state = settleVisit(withFocus(state, true)).state;
+    assert.strictEqual(unreadForView(state).newLine?.afterSequence, 5);
+    state = withFocus(state, false);
+    state = withChannelMessage(state, general, fromGrace(7), ada).state;
+    state = settleVisit(withFocus(state, true)).state;
+    assert.strictEqual(unreadForView(state).newLine?.afterSequence, 5);
+  });
+
+  it("ends its line when another channel comes on screen, and starts afresh on return", () => {
+    let state = settleVisit(watching(known(), general)).state;
+    assert.isNotNull(unreadForView(state).newLine);
+    state = settleVisit(withChannelOnScreen(state, plans)).state;
+    assert.isNull(unreadForView(state).newLine);
+    state = settleVisit(withChannelOnScreen(state, general)).state;
+    assert.isNull(unreadForView(state).newLine);
+    assert.strictEqual(withChannelOnScreen(state, general), state);
+  });
+
+  it("waits for the read state of a channel opened before it was known", () => {
+    let state = watching(emptyUnread, general);
+    assert.isUndefined(settleVisit(state).mark);
+    state = withSequencesAnswer(state, ada, engine, [
+      { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
+    ]);
+    const settled = settleVisit(state);
+    assert.deepStrictEqual(settled.mark, { key: general, sequence: 5 });
+    assert.strictEqual(unreadForView(settled.state).newLine?.afterSequence, 3);
+  });
+
+  it("never marks a channel only viewed, which has no read state", () => {
+    const viewed = { ...general, channelId: "viewed" };
+    const settled = settleVisit(watching(known(), viewed));
+    assert.isUndefined(settled.mark);
+    assert.isNull(unreadForView(settled.state).newLine);
+  });
+});
+
+describe("the view", () => {
+  it("lists only unread channels, drops a channel that left the list, and a workspace that left", () => {
+    let state = known();
+    state = withSequencesAnswer(state, ada, "compilers", [
+      { channelId: "c-general", latestSequence: 1, lastReadSequence: 1, unreadCount: 0 },
+    ]);
+    assert.deepStrictEqual(unreadForView(state).workspaces, [
+      { accountId: ada, workspaceId: engine, channels: [{ channelId: "general", unreadCount: 2 }] },
+      { accountId: ada, workspaceId: "compilers", channels: [] },
+    ]);
+    const left = withoutChannels(state, ada, engine, ["general"]);
+    assert.deepStrictEqual(unreadForView(left).workspaces[0]?.channels, []);
+    assert.strictEqual(withoutChannels(left, ada, engine, ["general"]), left);
+    const kept = onlyWorkspaces(state, new Set([workspaceKey(ada, engine)]));
+    assert.lengthOf(unreadForView(kept).workspaces, 1);
+    assert.strictEqual(onlyWorkspaces(kept, new Set([workspaceKey(ada, engine)])), kept);
+  });
+});

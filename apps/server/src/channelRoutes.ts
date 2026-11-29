@@ -20,7 +20,7 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
-import { routeChannelSequences, routeMessages } from "./messageRoutes.ts";
+import { routeChannelRead, routeChannelSequences, routeMessages } from "./messageRoutes.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
 
@@ -44,8 +44,9 @@ import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
  *   `DELETE channels/<channelId>/members/<userId>`: answer the
  *   `ChannelMemberList` after the change.
  * - `GET` and `POST channels/<channelId>/messages`,
- *   `GET channels/<channelId>/messages/<messageId>/replies` and
- *   `GET channel-sequences`: the message routes, in `messageRoutes.ts`.
+ *   `GET channels/<channelId>/messages/<messageId>/replies`,
+ *   `POST channels/<channelId>/read` and `GET channel-sequences`: the
+ *   message routes, in `messageRoutes.ts`.
  *
  * Every route that names a channel checks in this order: sign-in,
  * `Workspaces.memberOf`, `Channels.accessTo`, then the body (or the JSON
@@ -230,6 +231,9 @@ export const routeChannels = (
   const channelId = decodeSegment(rawChannelId);
   if (item === undefined) {
     return method === "PATCH" ? answerFailures(renameChannel(workspaceId, channelId)) : undefined;
+  }
+  if (item === "read" && rawUserId === undefined) {
+    return routeChannelRead(method, workspaceId, channelId);
   }
   if ((item === "join" || item === "leave") && rawUserId === undefined) {
     return method === "POST"

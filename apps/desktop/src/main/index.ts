@@ -22,6 +22,7 @@ import {
   membersChannels,
   messagesChannels,
   releaseNotesChannels,
+  unreadChannels,
   updatesChannels,
   workspacesChannels,
 } from "../ipc.ts";
@@ -47,6 +48,7 @@ import { type ChannelsIpcHandlers, makeChannelsIpcHandlers } from "./channels/ch
 import { electronChannelsListener } from "./channels/electronServices.ts";
 import { isAppSender } from "./appPage.ts";
 import {
+  followAppWindowFocus,
   hideAfterLeavingFullScreen,
   keepShownInFullScreen,
   hideWindow,
@@ -72,6 +74,9 @@ import { electronMessagesListener } from "./messages/electronServices.ts";
 import { Messages } from "./messages/Messages.ts";
 import { makeMessagesIpcHandlers, type MessagesIpcHandlers } from "./messages/messagesIpc.ts";
 import { ServerApi } from "./ServerApi.ts";
+import { electronUnreadListener } from "./unread/electronServices.ts";
+import { Unread } from "./unread/Unread.ts";
+import { makeUnreadIpcHandlers, type UnreadIpcHandlers } from "./unread/unreadIpc.ts";
 import { startUpdates } from "./updates/electronServices.ts";
 import { windowFrameFor } from "./windowFrame.ts";
 import { electronWorkspacesListener } from "./workspaces/electronServices.ts";
@@ -217,7 +222,8 @@ const startRunner = Effect.sync(() =>
  * accounts, which delete an account's cache with its sign-in. The
  * workspaces follow the accounts (`Accounts.follow`), the members and
  * channels follow the selected workspace (`Workspaces.follow`), the
- * messages follow the channel on screen (`Channels.follow`), and the live
+ * messages follow the channel on screen (`Channels.follow`), the unread
+ * marks follow the workspaces and the channel on screen, and the live
  * connections follow the workspaces and the channel on screen and call the
  * rest, so each is built on top of the ones it follows.
  */
@@ -274,14 +280,17 @@ const servicesLayer = (
     Layer.provide([server, electronSystemBrowser, electronMessagesListener(appPageUrl())]),
   );
   const join = Join.layer.pipe(Layer.provide([server, electronJoinListener(appPageUrl())]));
+  const unread = Unread.layer.pipe(Layer.provide([server, electronUnreadListener(appPageUrl())]));
   const live = Live.layer({ serverAddress }).pipe(
     Layer.provide([server, LiveSocket.layer, electronLiveListener(appPageUrl())]),
   );
   return live.pipe(
     Layer.provideMerge(
-      Layer.mergeAll(members, messages.pipe(Layer.provideMerge(channels)), join).pipe(
-        Layer.provideMerge(workspaces.pipe(Layer.provideMerge(accounts))),
-      ),
+      Layer.mergeAll(
+        members,
+        Layer.mergeAll(messages, unread).pipe(Layer.provideMerge(channels)),
+        join,
+      ).pipe(Layer.provideMerge(workspaces.pipe(Layer.provideMerge(accounts)))),
     ),
   );
 };
@@ -323,6 +332,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const channelsHandlers = Promise.withResolvers<ChannelsIpcHandlers>();
     const messagesHandlers = Promise.withResolvers<MessagesIpcHandlers>();
     const liveHandlers = Promise.withResolvers<LiveIpcHandlers>();
+    const unreadHandlers = Promise.withResolvers<UnreadIpcHandlers>();
     const joinHandlers = Promise.withResolvers<JoinIpcHandlers>();
 
     ipcMain.handle(IpcChannel.getHealthReport, () => Effect.runPromise(makeHealthReport));
@@ -338,6 +348,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(channelsChannels, channelsHandlers.promise);
     answerWindowCalls(messagesChannels, messagesHandlers.promise);
     answerWindowCalls(liveChannels, liveHandlers.promise);
+    answerWindowCalls(unreadChannels, unreadHandlers.promise);
     answerWindowCalls(joinChannels, joinHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
@@ -428,11 +439,16 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       channelsHandlers.resolve(yield* makeChannelsIpcHandlers);
       messagesHandlers.resolve(yield* makeMessagesIpcHandlers);
       liveHandlers.resolve(yield* makeLiveIpcHandlers);
+      unreadHandlers.resolve(yield* makeUnreadIpcHandlers);
       joinHandlers.resolve(yield* makeJoinIpcHandlers);
       // Electron calls this outside this Effect; it runs with its services.
-      const runFork = Effect.runForkWith(yield* Effect.context<Accounts | Join>());
+      const runFork = Effect.runForkWith(yield* Effect.context<Accounts | Join | Unread>());
       const accounts = yield* Accounts;
       const join = yield* Join;
+      const unread = yield* Unread;
+      // The window's real focus, from Electron: the channel on screen is
+      // marked read only while the person can see it.
+      followAppWindowFocus((focused) => runFork(unread.windowFocusChanged(focused)));
       // Links that arrived earlier wait in `appLinks` until now.
       appLinks.deliverTo({
         signIn: (code) => runFork(accounts.completeSignIn(code)),

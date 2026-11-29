@@ -30,6 +30,7 @@ import {
   type WorkspaceRole,
   workspaceMembers,
 } from "./schema.ts";
+import { latestSequenceOf } from "./latestSequence.ts";
 import {
   activeMember,
   lockActor,
@@ -438,11 +439,21 @@ export const lockChannel = (
     return { actor, channel, memberRows, inChannel };
   });
 
-/** Puts `userId` in the channel `access` names. Call it only after {@link lockChannel}. */
+/**
+ * Puts `userId` in the channel `access` names, read up to its latest
+ * sequence: what was said before they joined is not new to them
+ * (`readPositions.ts`). Call it only after {@link lockChannel}, whose lock
+ * keeps that sequence from moving until the transaction ends.
+ */
 const insertChannelMember = (tx: Transaction, access: ChannelAccess, userId: string) =>
   tx
     .insert(channelMembers)
-    .values({ channelId: access.channelId, workspaceId: access.workspaceId, userId })
+    .values({
+      channelId: access.channelId,
+      workspaceId: access.workspaceId,
+      userId,
+      lastReadSequence: latestSequenceOf(access.workspaceId, access.channelId),
+    })
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
 /** Takes `userId` out of the channel `access` names. Call it only after {@link lockChannel}. */
@@ -537,6 +548,7 @@ export const createChannel = (
           // `insert ... returning` gives back the row it wrote.
           return yield* Effect.die(new Error("Creating a channel returned no row."));
         }
+        // The read position starts at 0, the new channel's latest sequence.
         yield* tx
           .insert(channelMembers)
           .values({ channelId: created.id, workspaceId: member.workspaceId, userId: actor.userId })

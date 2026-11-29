@@ -1,4 +1,4 @@
-import { BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { Effect } from "effect";
 import { isAppPage, type IpcSender } from "./appPage.ts";
 import { makeWindowHiding } from "./macOptions/windowClosing.ts";
@@ -94,4 +94,19 @@ export const ipcSenderOf = (event: IpcMainInvokeEvent): IpcSender => {
       frame.routingId === mainFrame.routingId,
     frameUrl: frame?.url,
   };
+};
+
+/**
+ * Whether one of the app's windows has focus, as Electron says, and every
+ * change of it after this call: for `Unread`, which marks the channel on
+ * screen read only while the person can see it. From Electron's own
+ * window events, never from the page, which could claim focus it does
+ * not have.
+ */
+export const followAppWindowFocus = (listener: (focused: boolean) => void) => {
+  // Focus moving from one of the app's windows to another blurs the first,
+  // then focuses the second, so the last event always says how things stand.
+  app.on("browser-window-focus", () => listener(true));
+  app.on("browser-window-blur", () => listener(false));
+  listener(BrowserWindow.getFocusedWindow() !== null);
 };

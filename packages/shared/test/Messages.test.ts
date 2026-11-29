@@ -2,6 +2,10 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit, Schema } from "effect";
 import {
   channelMessagesPath,
+  channelReadPath,
+  ChannelReadPosition,
+  ChannelSequences,
+  MarkChannelReadRequest,
   Message,
   MessagePage,
   messagePageMaxLimit,
@@ -338,4 +342,55 @@ describe("ThreadPage", () => {
       cut: true,
     });
   });
+});
+
+describe("read state", () => {
+  it.effect(
+    "ChannelSequences carries each channel's read position and a capped unread count, if any",
+    () =>
+      Effect.gen(function* () {
+        const decode = Schema.decodeUnknownEffect(ChannelSequences);
+        const entry = { channelId, latestSequence: 9, lastReadSequence: 4, unreadCount: 5 };
+        const answer = {
+          _tag: "ChannelSequences" as const,
+          channels: [entry],
+          unlistedConversationIds: [],
+        };
+        assert.deepStrictEqual(yield* decode(answer), answer);
+        yield* decode({ ...answer, channels: [{ ...entry, unreadCount: 100 }] });
+        // A server from before read positions sends none: still read.
+        const older = { channelId, latestSequence: 9 };
+        assert.deepStrictEqual(yield* decode({ ...answer, channels: [older] }), {
+          ...answer,
+          channels: [older],
+        });
+        for (const wrong of [
+          { ...entry, unreadCount: 101 },
+          { ...entry, unreadCount: -1 },
+          { ...entry, lastReadSequence: -1 },
+        ]) {
+          yield* fails(decode({ ...answer, channels: [wrong] }));
+        }
+      }),
+  );
+
+  it.effect(
+    "marking read takes a whole sequence of 0 or more and answers the position stored",
+    () =>
+      Effect.gen(function* () {
+        assert.strictEqual(
+          channelReadPath(workspaceId, channelId),
+          `/api/workspaces/${workspaceId}/channels/${channelId}/read`,
+        );
+        const decodeRequest = Schema.decodeUnknownEffect(MarkChannelReadRequest);
+        assert.deepStrictEqual(yield* decodeRequest({ sequence: 0 }), { sequence: 0 });
+        assert.deepStrictEqual(yield* decodeRequest({ sequence: 7, extra: true }), { sequence: 7 });
+        for (const wrong of [{}, { sequence: -1 }, { sequence: 1.5 }, { sequence: "3" }]) {
+          yield* fails(decodeRequest(wrong));
+        }
+        const answer = { _tag: "ChannelReadPosition", channelId, lastReadSequence: 7 } as const;
+        const decoded = yield* Schema.decodeEffect(ChannelReadPosition)(answer);
+        assert.deepStrictEqual(yield* Schema.encodeEffect(ChannelReadPosition)(decoded), answer);
+      }),
+  );
 });

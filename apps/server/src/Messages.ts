@@ -7,6 +7,7 @@ import {
   listMessagesAfter,
   listMessagesBefore,
   listThreadReplies,
+  markChannelRead,
   type ReplyTo,
   sendMessage,
   type SentMessage,
@@ -52,6 +53,15 @@ const personGone = new ConversationPersonGone({
  */
 const messageNotFound = new MessageNotFound({
   message: "This message is not in this channel, or it has no thread.",
+});
+
+/**
+ * The answer to marking read a channel the person is not in (they only see
+ * it because it is public, or they left it): only someone in a channel has
+ * a read position there.
+ */
+const joinChannelToMarkRead = new WorkspaceActionNotAllowed({
+  message: "Join this channel before you mark it read.",
 });
 
 /** The answer to a reply whose parent is itself a reply, or a history line. */
@@ -128,6 +138,17 @@ export class Messages extends Context.Service<
     readonly listSequences: (
       member: WorkspaceMember,
     ) => Effect.Effect<ReadonlyArray<ChannelSequenceOfMember>, WorkspacesUnavailable>;
+
+    /**
+     * Moves the person's read position in the channel forward to
+     * `sequence`, never past the channel's latest sequence, and answers the
+     * position stored. Someone not in the channel gets 403
+     * `WorkspaceActionNotAllowed`.
+     */
+    readonly markRead: (
+      access: ChannelAccess,
+      sequence: number,
+    ) => Effect.Effect<number, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
   }
 >()("@zeke/server/Messages") {
   /**
@@ -141,6 +162,7 @@ export class Messages extends Context.Service<
     listAfter: () => Effect.fail(workspacesUnavailable),
     listThread: () => Effect.fail(workspacesUnavailable),
     listSequences: () => Effect.fail(workspacesUnavailable),
+    markRead: () => Effect.fail(workspacesUnavailable),
   });
 
   /** For a server with a database. */
@@ -179,6 +201,14 @@ export class Messages extends Context.Service<
 
       listSequences: (member) =>
         run(listChannelSequences(member)).pipe(Effect.catchTags(databaseFailures)),
+
+      markRead: (access, sequence) =>
+        run(markChannelRead(access, sequence)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelToMarkRead),
+          }),
+        ),
     });
   };
 }

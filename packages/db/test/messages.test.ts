@@ -575,8 +575,15 @@ describe("listMessagesBefore and listMessagesAfter", () => {
   );
 });
 
-/** A channel's latest sequence, as `listChannelSequences` answers it. */
-const byId = (channelId: string, latestSequence: number) => ({ channelId, latestSequence });
+/** A channel's latest sequence and read state, as `listChannelSequences` answers it. */
+const byId = (
+  channelId: string,
+  latestSequence: number,
+  read: { readonly lastReadSequence: number; readonly unreadCount: number } = {
+    lastReadSequence: 0,
+    unreadCount: 0,
+  },
+) => ({ channelId, latestSequence, ...read });
 
 /** Sorted by channel id, as `listChannelSequences` orders them. */
 const sorted = <A extends { readonly channelId: string }>(entries: ReadonlyArray<A>) =>
@@ -621,7 +628,11 @@ describe("listChannelSequences", () => {
           const membersNotes = yield* notesOf(team.member);
           assert.deepStrictEqual(
             yield* latestOf(team.member),
-            sorted([byId(team.generalId, 3), byId(membersPrivate, 0), membersNotes]),
+            sorted([
+              byId(team.generalId, 3, { lastReadSequence: 0, unreadCount: 3 }),
+              byId(membersPrivate, 0),
+              membersNotes,
+            ]),
           );
           // A guest gets only the channels they were added to.
           const guestsNotes = yield* notesOf(team.guest);
@@ -630,7 +641,8 @@ describe("listChannelSequences", () => {
           yield* addChannelMember(ownersAccess, team.guest);
           assert.deepStrictEqual(
             yield* latestOf(team.guest),
-            sorted([byId(ownersPrivate, 1), guestsNotes]),
+            // Added after "secret": what came before is not new to them.
+            sorted([byId(ownersPrivate, 1, { lastReadSequence: 1, unreadCount: 0 }), guestsNotes]),
           );
           // A guest whose end date passed after their member was read gets nothing.
           const guestMember = yield* team.memberOf(team.guest);
@@ -640,7 +652,10 @@ describe("listChannelSequences", () => {
           yield* leaveChannel(yield* team.accessOf(team.member, membersPrivate));
           assert.deepStrictEqual(
             yield* latestOf(team.member),
-            sorted([byId(team.generalId, 3), membersNotes]),
+            sorted([
+              byId(team.generalId, 3, { lastReadSequence: 0, unreadCount: 3 }),
+              membersNotes,
+            ]),
           );
 
           // Another workspace's member sees only their own workspace.

@@ -5,6 +5,8 @@ import { Effect, Ref, type Scope } from "effect";
  * one run per name at a time: asked again while a run of that name is out,
  * it runs once more after it, however many times it was asked meanwhile.
  * So a burst of live notices starts at most two loads of the same thing.
+ * `Live` uses it for its loads after a notice, and `Unread` for its marks
+ * and its reloads of the read state.
  *
  * Work that ends in a defect (or an interruption from inside it) is logged
  * as a fixed sentence and counts as done: otherwise the name would stay
@@ -33,9 +35,7 @@ export const makeCoalesced = (scope: Scope.Scope) =>
             for (;;) {
               yield* work.pipe(
                 // A fixed sentence, never the cause: it could hold an id or a token.
-                Effect.catchCause(() =>
-                  Effect.logError("A load after a live notice failed unexpectedly."),
-                ),
+                Effect.catchCause(() => Effect.logError("A coalesced load failed unexpectedly.")),
               );
               // Decided and cleared in one step, so an ask that comes in
               // meanwhile either runs here once more or starts a new loop.

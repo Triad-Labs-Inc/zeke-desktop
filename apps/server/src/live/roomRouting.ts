@@ -103,7 +103,12 @@ export type {
  * Who gets which notice:
  *
  * - `ChannelMessage`: connections of people in the channel; for a public
- *   channel also connections of non-guests viewing it.
+ *   channel also connections of non-guests viewing it. For a message
+ *   someone sent, it says who wrote it and whether it is in the main list,
+ *   which everyone it reaches may read anyway.
+ * - `ChannelRead`: the connections of the one person who read the channel,
+ *   so their other computers follow; nobody else learns how far anyone
+ *   has read.
  * - `Typing` and `ThreadTyping` (typing in one of the channel's threads):
  *   connections of the other people in the channel. A typing message from
  *   a connection is forwarded only if its person is in the channel, so a
@@ -729,7 +734,14 @@ const channelMessage = (
   deliveries: deliverTo(
     state,
     now,
-    { _tag: "ChannelMessage", channelId: command.channelId, sequence: command.sequence },
+    {
+      _tag: "ChannelMessage",
+      channelId: command.channelId,
+      sequence: command.sequence,
+      ...(command.sent === null
+        ? {}
+        : { authorUserId: command.sent.authorUserId, inMainList: command.sent.inMainList }),
+    },
     (connection, member) =>
       reaches(member, command.channelId) ||
       (command.isPublic && member.role !== "guest" && connection.viewing === command.channelId),
@@ -894,10 +906,33 @@ const sessionEnded = (state: RoomState, sessionId: string, now: number): RoomOut
   };
 };
 
+/** Someone read a channel: only their own connections hear it. */
+const channelRead = (
+  state: RoomState,
+  command: Extract<RoomCommand, { readonly kind: "ChannelRead" }>,
+  now: number,
+): RoomOutcome => ({
+  state,
+  deliveries: deliverTo(
+    state,
+    now,
+    {
+      _tag: "ChannelRead",
+      channelId: command.channelId,
+      lastReadSequence: command.lastReadSequence,
+    },
+    (_connection, member) => member.userId === command.userId,
+  ),
+  closings: [],
+});
+
 /** What the room does with a command from the Worker. */
 export const applyCommand = (state: RoomState, command: RoomCommand, now: number): RoomOutcome => {
   if (command.kind === "ChannelMessage") {
     return channelMessage(state, command, now);
+  }
+  if (command.kind === "ChannelRead") {
+    return channelRead(state, command, now);
   }
   if (command.kind === "ChannelsChanged") {
     return {

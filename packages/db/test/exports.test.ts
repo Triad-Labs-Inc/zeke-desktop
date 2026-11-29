@@ -61,6 +61,7 @@ describe("@zeke/db exports", () => {
       "localDatabaseUrl",
       "makeAuthDatabase",
       "makeDatabase",
+      "markChannelRead",
       "removeChannelMember",
       "removeWorkspaceMember",
       "renameChannel",

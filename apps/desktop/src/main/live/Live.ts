@@ -1,5 +1,6 @@
 import {
   type LiveChannelMessage,
+  type LiveChannelRead,
   type LiveNotice,
   type LiveThreadTypingNotice,
   type LiveTypingNotice,
@@ -24,8 +25,9 @@ import { Channels } from "../channels/Channels.ts";
 import { Members } from "../members/Members.ts";
 import { Messages } from "../messages/Messages.ts";
 import { ServerApi } from "../ServerApi.ts";
+import { Unread } from "../unread/Unread.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
-import { makeCoalesced } from "./coalesced.ts";
+import { makeCoalesced } from "../coalesced.ts";
 import { type ConnectionHooks, makeConnectionRunner } from "./liveConnection.ts";
 import {
   connectionDown,
@@ -74,7 +76,12 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   back to it after being hidden, only so. A conversation of the list
  *   moves to its top instead (`Channels.bumpConversation`), with no load.
  *   The catch-up after an open or a passed check reloads the list for a
- *   channel the server listed that the list lacks.
+ *   channel the server listed that the list lacks. The notice goes to
+ *   `Unread.channelMessage` too, which counts it as unread in any
+ *   workspace.
+ * - `ChannelRead` (the person read a channel, maybe on another computer)
+ *   → `Unread.channelRead`. The catch-up's `channel-sequences` answer
+ *   goes to `Unread.sequencesRead`, the read state of every channel.
  * - `ChannelsChanged` → `Channels.refresh` and
  *   `Channels.refreshPeopleQuietly` (who is in the channel on screen may
  *   be what changed), for the selected workspace only; others load again
@@ -147,6 +154,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const channels = yield* Channels;
     const members = yield* Members;
     const messages = yield* Messages;
+    const unread = yield* Unread;
     const server = yield* ServerApi;
     const liveSocket = yield* LiveSocket;
     const listener = yield* LiveListener;
@@ -286,7 +294,8 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const reloadWorkspaces = (accountId: string) =>
       coalesced(`workspaces ${accountId}`, workspaces.reload(accountId));
     // A channel the server listed that the person's list lacks is a
-    // conversation that reached them meanwhile (see `listChangedBy`).
+    // conversation that reached them meanwhile (see `listChangedBy`). The
+    // same answer carries the read state of every channel, for `Unread`.
     const catchUpMessages = (running: RunningConnection) =>
       coalesced(
         `messages ${running.key} ${running.generation}`,
@@ -296,10 +305,19 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
             running.workspaceId,
           )
           .pipe(
-            Effect.flatMap((listed) =>
-              listed === undefined
+            Effect.flatMap((answer) =>
+              answer === undefined
                 ? Effect.void
-                : reloadChannelsIfChangedBy(running, listed).pipe(Effect.asVoid),
+                : Effect.all(
+                    [
+                      unread.sequencesRead(running.accountId, running.workspaceId, answer),
+                      reloadChannelsIfChangedBy(
+                        running,
+                        answer.channels.map((channel) => channel.channelId),
+                      ),
+                    ],
+                    { discard: true },
+                  ),
             ),
           ),
       );
@@ -443,6 +461,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       return Effect.forkIn(
         Effect.all(
           [
+            unread.channelMessage(key, notice),
             messages
               .channelAdvanced(key, notice.sequence)
               .pipe(Effect.andThen(endTypingOfPosters(running, notice.channelId))),
@@ -457,6 +476,13 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         scope,
       ).pipe(Effect.asVoid);
     };
+
+    /** The person read a channel, maybe on another computer: in the background, as above. */
+    const channelRead = (running: RunningConnection, notice: LiveChannelRead) =>
+      Effect.forkIn(
+        unread.channelRead(channelOf(running, notice.channelId), notice.lastReadSequence),
+        scope,
+      ).pipe(Effect.asVoid);
 
     const handleNotice = (running: RunningConnection, notice: LiveNotice) =>
       Effect.gen(function* () {
@@ -486,6 +512,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         }
         if (Predicate.isTagged(notice, "ChannelMessage")) {
           yield* channelMessage(running, notice);
+          return;
+        }
+        if (Predicate.isTagged(notice, "ChannelRead")) {
+          yield* channelRead(running, notice);
           return;
         }
         if (Predicate.isTagged(notice, "ChannelsChanged")) {

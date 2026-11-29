@@ -16,6 +16,7 @@ import type {
   ReleaseNotesViewEncoded,
   SendReplyRequest,
   ThemeChoice,
+  UnreadViewEncoded,
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
@@ -96,6 +97,10 @@ export const IpcChannel = {
   reportTyping: "live:report-typing",
   /** Main to window: the selected workspace's connection, presence or typing changed. */
   liveChanged: "live:changed",
+  getUnread: "unread:get",
+  reportChannelPageShown: "unread:report-channel-page-shown",
+  /** Main to window: what is unread, or the "NEW" line of the channel on screen, changed. */
+  unreadChanged: "unread:changed",
   getUpdates: "updates:get",
   checkForUpdates: "updates:check",
   downloadUpdate: "updates:download",
@@ -233,6 +238,11 @@ export const liveChannels = [
 
 export type LiveChannel = (typeof liveChannels)[number];
 
+/** The channels the window invokes for unread marks, like `accountsChannels`. */
+export const unreadChannels = [IpcChannel.getUnread, IpcChannel.reportChannelPageShown] as const;
+
+export type UnreadChannel = (typeof unreadChannels)[number];
+
 /** The channels the window invokes for updating the app, like `accountsChannels`. */
 export const updatesChannels = [
   IpcChannel.getUpdates,
@@ -272,7 +282,8 @@ export type MacOptionsChannel = (typeof macOptionsChannels)[number];
  * calls answer with the whole `AccountsView`, workspace calls with the
  * whole `WorkspacesView`, members calls with the whole `MembersView`,
  * channels calls with the whole `ChannelsView`, messages calls with the
- * whole `MessagesView`, live calls with the whole `LiveView`, join
+ * whole `MessagesView`, live calls with the whole `LiveView`, the unread
+ * call with the whole `UnreadView`, join
  * calls with the whole `JoinView`, update calls with the whole
  * `UpdatesView`, release notes calls with the whole `ReleaseNotesView`
  * appearance calls with the whole `AppearanceView` and Mac option
@@ -637,6 +648,23 @@ export interface ZekeApi {
   ): Promise<void>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onLiveChanged(listener: (view: LiveViewEncoded) => void): () => void;
+
+  /**
+   * Which channels of each workspace in the rail are unread, and where the
+   * "NEW" line goes in the channel on screen. The main process marks the
+   * channel on screen read by itself while the window has focus; the
+   * window never asks it to.
+   */
+  getUnread(): Promise<UnreadViewEncoded>;
+  /**
+   * Whether the window shows the selected channel's page, rather than
+   * another page of the workspace (Members): the main process marks a
+   * channel read only while its page is shown, and the window has focus,
+   * which the main process learns from Electron itself. Answers nothing.
+   */
+  reportChannelPageShown(shown: boolean): Promise<void>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onUnreadChanged(listener: (view: UnreadViewEncoded) => void): () => void;
 
   /** Where updating is, the version running and the setting. */
   getUpdates(): Promise<UpdatesViewEncoded>;

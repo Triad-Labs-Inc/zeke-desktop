@@ -2,11 +2,13 @@ import {
   canPostInChannel,
   canPostInConversation,
   canReadChannel,
+  MarkChannelReadRequest,
   type MessagesViewEncoded,
   refusalStatuses,
   SendMessageRequest,
   excerptOf,
 } from "@zeke/shared";
+import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { Effect, Layer, Option, Schema } from "effect";
 import { Messages, MessagesListener } from "../src/main/messages/Messages.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
@@ -51,6 +53,13 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * summary now; `…/messages/<id>/replies` answers a thread's page; a reply
  * to an unknown message is 404 `MessageNotFound`, to a reply or a history
  * line 403 `ReplyNotAllowed`.
+ *
+ * Read positions as the real server keeps them (`readPositions.ts` in
+ * `@zeke/db`): `channel-sequences` answers each person's position and the
+ * unread count (written main-list messages past it by someone else,
+ * capped), and `POST …/channels/<id>/read` moves it forward, never past
+ * the channel's latest sequence, for someone in the channel only. Every
+ * position starts at 0 here unless a test sets one (`readPositions`).
  */
 
 /** A message on the fake server. */
@@ -78,6 +87,10 @@ export interface FakeMessage {
 const isMainList = (message: FakeMessage) => message.parent === null || message.alsoInChannel;
 
 const decodeSend = Schema.decodeUnknownOption(Schema.fromJsonString(SendMessageRequest));
+const decodeMarkRead = Schema.decodeUnknownOption(Schema.fromJsonString(MarkChannelReadRequest));
+
+/** The key of one person's read position in one channel. */
+const readKey = (channelId: string, userId: string) => JSON.stringify([channelId, userId]);
 
 /** A whole number written plainly, as the real server reads a query value. */
 const wholeNumber = (value: string | null) =>
@@ -94,6 +107,25 @@ export const installMessageRoutes = (
   const messages: Array<FakeMessage> = [];
   /** When each channel's newest message was saved, on the channel routes' clock. */
   const postedAt = new Map<string, number>();
+  /** Each person's read position, by `readKey`; 0 when missing. */
+  const readPositions = new Map<string, number>();
+  const readPositionOf = (channelId: string, userId: string) =>
+    readPositions.get(readKey(channelId, userId)) ?? 0;
+  /** Sets `userId`'s read position in `channelId`, as a mark from elsewhere would. */
+  const setReadPosition = (channelId: string, userId: string, sequence: number) =>
+    readPositions.set(readKey(channelId, userId), sequence);
+  /** The unread count the real server works out (`unreadCountOf` in `@zeke/db`). */
+  const unreadCountOf = (channelId: string, userId: string) =>
+    Math.min(
+      messagesOf(channelId).filter(
+        (message) =>
+          isMainList(message) &&
+          message.event === null &&
+          message.sequence > readPositionOf(channelId, userId) &&
+          message.author?.id !== userId,
+      ).length,
+      unreadCountCap,
+    );
 
   const messagesOf = (channelId: string) =>
     messages.filter((message) => message.channelId === channelId);
@@ -274,10 +306,69 @@ export const installMessageRoutes = (
     if (method !== "GET") return new Response("Not found", { status: 404 });
     return json(200, {
       _tag: "ChannelSequences",
-      channels: routes
-        .listedFor(workspace, user.id)
-        .map((channel) => ({ channelId: channel.id, latestSequence: latestOf(channel.id) })),
+      channels: routes.listedFor(workspace, user.id).map((channel) => ({
+        channelId: channel.id,
+        latestSequence: latestOf(channel.id),
+        lastReadSequence: readPositionOf(channel.id, user.id),
+        unreadCount: unreadCountOf(channel.id, user.id),
+      })),
       unlistedConversationIds: routes.unlistedFor(workspace, user.id),
+    });
+  };
+
+  /** `POST /api/workspaces/<id>/channels/<channelId>/read`, as the real server answers it. */
+  const answerMarkRead = (
+    workspaceId: string,
+    channelId: string,
+    url: URL,
+    init: RequestInit | undefined,
+  ): Response => {
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    server.requests.push({ method, path: url.pathname, headers, body });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === workspaceId && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return notFound("WorkspaceNotFound");
+    const role = workspace.roles.get(user.id) ?? "guest";
+    const channel = routes.channels.find(
+      (candidate) => candidate.id === channelId && candidate.workspaceId === workspace.id,
+    );
+    const isInChannel = channel?.members.has(user.id) ?? false;
+    if (
+      channel === undefined ||
+      !canReadChannel({ role, visibility: channel.visibility, isInChannel })
+    ) {
+      return notFound("ChannelNotFound");
+    }
+    if (method !== "POST") return new Response("Not found", { status: 404 });
+    const request =
+      headers["content-type"] === "application/json" ? decodeMarkRead(body) : Option.none();
+    if (Option.isNone(request)) {
+      return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+    }
+    if (!isInChannel) {
+      return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Join first." });
+    }
+    const stored = Math.max(
+      readPositionOf(channel.id, user.id),
+      Math.min(request.value.sequence, latestOf(channel.id)),
+    );
+    setReadPosition(channel.id, user.id, stored);
+    return json(200, {
+      _tag: "ChannelReadPosition",
+      channelId: channel.id,
+      lastReadSequence: stored,
     });
   };
 
@@ -287,6 +378,10 @@ export const installMessageRoutes = (
     const sequences = /^\/api\/workspaces\/([^/]+)\/channel-sequences$/.exec(url.pathname);
     if (sequences !== null) {
       return answerSequences(sequences[1] ?? "", url, init);
+    }
+    const read = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/read$/.exec(url.pathname);
+    if (read !== null) {
+      return answerMarkRead(read[1] ?? "", decodeURIComponent(read[2] ?? ""), url, init);
     }
     const match =
       /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages(?:\/([^/]+)\/replies)?$/.exec(
@@ -461,7 +556,17 @@ export const installMessageRoutes = (
     });
   };
 
-  return { messages, post, postMany, messagesOf, reply, replyMany, repliesOf };
+  return {
+    messages,
+    post,
+    postMany,
+    messagesOf,
+    reply,
+    replyMany,
+    repliesOf,
+    readPositionOf,
+    setReadPosition,
+  };
 };
 
 /** The tag the real server sends with a refusal of a send, by its status (`refusalStatuses`). */
