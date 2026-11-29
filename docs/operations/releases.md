@@ -103,10 +103,13 @@ they are. In the order an update meets them:
   can start (electron-updater picks the archive by its name alone). An
   entry name containing `^`, `?` or a backslash is refused (macOS
   `unzip` prints a control character as `^` and a letter, and DEL or a C1
-  control as `?`). The release job runs rules 1 to 3 and 5 themselves on
-  each built archive against the feed it publishes, before uploading
-  (`release-feed.ts archives`), so it never publishes an archive installed
-  apps refuse.
+  control as `?`). Before uploading, the release job runs rules 1, 3 and
+  5 and rule 2's checks of the feed's files with the app's own code on
+  each built archive against the feed it publishes
+  (`release-feed.ts archives`), so it never publishes an archive
+  installed apps refuse. How the files arrive (rule 2's `responseLimit`)
+  is not checked by the app's code: the read-back after upload checks it
+  (`release-served.ts`) before the feed moves.
 - **At Restart to update**, in this order: rule 5 first, then rule 4 and
   rule 6 asked last, immediately before the hand-over to Squirrel.Mac.
   A withdrawal that lands after the marker was answered and before
@@ -459,9 +462,8 @@ secrets. Its steps, and what a failure in each means:
 - **Check every signature, and notarise the DMGs**
   (`scripts/release-verify.sh`). It refuses an app or DMG whose signature
   does not verify, is not of the team in `APPLE_TEAM_ID`, is not accepted
-  by Gatekeeper as notarised Developer ID, or has no stapled ticket; an
-  update archive whose app is another version; and an app that fails
-  `packaged-app-check.ts --signed` (hardened runtime, entitlements,
+  by Gatekeeper as notarised Developer ID, or has no stapled ticket, and
+  an app that fails `packaged-app-check.ts --signed` (hardened runtime, entitlements,
   contents). For a DMG Apple rejects, it prints the notarytool log too.
   To read a submission's log later, on a Mac with any team API key:
 
@@ -563,8 +565,8 @@ installed. Check it with the second.
    curl -s --compressed -D - -o /dev/null https://work.zeke.so/download/mac/Zeke-<version>-arm64-mac.zip
    ```
 
-   Each must show `content-length`, no `content-encoding`, no
-   `transfer-encoding: chunked`, and `cache-control` with
+   Each must show status 200 (not a redirect), `content-length`, no
+   `content-encoding`, no `transfer-encoding: chunked`, and `cache-control` with
    `no-transform`. Until an installed older Zeke
    has taken an update through Cloudflare (step 4, with the second
    release), this is unproven.

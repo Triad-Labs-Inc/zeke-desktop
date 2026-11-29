@@ -14,7 +14,6 @@ import {
   feedCopyKeyOf,
   feedText,
   feedUpload,
-  type FileDigest,
   outgoingFeedCopyUpload,
   publishedFeedFrom,
   publishedFeedOf,
@@ -47,22 +46,11 @@ sha512: eDY0
 releaseDate: '2026-11-29T00:31:39.467Z'
 `;
 
-/** What measuring each zip in the build folder `dist` gives. */
-const measuredZips = new Map<string, FileDigest>([
-  [`dist/${arm64Zip.url}`, { sha512: arm64Zip.sha512, size: arm64Zip.size }],
-  [`dist/${x64Zip.url}`, { sha512: x64Zip.sha512, size: x64Zip.size }],
-]);
-
-/** Measures a file as `measured` says, failing for any file it does not hold. */
-const measureFrom =
-  (measured: ReadonlyMap<string, FileDigest>) =>
-  (file: string): FileDigest => {
-    const digest = measured.get(file);
-    if (digest === undefined) throw new Error(`Unexpected file ${file}.`);
-    return digest;
-  };
-
-const measureZips = measureFrom(measuredZips);
+/** What measuring each chip's zip gives. */
+const measuredZips = {
+  arm64: { sha512: arm64Zip.sha512, size: arm64Zip.size },
+  x64: { sha512: x64Zip.sha512, size: x64Zip.size },
+};
 
 describe("versionOfTag", () => {
   it("releases the version a tag names when it is package.json's", () => {
@@ -252,7 +240,7 @@ describe("publishedFeedOf", () => {
   const builderFeed = readFeed(builderFeedText, "the feed");
 
   it("keeps the version, the release date and the two zips alone", () => {
-    expect(publishedFeedOf(builderFeed, "1.2.0", "dist", measureZips)).toEqual({
+    expect(publishedFeedOf(builderFeed, "1.2.0", measuredZips)).toEqual({
       version: "1.2.0",
       files: [arm64Zip, x64Zip],
       releaseDate: "2026-11-29T00:31:39.467Z",
@@ -260,16 +248,14 @@ describe("publishedFeedOf", () => {
   });
 
   it("refuses a feed of another version", () => {
-    expect(refusal(() => publishedFeedOf(builderFeed, "1.3.0", "dist", measureZips))).toContain(
+    expect(refusal(() => publishedFeedOf(builderFeed, "1.3.0", measuredZips))).toContain(
       "names version 1.2.0, not 1.3.0",
     );
   });
 
   it("refuses a feed listing a name that is not the version's", () => {
     const feed = readFeed(builderFeedText.replace("Zeke-1.2.0-x64.dmg", "Zeke.dmg"), "the feed");
-    expect(refusal(() => publishedFeedOf(feed, "1.2.0", "dist", measureZips))).toContain(
-      "Zeke.dmg",
-    );
+    expect(refusal(() => publishedFeedOf(feed, "1.2.0", measuredZips))).toContain("Zeke.dmg");
   });
 
   it("refuses a feed that lacks a zip", () => {
@@ -277,7 +263,7 @@ describe("publishedFeedOf", () => {
       ...builderFeed,
       files: builderFeed.files.filter((file) => file.url !== x64Zip.url),
     };
-    expect(refusal(() => publishedFeedOf(feed, "1.2.0", "dist", measureZips))).toContain(
+    expect(refusal(() => publishedFeedOf(feed, "1.2.0", measuredZips))).toContain(
       `does not list ${x64Zip.url}`,
     );
   });
@@ -287,10 +273,10 @@ describe("publishedFeedOf", () => {
       { sha512: "b3RoZXI=", size: arm64Zip.size },
       { sha512: arm64Zip.sha512, size: arm64Zip.size + 1 },
     ]) {
-      const measured = new Map(measuredZips).set(`dist/${arm64Zip.url}`, changed);
-      expect(
-        refusal(() => publishedFeedOf(builderFeed, "1.2.0", "dist", measureFrom(measured))),
-      ).toContain(`${arm64Zip.url} on disk is not the file`);
+      const measured = { ...measuredZips, arm64: changed };
+      expect(refusal(() => publishedFeedOf(builderFeed, "1.2.0", measured))).toContain(
+        `${arm64Zip.url} on disk is not the file`,
+      );
     }
   });
 
@@ -301,8 +287,8 @@ describe("publishedFeedOf", () => {
       builderFeedText.replace("size: 100", `size: ${oversized.size}`),
       "the feed",
     );
-    const measured = new Map(measuredZips).set(`dist/${arm64Zip.url}`, oversized);
-    expect(refusal(() => publishedFeedOf(feed, "1.2.0", "dist", measureFrom(measured)))).toContain(
+    const measured = { ...measuredZips, arm64: oversized };
+    expect(refusal(() => publishedFeedOf(feed, "1.2.0", measured))).toContain(
       "every installed app would refuse this release",
     );
     const atCeiling = { ...oversized, size: macUpdateArchiveMaxBytes };
@@ -310,8 +296,7 @@ describe("publishedFeedOf", () => {
       publishedFeedOf(
         readFeed(builderFeedText.replace("size: 100", `size: ${atCeiling.size}`), "the feed"),
         "1.2.0",
-        "dist",
-        measureFrom(new Map(measuredZips).set(`dist/${arm64Zip.url}`, atCeiling)),
+        { ...measuredZips, arm64: atCeiling },
       ).files[0]?.size,
     ).toBe(macUpdateArchiveMaxBytes);
   });
@@ -319,7 +304,7 @@ describe("publishedFeedOf", () => {
 
 describe("feedText", () => {
   const text = feedText(
-    publishedFeedOf(readFeed(builderFeedText, "the feed"), "1.2.0", "dist", measureZips),
+    publishedFeedOf(readFeed(builderFeedText, "the feed"), "1.2.0", measuredZips),
   );
 
   it("reads back as the same feed", () => {

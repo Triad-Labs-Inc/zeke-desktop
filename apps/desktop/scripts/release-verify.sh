@@ -10,7 +10,7 @@
 #   expected team, verify strictly, are accepted by Gatekeeper as notarised
 #   Developer ID, carry a stapled ticket, and pass
 #   `packaged-app-check.ts --signed` (the hardened runtime, the
-#   entitlements, the contents); the archived apps are this version.
+#   entitlements, the contents).
 # - Each DMG is notarised and stapled here (electron-builder signs it but
 #   notarises only the app), then checked the same way.
 #
@@ -88,13 +88,7 @@ check_update_archive() {
   folder="$(mktemp -d)"
   echo "Unpacking $archive"
   ditto -x -k "$archive" "$folder"
-  local app="$folder/$app_bundle"
-  local archived_version
-  archived_version="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")"
-  [ "$archived_version" = "$version" ] ||
-    fail "$archive holds version $archived_version, not $version"
-  echo "ok: $archive holds version $version"
-  check_app "$app"
+  check_app "$folder/$app_bundle"
   rm -rf "$folder"
 }
 

@@ -79,26 +79,28 @@ r2_temp="$(mktemp -d)"
 trap 'rm -rf "$r2_temp"' EXIT
 
 # Fetches the public address `url` as installed apps' client asks for it,
-# with the accept-encoding Chromium sends, saving the decoded body
-# (`--compressed`) to `body` and the raw response headers to `headers`, for
-# `release-feed.ts served-framing` and `withdrawal` to judge.
+# with the accept-encoding Chromium sends and following no redirect, saving
+# the decoded body (`--compressed`) to `body` and the raw response headers,
+# status lines included, to `headers`, for `release-feed.ts served-response`
+# and `withdrawal` to judge (`checkServedResponse` in release-served.ts:
+# the final status must be 200). `--fail` alone would pass a redirect.
 fetch_public() {
   local url="$1" body="$2" headers="$3"
   curl --fail --silent --show-error --max-time 900 --compressed \
     -H 'accept-encoding: gzip, deflate, br' --dump-header "$headers" --output "$body" "$url"
 }
 
-# Fails unless the public address serves exactly the local file, and, for
-# the feed or an update archive, serves it as every installed app accepts
-# it (`release-feed.ts served-framing`): it must arrive unencoded with its
-# exact content-length, or every installed app would cancel it and never
-# update.
+# Fails unless the public address serves exactly the local file with a
+# final 200, and, for the feed or an update archive, serves it as every
+# installed app accepts it (`release-feed.ts served-response`): it must
+# arrive unencoded with its exact content-length, or every installed app
+# would cancel it and never update.
 check_public_copy() {
   local url="$1" file="$2"
   local body="$r2_temp/served" headers="$r2_temp/served.headers"
   local expected actual
   fetch_public "$url" "$body" "$headers"
-  node "$scripts/release-feed.ts" served-framing "$url" "$file" "$headers"
+  node "$scripts/release-feed.ts" served-response "$url" "$file" "$headers"
   expected="$(sha256_of "$file")"
   actual="$(sha256_of "$body")"
   rm -f "$body" "$headers"
@@ -148,13 +150,15 @@ save_outgoing_feed() {
 # Writes withdrawal markers (what one is: `macReleaseFiles.withdrawnMarker`
 # in packages/shared/src/desktopDownloads.ts), each only if absent, from
 # the lines `release-feed.ts withdrawal`, `leapt-over-markers` or `mark`
-# printed; then asks the public address for each, as installed apps do. A
-# marker that could not be written must already be served (a run that
-# stopped after writing it), whatever its bytes, or this stops before the
-# feed changes.
+# printed; then asks the public address for each, as installed apps do,
+# and requires a final 200, the only answer that tells them a marker
+# exists (`release-feed.ts served-response`). A marker that could not be
+# written must already be served (a run that stopped after writing it),
+# whatever its bytes, or this stops before the feed changes.
 write_markers() {
   local uploads="$1"
   local key file content_type public_url
+  local headers="$r2_temp/marker.headers"
   # Read on descriptor 3, so no command in the loop can consume the list.
   while IFS=$'\t' read -r key file content_type public_url <&3; do
     [ -n "$key" ] || continue
@@ -163,7 +167,9 @@ write_markers() {
   done 3<<<"$uploads"
   while IFS=$'\t' read -r key file content_type public_url <&3; do
     [ -n "$key" ] || continue
-    if ! curl --fail --silent --show-error --head --max-time 30 --output /dev/null "$public_url"; then
+    if ! curl --fail --silent --show-error --head --max-time 30 \
+      --dump-header "$headers" --output /dev/null "$public_url" ||
+      ! node "$scripts/release-feed.ts" served-response "$public_url" "$file" "$headers"; then
       echo "::error::$public_url does not serve the marker $key, so the run stops here, before any change to the feed."
       exit 1
     fi

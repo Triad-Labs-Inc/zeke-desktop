@@ -78,7 +78,8 @@ case "$action" in
     sources="$(node "$scripts/release-feed.ts" withdrawal-sources "$version")"
     IFS=$'\t' read -r copy_key feed_url <<<"$sources"
     get_object "$copy_key" "$copy"
-    curl --fail --silent --show-error --max-time 30 --output "$current" "$feed_url"
+    fetch_public "$feed_url" "$current" "$current.headers"
+    node "$scripts/release-feed.ts" served-response "$feed_url" "$current" "$current.headers"
     downloads="$(node "$scripts/release-feed.ts" withdrawal-downloads "$version" "$copy" "$current" "$listing" "$work")"
     # Read on descriptor 3, so no command in the loop can consume the list.
     while IFS=$'\t' read -r url body headers <&3; do

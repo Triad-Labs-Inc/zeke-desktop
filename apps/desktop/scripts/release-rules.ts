@@ -34,6 +34,7 @@ import { Option, Schema } from "effect";
 import semver from "semver";
 import { parse, stringify } from "yaml";
 import { appId, installedAppName } from "../src/main/appIdentity.ts";
+import type { ArchiveDigest } from "../src/main/updates/updater.ts";
 import {
   isAcceptable,
   isArchiveToHandOver,
@@ -257,12 +258,6 @@ export const readFeed = (text: string, source: string): UpdateFeed => {
   return feed.value;
 };
 
-/** A file's SHA-512 (base64, as electron-builder writes it) and size, measured on disk. */
-export interface FileDigest {
-  readonly sha512: string;
-  readonly size: number;
-}
-
 /** A DMG or an update archive of a release, and where the build wrote it. */
 export interface ReleaseBinary extends MacFile {
   readonly file: string;
@@ -301,16 +296,16 @@ export const builtApps = (distFolder: string) =>
  * beside the build. electron-builder lists the DMGs too, but notarising
  * and stapling a DMG after the build changes its bytes, and an installed
  * app updates only from a zip, so the published feed lists the two zips
- * alone. Each zip's hash and size must be what `measure` reads from its
- * file in `distFolder`, each zip at most `macUpdateArchiveMaxBytes` (an
- * installed app refuses a feed announcing a larger one), and every file
- * electron-builder lists must be one of this version's files.
+ * alone. Each zip's hash and size must be `measured`, what `measureArchive`
+ * (`src/main/updates/updateArchive.ts`) read from each chip's zip on
+ * disk, each zip at most `macUpdateArchiveMaxBytes` (an installed app
+ * refuses a feed announcing a larger one), and every file electron-builder
+ * lists must be one of this version's files.
  */
 export const publishedFeedOf = (
   builderFeed: UpdateFeed,
   version: string,
-  distFolder: string,
-  measure: (file: string) => FileDigest,
+  measured: Readonly<Record<MacChip, ArchiveDigest>>,
 ): UpdateFeed => {
   if (builderFeed.version !== version) {
     throw new ReleaseRefused(
@@ -325,24 +320,24 @@ export const publishedFeedOf = (
       );
     }
   }
-  const archives = updateArchivesOf(version).map((archive): FeedFile => {
-    const { name, file } = inDistFolder(archive, distFolder);
+  const archives = macChips.map((chip): FeedFile => {
+    const name = macReleaseFiles.updateArchive(version, chip);
     const listed = builderFeed.files.find((feedFile) => feedFile.url === name);
     if (listed === undefined) {
       throw new ReleaseRefused(`electron-builder's feed does not list ${name}.`);
     }
-    const measured = measure(file);
-    if (listed.sha512 !== measured.sha512 || listed.size !== measured.size) {
+    const { sha512, size } = measured[chip];
+    if (listed.sha512 !== sha512 || listed.size !== size) {
       throw new ReleaseRefused(
         `${name} on disk is not the file electron-builder's feed describes (its SHA-512 or size differs).`,
       );
     }
-    if (measured.size > macUpdateArchiveMaxBytes) {
+    if (size > macUpdateArchiveMaxBytes) {
       throw new ReleaseRefused(
-        `${name} is ${measured.size} bytes, more than the ${macUpdateArchiveMaxBytes} an installed app accepts from a feed: every installed app would refuse this release.`,
+        `${name} is ${size} bytes, more than the ${macUpdateArchiveMaxBytes} an installed app accepts from a feed: every installed app would refuse this release.`,
       );
     }
-    return { url: name, sha512: measured.sha512, size: measured.size };
+    return { url: name, sha512, size };
   });
   return { version, files: archives, releaseDate: builderFeed.releaseDate };
 };
