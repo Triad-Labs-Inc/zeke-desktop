@@ -1,9 +1,11 @@
 # Withdraws the newest Mac release: puts an earlier published version's copy
-# of the feed (`Zeke-<version>-mac.yml`, kept in the bucket when that
-# version was released) back as the feed every installed app reads, then
+# of the feed (`Zeke-<version>-mac.yml`, uploaded only by a release that
+# reached its last step) back as the feed every installed app reads, then
 # reads it back from the public address (scripts/release-withdraw.sh).
 # Started by hand only, from main, with the version to go back to; it
-# refuses a version that is not lower than the published one.
+# refuses a version that is not lower than the published one, and one
+# whose update archives the public address does not serve with the
+# SHA-512 and size the copy states.
 #
 # What it does and does not do:
 #
@@ -41,7 +43,9 @@ concurrency:
 jobs:
   withdraw:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Downloading the earlier version's two update archives to check them
+    # is most of it.
+    timeout-minutes: 30
     environment: release
     steps:
       - name: Refuse any ref but main

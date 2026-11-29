@@ -9,7 +9,8 @@ import { Schema } from "effect";
  * - `unavailable`: this copy never updates itself (a development run, or
  *   not macOS).
  * - `idle`: nothing to do until the next check.
- * - `checking`: asking whether there is a newer version.
+ * - `checking`: asking whether there is a newer version, or, from the
+ *   menu, whether the one downloaded (`newVersion`) is still the newest.
  * - `downloading`: a newer version is being downloaded and checked.
  * - `ready`: a newer version is downloaded and checked. Nothing happens
  *   until the person restarts to update.
@@ -32,7 +33,10 @@ export const UpdatesView = Schema.TaggedStruct("UpdatesView", {
   status: UpdateStatus,
   /** The version running now. */
   runningVersion: Schema.String,
-  /** The newer version while `downloading`, `ready` or `restarting`; `null` otherwise. */
+  /**
+   * The newer version while `downloading`, `ready` or `restarting`, and
+   * while `checking` that it is still the newest; `null` otherwise.
+   */
   newVersion: Schema.NullOr(Schema.String),
   /** The last problem the person should hear about, as a plain sentence, or `null`. */
   notice: Schema.NullOr(Schema.String),

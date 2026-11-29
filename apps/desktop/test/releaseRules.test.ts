@@ -1,9 +1,14 @@
 import { macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
 import { describe, expect, it } from "vitest";
 import {
+  binaryUploads,
+  builtApps,
   checkHigherThanPublished,
   checkReleaseVersion,
+  checkServedAsListed,
+  checkWithdrawal,
   feedCopyKeyOf,
+  feedCopyUpload,
   feedText,
   feedUpload,
   type FileDigest,
@@ -14,8 +19,6 @@ import {
   releaseBinaries,
   uploadLines,
   versionOfTag,
-  versionUploads,
-  withdrawalUpload,
 } from "../scripts/release-rules.ts";
 
 const arm64Zip = { url: "Zeke-1.2.0-arm64-mac.zip", sha512: "YXJtNjQ=", size: 100 };
@@ -42,10 +45,22 @@ sha512: eDY0
 releaseDate: '2026-11-29T00:31:39.467Z'
 `;
 
+/** What measuring each zip in the build folder `dist` gives. */
 const measuredZips = new Map<string, FileDigest>([
-  [arm64Zip.url, { sha512: arm64Zip.sha512, size: arm64Zip.size }],
-  [x64Zip.url, { sha512: x64Zip.sha512, size: x64Zip.size }],
+  [`dist/${arm64Zip.url}`, { sha512: arm64Zip.sha512, size: arm64Zip.size }],
+  [`dist/${x64Zip.url}`, { sha512: x64Zip.sha512, size: x64Zip.size }],
 ]);
+
+/** Measures a file as `measured` says, failing for any file it does not hold. */
+const measureFrom =
+  (measured: ReadonlyMap<string, FileDigest>) =>
+  (file: string): FileDigest => {
+    const digest = measured.get(file);
+    if (digest === undefined) throw new Error(`Unexpected file ${file}.`);
+    return digest;
+  };
+
+const measureZips = measureFrom(measuredZips);
 
 const refusal = (run: () => unknown) => {
   try {
@@ -85,10 +100,6 @@ describe("checkHigherThanPublished", () => {
     expect(refusal(() => checkHigherThanPublished("1.2.0", "1.2.0"))).toContain("not higher");
     expect(refusal(() => checkHigherThanPublished("1.1.9", "1.2.0"))).toContain("not higher");
   });
-
-  it("counts a published pre-release as lower than its release", () => {
-    expect(() => checkHigherThanPublished("1.2.0", "1.2.0-beta.1")).not.toThrow();
-  });
 });
 
 /** What the server answered for the feed. */
@@ -115,13 +126,20 @@ describe("publishedVersionFrom", () => {
   });
 });
 
-describe("releaseBinaries", () => {
+describe("releaseBinaries and builtApps", () => {
   it("names both DMGs and both update archives, where the build wrote them", () => {
     expect(releaseBinaries("1.2.0", "dist").map(({ kind, file }) => [kind, file])).toEqual([
       ["diskImage", "dist/Zeke-1.2.0-arm64.dmg"],
       ["diskImage", "dist/Zeke-1.2.0-x64.dmg"],
       ["updateArchive", "dist/Zeke-1.2.0-arm64-mac.zip"],
       ["updateArchive", "dist/Zeke-1.2.0-x64-mac.zip"],
+    ]);
+  });
+
+  it("names the app of each chip where electron-builder writes it", () => {
+    expect(builtApps("dist")).toEqual([
+      { chip: "arm64", file: "dist/mac-arm64/Zeke.app" },
+      { chip: "x64", file: "dist/mac/Zeke.app" },
     ]);
   });
 });
@@ -142,9 +160,13 @@ describe("readFeed", () => {
     );
   });
 
-  it("refuses a feed whose version is not a version", () => {
-    const text = builderFeedText.replace("version: 1.2.0", "version: latest");
-    expect(refusal(() => readFeed(text, "the feed"))).toContain("not a version");
+  // The download page reads only a release version (`versionOfFeed` on
+  // the server), so a feed it would not show is refused here too.
+  it("refuses a feed whose version is not a plain release version", () => {
+    for (const version of ["latest", "1.2.0-beta.1", "1.2.0+build", "01.2.0"]) {
+      const text = builderFeedText.replace("version: 1.2.0", `version: ${version}`);
+      expect(refusal(() => readFeed(text, "the feed"))).toContain("not a plain X.Y.Z");
+    }
   });
 
   // A field such as stagingPercentage changes what installed apps do, so
@@ -159,7 +181,7 @@ describe("publishedFeedOf", () => {
   const builderFeed = readFeed(builderFeedText, "the feed");
 
   it("keeps the version, the release date and the two zips alone", () => {
-    expect(publishedFeedOf(builderFeed, "1.2.0", measuredZips)).toEqual({
+    expect(publishedFeedOf(builderFeed, "1.2.0", "dist", measureZips)).toEqual({
       version: "1.2.0",
       files: [arm64Zip, x64Zip],
       releaseDate: "2026-11-29T00:31:39.467Z",
@@ -167,14 +189,16 @@ describe("publishedFeedOf", () => {
   });
 
   it("refuses a feed of another version", () => {
-    expect(refusal(() => publishedFeedOf(builderFeed, "1.3.0", measuredZips))).toContain(
+    expect(refusal(() => publishedFeedOf(builderFeed, "1.3.0", "dist", measureZips))).toContain(
       "names version 1.2.0, not 1.3.0",
     );
   });
 
   it("refuses a feed listing a name that is not the version's", () => {
     const feed = readFeed(builderFeedText.replace("Zeke-1.2.0-x64.dmg", "Zeke.dmg"), "the feed");
-    expect(refusal(() => publishedFeedOf(feed, "1.2.0", measuredZips))).toContain("Zeke.dmg");
+    expect(refusal(() => publishedFeedOf(feed, "1.2.0", "dist", measureZips))).toContain(
+      "Zeke.dmg",
+    );
   });
 
   it("refuses a feed that lacks a zip", () => {
@@ -182,7 +206,7 @@ describe("publishedFeedOf", () => {
       ...builderFeed,
       files: builderFeed.files.filter((file) => file.url !== x64Zip.url),
     };
-    expect(refusal(() => publishedFeedOf(feed, "1.2.0", measuredZips))).toContain(
+    expect(refusal(() => publishedFeedOf(feed, "1.2.0", "dist", measureZips))).toContain(
       `does not list ${x64Zip.url}`,
     );
   });
@@ -192,17 +216,17 @@ describe("publishedFeedOf", () => {
       { sha512: "b3RoZXI=", size: arm64Zip.size },
       { sha512: arm64Zip.sha512, size: arm64Zip.size + 1 },
     ]) {
-      const measured = new Map(measuredZips).set(arm64Zip.url, changed);
-      expect(refusal(() => publishedFeedOf(builderFeed, "1.2.0", measured))).toContain(
-        `${arm64Zip.url} on disk is not the file`,
-      );
+      const measured = new Map(measuredZips).set(`dist/${arm64Zip.url}`, changed);
+      expect(
+        refusal(() => publishedFeedOf(builderFeed, "1.2.0", "dist", measureFrom(measured))),
+      ).toContain(`${arm64Zip.url} on disk is not the file`);
     }
   });
 });
 
 describe("feedText", () => {
   const text = feedText(
-    publishedFeedOf(readFeed(builderFeedText, "the feed"), "1.2.0", measuredZips),
+    publishedFeedOf(readFeed(builderFeedText, "the feed"), "1.2.0", "dist", measureZips),
   );
 
   it("reads back as the same feed", () => {
@@ -223,8 +247,25 @@ describe("feedText", () => {
   });
 });
 
-describe("versionUploads and feedUpload", () => {
-  const uploads = versionUploads("1.2.0", "dist", "published.yml");
+/** A published feed of `version`. */
+const feedOf = (version: string) =>
+  readFeed(
+    feedText({
+      version,
+      files: [
+        { ...arm64Zip, url: `Zeke-${version}-arm64-mac.zip` },
+        { ...x64Zip, url: `Zeke-${version}-x64-mac.zip` },
+      ],
+      releaseDate: "2026-11-29T00:00:00.000Z",
+    }),
+    "a feed",
+  );
+
+describe("binaryUploads, feedCopyUpload and feedUpload", () => {
+  const uploads = [
+    ...binaryUploads("1.2.0", "dist"),
+    feedCopyUpload("1.2.0", feedOf("1.2.0"), "published.yml"),
+  ];
 
   it("uploads every file of the version, the published feed as its copy", () => {
     expect(uploads.map(({ key, file, contentType }) => [key, file, contentType])).toEqual([
@@ -234,6 +275,12 @@ describe("versionUploads and feedUpload", () => {
       ["mac/Zeke-1.2.0-x64-mac.zip", "dist/Zeke-1.2.0-x64-mac.zip", "application/zip"],
       ["mac/Zeke-1.2.0-mac.yml", "published.yml", "text/yaml; charset=utf-8"],
     ]);
+  });
+
+  it("refuses to upload as a version's copy a feed that is not exactly its own", () => {
+    expect(refusal(() => feedCopyUpload("1.2.0", feedOf("1.1.0"), "published.yml"))).toContain(
+      "is not the feed of version 1.2.0",
+    );
   });
 
   it("reads each file back from the public download address", () => {
@@ -250,51 +297,55 @@ describe("versionUploads and feedUpload", () => {
   });
 });
 
-/** A published feed of `version`. */
-const feedOf = (version: string) =>
-  readFeed(
-    feedText({
-      version,
-      files: [
-        { ...arm64Zip, url: `Zeke-${version}-arm64-mac.zip` },
-        { ...x64Zip, url: `Zeke-${version}-x64-mac.zip` },
-      ],
-      releaseDate: "2026-11-29T00:00:00.000Z",
-    }),
-    "a feed",
-  );
-
-describe("withdrawalUpload", () => {
-  it("puts an earlier version's copy back as the feed", () => {
-    expect(withdrawalUpload("1.1.0", feedOf("1.1.0"), "copy.yml", feedOf("1.2.0"))).toEqual({
-      key: "mac/latest-mac.yml",
-      file: "copy.yml",
-      contentType: "text/yaml; charset=utf-8",
-      publicUrl: `${macUpdateFeedUrl}/latest-mac.yml`,
-    });
+describe("checkWithdrawal", () => {
+  it("accepts going back to an earlier version's copy", () => {
+    expect(() => checkWithdrawal("1.1.0", feedOf("1.1.0"), feedOf("1.2.0"))).not.toThrow();
   });
 
   it("refuses a copy that is not exactly that version's feed", () => {
-    expect(
-      refusal(() => withdrawalUpload("1.1.0", feedOf("1.0.0"), "copy.yml", feedOf("1.2.0"))),
-    ).toContain("is not the feed of version 1.1.0");
+    expect(refusal(() => checkWithdrawal("1.1.0", feedOf("1.0.0"), feedOf("1.2.0")))).toContain(
+      "is not the feed of version 1.1.0",
+    );
     const copy = feedOf("1.1.0");
     const withDiskImage = {
       ...copy,
       files: [...copy.files, { url: "Zeke-1.1.0-x64.dmg", sha512: "eA==", size: 1 }],
     } as const;
-    expect(
-      refusal(() => withdrawalUpload("1.1.0", withDiskImage, "copy.yml", feedOf("1.2.0"))),
-    ).toContain("is not the feed of version 1.1.0");
+    expect(refusal(() => checkWithdrawal("1.1.0", withDiskImage, feedOf("1.2.0")))).toContain(
+      "is not the feed of version 1.1.0",
+    );
   });
 
   it("refuses a version that is not lower than the published one", () => {
-    expect(
-      refusal(() => withdrawalUpload("1.2.0", feedOf("1.2.0"), "copy.yml", feedOf("1.2.0"))),
-    ).toContain("not lower");
-    expect(
-      refusal(() => withdrawalUpload("1.3.0", feedOf("1.3.0"), "copy.yml", feedOf("1.2.0"))),
-    ).toContain("not lower");
+    expect(refusal(() => checkWithdrawal("1.2.0", feedOf("1.2.0"), feedOf("1.2.0")))).toContain(
+      "not lower",
+    );
+    expect(refusal(() => checkWithdrawal("1.3.0", feedOf("1.3.0"), feedOf("1.2.0")))).toContain(
+      "not lower",
+    );
+  });
+});
+
+describe("checkServedAsListed", () => {
+  const url = `${macUpdateFeedUrl}/${arm64Zip.url}`;
+
+  it("accepts a file served with the SHA-512 and size the feed states", () => {
+    expect(() =>
+      checkServedAsListed(arm64Zip, { sha512: arm64Zip.sha512, size: arm64Zip.size }, url),
+    ).not.toThrow();
+  });
+
+  // A copy of the feed whose archives are not served as it states must not
+  // be put back: installed apps would reject or fail to download them.
+  it("refuses a file served with another SHA-512 or size", () => {
+    for (const served of [
+      { sha512: "b3RoZXI=", size: arm64Zip.size },
+      { sha512: arm64Zip.sha512, size: arm64Zip.size + 1 },
+    ]) {
+      expect(refusal(() => checkServedAsListed(arm64Zip, served, url))).toContain(
+        `${url} does not serve the file the feed names`,
+      );
+    }
   });
 });
 

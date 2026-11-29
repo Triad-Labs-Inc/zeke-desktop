@@ -20,8 +20,8 @@ import { Button } from "./ui/button.tsx";
  * they like. Restarting keeps every message sent or waiting to send (the
  * send queue is on disk), but not text typed into a box and not sent,
  * which lives only in the window: with any such text the button asks first
- * (`hasDrafts`). If the update could not be installed, a quiet line says so
- * in its place.
+ * (`hasDrafts`). Why a restart did not happen shows as a quiet line: in the
+ * card when the update is still ready, in its place otherwise.
  */
 export function UpdateReady({
   updates,
@@ -65,6 +65,11 @@ export function UpdateReady({
           Zeke {view.newVersion} is ready to install.
         </p>
       </div>
+      {notice === null ? null : (
+        <p role="status" className="text-[13px]/4 text-muted-foreground">
+          {notice}
+        </p>
+      )}
       {view.status === "restarting" ? (
         <p role="status" className="text-[13px]/4 text-muted-foreground">
           Restarting…

@@ -25,9 +25,11 @@ pnpm --filter @zeke/desktop dist
 
 This builds, in `apps/desktop/dist/`, one DMG per chip
 (`Zeke-<version>-arm64.dmg` for Apple silicon, `Zeke-<version>-x64.dmg`
-for Intel), the update zip of each (`Zeke-<version>-arm64-mac.zip`,
-`Zeke-<version>-x64-mac.zip`) and the feed that names them,
-`latest-mac.yml`. The apps themselves are in `dist/mac-arm64/Zeke.app` and
+for Intel) and the update zip of each (`Zeke-<version>-arm64-mac.zip`,
+`Zeke-<version>-x64-mac.zip`). Only a release build, signed with a
+Developer ID, also writes the feed that names them, `latest-mac.yml`, and
+the update address inside each app (`Resources/app-update.yml`); the
+ad-hoc build here has neither (`publish` in `electron-builder.ts`). The apps themselves are in `dist/mac-arm64/Zeke.app` and
 `dist/mac/Zeke.app`. `pnpm --filter @zeke/desktop dist:dir` builds only
 the apps, which is quicker. The `.blockmap`
 files beside the zips are never published. Neither script uploads
@@ -234,7 +236,8 @@ A development run and a local build never do.
   checked in the background; then **Update ready** appears at the foot of
   the sidebar with **Restart to update**, for as long as the person
   likes. Restarting asks the feed once more, and installs only if it still
-  announces that version.
+  announces that version; otherwise the card, or the dialog when the
+  restart was chosen from the menu, says why.
 - **What restarting loses**: text typed into a box and not sent, which
   lives only in the window (the button asks first when there is some).
   Messages sent or waiting to send are safe: the send queue is on disk.

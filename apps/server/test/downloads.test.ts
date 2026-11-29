@@ -38,8 +38,16 @@ const fakeFile = (text: string | Uint8Array, etag: string): FakeFile => ({
 
 const streamOf = (bytes: Uint8Array) => new Blob([bytes.slice()]).stream();
 
-/** An in-memory `Downloads` that keeps the keys it was asked for, and which it read. */
-const makeFakeDownloads = (files: Readonly<Record<string, FakeFile>>) => {
+/**
+ * An in-memory `Downloads` that keeps the keys it was asked for, and which
+ * it read. `afterStat` runs after each metadata read, with the store, to
+ * change a file before its body is read.
+ */
+const makeFakeDownloads = (
+  initialFiles: Readonly<Record<string, FakeFile>>,
+  afterStat: (files: Record<string, FakeFile>) => void = () => {},
+) => {
+  const files = { ...initialFiles };
   const keysAsked: Array<string> = [];
   const bodiesRead: Array<string> = [];
   const fileAt = (key: string) => {
@@ -49,13 +57,19 @@ const makeFakeDownloads = (files: Readonly<Record<string, FakeFile>>) => {
   const downloads = Downloads.of(
     Option.some({
       stat: (key) =>
-        Effect.sync(() =>
-          Option.map(fileAt(key), ({ bytes, etag }) => ({ etag, size: bytes.length })),
-        ),
-      read: (key, span) =>
+        Effect.sync(() => {
+          const stored = Option.map(fileAt(key), ({ bytes, etag }) => ({
+            etag,
+            size: bytes.length,
+          }));
+          afterStat(files);
+          return stored;
+        }),
+      read: (key, { etag: expectedEtag, span }) =>
         Effect.sync(() => {
           bodiesRead.push(key);
-          return Option.map(fileAt(key), ({ bytes, etag }) => ({
+          const unchanged = Option.filter(fileAt(key), ({ etag }) => etag === expectedEtag);
+          return Option.map(unchanged, ({ bytes, etag }) => ({
             etag,
             size: bytes.length,
             body: streamOf(
@@ -408,6 +422,52 @@ describe("GET /download/mac/<name>", () => {
         const response = yield* fetchStored(macPath(diskImage), { method });
         assert.strictEqual(response.status, 404, method);
       }
+    }),
+  );
+
+  it.effect("serves the feed that replaced the one whose metadata was read, judged afresh", () =>
+    Effect.gen(function* () {
+      const feedKey = macBucketKeyOf(macUpdateFeedFile);
+      const newFeedText = "version: 1.2.4\n";
+      /** A store whose feed a release replaces right after the first metadata read. */
+      const replacedOnce = () => {
+        let replaced = false;
+        return makeFakeDownloads(storedFiles, (files) => {
+          if (!replaced) {
+            replaced = true;
+            files[feedKey] = fakeFile(newFeedText, '"new feed"');
+          }
+        }).downloads;
+      };
+
+      const fresh = yield* fetchWith(replacedOnce(), macPath(macUpdateFeedFile));
+      assert.strictEqual(fresh.status, 200);
+      assert.strictEqual(yield* textOf(fresh), newFeedText);
+      assert.strictEqual(fresh.headers.get("etag"), '"new feed"');
+      assert.strictEqual(fresh.headers.get("content-length"), String(newFeedText.length));
+
+      // An app that already has the new feed: its condition is judged on
+      // the new feed, not on the old one whose metadata was read first.
+      const notModified = yield* fetchWith(replacedOnce(), macPath(macUpdateFeedFile), {
+        headers: { "if-none-match": '"new feed"' },
+      });
+      assert.strictEqual(notModified.status, 304);
+      assert.strictEqual(notModified.headers.get("etag"), '"new feed"');
+    }),
+  );
+
+  it.effect("answers 503 when the file changes again after starting over", () =>
+    Effect.gen(function* () {
+      const feedKey = macBucketKeyOf(macUpdateFeedFile);
+      let releases = 0;
+      const { downloads } = makeFakeDownloads(storedFiles, (files) => {
+        releases += 1;
+        files[feedKey] = fakeFile(`version: 2.0.${releases}\n`, `"feed ${releases}"`);
+      });
+      const response = yield* fetchWith(downloads, macPath(macUpdateFeedFile));
+      assert.strictEqual(response.status, 503);
+      assert.strictEqual(response.headers.get("cache-control"), "no-store");
+      assert.strictEqual(releases, 2);
     }),
   );
 

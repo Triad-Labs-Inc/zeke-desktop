@@ -3,15 +3,20 @@ import plist from "plist";
 import { describe, expect, it } from "vitest";
 import { appId } from "../src/main/appIdentity.ts";
 import {
+  executableEntry,
+  hasAnnouncedSize,
   holdsOnlyTheApp,
   isAcceptable,
   isAnnouncedApp,
   isFeedFile,
   isFeedRequest,
   isNewerVersion,
+  machOChip,
   readAnnouncement,
+  startableChips,
   updatesItself,
 } from "../src/main/updates/updateRules.ts";
+import { machOHeaders, newerRelease } from "./updatesFakes.ts";
 
 describe("isNewerVersion", () => {
   it("accepts only a strictly newer version", () => {
@@ -133,7 +138,11 @@ describe("readAnnouncement", () => {
       }),
     ).toEqual({
       version: "0.2.0",
-      fileUrls: ["Zeke-0.2.0-arm64-mac.zip", "Zeke-0.2.0-x64-mac.zip", "Zeke-0.2.0-arm64-mac.zip"],
+      files: [
+        { url: "Zeke-0.2.0-arm64-mac.zip", size: 1 },
+        { url: "Zeke-0.2.0-x64-mac.zip", size: undefined },
+        { url: "Zeke-0.2.0-arm64-mac.zip", size: undefined },
+      ],
     });
   });
 
@@ -142,13 +151,38 @@ describe("readAnnouncement", () => {
       expect(readAnnouncement(info)).toBeUndefined();
     }
   });
+
+  // electron-updater sends the size as a Content-Length, where anything else throws.
+  it("refuses a size that is not a byte count", () => {
+    for (const size of [-1, 1.5, "12", null, Number.NaN, Infinity, 2 ** 60]) {
+      const info = { version: "0.2.0", files: [{ url: "Zeke-0.2.0-arm64-mac.zip", size }] };
+      expect(readAnnouncement(info)).toBeUndefined();
+    }
+  });
+});
+
+describe("hasAnnouncedSize", () => {
+  it("accepts the file electron-updater chose at the size the feed gives it", () => {
+    expect(hasAnnouncedSize(newerRelease, "Zeke-0.2.0-arm64-mac.zip", 116_681_288)).toBe(true);
+    expect(hasAnnouncedSize(newerRelease, "Zeke-0.2.0-x64-mac.zip", 124_027_174)).toBe(true);
+  });
+
+  it("refuses another size, or a file the feed never named", () => {
+    expect(hasAnnouncedSize(newerRelease, "Zeke-0.2.0-arm64-mac.zip", 124_027_174)).toBe(false);
+    expect(hasAnnouncedSize(newerRelease, "Zeke-0.3.0-arm64-mac.zip", 116_681_288)).toBe(false);
+  });
+
+  it("accepts any size for a file named without one, written in any form the feed allows", () => {
+    const announcement = {
+      version: "0.2.0",
+      files: [{ url: `${macUpdateFeedUrl}/Zeke-0.2.0-arm64-mac.zip`, size: undefined }],
+    };
+    expect(hasAnnouncedSize(announcement, "Zeke-0.2.0-arm64-mac.zip", 5)).toBe(true);
+  });
 });
 
 describe("isAcceptable", () => {
-  const announcement = {
-    version: "0.2.0",
-    fileUrls: ["Zeke-0.2.0-arm64-mac.zip", "Zeke-0.2.0-x64-mac.zip"],
-  };
+  const announcement = newerRelease;
 
   it("accepts a newer version whose every file is in the feed's folder", () => {
     expect(isAcceptable(announcement, "0.1.0", macUpdateFeedUrl)).toBe(true);
@@ -159,12 +193,15 @@ describe("isAcceptable", () => {
     expect(isAcceptable(announcement, "0.3.0", macUpdateFeedUrl)).toBe(false);
     expect(
       isAcceptable(
-        { ...announcement, fileUrls: [...announcement.fileUrls, "https://evil.example/x.zip"] },
+        {
+          ...announcement,
+          files: [...announcement.files, { url: "https://evil.example/x.zip", size: undefined }],
+        },
         "0.1.0",
         macUpdateFeedUrl,
       ),
     ).toBe(false);
-    expect(isAcceptable({ ...announcement, fileUrls: [] }, "0.1.0", macUpdateFeedUrl)).toBe(false);
+    expect(isAcceptable({ ...announcement, files: [] }, "0.1.0", macUpdateFeedUrl)).toBe(false);
   });
 });
 
@@ -274,6 +311,50 @@ describe("isAnnouncedApp", () => {
     ).toBe(false);
     expect(isAnnouncedApp(infoPlist({ CFBundleIdentifier: appId }), "0.2.0", appId)).toBe(false);
     expect(isAnnouncedApp("not a plist", "0.2.0", appId)).toBe(false);
+  });
+});
+
+describe("executableEntry", () => {
+  it("is the executable the app's Info.plist names", () => {
+    expect(executableEntry(infoPlist({ CFBundleExecutable: "Zeke" }), "Zeke")).toBe(
+      "Zeke.app/Contents/MacOS/Zeke",
+    );
+  });
+
+  it("refuses a name that is not a plain file name, or none", () => {
+    const accepted = ["../Zeke", "a/b", "*", "Zek?", "[Z]eke", "..", ".", "", "Ze ke"].filter(
+      (name) => executableEntry(infoPlist({ CFBundleExecutable: name }), "Zeke") !== undefined,
+    );
+    expect(accepted).toEqual([]);
+    expect(executableEntry(infoPlist({}), "Zeke")).toBeUndefined();
+    expect(executableEntry("not a plist", "Zeke")).toBeUndefined();
+  });
+});
+
+describe("machOChip", () => {
+  it("reads the chip of a thin 64-bit executable", () => {
+    expect(machOChip(machOHeaders.arm64)).toBe("arm64");
+    expect(machOChip(machOHeaders.x64)).toBe("x64");
+  });
+
+  it("refuses a universal binary, a 32-bit one, another chip, or too few bytes", () => {
+    const refused = [
+      Uint8Array.of(0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02),
+      Uint8Array.of(0xce, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x00),
+      Uint8Array.of(0xcf, 0xfa, 0xed, 0xfe, 0x12, 0x00, 0x00, 0x01),
+      machOHeaders.arm64.slice(0, 7),
+      new Uint8Array(),
+    ].map(machOChip);
+    expect(refused).toEqual([undefined, undefined, undefined, undefined, undefined]);
+  });
+});
+
+describe("startableChips", () => {
+  it("takes only the run's own chip, and either under Rosetta", () => {
+    expect(startableChips("arm64", false)).toEqual(["arm64"]);
+    expect(startableChips("x64", false)).toEqual(["x64"]);
+    expect(startableChips("x64", true)).toEqual(["x64", "arm64"]);
+    expect(startableChips("ia32", false)).toEqual([]);
   });
 });
 

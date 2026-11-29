@@ -16,18 +16,20 @@ import { installedAppName } from "./appIdentity.ts";
  * shortcuts: it keeps only text size and full screen.
  *
  * A plain template, without Electron, so tests can read it; `index.ts`
- * builds and sets the menu, with `checkForUpdates` from the updates.
+ * builds and sets the menu, with `checkForUpdates` from the updates, which
+ * is `undefined` for a build that does not update itself (one signed ad
+ * hoc): it gets no Check for Updates….
  */
-export const installedAppMenu = ({
-  checkForUpdates,
-}: {
-  checkForUpdates: () => void;
-}): Array<MenuItemConstructorOptions> => [
+export const installedAppMenu = (
+  checkForUpdates: (() => void) | undefined,
+): Array<MenuItemConstructorOptions> => [
   {
     label: installedAppName,
     submenu: [
       { role: "about" },
-      { label: "Check for Updates…", click: checkForUpdates },
+      ...(checkForUpdates === undefined
+        ? []
+        : [{ label: "Check for Updates…", click: checkForUpdates }]),
       { type: "separator" },
       { role: "services" },
       { type: "separator" },

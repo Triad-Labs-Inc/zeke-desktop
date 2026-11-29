@@ -69,9 +69,12 @@ the ruleset, so admin rights amount to release rights.
    session cancels every other request, a redirect's included.
 4. The archive's SHA-512 as the feed names it (electron-updater checks it
    after the download).
-5. An archive holding exactly `Zeke.app`, with no two entries that would
-   land on the same file of a case-insensitive disk, whose `Info.plist`
-   names the announced version and our bundle id, `so.zeke.desktop`.
+5. An archive of the size the feed announces for it, holding exactly
+   `Zeke.app`, with no two entries that would land on the same file of a
+   case-insensitive disk, whose `Info.plist` names the announced version
+   and our bundle id, `so.zeke.desktop`, and whose main executable is built
+   for a chip the Mac can start (electron-updater picks the archive by its
+   name alone).
 6. At **Restart to update**, the feed must still announce that version.
 7. Last, Squirrel.Mac, which installs the update, accepts the new app only
    if its signature satisfies the running app's designated requirement:
@@ -367,12 +370,11 @@ secrets. Its steps, and what a failure in each means:
   start or did not take a link; see `packaged-app.md`.
 - **Write the feed to publish.** The zips on disk are not what
   electron-builder's feed describes, or it lists an unexpected file.
-- **Upload, then replace the feed installed apps read.** Uploads every
-  DMG, zip and the version's copy of the feed, each only if absent, and
-  reads each back from `https://work.zeke.so`; then checks again that the
-  version is higher than the one the public feed names; only then
-  replaces `latest-mac.yml`, and reads it back. A failure before the feed
-  is replaced leaves installed apps and the page on the previous version.
+- **Upload, then replace the feed installed apps read.** Uploads the
+  files and replaces `latest-mac.yml` in the order the header of
+  `scripts/release-upload.sh` gives, reading each back from
+  `https://work.zeke.so`. A failure before the feed is replaced leaves
+  installed apps and the page on the previous version.
 
 **When a version is spent.** Once any file of a version is in the bucket,
 its names can never be used again: the lock keeps the file, and the
@@ -428,9 +430,9 @@ installed. Check it with the second.
 
 **Actions** > **Withdraw release** > **Run workflow**, from the branch
 `main`, **version**: the earlier published version to offer again, such
-as `1.1.0`. It puts that version's copy of the feed back as the feed and
-reads it back from `https://work.zeke.so`
-(`scripts/release-withdraw.sh`).
+as `1.1.0`. It checks that `https://work.zeke.so` serves that version's
+update zips as its copy of the feed describes them, puts the copy back as
+the feed and reads it back (`scripts/release-withdraw.sh`).
 
 What it does, and does not do:
 
@@ -446,8 +448,9 @@ What it does, and does not do:
   for ever (anyone with the address can still download them), and its
   number is spent.
 - It cannot be undone except by releasing a new, higher version. It
-  refuses a version that is not lower than the published one, and there
-  is nothing to go back to before the first release.
+  refuses a version that is not lower than the published one, and one
+  whose release failed before its last step (it left no copy of the
+  feed); there is nothing to go back to before the first release.
 
 Then **fix forward**: fix the problem in a pull request with a higher
 version, and release it.

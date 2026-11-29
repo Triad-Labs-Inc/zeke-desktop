@@ -7,32 +7,45 @@
  *     Writes the feed the release publishes: the two update archives
  *     alone, each checked against its file on disk.
  *   node release-feed.ts binaries <version> <dist folder>
- *     Prints each DMG and update archive as its kind and its file,
- *     tab-separated, one per line.
- *   node release-feed.ts version-uploads <version> <dist folder> <published feed>
- *     Prints the files of the version a release uploads, each only if
+ *     Prints each built app, DMG and update archive as its kind (`app`,
+ *     `diskImage`, `updateArchive`) and its file, tab-separated, one per
+ *     line.
+ *   node release-feed.ts app-bundle
+ *     Prints the app's folder name (`Zeke.app`), as an update archive
+ *     holds it.
+ *   node release-feed.ts binary-uploads <version> <dist folder>
+ *     Prints the DMGs and update archives a release uploads, each only if
  *     absent (see `uploadLines`).
- *   node release-feed.ts feed-upload <published feed>
+ *   node release-feed.ts feed-copy-upload <version> <published feed>
+ *     Prints the upload of the version's copy of the feed, only if absent,
+ *     after checking that the file is exactly that version's feed.
+ *   node release-feed.ts feed-upload <feed>
  *     Prints the upload that replaces the feed every installed app reads.
  *   node release-feed.ts check-higher <version>
  *     Refuses unless the version is higher than the one the public feed
- *     names now; run right before the feed is replaced.
+ *     names now; run right before the feed's copy is uploaded.
  *   node release-feed.ts withdrawal-sources <version>
  *     Prints, tab-separated, the bucket key of that version's copy of the
  *     feed and the public address of the feed apps read now.
  *   node release-feed.ts withdrawal <version> <copy of its feed> <current public feed>
- *     Prints the feed upload a withdrawal to that version makes, after
- *     checking it.
+ *     Refuses a withdrawal to that version unless the copy is its feed,
+ *     the version is lower than the current one, and the public address
+ *     serves every archive the copy names with the SHA-512 and size it
+ *     states.
  *
  * Exits 1 with a sentence when a rule refuses, and 2 on wrong arguments.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { publishedVersion } from "./release-public.ts";
+import { checkFeedFilesServed, checkHigherThanPublic } from "./release-public.ts";
 import {
-  checkHigherThanPublished,
+  appBundleName,
+  binaryUploads,
+  builtApps,
   checkReleaseVersion,
+  checkWithdrawal,
   feedCopyKeyOf,
+  feedCopyUpload,
   feedText,
   feedUpload,
   type FileDigest,
@@ -42,8 +55,6 @@ import {
   ReleaseRefused,
   releaseBinaries,
   uploadLines,
-  versionUploads,
-  withdrawalUpload,
 } from "./release-rules.ts";
 
 /** A file's SHA-512 in base64, as electron-builder writes it, and its size. */
@@ -55,11 +66,7 @@ const measure = (file: string): FileDigest => {
 const readFeedFile = (file: string) => readFeed(readFileSync(file, "utf8"), file);
 
 const write = (builderFeedFile: string, distFolder: string, version: string, outFile: string) => {
-  const measured = new Map<string, FileDigest>();
-  for (const { kind, name, file } of releaseBinaries(version, distFolder)) {
-    if (kind === "updateArchive") measured.set(name, measure(file));
-  }
-  const feed = publishedFeedOf(readFeedFile(builderFeedFile), version, measured);
+  const feed = publishedFeedOf(readFeedFile(builderFeedFile), version, distFolder, measure);
   writeFileSync(outFile, feedText(feed));
   console.log(
     `Wrote the feed of ${version} to ${outFile}: ${feed.files.map((file) => file.url).join(", ")}`,
@@ -81,19 +88,34 @@ const commands: Record<string, Command> = {
   binaries: {
     parameters: ["version", "dist folder"],
     run: ([version = "", distFolder = ""]) => {
+      for (const { file } of builtApps(distFolder)) {
+        console.log(`app\t${file}`);
+      }
       for (const { kind, file } of releaseBinaries(version, distFolder)) {
         console.log(`${kind}\t${file}`);
       }
     },
   },
-  "version-uploads": {
-    parameters: ["version", "dist folder", "published feed"],
-    run: ([version = "", distFolder = "", feedFile = ""]) => {
-      console.log(uploadLines(versionUploads(version, distFolder, feedFile)));
+  "app-bundle": {
+    parameters: [],
+    run: () => {
+      console.log(appBundleName);
+    },
+  },
+  "binary-uploads": {
+    parameters: ["version", "dist folder"],
+    run: ([version = "", distFolder = ""]) => {
+      console.log(uploadLines(binaryUploads(version, distFolder)));
+    },
+  },
+  "feed-copy-upload": {
+    parameters: ["version", "published feed"],
+    run: ([version = "", feedFile = ""]) => {
+      console.log(uploadLines([feedCopyUpload(version, readFeedFile(feedFile), feedFile)]));
     },
   },
   "feed-upload": {
-    parameters: ["published feed"],
+    parameters: ["feed"],
     run: ([feedFile = ""]) => {
       console.log(uploadLines([feedUpload(feedFile)]));
     },
@@ -102,11 +124,7 @@ const commands: Record<string, Command> = {
     parameters: ["version"],
     run: async ([version = ""]) => {
       checkReleaseVersion(version, "The version to publish");
-      const published = await publishedVersion();
-      checkHigherThanPublished(version, published);
-      console.log(
-        `ok: ${version} is higher than the published version (${published ?? "none yet"})`,
-      );
+      await checkHigherThanPublic(version);
     },
   },
   "withdrawal-sources": {
@@ -117,14 +135,11 @@ const commands: Record<string, Command> = {
   },
   withdrawal: {
     parameters: ["version", "copy of its feed", "current public feed"],
-    run: ([version = "", copyFile = "", currentFeedFile = ""]) => {
-      const upload = withdrawalUpload(
-        version,
-        readFeedFile(copyFile),
-        copyFile,
-        readFeedFile(currentFeedFile),
-      );
-      console.log(uploadLines([upload]));
+    run: async ([version = "", copyFile = "", currentFeedFile = ""]) => {
+      const copy = readFeedFile(copyFile);
+      checkWithdrawal(version, copy, readFeedFile(currentFeedFile));
+      await checkFeedFilesServed(copy);
+      console.log(`ok: version ${version}'s copy of the feed can be put back`);
     },
   },
 };
@@ -134,7 +149,7 @@ const command = commands[name];
 if (command === undefined || args.length !== command.parameters.length || args.includes("")) {
   const usages = Object.entries(commands).map(
     ([commandName, { parameters }]) =>
-      `  node release-feed.ts ${commandName} ${parameters.map((parameter) => `<${parameter}>`).join(" ")}`,
+      `  node release-feed.ts ${[commandName, ...parameters.map((parameter) => `<${parameter}>`)].join(" ")}`,
   );
   console.error(`Usage:\n${usages.join("\n")}`);
   process.exit(2);

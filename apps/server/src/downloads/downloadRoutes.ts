@@ -9,7 +9,7 @@ import {
 import { Effect, Option } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { Downloads, type ReleaseFiles } from "../Downloads.ts";
+import { Downloads, DownloadsUnavailable, type ReleaseFiles } from "../Downloads.ts";
 import { contentRangeOf, requestedRangeOf, spanOf, unsatisfiedRangeOf } from "./byteRanges.ts";
 import {
   downloadPageResponse,
@@ -60,45 +60,59 @@ const cacheControlOf = (file: MacFile) =>
 /** A request's headers, as Effect reads them: lower-case names. */
 type RequestHeaders = Readonly<Record<string, string | undefined>>;
 
+/** A download request, as the routes read it. */
+interface DownloadRequest {
+  readonly method: string;
+  readonly headers: RequestHeaders;
+}
+
 /**
- * `GET` or `HEAD /download/mac/<name>`, for a name `macFileOf` accepted.
- * The store's metadata decides the answer: 404, then the conditions
- * (`preconditions.ts`), then a range; the body is read only when it is
- * sent. `HEAD` answers as a whole `GET` would, whatever range it names.
- * Only a file of a version is served in ranges: it cannot change between
- * the metadata read and the range read.
+ * How many times a request reads the file's metadata before it gives up
+ * with 503: the feed can be replaced between the metadata read and the
+ * body read, and a second release that soon is not expected.
  */
-const sendMacFile = Effect.fnUntraced(function* (
+const snapshotAttempts = 2;
+
+/**
+ * One attempt of `sendMacFile`: the answer, or `None` when the file changed
+ * between its metadata read and its body read.
+ */
+const answerFromSnapshot = Effect.fnUntraced(function* (
   files: ReleaseFiles,
   file: MacFile,
-  request: { readonly method: string; readonly headers: RequestHeaders },
+  request: DownloadRequest,
 ) {
   const key = macBucketKeyOf(file.name);
   const kind = macFileKinds[file.kind];
   const stored = yield* files.stat(key);
   if (Option.isNone(stored)) {
-    return missingFile();
+    return Option.some(missingFile());
   }
   const outcome = conditionsOutcomeOf(request.headers, stored.value.etag);
   if (outcome !== "send") {
-    return HttpServerResponse.empty({
-      status: outcome,
-      headers: {
-        etag: stored.value.etag,
-        "cache-control": outcome === 304 ? cacheControlOf(file) : "no-store",
-      },
-    });
+    return Option.some(
+      HttpServerResponse.empty({
+        status: outcome,
+        headers: {
+          etag: stored.value.etag,
+          "cache-control": outcome === 304 ? cacheControlOf(file) : "no-store",
+        },
+      }),
+    );
   }
   const range =
     request.method === "GET" && kind.immutable ? requestedRangeOf(request.headers) : undefined;
   const span = range === undefined ? undefined : spanOf(range, stored.value.size);
   if (range !== undefined && span === undefined) {
-    return HttpServerResponse.empty({
-      status: 416,
-      headers: { ...notStored, "content-range": unsatisfiedRangeOf(stored.value.size) },
-    });
+    return Option.some(
+      HttpServerResponse.empty({
+        status: 416,
+        headers: { ...notStored, "content-range": unsatisfiedRangeOf(stored.value.size) },
+      }),
+    );
   }
-  const headersOf = (etag: string, size: number) => ({
+  const { etag, size } = stored.value;
+  const headers = {
     "content-type": kind.contentType,
     "content-length": String(span === undefined ? size : span.length),
     "cache-control": cacheControlOf(file),
@@ -107,23 +121,39 @@ const sendMacFile = Effect.fnUntraced(function* (
     "x-content-type-options": "nosniff",
     ...(kind.attachment ? { "content-disposition": `attachment; filename="${file.name}"` } : {}),
     ...(span === undefined ? {} : { "content-range": contentRangeOf(span, size) }),
-  });
+  };
   if (request.method === "HEAD") {
-    return HttpServerResponse.empty({
-      status: 200,
-      headers: headersOf(stored.value.etag, stored.value.size),
-    });
+    return Option.some(HttpServerResponse.empty({ status: 200, headers }));
   }
-  const read = yield* files.read(key, span);
-  if (Option.isNone(read)) {
-    return missingFile();
+  const read = yield* files.read(key, { etag, span });
+  return Option.map(read, ({ body }) =>
+    HttpServerResponse.raw(body, { status: span === undefined ? 200 : 206, headers }),
+  );
+});
+
+/**
+ * `GET` or `HEAD /download/mac/<name>`, for a name `macFileOf` accepted.
+ * The store's metadata decides the answer: 404, then the conditions
+ * (`preconditions.ts`), then a range; the body is read only when it is
+ * sent, and only while the file is still the one its metadata described
+ * (`ReleaseFiles.read`), so the conditions were judged on, and the headers
+ * describe, the bytes sent. When the file changed in between (the feed,
+ * replaced by a release), it starts over from the metadata, once. `HEAD`
+ * answers as a whole `GET` would, whatever range it names. Only a file of
+ * a version is served in ranges.
+ */
+const sendMacFile = Effect.fnUntraced(function* (
+  files: ReleaseFiles,
+  file: MacFile,
+  request: DownloadRequest,
+) {
+  for (let attempt = 0; attempt < snapshotAttempts; attempt++) {
+    const answer = yield* answerFromSnapshot(files, file, request);
+    if (Option.isSome(answer)) {
+      return answer.value;
+    }
   }
-  // The feed may have been replaced since the metadata read: the headers
-  // describe the bytes actually sent.
-  return HttpServerResponse.raw(read.value.body, {
-    status: span === undefined ? 200 : 206,
-    headers: headersOf(read.value.etag, read.value.size),
-  });
+  return yield* new DownloadsUnavailable();
 });
 
 /** `GET /download`: the page for the version the feed names. */

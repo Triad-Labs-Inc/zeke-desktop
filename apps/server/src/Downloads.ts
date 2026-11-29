@@ -32,12 +32,13 @@ export interface ReleaseFiles {
   readonly stat: (key: string) => Effect.Effect<Option.Option<StoredFile>, DownloadsUnavailable>;
 
   /**
-   * Reads a stored file, or the `span` of it, or `None` when there is none.
-   * The body is streamed, never held.
+   * Reads a stored file, or the `span` of it, only while it is still the
+   * file `etag` tags: `None` when it was replaced or deleted since that tag
+   * was read. The body is streamed, never held.
    */
   readonly read: (
     key: string,
-    span: ByteSpan | undefined,
+    version: { readonly etag: string; readonly span: ByteSpan | undefined },
   ) => Effect.Effect<Option.Option<StoredFileBody>, DownloadsUnavailable>;
 
   /** A small stored file as text, or `None` when there is none. */

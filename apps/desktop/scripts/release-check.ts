@@ -26,13 +26,8 @@
 import { spawnSync } from "node:child_process";
 import packageJson from "../package.json" with { type: "json" };
 import { macVersionFiles } from "@zeke/shared/desktopDownloads";
-import { publishedVersion, requestPublic } from "./release-public.ts";
-import {
-  checkHigherThanPublished,
-  publicUrlOf,
-  ReleaseRefused,
-  versionOfTag,
-} from "./release-rules.ts";
+import { checkHigherThanPublic, requestPublic } from "./release-public.ts";
+import { publicUrlOf, ReleaseRefused, versionOfTag } from "./release-rules.ts";
 
 const requiredEnv = (name: string) => {
   const value = process.env[name];
@@ -81,9 +76,7 @@ const check = async () => {
   const commit = requiredEnv("GITHUB_SHA");
   checkCommitIsOnMain(commit);
   console.log(`ok: ${commit} is on main`);
-  const published = await publishedVersion();
-  checkHigherThanPublished(version, published);
-  console.log(`ok: ${version} is higher than the published version (${published ?? "none yet"})`);
+  await checkHigherThanPublic(version);
   await checkNothingPublishedFor(version);
   console.log(`ok: no file of ${version} is published`);
 };

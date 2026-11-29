@@ -15,6 +15,7 @@ import {
   downloadPagePath,
   isReleaseVersion,
   macBucketKeyOf,
+  macChips,
   type MacFile,
   macFileKinds,
   macReleaseFiles,
@@ -26,6 +27,7 @@ import { productionServerOrigin } from "@zeke/shared/serverOrigins";
 import { Option, Schema } from "effect";
 import semver from "semver";
 import { parse, stringify } from "yaml";
+import { installedAppName } from "../src/main/appIdentity.ts";
 
 export class ReleaseRefused extends Error {}
 
@@ -161,8 +163,10 @@ export const readFeed = (text: string, source: string): UpdateFeed => {
       `${source} lacks a version, a release date, or files with a url, a sha512 and a size.`,
     );
   }
-  if (semver.valid(feed.value.version) === null) {
-    throw new ReleaseRefused(`${source} names ${feed.value.version}, which is not a version.`);
+  if (!isReleaseVersion(feed.value.version)) {
+    throw new ReleaseRefused(
+      `${source} names ${feed.value.version}, which is not a plain X.Y.Z release version.`,
+    );
   }
   return feed.value;
 };
@@ -173,18 +177,53 @@ export interface FileDigest {
   readonly size: number;
 }
 
+/** A DMG or an update archive of a release, and where the build wrote it. */
+export interface ReleaseBinary extends MacFile {
+  readonly file: string;
+}
+
+/** Where the build wrote a file of a version: every one of them sits in `distFolder` itself. */
+const inDistFolder = (file: MacFile, distFolder: string): ReleaseBinary => ({
+  ...file,
+  file: `${distFolder}/${file.name}`,
+});
+
+/** The DMGs and the update archives of a version, in `distFolder`. */
+export const releaseBinaries = (
+  version: string,
+  distFolder: string,
+): ReadonlyArray<ReleaseBinary> =>
+  macVersionFiles(version)
+    .filter((file) => file.kind !== "feedCopy")
+    .map((file) => inDistFolder(file, distFolder));
+
+/** The folder name of the app, as electron-builder names it after `installedAppName`. */
+export const appBundleName = `${installedAppName}.app`;
+
+/**
+ * The app electron-builder built for each chip in `distFolder`: x64's in
+ * `mac/`, any other chip's in `mac-<chip>/`.
+ */
+export const builtApps = (distFolder: string) =>
+  macChips.map((chip) => ({
+    chip,
+    file: `${distFolder}/${chip === "x64" ? "mac" : `mac-${chip}`}/${appBundleName}`,
+  }));
+
 /**
  * The feed the release publishes, made from the one electron-builder wrote
  * beside the build. electron-builder lists the DMGs too, but notarising
  * and stapling a DMG after the build changes its bytes, and an installed
  * app updates only from a zip, so the published feed lists the two zips
- * alone. Each zip's hash and size must be what was measured on disk, and
- * every file electron-builder lists must be one of this version's files.
+ * alone. Each zip's hash and size must be what `measure` reads from its
+ * file in `distFolder`, and every file electron-builder lists must be one
+ * of this version's files.
  */
 export const publishedFeedOf = (
   builderFeed: UpdateFeed,
   version: string,
-  measuredArchives: ReadonlyMap<string, FileDigest>,
+  distFolder: string,
+  measure: (file: string) => FileDigest,
 ): UpdateFeed => {
   if (builderFeed.version !== version) {
     throw new ReleaseRefused(
@@ -199,15 +238,13 @@ export const publishedFeedOf = (
       );
     }
   }
-  const archives = updateArchivesOf(version).map(({ name }): FeedFile => {
-    const listed = builderFeed.files.find((file) => file.url === name);
+  const archives = updateArchivesOf(version).map((archive): FeedFile => {
+    const { name, file } = inDistFolder(archive, distFolder);
+    const listed = builderFeed.files.find((feedFile) => feedFile.url === name);
     if (listed === undefined) {
       throw new ReleaseRefused(`electron-builder's feed does not list ${name}.`);
     }
-    const measured = measuredArchives.get(name);
-    if (measured === undefined) {
-      throw new ReleaseRefused(`${name} was not measured.`);
-    }
+    const measured = measure(file);
     if (listed.sha512 !== measured.sha512 || listed.size !== measured.size) {
       throw new ReleaseRefused(
         `${name} on disk is not the file electron-builder's feed describes (its SHA-512 or size differs).`,
@@ -264,35 +301,20 @@ const uploadOf = ({ name, kind }: MacFile, file: string): Upload => ({
 export const feedUpload = (feedFile: string): Upload =>
   uploadOf({ name: macUpdateFeedFile, kind: "feed" }, feedFile);
 
-/** A DMG or an update archive of a release, and where the build wrote it. */
-export interface ReleaseBinary extends MacFile {
-  readonly file: string;
-}
-
-/** The DMGs and the update archives of a version, in `distFolder`. */
-export const releaseBinaries = (
-  version: string,
-  distFolder: string,
-): ReadonlyArray<ReleaseBinary> =>
-  macVersionFiles(version)
-    .filter((file) => file.kind !== "feedCopy")
-    .map((file) => ({ ...file, file: `${distFolder}/${file.name}` }));
+/** The DMGs and update archives of version `version` a release uploads from `distFolder`, each only if absent. */
+export const binaryUploads = (version: string, distFolder: string): ReadonlyArray<Upload> =>
+  releaseBinaries(version, distFolder).map((binary) => uploadOf(binary, binary.file));
 
 /**
- * The files of version `version` a release uploads, each written only if
- * absent: the DMGs and update archives from `distFolder`, and
- * `publishedFeedFile` as the version's copy of the feed. The feed every
- * installed app reads is {@link feedUpload}, replaced only once all of
- * these are uploaded and read back.
+ * The upload of version `version`'s copy of the feed, `feed` read from
+ * `feedFile`, written only if absent. A withdrawal can put a copy back, so
+ * a release uploads it only once its binaries are read back from the
+ * public address, right before it replaces the feed (`release-upload.sh`).
  */
-export const versionUploads = (
-  version: string,
-  distFolder: string,
-  publishedFeedFile: string,
-): ReadonlyArray<Upload> =>
-  macVersionFiles(version).map((file) =>
-    uploadOf(file, file.kind === "feedCopy" ? publishedFeedFile : `${distFolder}/${file.name}`),
-  );
+export const feedCopyUpload = (version: string, feed: UpdateFeed, feedFile: string): Upload => {
+  checkFeedOfVersion(feed, version, feedFile);
+  return uploadOf({ name: macReleaseFiles.feedCopy(version), kind: "feedCopy" }, feedFile);
+};
 
 /** The bucket's key of version `version`'s copy of the feed, which a withdrawal puts back. */
 export const feedCopyKeyOf = (version: string) => {
@@ -301,25 +323,34 @@ export const feedCopyKeyOf = (version: string) => {
 };
 
 /**
- * What a withdrawal uploads: version `version`'s copy of the feed, read
- * from the bucket into `copyFile`, put back as the feed. Refused unless the
- * copy is exactly that version's feed and the version is lower than the
- * one the public feed names now: a withdrawal goes back, and putting a
- * higher version's feed back would offer a release that was withdrawn.
+ * Refuses a withdrawal to version `version`, whose copy of the feed the
+ * bucket holds as `copy`, unless the copy is exactly that version's feed
+ * and the version is lower than the one the public feed names now
+ * (`current`): a withdrawal goes back, and putting a higher version's feed
+ * back would offer a release that was withdrawn. The withdrawal then
+ * checks that the public address serves each archive the copy names
+ * ({@link checkServedAsListed}) before it puts the copy back.
  */
-export const withdrawalUpload = (
-  version: string,
-  copy: UpdateFeed,
-  copyFile: string,
-  current: UpdateFeed,
-): Upload => {
+export const checkWithdrawal = (version: string, copy: UpdateFeed, current: UpdateFeed) => {
   checkFeedOfVersion(copy, version, `The bucket's ${macReleaseFiles.feedCopy(version)}`);
   if (!semver.lt(version, current.version)) {
     throw new ReleaseRefused(
       `Version ${version} is not lower than ${current.version}, the version the public feed names now: a withdrawal goes back to an earlier version.`,
     );
   }
-  return feedUpload(copyFile);
+};
+
+/**
+ * Refuses unless `served`, what `url` served, is the file `listed` names:
+ * its SHA-512 and size. A feed must never send installed apps to an
+ * archive they would reject or cannot download.
+ */
+export const checkServedAsListed = (listed: FeedFile, served: FileDigest, url: string) => {
+  if (served.sha512 !== listed.sha512 || served.size !== listed.size) {
+    throw new ReleaseRefused(
+      `${url} does not serve the file the feed names (its SHA-512 or size differs), so the feed is not put back.`,
+    );
+  }
 };
 
 /** Uploads as lines of tab-separated fields, for the shell scripts that run them. */

@@ -1,4 +1,5 @@
 import type { DesktopBuild } from "@zeke/shared";
+import { isReleaseVersion, type MacChip } from "@zeke/shared/desktopDownloads";
 import { Option, Schema } from "effect";
 import plist from "plist";
 import semver from "semver";
@@ -18,11 +19,15 @@ import semver from "semver";
  *    elsewhere (`isFeedRequest`), redirects included: an update is only
  *    ever fetched from there.
  * 3. After the download (whose SHA-512 electron-updater checked against
- *    the feed), the archive must hold exactly the app, with no two entries
- *    that land on the same file of a case-insensitive disk, and the app's
- *    `Info.plist` must name the announced version and our bundle id.
- *    Without the second part, `unzip` could show us one `Info.plist` while
- *    Squirrel.Mac's `ditto` extracted another over it.
+ *    the feed), the archive must be the size the feed announced for it,
+ *    hold exactly the app, with no two entries that land on the same file
+ *    of a case-insensitive disk, its `Info.plist` must name the announced
+ *    version and our bundle id, and its main executable must be built for
+ *    a chip this run can start. Without the second part, `unzip` could show
+ *    us one `Info.plist` while Squirrel.Mac's `ditto` extracted another over
+ *    it. Without the last, a genuine arm64 archive published under the x64
+ *    name (electron-updater chooses by the name alone) would leave an Intel
+ *    Mac with an app that cannot start.
  * 4. Before installing, the feed must still announce the same version
  *    (`Updates.ts`): a release withdrawn since the download never installs.
  *
@@ -36,18 +41,33 @@ import semver from "semver";
  * though it lets the same version install again.
  */
 
+/**
+ * A size the feed announces. electron-updater sends it as the
+ * `Content-Length` of the archive it serves Squirrel.Mac, where a value
+ * that is not a byte count would throw outside any handler.
+ */
+const FileSize = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
 /** What the feed announced, as electron-updater read it. Other fields are ignored. */
 const FeedAnnouncement = Schema.Struct({
   version: Schema.String,
-  files: Schema.optional(Schema.Array(Schema.Struct({ url: Schema.String }))),
-  // electron-updater's older single-file form, which it still reads.
+  files: Schema.optional(
+    Schema.Array(Schema.Struct({ url: Schema.String, size: Schema.optional(FileSize) })),
+  ),
+  // electron-updater's older single-file form, which it still reads, without a size.
   path: Schema.optional(Schema.String),
 });
 
-/** An announced version and every file address it names, as written in the feed. */
+/** A file the feed names, as written there, and its size in bytes when the feed gives one. */
+export interface AnnouncedFile {
+  readonly url: string;
+  readonly size: number | undefined;
+}
+
+/** An announced version and every file it names. */
 export interface Announcement {
   readonly version: string;
-  readonly fileUrls: ReadonlyArray<string>;
+  readonly files: ReadonlyArray<AnnouncedFile>;
 }
 
 /** The announcement in electron-updater's update info, or `undefined` if it has another shape. */
@@ -55,25 +75,22 @@ export const readAnnouncement = (updateInfo: unknown): Announcement | undefined 
   Schema.decodeUnknownOption(FeedAnnouncement)(updateInfo).pipe(
     Option.map(({ version, files = [], path }) => ({
       version,
-      fileUrls: [...files.map((file) => file.url), ...(path === undefined ? [] : [path])],
+      files: [
+        ...files.map(({ url, size }) => ({ url, size })),
+        ...(path === undefined ? [] : [{ url: path, size: undefined }]),
+      ],
     })),
     Option.getOrUndefined,
   );
 
 /**
- * Whether `version` is written as a release is: plain `X.Y.Z`, without
- * semver's leniency (`v1.2.3`, `=1.2.3`, spaces), a prerelease
- * (`1.3.0-beta.1`) or build metadata (`1.2.3+abc`). Releases are never
- * anything else (`scripts/release-rules.ts`), the archive's `Info.plist`
+ * Whether `candidate` is strictly newer than `running`. Both must be
+ * written as a release is (`isReleaseVersion`): the archive's `Info.plist`
  * must name exactly the same text, and Squirrel.Mac's downgrade check
- * refuses to install any other form.
+ * refuses to install any other form. semver only orders them.
  */
-const isPlainVersion = (version: string) =>
-  semver.valid(version) === version && semver.prerelease(version) === null;
-
-/** Whether `candidate` is strictly newer than `running`, both plain `X.Y.Z`. */
 export const isNewerVersion = (candidate: string, running: string): boolean =>
-  isPlainVersion(candidate) && isPlainVersion(running) && semver.gt(candidate, running);
+  isReleaseVersion(candidate) && isReleaseVersion(running) && semver.gt(candidate, running);
 
 /** A file name with no folder, query or escape. */
 const plainFileName = /^[\w.-]+$/;
@@ -115,8 +132,29 @@ export const isAcceptable = (
   feedUrl: string,
 ): boolean =>
   isNewerVersion(announcement.version, runningVersion) &&
-  announcement.fileUrls.length > 0 &&
-  announcement.fileUrls.every((fileUrl) => isFeedFile(fileUrl, feedUrl));
+  announcement.files.length > 0 &&
+  announcement.files.every((file) => isFeedFile(file.url, feedUrl));
+
+/**
+ * The name electron-updater gives the archive it downloads: the last part
+ * of the chosen file's address (`executeDownload` in its `AppUpdater.js`).
+ * Every address `isFeedFile` accepts ends with a plain file name.
+ */
+const fileNameOf = (fileUrl: string) => fileUrl.slice(fileUrl.lastIndexOf("/") + 1);
+
+/**
+ * Whether a downloaded archive called `fileName`, of `bytes` bytes, is a
+ * file the announcement names, at the size it gives that file (when it
+ * gives one). The name says which file electron-updater chose.
+ */
+export const hasAnnouncedSize = (
+  announcement: Announcement,
+  fileName: string,
+  bytes: number,
+): boolean => {
+  const named = announcement.files.filter((file) => fileNameOf(file.url) === fileName);
+  return named.length > 0 && named.every((file) => file.size === undefined || file.size === bytes);
+};
 
 /** The archive entry holding the app's `Info.plist`. */
 export const infoPlistEntry = (appName: string) => `${appName}.app/Contents/Info.plist`;
@@ -159,25 +197,85 @@ export const holdsOnlyTheApp = (entries: ReadonlyArray<string>, appName: string)
   );
 };
 
-/** The fields of the app's `Info.plist` this file reads; other fields are ignored. */
-const AppInfo = Schema.Struct({
+/** The fields of the app's `Info.plist` that name it; other fields are ignored. */
+const AppIdentity = Schema.Struct({
   CFBundleIdentifier: Schema.String,
   CFBundleShortVersionString: Schema.String,
 });
 
-/** Whether the archived app's `Info.plist` names `version` and the bundle id `appId`. */
-export const isAnnouncedApp = (infoPlist: string, version: string, appId: string): boolean => {
+/** The field of the app's `Info.plist` that names its main executable. */
+const AppExecutable = Schema.Struct({ CFBundleExecutable: Schema.String });
+
+/** The fields `schema` reads from an `Info.plist`, or `undefined` when it has none such. */
+const readInfoPlist = <A>(infoPlist: string, schema: Schema.Decoder<A>): A | undefined => {
   let parsed: unknown;
   try {
     parsed = plist.parse(infoPlist);
   } catch {
-    return false;
+    return undefined;
   }
-  return Schema.decodeUnknownOption(AppInfo)(parsed).pipe(
-    Option.exists(
-      (info) => info.CFBundleShortVersionString === version && info.CFBundleIdentifier === appId,
-    ),
+  return Schema.decodeUnknownOption(schema)(parsed).pipe(Option.getOrUndefined);
+};
+
+/** Whether the archived app's `Info.plist` names `version` and the bundle id `appId`. */
+export const isAnnouncedApp = (infoPlist: string, version: string, appId: string): boolean => {
+  const app = readInfoPlist(infoPlist, AppIdentity);
+  return (
+    app !== undefined &&
+    app.CFBundleShortVersionString === version &&
+    app.CFBundleIdentifier === appId
   );
+};
+
+/**
+ * The archive entry of the app's main executable, the one macOS starts,
+ * as its `Info.plist` names it; `undefined` when the name is not a plain
+ * file name (which also keeps unzip's wildcards out of it).
+ */
+export const executableEntry = (infoPlist: string, appName: string): string | undefined => {
+  const name = readInfoPlist(infoPlist, AppExecutable)?.CFBundleExecutable;
+  return name === undefined || !plainFileName.test(name) || /^\.+$/.test(name)
+    ? undefined
+    : `${appName}.app/Contents/MacOS/${name}`;
+};
+
+/** `MH_MAGIC_64`: a thin 64-bit Mach-O file, in the byte order of both chips. */
+const machO64Magic = 0xfeedfacf;
+
+/** The Mach-O CPU types of the chips the app is built for. */
+const machOCpuTypes: Record<number, MacChip> = {
+  0x0100000c: "arm64",
+  0x01000007: "x64",
+};
+
+/**
+ * The chip a thin 64-bit Mach-O executable is built for, read from its
+ * first eight bytes (magic, then CPU type, little-endian); `undefined` for
+ * anything else. A universal binary is refused too: releases are thin.
+ */
+export const machOChip = (executable: Uint8Array): MacChip | undefined => {
+  if (executable.byteLength < 8) {
+    return undefined;
+  }
+  const header = new DataView(executable.buffer, executable.byteOffset, 8);
+  return header.getUint32(0, true) === machO64Magic
+    ? machOCpuTypes[header.getUint32(4, true)]
+    : undefined;
+};
+
+/**
+ * The chips whose app this run can start. An x64 run under Rosetta is on
+ * an Apple silicon Mac, where electron-updater deliberately chooses the
+ * arm64 archive, so it takes either.
+ */
+export const startableChips = (arch: string, underTranslation: boolean): ReadonlyArray<MacChip> => {
+  if (arch === "arm64") {
+    return ["arm64"];
+  }
+  if (arch === "x64") {
+    return underTranslation ? ["x64", "arm64"] : ["x64"];
+  }
+  return [];
 };
 
 /** What decides whether a run updates itself. */

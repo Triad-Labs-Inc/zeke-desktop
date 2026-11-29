@@ -1,10 +1,12 @@
 import type { UpdatesView } from "@zeke/shared";
+import type { MacChip } from "@zeke/shared/desktopDownloads";
 import { Effect, Layer } from "effect";
 import plist from "plist";
 import { appId } from "../src/main/appIdentity.ts";
 import {
   type ArchiveContents,
   type CheckAnswer,
+  type DownloadedArchive,
   Updater,
   UpdaterFailed,
   UpdatePrompt,
@@ -16,19 +18,41 @@ import type { Announcement } from "../src/main/updates/updateRules.ts";
 /** The version the fake app runs. */
 export const runningVersion = "0.1.0";
 
+/** The first bytes of the real main executables of the built app, per chip (`unzip -p … | xxd`). */
+export const machOHeaders = {
+  arm64: Uint8Array.of(0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00),
+  x64: Uint8Array.of(0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x01, 0x03, 0x00, 0x00, 0x80),
+} satisfies Record<MacChip, Uint8Array>;
+
+/** The size the feed announces for the arm64 archive of each version. */
+export const archiveBytes = 116_681_288;
+
+/** What a genuine feed announces for `version`. */
+export const releaseOf = (version: string): Announcement => ({
+  version,
+  files: [
+    { url: `Zeke-${version}-arm64-mac.zip`, size: archiveBytes },
+    { url: `Zeke-${version}-x64-mac.zip`, size: 124_027_174 },
+  ],
+});
+
 /** What a genuine feed announces for 0.2.0. */
-export const newerRelease: Announcement = {
-  version: "0.2.0",
-  fileUrls: ["Zeke-0.2.0-arm64-mac.zip", "Zeke-0.2.0-x64-mac.zip"],
-};
+export const newerRelease = releaseOf("0.2.0");
+
+/** The arm64 archive of `version`, as electron-updater downloads it. */
+export const downloadOf = (version: string): DownloadedArchive => ({
+  file: `/caches/zeke-updater/pending/Zeke-${version}-arm64-mac.zip`,
+  bytes: archiveBytes,
+});
 
 /** The path the fake download answers. */
-export const downloadedFile = "/caches/zeke-updater/pending/Zeke-0.2.0-arm64-mac.zip";
+export const downloadedFile = downloadOf("0.2.0").file;
 
 /** An archive holding the app at `version`, with `extraEntries` beside its files. */
 export const archiveOf = (
   version: string,
   extraEntries: ReadonlyArray<string> = [],
+  executable: Uint8Array = machOHeaders.arm64,
 ): ArchiveContents => ({
   entries: [
     "Zeke.app/",
@@ -37,13 +61,20 @@ export const archiveOf = (
     "Zeke.app/Contents/MacOS/Zeke",
     ...extraEntries,
   ],
-  infoPlist: plist.build({ CFBundleIdentifier: appId, CFBundleShortVersionString: version }),
+  infoPlist: plist.build({
+    CFBundleIdentifier: appId,
+    CFBundleShortVersionString: version,
+    CFBundleExecutable: "Zeke",
+  }),
+  executable,
 });
 
 /** What the fake answers, which a test may change, and what it recorded. */
 export interface FakeUpdater {
+  /** The chips this run can start. */
+  startableChips: ReadonlyArray<MacChip>;
   check: Effect.Effect<Announcement | undefined, UpdaterFailed>;
-  download: Effect.Effect<string, UpdaterFailed>;
+  download: Effect.Effect<DownloadedArchive, UpdaterFailed>;
   archive: Effect.Effect<ArchiveContents, UpdaterFailed>;
   /** Squirrel.Mac taking the update: by default the app quits, so it never returns. */
   install: Effect.Effect<never, UpdaterFailed>;
@@ -56,17 +87,20 @@ export interface FakeUpdater {
   installs: number;
   views: Array<UpdatesView>;
   answers: Array<CheckAnswer>;
+  /** What the menu said about a restart that did not happen. */
+  told: Array<string>;
 }
 
 /**
- * A stand-in for electron-updater, the window and the menu's message box.
+ * A stand-in for electron-updater, the window and the menu's message boxes.
  * Each call answers with the effect set in `fake`, and counts itself; the
  * views sent and the answers shown are recorded.
  */
 export const makeFakeUpdater = () => {
   const fake: FakeUpdater = {
+    startableChips: ["arm64"],
     check: Effect.succeed(newerRelease),
-    download: Effect.succeed(downloadedFile),
+    download: Effect.succeed(downloadOf("0.2.0")),
     archive: Effect.succeed(archiveOf(newerRelease.version)),
     install: Effect.never,
     restartFromPrompt: false,
@@ -77,6 +111,7 @@ export const makeFakeUpdater = () => {
     installs: 0,
     views: [],
     answers: [],
+    told: [],
   };
 
   const layer = Layer.mergeAll(
@@ -84,6 +119,9 @@ export const makeFakeUpdater = () => {
       Updater,
       Updater.of({
         runningVersion,
+        get startableChips() {
+          return fake.startableChips;
+        },
         check: Effect.suspend(() => {
           fake.checks += 1;
           return fake.check;
@@ -116,6 +154,7 @@ export const makeFakeUpdater = () => {
             fake.answers.push(answer);
             return fake.restartFromPrompt;
           }),
+        tellNotRestarted: (notice) => Effect.sync(() => void fake.told.push(notice)),
       }),
     ),
   );

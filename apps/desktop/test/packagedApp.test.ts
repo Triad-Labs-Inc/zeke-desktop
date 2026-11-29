@@ -169,8 +169,14 @@ const rolesIn = (items: ReadonlyArray<MenuItemConstructorOptions>): Array<string
 /** What the menu's Check for Updates… runs, here nothing. */
 const checkForUpdates = () => {};
 
+/** The labels, roles and separators of the app menu (the first) of `menu`. */
+const appMenuItems = (menu: ReadonlyArray<MenuItemConstructorOptions>) => {
+  const submenu = menu[0]?.submenu;
+  return Array.isArray(submenu) ? submenu : [];
+};
+
 describe("The installed app's menu", () => {
-  const menu = installedAppMenu({ checkForUpdates });
+  const menu = installedAppMenu(checkForUpdates);
   const roles = rolesIn(menu);
 
   it("has no reload or developer tools", () => {
@@ -186,9 +192,7 @@ describe("The installed app's menu", () => {
   });
 
   it("offers Check for Updates… under About, beside the app menu's usual items", () => {
-    const appMenu = menu[0]?.submenu;
-    expect(Array.isArray(appMenu)).toBe(true);
-    const items = Array.isArray(appMenu) ? appMenu : [];
+    const items = appMenuItems(menu);
     expect(items.map((item) => item.role ?? item.label ?? item.type)).toEqual([
       "about",
       "Check for Updates…",
@@ -202,5 +206,21 @@ describe("The installed app's menu", () => {
       "quit",
     ]);
     expect(items[1]?.click).toBe(checkForUpdates);
+  });
+
+  // A build signed ad hoc never updates itself: the item would do nothing.
+  it("has no Check for Updates… in a build that does not update itself", () => {
+    const items = appMenuItems(installedAppMenu(undefined));
+    expect(items.map((item) => item.role ?? item.label ?? item.type)).toEqual([
+      "about",
+      "separator",
+      "services",
+      "separator",
+      "hide",
+      "hideOthers",
+      "unhide",
+      "separator",
+      "quit",
+    ]);
   });
 });

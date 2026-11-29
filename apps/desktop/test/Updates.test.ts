@@ -11,9 +11,12 @@ import {
 import {
   archiveOf,
   downloadedFile,
+  downloadOf,
   type FakeUpdater,
+  machOHeaders,
   makeFakeUpdater,
   newerRelease,
+  releaseOf,
   runningVersion,
   settle,
   updaterFailed,
@@ -212,7 +215,7 @@ describe("Updates", () => {
       (fake) => {
         fake.check = Effect.succeed({
           ...newerRelease,
-          fileUrls: ["https://evil.example/Zeke-0.2.0-arm64-mac.zip"],
+          files: [{ url: "https://evil.example/Zeke-0.2.0-arm64-mac.zip", size: undefined }],
         });
       },
     ),
@@ -224,6 +227,8 @@ describe("Updates", () => {
         // A genuine older Zeke, announced as newer.
         Effect.succeed(archiveOf("0.1.0")),
         Effect.succeed(archiveOf("0.2.0", ["Zeke.app/../evil"])),
+        // A genuine Intel app, where this arm64 run takes only arm64.
+        Effect.succeed(archiveOf("0.2.0", [], machOHeaders.x64)),
         updaterFailed,
       ]) {
         yield* run(
@@ -241,6 +246,41 @@ describe("Updates", () => {
         );
       }
     }),
+  );
+
+  it.effect("discards an archive that is not the size the feed announced for it", () =>
+    Effect.gen(function* () {
+      for (const download of [
+        { ...downloadOf("0.2.0"), bytes: 1 },
+        // A file the feed never named.
+        { file: "/caches/zeke-updater/pending/Other.zip", bytes: 116_681_288 },
+      ]) {
+        yield* run(
+          (updates, fake) =>
+            Effect.gen(function* () {
+              yield* passFirstCheck;
+              assert.strictEqual((yield* updates.view).status, "idle");
+              assert.deepStrictEqual(fake.discarded, [download.file]);
+            }),
+          (fake) => {
+            fake.download = Effect.succeed(download);
+          },
+        );
+      }
+    }),
+  );
+
+  it.effect("takes an arm64 app on an x64 run under Rosetta", () =>
+    run(
+      (updates) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          assert.strictEqual((yield* updates.view).status, "ready");
+        }),
+      (fake) => {
+        fake.startableChips = ["x64", "arm64"];
+      },
+    ),
   );
 
   it.effect("restarts to update only when asked, and shows restarting meanwhile", () =>
@@ -269,7 +309,7 @@ describe("Updates", () => {
 
   it.effect("says so when the update could not be installed, until the next check", () =>
     run(
-      (updates) =>
+      (updates, fake) =>
         Effect.gen(function* () {
           yield* passFirstCheck;
           yield* updates.installUpdate;
@@ -281,6 +321,7 @@ describe("Updates", () => {
             newVersion: null,
             notice: notices.installFailed,
           });
+          assert.deepStrictEqual(fake.discarded, [downloadedFile]);
           yield* passInterval;
           assert.strictEqual((yield* updates.view).status, "ready");
           assert.isNull((yield* updates.view).notice);
@@ -338,8 +379,8 @@ describe("Updates", () => {
       Effect.gen(function* () {
         yield* passFirstCheck;
         const newer = Deferred.makeUnsafe<void>();
-        fake.check = Effect.succeed({ version: "0.3.0", fileUrls: ["Zeke-0.3.0-arm64-mac.zip"] });
-        fake.download = Deferred.await(newer).pipe(Effect.as(downloadedFile));
+        fake.check = Effect.succeed(releaseOf("0.3.0"));
+        fake.download = Deferred.await(newer).pipe(Effect.as(downloadOf("0.3.0")));
         fake.archive = Effect.succeed(archiveOf("0.3.0"));
         yield* updates.installUpdate;
         yield* settle;
@@ -349,7 +390,7 @@ describe("Updates", () => {
           [(yield* updates.view).status, (yield* updates.view).newVersion],
           ["downloading", "0.3.0"],
         );
-        assert.strictEqual((yield* updates.view).notice, notices.withdrawn);
+        assert.strictEqual((yield* updates.view).notice, notices.newer("0.3.0"));
         yield* Deferred.succeed(newer, undefined);
         yield* settle;
         assert.deepStrictEqual(
@@ -358,6 +399,22 @@ describe("Updates", () => {
         );
         assert.isNull((yield* updates.view).notice);
         assert.strictEqual(fake.installs, 0);
+      }),
+    ),
+  );
+
+  it.effect("says the update was replaced when the feed now names an older newer version", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        // 0.2.0 was withdrawn, and the feed put back 0.1.5.
+        fake.check = Effect.succeed(releaseOf("0.1.5"));
+        fake.download = Effect.never;
+        yield* updates.installUpdate;
+        yield* settle;
+        assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+        assert.strictEqual((yield* updates.view).newVersion, "0.1.5");
+        assert.strictEqual((yield* updates.view).notice, notices.replaced("0.1.5"));
       }),
     ),
   );
@@ -441,9 +498,11 @@ describe("Check for Updates… in the menu", () => {
         assert.strictEqual((yield* updates.view).status, "ready");
 
         fake.restartFromPrompt = true;
-        yield* updates.checkFromMenu;
+        // On success the app quits during the hand-over, so the menu's call never returns.
+        yield* Effect.forkChild(updates.checkFromMenu);
         yield* settle;
         assert.strictEqual(fake.installs, 1);
+        assert.deepStrictEqual(fake.told, []);
       }),
     ),
   );
@@ -475,6 +534,76 @@ describe("Check for Updates… in the menu", () => {
         assert.deepStrictEqual(fake.discarded, []);
         assert.strictEqual((yield* updates.view).status, "ready");
       }),
+    ),
+  );
+
+  it.effect("keeps the update in hand while it asks the feed about it", () =>
+    Effect.gen(function* () {
+      const answer = yield* Deferred.make<void>();
+      yield* run((updates, fake) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          fake.check = Deferred.await(answer).pipe(Effect.as(newerRelease));
+          const menu = yield* Effect.forkChild(updates.checkFromMenu);
+          yield* settle;
+          assert.deepStrictEqual(
+            [(yield* updates.view).status, (yield* updates.view).newVersion],
+            ["checking", "0.2.0"],
+          );
+          // Nothing to restart into while the feed is asked.
+          yield* updates.installUpdate;
+          yield* settle;
+          assert.strictEqual(fake.installs, 0);
+          assert.strictEqual(fake.checks, 2);
+          yield* Deferred.succeed(answer, undefined);
+          yield* Fiber.join(menu);
+          assert.deepStrictEqual(fake.answers, [{ kind: "ready", version: "0.2.0" }]);
+          assert.strictEqual((yield* updates.view).status, "ready");
+        }),
+      );
+    }),
+  );
+
+  it.effect("says why, in a message box, when the restart chosen there did not happen", () =>
+    Effect.gen(function* () {
+      // The first check and the menu's find the update; the install's cannot reach the feed.
+      for (const [atInstall, notice] of [
+        [updaterFailed, notices.notConfirmed],
+        [Effect.undefined, notices.withdrawn],
+      ] as const) {
+        yield* run((updates, fake) =>
+          Effect.gen(function* () {
+            yield* passFirstCheck;
+            fake.check = Effect.suspend(() =>
+              fake.checks === 2 ? Effect.succeed(newerRelease) : atInstall,
+            );
+            fake.restartFromPrompt = true;
+            yield* updates.checkFromMenu;
+            assert.deepStrictEqual(fake.answers, [{ kind: "ready", version: "0.2.0" }]);
+            assert.strictEqual(fake.installs, 0);
+            assert.deepStrictEqual(fake.told, [notice]);
+          }),
+        );
+      }
+    }),
+  );
+
+  it.effect("says it is restarting, offering nothing to click, while it restarts", () =>
+    run(
+      (updates, fake) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          yield* updates.installUpdate;
+          yield* settle;
+          fake.restartFromPrompt = true;
+          yield* updates.checkFromMenu;
+          assert.deepStrictEqual(fake.answers, [{ kind: "restarting", version: "0.2.0" }]);
+          assert.strictEqual(fake.installs, 1);
+          assert.strictEqual(fake.checks, 2);
+        }),
+      (fake) => {
+        fake.install = Effect.never;
+      },
     ),
   );
 

@@ -226,9 +226,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(updatesChannels, Promise.resolve(updates.handlers));
 
     if (build === "installed" && process.platform === "darwin") {
-      Menu.setApplicationMenu(
-        Menu.buildFromTemplate(installedAppMenu({ checkForUpdates: updates.checkFromMenu })),
-      );
+      Menu.setApplicationMenu(Menu.buildFromTemplate(installedAppMenu(updates.checkFromMenu)));
     }
 
     yield* startRunner;

@@ -13,13 +13,15 @@
 # and stapled; checks every signature, notarisation ticket and the app
 # inside each update archive, and notarises the DMGs
 # (scripts/release-verify.sh); starts the arm64 app; and uploads to the R2
-# bucket (scripts/release-upload.sh): the version's files first, each read
-# back from the public address, then, after checking again that the
-# version is higher than the one the public feed names, the feed every
+# bucket (scripts/release-upload.sh, whose header gives the order): the
+# DMGs and update archives first, each read back from the public address,
+# then, after checking again that the version is higher than the one the
+# public feed names, the version's copy of the feed and the feed every
 # installed app reads. That second check stops a re-run of an old run from
 # moving the feed back after a newer release; only the Withdraw release
-# workflow may. A run that fails before the feed is replaced changes
-# nothing for installed apps. If it uploaded none of the version's files,
+# workflow may, and only to a version whose copy exists, so one that
+# reached its last step. A run that fails before the feed is replaced
+# changes nothing for installed apps. If it uploaded none of the version's files,
 # the same tag can run again; once any was uploaded, the version number is
 # spent (release-check.ts refuses it) and the next try needs a new one.
 #

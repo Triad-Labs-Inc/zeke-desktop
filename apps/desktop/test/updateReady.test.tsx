@@ -71,6 +71,17 @@ describe("Update ready", () => {
     expect(zeke.updateCalls).toEqual([{ name: "installUpdate" }]);
   });
 
+  // A restart that did not happen returns to ready: the card says why.
+  it("says in the card why a restart did not happen while the update is still ready", async () => {
+    const notice = "Zeke could not confirm the update. Check your connection and try again.";
+    stubZeke({ updates: { ...ready, notice } });
+    render(<Control hasDrafts={false} />);
+
+    expect((await screen.findByRole("status")).textContent).toBe(notice);
+    expect(screen.getByRole("heading", { name: "Update ready" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Restart to update" })).toBeTruthy();
+  });
+
   it("says so in its place when the update could not be installed", async () => {
     const notice = "Zeke could not install the update. It will try again later.";
     stubZeke({ updates: { ...idleUpdates, notice } });

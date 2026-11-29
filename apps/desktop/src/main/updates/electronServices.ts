@@ -3,15 +3,16 @@ import { macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
 import { app, dialog, type MessageBoxOptions } from "electron";
 import { Context, Effect, Layer } from "effect";
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { IpcChannel } from "../../ipc.ts";
 import { installedAppName } from "../appIdentity.ts";
 import { sendToAppWindows } from "../appWindows.ts";
 import { readArchive } from "./updateArchive.ts";
-import { isFeedRequest, readAnnouncement, updatesItself } from "./updateRules.ts";
+import { isFeedRequest, readAnnouncement, startableChips, updatesItself } from "./updateRules.ts";
 import {
   type CheckAnswer,
+  type DownloadedArchive,
   Updater,
   UpdaterFailed,
   UpdatePrompt,
@@ -41,6 +42,14 @@ const anonymousStagingHeader = { "x-user-staging-id": "00000000-0000-0000-0000-0
  */
 const attempt = <A>(call: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({ try: call, catch: () => new UpdaterFailed() });
+
+/**
+ * Whether electron-updater failed because the feed file is not there. Its
+ * generic provider turns the feed's HTTP 404 into this code (the status
+ * itself is not kept): a feed that is gone announces nothing.
+ */
+const isMissingFeed = (error: unknown) =>
+  error instanceof Error && "code" in error && error.code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND";
 
 /**
  * electron-updater's Mac updater, set up so that it never decides alone:
@@ -83,15 +92,21 @@ const electronUpdater = Layer.effect(
       callback({ cancel: !isFeedRequest(details.url, macUpdateFeedUrl) });
     });
 
+    /** Ends every connection of the session: a request on one fails at once. */
+    const closeConnections = () => session.closeAllConnections().catch(() => {});
+
     return Updater.of({
       runningVersion: app.getVersion(),
+      startableChips: startableChips(process.arch, app.runningUnderARM64Translation),
       // electron-updater hands every caller the check under way until it
       // settles, and its requests never time out, so a check that is
       // interrupted ends the session's connections: the stuck request
       // fails, and the next check starts afresh.
       check: attempt((signal) => {
-        signal.addEventListener("abort", () => void session.closeAllConnections().catch(() => {}));
-        return updater.checkForUpdates();
+        signal.addEventListener("abort", () => void closeConnections());
+        return updater
+          .checkForUpdates()
+          .catch((error: unknown) => (isMissingFeed(error) ? null : Promise.reject(error)));
       }).pipe(
         Effect.flatMap((result) => {
           if (result === null || !result.isUpdateAvailable) {
@@ -106,15 +121,34 @@ const electronUpdater = Layer.effect(
       // `MacUpdater` hands Squirrel.Mac the same file it answers here (the
       // `downloadedFile` of its `update-downloaded` event). A later check
       // that finds the same version does not change that file.
-      download: attempt((signal) => {
+      //
+      // Under Electron, cancelling electron-updater's token only rejects
+      // its promise: its HTTP executor never aborts the request
+      // (`doDownload` in builder-util-runtime's `httpExecutor.js` ignores
+      // `onCancel`), which would keep writing. So an interruption also ends
+      // the session's connections, and waits for electron-updater to let go
+      // of the download (it clears its `downloadPromise` when the promise
+      // settles, which the cancellation makes prompt), so no new download
+      // starts beside the old one.
+      download: Effect.callback<DownloadedArchive, UpdaterFailed>((resume) => {
         const cancellation = new CancellationToken();
-        signal.addEventListener("abort", () => cancellation.cancel());
-        return updater.downloadUpdate(cancellation);
-      }).pipe(
-        Effect.flatMap(([file]) =>
-          file === undefined ? Effect.fail(new UpdaterFailed()) : Effect.succeed(file),
-        ),
-      ),
+        const downloading = (async () => {
+          const [file] = await updater.downloadUpdate(cancellation);
+          if (file === undefined) {
+            throw new Error("electron-updater named no downloaded file.");
+          }
+          return { file, bytes: (await stat(file)).size };
+        })();
+        downloading.then(
+          (downloaded) => resume(Effect.succeed(downloaded)),
+          () => resume(Effect.fail(new UpdaterFailed())),
+        );
+        return Effect.promise(async () => {
+          cancellation.cancel();
+          await closeConnections();
+          await downloading.catch(() => {});
+        });
+      }),
       readArchive: (file) => readArchive(file, installedAppName),
       discard: (file) => attempt(() => rm(file, { force: true })).pipe(Effect.ignore),
       // Squirrel.Mac's refusal (a signature that does not satisfy the
@@ -146,38 +180,46 @@ const electronUpdatesListener = (appPageUrl: string) =>
 
 /** The message box for each answer to a check from the menu. Plain words. */
 const messageBoxFor = (answer: CheckAnswer): MessageBoxOptions => {
-  if (answer.kind === "up-to-date") {
-    return {
-      type: "info",
-      message: "You're up to date",
-      detail: `Zeke ${answer.runningVersion} is the newest version.`,
-    };
+  switch (answer.kind) {
+    case "up-to-date":
+      return {
+        type: "info",
+        message: "You're up to date",
+        detail: `Zeke ${answer.runningVersion} is the newest version.`,
+      };
+    case "downloading":
+      return {
+        type: "info",
+        message: "A new version is on its way",
+        detail: `Zeke ${answer.version} is being downloaded. Once it is ready, you can restart to update.`,
+      };
+    case "ready":
+      return {
+        type: "info",
+        message: "A new version is ready",
+        detail: `Zeke ${answer.version} is ready to install. Text you have typed but not sent will be lost when Zeke restarts.`,
+        buttons: ["Restart to update", "Later"],
+        defaultId: 0,
+        cancelId: 1,
+      };
+    case "restarting":
+      return {
+        type: "info",
+        message: "Zeke is restarting to update",
+        detail: `Zeke ${answer.version} will open once it is installed.`,
+      };
+    case "failed":
+      return {
+        type: "warning",
+        message: "Zeke could not check for updates.",
+        detail: "Check your connection and try again.",
+      };
   }
-  if (answer.kind === "downloading") {
-    return {
-      type: "info",
-      message: "A new version is on its way",
-      detail: `Zeke ${answer.version} is being downloaded. Once it is ready, you can restart to update.`,
-    };
-  }
-  if (answer.kind === "ready") {
-    return {
-      type: "info",
-      message: "A new version is ready",
-      detail: `Zeke ${answer.version} is ready to install. Text you have typed but not sent will be lost when Zeke restarts.`,
-      buttons: ["Restart to update", "Later"],
-      defaultId: 0,
-      cancelId: 1,
-    };
-  }
-  return {
-    type: "warning",
-    message: "Zeke could not check for updates.",
-    detail: "Check your connection and try again.",
-  };
+  // A new kind of answer fails to compile here until it has a box above.
+  return answer satisfies never;
 };
 
-/** Answers a check from the menu with a native message box. */
+/** Answers the menu with native message boxes. */
 const electronUpdatePrompt = Layer.succeed(
   UpdatePrompt,
   UpdatePrompt.of({
@@ -185,6 +227,10 @@ const electronUpdatePrompt = Layer.succeed(
       Effect.promise(() => dialog.showMessageBox(messageBoxFor(answer))).pipe(
         Effect.map(({ response }) => answer.kind === "ready" && response === 0),
       ),
+    tellNotRestarted: (notice) =>
+      Effect.promise(() =>
+        dialog.showMessageBox({ type: "info", message: "Zeke did not restart", detail: notice }),
+      ).pipe(Effect.asVoid),
   }),
 );
 
@@ -215,16 +261,20 @@ const updatesLayer = (build: DesktopBuild, appPageUrl: string) => {
 /**
  * Starts updating, apart from the other services, so that neither waits
  * for the other: the accounts can wait for a Keychain prompt. It lives as
- * long as the scope it is started in. Returns the window's handlers and
- * what the menu's Check for Updates… runs.
+ * long as the scope it is started in. Returns the window's handlers and,
+ * only for a run that updates itself, what the menu's Check for Updates…
+ * runs: the menu offers nothing that would do nothing.
  */
 export const startUpdates = (build: DesktopBuild, appPageUrl: string) =>
   Effect.gen(function* () {
     const updates = Context.get(yield* Layer.build(updatesLayer(build, appPageUrl)), Updates);
+    const selfUpdating = (yield* updates.view).status !== "unavailable";
     return {
       handlers: yield* makeUpdatesIpcHandlers.pipe(Effect.provideService(Updates, updates)),
-      checkFromMenu: () => {
-        Effect.runFork(updates.checkFromMenu);
-      },
+      checkFromMenu: selfUpdating
+        ? () => {
+            Effect.runFork(updates.checkFromMenu);
+          }
+        : undefined,
     };
   });

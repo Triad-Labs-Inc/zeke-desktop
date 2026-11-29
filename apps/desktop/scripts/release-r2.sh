@@ -75,11 +75,12 @@ check_public_copy() {
   echo "ok: $url serves $file"
 }
 
-# Uploads a version's files, each only if absent, from the lines
-# `release-feed.ts version-uploads` printed (key, file, content type,
-# public address, tab-separated), stopping at the first failure; then reads
-# every one back from the public address. Nothing installed apps read
-# changes here: the feed is replaced afterwards, by replace_feed.
+# Uploads files of a version, each only if absent, from the lines
+# `release-feed.ts binary-uploads` or `feed-copy-upload` printed (key,
+# file, content type, public address, tab-separated), stopping at the first
+# failure; then reads every one back from the public address. Nothing
+# installed apps read changes here: the feed is replaced afterwards, by
+# replace_feed.
 upload_new_files() {
   local uploads="$1"
   local key file content_type public_url
@@ -93,9 +94,9 @@ upload_new_files() {
 }
 
 # Replaces the feed every installed app reads, from the one line
-# `release-feed.ts feed-upload` or `withdrawal` printed, then reads it back
-# from the public address: the same bytes are the feed of the intended
-# version, since the caller checked that file's version.
+# `release-feed.ts feed-upload` printed, then reads it back from the
+# public address: the same bytes are the feed of the intended version,
+# since the caller checked that file's version.
 replace_feed() {
   local key file content_type public_url
   IFS=$'\t' read -r key file content_type public_url <<<"$1"

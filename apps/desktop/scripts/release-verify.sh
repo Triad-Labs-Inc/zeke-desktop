@@ -85,7 +85,7 @@ check_update_archive() {
   folder="$(mktemp -d)"
   echo "Unpacking $archive"
   ditto -x -k "$archive" "$folder"
-  local app="$folder/Zeke.app"
+  local app="$folder/$app_bundle"
   local archived_version
   archived_version="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")"
   [ "$archived_version" = "$version" ] ||
@@ -125,14 +125,15 @@ check_disk_image() {
   echo "ok: $image has a stapled ticket"
 }
 
-# The DMGs and update archives, named as `macReleaseFiles` names them.
+# The built apps, then the DMGs and update archives, named as
+# `release-rules.ts` names them, and the app's folder name in an archive.
 binaries="$(node "$scripts/release-feed.ts" binaries "$version" "$dist")"
+app_bundle="$(node "$scripts/release-feed.ts" app-bundle)"
 
-check_app "$dist/mac-arm64/Zeke.app"
-check_app "$dist/mac/Zeke.app"
 # The list is read on descriptor 3, so no command in the loop can consume it.
 while IFS=$'\t' read -r kind file <&3; do
   case "$kind" in
+    app) check_app "$file" ;;
     updateArchive) check_update_archive "$file" ;;
     diskImage)
       notarise_disk_image "$file"

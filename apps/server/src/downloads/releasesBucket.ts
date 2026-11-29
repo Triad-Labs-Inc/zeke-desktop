@@ -81,10 +81,17 @@ const downloadsFromBucket = (bucket: Cloudflare.R2.ReadBucketClient) =>
         answerFailure(bucket.head(key)).pipe(
           Effect.map((object) => Option.map(Option.fromNullishOr(object), storedFileOf)),
         ),
-      read: (key, span) =>
-        answerFailure(bucket.get(key, span === undefined ? {} : { range: span })).pipe(
+      read: (key, { etag, span }) =>
+        answerFailure(
+          bucket.get(key, {
+            // R2 reads the HTTP header, quoted tag included, as `httpEtag` gives it.
+            onlyIf: new Headers({ "if-match": etag }),
+            ...(span === undefined ? {} : { range: span }),
+          }),
+        ).pipe(
           Effect.flatMap((object) => {
-            if (object === null) {
+            // No object: deleted. An object without a body: `If-Match` failed, so replaced.
+            if (object === null || !("body" in object)) {
               return Effect.succeedNone;
             }
             // The platform's own stream goes straight into the response, so

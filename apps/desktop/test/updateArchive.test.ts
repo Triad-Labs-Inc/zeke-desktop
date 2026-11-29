@@ -5,16 +5,21 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import plist from "plist";
 import packageJson from "../package.json" with { type: "json" };
-import { installedAppName } from "../src/main/appIdentity.ts";
+import { appId, installedAppName } from "../src/main/appIdentity.ts";
 import { readArchive } from "../src/main/updates/updateArchive.ts";
-import { holdsOnlyTheApp } from "../src/main/updates/updateRules.ts";
+import { holdsOnlyTheApp, isAnnouncedApp, machOChip } from "../src/main/updates/updateRules.ts";
+import { machOHeaders } from "./updatesFakes.ts";
 
 /** The tools macOS ships, which the updater uses; a Linux runner may lack `zip`. */
 const hasZipTools = existsSync("/usr/bin/zip") && existsSync("/usr/bin/unzip");
 
-/** Zips the files named in `files` (path to text) as `archive.zip` in a new folder. */
-const zipOf = (files: Record<string, string>) => {
+/** An app's `Info.plist` naming its main executable `executable`. */
+const infoPlistNaming = (executable: string) => plist.build({ CFBundleExecutable: executable });
+
+/** Zips the files named in `files` (path to contents) as `archive.zip` in a new folder. */
+const zipOf = (files: Record<string, string | Uint8Array>) => {
   const folder = mkdtempSync(path.join(tmpdir(), "zeke-update-archive-"));
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
@@ -25,31 +30,43 @@ const zipOf = (files: Record<string, string>) => {
 };
 
 describe.skipIf(!hasZipTools)("readArchive", () => {
-  it.effect("lists the archive and reads the app's Info.plist, without extracting", () =>
-    Effect.gen(function* () {
-      const { folder, archive } = zipOf({
-        "Zeke.app/Contents/Info.plist": "<plist>the app</plist>",
-        "Zeke.app/Contents/MacOS/Zeke": "binary",
-      });
-      try {
-        const contents = yield* readArchive(archive, "Zeke");
-        assert.includeMembers(
-          [...contents.entries],
-          ["Zeke.app/Contents/Info.plist", "Zeke.app/Contents/MacOS/Zeke"],
-        );
-        assert.strictEqual(contents.infoPlist, "<plist>the app</plist>");
-        assert.isFalse(existsSync(path.join(folder, "Contents")));
-      } finally {
-        rmSync(folder, { recursive: true, force: true });
-      }
-    }),
+  it.effect(
+    "lists the archive and reads the app's Info.plist and executable, without extracting",
+    () =>
+      Effect.gen(function* () {
+        const { folder, archive } = zipOf({
+          "Zeke.app/Contents/Info.plist": infoPlistNaming("Launcher"),
+          "Zeke.app/Contents/MacOS/Launcher": machOHeaders.x64,
+        });
+        try {
+          const contents = yield* readArchive(archive, "Zeke");
+          assert.includeMembers(
+            [...contents.entries],
+            ["Zeke.app/Contents/Info.plist", "Zeke.app/Contents/MacOS/Launcher"],
+          );
+          assert.strictEqual(contents.infoPlist, infoPlistNaming("Launcher"));
+          assert.deepStrictEqual([...contents.executable], [...machOHeaders.x64]);
+          assert.isFalse(existsSync(path.join(folder, "Contents")));
+        } finally {
+          rmSync(folder, { recursive: true, force: true });
+        }
+      }),
   );
 
-  it.effect("fails for an archive without the app's Info.plist, or no archive", () =>
+  it.effect("fails without the app's Info.plist, its executable, or a plain executable name", () =>
     Effect.gen(function* () {
-      const { folder, archive } = zipOf({ "Other.app/Contents/Info.plist": "<plist/>" });
+      const { folder, archive } = zipOf({
+        "Other.app/Contents/Info.plist": infoPlistNaming("Zeke"),
+        "Other.app/Contents/MacOS/Zeke": machOHeaders.arm64,
+        "Missing.app/Contents/Info.plist": infoPlistNaming("Zeke"),
+        "Wildcard.app/Contents/Info.plist": infoPlistNaming("*"),
+        "Wildcard.app/Contents/MacOS/Zeke": machOHeaders.arm64,
+      });
       try {
-        assert.isTrue(Result.isFailure(yield* Effect.result(readArchive(archive, "Zeke"))));
+        for (const appName of ["Zeke", "Missing", "Wildcard"]) {
+          const read = yield* Effect.result(readArchive(archive, appName));
+          assert.isTrue(Result.isFailure(read), appName);
+        }
         const missing = path.join(folder, "missing.zip");
         assert.isTrue(Result.isFailure(yield* Effect.result(readArchive(missing, "Zeke"))));
       } finally {
@@ -61,22 +78,26 @@ describe.skipIf(!hasZipTools)("readArchive", () => {
 
 /** The update zips `pnpm --filter @zeke/desktop dist` built, when it was run here. */
 const builtArchives = macChips
-  .map((chip) =>
-    path.join(
+  .map((chip) => ({
+    chip,
+    file: path.join(
       import.meta.dirname,
       "..",
       "dist",
       macReleaseFiles.updateArchive(packageJson.version, chip),
     ),
-  )
-  .filter((file) => existsSync(file));
+  }))
+  .filter(({ file }) => existsSync(file));
 
 describe.skipIf(!hasZipTools || builtArchives.length === 0)("A built update zip", () => {
-  it.effect("holds only the app, by the rules an installed app applies", () =>
+  it.effect("is the app for its chip, by the rules an installed app applies", () =>
     Effect.gen(function* () {
-      for (const file of builtArchives) {
-        const { entries } = yield* readArchive(file, installedAppName);
-        assert.isTrue(holdsOnlyTheApp(entries, installedAppName), path.basename(file));
+      for (const { chip, file } of builtArchives) {
+        const { entries, infoPlist, executable } = yield* readArchive(file, installedAppName);
+        const name = path.basename(file);
+        assert.isTrue(holdsOnlyTheApp(entries, installedAppName), name);
+        assert.isTrue(isAnnouncedApp(infoPlist, packageJson.version, appId), name);
+        assert.strictEqual(machOChip(executable), chip, name);
       }
     }),
   );
