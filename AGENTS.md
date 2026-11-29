@@ -1830,8 +1830,11 @@ traps:
 
 - `*text*` is italics, as it was before the formatting row existed, so
   messages already sent keep their look: bold is `**text**`. The row
-  writes italics as `*text*`, never `_text_` beside a mention: the
-  mention rule (`toSentText`) takes `_` for a letter. Never
+  writes italics as `*text*`, and `_text_` only where a `*` would touch
+  another; the mention rule (`toSentText`) reads a `_` the parser takes
+  for a marker as the edge of a name, so either keeps a mention. The row
+  writes no markers the parser would not read: a format it cannot add
+  around the selection does nothing. Never
   change what an existing construct means; add new ones. A mention
   token counts wherever the parser shows a mention, inside quotes, lists
   and strikethrough too (the server's `mentionClaimsOf` goes by it), so

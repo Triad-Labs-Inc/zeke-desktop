@@ -6,7 +6,7 @@ import {
   maxMentionedPeople,
   personToken,
 } from "@zeke/shared/mentionTokens";
-import { countedMentions } from "@zeke/shared/messageMarkdown";
+import { countedMentions, formattingSpans } from "@zeke/shared/messageMarkdown";
 
 /**
  * Mentions in the window, as pure functions: how a mention token of a
@@ -151,6 +151,27 @@ const isWordCharacter = (character: string | undefined) =>
   character !== undefined && /[\p{L}\p{N}_]/u.test(character);
 
 /**
+ * Where `text` holds a `_` that the parser reads as an italics marker
+ * (`formattingSpans`): such a `_` is the edge of a name, not a letter, so
+ * `_@Ann_` keeps its mention. A `_` inside a word (`foo_@Ann_bar`) is
+ * no marker, and still counts as a letter.
+ */
+function underscoreMarkers(text: string): ReadonlySet<number> {
+  const markers = new Set<number>();
+  for (const span of formattingSpans(text)) {
+    if (span.kind !== "italic") {
+      continue;
+    }
+    for (const position of [span.openStart, span.closeEnd - 1]) {
+      if (text[position] === "_") {
+        markers.add(position);
+      }
+    }
+  }
+  return markers;
+}
+
+/**
  * How a person's name is written in the text box when it is picked: each
  * backslash, `<` and `@` in it after a backslash, so no name, whatever it
  * holds (`<!channel>`, `<@id>`, `@here`), can put a token that counts in
@@ -167,8 +188,9 @@ export const writtenName = (name: string) => name.replaceAll(/[\\<@]/g, (found) 
  * names first, so a name that starts another ("Ada" and "Ada Lovelace") is
  * never mistaken; and, in a channel (`inChannel`), the words `@channel`
  * and `@here` become their tokens, picked or typed. A mention starts where
- * no letter or digit comes before the `@` (so an email address stays as
- * it is) and ends where none follows. A name typed by hand, without the
+ * no letter, digit or `_` comes before the `@` (so an email address stays
+ * as it is) and ends where none follows; a `_` the parser reads as an
+ * italics marker is not a letter here (`underscoreMarkers`). A name typed by hand, without the
  * picker, stays plain text. Words in code or after a backslash stay as
  * they are: a token there would not count (`countedMentions`, the one
  * rule the server and the window share), so none is made.
@@ -191,6 +213,9 @@ export const toSentText = (
   ]
     .filter((candidate) => candidate.words.length > 1)
     .toSorted((first, second) => second.words.length - first.words.length);
+  const markers = underscoreMarkers(text);
+  /** Whether the character at `position` joins a name to a word around it. */
+  const joins = (position: number) => isWordCharacter(text[position]) && !markers.has(position);
   let sent = "";
   let index = 0;
   /** Each token made, where it is in `sent`, and the words it replaced. */
@@ -201,12 +226,11 @@ export const toSentText = (
       break;
     }
     sent += text.slice(index, at);
-    const found = isWordCharacter(text[at - 1])
+    const found = joins(at - 1)
       ? undefined
       : candidates.find(
           (candidate) =>
-            text.startsWith(candidate.words, at) &&
-            !isWordCharacter(text[at + candidate.words.length]),
+            text.startsWith(candidate.words, at) && !joins(at + candidate.words.length),
         );
     if (found === undefined) {
       sent += "@";

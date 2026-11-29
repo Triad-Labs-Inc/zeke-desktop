@@ -299,6 +299,12 @@ describe("formatting a picked name", () => {
       const here = applyFormat(marked("Hi [@here] now"), format);
       expect(toSentText(here.text, [], true)).toContain("<!here>");
     }
+    // Beside a `*`, italics fall back to `_`, which still keeps the mention.
+    for (const value of ["Hi [@Ann]*x", "*[@Ann] hi"]) {
+      const result = applyFormat(marked(value), "italic");
+      expect(result.text).toContain("_@Ann_");
+      expect(toSentText(result.text, [ann], true)).toContain("<@u-ann>");
+    }
     const coded = applyFormat(marked("Hi [@Ann] now"), "code");
     expect(toSentText(coded.text, [ann], true)).toBe("Hi `@Ann` now");
   });
@@ -366,5 +372,53 @@ describe("a link the link box writes", () => {
         { url: "https://z.example/", label: "https://z.example" },
       ]);
     }
+  });
+});
+
+describe("markers the parser would not read", () => {
+  it("uses _ for italics over text that starts or ends with *, and finds it again", () => {
+    expect(formatted("[**ab** c]", "italic")).toBe("[_**ab** c_]");
+    expect(formatted("[*a* b]", "italic")).toBe("[_*a* b_]");
+    expect(formatted("[**@Ann**]", "italic")).toBe("[_**@Ann**_]");
+    for (const value of ["[**ab** c]", "[*a* b]", "[**@Ann**]"]) {
+      const once = applyFormat(marked(value), "italic");
+      expect([...activeFormats(once)]).toContain("italic");
+      expect(applyFormat(once, "italic").text).toBe(marked(value).text);
+    }
+  });
+
+  it("turns off italics that sit right inside bold markers", () => {
+    expect(formatted("[***x***]", "italic")).toBe("[**x**]");
+  });
+
+  it("does nothing when no marker of the format would be read around the selection", () => {
+    for (const [value, format] of [
+      ["[**a** b]", "bold"],
+      ["[a **b**]", "bold"],
+      ["[~a~ b]", "strike"],
+      ["[a ~b~]", "strike"],
+    ] as const) {
+      expect(formatted(value, format)).toBe(value);
+    }
+  });
+});
+
+describe("a code block the person never closed", () => {
+  it("is a block to the parser, so the row shows it and takes off only its fence line", () => {
+    const unclosed = marked("intro\n```\nco|de\nmore");
+    expect(parseMessage(unclosed.text).map((block) => block.kind)).toEqual([
+      "paragraph",
+      "code-block",
+    ]);
+    expect(activeFormats(unclosed).has("code-block")).toBe(true);
+    expect(written(applyFormat(unclosed, "code-block"))).toBe("intro\nco|de\nmore");
+  });
+
+  it("is no block when the fence line is not one, and then nothing is taken off", () => {
+    const notFence = marked("```js and more\nco|de");
+    expect(parseMessage(notFence.text).map((block) => block.kind)).toEqual(["paragraph"]);
+    expect(formatted("```js and more\nco|de", "code-block")).toBe(
+      "```js and more\n```\nco|de\n```",
+    );
   });
 });
