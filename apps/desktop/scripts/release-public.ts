@@ -1,6 +1,6 @@
 /**
  * Reading the public server, for the release scripts: `release-check.ts`
- * before a release, `release-feed.ts check-higher` right before the feed
+ * before a release, `release-feed.ts outgoing-feed` right before the feed
  * is replaced, and `release-feed.ts withdrawal` before a copy of the feed
  * is put back. The decisions are in `release-rules.ts`.
  */
@@ -12,7 +12,7 @@ import {
   publicDownloadPageUrl,
   publicFeedUrl,
   publicUrlOf,
-  publishedVersionFrom,
+  publishedFeedFrom,
   ReleaseRefused,
   type UpdateFeed,
 } from "./release-rules.ts";
@@ -42,20 +42,48 @@ export const requestPublic = async (
   }
 };
 
-/** The version the public feed names, or `undefined` when nothing is published yet. */
-const publishedVersion = async (): Promise<string | undefined> => {
-  const feed = await requestPublic(publicFeedUrl, "GET");
-  const text = feed.status === 200 ? await feed.text() : "";
+/** The feed installed apps are served now, and its exact bytes. */
+export interface PublishedFeed {
+  readonly feed: UpdateFeed;
+  readonly bytes: Uint8Array;
+}
+
+/** The feed the public address serves now, or `undefined` when nothing is published yet. */
+const publishedFeed = async (): Promise<PublishedFeed | undefined> => {
+  const response = await requestPublic(publicFeedUrl, "GET");
+  let bytes = new Uint8Array();
+  if (response.status === 200) {
+    try {
+      bytes = new Uint8Array(await response.arrayBuffer());
+    } catch (error) {
+      throw new ReleaseRefused(
+        `Could not read ${publicFeedUrl} (${String(error)}), so the published version is unknown.`,
+      );
+    }
+  }
   const downloadPageStatus =
-    feed.status === 404 ? (await requestPublic(publicDownloadPageUrl, "GET")).status : undefined;
-  return publishedVersionFrom({ status: feed.status, text }, downloadPageStatus);
+    response.status === 404
+      ? (await requestPublic(publicDownloadPageUrl, "GET")).status
+      : undefined;
+  const text = new TextDecoder().decode(bytes);
+  const feed = publishedFeedFrom({ status: response.status, text }, downloadPageStatus);
+  return feed === undefined ? undefined : { feed, bytes };
 };
 
-/** Refuses unless `version` is higher than the one the public feed names now. */
-export const checkHigherThanPublic = async (version: string) => {
-  const published = await publishedVersion();
-  checkHigherThanPublished(version, published);
-  console.log(`ok: ${version} is higher than the published version (${published ?? "none yet"})`);
+/**
+ * Refuses unless `version` is higher than the one the public feed names
+ * now, and returns that feed, read once, so what was checked is what the
+ * caller saves.
+ */
+export const checkHigherThanPublic = async (
+  version: string,
+): Promise<PublishedFeed | undefined> => {
+  const published = await publishedFeed();
+  checkHigherThanPublished(version, published?.feed.version);
+  console.error(
+    `ok: ${version} is higher than the published version (${published?.feed.version ?? "none yet"})`,
+  );
+  return published;
 };
 
 /** The SHA-512 (base64) and size of what the public address `url` serves, read as a stream. */

@@ -78,6 +78,8 @@ describe("Updates", () => {
           [
             ["checking", null],
             ["downloading", "0.2.0"],
+            // Downloaded, the archive being checked.
+            ["downloading", "0.2.0"],
             ["ready", "0.2.0"],
           ],
         );
@@ -215,7 +217,13 @@ describe("Updates", () => {
       (fake) => {
         fake.check = Effect.succeed({
           ...newerRelease,
-          files: [{ url: "https://evil.example/Zeke-0.2.0-arm64-mac.zip", size: undefined }],
+          files: [
+            {
+              url: "https://evil.example/Zeke-0.2.0-arm64-mac.zip",
+              sha512: undefined,
+              size: undefined,
+            },
+          ],
         });
       },
     ),
@@ -307,7 +315,7 @@ describe("Updates", () => {
     ),
   );
 
-  it.effect("says so when the update could not be installed, until the next check", () =>
+  it.effect("stops updating for this run after a failed install, and says so", () =>
     run(
       (updates, fake) =>
         Effect.gen(function* () {
@@ -316,15 +324,48 @@ describe("Updates", () => {
           yield* settle;
           assert.deepStrictEqual(yield* updates.view, {
             _tag: "UpdatesView",
-            status: "idle",
+            status: "stopped",
             runningVersion,
             newVersion: null,
             notice: notices.installFailed,
           });
           assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+          assert.strictEqual(fake.installs, 1);
+        }),
+      (fake) => {
+        fake.install = updaterFailed;
+      },
+    ),
+  );
+
+  // Squirrel.Mac may have staged the first update before failing, and would
+  // install it again at any later install, whatever was downloaded since.
+  it.effect("never downloads or installs another version after a failed install", () =>
+    run(
+      (updates, fake) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          yield* updates.installUpdate;
+          yield* settle;
+          const checks = fake.checks;
+
+          fake.check = Effect.succeed(releaseOf("0.3.0"));
+          fake.download = Effect.succeed(downloadOf("0.3.0"));
+          fake.archive = Effect.succeed(archiveOf("0.3.0"));
+          fake.install = Effect.never;
           yield* passInterval;
-          assert.strictEqual((yield* updates.view).status, "ready");
-          assert.isNull((yield* updates.view).notice);
+          yield* passInterval;
+          yield* updates.installUpdate;
+          yield* settle;
+          fake.restartFromPrompt = true;
+          yield* updates.checkFromMenu;
+          yield* settle;
+
+          assert.strictEqual(fake.checks, checks);
+          assert.strictEqual(fake.downloads, 1);
+          assert.strictEqual(fake.installs, 1);
+          assert.deepStrictEqual(fake.answers, [{ kind: "stopped" }]);
+          assert.strictEqual((yield* updates.view).status, "stopped");
         }),
       (fake) => {
         fake.install = updaterFailed;
@@ -415,6 +456,77 @@ describe("Updates", () => {
         assert.deepStrictEqual(fake.discarded, [downloadedFile]);
         assert.strictEqual((yield* updates.view).newVersion, "0.1.5");
         assert.strictEqual((yield* updates.view).notice, notices.replaced("0.1.5"));
+      }),
+    ),
+  );
+
+  it.effect("drops a ready update whose archive the feed now announces with other bytes", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        fake.check = Effect.succeed({
+          ...newerRelease,
+          files: newerRelease.files.map((file) => ({ ...file, sha512: "other" })),
+        });
+        fake.download = Effect.never;
+        yield* updates.installUpdate;
+        yield* settle;
+        assert.strictEqual(fake.installs, 0);
+        assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+        assert.strictEqual(fake.downloads, 2);
+        assert.deepStrictEqual(
+          [(yield* updates.view).status, (yield* updates.view).newVersion],
+          ["downloading", "0.2.0"],
+        );
+      }),
+    ),
+  );
+
+  it.effect("deletes the archive the state holds when a flow dies", () =>
+    run(
+      (updates, fake) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+          assert.strictEqual((yield* updates.view).status, "idle");
+        }),
+      (fake) => {
+        fake.archive = Effect.die("unexpected");
+      },
+    ),
+  );
+
+  it.effect("deletes the new archive, not the old one again, when a replacement dies", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        fake.check = Effect.succeed(releaseOf("0.3.0"));
+        fake.download = Effect.succeed(downloadOf("0.3.0"));
+        fake.archive = Effect.die("unexpected");
+        yield* updates.installUpdate;
+        yield* settle;
+        assert.deepStrictEqual(fake.discarded, [downloadedFile, downloadOf("0.3.0").file]);
+        assert.strictEqual((yield* updates.view).status, "idle");
+        assert.strictEqual(fake.installs, 0);
+      }),
+    ),
+  );
+
+  it.effect("stops for this run when an install dies, since it may have reached Squirrel.Mac", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        fake.check = Effect.die("unexpected");
+        yield* updates.installUpdate;
+        yield* settle;
+        assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+        assert.deepStrictEqual(yield* updates.view, {
+          _tag: "UpdatesView",
+          status: "stopped",
+          runningVersion,
+          newVersion: null,
+          notice: notices.installFailed,
+        });
       }),
     ),
   );

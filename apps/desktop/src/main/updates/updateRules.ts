@@ -28,8 +28,11 @@ import semver from "semver";
  *    it. Without the last, a genuine arm64 archive published under the x64
  *    name (electron-updater chooses by the name alone) would leave an Intel
  *    Mac with an app that cannot start.
- * 4. Before installing, the feed must still announce the same version
- *    (`Updates.ts`): a release withdrawn since the download never installs.
+ *    `isAnnouncedArchive` is the whole rule.
+ * 4. Before installing, the feed must still announce the same archive: the
+ *    same version, and the downloaded file under the same name with the
+ *    same SHA-512 and size (`isSameArchive`). A release withdrawn since the
+ *    download never installs, nor does one whose feed entry changed.
  *
  * Squirrel.Mac then checks the extracted app: its signature must satisfy
  * the running app's requirement (same team, same bundle id), which covers
@@ -52,15 +55,26 @@ const FileSize = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const FeedAnnouncement = Schema.Struct({
   version: Schema.String,
   files: Schema.optional(
-    Schema.Array(Schema.Struct({ url: Schema.String, size: Schema.optional(FileSize) })),
+    Schema.Array(
+      Schema.Struct({
+        url: Schema.String,
+        sha512: Schema.optional(Schema.String),
+        size: Schema.optional(FileSize),
+      }),
+    ),
   ),
   // electron-updater's older single-file form, which it still reads, without a size.
   path: Schema.optional(Schema.String),
+  sha512: Schema.optional(Schema.String),
 });
 
-/** A file the feed names, as written there, and its size in bytes when the feed gives one. */
+/**
+ * A file the feed names, as written there, with its SHA-512 and its size
+ * in bytes when the feed gives them.
+ */
 export interface AnnouncedFile {
   readonly url: string;
+  readonly sha512: string | undefined;
   readonly size: number | undefined;
 }
 
@@ -73,11 +87,11 @@ export interface Announcement {
 /** The announcement in electron-updater's update info, or `undefined` if it has another shape. */
 export const readAnnouncement = (updateInfo: unknown): Announcement | undefined =>
   Schema.decodeUnknownOption(FeedAnnouncement)(updateInfo).pipe(
-    Option.map(({ version, files = [], path }) => ({
+    Option.map(({ version, files = [], path, sha512 }) => ({
       version,
       files: [
-        ...files.map(({ url, size }) => ({ url, size })),
-        ...(path === undefined ? [] : [{ url: path, size: undefined }]),
+        ...files.map((file) => ({ url: file.url, sha512: file.sha512, size: file.size })),
+        ...(path === undefined ? [] : [{ url: path, sha512, size: undefined }]),
       ],
     })),
     Option.getOrUndefined,
@@ -142,6 +156,10 @@ export const isAcceptable = (
  */
 const fileNameOf = (fileUrl: string) => fileUrl.slice(fileUrl.lastIndexOf("/") + 1);
 
+/** The files `announcement` names that electron-updater would save as `fileName`. */
+const filesNamed = (announcement: Announcement, fileName: string) =>
+  announcement.files.filter((file) => fileNameOf(file.url) === fileName);
+
 /**
  * Whether a downloaded archive called `fileName`, of `bytes` bytes, is a
  * file the announcement names, at the size it gives that file (when it
@@ -152,8 +170,32 @@ export const hasAnnouncedSize = (
   fileName: string,
   bytes: number,
 ): boolean => {
-  const named = announcement.files.filter((file) => fileNameOf(file.url) === fileName);
+  const named = filesNamed(announcement, fileName);
   return named.length > 0 && named.every((file) => file.size === undefined || file.size === bytes);
+};
+
+/**
+ * Rule 4: whether `fresh` announces the same archive `held` did for the
+ * downloaded file `fileName`: the same version, and that name once in
+ * each, with the same SHA-512 (which both must give) and the same size.
+ */
+export const isSameArchive = (
+  held: Announcement,
+  fresh: Announcement,
+  fileName: string,
+): boolean => {
+  const [before, ...otherBefore] = filesNamed(held, fileName);
+  const [now, ...otherNow] = filesNamed(fresh, fileName);
+  return (
+    fresh.version === held.version &&
+    before !== undefined &&
+    now !== undefined &&
+    otherBefore.length === 0 &&
+    otherNow.length === 0 &&
+    before.sha512 !== undefined &&
+    before.sha512 === now.sha512 &&
+    before.size === now.size
+  );
 };
 
 /** The archive entry holding the app's `Info.plist`. */
@@ -261,6 +303,46 @@ export const machOChip = (executable: Uint8Array): MacChip | undefined => {
   return header.getUint32(0, true) === machO64Magic
     ? machOCpuTypes[header.getUint32(4, true)]
     : undefined;
+};
+
+/** What a downloaded archive holds, as `unzip` reads it (`updateArchive.ts`). */
+export interface ArchiveContents {
+  /** Every entry's name, folders ending with `/`. */
+  readonly entries: ReadonlyArray<string>;
+  /** The text of the app's `Info.plist` (`infoPlistEntry`). */
+  readonly infoPlist: string;
+  /** The app's main executable (`executableEntry`). */
+  readonly executable: Uint8Array;
+}
+
+/** A downloaded archive as rule 3 judges it. */
+export interface ArchiveFacts {
+  /** The file's name, which says which announced file electron-updater chose. */
+  readonly fileName: string;
+  readonly bytes: number;
+  readonly contents: ArchiveContents;
+}
+
+/** The app this run is, as rule 3 compares an archive with it. */
+export interface ThisApp {
+  readonly appName: string;
+  readonly appId: string;
+  readonly startableChips: ReadonlyArray<MacChip>;
+}
+
+/** Rule 3: whether a downloaded archive is the app `announcement` names, for this run. */
+export const isAnnouncedArchive = (
+  announcement: Announcement,
+  archive: ArchiveFacts,
+  app: ThisApp,
+): boolean => {
+  const chip = machOChip(archive.contents.executable);
+  return (
+    hasAnnouncedSize(announcement, archive.fileName, archive.bytes) &&
+    holdsOnlyTheApp(archive.contents.entries, app.appName) &&
+    isAnnouncedApp(archive.contents.infoPlist, announcement.version, app.appId) &&
+    app.startableChips.some((startable) => startable === chip)
+  );
 };
 
 /**

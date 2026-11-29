@@ -13,17 +13,23 @@
  *   node release-feed.ts app-bundle
  *     Prints the app's folder name (`Zeke.app`), as an update archive
  *     holds it.
+ *   node release-feed.ts versioned-prefix
+ *     Prints the prefix of the bucket's keys of every version's files.
+ *   node release-feed.ts check-above-bucket <version> <key listing>
+ *     Refuses unless the version is higher than every version with a file
+ *     in the bucket; the listing is the JSON array of keys (or `null`)
+ *     that `list-objects-v2 --query 'Contents[].Key'` printed.
  *   node release-feed.ts binary-uploads <version> <dist folder>
  *     Prints the DMGs and update archives a release uploads, each only if
  *     absent (see `uploadLines`).
- *   node release-feed.ts feed-copy-upload <version> <published feed>
- *     Prints the upload of the version's copy of the feed, only if absent,
- *     after checking that the file is exactly that version's feed.
- *   node release-feed.ts feed-upload <feed>
- *     Prints the upload that replaces the feed every installed app reads.
- *   node release-feed.ts check-higher <version>
+ *   node release-feed.ts outgoing-feed <version> <out file>
  *     Refuses unless the version is higher than the one the public feed
- *     names now; run right before the feed's copy is uploaded.
+ *     names now; then writes that feed's exact bytes to the out file and
+ *     prints the upload that saves them as its version's copy, only if
+ *     absent. Prints nothing when no feed is published yet.
+ *   node release-feed.ts feed-upload <version> <feed>
+ *     Prints the upload that replaces the feed every installed app reads,
+ *     after checking that the file is exactly that version's feed.
  *   node release-feed.ts withdrawal-sources <version>
  *     Prints, tab-separated, the bucket key of that version's copy of the
  *     feed and the public address of the feed apps read now.
@@ -37,24 +43,27 @@
  */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { Option, Schema } from "effect";
 import { checkFeedFilesServed, checkHigherThanPublic } from "./release-public.ts";
 import {
   appBundleName,
   binaryUploads,
   builtApps,
+  checkHigherThanBucket,
   checkReleaseVersion,
   checkWithdrawal,
   feedCopyKeyOf,
-  feedCopyUpload,
   feedText,
   feedUpload,
   type FileDigest,
+  outgoingFeedCopyUpload,
   publicFeedUrl,
   publishedFeedOf,
   readFeed,
   ReleaseRefused,
   releaseBinaries,
   uploadLines,
+  versionedKeyPrefix,
 } from "./release-rules.ts";
 
 /** A file's SHA-512 in base64, as electron-builder writes it, and its size. */
@@ -64,6 +73,23 @@ const measure = (file: string): FileDigest => {
 };
 
 const readFeedFile = (file: string) => readFeed(readFileSync(file, "utf8"), file);
+
+/** What `list-objects-v2 --query 'Contents[].Key' --output json` prints: `null` for no keys. */
+const KeyListing = Schema.NullOr(Schema.Array(Schema.String));
+
+const readKeyListing = (file: string): ReadonlyArray<string> => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    throw new ReleaseRefused(`${file} is not the bucket's key listing.`);
+  }
+  const keys = Schema.decodeUnknownOption(KeyListing)(parsed);
+  if (Option.isNone(keys)) {
+    throw new ReleaseRefused(`${file} is not the bucket's key listing.`);
+  }
+  return keys.value ?? [];
+};
 
 const write = (builderFeedFile: string, distFolder: string, version: string, outFile: string) => {
   const feed = publishedFeedOf(readFeedFile(builderFeedFile), version, distFolder, measure);
@@ -102,29 +128,47 @@ const commands: Record<string, Command> = {
       console.log(appBundleName);
     },
   },
+  "versioned-prefix": {
+    parameters: [],
+    run: () => {
+      console.log(versionedKeyPrefix);
+    },
+  },
+  "check-above-bucket": {
+    parameters: ["version", "key listing"],
+    run: ([version = "", listingFile = ""]) => {
+      checkReleaseVersion(version, "The version to publish");
+      const keys = readKeyListing(listingFile);
+      checkHigherThanBucket(version, keys);
+      console.log(
+        `ok: ${version} is higher than every version in the bucket (${keys.length} files)`,
+      );
+    },
+  },
   "binary-uploads": {
     parameters: ["version", "dist folder"],
     run: ([version = "", distFolder = ""]) => {
       console.log(uploadLines(binaryUploads(version, distFolder)));
     },
   },
-  "feed-copy-upload": {
-    parameters: ["version", "published feed"],
-    run: ([version = "", feedFile = ""]) => {
-      console.log(uploadLines([feedCopyUpload(version, readFeedFile(feedFile), feedFile)]));
+  "outgoing-feed": {
+    parameters: ["version", "out file"],
+    run: async ([version = "", outFile = ""]) => {
+      checkReleaseVersion(version, "The version to publish");
+      const live = await checkHigherThanPublic(version);
+      if (live === undefined) {
+        console.error("ok: no feed is published yet, so there is none to save");
+        return;
+      }
+      const upload = outgoingFeedCopyUpload(live.feed, outFile);
+      writeFileSync(outFile, live.bytes);
+      console.log(uploadLines([upload]));
     },
   },
   "feed-upload": {
-    parameters: ["feed"],
-    run: ([feedFile = ""]) => {
-      console.log(uploadLines([feedUpload(feedFile)]));
-    },
-  },
-  "check-higher": {
-    parameters: ["version"],
-    run: async ([version = ""]) => {
-      checkReleaseVersion(version, "The version to publish");
-      await checkHigherThanPublic(version);
+    parameters: ["version", "feed"],
+    run: ([version = "", feedFile = ""]) => {
+      console.log(uploadLines([feedUpload(version, readFeedFile(feedFile), feedFile)]));
     },
   },
   "withdrawal-sources": {

@@ -75,7 +75,11 @@ the ruleset, so admin rights amount to release rights.
    and our bundle id, `so.zeke.desktop`, and whose main executable is built
    for a chip the Mac can start (electron-updater picks the archive by its
    name alone).
-6. At **Restart to update**, the feed must still announce that version.
+6. At **Restart to update**, the feed must still announce that archive:
+   the same version, and the downloaded file with the same SHA-512 and
+   size. An app attempts one install per run: after a failed one it
+   updates nothing more until it is opened again, and an update
+   Squirrel.Mac had already staged then installs as it quits.
 7. Last, Squirrel.Mac, which installs the update, accepts the new app only
    if its signature satisfies the running app's designated requirement:
    signed by a Developer ID of the same team, with the same bundle id; and,
@@ -254,7 +258,8 @@ a bucket that exists.
    Write**. Scope it to the bucket `zeke-desktop-releases` only
    (Unconfirmed: Cloudflare's page says such a token can be scoped to a
    set of buckets but does not name the control). Read is needed too: a
-   withdrawal reads an earlier version's feed from the bucket.
+   withdrawal reads an earlier version's feed from the bucket, and a
+   release lists the bucket's keys.
 4. **Create Account API token**. Copy the **Access Key ID** into
    **`R2_ACCESS_KEY_ID`** and the **Secret Access Key** into
    **`R2_SECRET_ACCESS_KEY`**. The secret is shown once.
@@ -308,7 +313,8 @@ it gets a secret.
 
 1. **Raise the version** in a pull request: `version` in
    `apps/desktop/package.json`, a plain `X.Y.Z` with no suffix, higher
-   than the published one (`https://work.zeke.so/download` shows it).
+   than the published one (`https://work.zeke.so/download` shows it) and
+   than any version withdrawn before.
    Merge it as any pull request.
 2. **Tag the merged commit and push the tag**, from a person in the
    ruleset's bypass team:
@@ -325,17 +331,21 @@ it gets a secret.
    Apple.
 
 **The `check` job** runs on Linux with no secret. Each refusal is a
-sentence in the job's log:
+sentence in the job's log. It sees only the public address, so the
+`release` job lists the bucket itself before uploading anything and
+refuses a version that is not higher than every version with a file there
+(the last row):
 
-| It says                                                              | Fix                                                                                                             |
-| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| The tag … does not match apps/desktop/package.json                   | You tagged the wrong commit, or the version is not merged. Tag the commit whose `package.json` has the version. |
-| … is not a plain X.Y.Z version                                       | Remove the suffix in a new pull request and tag again with the new version.                                     |
-| The tagged commit … is not on main                                   | Tag a commit of `main`.                                                                                         |
-| Version … is not higher than …, the version the public feed names    | Raise the version in a new pull request.                                                                        |
-| … already exists: version … was published or partly published before | That version is spent. Raise the version.                                                                       |
-| Could not reach … / … answered …                                     | `work.zeke.so` did not answer as expected. Check `https://work.zeke.so/health`, then **Re-run all jobs**.       |
-| … answered 404: production's download routes are not deployed        | Deploy production (`production-deploy.md`), then **Re-run all jobs**.                                           |
+| It says                                                                | Fix                                                                                                             |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| The tag … does not match apps/desktop/package.json                     | You tagged the wrong commit, or the version is not merged. Tag the commit whose `package.json` has the version. |
+| … is not a plain X.Y.Z version                                         | Remove the suffix in a new pull request and tag again with the new version.                                     |
+| The tagged commit … is not on main                                     | Tag a commit of `main`.                                                                                         |
+| Version … is not higher than …, the version the public feed names      | Raise the version in a new pull request.                                                                        |
+| … already exists: version … was published or partly published before   | That version is spent. Raise the version.                                                                       |
+| Version … is not higher than …, which has files in the releases bucket | The `release` job's upload step, before it uploads anything. Raise the version above the one it names.          |
+| Could not reach … / … answered …                                       | `work.zeke.so` did not answer as expected. Check `https://work.zeke.so/health`, then **Re-run all jobs**.       |
+| … answered 404: production's download routes are not deployed          | Deploy production (`production-deploy.md`), then **Re-run all jobs**.                                           |
 
 A tag that was refused can stay; delete it only if it would confuse
 someone (bypass team only).
@@ -373,13 +383,16 @@ secrets. Its steps, and what a failure in each means:
 - **Upload, then replace the feed installed apps read.** Uploads the
   files and replaces `latest-mac.yml` in the order the header of
   `scripts/release-upload.sh` gives, reading each back from
-  `https://work.zeke.so`. A failure before the feed is replaced leaves
-  installed apps and the page on the previous version.
+  `https://work.zeke.so`. Right before it replaces the feed, it saves the
+  feed being replaced as that version's copy, the one a withdrawal can
+  put back; a live feed it cannot read stops the release there. A failure
+  before the feed is replaced leaves installed apps and the page on the
+  previous version.
 
 **When a version is spent.** Once any file of a version is in the bucket,
 its names can never be used again: the lock keeps the file, and the
-`check` job refuses the version. Raise the version and tag again. Before
-the upload step nothing is in the bucket: a failure that was only passing
+`check` job and the upload step refuse the version. Raise the version and
+tag again. Before the upload step nothing is in the bucket: a failure that was only passing
 (Apple slow, a network error) can be retried with **Re-run failed jobs**
 on the same run; a failure that needs a code change needs a new commit,
 so a new version.
@@ -430,9 +443,11 @@ installed. Check it with the second.
 
 **Actions** > **Withdraw release** > **Run workflow**, from the branch
 `main`, **version**: the earlier published version to offer again, such
-as `1.1.0`. It checks that `https://work.zeke.so` serves that version's
-update zips as its copy of the feed describes them, puts the copy back as
-the feed and reads it back (`scripts/release-withdraw.sh`).
+as `1.1.0`. Only a version that a later release replaced has a copy of
+its feed: that release saved the feed it replaced. The workflow checks
+that `https://work.zeke.so` serves that version's update zips as its copy
+describes them, puts the copy back as the feed and reads it back
+(`scripts/release-withdraw.sh`).
 
 What it does, and does not do:
 
@@ -447,13 +462,19 @@ What it does, and does not do:
 - Nothing is deleted. The withdrawn version's files stay in the bucket
   for ever (anyone with the address can still download them), and its
   number is spent.
-- It cannot be undone except by releasing a new, higher version. It
-  refuses a version that is not lower than the published one, and one
-  whose release failed before its last step (it left no copy of the
-  feed); there is nothing to go back to before the first release.
+- It goes back only to a version that a later release replaced. So the
+  first release cannot be withdrawn (no version came before it), and
+  the version a withdrawal removes, when no release came after it, has
+  no copy: no later withdrawal can return to it. A version it skips over
+  keeps the copy it had. It refuses a version that is not lower than the
+  published one, and one with no copy. Only a release moves the feed past
+  a withdrawal.
 
-Then **fix forward**: fix the problem in a pull request with a higher
-version, and release it.
+Then **fix forward**: fix the problem in a pull request with a version
+**higher than the withdrawn one**, not merely higher than the version
+offered again: a Mac that installed the withdrawn version takes only a
+higher one, and those are the Macs the fix is for. The `release` job
+refuses any other version.
 
 ## If the certificate expires, is revoked or leaks
 

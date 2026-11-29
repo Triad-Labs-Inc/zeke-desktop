@@ -8,6 +8,7 @@ import {
   macUpdateFeedFile,
   macUpdateFeedUrl,
   macVersionFiles,
+  macVersionOfFile,
   releaseFileNamePrefix,
 } from "../src/index.ts";
 
@@ -54,10 +55,10 @@ describe("isReleaseVersion", () => {
 describe("macVersionFiles", () => {
   it("lists both DMGs, both update archives and the feed's copy, under the locked prefix", () => {
     assert.deepStrictEqual(macVersionFiles("1.2.0"), [
-      { name: "Zeke-1.2.0-arm64.dmg", kind: "diskImage", chip: "arm64" },
-      { name: "Zeke-1.2.0-x64.dmg", kind: "diskImage", chip: "x64" },
-      { name: "Zeke-1.2.0-arm64-mac.zip", kind: "updateArchive", chip: "arm64" },
-      { name: "Zeke-1.2.0-x64-mac.zip", kind: "updateArchive", chip: "x64" },
+      { name: "Zeke-1.2.0-arm64.dmg", kind: "diskImage" },
+      { name: "Zeke-1.2.0-x64.dmg", kind: "diskImage" },
+      { name: "Zeke-1.2.0-arm64-mac.zip", kind: "updateArchive" },
+      { name: "Zeke-1.2.0-x64-mac.zip", kind: "updateArchive" },
       { name: "Zeke-1.2.0-mac.yml", kind: "feedCopy" },
     ]);
     for (const { name } of macVersionFiles("1.2.0")) {
@@ -103,6 +104,17 @@ describe("macFileOf", () => {
       "Zeke-1.2.3 -arm64.dmg",
     ]) {
       assert.isUndefined(macFileOf(name), name);
+    }
+  });
+});
+
+describe("macVersionOfFile", () => {
+  it("reads the version of every file of a release version, and of no other name", () => {
+    for (const file of macVersionFiles("10.20.30")) {
+      assert.strictEqual(macVersionOfFile(file.name), "10.20.30");
+    }
+    for (const name of [macUpdateFeedFile, "Zeke-1.2.3-arm64.dmg.part", "Zeke-1.2-arm64.dmg"]) {
+      assert.isUndefined(macVersionOfFile(name), name);
     }
   });
 });

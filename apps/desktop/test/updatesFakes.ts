@@ -3,17 +3,14 @@ import type { MacChip } from "@zeke/shared/desktopDownloads";
 import { Effect, Layer } from "effect";
 import plist from "plist";
 import { appId } from "../src/main/appIdentity.ts";
+import { type DownloadedArchive, Updater, UpdaterFailed } from "../src/main/updates/updater.ts";
+import type { Announcement, ArchiveContents } from "../src/main/updates/updateRules.ts";
 import {
-  type ArchiveContents,
   type CheckAnswer,
-  type DownloadedArchive,
-  Updater,
-  UpdaterFailed,
   UpdatePrompt,
   Updates,
   UpdatesListener,
 } from "../src/main/updates/Updates.ts";
-import type { Announcement } from "../src/main/updates/updateRules.ts";
 
 /** The version the fake app runs. */
 export const runningVersion = "0.1.0";
@@ -31,8 +28,8 @@ export const archiveBytes = 116_681_288;
 export const releaseOf = (version: string): Announcement => ({
   version,
   files: [
-    { url: `Zeke-${version}-arm64-mac.zip`, size: archiveBytes },
-    { url: `Zeke-${version}-x64-mac.zip`, size: 124_027_174 },
+    { url: `Zeke-${version}-arm64-mac.zip`, sha512: `arm64-${version}`, size: archiveBytes },
+    { url: `Zeke-${version}-x64-mac.zip`, sha512: `x64-${version}`, size: 124_027_174 },
   ],
 });
 

@@ -70,8 +70,8 @@ export const macReleaseFiles = {
   updateArchive: (version: string, chip: MacChip) =>
     `${releaseFileNamePrefix}${version}-${chip}-mac.zip`,
   /**
-   * A copy of the feed as it was when this version was released, kept so
-   * the feed can be put back to an earlier version.
+   * A copy of this version's feed, saved when a later release replaced it
+   * (and only then), so the feed can be put back to this version.
    */
   feedCopy: (version: string) => `${releaseFileNamePrefix}${version}-mac.yml`,
 };
@@ -104,11 +104,10 @@ export const macFileKinds: Record<
   feed: { contentType: "text/yaml; charset=utf-8", attachment: false, immutable: false },
 };
 
-/** One file of the Mac downloads: its name, its kind, and the chip of a DMG or an archive. */
+/** One file of the Mac downloads: its name and its kind. */
 export interface MacFile {
   readonly name: string;
   readonly kind: MacFileKind;
-  readonly chip?: MacChip;
 }
 
 /** Every file version `version` publishes: both DMGs, both update archives, the feed's copy. */
@@ -116,33 +115,43 @@ export const macVersionFiles = (version: string): ReadonlyArray<MacFile> => [
   ...macChips.map((chip): MacFile => ({
     name: macReleaseFiles.diskImage(version, chip),
     kind: "diskImage",
-    chip,
   })),
   ...macChips.map((chip): MacFile => ({
     name: macReleaseFiles.updateArchive(version, chip),
     kind: "updateArchive",
-    chip,
   })),
   { name: macReleaseFiles.feedCopy(version), kind: "feedCopy" },
 ];
 
 /**
- * The file `name` names: the feed, or a file {@link macVersionFiles} gives
- * a release version; `undefined` for any other name. A version is
+ * The release version whose file `name` is, by {@link macVersionFiles};
+ * `undefined` for any other name, the feed's included. A version is
  * {@link isReleaseVersion}, so a name with `/`, `%`, `..` or anything else
  * outside the catalogue never matches.
+ */
+export const macVersionOfFile = (name: string): string | undefined => {
+  if (!name.startsWith(releaseFileNamePrefix)) {
+    return undefined;
+  }
+  const [version = ""] = name.slice(releaseFileNamePrefix.length).split("-", 1);
+  return isReleaseVersion(version) && macVersionFiles(version).some((file) => file.name === name)
+    ? version
+    : undefined;
+};
+
+/**
+ * The file `name` names: the feed, or a file {@link macVersionFiles} gives
+ * a release version ({@link macVersionOfFile}); `undefined` for any other
+ * name.
  */
 export const macFileOf = (name: string): MacFile | undefined => {
   if (name === macUpdateFeedFile) {
     return { name, kind: "feed" };
   }
-  if (!name.startsWith(releaseFileNamePrefix)) {
-    return undefined;
-  }
-  const [version = ""] = name.slice(releaseFileNamePrefix.length).split("-", 1);
-  return isReleaseVersion(version)
-    ? macVersionFiles(version).find((file) => file.name === name)
-    : undefined;
+  const version = macVersionOfFile(name);
+  return version === undefined
+    ? undefined
+    : macVersionFiles(version).find((file) => file.name === name);
 };
 
 /** The bucket's key of a Mac file: every Mac file sits under `mac/`. */

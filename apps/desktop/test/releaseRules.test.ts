@@ -3,17 +3,18 @@ import { describe, expect, it } from "vitest";
 import {
   binaryUploads,
   builtApps,
+  checkHigherThanBucket,
   checkHigherThanPublished,
   checkReleaseVersion,
   checkServedAsListed,
   checkWithdrawal,
   feedCopyKeyOf,
-  feedCopyUpload,
   feedText,
   feedUpload,
   type FileDigest,
+  outgoingFeedCopyUpload,
+  publishedFeedFrom,
   publishedFeedOf,
-  publishedVersionFrom,
   readFeed,
   ReleaseRefused,
   releaseBinaries,
@@ -105,24 +106,56 @@ describe("checkHigherThanPublished", () => {
 /** What the server answered for the feed. */
 const answer = (status: number, text = "") => ({ status, text });
 
-describe("publishedVersionFrom", () => {
-  it("reads the version of a feed that answered 200", () => {
-    expect(publishedVersionFrom(answer(200, builderFeedText), undefined)).toBe("1.2.0");
+describe("publishedFeedFrom", () => {
+  it("reads a feed that answered 200", () => {
+    expect(publishedFeedFrom(answer(200, builderFeedText), undefined)?.version).toBe("1.2.0");
   });
 
   it("takes a missing feed for nothing published only where the download page exists", () => {
-    expect(publishedVersionFrom(answer(404), 200)).toBeUndefined();
-    expect(refusal(() => publishedVersionFrom(answer(404), 404))).toContain(
+    expect(publishedFeedFrom(answer(404), 200)).toBeUndefined();
+    expect(refusal(() => publishedFeedFrom(answer(404), 404))).toContain(
       "production's download routes are not deployed",
     );
-    expect(refusal(() => publishedVersionFrom(answer(404), 503))).toContain("answered 503");
+    expect(refusal(() => publishedFeedFrom(answer(404), 503))).toContain("answered 503");
   });
 
   it("refuses any other answer for the feed", () => {
-    expect(refusal(() => publishedVersionFrom(answer(503), undefined))).toContain("answered 503");
-    expect(refusal(() => publishedVersionFrom(answer(200, "just text"), undefined))).toContain(
+    expect(refusal(() => publishedFeedFrom(answer(503), undefined))).toContain("answered 503");
+    expect(refusal(() => publishedFeedFrom(answer(200, "just text"), undefined))).toContain(
       "not an update feed",
     );
+  });
+});
+
+describe("checkHigherThanBucket", () => {
+  it("accepts any version when the bucket holds no version's file", () => {
+    expect(() => checkHigherThanBucket("0.1.0", [])).not.toThrow();
+  });
+
+  it("accepts only a version higher than every version with a file", () => {
+    const keys = [
+      "mac/Zeke-1.1.0-arm64.dmg",
+      "mac/Zeke-1.2.0-x64-mac.zip",
+      "mac/Zeke-1.1.0-mac.yml",
+    ];
+    expect(() => checkHigherThanBucket("1.2.1", keys)).not.toThrow();
+    expect(refusal(() => checkHigherThanBucket("1.2.0", keys))).toContain("not higher than 1.2.0");
+  });
+
+  // 1.2.0 was withdrawn and the feed names 1.1.0 again: a fix numbered
+  // 1.1.1 would never reach the Macs that installed 1.2.0.
+  it("refuses a fix below a withdrawn version", () => {
+    const keys = ["mac/Zeke-1.1.0-arm64-mac.zip", "mac/Zeke-1.2.0-arm64-mac.zip"];
+    expect(refusal(() => checkHigherThanBucket("1.1.1", keys))).toContain("not higher than 1.2.0");
+  });
+
+  it("ignores a key that names no file of the catalogue", () => {
+    const keys = [
+      "mac/Zeke-9.0.0-arm64.dmg.part",
+      "mac/Zeke-9.0-arm64.dmg",
+      "Zeke-9.0.0-arm64.dmg",
+    ];
+    expect(() => checkHigherThanBucket("1.0.0", keys)).not.toThrow();
   });
 });
 
@@ -261,24 +294,35 @@ const feedOf = (version: string) =>
     "a feed",
   );
 
-describe("binaryUploads, feedCopyUpload and feedUpload", () => {
+describe("binaryUploads, outgoingFeedCopyUpload and feedUpload", () => {
   const uploads = [
     ...binaryUploads("1.2.0", "dist"),
-    feedCopyUpload("1.2.0", feedOf("1.2.0"), "published.yml"),
+    outgoingFeedCopyUpload(feedOf("1.1.0"), "live.yml"),
   ];
 
-  it("uploads every file of the version, the published feed as its copy", () => {
+  it("uploads the version's binaries, and the live feed as its own version's copy", () => {
     expect(uploads.map(({ key, file, contentType }) => [key, file, contentType])).toEqual([
       ["mac/Zeke-1.2.0-arm64.dmg", "dist/Zeke-1.2.0-arm64.dmg", "application/x-apple-diskimage"],
       ["mac/Zeke-1.2.0-x64.dmg", "dist/Zeke-1.2.0-x64.dmg", "application/x-apple-diskimage"],
       ["mac/Zeke-1.2.0-arm64-mac.zip", "dist/Zeke-1.2.0-arm64-mac.zip", "application/zip"],
       ["mac/Zeke-1.2.0-x64-mac.zip", "dist/Zeke-1.2.0-x64-mac.zip", "application/zip"],
-      ["mac/Zeke-1.2.0-mac.yml", "published.yml", "text/yaml; charset=utf-8"],
+      ["mac/Zeke-1.1.0-mac.yml", "live.yml", "text/yaml; charset=utf-8"],
     ]);
   });
 
-  it("refuses to upload as a version's copy a feed that is not exactly its own", () => {
-    expect(refusal(() => feedCopyUpload("1.2.0", feedOf("1.1.0"), "published.yml"))).toContain(
+  // The copy is named after the version the live feed names, so a live
+  // feed that lists another version's files would be saved as a copy no
+  // withdrawal could trust.
+  it("refuses to save a live feed whose files are not its version's own", () => {
+    const live = feedOf("1.1.0");
+    const mixed = { ...live, files: feedOf("1.0.0").files };
+    expect(refusal(() => outgoingFeedCopyUpload(mixed, "live.yml"))).toContain(
+      "is not the feed of version 1.1.0",
+    );
+  });
+
+  it("refuses to put in place as the feed a file that is not exactly that version's feed", () => {
+    expect(refusal(() => feedUpload("1.2.0", feedOf("1.1.0"), "published.yml"))).toContain(
       "is not the feed of version 1.2.0",
     );
   });
@@ -291,7 +335,7 @@ describe("binaryUploads, feedCopyUpload and feedUpload", () => {
 
   it("prints one line of four tab-separated fields per upload", () => {
     expect(uploadLines(uploads).split("\n")).toHaveLength(uploads.length);
-    expect(uploadLines([feedUpload("published.yml")])).toBe(
+    expect(uploadLines([feedUpload("1.2.0", feedOf("1.2.0"), "published.yml")])).toBe(
       `mac/latest-mac.yml\tpublished.yml\ttext/yaml; charset=utf-8\t${macUpdateFeedUrl}/latest-mac.yml`,
     );
   });

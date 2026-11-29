@@ -312,6 +312,7 @@ export {
   macUpdateFeedFile,
   macUpdateFeedUrl,
   macVersionFiles,
+  macVersionOfFile,
   releaseFileNamePrefix,
 } from "./desktopDownloads.ts";
 export {

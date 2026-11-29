@@ -1,16 +1,15 @@
-import type { UpdatesView } from "@zeke/shared";
-import { type MacChip, macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
-import { Context, Deferred, Duration, Effect, Layer, Ref, Result, Schema } from "effect";
+import type { UpdatesView, UpdateStatus } from "@zeke/shared";
+import { macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
+import { Context, Deferred, Duration, Effect, Layer, Ref, Result } from "effect";
 import path from "node:path";
 import { appId, installedAppName } from "../appIdentity.ts";
+import { Updater, UpdaterFailed } from "./updater.ts";
 import {
   type Announcement,
-  hasAnnouncedSize,
-  holdsOnlyTheApp,
   isAcceptable,
-  isAnnouncedApp,
+  isAnnouncedArchive,
   isNewerVersion,
-  machOChip,
+  isSameArchive,
 } from "./updateRules.ts";
 
 /**
@@ -24,7 +23,7 @@ import {
  * and then says it is ready. Nothing restarts by itself: only
  * an install, which the person starts from the window or the menu, asks
  * the feed once more (`reconfirm`) and, if it still announces that
- * version, hands the update to Squirrel.Mac (which checks it again) and
+ * archive, hands the update to Squirrel.Mac (which checks it again) and
  * quits.
  *
  * A periodic check starts only from `idle`. Check for Updates… also starts
@@ -32,8 +31,21 @@ import {
  * feed is asked whether it still announces it. A failed check or download
  * is quiet: it goes back to where it started, logs a fixed sentence and
  * waits for the next one. Every path that lets go of an update in hand
- * deletes its archive. What the person asked for (an install, or a check
- * from the menu) always tells them how it ended.
+ * deletes its archive, and a flow that dies deletes whatever archive the
+ * state holds (`forkGuarded`). What the person asked for (an install, or a
+ * check from the menu) always tells them how it ended.
+ *
+ * A failed install is the end of updating for this run: `stopped` checks,
+ * downloads and installs nothing more until Zeke is opened again. Squirrel.Mac
+ * may already have staged that update when it fails (it stages it, then
+ * relaunches; the relaunch can fail), and from then on electron-updater's
+ * `MacUpdater` and Electron's native updater both remember it was staged
+ * and never stage another this run: a later install would install that
+ * earlier update, not the one just confirmed. So only one install is ever
+ * attempted per run. A staged update still installs when Zeke quits
+ * (Squirrel.Mac's ShipIt waits for the app to end); it is the one the feed
+ * announced moments before the attempt and Squirrel.Mac's own checks
+ * accepted, and the app it installs looks for anything newer on start.
  *
  * A check or download that takes too long is interrupted, and the
  * `Updater` stops electron-updater's work with it, so nothing keeps
@@ -41,60 +53,6 @@ import {
  * limit: once handed over, the update installs or fails whenever
  * Squirrel.Mac says, and until then the app shows it restarting.
  */
-
-/** A step of updating failed. Nothing about why is kept: it is logged as a fixed sentence. */
-export class UpdaterFailed extends Schema.TaggedError<
-  UpdaterFailed,
-  { readonly brand: unique symbol }
->()("UpdaterFailed", {}) {}
-
-/** What a downloaded archive holds, as `unzip` reads it. */
-export interface ArchiveContents {
-  /** Every entry's name, folders ending with `/`. */
-  readonly entries: ReadonlyArray<string>;
-  /** The text of the app's `Info.plist` (`infoPlistEntry`). */
-  readonly infoPlist: string;
-  /** The app's main executable (`executableEntry`). */
-  readonly executable: Uint8Array;
-}
-
-/** A downloaded archive: the very file Squirrel.Mac is handed at `install`, and its size. */
-export interface DownloadedArchive {
-  readonly file: string;
-  readonly bytes: number;
-}
-
-/** electron-updater and the archive tools, behind the calls this service makes. */
-export class Updater extends Context.Service<
-  Updater,
-  {
-    /** The version running now. */
-    readonly runningVersion: string;
-    /** The chips whose app this run can start (`startableChips`). */
-    readonly startableChips: ReadonlyArray<MacChip>;
-    /**
-     * Asks the feed for the newest version: `undefined` when electron-updater
-     * found none newer, or there is no feed. It fails only when the feed
-     * could not be read. Interrupting it stops the request.
-     */
-    readonly check: Effect.Effect<Announcement | undefined, UpdaterFailed>;
-    /**
-     * Downloads the version `check` just found. Interrupting it stops the
-     * transfer, and returns once electron-updater has let go of it.
-     */
-    readonly download: Effect.Effect<DownloadedArchive, UpdaterFailed>;
-    /** Lists a downloaded archive and reads its app's `Info.plist` and main executable. */
-    readArchive(file: string): Effect.Effect<ArchiveContents, UpdaterFailed>;
-    /** Deletes a downloaded archive that was refused. */
-    discard(file: string): Effect.Effect<void>;
-    /**
-     * Hands the archive downloaded last to Squirrel.Mac and quits to install
-     * it. It never succeeds: on success the app quits; it fails when
-     * Squirrel.Mac refuses the update or cannot install it, however late.
-     */
-    readonly install: Effect.Effect<never, UpdaterFailed>;
-  }
->()("@zeke/desktop/Updater") {}
 
 /** Hears about every change, to pass it on to the window. */
 export class UpdatesListener extends Context.Service<
@@ -108,7 +66,8 @@ export type CheckAnswer =
   | { readonly kind: "downloading"; readonly version: string }
   | { readonly kind: "ready"; readonly version: string }
   | { readonly kind: "restarting"; readonly version: string }
-  | { readonly kind: "failed" };
+  | { readonly kind: "failed" }
+  | { readonly kind: "stopped" };
 
 /** Tells the person, from the menu, what they asked for came to. */
 export class UpdatePrompt extends Context.Service<
@@ -123,7 +82,7 @@ export class UpdatePrompt extends Context.Service<
 
 /** What people read when a restart to update did not happen. */
 export const notices = {
-  installFailed: "Zeke could not install the update. It will try again later.",
+  installFailed: "Zeke could not install the update. Quit Zeke and open it again to try once more.",
   notConfirmed: "Zeke could not confirm the update. Check your connection and try again.",
   withdrawn: "That update is no longer available. Zeke will look for a newer one.",
   newer: (version: string) =>
@@ -154,27 +113,30 @@ export const stepTimeouts = {
 const failAfter = (duration: Duration.Duration) =>
   Effect.timeoutOrElse({ duration, orElse: () => Effect.fail(new UpdaterFailed()) });
 
-/** A downloaded and checked update. */
+/** A downloaded update, and what the feed announced for it. */
 interface InHand {
-  readonly version: string;
+  readonly announcement: Announcement;
   /** The archive, which electron-updater hands Squirrel.Mac at `install`. */
   readonly file: string;
 }
 
 /**
  * Where updating is. A check's answer, which the menu may be waiting for,
- * is in `answer` until it is settled.
+ * is in `answer` until it is settled. Every state that holds a downloaded
+ * archive names it in `file`.
  *
+ * - `verifying`: downloaded, the archive being checked by rule 3.
  * - `confirming`: Check for Updates… while `ready`, asking the feed
  *   whether it still announces the update in hand.
  * - `restarting`: asking the feed the same before an install, then handed
  *   to Squirrel.Mac.
+ * - `stopped`: an install failed; nothing more this run.
  */
 type Progress =
-  | { readonly status: "idle" }
+  | { readonly status: "idle" | "stopped" }
   | { readonly status: "checking"; readonly answer: Deferred.Deferred<CheckAnswer> }
-  | { readonly status: "downloading"; readonly version: string }
-  | ({ readonly status: "ready" | "restarting" } & InHand)
+  | { readonly status: "downloading"; readonly announcement: Announcement }
+  | ({ readonly status: "verifying" | "ready" | "restarting" } & InHand)
   | ({ readonly status: "confirming"; readonly answer: Deferred.Deferred<CheckAnswer> } & InHand);
 
 interface UpdatesState {
@@ -192,19 +154,31 @@ type FeedAnswer =
 type Reconfirmation = { readonly kind: "confirmed" } | FeedAnswer;
 
 /**
- * The view of `progress`, for the working service and the inert one alike.
- * The window shows `confirming` as `checking`: there is nothing to restart
- * into until the feed has answered.
+ * The status the window sees. It shows `confirming` as `checking`: there
+ * is nothing to restart into until the feed has answered; and `verifying`
+ * as `downloading`: the update is not ready yet.
  */
+const statusOf = ({ status }: Progress | { readonly status: "unavailable" }): UpdateStatus => {
+  switch (status) {
+    case "confirming":
+      return "checking";
+    case "verifying":
+      return "downloading";
+    default:
+      return status;
+  }
+};
+
+/** The view of `progress`, for the working service and the inert one alike. */
 const viewOf = (
   runningVersion: string,
   progress: Progress | { readonly status: "unavailable" },
   notice: string | null,
 ): UpdatesView => ({
   _tag: "UpdatesView",
-  status: progress.status === "confirming" ? "checking" : progress.status,
+  status: statusOf(progress),
   runningVersion,
-  newVersion: "version" in progress ? progress.version : null,
+  newVersion: "announcement" in progress ? progress.announcement.version : null,
   notice,
 });
 
@@ -231,13 +205,13 @@ const noticeInstead = (
     return notices.withdrawn;
   }
   const { version } = found.announcement;
-  return isNewerVersion(version, inHand.version)
+  return isNewerVersion(version, inHand.announcement.version)
     ? notices.newer(version)
     : notices.replaced(version);
 };
 
 /** The update in hand of a state that holds one, without the state's other fields. */
-const inHandOf = ({ version, file }: InHand): InHand => ({ version, file });
+const inHandOf = ({ announcement, file }: InHand): InHand => ({ announcement, file });
 
 /** The state of a check from `idle` whose answer arrives in `answer`. */
 const checking = (answer: Deferred.Deferred<CheckAnswer>): UpdatesState => ({
@@ -294,27 +268,15 @@ const makeUpdates = Effect.gen(function* () {
     return { kind: "version", announcement } as const;
   });
 
-  /** Asks the feed whether it still announces exactly the update in hand. */
+  /** Asks the feed whether it still announces exactly the archive in hand (rule 4). */
   const reconfirm = (inHand: InHand): Effect.Effect<Reconfirmation> =>
     askFeed.pipe(
       Effect.map((found) =>
-        found.kind === "version" && found.announcement.version === inHand.version
+        found.kind === "version" &&
+        isSameArchive(inHand.announcement, found.announcement, path.basename(inHand.file))
           ? { kind: "confirmed" as const }
           : found,
       ),
-    );
-
-  /** Whether `downloaded` is the app `announcement` names, by `updateRules.ts`. */
-  const isAnnouncedArchive = (downloaded: DownloadedArchive, announcement: Announcement) =>
-    updater.readArchive(downloaded.file).pipe(
-      Effect.map(
-        ({ entries, infoPlist, executable }) =>
-          hasAnnouncedSize(announcement, path.basename(downloaded.file), downloaded.bytes) &&
-          holdsOnlyTheApp(entries, installedAppName) &&
-          isAnnouncedApp(infoPlist, announcement.version, appId) &&
-          updater.startableChips.some((chip) => chip === machOChip(executable)),
-      ),
-      Effect.orElseSucceed(() => false),
     );
 
   /**
@@ -323,8 +285,7 @@ const makeUpdates = Effect.gen(function* () {
    */
   const getVersion = (announcement: Announcement, notice: string | null) =>
     Effect.gen(function* () {
-      const { version } = announcement;
-      yield* setProgress({ status: "downloading", version }, notice);
+      yield* setProgress({ status: "downloading", announcement }, notice);
       const downloaded = yield* Effect.result(
         updater.download.pipe(failAfter(stepTimeouts.download)),
       );
@@ -332,13 +293,24 @@ const makeUpdates = Effect.gen(function* () {
         yield* Effect.logWarning("Downloading an update failed.");
         return yield* setProgress({ status: "idle" });
       }
-      const { file } = downloaded.success;
-      if (!(yield* isAnnouncedArchive(downloaded.success, announcement))) {
+      const { file, bytes } = downloaded.success;
+      yield* setProgress({ status: "verifying", announcement, file }, notice);
+      const accepted = yield* updater.readArchive(file).pipe(
+        Effect.map((contents) =>
+          isAnnouncedArchive(
+            announcement,
+            { fileName: path.basename(file), bytes, contents },
+            { appName: installedAppName, appId, startableChips: updater.startableChips },
+          ),
+        ),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!accepted) {
         yield* updater.discard(file);
         yield* Effect.logWarning("A downloaded update was not the app it announced.");
         return yield* setProgress({ status: "idle" });
       }
-      return yield* setProgress({ status: "ready", version, file });
+      return yield* setProgress({ status: "ready", announcement, file });
     });
 
   /** Follows what the feed says: a version to download, or nothing to do. */
@@ -372,14 +344,14 @@ const makeUpdates = Effect.gen(function* () {
       const found = yield* reconfirm(inHand);
       switch (found.kind) {
         case "confirmed":
+          yield* setProgress({ status: "ready", ...inHand });
+          return yield* Deferred.succeed(answer, {
+            kind: "ready",
+            version: inHand.announcement.version,
+          });
         case "unreachable":
           yield* setProgress({ status: "ready", ...inHand });
-          return yield* Deferred.succeed(
-            answer,
-            found.kind === "confirmed"
-              ? { kind: "ready", version: inHand.version }
-              : { kind: "failed" },
-          );
+          return yield* Deferred.succeed(answer, { kind: "failed" });
         case "none":
         case "version":
           yield* Deferred.succeed(answer, answerFor(found, updater.runningVersion));
@@ -392,6 +364,7 @@ const makeUpdates = Effect.gen(function* () {
    * An install: hands the update in hand to Squirrel.Mac if the feed still
    * announces it. Whenever the app does not quit, `notRestarted` gets the
    * sentence that says why; on success the app quits during the hand-over.
+   * A failure ends updating for this run (see the top of this file).
    */
   const install = (inHand: InHand, notRestarted: Deferred.Deferred<string>) =>
     Effect.gen(function* () {
@@ -402,7 +375,7 @@ const makeUpdates = Effect.gen(function* () {
           yield* Effect.exit(updater.install);
           yield* Effect.logWarning("Installing an update failed.");
           yield* updater.discard(inHand.file);
-          yield* setProgress({ status: "idle" }, notices.installFailed);
+          yield* setProgress({ status: "stopped" }, notices.installFailed);
           return yield* Deferred.succeed(notRestarted, notices.installFailed);
         }
         case "unreachable":
@@ -419,22 +392,32 @@ const makeUpdates = Effect.gen(function* () {
     });
 
   /**
-   * Runs `flow` in the background. Should it die, nothing stays stuck: the
-   * update in hand, if any, is let go of, the state goes back to `idle`,
-   * and whoever waits hears `settle`. Interruption (the app quitting) is
-   * not caught: that is how a successful install ends.
+   * After a flow died: deletes the archive the state holds, if any, and
+   * goes back to `idle`; or to `stopped` once the install may have reached
+   * Squirrel.Mac (`restarting`), since nothing can tell whether it did.
    */
-  const forkGuarded = (
-    flow: Effect.Effect<unknown>,
-    inHand: InHand | undefined,
-    settle: Effect.Effect<unknown>,
-  ) =>
+  const recoverFromDefect = Effect.gen(function* () {
+    const { progress } = yield* Ref.get(state);
+    if ("file" in progress) {
+      yield* updater.discard(progress.file);
+    }
+    return yield* progress.status === "restarting" || progress.status === "stopped"
+      ? setProgress({ status: "stopped" }, notices.installFailed)
+      : setProgress({ status: "idle" });
+  });
+
+  /**
+   * Runs `flow` in the background. Should it die, nothing stays stuck
+   * (`recoverFromDefect`), and whoever waits hears `settle`. Interruption
+   * (the app quitting) is not caught: that is how a successful install
+   * ends. Only one flow runs at a time, so the state is the dying flow's.
+   */
+  const forkGuarded = (flow: Effect.Effect<unknown>, settle: Effect.Effect<unknown>) =>
     Effect.forkIn(
       flow.pipe(
         Effect.catchDefect(() =>
           Effect.logWarning("Updating stopped unexpectedly.").pipe(
-            Effect.andThen(inHand === undefined ? Effect.void : updater.discard(inHand.file)),
-            Effect.andThen(setProgress({ status: "idle" })),
+            Effect.andThen(recoverFromDefect),
             Effect.andThen(settle),
           ),
         ),
@@ -444,7 +427,7 @@ const makeUpdates = Effect.gen(function* () {
 
   /** Starts a check from `idle`; the periodic checks start only this. */
   const startCheck = (answer: Deferred.Deferred<CheckAnswer>) =>
-    publish.pipe(Effect.andThen(forkGuarded(runCheck(answer), undefined, failed(answer))));
+    publish.pipe(Effect.andThen(forkGuarded(runCheck(answer), failed(answer))));
 
   const periodicCheck = Effect.gen(function* () {
     const answer = yield* Deferred.make<CheckAnswer>();
@@ -458,8 +441,8 @@ const makeUpdates = Effect.gen(function* () {
 
   /**
    * Check for Updates…: starts a check from `idle`, confirms the update in
-   * hand from `ready`, or answers from what is under way. Returns where the
-   * answer arrives.
+   * hand from `ready`, or answers from what is under way (or, `stopped`,
+   * that nothing more happens this run). Returns where the answer arrives.
    */
   const beginMenuCheck = Effect.gen(function* () {
     const answer = yield* Deferred.make<CheckAnswer>();
@@ -477,11 +460,24 @@ const makeUpdates = Effect.gen(function* () {
         case "confirming":
           return [{ kind: "wait", answer: progress.answer }, current];
         case "downloading":
-        case "restarting":
+        case "verifying":
           return [
-            { kind: "known", answer: { kind: progress.status, version: progress.version } },
+            {
+              kind: "known",
+              answer: { kind: "downloading", version: progress.announcement.version },
+            },
             current,
           ];
+        case "restarting":
+          return [
+            {
+              kind: "known",
+              answer: { kind: "restarting", version: progress.announcement.version },
+            },
+            current,
+          ];
+        case "stopped":
+          return [{ kind: "known", answer: { kind: "stopped" } }, current];
       }
       return progress satisfies never;
     });
@@ -491,7 +487,7 @@ const makeUpdates = Effect.gen(function* () {
         return answer;
       case "recheck":
         yield* publish;
-        yield* forkGuarded(recheck(start.inHand, answer), start.inHand, failed(answer));
+        yield* forkGuarded(recheck(start.inHand, answer), failed(answer));
         return answer;
       case "wait":
         return start.answer;
@@ -526,7 +522,6 @@ const makeUpdates = Effect.gen(function* () {
     yield* publish;
     yield* forkGuarded(
       install(inHand, notRestarted),
-      inHand,
       Deferred.succeed(notRestarted, notices.installFailed),
     );
     return notRestarted;

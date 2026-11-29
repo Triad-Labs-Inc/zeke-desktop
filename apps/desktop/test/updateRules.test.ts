@@ -8,15 +8,17 @@ import {
   holdsOnlyTheApp,
   isAcceptable,
   isAnnouncedApp,
+  isAnnouncedArchive,
   isFeedFile,
   isFeedRequest,
   isNewerVersion,
+  isSameArchive,
   machOChip,
   readAnnouncement,
   startableChips,
   updatesItself,
 } from "../src/main/updates/updateRules.ts";
-import { machOHeaders, newerRelease } from "./updatesFakes.ts";
+import { archiveBytes, archiveOf, machOHeaders, newerRelease, releaseOf } from "./updatesFakes.ts";
 
 describe("isNewerVersion", () => {
   it("accepts only a strictly newer version", () => {
@@ -134,14 +136,15 @@ describe("readAnnouncement", () => {
           { url: "Zeke-0.2.0-x64-mac.zip", sha512: "y" },
         ],
         path: "Zeke-0.2.0-arm64-mac.zip",
+        sha512: "z",
         releaseDate: "2026-11-29",
       }),
     ).toEqual({
       version: "0.2.0",
       files: [
-        { url: "Zeke-0.2.0-arm64-mac.zip", size: 1 },
-        { url: "Zeke-0.2.0-x64-mac.zip", size: undefined },
-        { url: "Zeke-0.2.0-arm64-mac.zip", size: undefined },
+        { url: "Zeke-0.2.0-arm64-mac.zip", sha512: "x", size: 1 },
+        { url: "Zeke-0.2.0-x64-mac.zip", sha512: "y", size: undefined },
+        { url: "Zeke-0.2.0-arm64-mac.zip", sha512: "z", size: undefined },
       ],
     });
   });
@@ -175,9 +178,73 @@ describe("hasAnnouncedSize", () => {
   it("accepts any size for a file named without one, written in any form the feed allows", () => {
     const announcement = {
       version: "0.2.0",
-      files: [{ url: `${macUpdateFeedUrl}/Zeke-0.2.0-arm64-mac.zip`, size: undefined }],
+      files: [
+        {
+          url: `${macUpdateFeedUrl}/Zeke-0.2.0-arm64-mac.zip`,
+          sha512: undefined,
+          size: undefined,
+        },
+      ],
     };
     expect(hasAnnouncedSize(announcement, "Zeke-0.2.0-arm64-mac.zip", 5)).toBe(true);
+  });
+});
+
+describe("isSameArchive", () => {
+  const fileName = "Zeke-0.2.0-arm64-mac.zip";
+
+  it("confirms the same version naming the same file, hash and size", () => {
+    expect(isSameArchive(newerRelease, releaseOf("0.2.0"), fileName)).toBe(true);
+  });
+
+  it("refuses another version, other bytes under the same name, or the file gone", () => {
+    const withArm64 = (change: object) => ({
+      ...newerRelease,
+      files: newerRelease.files.map((file) =>
+        file.url === fileName ? { ...file, ...change } : file,
+      ),
+    });
+    expect(isSameArchive(newerRelease, releaseOf("0.3.0"), fileName)).toBe(false);
+    expect(isSameArchive(newerRelease, withArm64({ sha512: "other" }), fileName)).toBe(false);
+    expect(isSameArchive(newerRelease, withArm64({ size: 1 }), fileName)).toBe(false);
+    expect(isSameArchive(newerRelease, withArm64({ url: "Other.zip" }), fileName)).toBe(false);
+  });
+
+  it("refuses a file named twice, or without a hash", () => {
+    const twice = { ...newerRelease, files: [...newerRelease.files, newerRelease.files[0]!] };
+    expect(isSameArchive(newerRelease, twice, fileName)).toBe(false);
+    const noHash = {
+      ...newerRelease,
+      files: newerRelease.files.map((file) => ({ ...file, sha512: undefined })),
+    };
+    expect(isSameArchive(noHash, noHash, fileName)).toBe(false);
+  });
+});
+
+describe("isAnnouncedArchive", () => {
+  const app = { appName: "Zeke", appId, startableChips: ["arm64"] as const };
+  const archive = {
+    fileName: "Zeke-0.2.0-arm64-mac.zip",
+    bytes: archiveBytes,
+    contents: archiveOf("0.2.0"),
+  };
+
+  it("accepts the announced app, at its size, for a chip this run starts", () => {
+    expect(isAnnouncedArchive(newerRelease, archive, app)).toBe(true);
+  });
+
+  it("refuses when any one part fails", () => {
+    for (const [changed, run] of [
+      [{ ...archive, bytes: 1 }, app],
+      [{ ...archive, fileName: "Other.zip" }, app],
+      [{ ...archive, contents: archiveOf("0.2.0", ["Zeke.app/../evil"]) }, app],
+      [{ ...archive, contents: archiveOf("0.1.0") }, app],
+      [{ ...archive, contents: archiveOf("0.2.0", [], machOHeaders.x64) }, app],
+      [archive, { ...app, appId: "com.example.other" }],
+      [archive, { ...app, startableChips: ["x64"] as const }],
+    ] as const) {
+      expect(isAnnouncedArchive(newerRelease, changed, run)).toBe(false);
+    }
   });
 });
 
@@ -195,7 +262,10 @@ describe("isAcceptable", () => {
       isAcceptable(
         {
           ...announcement,
-          files: [...announcement.files, { url: "https://evil.example/x.zip", size: undefined }],
+          files: [
+            ...announcement.files,
+            { url: "https://evil.example/x.zip", sha512: undefined, size: undefined },
+          ],
         },
         "0.1.0",
         macUpdateFeedUrl,

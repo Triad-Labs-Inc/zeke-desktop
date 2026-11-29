@@ -62,6 +62,16 @@ get_object() {
   r2 get-object --bucket "$RELEASES_BUCKET" --key "$key" "$file" >/dev/null
 }
 
+# Writes the keys under a prefix to a file, as a JSON array (`null` when
+# there are none). The AWS CLI asks for every page of the listing by
+# itself (it follows the continuation token unless given --no-paginate)
+# and applies --query to all of them together.
+list_keys() {
+  local prefix="$1" file="$2"
+  r2 list-objects-v2 --bucket "$RELEASES_BUCKET" --prefix "$prefix" \
+    --query 'Contents[].Key' --output json >"$file"
+}
+
 # Fails unless the public address serves exactly the local file.
 check_public_copy() {
   local url="$1" file="$2"
@@ -76,11 +86,10 @@ check_public_copy() {
 }
 
 # Uploads files of a version, each only if absent, from the lines
-# `release-feed.ts binary-uploads` or `feed-copy-upload` printed (key,
-# file, content type, public address, tab-separated), stopping at the first
-# failure; then reads every one back from the public address. Nothing
-# installed apps read changes here: the feed is replaced afterwards, by
-# replace_feed.
+# `release-feed.ts binary-uploads` printed (key, file, content type, public
+# address, tab-separated), stopping at the first failure; then reads every
+# one back from the public address. Nothing installed apps read changes
+# here: the feed is replaced afterwards, by replace_feed.
 upload_new_files() {
   local uploads="$1"
   local key file content_type public_url
@@ -93,10 +102,32 @@ upload_new_files() {
   done 3<<<"$uploads"
 }
 
+# Saves the feed that is live now as its version's copy, from the one line
+# `release-feed.ts outgoing-feed` printed, only if absent, then reads it
+# back from the public address. A copy already there is fine when it holds
+# the same bytes: a run that stopped after saving it, or a version live
+# again after a withdrawal, saved it from this same feed. Any other copy
+# stops the release before the feed changes.
+save_outgoing_feed() {
+  local key file content_type public_url
+  IFS=$'\t' read -r key file content_type public_url <<<"$1"
+  if ! put_object new "$key" "$file" "$content_type"; then
+    local existing
+    existing="$(mktemp)"
+    get_object "$key" "$existing"
+    if [ "$(sha256_of "$existing")" != "$(sha256_of "$file")" ]; then
+      echo "::error::$key could not be written, and the bucket's copy is not the live feed, so the feed is not replaced."
+      exit 1
+    fi
+    echo "ok: $key already holds the live feed"
+  fi
+  check_public_copy "$public_url" "$file"
+}
+
 # Replaces the feed every installed app reads, from the one line
 # `release-feed.ts feed-upload` printed, then reads it back from the
 # public address: the same bytes are the feed of the intended version,
-# since the caller checked that file's version.
+# since `feed-upload` checked that file's version.
 replace_feed() {
   local key file content_type public_url
   IFS=$'\t' read -r key file content_type public_url <<<"$1"

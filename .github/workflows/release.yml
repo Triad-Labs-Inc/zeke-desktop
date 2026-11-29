@@ -7,23 +7,20 @@
 #
 # What it does: the `check` job, with no secrets, refuses a tag that does
 # not match package.json, a version that is not plain X.Y.Z or not higher
-# than the published one, a version whose files were ever published, and a
-# commit that is not on main (scripts/release-check.ts). The `release` job
-# then builds both apps signed with the Developer ID certificate, notarised
-# and stapled; checks every signature, notarisation ticket and the app
-# inside each update archive, and notarises the DMGs
-# (scripts/release-verify.sh); starts the arm64 app; and uploads to the R2
-# bucket (scripts/release-upload.sh, whose header gives the order): the
-# DMGs and update archives first, each read back from the public address,
-# then, after checking again that the version is higher than the one the
-# public feed names, the version's copy of the feed and the feed every
-# installed app reads. That second check stops a re-run of an old run from
-# moving the feed back after a newer release; only the Withdraw release
-# workflow may, and only to a version whose copy exists, so one that
-# reached its last step. A run that fails before the feed is replaced
-# changes nothing for installed apps. If it uploaded none of the version's files,
-# the same tag can run again; once any was uploaded, the version number is
-# spent (release-check.ts refuses it) and the next try needs a new one.
+# than the published one, a version whose files the public address serves,
+# and a commit that is not on main (scripts/release-check.ts). It cannot
+# list the bucket, so the authoritative check, that the version is higher
+# than every version that ever had a file in the bucket (a withdrawn one
+# too), runs in the `release` job, before anything is uploaded. The
+# `release` job builds both apps signed with the Developer ID certificate,
+# notarised and stapled; checks every signature, notarisation ticket and
+# the app inside each update archive, and notarises the DMGs
+# (scripts/release-verify.sh); starts the arm64 app; and uploads
+# (scripts/release-upload.sh, whose header gives the order and why). A run
+# that fails before the feed is replaced changes nothing for installed
+# apps. If it uploaded none of the version's files, the same tag can run
+# again; once any was uploaded, the version number is spent and the next
+# try needs a new one.
 #
 # Who can publish: whoever can push a `v*` tag. A tag push runs this file
 # AS IT IS AT THE TAGGED COMMIT, and its `release` job gets every secret of

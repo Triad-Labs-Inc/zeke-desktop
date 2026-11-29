@@ -1,8 +1,8 @@
 import { Effect } from "effect";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { type ArchiveContents, UpdaterFailed } from "./Updates.ts";
-import { executableEntry, infoPlistEntry } from "./updateRules.ts";
+import { UpdaterFailed } from "./updater.ts";
+import { type ArchiveContents, executableEntry, infoPlistEntry } from "./updateRules.ts";
 
 const run = promisify(execFile);
 

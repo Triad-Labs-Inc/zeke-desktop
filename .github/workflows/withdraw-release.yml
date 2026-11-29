@@ -1,11 +1,8 @@
-# Withdraws the newest Mac release: puts an earlier published version's copy
-# of the feed (`Zeke-<version>-mac.yml`, uploaded only by a release that
-# reached its last step) back as the feed every installed app reads, then
-# reads it back from the public address (scripts/release-withdraw.sh).
-# Started by hand only, from main, with the version to go back to; it
-# refuses a version that is not lower than the published one, and one
-# whose update archives the public address does not serve with the
-# SHA-512 and size the copy states.
+# Withdraws the newest Mac release: puts an earlier version's copy of the
+# feed back as the feed every installed app reads
+# (scripts/release-withdraw.sh, whose header says which versions have a
+# copy and what it refuses). Started by hand only, from main, with the
+# version to go back to.
 #
 # What it does and does not do:
 #
@@ -15,7 +12,8 @@
 #   never installs an older version. They move on only when a higher
 #   version is released.
 # - Nothing is deleted: the withdrawn version's files stay in the bucket
-#   for ever, so its version number can never be released again.
+#   for ever, so the fix must be a version higher than the withdrawn one,
+#   which the release workflow enforces.
 #
 # It uses the `release` environment for the bucket's write key. See
 # docs/operations/releases.md.

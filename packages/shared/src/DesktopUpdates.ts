@@ -16,6 +16,8 @@ import { Schema } from "effect";
  *   until the person restarts to update.
  * - `restarting`: the person asked; Zeke is confirming the update with the
  *   feed, then handing it to macOS, and will quit.
+ * - `stopped`: installing failed; nothing more is checked or installed until
+ *   Zeke is quit and opened again.
  */
 export const UpdateStatus = Schema.Literals([
   "unavailable",
@@ -24,6 +26,7 @@ export const UpdateStatus = Schema.Literals([
   "downloading",
   "ready",
   "restarting",
+  "stopped",
 ]);
 
 export type UpdateStatus = typeof UpdateStatus.Type;

@@ -143,6 +143,7 @@ A pnpm workspace run by Turborepo.
   the bundle id and the installed app's name; and `appMenu.ts`, the
   installed app's menu. `src/main/updates` updates the installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
+  `updater.ts`, what the steps ask of electron-updater;
   `electronServices.ts`, electron-updater and the dialogs). See "Sign-in in the
   desktop app", "Workspaces in the desktop app", "Members and invites in
   the desktop app", "Channels in the desktop app", "Messages in the
@@ -250,9 +251,10 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
   `--channels`, `--huge`). Not in CI; run it after changing a cache
   statement.
 - `pnpm --filter @zeke/desktop dist`: on a Mac, build the DMGs and the
-  update zips, one per chip, and the feed `latest-mac.yml`, in
-  `apps/desktop/dist/` (`dist:dir`: the apps and the zips). Signed ad hoc
-  unless `CSC_LINK` or `CSC_NAME` names a Developer ID certificate. Not
+  update zips, one per chip, in `apps/desktop/dist/` (`dist:dir`: the
+  apps only). Signed ad hoc, with no feed and no update address, unless
+  `CSC_LINK` or `CSC_NAME` names a Developer ID certificate: only such a
+  release build has those. Not
   run on every push; the Packaged app workflow runs it when started by
   hand, and the Release workflow signs with it. See
   `docs/operations/packaged-app.md`.
@@ -1295,8 +1297,8 @@ The traps:
   and requests only under the feed address, an archive of the announced
   size holding exactly Zeke of the announced version and bundle id with no
   two entries that collide on a case-insensitive disk and a main
-  executable for a chip this Mac can start, and still announced at
-  Restart), and
+  executable for a chip this Mac can start, and the same archive still
+  announced at Restart), and
   then by Squirrel.Mac's signature and downgrade checks
   (`ElectronSquirrelPreventDowngrades` in `electron-builder.ts`). Keep
   every one: the bucket is not trusted.
@@ -1304,6 +1306,10 @@ The traps:
   never turn on `autoDownload` or `autoInstallOnAppQuit`: nothing downloads
   or installs unless `Updates.ts` asks, and nothing restarts unless the
   person asks.
+- Hand Squirrel.Mac at most one update per run: once it has staged one,
+  `MacUpdater` and Electron's native updater install that one at any
+  later install, so a failed install stops updating until Zeke is opened
+  again (`stopped` in `Updates.ts`).
 - `updates/electronServices.ts` is the only file that imports
   `electron-updater`. The window gets the `UpdatesView` and one action,
   `installUpdate`, with no argument: no address, path or file crosses IPC.

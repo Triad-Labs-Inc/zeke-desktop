@@ -22,6 +22,8 @@ import {
   macUpdateFeedFile,
   macUpdateFeedUrl,
   macVersionFiles,
+  macVersionOfFile,
+  releaseFileNamePrefix,
 } from "@zeke/shared/desktopDownloads";
 import { productionServerOrigin } from "@zeke/shared/serverOrigins";
 import { Option, Schema } from "effect";
@@ -65,6 +67,41 @@ export const checkHigherThanPublished = (version: string, published: string | un
   }
 };
 
+/** The bucket's folder of the Mac files, which the key of each starts with. */
+const macBucketFolder = macBucketKeyOf("");
+
+/** The prefix of the bucket's keys of every version's files, which a release lists. */
+export const versionedKeyPrefix = macBucketKeyOf(releaseFileNamePrefix);
+
+/**
+ * Refuses a version that is not strictly higher than every version with a
+ * file among `keys`, the bucket's keys under {@link versionedKeyPrefix}. A
+ * version has files there once it was released, partly uploaded, or
+ * released and then withdrawn, and the bucket's lock keeps them for ever.
+ * A Mac that installed a withdrawn version takes only a higher one, so a
+ * fix must be higher than it, not merely higher than the version the feed
+ * names. A key that is not a catalogue name ({@link macVersionOfFile}) is
+ * ignored: the server serves no such file, so no app installed from it,
+ * and the lock would keep it refusing every release for ever.
+ */
+export const checkHigherThanBucket = (version: string, keys: ReadonlyArray<string>) => {
+  const versions = keys.flatMap((key) => {
+    const fileVersion = key.startsWith(macBucketFolder)
+      ? macVersionOfFile(key.slice(macBucketFolder.length))
+      : undefined;
+    return fileVersion === undefined ? [] : [fileVersion];
+  });
+  const highest = versions.reduce<string | undefined>(
+    (found, candidate) => (found === undefined || semver.gt(candidate, found) ? candidate : found),
+    undefined,
+  );
+  if (highest !== undefined && !semver.gt(version, highest)) {
+    throw new ReleaseRefused(
+      `Version ${version} is not higher than ${highest}, which has files in the releases bucket: it was released (perhaps then withdrawn) or partly uploaded, and a Mac that installed it takes only a higher version. Raise the version in apps/desktop/package.json above ${highest}.`,
+    );
+  }
+};
+
 /** The public address of a published file: the server serves the bucket's `mac/` folder there. */
 export const publicUrlOf = (name: string) => `${macUpdateFeedUrl}/${name}`;
 
@@ -79,18 +116,18 @@ export const publicFeedUrl = publicUrlOf(macUpdateFeedFile);
 export const publicDownloadPageUrl = `${productionServerOrigin}${downloadPagePath}`;
 
 /**
- * The version the public feed names, from what the server answered, or
- * `undefined` when nothing is published yet. A missing feed means that only
- * where the download page answers 200 (`downloadPageStatus`, asked only
- * when the feed answered 404): a deployment without the download routes,
- * or another stage, answers 404 to both.
+ * The feed installed apps are served now, from what the server answered,
+ * or `undefined` when nothing is published yet. A missing feed means that
+ * only where the download page answers 200 (`downloadPageStatus`, asked
+ * only when the feed answered 404): a deployment without the download
+ * routes, or another stage, answers 404 to both.
  */
-export const publishedVersionFrom = (
+export const publishedFeedFrom = (
   feed: { readonly status: number; readonly text: string },
   downloadPageStatus: number | undefined,
-): string | undefined => {
+): UpdateFeed | undefined => {
   if (feed.status === 200) {
-    return readFeed(feed.text, publicFeedUrl).version;
+    return readFeed(feed.text, publicFeedUrl);
   }
   if (feed.status !== 404) {
     throw new ReleaseRefused(
@@ -297,23 +334,32 @@ const uploadOf = ({ name, kind }: MacFile, file: string): Upload => ({
   publicUrl: publicUrlOf(name),
 });
 
-/** The upload that puts `feedFile` in place as the feed every installed app reads. */
-export const feedUpload = (feedFile: string): Upload =>
-  uploadOf({ name: macUpdateFeedFile, kind: "feed" }, feedFile);
+/**
+ * The upload that puts `feedFile`, read as `feed`, in place as the feed
+ * every installed app reads, after checking that it is exactly version
+ * `version`'s feed: the release's own, or the copy a withdrawal puts back.
+ */
+export const feedUpload = (version: string, feed: UpdateFeed, feedFile: string): Upload => {
+  checkFeedOfVersion(feed, version, feedFile);
+  return uploadOf({ name: macUpdateFeedFile, kind: "feed" }, feedFile);
+};
 
 /** The DMGs and update archives of version `version` a release uploads from `distFolder`, each only if absent. */
 export const binaryUploads = (version: string, distFolder: string): ReadonlyArray<Upload> =>
   releaseBinaries(version, distFolder).map((binary) => uploadOf(binary, binary.file));
 
 /**
- * The upload of version `version`'s copy of the feed, `feed` read from
- * `feedFile`, written only if absent. A withdrawal can put a copy back, so
- * a release uploads it only once its binaries are read back from the
- * public address, right before it replaces the feed (`release-upload.sh`).
+ * The upload that saves `live`, the feed installed apps are served right
+ * before a release replaces it, read from `liveFile`, as its version's
+ * copy, written only if absent. Only a release saves a copy, and only of
+ * the feed it replaces, so a copy of a version exists exactly when that
+ * version was live and a later release replaced it: the versions a
+ * withdrawal may go back to. Refuses a live feed that is not exactly its
+ * version's own.
  */
-export const feedCopyUpload = (version: string, feed: UpdateFeed, feedFile: string): Upload => {
-  checkFeedOfVersion(feed, version, feedFile);
-  return uploadOf({ name: macReleaseFiles.feedCopy(version), kind: "feedCopy" }, feedFile);
+export const outgoingFeedCopyUpload = (live: UpdateFeed, liveFile: string): Upload => {
+  checkFeedOfVersion(live, live.version, publicFeedUrl);
+  return uploadOf({ name: macReleaseFiles.feedCopy(live.version), kind: "feedCopy" }, liveFile);
 };
 
 /** The bucket's key of version `version`'s copy of the feed, which a withdrawal puts back. */
@@ -324,10 +370,11 @@ export const feedCopyKeyOf = (version: string) => {
 
 /**
  * Refuses a withdrawal to version `version`, whose copy of the feed the
- * bucket holds as `copy`, unless the copy is exactly that version's feed
- * and the version is lower than the one the public feed names now
- * (`current`): a withdrawal goes back, and putting a higher version's feed
- * back would offer a release that was withdrawn. The withdrawal then
+ * bucket holds as `copy` (saved when a later release replaced it, see
+ * {@link outgoingFeedCopyUpload}), unless the copy is exactly that
+ * version's feed and the version is lower than the one the public feed
+ * names now (`current`): a withdrawal goes back, and putting a higher
+ * version's feed back would offer a release that was withdrawn. The withdrawal then
  * checks that the public address serves each archive the copy names
  * ({@link checkServedAsListed}) before it puts the copy back.
  */

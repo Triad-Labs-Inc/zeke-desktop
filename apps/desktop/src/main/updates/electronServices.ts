@@ -9,16 +9,9 @@ import { IpcChannel } from "../../ipc.ts";
 import { installedAppName } from "../appIdentity.ts";
 import { sendToAppWindows } from "../appWindows.ts";
 import { readArchive } from "./updateArchive.ts";
+import { type DownloadedArchive, Updater, UpdaterFailed } from "./updater.ts";
 import { isFeedRequest, readAnnouncement, startableChips, updatesItself } from "./updateRules.ts";
-import {
-  type CheckAnswer,
-  type DownloadedArchive,
-  Updater,
-  UpdaterFailed,
-  UpdatePrompt,
-  Updates,
-  UpdatesListener,
-} from "./Updates.ts";
+import { type CheckAnswer, UpdatePrompt, Updates, UpdatesListener } from "./Updates.ts";
 import { encodeUpdatesView, makeUpdatesIpcHandlers } from "./updatesIpc.ts";
 
 /**
@@ -129,7 +122,7 @@ const electronUpdater = Layer.effect(
       // the session's connections, and waits for electron-updater to let go
       // of the download (it clears its `downloadPromise` when the promise
       // settles, which the cancellation makes prompt), so no new download
-      // starts beside the old one.
+      // starts beside the old one; an archive that finished anyway is deleted.
       download: Effect.callback<DownloadedArchive, UpdaterFailed>((resume) => {
         const cancellation = new CancellationToken();
         const downloading = (async () => {
@@ -146,14 +139,23 @@ const electronUpdater = Layer.effect(
         return Effect.promise(async () => {
           cancellation.cancel();
           await closeConnections();
-          await downloading.catch(() => {});
+          // The download may have finished as it was stopped (electron-updater
+          // no longer checks the token once the file has its name): nobody
+          // holds that archive now, so it goes.
+          const finished = await downloading.catch(() => undefined);
+          if (finished !== undefined) {
+            await rm(finished.file, { force: true }).catch(() => {});
+          }
         });
       }),
       readArchive: (file) => readArchive(file, installedAppName),
       discard: (file) => attempt(() => rm(file, { force: true })).pipe(Effect.ignore),
       // Squirrel.Mac's refusal (a signature that does not satisfy the
       // running app's requirement, or a lower version) arrives as the
-      // updater's `error`.
+      // updater's `error`. Once Squirrel.Mac has staged an update, neither
+      // `MacUpdater` (`squirrelDownloadedUpdate`) nor Electron's native
+      // updater forgets it this run, so a second call would install that
+      // update whatever was downloaded since: `Updates.ts` calls this once.
       install: Effect.callback<never, UpdaterFailed>((resume) => {
         const failed = () => resume(Effect.fail(new UpdaterFailed()));
         updater.once("error", failed);
@@ -213,6 +215,12 @@ const messageBoxFor = (answer: CheckAnswer): MessageBoxOptions => {
         type: "warning",
         message: "Zeke could not check for updates.",
         detail: "Check your connection and try again.",
+      };
+    case "stopped":
+      return {
+        type: "warning",
+        message: "Zeke could not install the update.",
+        detail: "Quit Zeke and open it again to try once more.",
       };
   }
   // A new kind of answer fails to compile here until it has a box above.

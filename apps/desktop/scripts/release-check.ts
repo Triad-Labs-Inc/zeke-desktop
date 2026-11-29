@@ -20,7 +20,9 @@
  *   number is never used twice.
  *
  * Anything it cannot check (a network failure, an unexpected answer, a
- * feed it cannot read) fails the job as well. The rules are in
+ * feed it cannot read) fails the job as well. It sees only the public
+ * address; the release job lists the bucket itself before it uploads
+ * anything (`release-upload.sh`), the check that counts. The rules are in
  * `release-rules.ts`.
  */
 import { spawnSync } from "node:child_process";
