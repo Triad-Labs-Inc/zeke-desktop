@@ -1,6 +1,7 @@
 # What release-upload.sh and release-withdraw.sh share: writing to the
 # releases bucket in Cloudflare R2 through its S3 API with the AWS CLI, and
-# reading what was written back from the public address. Sourced, not run.
+# reading what was written back from the public address. Sourced, not run,
+# by a script that has set `scripts` to this folder.
 #
 # Needs in the environment: CLOUDFLARE_ACCOUNT_ID, AWS_ACCESS_KEY_ID and
 # AWS_SECRET_ACCESS_KEY (an R2 API token with write access to the bucket),
@@ -72,12 +73,20 @@ list_keys() {
     --query 'Contents[].Key' --output json >"$file"
 }
 
-# Fails unless the public address serves exactly the local file.
+# Fails unless the public address serves exactly the local file, and, for
+# the feed or an update archive, serves it as every installed app accepts
+# it (`release-feed.ts served-framing`): asked with the accept-encoding
+# Chromium sends, it must arrive unencoded with its exact content-length,
+# or every installed app would cancel it and never update. curl decodes
+# the body (`--compressed`) and saves the raw headers.
 check_public_copy() {
   local url="$1" file="$2"
-  local expected actual
+  local expected actual headers
+  headers="$(mktemp)"
   expected="$(sha256_of "$file")"
-  actual="$(curl --fail --silent --show-error --max-time 900 "$url" | sha256_of)"
+  actual="$(curl --fail --silent --show-error --max-time 900 --compressed \
+    -H 'accept-encoding: gzip, deflate, br' --dump-header "$headers" "$url" | sha256_of)"
+  node "$scripts/release-feed.ts" served-framing "$url" "$file" "$headers"
   if [ "$actual" != "$expected" ]; then
     echo "::error::$url does not serve the uploaded $file (SHA-256 $actual, expected $expected)."
     exit 1

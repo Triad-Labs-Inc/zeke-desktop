@@ -52,10 +52,19 @@
  *     Refuses unless the bucket holds a file of that version, whatever the
  *     feed says (`markerOfOneVersion`). Prints nothing when the version is
  *     marked already; otherwise writes a marker's text to the marker file
- *     and prints that version's marker, to be written only if absent.
- *     Then reads the public feed, only to warn on standard error when it
- *     names that version (`markedLiveNotice`); a feed it cannot read is a
- *     warning too, never a refusal.
+ *     and prints that version's marker, to be written only if absent. It
+ *     reads nothing from the server, so nothing slow stands before the
+ *     marker is written.
+ *   node release-feed.ts mark-notice <version>
+ *     Run only after the marker is written: reads the public feed and
+ *     warns on standard error when it names that version
+ *     (`markedLiveNotice`). A feed it cannot read is a warning too; it
+ *     always exits 0 on a refusal, since the marker is already written.
+ *   node release-feed.ts served-framing <public address> <file> <headers file>
+ *     Refuses unless the headers `curl --dump-header` wrote for a `GET` of
+ *     the public address are what installed apps accept for the feed or an
+ *     update archive: no `content-encoding` and a `content-length` equal to
+ *     the file's size (`checkServedFraming`). Any other file passes.
  *
  * What a marker is: `macReleaseFiles.withdrawnMarker` in
  * `@zeke/shared/desktopDownloads`.
@@ -63,7 +72,7 @@
  * Exits 1 with a sentence when a rule refuses, and 2 on wrong arguments.
  */
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { Option, Schema } from "effect";
 import { checkFeedFilesServed, checkHigherThanPublic, publishedFeed } from "./release-public.ts";
 import {
@@ -73,11 +82,13 @@ import {
   builtApps,
   checkHigherThanBucket,
   checkReleaseVersion,
+  checkServedFraming,
   checkWithdrawal,
   feedCopyKeyOf,
   feedText,
   feedUpload,
   type FileDigest,
+  lastResponseHeadersOf,
   leaptOverMarkers,
   markedLiveNotice,
   markerOfOneVersion,
@@ -140,10 +151,10 @@ interface Command {
 }
 
 /**
- * Warns when the public feed names version `version`, which was just
- * marked. Only a warning: the marker does not depend on the feed, which
- * the upload token can rewrite, so a feed that cannot be read never stops
- * a mark.
+ * Warns when the public feed names version `version`, whose marker was
+ * just written. Only a warning: the marker does not depend on the feed,
+ * which the upload token can rewrite, so a feed that cannot be read never
+ * changes the outcome of a mark.
  */
 const warnWhenFeedNames = async (version: string) => {
   try {
@@ -271,15 +282,28 @@ const commands: Record<string, Command> = {
   },
   mark: {
     parameters: ["version", "key listing", "marker file"],
-    run: async ([version = "", listingFile = "", markerFile = ""]) => {
+    run: ([version = "", listingFile = "", markerFile = ""]) => {
       const uploads = markerOfOneVersion(version, readBucketVersions(listingFile), markerFile);
       if (uploads.length === 0) {
         console.error(`ok: version ${version} is marked withdrawn already`);
-      } else {
-        writeMarkerFile(markerFile);
-        console.log(uploadLines(uploads));
+        return;
       }
-      await warnWhenFeedNames(version);
+      writeMarkerFile(markerFile);
+      console.log(uploadLines(uploads));
+    },
+  },
+  "mark-notice": {
+    parameters: ["version"],
+    run: ([version = ""]) => warnWhenFeedNames(version),
+  },
+  "served-framing": {
+    parameters: ["public address", "file", "headers file"],
+    run: ([url = "", file = "", headersFile = ""]) => {
+      checkServedFraming(
+        url,
+        lastResponseHeadersOf(readFileSync(headersFile, "utf8")),
+        statSync(file).size,
+      );
     },
   },
 };

@@ -13,7 +13,11 @@ import {
 
 const run = promisify(execFile);
 
-/** Room for the listing of the most entries rule 3 accepts (`maxArchiveEntries`). */
+/**
+ * Room for a listing of `maxArchiveEntries` entries whose names average up
+ * to about 780 bytes; a longer listing fails the call, which refuses the
+ * archive.
+ */
 const maxListingBytes = 16 * 1024 * 1024;
 
 /** An `Info.plist` is a few kilobytes; anything near this is not one. */

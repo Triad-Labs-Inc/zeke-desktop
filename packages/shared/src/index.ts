@@ -311,6 +311,7 @@ export {
   macFileOf,
   macFileUrlOf,
   macReleaseFiles,
+  macUpdateArchiveMaxBytes,
   macUpdateFeedFile,
   macUpdateFeedUrl,
   macVersionFileOf,

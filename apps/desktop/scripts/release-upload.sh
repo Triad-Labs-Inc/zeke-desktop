@@ -8,7 +8,13 @@
 #    only a higher version;
 # 2. uploads the DMGs and the update archives, each only if absent;
 # 3. reads each back from the public address and compares its SHA-256, so
-#    the feed never names a file the server cannot serve;
+#    the feed never names a file the server cannot serve, and refuses an
+#    update archive that arrives compressed or without its exact
+#    content-length, which every installed app would cancel: this is
+#    before the feed moves, so such an archive is never announced (the
+#    feed's own answer is checked the same way in step 7, after it is
+#    replaced: a refusal there fails the run loudly with the feed already
+#    moved, and the next release or a withdrawal replaces it);
 # 4. reads the public feed, the one installed apps are served now, and
 #    refuses unless this version is higher than the one it names (a re-run
 #    of an old run after a newer release must not move the feed back: only

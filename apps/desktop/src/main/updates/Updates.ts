@@ -23,10 +23,10 @@ import {
  * whether there is a newer version. It accepts one only by the rules of
  * `updateRules.ts`, downloads it in the background, checks the archive,
  * and then says it is ready. Nothing restarts by itself: only
- * an install, which the person starts from the window or the menu, asks
- * the feed once more (`reconfirm`) and, if it still announces that
- * archive and the file is still that archive (`isUnchanged`), hands the
- * update to Squirrel.Mac (which checks it again) and quits.
+ * an install, which the person starts from the window or the menu, reads
+ * the file through again (`isUnchanged`), then asks the feed once more
+ * (`reconfirm`) and, if it still announces that archive, hands the update
+ * to Squirrel.Mac (which checks it again) and quits.
  *
  * A periodic check starts only from `idle`. Check for Updates… also starts
  * from `ready`: the update in hand stays held, `confirming`, while the
@@ -89,7 +89,7 @@ export const notices = {
   installFailed: "Zeke could not install the update. Quit Zeke and open it again to try once more.",
   notConfirmed: "Zeke could not confirm the update. Check your connection and try again.",
   withdrawn: "That update is no longer available. Zeke will look for a newer one.",
-  changed: "Zeke could not install the update. Zeke is downloading it again.",
+  changed: "Zeke could not install the update. Zeke will look for it again.",
   newer: (version: string) =>
     `A newer version, Zeke ${version}, is available. Zeke is downloading it.`,
   replaced: (version: string) =>
@@ -141,8 +141,8 @@ interface InHand {
  * - `verifying`: downloaded, the archive being checked by rule 3.
  * - `confirming`: Check for Updates… while `ready`, asking the feed
  *   whether it still announces the update in hand.
- * - `restarting`: asking the feed the same before an install, reading the
- *   archive through again, then handed to Squirrel.Mac.
+ * - `restarting`: reading the archive through again before an install,
+ *   asking the feed the same, then handed to Squirrel.Mac.
  * - `stopped`: an install failed, or the archive changed after it was
  *   checked and could not be deleted; nothing more this run.
  */
@@ -347,7 +347,8 @@ const makeUpdates = Effect.gen(function* () {
 
   /**
    * Rule 5: whether the file in hand is still, byte for byte, the archive
-   * the feed announced, and still the app (rule 3).
+   * the feed announced, and still the app (rule 3). Only an install reads
+   * it; a check from the menu leaves the file to the install.
    */
   const isUnchanged = ({ announcement, file }: InHand) =>
     judgeArchive(file, updater.measureArchive(file), (archive) =>
@@ -429,35 +430,40 @@ const makeUpdates = Effect.gen(function* () {
     });
 
   /**
-   * An install: hands the update in hand to Squirrel.Mac if the feed still
-   * announces it. Whenever the app does not quit, `notRestarted` gets the
-   * sentence that says why; on success the app quits during the hand-over.
-   * A failure ends updating for this run (see the top of this file).
+   * An install: reads the archive in hand through again (rule 5), then, as
+   * the last step, asks the feed whether it still announces it (rules 4
+   * and 6), and only then hands it to Squirrel.Mac. Whenever the app does
+   * not quit, `notRestarted` gets the sentence that says why; on success
+   * the app quits during the hand-over. A failure ends updating for this
+   * run (see the top of this file).
    */
   const install = (inHand: InHand, notRestarted: Deferred.Deferred<string>) =>
     Effect.gen(function* () {
+      if (!(yield* isUnchanged(inHand))) {
+        // Squirrel.Mac was handed nothing. A file that could not be deleted
+        // stops updating for this run: electron-updater hands a file it
+        // downloaded this run straight back while it exists, without reading
+        // it, so no download could replace it until Zeke starts again (and
+        // then it checks the file's SHA-512 before reusing it).
+        const deleted = yield* updater.discard(inHand.file);
+        yield* Effect.logWarning("The update in hand changed after it was checked.");
+        if (!deleted) {
+          yield* setProgress({ status: "stopped" }, notices.installFailed);
+          return yield* Deferred.succeed(notRestarted, notices.installFailed);
+        }
+        // Updating starts again from the feed, asked afresh (rule 6) before
+        // anything is downloaded.
+        yield* Deferred.succeed(notRestarted, notices.changed);
+        return yield* followFeed(yield* askFeed, notices.changed);
+      }
       const found = yield* reconfirm(inHand);
       switch (found.kind) {
         case "confirmed": {
-          if (!(yield* isUnchanged(inHand))) {
-            // Squirrel.Mac was handed nothing, so the feed's archive is
-            // downloaded again (the check just made is the one to follow).
-            // A file that could not be deleted stops updating for this run:
-            // electron-updater hands a file it downloaded this run straight
-            // back while it exists, without reading it, so no download could
-            // replace it until Zeke starts again (and then it checks the
-            // file's SHA-512 before reusing it).
-            const deleted = yield* updater.discard(inHand.file);
-            yield* Effect.logWarning("The update in hand changed after it was checked.");
-            if (!deleted) {
-              yield* setProgress({ status: "stopped" }, notices.installFailed);
-              return yield* Deferred.succeed(notRestarted, notices.installFailed);
-            }
-            yield* Deferred.succeed(notRestarted, notices.changed);
-            return yield* getVersion(inHand.announcement, notices.changed);
-          }
-          // What rule 5 cannot close is at the top of `updateRules.ts`.
-          // A failure, however late, returns here.
+          // The feed and the marker were the last things asked. A withdrawal
+          // that lands after the marker answered and before Squirrel.Mac
+          // installs (a moment) is not seen by this install; the next start
+          // checks only for later versions. What rule 5 cannot close is at
+          // the top of `updateRules.ts`. A failure, however late, returns here.
           yield* Effect.exit(updater.install);
           yield* Effect.logWarning("Installing an update failed.");
           yield* updater.discard(inHand.file);

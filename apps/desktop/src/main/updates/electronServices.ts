@@ -118,11 +118,9 @@ const electronUpdater = Layer.effect(
       callback({ cancel: !isFeedRequest(details.url) });
     });
 
-    // Every response is judged by what was requested (rule 2,
-    // `responseLimit`): the feed's and a marker's by the catalogue's
-    // ceiling for their kind, and an archive's, only while it downloads, by
-    // its announced size, which the `download-progress` watch below then
-    // holds it to. Anything else is cancelled.
+    // Rule 2 (`responseLimit`) judges every response; the limit it gives a
+    // downloading archive is kept here, for the `download-progress` watch
+    // below to enforce while the bytes arrive.
     let downloadUnderWay: DownloadUnderWay | undefined;
     session.webRequest.onHeadersReceived((details, callback) => {
       const limit = responseLimit(

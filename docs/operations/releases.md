@@ -77,15 +77,17 @@ they are. In the order an update meets them:
   version's update archives, by their catalogue names, under the feed
   address. electron-updater's session cancels every request but the
   feed's, an update archive's and a withdrawal marker's there, a
-  redirect's included. Every file must state its size, at most 1 GiB;
+  redirect's included. Every file must state its size, at most 1 GiB
+  (`macUpdateArchiveMaxBytes`; the release job refuses a larger archive);
   every response must declare, uncompressed, a length within the
   catalogue's ceiling for its kind (the feed, a marker) or, only during a
   download, the archive's announced size, and the download stops if more
   arrives.
 - **Rule 6** (`withdrawalOf`): only a version the server says was never
   withdrawn. After the feed announces a version and before any download,
-  and again at **Restart to update** before the file is read through, the
-  app asks for its withdrawal marker and goes on only on a 404. A 200
+  and again at **Restart to update** after the file is read through
+  (rule 5) and right before the hand-over, the app asks for its
+  withdrawal marker and goes on only on a 404. A 200
   counts as the feed announcing nothing newer (an update in hand is
   deleted); any other answer, or none, counts as a failed check (an
   update in hand stays, uninstalled).
@@ -98,14 +100,22 @@ they are. In the order an update meets them:
   would land on the same file of a case-insensitive disk, whose
   `Info.plist` names the announced version and our bundle id,
   `so.zeke.desktop`, and whose main executable is built for a chip the Mac
-  can start (electron-updater picks the archive by its name alone).
-- **Rule 4** (`isSameArchive`): at **Restart to update**, the feed must
-  still announce that archive: the same version, and the downloaded file
-  with the same SHA-512 and size.
-- **Rule 5** (`isArchiveToHandOver`): as the last step before the
-  hand-over, the app reads the downloaded file through again: its SHA-512
+  can start (electron-updater picks the archive by its name alone). An
+  entry name containing `^`, `?` or a backslash is refused (macOS
+  `unzip` prints a control character as `^` and a letter, and DEL or a C1
+  control as `?`), and the release job refuses to publish such an
+  archive.
+- **At Restart to update**, in this order: rule 5 first, then rule 4 and
+  rule 6 asked last, immediately before the hand-over to Squirrel.Mac.
+  A withdrawal that lands after the marker was answered and before
+  Squirrel.Mac installs, a moment, is not seen by that install.
+- **Rule 4** (`isSameArchive`): at **Restart to update**, after rule 5,
+  the feed must still announce that archive: the same version, and the
+  downloaded file with the same SHA-512 and size.
+- **Rule 5** (`isArchiveToHandOver`): first at **Restart to update**,
+  the app reads the downloaded file through again: its SHA-512
   must still be the announced one and rule 3 must still hold, or the app
-  deletes it and downloads it again; if it cannot delete it, updating
+  deletes it and asks the feed again before any download; if it cannot delete it, updating
   stops until Zeke is quit and opened again. An app attempts one install
   per run:
   after a failed one it updates nothing more until it is opened again,
@@ -185,8 +195,8 @@ updater can defend: it can already replace `/Applications/Zeke.app`, read
 Zeke's local files and do anything else you can. Through an update it can
 do less. It could replace the downloaded archive, which waits in a cache
 folder you can write to. Rule 5 refuses a file whose bytes changed before
-its last read, but electron-updater opens the file again by its path a
-moment later, when Squirrel.Mac asks for it, and Squirrel.Mac checks no
+its last read, but electron-updater opens the file again by its path
+after rules 4 and 6 are answered, when Squirrel.Mac asks for it, and Squirrel.Mac checks no
 digest. A file swapped in that moment still has to pass Squirrel.Mac's
 check, so it can only install another genuine Zeke signed by us, not
 lower than the running version (a withdrawn release, say), never other
@@ -533,14 +543,20 @@ installed. Check it with the second.
    archive response that arrives compressed or without a declared length,
    so an app would never update if Cloudflare compressed the feed. The
    download routes forbid it with `no-transform`, and only production
-   shows what Cloudflare actually sends. Look at the feed:
+   shows what Cloudflare actually sends. The release job refuses an
+   archive (before the feed moves) or a feed (after) that arrives
+   compressed or without its exact length; look for yourself with a
+   `GET` (a `HEAD` cannot show a `GET`'s framing), printing the headers
+   and discarding the body, for the feed and one update archive:
 
    ```sh
-   curl -sI --compressed https://work.zeke.so/download/mac/latest-mac.yml
+   curl -s --compressed -D - -o /dev/null https://work.zeke.so/download/mac/latest-mac.yml
+   curl -s --compressed -D - -o /dev/null https://work.zeke.so/download/mac/Zeke-<version>-arm64-mac.zip
    ```
 
-   Expect `content-length`, no `content-encoding`, and
-   `cache-control: no-store, no-transform`. Until an installed older Zeke
+   Each must show `content-length`, no `content-encoding`, no
+   `transfer-encoding: chunked`, and `cache-control` with
+   `no-transform`. Until an installed older Zeke
    has taken an update through Cloudflare (step 4, with the second
    release), this is unproven.
 
@@ -592,8 +608,9 @@ version's permanent withdrawal marker, checks that the server serves it,
 and leaves the feed alone; it never reads the feed to decide, since the
 upload token can rewrite it. Installed apps ask for the marker before
 every download and at **Restart to update**, so they refuse the version
-at once, and the download page stops offering it. When the feed names
-the marked version, the run warns that nobody is offered any update
+at once, and the download page stops offering it. Only after the marker
+is written does the run read the feed, so a slow server never delays the
+marker: when the feed names the marked version, the run warns that nobody is offered any update
 until you repair the feed: go back with `go-back`, or release a fix. It
 refuses only a version the bucket holds no file of; a version marked
 already is left as it is, and the run succeeds. A marked version is spent

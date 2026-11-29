@@ -4,6 +4,7 @@ import { TestClock } from "effect/testing";
 import { notices, stepTimeouts, Updates } from "../src/main/updates/Updates.ts";
 import {
   archiveOf,
+  digestOf,
   downloadedFile,
   downloadOf,
   passFirstCheck,
@@ -225,7 +226,7 @@ describe("A withdrawn version", () => {
         yield* settle;
         assert.strictEqual(fake.installs, 0);
         assert.deepStrictEqual(fake.discarded, [downloadedFile]);
-        assert.deepStrictEqual(fake.archivesMeasured, []);
+        assert.deepStrictEqual(fake.archivesMeasured, [downloadedFile]);
         assert.deepStrictEqual(yield* updates.view, {
           _tag: "UpdatesView",
           status: "idle",
@@ -233,6 +234,25 @@ describe("A withdrawn version", () => {
           newVersion: null,
           notice: notices.withdrawn,
         });
+      }),
+    ),
+  );
+
+  it.effect("is dropped at Restart when withdrawn while the archive is read through", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        // The marker appears during rule 5's read; the feed and the marker are asked after it.
+        fake.digest = Effect.sync(() => {
+          fake.withdrawal = Effect.succeed("withdrawn");
+          return digestOf("0.2.0");
+        });
+        yield* updates.installUpdate;
+        yield* settle;
+        assert.strictEqual(fake.installs, 0);
+        assert.deepStrictEqual(fake.withdrawalsAsked, ["0.2.0", "0.2.0"]);
+        assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+        assert.strictEqual((yield* updates.view).notice, notices.withdrawn);
       }),
     ),
   );

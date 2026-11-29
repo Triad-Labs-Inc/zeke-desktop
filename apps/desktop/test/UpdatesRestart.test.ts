@@ -35,7 +35,7 @@ describe("Restart to update", () => {
         // It asked the feed once more, and downloaded nothing again.
         assert.strictEqual(fake.checks, 2);
         assert.strictEqual(fake.downloads, 1);
-        // It read the archive through again just before the hand-over.
+        // It read the archive through again before asking the feed.
         assert.deepStrictEqual(fake.archivesMeasured, [downloadedFile]);
         assert.deepStrictEqual(fake.archivesRead, [downloadedFile, downloadedFile]);
         // Asking again does not hand it over twice.
@@ -74,7 +74,6 @@ describe("Restart to update", () => {
         const newer = Deferred.makeUnsafe<void>();
         fake.check = Effect.succeed(releaseOf("0.3.0"));
         fake.download = Deferred.await(newer).pipe(Effect.as(downloadOf("0.3.0")));
-        fake.archive = Effect.succeed(archiveOf("0.3.0"));
         yield* updates.installUpdate;
         yield* settle;
         assert.strictEqual(fake.installs, 0);
@@ -84,6 +83,7 @@ describe("Restart to update", () => {
           ["downloading", "0.3.0"],
         );
         assert.strictEqual((yield* updates.view).notice, notices.newer("0.3.0"));
+        fake.archive = Effect.succeed(archiveOf("0.3.0"));
         yield* Deferred.succeed(newer, undefined);
         yield* settle;
         assert.deepStrictEqual(
@@ -165,10 +165,34 @@ describe("Restart to update", () => {
               notice: notices.changed,
             });
             assert.strictEqual(fake.downloads, 2);
+            // The first check, the menu's, and one asked afresh before the download again.
+            assert.strictEqual(fake.checks, 3);
           }),
         );
       }
     }),
+  );
+
+  it.effect("downloads nothing after a changed file when the feed no longer announces it", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        fake.digest = Effect.succeed({ ...digestOf("0.2.0"), sha512: "other" });
+        fake.check = Effect.undefined;
+        yield* updates.installUpdate;
+        yield* settle;
+        assert.strictEqual(fake.installs, 0);
+        assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+        assert.strictEqual(fake.downloads, 1);
+        assert.deepStrictEqual(yield* updates.view, {
+          _tag: "UpdatesView",
+          status: "idle",
+          runningVersion,
+          newVersion: null,
+          notice: notices.changed,
+        });
+      }),
+    ),
   );
 
   // electron-updater hands a file it downloaded this run back while it exists, unread.
@@ -225,8 +249,11 @@ describe("Restart to update", () => {
       Effect.gen(function* () {
         yield* passFirstCheck;
         fake.check = Effect.succeed(releaseOf("0.3.0"));
-        fake.download = Effect.succeed(downloadOf("0.3.0"));
-        fake.archive = Effect.die("unexpected");
+        // Reading the replacement dies; the archive in hand read through fine.
+        fake.download = Effect.sync(() => {
+          fake.archive = Effect.die("unexpected");
+          return downloadOf("0.3.0");
+        });
         yield* updates.installUpdate;
         yield* settle;
         assert.deepStrictEqual(fake.discarded, [downloadedFile, downloadOf("0.3.0").file]);

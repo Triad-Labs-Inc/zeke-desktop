@@ -11,9 +11,10 @@
 #   emergency, any version the feed names that must stop at once (such as
 #   a stopped build someone with the upload token announced). Installed
 #   apps refuse a marked version whatever the feed says. It refuses only a
-#   version the bucket holds no file of. When the feed names the marked
-#   version, the run warns that the feed must still be repaired with
-#   `go-back` or a new release.
+#   version the bucket holds no file of. Once the marker is written, and
+#   only then, the run reads the feed and, when it names the marked
+#   version, warns that the feed must still be repaired with `go-back` or
+#   a new release.
 #
 # What `go-back` does and does not do:
 #

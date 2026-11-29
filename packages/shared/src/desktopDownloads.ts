@@ -125,6 +125,16 @@ export const macReleaseFiles = {
  */
 export const macFeedMaxBytes = 64 * 1024;
 
+/**
+ * The largest update archive a feed may announce. An installed app refuses
+ * a feed that announces a larger archive, so a release must never publish
+ * one; today's archives are about 120 MB. It is not the `updateArchive`
+ * kind's `maxBytes` in {@link macFileKinds}: an installed app reads that
+ * as the most a response may bring outside a download, and an archive
+ * response outside a download must stay refused.
+ */
+export const macUpdateArchiveMaxBytes = 1024 ** 3;
+
 /** The kinds of file the Mac downloads hold: a version's four, and the feed. */
 export type MacFileKind = keyof typeof macReleaseFiles | "feed";
 

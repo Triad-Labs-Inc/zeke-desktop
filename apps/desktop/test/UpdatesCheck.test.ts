@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { Deferred, Duration, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { firstCheckDelay, notices, stepTimeouts } from "../src/main/updates/Updates.ts";
-import { maxArchiveSize } from "../src/main/updates/updateRules.ts";
+import { macUpdateArchiveMaxBytes } from "@zeke/shared/desktopDownloads";
 import {
   archiveOf,
   downloadedFile,
@@ -210,7 +210,7 @@ describe("Updates", () => {
 
   it.effect("downloads nothing when the feed gives no size, or one too large to take", () =>
     Effect.gen(function* () {
-      for (const size of [undefined, maxArchiveSize + 1]) {
+      for (const size of [undefined, macUpdateArchiveMaxBytes + 1]) {
         yield* run(
           (updates, fake) =>
             Effect.gen(function* () {

@@ -6,6 +6,7 @@ import {
   type MacFileKind,
   macFileKinds,
   macFileOf,
+  macUpdateArchiveMaxBytes,
   macUpdateFeedUrl,
   macVersionFileOf,
 } from "@zeke/shared/desktopDownloads";
@@ -28,9 +29,10 @@ import semver from "semver";
  *    electron-updater fetches from the feed address; its session refuses
  *    every request but the feed's, an update archive's and a withdrawal
  *    marker's there (`isFeedRequest`), redirects included. Every file must
- *    also state its size, at most `maxArchiveSize`. Every response that
- *    session receives must declare, unencoded, a length within the most
- *    its requested file may hold, or be cancelled (`responseLimit`): the
+ *    also state its size, at most the catalogue's
+ *    `macUpdateArchiveMaxBytes`. Every response that session receives must
+ *    declare, unencoded, a length within the most its requested file may
+ *    hold, or be cancelled (`responseLimit`): the
  *    catalogue's `maxBytes` for the feed and a marker, and, only while an
  *    archive downloads, the size announced for that archive. The download
  *    also stops once it has received more than that size: neither the
@@ -43,25 +45,27 @@ import semver from "semver";
  *    entries that land on the same file of a case-insensitive disk; its
  *    `Info.plist` must name the announced version and our bundle id, and
  *    its main executable must be built for a chip this run can start.
- *    Without the limits, an archive within `maxArchiveSize` could fill the
- *    disk when Squirrel.Mac extracts it. Without the case-insensitive
- *    check, `unzip` could show us one `Info.plist` while Squirrel.Mac's
- *    `ditto` extracted another over it. Without the chip, a genuine arm64
+ *    Without the limits, an archive within `macUpdateArchiveMaxBytes`
+ *    could fill the disk when Squirrel.Mac extracts it. Without the
+ *    case-insensitive check, `unzip` could show us one `Info.plist` while
+ *    Squirrel.Mac's `ditto` extracted another over it. Without the chip, a genuine arm64
  *    archive published under the x64 name (electron-updater chooses by the
  *    name alone) would leave an Intel Mac with an app that cannot start.
  *    `isAnnouncedArchive` is the whole rule.
- * 4. Before installing, the feed must still announce the same archive: the
- *    same version, and the downloaded file under the same name with the
- *    same SHA-512 and size (`isSameArchive`). A release withdrawn since the
- *    download never installs, nor does one whose feed entry changed.
- * 5. Then, as the last step before the hand-over, the file is read through
- *    again: its SHA-512 must still be the one announced for it, and rule 3
- *    must still hold (`isArchiveToHandOver`). electron-updater checked the
- *    SHA-512 only while downloading, and hands Squirrel.Mac the file by its
- *    path, in a cache folder the person's own programs can write to.
+ * 4. As the last step before the hand-over, after rule 5, the feed must
+ *    still announce the same archive: the same version, and the downloaded
+ *    file under the same name with the same SHA-512 and size
+ *    (`isSameArchive`). A release withdrawn since the download never
+ *    installs, nor does one whose feed entry changed.
+ * 5. Before installing, the file is read through again: its SHA-512 must
+ *    still be the one announced for it, and rule 3 must still hold
+ *    (`isArchiveToHandOver`). electron-updater checked the SHA-512 only
+ *    while downloading, and hands Squirrel.Mac the file by its path, in a
+ *    cache folder the person's own programs can write to.
  * 6. A version is accepted only once the server has answered that it holds
  *    no withdrawal marker for it (`macReleaseFiles.withdrawnMarker`): after
- *    the feed announced it and before any download, and again at rule 4.
+ *    the feed announced it and before any download, and again at rule 4,
+ *    so a withdrawal that lands while rule 5 reads the file is still seen.
  *    The feed is written with the same credential as the files, so whoever
  *    holds it could announce a withdrawn release's genuine archives again;
  *    a marker sits under the bucket's lock, where that credential cannot
@@ -71,9 +75,9 @@ import semver from "semver";
  *    withdrawn" from one check to the next.
  *
  * What rule 5 cannot close: electron-updater opens the file again only when
- * Squirrel.Mac asks its local server for it, a moment after rule 5 read it,
- * and serves it with no digest; Squirrel.Mac offers none to check. In that
- * moment a program already running as the person could swap the file for
+ * Squirrel.Mac asks its local server for it, after rule 5 read it and rule 4
+ * was answered, and serves it with no digest; Squirrel.Mac offers none to
+ * check. In that time a program already running as the person could swap the file for
  * another archive. Squirrel.Mac's checks below still hold, so what it
  * installs can only be another genuine Zeke, signed by us and not
  * lower than the running version (a release since withdrawn, say), never
@@ -208,13 +212,6 @@ export const isFeedRequest = (requestUrl: string): boolean => {
   return requested !== undefined && requestedKinds.has(requested.kind);
 };
 
-/**
- * The largest archive the app downloads, in bytes. Today's archives are
- * about 120 MB; this leaves room for years of growth while keeping an
- * announcement from filling the disk.
- */
-export const maxArchiveSize = 1024 ** 3;
-
 /** Whether to download what the feed announced: rules 1 and 2. */
 export const isAcceptable = (announcement: Announcement, runningVersion: string): boolean =>
   isNewerVersion(announcement.version, runningVersion) &&
@@ -223,7 +220,7 @@ export const isAcceptable = (announcement: Announcement, runningVersion: string)
     (file) =>
       isUpdateArchiveOf(file.url, announcement.version) &&
       file.size !== undefined &&
-      file.size <= maxArchiveSize,
+      file.size <= macUpdateArchiveMaxBytes,
   );
 
 /**
@@ -374,8 +371,15 @@ export const withdrawalOf = (status: number): Withdrawal => {
 /** The archive entry holding the app's `Info.plist`. */
 export const infoPlistEntry = (appName: string) => `${appName}.app/Contents/Info.plist`;
 
-/** A backslash or a control character, which no entry of ours holds. */
-const unusualCharacter = /[\\\p{Cc}]/u;
+/**
+ * Characters no entry of ours holds, refused in a listed name: a backslash;
+ * a caret and a question mark, because `unzip -Z` writes a control
+ * character in a name as a caret escape (`^J` for a newline) and DEL or a
+ * C1 control as `?`, so the listing cannot tell a real `^` or `?` from an
+ * escaped control character; and a raw control character, should a listing
+ * ever carry one.
+ */
+const unusualCharacter = /[\\^?\p{Cc}]/u;
 
 /**
  * The name an entry gets on a case-insensitive APFS volume, the default:
@@ -398,7 +402,8 @@ export interface ArchiveEntry {
  * One entry's line in `unzip -Z -s -T`: permissions, zip version, host
  * system, size once extracted, type, method and `yyyymmdd.hhmmss`, each
  * without a space, then one space and the whole rest of the line as the
- * name, spaces included (unzip writes a control character in it as `^X`).
+ * name, spaces included (unzip escapes a control character in it; see
+ * `unusualCharacter`).
  */
 const listingEntryLine = /^\S+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\d{6,8}\.\d{6} (.+)$/;
 
@@ -441,9 +446,9 @@ export const maxExpandedSize = 4 * 1024 ** 3;
  * Whether an archive's entries stay within `maxArchiveEntries` and, all
  * together, `maxExpandedSize`: Squirrel.Mac extracts the archive (with
  * `ditto`) before it checks the signature, so an archive within
- * `maxArchiveSize` could otherwise fill the disk at Restart. The sizes are
- * the ones the archive declares for its entries (its central directory),
- * not measured: an archive whose declared sizes lie passes this, and only
+ * `macUpdateArchiveMaxBytes` could otherwise fill the disk at Restart. The
+ * sizes are the ones the archive declares for its entries (its central
+ * directory), not measured: an archive whose declared sizes lie passes this, and only
  * what Squirrel.Mac's extraction does then limits it.
  */
 export const expandsWithinLimits = (entries: ReadonlyArray<ArchiveEntry>): boolean =>
@@ -451,9 +456,10 @@ export const expandsWithinLimits = (entries: ReadonlyArray<ArchiveEntry>): boole
   entries.reduce((total, entry) => total + entry.size, 0) <= maxExpandedSize;
 
 /**
- * Whether an archive's entries, by name, hold exactly
+ * Whether an archive's listed entries, by name, hold exactly
  * the app: every entry inside the one top-level `<appName>.app/` folder,
- * none climbing out of it or holding a backslash or a control character,
+ * none climbing out of it or holding a character of `unusualCharacter`
+ * (so a name with a control character, which the listing escapes, too),
  * no two landing on the same file of a case-insensitive disk (whatever
  * their case or Unicode form), and the app's `Info.plist` among them.
  */

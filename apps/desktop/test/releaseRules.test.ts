@@ -2,6 +2,7 @@ import {
   macBucketKeyOf,
   macFileOf,
   macReleaseFiles,
+  macUpdateArchiveMaxBytes,
   macUpdateFeedUrl,
 } from "@zeke/shared/desktopDownloads";
 import { describe, expect, it } from "vitest";
@@ -13,11 +14,13 @@ import {
   checkHigherThanPublished,
   checkReleaseVersion,
   checkServedAsListed,
+  checkServedFraming,
   checkWithdrawal,
   feedCopyKeyOf,
   feedText,
   feedUpload,
   type FileDigest,
+  lastResponseHeadersOf,
   leaptOverMarkers,
   markedLiveNotice,
   markerOfOneVersion,
@@ -325,6 +328,28 @@ describe("publishedFeedOf", () => {
         refusal(() => publishedFeedOf(builderFeed, "1.2.0", "dist", measureFrom(measured))),
       ).toContain(`${arm64Zip.url} on disk is not the file`);
     }
+  });
+
+  // An installed app refuses a feed that announces a larger archive.
+  it("refuses a zip larger than an installed app accepts", () => {
+    const oversized = { sha512: arm64Zip.sha512, size: macUpdateArchiveMaxBytes + 1 };
+    const feed = readFeed(
+      builderFeedText.replace("size: 100", `size: ${oversized.size}`),
+      "the feed",
+    );
+    const measured = new Map(measuredZips).set(`dist/${arm64Zip.url}`, oversized);
+    expect(refusal(() => publishedFeedOf(feed, "1.2.0", "dist", measureFrom(measured)))).toContain(
+      "every installed app would refuse this release",
+    );
+    const atCeiling = { ...oversized, size: macUpdateArchiveMaxBytes };
+    expect(
+      publishedFeedOf(
+        readFeed(builderFeedText.replace("size: 100", `size: ${atCeiling.size}`), "the feed"),
+        "1.2.0",
+        "dist",
+        measureFrom(new Map(measuredZips).set(`dist/${arm64Zip.url}`, atCeiling)),
+      ).files[0]?.size,
+    ).toBe(macUpdateArchiveMaxBytes);
   });
 });
 
@@ -640,5 +665,69 @@ describe("feedCopyKeyOf", () => {
   it("refuses anything but a plain version", () => {
     expect(refusal(() => feedCopyKeyOf("../1.1.0"))).toContain("plain X.Y.Z");
     expect(() => checkReleaseVersion("10.0.1", "A version")).not.toThrow();
+  });
+});
+
+describe("lastResponseHeadersOf", () => {
+  it("reads the last response's headers, names in lower case, every value kept", () => {
+    const dumped =
+      "HTTP/1.1 100 Continue\r\n\r\n" +
+      "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nVary: a\r\nvary: b\r\n\r\n";
+    const headers = lastResponseHeadersOf(dumped);
+    expect(headers.get("content-length")).toEqual(["12"]);
+    expect(headers.get("vary")).toEqual(["a", "b"]);
+    expect(headers.has("http/1.1 100 continue")).toBe(false);
+  });
+});
+
+/** Response headers as `curl --dump-header` writes them for one HTTP/2 200. */
+const headersOf = (...lines: ReadonlyArray<string>) =>
+  lastResponseHeadersOf(["HTTP/2 200", ...lines, "", ""].join("\r\n"));
+
+describe("checkServedFraming", () => {
+  const feedUrl = `${macUpdateFeedUrl}/latest-mac.yml`;
+  const archiveUrl = `${macUpdateFeedUrl}/${arm64Zip.url}`;
+
+  it("accepts the feed and an archive served unencoded with their exact length", () => {
+    for (const url of [feedUrl, archiveUrl]) {
+      expect(() => checkServedFraming(url, headersOf("content-length: 100"), 100)).not.toThrow();
+      expect(() =>
+        checkServedFraming(
+          url,
+          headersOf("content-length: 100", "content-encoding: identity"),
+          100,
+        ),
+      ).not.toThrow();
+    }
+  });
+
+  // Every installed app cancels such an answer (rule 2) and would never update.
+  it("refuses a compressed answer, a missing or wrong length, and a chunked one", () => {
+    for (const url of [feedUrl, archiveUrl]) {
+      expect(
+        refusal(() =>
+          checkServedFraming(url, headersOf("content-length: 80", "content-encoding: gzip"), 100),
+        ),
+      ).toContain("content-encoding gzip");
+      expect(
+        refusal(() => checkServedFraming(url, headersOf("transfer-encoding: chunked"), 100)),
+      ).toContain("content-length missing");
+      expect(
+        refusal(() => checkServedFraming(url, headersOf("content-length: 99"), 100)),
+      ).toContain("content-length 99, not its size, 100");
+      expect(
+        refusal(() =>
+          checkServedFraming(url, headersOf("content-length: 100", "content-length: 100"), 100),
+        ),
+      ).toContain("every installed app cancels");
+    }
+  });
+
+  it("leaves the other files alone", () => {
+    for (const name of ["Zeke-1.2.0-arm64.dmg", "Zeke-1.2.0-mac.yml", "other.txt"]) {
+      expect(() =>
+        checkServedFraming(`${macUpdateFeedUrl}/${name}`, headersOf("content-encoding: gzip"), 100),
+      ).not.toThrow();
+    }
   });
 });

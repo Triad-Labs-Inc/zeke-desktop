@@ -1,4 +1,8 @@
-import { macFeedMaxBytes, macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
+import {
+  macFeedMaxBytes,
+  macUpdateArchiveMaxBytes,
+  macUpdateFeedUrl,
+} from "@zeke/shared/desktopDownloads";
 import plist from "plist";
 import { describe, expect, it } from "vitest";
 import { appId } from "../src/main/appIdentity.ts";
@@ -16,7 +20,6 @@ import {
   isSameArchive,
   machOChip,
   maxArchiveEntries,
-  maxArchiveSize,
   maxExpandedSize,
   readAnnouncement,
   readArchiveListing,
@@ -428,8 +431,8 @@ describe("isAcceptable", () => {
   });
 
   it("refuses a file without a size, or larger than any archive the app takes", () => {
-    expect(isAcceptable(withX64Size(maxArchiveSize), "0.1.0")).toBe(true);
-    expect(isAcceptable(withX64Size(maxArchiveSize + 1), "0.1.0")).toBe(false);
+    expect(isAcceptable(withX64Size(macUpdateArchiveMaxBytes), "0.1.0")).toBe(true);
+    expect(isAcceptable(withX64Size(macUpdateArchiveMaxBytes + 1), "0.1.0")).toBe(false);
     expect(isAcceptable(withX64Size(undefined), "0.1.0")).toBe(false);
   });
 
@@ -576,9 +579,13 @@ describe("holdsOnlyTheApp", () => {
     expect(holdsOnlyTheApp([...app, composed, decomposed], "Zeke")).toBe(false);
   });
 
-  it("refuses a backslash or a control character in a name", () => {
+  it("refuses a backslash or a control character in a name, raw or as unzip lists it", () => {
     const accepted = [
       "Zeke.app\\Contents\\Info.plist",
+      // How `unzip -Z` lists a newline, a ^A, and a DEL or C1 control.
+      "Zeke.app/Contents/x^Jy",
+      "Zeke.app/Contents/a^Ab",
+      "Zeke.app/Contents/del?x",
       "Zeke.app/Contents/Info.plist\u0000",
       "Zeke.app/Contents/Info.plist\r",
       "Zeke.app/Contents/x\u007f",

@@ -33,9 +33,13 @@
 # the bucket holds no file of, writes the marker only if absent, and
 # checks that the public address serves it. It does not depend on the
 # feed, which that same token can rewrite: installed apps ask for the
-# marker before every download and at Restart. When the feed names the
-# marked version, it warns that the feed must still be repaired, with
-# `go-back` or a new release. A version marked already is left as it is.
+# marker before every download and at Restart. It reads nothing from the
+# server before the marker is written, so a slow or unreachable server
+# cannot delay it. Only then does it read the feed, and warn when the feed
+# names the marked version that the feed must still be repaired, with
+# `go-back` or a new release; that read cannot fail the run, and a run
+# cancelled during it leaves the marker written. A version marked already
+# is left as it is.
 #
 # The Withdraw release workflow runs it:
 #
@@ -82,5 +86,7 @@ case "$action" in
     markers="$(node "$scripts/release-feed.ts" mark "$version" "$listing" "$marker")"
     write_markers "$markers"
     echo "Version $version is marked withdrawn: no installed app takes it."
+    # Advisory only: the marker is written whatever this says.
+    node "$scripts/release-feed.ts" mark-notice "$version" || true
     ;;
 esac

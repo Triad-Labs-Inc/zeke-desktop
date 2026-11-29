@@ -8,6 +8,7 @@ import {
   macFileOf,
   macFileUrlOf,
   macReleaseFiles,
+  macUpdateArchiveMaxBytes,
   macUpdateFeedFile,
   macUpdateFeedUrl,
   macVersionFileOf,
@@ -117,6 +118,10 @@ describe("macVersionFiles", () => {
     assert.strictEqual(macFileKinds.feedCopy.maxBytes, macFeedMaxBytes);
     assert.isUndefined(macFileKinds.diskImage.maxBytes);
     assert.isUndefined(macFileKinds.updateArchive.maxBytes);
+  });
+
+  it("caps the archive a feed may announce at 1 GiB", () => {
+    assert.strictEqual(macUpdateArchiveMaxBytes, 1024 ** 3);
   });
 });
 

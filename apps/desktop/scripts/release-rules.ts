@@ -19,7 +19,10 @@ import {
   type MacFile,
   macFileKinds,
   macFileUrlOf,
+  type MacFileKind,
+  macFileOf,
   macReleaseFiles,
+  macUpdateArchiveMaxBytes,
   macUpdateFeedFile,
   macVersionFileOf,
   macVersionFiles,
@@ -292,8 +295,9 @@ export const builtApps = (distFolder: string) =>
  * and stapling a DMG after the build changes its bytes, and an installed
  * app updates only from a zip, so the published feed lists the two zips
  * alone. Each zip's hash and size must be what `measure` reads from its
- * file in `distFolder`, and every file electron-builder lists must be one
- * of this version's files.
+ * file in `distFolder`, each zip at most `macUpdateArchiveMaxBytes` (an
+ * installed app refuses a feed announcing a larger one), and every file
+ * electron-builder lists must be one of this version's files.
  */
 export const publishedFeedOf = (
   builderFeed: UpdateFeed,
@@ -324,6 +328,11 @@ export const publishedFeedOf = (
     if (listed.sha512 !== measured.sha512 || listed.size !== measured.size) {
       throw new ReleaseRefused(
         `${name} on disk is not the file electron-builder's feed describes (its SHA-512 or size differs).`,
+      );
+    }
+    if (measured.size > macUpdateArchiveMaxBytes) {
+      throw new ReleaseRefused(
+        `${name} is ${measured.size} bytes, more than the ${macUpdateArchiveMaxBytes} an installed app accepts from a feed: every installed app would refuse this release.`,
       );
     }
     return { url: name, sha512: measured.sha512, size: measured.size };
@@ -565,6 +574,60 @@ export const checkServedAsListed = (listed: FeedFile, served: FileDigest, url: s
   if (served.sha512 !== listed.sha512 || served.size !== listed.size) {
     throw new ReleaseRefused(
       `${url} does not serve the file the feed names (its SHA-512 or size differs), so the feed is not put back.`,
+    );
+  }
+};
+
+/**
+ * The headers of the last response in `text`, as `curl --dump-header`
+ * writes them (one block per response, a status line first), names in
+ * lower case, each with every value it was given.
+ */
+export const lastResponseHeadersOf = (text: string): ReadonlyMap<string, ReadonlyArray<string>> => {
+  const blocks = text.split(/\r?\n\r?\n/).filter((block) => block.trim() !== "");
+  const headers = new Map<string, Array<string>>();
+  for (const line of (blocks.at(-1) ?? "").split(/\r?\n/).slice(1)) {
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    const name = line.slice(0, colon).trim().toLowerCase();
+    headers.set(name, [...(headers.get(name) ?? []), line.slice(colon + 1).trim()]);
+  }
+  return headers;
+};
+
+/**
+ * The kinds of file every installed app cancels unless the response
+ * declares its length and arrives unencoded (rule 2, `responseLimit` in
+ * `src/main/updates/updateRules.ts`). A marker is asked for with `HEAD`,
+ * which brings no body.
+ */
+const framedKinds: ReadonlySet<MacFileKind> = new Set(["feed", "updateArchive"]);
+
+/**
+ * Refuses unless the public address `url` answered, with `headers` (what
+ * {@link lastResponseHeadersOf} read from a `GET` sending the
+ * `accept-encoding` Chromium sends), as installed apps accept a feed or an
+ * update archive: no `content-encoding` but `identity`, and one
+ * `content-length` equal to `size`, the file's size. Every installed app
+ * would cancel any other answer and never update. Any other file passes.
+ */
+export const checkServedFraming = (
+  url: string,
+  headers: ReadonlyMap<string, ReadonlyArray<string>>,
+  size: number,
+) => {
+  const kind = macFileOf(url.slice(url.lastIndexOf("/") + 1))?.kind;
+  if (kind === undefined || !framedKinds.has(kind)) return;
+  const encodings = headers.get("content-encoding") ?? [];
+  if (encodings.some((value) => value.toLowerCase() !== "identity")) {
+    throw new ReleaseRefused(
+      `${url} arrives with content-encoding ${encodings.join(", ")}: every installed app cancels a compressed answer and would never update.`,
+    );
+  }
+  const lengths = headers.get("content-length") ?? [];
+  if (lengths.length !== 1 || lengths[0] !== String(size)) {
+    throw new ReleaseRefused(
+      `${url} arrives with content-length ${lengths.join(", ") || "missing"}, not its size, ${size}: every installed app cancels an answer without its exact length and would never update.`,
     );
   }
 };
