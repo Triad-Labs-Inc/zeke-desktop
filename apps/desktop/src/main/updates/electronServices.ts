@@ -8,7 +8,7 @@ import path from "node:path";
 import { IpcChannel } from "../../ipc.ts";
 import { installedAppName } from "../appIdentity.ts";
 import { sendToAppWindows } from "../appWindows.ts";
-import { readArchive } from "./updateArchive.ts";
+import { measureArchive, readArchive } from "./updateArchive.ts";
 import { type DownloadedArchive, Updater, UpdaterFailed } from "./updater.ts";
 import { isFeedRequest, readAnnouncement, startableChips, updatesItself } from "./updateRules.ts";
 import { type CheckAnswer, UpdatePrompt, Updates, UpdatesListener } from "./Updates.ts";
@@ -149,6 +149,7 @@ const electronUpdater = Layer.effect(
         });
       }),
       readArchive: (file) => readArchive(file, installedAppName),
+      measureArchive,
       discard: (file) => attempt(() => rm(file, { force: true })).pipe(Effect.ignore),
       // Squirrel.Mac's refusal (a signature that does not satisfy the
       // running app's requirement, or a lower version) arrives as the

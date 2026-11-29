@@ -53,54 +53,119 @@ export const versionOfTag = (tag: string, packageVersion: string): string => {
   return packageVersion;
 };
 
+/** The highest of `versions`, or `undefined` when there is none. */
+const highestVersion = (versions: Iterable<string>): string | undefined => {
+  let highest: string | undefined;
+  for (const candidate of versions) {
+    if (highest === undefined || semver.gt(candidate, highest)) highest = candidate;
+  }
+  return highest;
+};
+
+/**
+ * Refuses a version that is not strictly higher than `than` (`undefined`
+ * accepts any), with the sentence `refusal` writes about `than`.
+ */
+const checkHigherThan = (
+  version: string,
+  than: string | undefined,
+  refusal: (than: string) => string,
+) => {
+  if (than !== undefined && !semver.gt(version, than)) {
+    throw new ReleaseRefused(refusal(than));
+  }
+};
+
 /**
  * Refuses a version that is not strictly higher than the one the public
  * feed names (`undefined` when nothing is published yet). An installed app
  * never installs an older version, and a lower or equal one would replace
  * the feed for nothing.
  */
-export const checkHigherThanPublished = (version: string, published: string | undefined) => {
-  if (published !== undefined && !semver.gt(version, published)) {
-    throw new ReleaseRefused(
-      `Version ${version} is not higher than ${published}, the version the public feed names. Raise the version in apps/desktop/package.json.`,
-    );
-  }
-};
+export const checkHigherThanPublished = (version: string, published: string | undefined) =>
+  checkHigherThan(
+    version,
+    published,
+    (than) =>
+      `Version ${version} is not higher than ${than}, the version the public feed names. Raise the version in apps/desktop/package.json.`,
+  );
 
 /** The bucket's folder of the Mac files, which the key of each starts with. */
 const macBucketFolder = macBucketKeyOf("");
 
-/** The prefix of the bucket's keys of every version's files, which a release lists. */
+/**
+ * The prefix of the bucket's keys of every version's files and of the
+ * withdrawal markers, which a release and a withdrawal list. The bucket's
+ * lock keeps every key under it for ever.
+ */
 export const versionedKeyPrefix = macBucketKeyOf(releaseFileNamePrefix);
 
+const withdrawnMarkerSuffix = "-withdrawn";
+
 /**
- * Refuses a version that is not strictly higher than every version with a
- * file among `keys`, the bucket's keys under {@link versionedKeyPrefix}. A
- * version has files there once it was released, partly uploaded, or
- * released and then withdrawn, and the bucket's lock keeps them for ever.
- * A Mac that installed a withdrawn version takes only a higher one, so a
- * fix must be higher than it, not merely higher than the version the feed
- * names. A key that is not a catalogue name ({@link macVersionOfFile}) is
- * ignored: the server serves no such file, so no app installed from it,
- * and the lock would keep it refusing every release for ever.
+ * The bucket's key of the marker that says version `version` was withdrawn,
+ * or skipped over by a withdrawal ({@link withdrawalMarkerKeys}). It is
+ * under {@link versionedKeyPrefix}, so nobody can remove it, the upload
+ * token included, and it is not a catalogue name, so the server never
+ * serves it (`macFileOf` in `@zeke/shared/desktopDownloads`).
  */
-export const checkHigherThanBucket = (version: string, keys: ReadonlyArray<string>) => {
-  const versions = keys.flatMap((key) => {
-    const fileVersion = key.startsWith(macBucketFolder)
-      ? macVersionOfFile(key.slice(macBucketFolder.length))
-      : undefined;
-    return fileVersion === undefined ? [] : [fileVersion];
-  });
-  const highest = versions.reduce<string | undefined>(
-    (found, candidate) => (found === undefined || semver.gt(candidate, found) ? candidate : found),
-    undefined,
-  );
-  if (highest !== undefined && !semver.gt(version, highest)) {
-    throw new ReleaseRefused(
-      `Version ${version} is not higher than ${highest}, which has files in the releases bucket: it was released (perhaps then withdrawn) or partly uploaded, and a Mac that installed it takes only a higher version. Raise the version in apps/desktop/package.json above ${highest}.`,
-    );
+export const withdrawnMarkerKeyOf = (version: string) =>
+  `${versionedKeyPrefix}${version}${withdrawnMarkerSuffix}`;
+
+/** What the bucket's keys under {@link versionedKeyPrefix} say about the versions. */
+export interface BucketVersions {
+  /** Every version with a file of the catalogue or a withdrawal marker. */
+  readonly held: ReadonlySet<string>;
+  /** Every version with a withdrawal marker. */
+  readonly withdrawn: ReadonlySet<string>;
+}
+
+/** The version a withdrawal marker's key names, or `undefined` for any other key. */
+const versionOfMarkerKey = (key: string): string | undefined => {
+  if (!key.startsWith(versionedKeyPrefix) || !key.endsWith(withdrawnMarkerSuffix)) {
+    return undefined;
   }
+  const version = key.slice(versionedKeyPrefix.length, -withdrawnMarkerSuffix.length);
+  return isReleaseVersion(version) ? version : undefined;
 };
+
+/** The version whose catalogue file a key names, or `undefined` for any other key. */
+const versionOfFileKey = (key: string): string | undefined =>
+  key.startsWith(macBucketFolder) ? macVersionOfFile(key.slice(macBucketFolder.length)) : undefined;
+
+/**
+ * Reads `keys`, the bucket's keys under {@link versionedKeyPrefix}. A key
+ * that is neither a catalogue name ({@link macVersionOfFile}) nor a
+ * marker is ignored: the server serves no such file, so no app installed
+ * from it, and the lock would keep it refusing every release for ever.
+ */
+export const bucketVersionsOf = (keys: ReadonlyArray<string>): BucketVersions => {
+  const held = new Set<string>();
+  const withdrawn = new Set<string>();
+  for (const key of keys) {
+    const markerVersion = versionOfMarkerKey(key);
+    if (markerVersion !== undefined) withdrawn.add(markerVersion);
+    const version = markerVersion ?? versionOfFileKey(key);
+    if (version !== undefined) held.add(version);
+  }
+  return { held, withdrawn };
+};
+
+/**
+ * Refuses a version that is not strictly higher than every version the
+ * bucket holds. A version has files there once it was released, partly
+ * uploaded, or released and then withdrawn, and the bucket's lock keeps
+ * them for ever (a marker's version had files too). A Mac that installed
+ * a withdrawn version takes only a higher one, so a fix must be higher
+ * than it, not merely higher than the version the feed names.
+ */
+export const checkHigherThanBucket = (version: string, bucket: BucketVersions) =>
+  checkHigherThan(
+    version,
+    highestVersion(bucket.held),
+    (than) =>
+      `Version ${version} is not higher than ${than}, which has files in the releases bucket: it was released (perhaps then withdrawn) or partly uploaded, and a Mac that installed it takes only a higher version. Raise the version in apps/desktop/package.json above ${than}.`,
+  );
 
 /** The public address of a published file: the server serves the bucket's `mac/` folder there. */
 export const publicUrlOf = (name: string) => `${macUpdateFeedUrl}/${name}`;
@@ -349,13 +414,10 @@ export const binaryUploads = (version: string, distFolder: string): ReadonlyArra
   releaseBinaries(version, distFolder).map((binary) => uploadOf(binary, binary.file));
 
 /**
- * The upload that saves `live`, the feed installed apps are served right
- * before a release replaces it, read from `liveFile`, as its version's
- * copy, written only if absent. Only a release saves a copy, and only of
- * the feed it replaces, so a copy of a version exists exactly when that
- * version was live and a later release replaced it: the versions a
- * withdrawal may go back to. Refuses a live feed that is not exactly its
- * version's own.
+ * The upload that saves `live`, the feed a release is about to replace,
+ * read from `liveFile`, as its version's copy, only if absent (why: the
+ * header of `release-upload.sh`). Refuses a live feed that is not exactly
+ * its version's own.
  */
 export const outgoingFeedCopyUpload = (live: UpdateFeed, liveFile: string): Upload => {
   checkFeedOfVersion(live, live.version, publicFeedUrl);
@@ -370,22 +432,58 @@ export const feedCopyKeyOf = (version: string) => {
 
 /**
  * Refuses a withdrawal to version `version`, whose copy of the feed the
- * bucket holds as `copy` (saved when a later release replaced it, see
- * {@link outgoingFeedCopyUpload}), unless the copy is exactly that
- * version's feed and the version is lower than the one the public feed
- * names now (`current`): a withdrawal goes back, and putting a higher
- * version's feed back would offer a release that was withdrawn. The withdrawal then
- * checks that the public address serves each archive the copy names
- * ({@link checkServedAsListed}) before it puts the copy back.
+ * bucket holds as `copy` (when one exists: the header of
+ * `release-upload.sh`), unless the copy is exactly that version's feed,
+ * the version is lower than the one the public feed names now
+ * (`current`), and `bucket` holds no withdrawal marker for it: a
+ * withdrawal goes back, and only to a version that was never withdrawn or
+ * skipped over by a withdrawal. The withdrawal then checks that the public
+ * address serves each archive the copy names ({@link checkServedAsListed})
+ * before it writes the markers ({@link withdrawalMarkerKeys}) and puts the
+ * copy back.
  */
-export const checkWithdrawal = (version: string, copy: UpdateFeed, current: UpdateFeed) => {
+export const checkWithdrawal = (
+  version: string,
+  copy: UpdateFeed,
+  current: UpdateFeed,
+  bucket: BucketVersions,
+) => {
   checkFeedOfVersion(copy, version, `The bucket's ${macReleaseFiles.feedCopy(version)}`);
   if (!semver.lt(version, current.version)) {
     throw new ReleaseRefused(
       `Version ${version} is not lower than ${current.version}, the version the public feed names now: a withdrawal goes back to an earlier version.`,
     );
   }
+  if (bucket.withdrawn.has(version)) {
+    throw new ReleaseRefused(
+      `Version ${version} was withdrawn, or skipped over by a withdrawal, before (the bucket holds ${withdrawnMarkerKeyOf(version)}), so it is never offered again. Go back to a version that was live and never withdrawn, or release a fix.`,
+    );
+  }
 };
+
+/**
+ * The markers a withdrawal from `current` back to version `version` writes,
+ * each only if absent, before it replaces the feed: one for every version
+ * above `version` up to the live one that the bucket holds and that has
+ * none yet, the live version always included. Each of them may have a
+ * copy of its feed, or get one (a release that replaced it, or a run that
+ * stopped after saving the live feed's copy), so without its marker a
+ * later withdrawal could offer it again ({@link checkWithdrawal}).
+ */
+export const withdrawalMarkerKeys = (
+  version: string,
+  current: UpdateFeed,
+  bucket: BucketVersions,
+): ReadonlyArray<string> =>
+  [...new Set([...bucket.held, current.version])]
+    .filter(
+      (candidate) =>
+        semver.gt(candidate, version) &&
+        semver.lte(candidate, current.version) &&
+        !bucket.withdrawn.has(candidate),
+    )
+    .toSorted(semver.compare)
+    .map(withdrawnMarkerKeyOf);
 
 /**
  * Refuses unless `served`, what `url` served, is the file `listed` names:

@@ -19,6 +19,15 @@ export interface DownloadedArchive {
   readonly bytes: number;
 }
 
+/**
+ * What a downloaded archive's bytes are, read through from its file: its
+ * SHA-512 in base64, as the feed writes it, and its size.
+ */
+export interface ArchiveDigest {
+  readonly sha512: string;
+  readonly bytes: number;
+}
+
 /** electron-updater and the archive tools, behind the calls `Updates` makes. */
 export class Updater extends Context.Service<
   Updater,
@@ -41,6 +50,8 @@ export class Updater extends Context.Service<
     readonly download: Effect.Effect<DownloadedArchive, UpdaterFailed>;
     /** Lists a downloaded archive and reads its app's `Info.plist` and main executable. */
     readArchive(file: string): Effect.Effect<ArchiveContents, UpdaterFailed>;
+    /** Reads a downloaded archive through, a part at a time, and measures it. */
+    measureArchive(file: string): Effect.Effect<ArchiveDigest, UpdaterFailed>;
     /** Deletes a downloaded archive that was refused or let go of. */
     discard(file: string): Effect.Effect<void>;
     /**

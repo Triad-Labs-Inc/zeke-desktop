@@ -103,11 +103,9 @@ upload_new_files() {
 }
 
 # Saves the feed that is live now as its version's copy, from the one line
-# `release-feed.ts outgoing-feed` printed, only if absent, then reads it
-# back from the public address. A copy already there is fine when it holds
-# the same bytes: a run that stopped after saving it, or a version live
-# again after a withdrawal, saved it from this same feed. Any other copy
-# stops the release before the feed changes.
+# `release-feed.ts outgoing-feed` printed, then reads it back from the
+# public address (step 5 in the header of release-upload.sh says why a
+# copy already there must hold the same bytes).
 save_outgoing_feed() {
   local key file content_type public_url
   IFS=$'\t' read -r key file content_type public_url <<<"$1"
@@ -122,6 +120,29 @@ save_outgoing_feed() {
     echo "ok: $key already holds the live feed"
   fi
   check_public_copy "$public_url" "$file"
+}
+
+# Writes the withdrawal markers whose keys `release-feed.ts withdrawal`
+# printed, one per line, each only if absent. The server never serves a
+# marker, so each is confirmed in the bucket instead of at the public
+# address: a key that could not be written must already exist (a run that
+# stopped after writing it), or the withdrawal stops before the feed
+# changes.
+write_withdrawal_markers() {
+  local keys="$1" body key
+  body="$(mktemp)"
+  printf 'Withdrawn: no withdrawal may offer this version again.\n' >"$body"
+  # Read on descriptor 3, so no command in the loop can consume the list.
+  while IFS= read -r key <&3; do
+    [ -n "$key" ] || continue
+    if ! put_object new "$key" "$body" "text/plain; charset=utf-8"; then
+      if ! r2 head-object --bucket "$RELEASES_BUCKET" --key "$key" >/dev/null; then
+        echo "::error::$key could not be written and is not in the bucket, so the feed is not replaced."
+        exit 1
+      fi
+      echo "ok: $key already exists"
+    fi
+  done 3<<<"$keys"
 }
 
 # Replaces the feed every installed app reads, from the one line

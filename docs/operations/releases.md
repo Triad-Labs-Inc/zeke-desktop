@@ -77,7 +77,10 @@ the ruleset, so admin rights amount to release rights.
    name alone).
 6. At **Restart to update**, the feed must still announce that archive:
    the same version, and the downloaded file with the same SHA-512 and
-   size. An app attempts one install per run: after a failed one it
+   size. Then, as the last step before the hand-over, the app reads the
+   downloaded file through again: its SHA-512 must still be the announced
+   one and rule 5 must still hold, or the app deletes it and downloads it
+   again. An app attempts one install per run: after a failed one it
    updates nothing more until it is opened again, and an update
    Squirrel.Mac had already staged then installs as it quits.
 7. Last, Squirrel.Mac, which installs the update, accepts the new app only
@@ -110,6 +113,17 @@ remove the lock rule.
 
 **Someone who controls the network** can only block updates: the app
 talks HTTPS to a fixed host and checks everything above.
+
+**A program already running as you on this Mac** is outside what the
+updater can defend: it can already replace `/Applications/Zeke.app`, read
+Zeke's local files and do anything else you can. Through an update it can
+do less. It could replace the downloaded archive, which waits in a cache
+folder you can write to. Rule 6 refuses a file whose bytes changed before
+its last read, but electron-updater opens the file again by its path a
+moment later, when Squirrel.Mac asks for it, and Squirrel.Mac checks no
+digest. A file swapped in that moment still has to pass rule 7, so it can
+only install another genuine Zeke signed by us, not lower than the running
+version (a withdrawn release, say), never other code.
 
 **A stolen signing certificate** lets the thief sign apps as us, and an
 app they sign would pass rule 7. Revoke it (see the last section).
@@ -259,7 +273,7 @@ a bucket that exists.
    (Unconfirmed: Cloudflare's page says such a token can be scoped to a
    set of buckets but does not name the control). Read is needed too: a
    withdrawal reads an earlier version's feed from the bucket, and a
-   release lists the bucket's keys.
+   release and a withdrawal list the bucket's keys.
 4. **Create Account API token**. Copy the **Access Key ID** into
    **`R2_ACCESS_KEY_ID`** and the **Secret Access Key** into
    **`R2_SECRET_ACCESS_KEY`**. The secret is shown once.
@@ -443,11 +457,14 @@ installed. Check it with the second.
 
 **Actions** > **Withdraw release** > **Run workflow**, from the branch
 `main`, **version**: the earlier published version to offer again, such
-as `1.1.0`. Only a version that a later release replaced has a copy of
-its feed: that release saved the feed it replaced. The workflow checks
-that `https://work.zeke.so` serves that version's update zips as its copy
-describes them, puts the copy back as the feed and reads it back
-(`scripts/release-withdraw.sh`).
+as `1.1.0`. You can go back only to a version that was live and was
+never withdrawn or skipped over by a withdrawal. Only a version that a
+later release replaced has a copy of its feed: that release saved the
+feed it replaced. The workflow checks that `https://work.zeke.so` serves
+that version's update zips as its copy describes them, writes a
+permanent marker (`Zeke-<version>-withdrawn`) for the withdrawn version
+and every version it skips over, puts the copy back as the feed and
+reads it back (`scripts/release-withdraw.sh`).
 
 What it does, and does not do:
 
@@ -462,13 +479,17 @@ What it does, and does not do:
 - Nothing is deleted. The withdrawn version's files stay in the bucket
   for ever (anyone with the address can still download them), and its
   number is spent.
-- It goes back only to a version that a later release replaced. So the
-  first release cannot be withdrawn (no version came before it), and
-  the version a withdrawal removes, when no release came after it, has
-  no copy: no later withdrawal can return to it. A version it skips over
-  keeps the copy it had. It refuses a version that is not lower than the
-  published one, and one with no copy. Only a release moves the feed past
-  a withdrawal.
+- It goes back only to a version that a later release replaced and
+  that no withdrawal marked. So the first release cannot be withdrawn
+  (no version came before it), and once a withdrawal has withdrawn a
+  version or skipped over it, no later withdrawal can return to it. It
+  refuses a version that is not lower than the published one, one with
+  no copy, and one with a marker. Only a release moves the feed past a
+  withdrawal.
+- A run that stops after writing the markers and before replacing the
+  feed leaves the version still offered marked as withdrawn: the safe
+  direction, since it can only stop being a version to go back to. Run
+  the workflow again to finish the withdrawal.
 
 Then **fix forward**: fix the problem in a pull request with a version
 **higher than the withdrawn one**, not merely higher than the version

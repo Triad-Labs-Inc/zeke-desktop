@@ -6,10 +6,14 @@ import { appId, installedAppName } from "../appIdentity.ts";
 import { Updater, UpdaterFailed } from "./updater.ts";
 import {
   type Announcement,
+  type ArchiveContents,
+  type ArchiveFacts,
   isAcceptable,
   isAnnouncedArchive,
+  isArchiveToHandOver,
   isNewerVersion,
   isSameArchive,
+  type ThisApp,
 } from "./updateRules.ts";
 
 /**
@@ -23,8 +27,8 @@ import {
  * and then says it is ready. Nothing restarts by itself: only
  * an install, which the person starts from the window or the menu, asks
  * the feed once more (`reconfirm`) and, if it still announces that
- * archive, hands the update to Squirrel.Mac (which checks it again) and
- * quits.
+ * archive and the file is still that archive (`isUnchanged`), hands the
+ * update to Squirrel.Mac (which checks it again) and quits.
  *
  * A periodic check starts only from `idle`. Check for Updates… also starts
  * from `ready`: the update in hand stays held, `confirming`, while the
@@ -85,6 +89,7 @@ export const notices = {
   installFailed: "Zeke could not install the update. Quit Zeke and open it again to try once more.",
   notConfirmed: "Zeke could not confirm the update. Check your connection and try again.",
   withdrawn: "That update is no longer available. Zeke will look for a newer one.",
+  changed: "Zeke could not install the update. Zeke is downloading it again.",
   newer: (version: string) =>
     `A newer version, Zeke ${version}, is available. Zeke is downloading it.`,
   replaced: (version: string) =>
@@ -128,8 +133,8 @@ interface InHand {
  * - `verifying`: downloaded, the archive being checked by rule 3.
  * - `confirming`: Check for Updates… while `ready`, asking the feed
  *   whether it still announces the update in hand.
- * - `restarting`: asking the feed the same before an install, then handed
- *   to Squirrel.Mac.
+ * - `restarting`: asking the feed the same before an install, reading the
+ *   archive through again, then handed to Squirrel.Mac.
  * - `stopped`: an install failed; nothing more this run.
  */
 type Progress =
@@ -223,6 +228,13 @@ const checking = (answer: Deferred.Deferred<CheckAnswer>): UpdatesState => ({
 const failed = (answer: Deferred.Deferred<CheckAnswer>) =>
   Deferred.succeed(answer, { kind: "failed" });
 
+/** The archive `file` of `bytes` bytes as rule 3 judges it, holding `contents`. */
+const factsOf = (file: string, bytes: number, contents: ArchiveContents): ArchiveFacts => ({
+  fileName: path.basename(file),
+  bytes,
+  contents,
+});
+
 /**
  * What a check from the menu does: start a check, re-confirm the update
  * in hand, wait for the check under way, or answer what is known already.
@@ -245,7 +257,15 @@ const makeUpdates = Effect.gen(function* () {
     Effect.map(({ progress, notice }) => viewOf(updater.runningVersion, progress, notice)),
   );
 
-  const publish = view.pipe(Effect.flatMap((current) => listener.changed(current)));
+  /**
+   * Tells the listener the current view. A listener that dies (a window
+   * whose frame is going away) changes nothing here: the state is already
+   * set, and the flow that published goes on, or is still to be forked.
+   */
+  const publish = view.pipe(
+    Effect.flatMap((current) => listener.changed(current)),
+    Effect.catchDefect(() => Effect.logWarning("Telling the window about updating failed.")),
+  );
 
   const setProgress = (progress: Progress, notice: string | null = null) =>
     Ref.set(state, { progress, notice }).pipe(Effect.andThen(publish));
@@ -279,6 +299,28 @@ const makeUpdates = Effect.gen(function* () {
       ),
     );
 
+  /** This run, as rule 3 compares an archive with it. */
+  const thisApp: ThisApp = {
+    appName: installedAppName,
+    appId,
+    startableChips: updater.startableChips,
+  };
+
+  /**
+   * Rule 5: whether the file in hand is still, byte for byte, the archive
+   * the feed announced, and still the app (rule 3). False when it cannot be
+   * read.
+   */
+  const isUnchanged = ({ announcement, file }: InHand) =>
+    Effect.all([updater.measureArchive(file), updater.readArchive(file)], {
+      concurrency: "unbounded",
+    }).pipe(
+      Effect.map(([{ sha512, bytes }, contents]) =>
+        isArchiveToHandOver(announcement, factsOf(file, bytes, contents), sha512, thisApp),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+
   /**
    * Downloads what `announcement` names, checks the archive, and ends
    * `ready`, or `idle` when either fails. `notice` shows until then.
@@ -297,11 +339,7 @@ const makeUpdates = Effect.gen(function* () {
       yield* setProgress({ status: "verifying", announcement, file }, notice);
       const accepted = yield* updater.readArchive(file).pipe(
         Effect.map((contents) =>
-          isAnnouncedArchive(
-            announcement,
-            { fileName: path.basename(file), bytes, contents },
-            { appName: installedAppName, appId, startableChips: updater.startableChips },
-          ),
+          isAnnouncedArchive(announcement, factsOf(file, bytes, contents), thisApp),
         ),
         Effect.orElseSucceed(() => false),
       );
@@ -371,6 +409,20 @@ const makeUpdates = Effect.gen(function* () {
       const found = yield* reconfirm(inHand);
       switch (found.kind) {
         case "confirmed": {
+          if (!(yield* isUnchanged(inHand))) {
+            // Squirrel.Mac was handed nothing, so the feed's archive is
+            // downloaded again (the check just made is the one to follow).
+            yield* updater.discard(inHand.file);
+            yield* Effect.logWarning("The update in hand changed after it was checked.");
+            yield* Deferred.succeed(notRestarted, notices.changed);
+            return yield* getVersion(inHand.announcement, notices.changed);
+          }
+          // Rule 5 read the file just now, but electron-updater opens it
+          // again, by its path, only when Squirrel.Mac asks for it a moment
+          // later. A program running as the person could swap it in that
+          // moment, for nothing but another genuine Zeke not lower than this
+          // one: Squirrel.Mac checks the signature and the version.
+          // `updateRules.ts` says why that is outside what this can defend.
           // A failure, however late, returns here.
           yield* Effect.exit(updater.install);
           yield* Effect.logWarning("Installing an update failed.");
@@ -395,13 +447,15 @@ const makeUpdates = Effect.gen(function* () {
    * After a flow died: deletes the archive the state holds, if any, and
    * goes back to `idle`; or to `stopped` once the install may have reached
    * Squirrel.Mac (`restarting`), since nothing can tell whether it did.
+   * A flow is never in `stopped` when it dies: entering it is its last step,
+   * and `publish` cannot die.
    */
   const recoverFromDefect = Effect.gen(function* () {
     const { progress } = yield* Ref.get(state);
     if ("file" in progress) {
       yield* updater.discard(progress.file);
     }
-    return yield* progress.status === "restarting" || progress.status === "stopped"
+    return yield* progress.status === "restarting"
       ? setProgress({ status: "stopped" }, notices.installFailed)
       : setProgress({ status: "idle" });
   });

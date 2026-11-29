@@ -33,6 +33,21 @@ import semver from "semver";
  *    same version, and the downloaded file under the same name with the
  *    same SHA-512 and size (`isSameArchive`). A release withdrawn since the
  *    download never installs, nor does one whose feed entry changed.
+ * 5. Then, as the last step before the hand-over, the file is read through
+ *    again: its SHA-512 must still be the one announced for it, and rule 3
+ *    must still hold (`isArchiveToHandOver`). electron-updater checked the
+ *    SHA-512 only while downloading, and hands Squirrel.Mac the file by its
+ *    path, in a cache folder the person's own programs can write to.
+ *
+ * What rule 5 cannot close: electron-updater opens the file again only when
+ * Squirrel.Mac asks its local server for it, a moment after rule 5 read it,
+ * and serves it with no digest; Squirrel.Mac offers none to check. In that
+ * moment a program already running as the person could swap the file for
+ * another archive. Squirrel.Mac's checks below still hold, so what it
+ * installs can only be another genuine Zeke, signed by us and not
+ * lower than the running version (a release since withdrawn, say), never
+ * other code. Such a program is outside what the updater can defend: it can
+ * already replace the installed app and do anything else the person can.
  *
  * Squirrel.Mac then checks the extracted app: its signature must satisfy
  * the running app's requirement (same team, same bundle id), which covers
@@ -342,6 +357,26 @@ export const isAnnouncedArchive = (
     holdsOnlyTheApp(archive.contents.entries, app.appName) &&
     isAnnouncedApp(archive.contents.infoPlist, announcement.version, app.appId) &&
     app.startableChips.some((startable) => startable === chip)
+  );
+};
+
+/**
+ * Rule 5: whether the archive about to be handed to Squirrel.Mac is still
+ * the one confirmed: `sha512`, measured from its bytes now, is the SHA-512
+ * the announcement gives its file, and rule 3 holds for what it holds now.
+ */
+export const isArchiveToHandOver = (
+  announcement: Announcement,
+  archive: ArchiveFacts,
+  sha512: string,
+  app: ThisApp,
+): boolean => {
+  const [announced, ...others] = filesNamed(announcement, archive.fileName);
+  return (
+    announced !== undefined &&
+    others.length === 0 &&
+    announced.sha512 === sha512 &&
+    isAnnouncedArchive(announcement, archive, app)
   );
 };
 

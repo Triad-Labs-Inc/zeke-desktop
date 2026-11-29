@@ -3,7 +3,12 @@ import type { MacChip } from "@zeke/shared/desktopDownloads";
 import { Effect, Layer } from "effect";
 import plist from "plist";
 import { appId } from "../src/main/appIdentity.ts";
-import { type DownloadedArchive, Updater, UpdaterFailed } from "../src/main/updates/updater.ts";
+import {
+  type ArchiveDigest,
+  type DownloadedArchive,
+  Updater,
+  UpdaterFailed,
+} from "../src/main/updates/updater.ts";
 import type { Announcement, ArchiveContents } from "../src/main/updates/updateRules.ts";
 import {
   type CheckAnswer,
@@ -42,6 +47,12 @@ export const downloadOf = (version: string): DownloadedArchive => ({
   bytes: archiveBytes,
 });
 
+/** What reading the arm64 archive of `version` through measures, as the feed announces it. */
+export const digestOf = (version: string): ArchiveDigest => ({
+  sha512: `arm64-${version}`,
+  bytes: archiveBytes,
+});
+
 /** The path the fake download answers. */
 export const downloadedFile = downloadOf("0.2.0").file;
 
@@ -73,6 +84,10 @@ export interface FakeUpdater {
   check: Effect.Effect<Announcement | undefined, UpdaterFailed>;
   download: Effect.Effect<DownloadedArchive, UpdaterFailed>;
   archive: Effect.Effect<ArchiveContents, UpdaterFailed>;
+  /** What reading the archive through measures, just before the hand-over. */
+  digest: Effect.Effect<ArchiveDigest, UpdaterFailed>;
+  /** Whether telling the window about a change dies, as a frame going away can. */
+  listenerDies: boolean;
   /** Squirrel.Mac taking the update: by default the app quits, so it never returns. */
   install: Effect.Effect<never, UpdaterFailed>;
   /** Whether the person chooses Restart to update in the menu's message box. */
@@ -80,6 +95,7 @@ export interface FakeUpdater {
   checks: number;
   downloads: number;
   archivesRead: Array<string>;
+  archivesMeasured: Array<string>;
   discarded: Array<string>;
   installs: number;
   views: Array<UpdatesView>;
@@ -99,11 +115,14 @@ export const makeFakeUpdater = () => {
     check: Effect.succeed(newerRelease),
     download: Effect.succeed(downloadOf("0.2.0")),
     archive: Effect.succeed(archiveOf(newerRelease.version)),
+    digest: Effect.succeed(digestOf(newerRelease.version)),
+    listenerDies: false,
     install: Effect.never,
     restartFromPrompt: false,
     checks: 0,
     downloads: 0,
     archivesRead: [],
+    archivesMeasured: [],
     discarded: [],
     installs: 0,
     views: [],
@@ -132,6 +151,11 @@ export const makeFakeUpdater = () => {
             fake.archivesRead.push(file);
             return fake.archive;
           }),
+        measureArchive: (file) =>
+          Effect.suspend(() => {
+            fake.archivesMeasured.push(file);
+            return fake.digest;
+          }),
         discard: (file) => Effect.sync(() => void fake.discarded.push(file)),
         install: Effect.suspend(() => {
           fake.installs += 1;
@@ -141,7 +165,12 @@ export const makeFakeUpdater = () => {
     ),
     Layer.succeed(
       UpdatesListener,
-      UpdatesListener.of({ changed: (view) => Effect.sync(() => void fake.views.push(view)) }),
+      UpdatesListener.of({
+        changed: (view) =>
+          fake.listenerDies
+            ? Effect.die("Render frame was disposed")
+            : Effect.sync(() => void fake.views.push(view)),
+      }),
     ),
     Layer.succeed(
       UpdatePrompt,

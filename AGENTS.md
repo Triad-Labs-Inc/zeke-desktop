@@ -1297,8 +1297,9 @@ The traps:
   and requests only under the feed address, an archive of the announced
   size holding exactly Zeke of the announced version and bundle id with no
   two entries that collide on a case-insensitive disk and a main
-  executable for a chip this Mac can start, and the same archive still
-  announced at Restart), and
+  executable for a chip this Mac can start, the same archive still
+  announced at Restart, and the downloaded file still that archive when
+  read through again just before the hand-over), and
   then by Squirrel.Mac's signature and downgrade checks
   (`ElectronSquirrelPreventDowngrades` in `electron-builder.ts`). Keep
   every one: the bucket is not trusted.

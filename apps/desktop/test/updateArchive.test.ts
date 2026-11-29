@@ -2,13 +2,14 @@ import { assert, describe, it } from "@effect/vitest";
 import { macChips, macReleaseFiles } from "@zeke/shared/desktopDownloads";
 import { Effect, Result } from "effect";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import plist from "plist";
 import packageJson from "../package.json" with { type: "json" };
 import { appId, installedAppName } from "../src/main/appIdentity.ts";
-import { readArchive } from "../src/main/updates/updateArchive.ts";
+import { measureArchive, readArchive } from "../src/main/updates/updateArchive.ts";
 import { holdsOnlyTheApp, isAnnouncedApp, machOChip } from "../src/main/updates/updateRules.ts";
 import { machOHeaders } from "./updatesFakes.ts";
 
@@ -69,6 +70,28 @@ describe.skipIf(!hasZipTools)("readArchive", () => {
         }
         const missing = path.join(folder, "missing.zip");
         assert.isTrue(Result.isFailure(yield* Effect.result(readArchive(missing, "Zeke"))));
+      } finally {
+        rmSync(folder, { recursive: true, force: true });
+      }
+    }),
+  );
+});
+
+describe("measureArchive", () => {
+  it.effect("measures the SHA-512, in base64 as the feed writes it, and the size", () =>
+    Effect.gen(function* () {
+      const folder = mkdtempSync(path.join(tmpdir(), "zeke-update-measure-"));
+      try {
+        // Larger than a read stream's 64 KiB parts, so several are hashed.
+        const contents = Buffer.alloc(200_000, 7);
+        const file = path.join(folder, "archive.zip");
+        writeFileSync(file, contents);
+        assert.deepStrictEqual(yield* measureArchive(file), {
+          sha512: createHash("sha512").update(contents).digest("base64"),
+          bytes: contents.byteLength,
+        });
+        const missing = path.join(folder, "missing.zip");
+        assert.isTrue(Result.isFailure(yield* Effect.result(measureArchive(missing))));
       } finally {
         rmSync(folder, { recursive: true, force: true });
       }

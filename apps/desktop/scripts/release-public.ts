@@ -112,6 +112,7 @@ export const checkFeedFilesServed = async (feed: UpdateFeed) => {
   for (const file of feed.files) {
     const url = publicUrlOf(file.url);
     checkServedAsListed(file, await servedDigestOf(url), url);
-    console.log(`ok: ${url} serves the file the feed names`);
+    // Standard error: `release-feed.ts withdrawal` prints only the marker keys on standard output.
+    console.error(`ok: ${url} serves the file the feed names`);
   }
 };

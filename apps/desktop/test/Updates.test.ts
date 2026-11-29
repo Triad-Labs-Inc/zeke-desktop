@@ -10,6 +10,7 @@ import {
 } from "../src/main/updates/Updates.ts";
 import {
   archiveOf,
+  digestOf,
   downloadedFile,
   downloadOf,
   type FakeUpdater,
@@ -307,6 +308,9 @@ describe("Updates", () => {
         // It asked the feed once more, and downloaded nothing again.
         assert.strictEqual(fake.checks, 2);
         assert.strictEqual(fake.downloads, 1);
+        // It read the archive through again just before the hand-over.
+        assert.deepStrictEqual(fake.archivesMeasured, [downloadedFile]);
+        assert.deepStrictEqual(fake.archivesRead, [downloadedFile, downloadedFile]);
         // Asking again does not hand it over twice.
         yield* updates.installUpdate;
         yield* settle;
@@ -479,6 +483,77 @@ describe("Updates", () => {
           ["downloading", "0.2.0"],
         );
       }),
+    ),
+  );
+
+  // electron-updater hands Squirrel.Mac the file by its path, with no digest.
+  it.effect("downloads again, installing nothing, when the file changed after it was checked", () =>
+    Effect.gen(function* () {
+      for (const [digest, archive] of [
+        [Effect.succeed({ ...digestOf("0.2.0"), sha512: "other" }), archiveOf("0.2.0")],
+        [Effect.succeed({ ...digestOf("0.2.0"), bytes: 1 }), archiveOf("0.2.0")],
+        // A genuine archive of another version, of the announced size and SHA-512 even.
+        [Effect.succeed(digestOf("0.2.0")), archiveOf("0.1.5")],
+        [updaterFailed, archiveOf("0.2.0")],
+      ] as const) {
+        yield* run((updates, fake) =>
+          Effect.gen(function* () {
+            yield* passFirstCheck;
+            fake.digest = digest;
+            fake.archive = Effect.succeed(archive);
+            const later = Deferred.makeUnsafe<void>();
+            fake.download = Deferred.await(later).pipe(Effect.as(downloadOf("0.2.0")));
+            fake.restartFromPrompt = true;
+            yield* updates.checkFromMenu;
+            yield* settle;
+            assert.strictEqual(fake.installs, 0);
+            assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+            assert.deepStrictEqual(fake.told, [notices.changed]);
+            assert.deepStrictEqual(yield* updates.view, {
+              _tag: "UpdatesView",
+              status: "downloading",
+              runningVersion,
+              newVersion: "0.2.0",
+              notice: notices.changed,
+            });
+            assert.strictEqual(fake.downloads, 2);
+          }),
+        );
+      }
+    }),
+  );
+
+  it.effect("keeps checking when telling the window dies", () =>
+    run(
+      (_updates, fake) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          yield* passInterval;
+          assert.strictEqual(fake.checks, 2);
+        }),
+      (fake) => {
+        fake.check = Effect.undefined;
+        fake.listenerDies = true;
+      },
+    ),
+  );
+
+  it.effect("answers the menu and installs when telling the window dies", () =>
+    run(
+      (updates, fake) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          assert.strictEqual((yield* updates.view).status, "ready");
+          fake.restartFromPrompt = true;
+          yield* Effect.forkChild(updates.checkFromMenu);
+          yield* settle;
+          assert.deepStrictEqual(fake.answers, [{ kind: "ready", version: "0.2.0" }]);
+          assert.strictEqual(fake.installs, 1);
+          assert.strictEqual((yield* updates.view).status, "restarting");
+        }),
+      (fake) => {
+        fake.listenerDies = true;
+      },
     ),
   );
 

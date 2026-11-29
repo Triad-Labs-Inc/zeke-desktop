@@ -70,8 +70,8 @@ export const macReleaseFiles = {
   updateArchive: (version: string, chip: MacChip) =>
     `${releaseFileNamePrefix}${version}-${chip}-mac.zip`,
   /**
-   * A copy of this version's feed, saved when a later release replaced it
-   * (and only then), so the feed can be put back to this version.
+   * A copy of this version's feed, which a withdrawal puts back
+   * (`apps/desktop/scripts/release-upload.sh` says when one exists).
    */
   feedCopy: (version: string) => `${releaseFileNamePrefix}${version}-mac.yml`,
 };
@@ -124,35 +124,33 @@ export const macVersionFiles = (version: string): ReadonlyArray<MacFile> => [
 ];
 
 /**
- * The release version whose file `name` is, by {@link macVersionFiles};
- * `undefined` for any other name, the feed's included. A version is
- * {@link isReleaseVersion}, so a name with `/`, `%`, `..` or anything else
- * outside the catalogue never matches.
+ * The file of a release version that `name` names, by
+ * {@link macVersionFiles}, with that version; `undefined` for any other
+ * name, the feed's included. A version is {@link isReleaseVersion}, so a
+ * name with `/`, `%`, `..` or anything else outside the catalogue never
+ * matches.
  */
-export const macVersionOfFile = (name: string): string | undefined => {
+const versionFileOf = (name: string): { version: string; file: MacFile } | undefined => {
   if (!name.startsWith(releaseFileNamePrefix)) {
     return undefined;
   }
   const [version = ""] = name.slice(releaseFileNamePrefix.length).split("-", 1);
-  return isReleaseVersion(version) && macVersionFiles(version).some((file) => file.name === name)
-    ? version
-    : undefined;
+  if (!isReleaseVersion(version)) {
+    return undefined;
+  }
+  const file = macVersionFiles(version).find((candidate) => candidate.name === name);
+  return file === undefined ? undefined : { version, file };
 };
+
+/** The release version whose file `name` is ({@link versionFileOf}); `undefined` for any other name. */
+export const macVersionOfFile = (name: string): string | undefined => versionFileOf(name)?.version;
 
 /**
  * The file `name` names: the feed, or a file {@link macVersionFiles} gives
- * a release version ({@link macVersionOfFile}); `undefined` for any other
- * name.
+ * a release version; `undefined` for any other name.
  */
-export const macFileOf = (name: string): MacFile | undefined => {
-  if (name === macUpdateFeedFile) {
-    return { name, kind: "feed" };
-  }
-  const version = macVersionOfFile(name);
-  return version === undefined
-    ? undefined
-    : macVersionFiles(version).find((file) => file.name === name);
-};
+export const macFileOf = (name: string): MacFile | undefined =>
+  name === macUpdateFeedFile ? { name, kind: "feed" } : versionFileOf(name)?.file;
 
 /** The bucket's key of a Mac file: every Mac file sits under `mac/`. */
 export const macBucketKeyOf = (name: string) => `mac/${name}`;

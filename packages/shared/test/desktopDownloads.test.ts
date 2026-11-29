@@ -102,6 +102,8 @@ describe("macFileOf", () => {
       "Zeke-1.2.3/../x-arm64.dmg",
       "Zeke-1.2.3\\..\\x-arm64.dmg",
       "Zeke-1.2.3 -arm64.dmg",
+      // A withdrawal's marker (release-rules.ts), which only the release scripts read.
+      "Zeke-1.2.3-withdrawn",
     ]) {
       assert.isUndefined(macFileOf(name), name);
     }

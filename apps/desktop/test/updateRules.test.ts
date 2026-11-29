@@ -9,6 +9,7 @@ import {
   isAcceptable,
   isAnnouncedApp,
   isAnnouncedArchive,
+  isArchiveToHandOver,
   isFeedFile,
   isFeedRequest,
   isNewerVersion,
@@ -245,6 +246,35 @@ describe("isAnnouncedArchive", () => {
     ] as const) {
       expect(isAnnouncedArchive(newerRelease, changed, run)).toBe(false);
     }
+  });
+});
+
+describe("isArchiveToHandOver", () => {
+  const app = { appName: "Zeke", appId, startableChips: ["arm64"] as const };
+  const archive = {
+    fileName: "Zeke-0.2.0-arm64-mac.zip",
+    bytes: archiveBytes,
+    contents: archiveOf("0.2.0"),
+  };
+  const sha512 = "arm64-0.2.0";
+
+  it("accepts the archive confirmed, still with its announced SHA-512 and contents", () => {
+    expect(isArchiveToHandOver(newerRelease, archive, sha512, app)).toBe(true);
+  });
+
+  it("refuses other bytes, another size, other contents, or an archive named twice", () => {
+    expect(isArchiveToHandOver(newerRelease, archive, "x64-0.2.0", app)).toBe(false);
+    expect(isArchiveToHandOver(newerRelease, { ...archive, bytes: 1 }, sha512, app)).toBe(false);
+    expect(
+      isArchiveToHandOver(newerRelease, { ...archive, contents: archiveOf("0.1.5") }, sha512, app),
+    ).toBe(false);
+    const twice = { ...newerRelease, files: [...newerRelease.files, newerRelease.files[0]!] };
+    expect(isArchiveToHandOver(twice, archive, sha512, app)).toBe(false);
+    const noHash = {
+      ...newerRelease,
+      files: newerRelease.files.map((file) => ({ ...file, sha512: undefined })),
+    };
+    expect(isArchiveToHandOver(noHash, archive, sha512, app)).toBe(false);
   });
 });
 

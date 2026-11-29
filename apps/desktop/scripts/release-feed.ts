@@ -14,11 +14,12 @@
  *     Prints the app's folder name (`Zeke.app`), as an update archive
  *     holds it.
  *   node release-feed.ts versioned-prefix
- *     Prints the prefix of the bucket's keys of every version's files.
+ *     Prints the prefix of the bucket's keys of every version's files and
+ *     of the withdrawal markers.
  *   node release-feed.ts check-above-bucket <version> <key listing>
  *     Refuses unless the version is higher than every version with a file
- *     in the bucket; the listing is the JSON array of keys (or `null`)
- *     that `list-objects-v2 --query 'Contents[].Key'` printed.
+ *     or a marker in the bucket; the listing is the JSON array of keys (or
+ *     `null`) that `list_keys` in `release-r2.sh` wrote.
  *   node release-feed.ts binary-uploads <version> <dist folder>
  *     Prints the DMGs and update archives a release uploads, each only if
  *     absent (see `uploadLines`).
@@ -33,11 +34,13 @@
  *   node release-feed.ts withdrawal-sources <version>
  *     Prints, tab-separated, the bucket key of that version's copy of the
  *     feed and the public address of the feed apps read now.
- *   node release-feed.ts withdrawal <version> <copy of its feed> <current public feed>
+ *   node release-feed.ts withdrawal <version> <copy of its feed> <current public feed> <key listing>
  *     Refuses a withdrawal to that version unless the copy is its feed,
- *     the version is lower than the current one, and the public address
- *     serves every archive the copy names with the SHA-512 and size it
- *     states.
+ *     the version is lower than the current one, the bucket holds no
+ *     withdrawal marker for it, and the public address serves every
+ *     archive the copy names with the SHA-512 and size it states. Then
+ *     prints, one per line, the keys of the markers to write before the
+ *     feed is replaced.
  *
  * Exits 1 with a sentence when a rule refuses, and 2 on wrong arguments.
  */
@@ -48,6 +51,7 @@ import { checkFeedFilesServed, checkHigherThanPublic } from "./release-public.ts
 import {
   appBundleName,
   binaryUploads,
+  bucketVersionsOf,
   builtApps,
   checkHigherThanBucket,
   checkReleaseVersion,
@@ -64,6 +68,7 @@ import {
   releaseBinaries,
   uploadLines,
   versionedKeyPrefix,
+  withdrawalMarkerKeys,
 } from "./release-rules.ts";
 
 /** A file's SHA-512 in base64, as electron-builder writes it, and its size. */
@@ -90,6 +95,9 @@ const readKeyListing = (file: string): ReadonlyArray<string> => {
   }
   return keys.value ?? [];
 };
+
+/** What the bucket's key listing in `file` says about the versions. */
+const readBucketVersions = (file: string) => bucketVersionsOf(readKeyListing(file));
 
 const write = (builderFeedFile: string, distFolder: string, version: string, outFile: string) => {
   const feed = publishedFeedOf(readFeedFile(builderFeedFile), version, distFolder, measure);
@@ -138,10 +146,10 @@ const commands: Record<string, Command> = {
     parameters: ["version", "key listing"],
     run: ([version = "", listingFile = ""]) => {
       checkReleaseVersion(version, "The version to publish");
-      const keys = readKeyListing(listingFile);
-      checkHigherThanBucket(version, keys);
+      const bucket = readBucketVersions(listingFile);
+      checkHigherThanBucket(version, bucket);
       console.log(
-        `ok: ${version} is higher than every version in the bucket (${keys.length} files)`,
+        `ok: ${version} is higher than every version in the bucket (${bucket.held.size} versions)`,
       );
     },
   },
@@ -178,12 +186,15 @@ const commands: Record<string, Command> = {
     },
   },
   withdrawal: {
-    parameters: ["version", "copy of its feed", "current public feed"],
-    run: async ([version = "", copyFile = "", currentFeedFile = ""]) => {
+    parameters: ["version", "copy of its feed", "current public feed", "key listing"],
+    run: async ([version = "", copyFile = "", currentFeedFile = "", listingFile = ""]) => {
       const copy = readFeedFile(copyFile);
-      checkWithdrawal(version, copy, readFeedFile(currentFeedFile));
+      const current = readFeedFile(currentFeedFile);
+      const bucket = readBucketVersions(listingFile);
+      checkWithdrawal(version, copy, current, bucket);
       await checkFeedFilesServed(copy);
-      console.log(`ok: version ${version}'s copy of the feed can be put back`);
+      console.error(`ok: version ${version}'s copy of the feed can be put back`);
+      console.log(withdrawalMarkerKeys(version, current, bucket).join("\n"));
     },
   },
 };

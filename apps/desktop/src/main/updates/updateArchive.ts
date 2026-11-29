@@ -1,7 +1,9 @@
 import { Effect } from "effect";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { promisify } from "node:util";
-import { UpdaterFailed } from "./updater.ts";
+import { type ArchiveDigest, UpdaterFailed } from "./updater.ts";
 import { type ArchiveContents, executableEntry, infoPlistEntry } from "./updateRules.ts";
 
 const run = promisify(execFile);
@@ -52,6 +54,27 @@ export const readArchive = (
         infoPlist: infoPlist.stdout,
         executable: executableBytes.stdout,
       };
+    },
+    catch: () => new UpdaterFailed(),
+  });
+
+/**
+ * Reads a downloaded update archive through, a part at a time (it is over
+ * 100 MB), and measures what it read: the SHA-512 in base64, as the feed
+ * writes it (`release-feed.ts`), and the size. Any failure is an
+ * `UpdaterFailed`.
+ */
+export const measureArchive = (file: string): Effect.Effect<ArchiveDigest, UpdaterFailed> =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const hash = createHash("sha512");
+      let bytes = 0;
+      // A stream opened without an encoding reads Buffers.
+      for await (const chunk of createReadStream(file, { signal }) as AsyncIterable<Buffer>) {
+        hash.update(chunk);
+        bytes += chunk.byteLength;
+      }
+      return { sha512: hash.digest("base64"), bytes };
     },
     catch: () => new UpdaterFailed(),
   });
