@@ -16,6 +16,10 @@ export interface MainProcessView<View> {
   readonly act: (call: () => Promise<View>) => Promise<View | undefined>;
 }
 
+/** The view's own notice, for a view that has one (the release notes have none). */
+const noticeOf = (view: object | undefined): string | null =>
+  view !== undefined && "notice" in view && typeof view.notice === "string" ? view.notice : null;
+
 /**
  * A view the main process keeps, such as the accounts or the workspaces.
  * It asks once with `get`, then follows the views the main process pushes
@@ -30,7 +34,7 @@ export interface MainProcessView<View> {
  * `get` and `onChanged` must keep their identity between renders; pass
  * functions declared outside the component.
  */
-export function useMainProcessView<View extends { readonly notice: string | null }>(
+export function useMainProcessView<View extends object>(
   name: string,
   get: () => Promise<View>,
   onChanged: (listener: (view: View) => void) => () => void,
@@ -79,7 +83,7 @@ export function useMainProcessView<View extends { readonly notice: string | null
     [name],
   );
 
-  return { view, notice: failed ? noAnswer : (view?.notice ?? null), act };
+  return { view, notice: failed ? noAnswer : noticeOf(view), act };
 }
 
 export interface MainProcessActions<View> {

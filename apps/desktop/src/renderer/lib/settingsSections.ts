@@ -36,3 +36,9 @@ export const settingsSectionIds: ReadonlyArray<SettingsSection> =
 /** The entry of the section `id`. */
 export const settingsSectionOf = (id: SettingsSection): SettingsSectionEntry =>
   settingsSections[id];
+
+/**
+ * A page inside a section, shown in its place with a back row to the
+ * section: Updates' release notes. The list keeps the section selected.
+ */
+export type SettingsSubpage = "release-notes";

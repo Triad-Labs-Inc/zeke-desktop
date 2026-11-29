@@ -5,7 +5,9 @@
  * by rule 2 (`responseLimit`), a withdrawal marker by rule 6
  * (`withdrawalOf`). Beyond them, the scripts' own checks: every public
  * read must end in a 200, and a file of a feed must have the SHA-512 and
- * size the feed states. The shell scripts fetch with `fetch_public` in
+ * size the feed states. The release notes (`release-notes.json`), which
+ * electron-updater never fetches, need only that 200 and the uploaded
+ * bytes. The shell scripts fetch with `fetch_public` in
  * `release-r2.sh`; `release-feed.ts` runs these on what it saved.
  * `test/releaseServed.test.ts` tests them.
  */

@@ -7,7 +7,8 @@
 #
 # What it does: the `check` job, with no secrets, refuses a tag that must
 # not be released (scripts/release-check.ts, whose header lists what it
-# refuses). It cannot list the bucket, so the authoritative check, that
+# refuses) and a release without readable notes
+# (scripts/release-notes.ts). It cannot list the bucket, so the authoritative check, that
 # the version is higher than every version that ever had a file in the
 # bucket (a withdrawn one too), runs in the `release` job, before anything
 # is uploaded. The `release` job builds both apps signed with the
@@ -15,8 +16,8 @@
 # notarisation ticket and the app inside each update archive, and
 # notarises the DMGs (scripts/release-verify.sh); starts the arm64 app;
 # writes the feed it publishes and judges each update archive against it
-# with the installed app's own rules (`release-feed.ts archives`); and
-# uploads (scripts/release-upload.sh, whose header gives the order and
+# with the installed app's own rules (`release-feed.ts archives`); writes
+# the release notes it publishes beside the feed; and uploads (scripts/release-upload.sh, whose header gives the order and
 # why), marking withdrawn any version it leaps over that never went live.
 # A run that fails before the feed is replaced changes nothing for
 # installed apps. If it uploaded none of the version's files, the same tag
@@ -84,6 +85,11 @@ jobs:
       - name: Refuse a tag that must not be released
         run: node apps/desktop/scripts/release-check.ts
 
+      # Every release needs its notes, in the format the app and the
+      # server read (packages/shared/src/releaseNotes.ts).
+      - name: Refuse a release without readable notes
+        run: node apps/desktop/scripts/release-notes.ts check "${GITHUB_REF_NAME#v}"
+
       - name: The version this tag releases
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "${GITHUB_OUTPUT}"
@@ -108,6 +114,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The whole history and its tags: each version's day in the
+          # release notes is the day of its tag's commit.
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -174,6 +183,12 @@ jobs:
           node apps/desktop/scripts/release-feed.ts archives "${RELEASE_VERSION}"
           "${RUNNER_TEMP}/latest-mac.yml" apps/desktop/dist
 
+      # Every version's notes up to this one, published beside the feed.
+      - name: Write the release notes to publish
+        run: >-
+          node apps/desktop/scripts/release-notes.ts build "${RELEASE_VERSION}"
+          "${RUNNER_TEMP}/release-notes.json"
+
       - name: Upload, then replace the feed installed apps read
         env:
           # The bucket `apps/server/src/downloads/releasesBucket.ts`
@@ -185,3 +200,4 @@ jobs:
         run: >-
           apps/desktop/scripts/release-upload.sh "${RELEASE_VERSION}"
           apps/desktop/dist "${RUNNER_TEMP}/latest-mac.yml"
+          "${RUNNER_TEMP}/release-notes.json"

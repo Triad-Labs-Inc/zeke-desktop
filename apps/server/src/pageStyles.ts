@@ -1,7 +1,7 @@
 import { pageFontPath } from "./pageFonts/pageFonts.ts";
 
 /**
- * The stylesheet of the sign-in, invite and download pages, served as its own
+ * The stylesheet of the sign-in, invite, download and release notes pages, served as its own
  * file (`pageStylePath` in `pages.ts`) so the pages' Content-Security-Policy
  * can forbid inline styles.
  *
@@ -334,9 +334,75 @@ a.download.suggested {
   opacity: 0.7;
 }
 
+a.text-link {
+  color: var(--foreground);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* The download page's "New in …" block, under the downloads. */
+.whats-new {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+/* The release notes page: one release after another, read left to right. */
+.releases {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  text-align: left;
+}
+
+.release {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.release-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.release-header h2 {
+  font: 700 18px/24px var(--font-heading);
+}
+
+.release-headline {
+  font-weight: 500;
+}
+
+.release-list {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.release-fixed {
+  margin: 0;
+  color: var(--muted-foreground);
+  font: 500 13px/20px var(--font-sans);
+}
+
 button:focus-visible,
 input:focus-visible,
-a.download:focus-visible {
+a.download:focus-visible,
+a.text-link:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }

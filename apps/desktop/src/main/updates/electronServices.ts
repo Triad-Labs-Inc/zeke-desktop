@@ -21,15 +21,20 @@ import {
   withdrawalOf,
 } from "./updateRules.ts";
 import { nodeTextFile } from "../workspaces/SelectionFile.ts";
+import { bundledReleasesUpTo } from "./bundledReleaseNotes.ts";
+import { fetchPublishedNotes } from "./publishedNotes.ts";
+import { ReleaseNotes, ReleaseNotesListener } from "./ReleaseNotes.ts";
+import { encodeReleaseNotesView, makeReleaseNotesIpcHandlers } from "./releaseNotesIpc.ts";
 import { thisBuildOf, Updates, UpdatesListener } from "./Updates.ts";
-import { UpdatesFile } from "./updatesFile.ts";
+import { UpdatesFile, UpdatesSettings } from "./updatesFile.ts";
 import { encodeUpdatesView, makeUpdatesIpcHandlers } from "./updatesIpc.ts";
 
 /**
- * The Electron side of updating: electron-updater, the setting's file and
- * the window. The only file that imports `electron-updater`, and only when
- * an installed release on macOS starts updating; tests provide their own
- * `Updater`, listener and file instead.
+ * The Electron side of updating: electron-updater, the settings' file, the
+ * release notes and the window. The only file that imports
+ * `electron-updater`, and only when an installed release on macOS starts
+ * updating; tests provide their own `Updater`, listeners, file and fetch
+ * instead.
  */
 
 /**
@@ -283,66 +288,107 @@ const electronUpdater = Layer.effect(
   }),
 );
 
-/** Sends every new updates view to the app's windows. */
+/**
+ * Sends every new updates view to the app's windows, after telling the
+ * release notes, which follow the version announced and the one ready.
+ */
 const electronUpdatesListener = (appPageUrl: string) =>
-  Layer.succeed(
+  Layer.effect(
     UpdatesListener,
-    UpdatesListener.of({
-      changed: (view) =>
-        sendToAppWindows(appPageUrl, IpcChannel.updatesChanged, encodeUpdatesView(view)),
+    Effect.gen(function* () {
+      const releaseNotes = yield* ReleaseNotes;
+      return UpdatesListener.of({
+        changed: (view) =>
+          releaseNotes
+            .followUpdates(view)
+            .pipe(
+              Effect.andThen(
+                sendToAppWindows(appPageUrl, IpcChannel.updatesChanged, encodeUpdatesView(view)),
+              ),
+            ),
+      });
     }),
   );
 
-/** The setting's file at `filePath`, at the root of the user-data folder. */
+/** Sends every new release notes view to the app's windows. */
+const electronReleaseNotesListener = (appPageUrl: string) =>
+  Layer.succeed(
+    ReleaseNotesListener,
+    ReleaseNotesListener.of({
+      changed: (view) =>
+        sendToAppWindows(appPageUrl, IpcChannel.releaseNotesChanged, encodeReleaseNotesView(view)),
+    }),
+  );
+
+/** The settings' file at `filePath`, at the root of the user-data folder. */
 const nodeUpdatesFile = (filePath: string) =>
   Layer.succeed(UpdatesFile, UpdatesFile.of(nodeTextFile(filePath)));
+
+/** Where `startUpdates` keeps and finds its files. */
+export interface UpdatesFiles {
+  /** `updates.json`, at the root of the user-data folder. */
+  readonly settingsFile: string;
+  /**
+   * Files only an earlier run writes (`accounts.json`, `appearance.json`):
+   * whether any exists tells an update from a first install, for
+   * "Updated to" (`ReleaseNotes.ts`).
+   */
+  readonly earlierRunFiles: ReadonlyArray<string>;
+}
 
 /**
  * Updating for this run: the working one for an installed release on
  * macOS (`updatesItself`), and the inert one for every other run, which
  * constructs nothing from electron-updater and asks nobody. An updater
  * that cannot even be set up leaves the app running without updates,
- * never stops it.
+ * never stops it. The release notes run in both; only a run that updates
+ * itself fetches the published ones. Both share the settings' file.
  */
-const updatesLayer = (build: DesktopBuild, appPageUrl: string, settingsFilePath: string) => {
+const updatesLayer = (build: DesktopBuild, appPageUrl: string, files: UpdatesFiles) => {
   const thisBuild = thisBuildOf(process.platform, process.arch);
-  const inert = Updates.inert(app.getVersion(), thisBuild);
+  const runningVersion = app.getVersion();
+  const inert = Updates.inert(runningVersion, thisBuild);
   const working = updatesItself({
     build,
     platform: process.platform,
     hasUpdateAddress: existsSync(path.join(process.resourcesPath, "app-update.yml")),
   });
-  return working
+  const settings = UpdatesSettings.layer.pipe(Layer.provide(nodeUpdatesFile(files.settingsFile)));
+  const releaseNotes = ReleaseNotes.layer({
+    runningVersion,
+    bundled: bundledReleasesUpTo(runningVersion),
+    earlierRun: files.earlierRunFiles.some((file) => existsSync(file)),
+    fetchPublished: working ? fetchPublishedNotes(globalThis.fetch) : undefined,
+  }).pipe(Layer.provide(electronReleaseNotesListener(appPageUrl)), Layer.provideMerge(settings));
+  const updates = working
     ? Updates.layer(thisBuild).pipe(
-        Layer.provide([
-          electronUpdater,
-          electronUpdatesListener(appPageUrl),
-          nodeUpdatesFile(settingsFilePath),
-        ]),
+        Layer.provide([electronUpdater, electronUpdatesListener(appPageUrl)]),
         Layer.catchCause(() =>
           Layer.unwrap(Effect.logWarning("Zeke could not set up updating.").pipe(Effect.as(inert))),
         ),
       )
     : inert;
+  return updates.pipe(Layer.provideMerge(releaseNotes));
 };
 
 /**
  * Starts updating, apart from the other services, so that neither waits
  * for the other: the accounts can wait for a Keychain prompt. It lives as
- * long as the scope it is started in. `settingsFilePath` is `updates.json`.
- * Returns the window's handlers and, only for a run that updates itself,
- * what starts a check for the menu's Check for Updates…: the menu offers
- * nothing that would do nothing.
+ * long as the scope it is started in. Returns the window's handlers for
+ * updates and for the release notes and, only for a run that updates
+ * itself, what starts a check for the menu's Check for Updates…: the menu
+ * offers nothing that would do nothing.
  */
-export const startUpdates = (build: DesktopBuild, appPageUrl: string, settingsFilePath: string) =>
+export const startUpdates = (build: DesktopBuild, appPageUrl: string, files: UpdatesFiles) =>
   Effect.gen(function* () {
-    const updates = Context.get(
-      yield* Layer.build(updatesLayer(build, appPageUrl, settingsFilePath)),
-      Updates,
-    );
+    const context = yield* Layer.build(updatesLayer(build, appPageUrl, files));
+    const updates = Context.get(context, Updates);
     const selfUpdating = (yield* updates.view).status !== "unavailable";
     return {
       handlers: yield* makeUpdatesIpcHandlers.pipe(Effect.provideService(Updates, updates)),
+      releaseNotesHandlers: yield* makeReleaseNotesIpcHandlers.pipe(
+        Effect.provideService(ReleaseNotes, Context.get(context, ReleaseNotes)),
+      ),
       checkNow: selfUpdating
         ? () => {
             Effect.runFork(updates.checkNow);

@@ -163,6 +163,9 @@ export {
 } from "./DesktopWorkspaces.ts";
 export { JoinStatus, JoinView, type JoinViewEncoded, PendingInviteView } from "./DesktopJoin.ts";
 export {
+  ReleaseNotesLoad,
+  ReleaseNotesView,
+  type ReleaseNotesViewEncoded,
   UpdateChip,
   UpdatePlatform,
   UpdateProblem,
@@ -170,6 +173,14 @@ export {
   UpdatesView,
   type UpdatesViewEncoded,
 } from "./DesktopUpdates.ts";
+export {
+  decodePublishedReleaseNotes,
+  PublishedRelease,
+  PublishedReleaseNotes,
+  PublishedReleaseNotesJson,
+  PublishedReleases,
+  publishedReleasesMax,
+} from "./PublishedReleaseNotes.ts";
 export {
   AddConversationPeopleAnswer,
   type AddConversationPeopleAnswerEncoded,
@@ -319,6 +330,8 @@ export {
   macFileOf,
   macFileUrlOf,
   macReleaseFiles,
+  macReleaseNotesFile,
+  macReleaseNotesMaxBytes,
   macUpdateArchiveMaxBytes,
   macUpdateFeedFile,
   macUpdateFeedUrl,

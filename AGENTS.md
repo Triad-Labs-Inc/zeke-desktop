@@ -68,6 +68,8 @@ The build order is the `desktop` issues on the
   tag is pushed. See "Updates and releases" below.
 - **feed**: `latest-mac.yml` at `macUpdateFeedUrl`, the file that names the
   newest release. Every installed app reads it to find updates.
+- **release notes**: `release-notes/<version>.md`, what a release changed,
+  in words for people; published beside the feed as `release-notes.json`.
 
 ## How it works
 
@@ -151,9 +153,11 @@ A pnpm workspace run by Turborepo.
   check marks). `src/main/updates` updates the installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
   `updater.ts`, what the steps ask of electron-updater; `updatesFile.ts`,
-  the automatic downloads setting and its file; `updatesIpc.ts`, the
-  window's calls; `electronServices.ts`, electron-updater and the
-  window). See "Sign-in in the
+  `updates.json` (the automatic downloads setting and the version last
+  announced); `updatesIpc.ts`, the window's calls; `ReleaseNotes.ts`, the
+  release notes and "Updated to", from `bundledReleaseNotes.ts` and
+  `publishedNotes.ts`, with `releaseNotesIpc.ts`; `electronServices.ts`,
+  electron-updater and the window). See "Sign-in in the
   desktop app", "Workspaces in the desktop app", "Members and invites in
   the desktop app", "Channels in the desktop app", "Messages in the
   desktop app", "Sending offline in the desktop app", "Live delivery in
@@ -161,8 +165,9 @@ A pnpm workspace run by Turborepo.
   releases" below. `scripts/` holds the Electron check, the
   cache benchmark, the packaged app's checks (see Commands) and the
   release scripts (`release-*`, with their rules in `release-rules.ts`,
-  `release-markers.ts` for withdrawal markers and `release-served.ts`
-  for what the server must serve),
+  `release-markers.ts` for withdrawal markers, `release-served.ts`
+  for what the server must serve and `release-notes-rules.ts` for the
+  release notes, which `release-notes.ts` checks and builds),
   which `.github/workflows/release.yml` and `withdraw-release.yml` run.
   `electron-builder.ts` packages the macOS app, with `build/` (the
   icon's SVG source and the entitlements; `scripts/make-icon.ts`
@@ -184,6 +189,9 @@ A pnpm workspace run by Turborepo.
   workspace's sidebar and main column stay mounted, `hidden`,
   underneath, so code in them that measures layout must cope with a
   size of 0 (`isLaidOut` in `useListScroll.ts`).
+- `release-notes/`: one notes file per released version; the app bundles
+  them and each release publishes them. Their format is the header of
+  `packages/shared/src/releaseNotes.ts`.
 - `docker-compose.yml`: the local Postgres, on `127.0.0.1:54320`.
 - `apps/server`: the Cloudflare Worker. `src/Server.ts` declares it for the
   Stack; tests call its handlers without Cloudflare. `src/Auth.ts` is the
@@ -197,9 +205,10 @@ A pnpm workspace run by Turborepo.
   namespace. `src/Rooms.ts`, `src/RoutingNotes.ts`, `src/tellRooms.ts` and
   `src/liveRoutes.ts` are the Worker's side. `checks/liveCheck.ts` proves it against `pnpm alchemy dev`
   (`docs/operations/live-check.md`). See "Live delivery on the server"
-  below. `src/downloads` serves the download page and the Mac app's files
-  from the releases bucket (`releasesBucket.ts`), behind the `Downloads`
-  service (`src/Downloads.ts`).
+  below. `src/downloads` serves the download page, the release notes page
+  (`releaseNotesPage.ts`) and the Mac app's files from the releases bucket
+  (`releasesBucket.ts`), behind the `Downloads` service
+  (`src/Downloads.ts`).
 - The server's database, in `apps/server/src`: `serverDatabase.ts`, which
   kind a Worker gets and how it connects in each phase;
   `DatabaseHyperdrive.ts`, the Hyperdrive connection;
@@ -210,10 +219,12 @@ A pnpm workspace run by Turborepo.
   window share. Files with a lowercase name and no Effect import, such as
   `workspaceNames.ts`, `channelNames.ts`, `messageText.ts`,
   `conversationTitles.ts` (a conversation's title, the one way both
-  sides name one) and `unsentMessages.ts`, are for the window to use
-  without bundling Effect. `desktopDownloads.ts` holds the feed's address
+  sides name one), `unsentMessages.ts` and `releaseNotes.ts` (the release
+  notes' format and parser), are for the window to use without bundling
+  Effect. `desktopDownloads.ts` holds the feed's address
   and every release file's name, which the server, the packager, the app
-  and the release scripts all read.
+  and the release scripts all read. `PublishedReleaseNotes.ts` is the
+  strict Schema of the published `release-notes.json`.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
@@ -1404,8 +1415,10 @@ The traps:
   booleans, versions, literals and the notice's fixed sentences; the
   window owns every other word) and four actions:
   `checkForUpdates`, `downloadUpdate` and `installUpdate` with no
-  argument, `setAutomaticDownloads` with one boolean, decoded first. No
-  address, path, file name or key crosses IPC.
+  argument, `setAutomaticDownloads` with one boolean, decoded first; and,
+  apart, the `ReleaseNotesView` (versions, days, the notes' text and
+  literals) with `refreshReleaseNotes` and `dismissUpdatedNotice`, no
+  argument. No address, path, file name or key crosses IPC.
 - Only the timing changes with the setting, never the checks: a download
   the person asks for (or turning automatic downloads on) runs a whole
   check again with the download forced for that flow, so the feed and the
@@ -1436,6 +1449,26 @@ The traps:
 - Installed apps accept only an update signed by the same Developer ID
   team with the same bundle id. A renewed certificate of the same team is
   fine; moving to another team strands every installed app.
+- Never add a field to the feed, for the release notes or anything else:
+  installed copies read it with electron-updater, and 0.1.2 and earlier
+  know nothing more. The notes are their own file, `release-notes.json`
+  (`macReleaseNotesFile`), which the app fetches itself (only a copy that
+  updates itself), never through electron-updater's session.
+- Release notes are untrusted text (the published file comes from the
+  bucket): decode them with `PublishedReleaseNotes`, show them only as
+  text (`release-notes.tsx` in the window, `escapeHtml` on the server),
+  and never log them. Every reader shows only versions up to the one it
+  knows is real (the feed's; in the app, the one running or the one the
+  updater announces), since a release run that stopped halfway leaves
+  notes of a version that never went live.
+- `release-upload.sh` replaces the notes and reads them back before it
+  uploads any file of the version (step 2 of its header): a Worker that
+  does not serve them stops the run while the version is not spent.
+  Deploy production before the first release that relies on something
+  new the Worker serves.
+- `updates.json` holds two settings; write it only through
+  `UpdatesSettings` (`updatesFile.ts`), which writes both, one change at
+  a time.
 - Local builds are signed ad hoc and can never install an update, so they
   get no update address (`publish: null`, no `app-update.yml`), never
   look for one (`updatesItself`), and their menu has no Check for
@@ -1573,6 +1606,15 @@ sign-in screen. Not checked: a conversation's header in a real window
 (the same header, seen only in jsdom), an alert dialog over a header, and
 an earlier macOS with its smaller lights. Other platforms have run only
 in tests, which prove they get no window option and no argument.
+
+The release notes have run only in tests: the parser, the scripts'
+rules (and `release-notes.ts check` and `build` on this repository's
+notes), `ReleaseNotes` with a fake fetch, the published file's route, the
+download page's "New in …" block and `/download/release-notes` with a
+fake bucket; the Updates card's "What's new", the notes page and the
+"Updated to" card only in jsdom. The notes bundled in the packaged app,
+fetching them from `work.zeke.so`, the pages on Cloudflare and "Updated
+to" after a real update are for a maintainer to confirm on a Mac.
 
 Releases and updates have run nowhere for real: the Developer ID
 signature, notarisation and stapling, the Release and Withdraw release

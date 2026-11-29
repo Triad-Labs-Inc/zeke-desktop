@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { PublishedRelease } from "./PublishedReleaseNotes.ts";
 
 /**
  * What the desktop window may know about updating the app. The main
@@ -90,3 +91,52 @@ export const UpdatesView = Schema.TaggedStruct("UpdatesView", {
 
 export type UpdatesView = typeof UpdatesView.Type;
 export type UpdatesViewEncoded = typeof UpdatesView.Encoded;
+
+/**
+ * Where the published release notes are (`release-notes.json` beside the
+ * feed), which only a copy that updates itself fetches:
+ *
+ * - `not-needed`: not asked for (this copy does not update itself, or
+ *   nothing called for them yet); the notes bundled with this build show.
+ * - `loading`: being fetched.
+ * - `loaded`: the latest fetch was read.
+ * - `failed`: the latest fetch failed; the last notes read, if any, still
+ *   show.
+ */
+export const ReleaseNotesLoad = Schema.Literals(["not-needed", "loading", "loaded", "failed"]);
+
+export type ReleaseNotesLoad = typeof ReleaseNotesLoad.Type;
+
+/**
+ * The release notes the window may show, apart from `UpdatesView`, which
+ * the main process sends every half second while a download runs. Only
+ * versions, days, the notes' text and literals cross IPC: never the
+ * address they came from. The text is untrusted (the published notes come
+ * from the bucket) and the window shows it only as text.
+ */
+export const ReleaseNotesView = Schema.TaggedStruct("ReleaseNotesView", {
+  /**
+   * Every release up to the newest version the main process knows is
+   * real (the running one, or the one the updater announces), newest
+   * first: the notes bundled with this build, with the published notes for
+   * the rest and for the days.
+   */
+  releases: Schema.Array(PublishedRelease),
+  /** The version running now. */
+  runningVersion: Schema.String,
+  /** The newer version the updater announces or holds, as `UpdatesView.newVersion`; `null` for none. */
+  announcedVersion: Schema.NullOr(Schema.String),
+  /** The version downloaded and ready to install; `null` for none. */
+  readyVersion: Schema.NullOr(Schema.String),
+  /** Where the published notes are. */
+  published: ReleaseNotesLoad,
+  /**
+   * Whether Zeke was updated to the running version since the person last
+   * saw it announced: the window shows "Updated to Zeke …" once, until
+   * the person dismisses it or opens the notes.
+   */
+  justUpdated: Schema.Boolean,
+});
+
+export type ReleaseNotesView = typeof ReleaseNotesView.Type;
+export type ReleaseNotesViewEncoded = typeof ReleaseNotesView.Encoded;

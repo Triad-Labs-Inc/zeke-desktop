@@ -10,8 +10,10 @@ import {
   updateTitleOf,
 } from "../lib/updates.ts";
 import { useNow } from "../lib/useNow.ts";
+import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import { cn } from "../lib/utils.ts";
+import { releaseOf, WhatsNew } from "./release-notes.tsx";
 import { RestartToUpdateButton } from "./restart-to-update.tsx";
 import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { Button } from "./ui/button.tsx";
@@ -34,9 +36,11 @@ const checkStartsNothing: ReadonlyArray<UpdatesViewEncoded["status"]> = [
  * Settings' Updates section: one card that says where updating is, with
  * the one action that state offers (Download, or Restart to update), then
  * the rows: Check for updates (the one place for Check now, in every
- * state), Download updates automatically, and the version running. The
- * main process decides everything; this only shows its view and passes
- * the person's clicks on. A copy of Zeke that does not update itself shows
+ * state), Download updates automatically, and the version running, with
+ * Release notes, which opens the notes in this section's place. The card
+ * of an update ready or available lists the first of its changes under
+ * "What's new" once its notes are known. The main process decides
+ * everything; this only shows its view and passes the person's clicks on. A copy of Zeke that does not update itself shows
  * a quiet line in place of the card.
  *
  * The card and the lines under it sit in one live region that stays
@@ -46,10 +50,14 @@ const checkStartsNothing: ReadonlyArray<UpdatesViewEncoded["status"]> = [
  */
 export function UpdatesSettings({
   updates,
+  releaseNotes,
   hasDrafts,
+  onOpenReleaseNotes,
 }: {
   updates: UpdatesController;
+  releaseNotes: ReleaseNotesController;
   hasDrafts: () => boolean;
+  onOpenReleaseNotes: () => void;
 }) {
   const automaticTitleId = useId();
   const now = useNow(lastCheckedRefresh);
@@ -73,7 +81,12 @@ export function UpdatesSettings({
         {unavailable ? (
           <p className="text-muted-foreground">This copy of Zeke does not update itself.</p>
         ) : (
-          <UpdateStatusCard view={view} updates={updates} hasDrafts={hasDrafts} />
+          <UpdateStatusCard
+            view={view}
+            updates={updates}
+            releaseNotes={releaseNotes}
+            hasDrafts={hasDrafts}
+          />
         )}
         {problemLine === null ? null : (
           <p className="text-[13px]/[18px] text-muted-foreground">{problemLine}</p>
@@ -113,8 +126,11 @@ export function UpdatesSettings({
             }}
           />
         </SettingsRow>
-        {/* The next PR adds a "Release notes" link as this row's control. */}
-        <SettingsRow title="Version" description={buildNameOf(view)} />
+        <SettingsRow title="Version" description={buildNameOf(view)}>
+          <Button variant="link" className="px-0" onClick={onOpenReleaseNotes}>
+            Release notes
+          </Button>
+        </SettingsRow>
       </SettingsGroup>
     </div>
   );
@@ -192,14 +208,19 @@ const spinner = <LoaderCircleIcon className="animate-spin motion-reduce:animate-
 function UpdateStatusCard({
   view,
   updates,
+  releaseNotes,
   hasDrafts,
 }: {
   view: UpdatesViewEncoded;
   updates: UpdatesController;
+  releaseNotes: ReleaseNotesController;
   hasDrafts: () => boolean;
 }) {
   const running = view.runningVersion;
   const newVersion = view.newVersion ?? "";
+  // Nothing at all while the notes of the new version are not known.
+  const newRelease = releaseOf(releaseNotes.view, view.newVersion);
+  const whatsNew = newRelease === undefined ? null : <WhatsNew release={newRelease} />;
   switch (view.status) {
     case "checking":
       return (
@@ -217,6 +238,7 @@ function UpdateStatusCard({
           tone="update"
           title={updateTitleOf(view) ?? ""}
           detail={`You have ${running}.`}
+          below={whatsNew}
           action={
             <Button onClick={() => updates.act(() => window.zeke.downloadUpdate())}>
               Download Zeke {newVersion}
@@ -266,7 +288,7 @@ function UpdateStatusCard({
               <p className="text-[13px]/[18px] text-muted-foreground">
                 Messages you sent or queued are kept.
               </p>
-              {/* What's new: the next PR adds the release notes of the update here. */}
+              {whatsNew}
             </>
           }
           action={<RestartToUpdateButton updates={updates} hasDrafts={hasDrafts} />}

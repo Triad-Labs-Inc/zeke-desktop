@@ -16,7 +16,7 @@ import { productionServerOrigin } from "./serverOrigins.ts";
 /** The page a person downloads the app from. */
 export const downloadPagePath = "/download";
 
-/** The folder the Mac app's files are served under: the DMGs, the update archives and the feed. */
+/** The folder the Mac app's files are served under: the DMGs, the update archives, the feed and the release notes. */
 export const macDownloadsPath = `${downloadPagePath}/mac`;
 
 /**
@@ -34,6 +34,23 @@ export const macUpdateFeedUrl = `${productionServerOrigin}${macDownloadsPath}`;
  * its archives. electron-updater asks for exactly this name on macOS.
  */
 export const macUpdateFeedFile = "latest-mac.yml";
+
+/**
+ * The file under {@link macUpdateFeedUrl} that holds every release's notes
+ * (`PublishedReleaseNotes.ts`), written by each release beside the feed.
+ * Like the feed, its name does not start with {@link releaseFileNamePrefix},
+ * so each release replaces it and the bucket's lock does not keep it.
+ * electron-updater never asks for it, and nothing about it is added to the
+ * feed: the desktop app fetches it itself.
+ */
+export const macReleaseNotesFile = "release-notes.json";
+
+/**
+ * The largest release notes file the server serves and the desktop app
+ * reads: 200 releases of the largest notes the format allows fit well
+ * within it.
+ */
+export const macReleaseNotesMaxBytes = 256 * 1024;
 
 /** The Mac chips the app is built for, as electron-builder names them. */
 export const macChips = ["arm64", "x64"] as const;
@@ -135,8 +152,8 @@ export const macFeedMaxBytes = 64 * 1024;
  */
 export const macUpdateArchiveMaxBytes = 1024 ** 3;
 
-/** The kinds of file the Mac downloads hold: a version's four, and the feed. */
-export type MacFileKind = keyof typeof macReleaseFiles | "feed";
+/** The kinds of file the Mac downloads hold: a version's four, the feed and the release notes. */
+export type MacFileKind = keyof typeof macReleaseFiles | "feed" | "releaseNotes";
 
 /** How each kind of file is written, stored and served. */
 export const macFileKinds: Record<
@@ -152,15 +169,15 @@ export const macFileKinds: Record<
      * under the bucket's lock, so caches may keep it for ever and a byte
      * range of it means the same bytes on every request. The feed is
      * replaced by each release, and a stale feed would keep offering a
-     * withdrawn release.
+     * withdrawn release; so are the release notes.
      */
     readonly immutable: boolean;
     /**
      * Whether the release of its version uploads it from its build: the
      * DMGs and the update archives. A version's copy of the feed is saved
      * by the release after it, a withdrawal marker is written by a
-     * withdrawal or a later release, and the feed is replaced by each
-     * release.
+     * withdrawal or a later release, and the feed and the release notes
+     * are replaced by each release.
      */
     readonly built: boolean;
     /**
@@ -206,6 +223,13 @@ export const macFileKinds: Record<
     immutable: false,
     built: false,
     maxBytes: macFeedMaxBytes,
+  },
+  releaseNotes: {
+    contentType: "application/json; charset=utf-8",
+    attachment: false,
+    immutable: false,
+    built: false,
+    maxBytes: macReleaseNotesMaxBytes,
   },
 };
 
@@ -254,11 +278,19 @@ export const macVersionFileOf = (name: string): { version: string; file: MacFile
 };
 
 /**
- * The file `name` names: the feed, or a file {@link macVersionFiles} gives
- * a release version; `undefined` for any other name.
+ * The file `name` names: the feed, the release notes, or a file
+ * {@link macVersionFiles} gives a release version; `undefined` for any
+ * other name.
  */
-export const macFileOf = (name: string): MacFile | undefined =>
-  name === macUpdateFeedFile ? { name, kind: "feed" } : macVersionFileOf(name)?.file;
+export const macFileOf = (name: string): MacFile | undefined => {
+  if (name === macUpdateFeedFile) {
+    return { name, kind: "feed" };
+  }
+  if (name === macReleaseNotesFile) {
+    return { name, kind: "releaseNotes" };
+  }
+  return macVersionFileOf(name)?.file;
+};
 
 /** The public address of a Mac file: the server serves them all under {@link macUpdateFeedUrl}. */
 export const macFileUrlOf = (name: string) => `${macUpdateFeedUrl}/${name}`;

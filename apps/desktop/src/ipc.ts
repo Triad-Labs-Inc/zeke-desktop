@@ -12,6 +12,7 @@ import type {
   MembersViewEncoded,
   MessageSendAnswerEncoded,
   MessagesViewEncoded,
+  ReleaseNotesViewEncoded,
   SendReplyRequest,
   ThemeChoice,
   UpdatesViewEncoded,
@@ -101,6 +102,11 @@ export const IpcChannel = {
   installUpdate: "updates:install",
   /** Main to window: a check, a download or a restart moved on, or the setting changed. */
   updatesChanged: "updates:changed",
+  getReleaseNotes: "release-notes:get",
+  refreshReleaseNotes: "release-notes:refresh",
+  dismissUpdatedNotice: "release-notes:dismiss-updated-notice",
+  /** Main to window: the release notes, the version announced or "Updated to" changed. */
+  releaseNotesChanged: "release-notes:changed",
   getAppearance: "appearance:get",
   setTheme: "appearance:set-theme",
   /** Main to window: the theme was chosen, here or in the menu. */
@@ -232,6 +238,15 @@ export const updatesChannels = [
 
 export type UpdatesChannel = (typeof updatesChannels)[number];
 
+/** The channels the window invokes for the release notes, like `accountsChannels`. */
+export const releaseNotesChannels = [
+  IpcChannel.getReleaseNotes,
+  IpcChannel.refreshReleaseNotes,
+  IpcChannel.dismissUpdatedNotice,
+] as const;
+
+export type ReleaseNotesChannel = (typeof releaseNotesChannels)[number];
+
 /** The channels the window invokes for the theme, like `accountsChannels`. */
 export const appearanceChannels = [IpcChannel.getAppearance, IpcChannel.setTheme] as const;
 
@@ -244,7 +259,8 @@ export type AppearanceChannel = (typeof appearanceChannels)[number];
  * channels calls with the whole `ChannelsView`, messages calls with the
  * whole `MessagesView`, live calls with the whole `LiveView`, join
  * calls with the whole `JoinView`, update calls with the whole
- * `UpdatesView` and appearance calls with the whole `AppearanceView`.
+ * `UpdatesView`, release notes calls with the whole `ReleaseNotesView`
+ * and appearance calls with the whole `AppearanceView`.
  * None ever
  * holds a token, and none holds an invite code except the `MembersView`'s
  * one link just created. Problems arrive in the view's `notice`.
@@ -627,6 +643,18 @@ export interface ZekeApi {
   installUpdate(): Promise<UpdatesViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onUpdatesChanged(listener: (view: UpdatesViewEncoded) => void): () => void;
+
+  /** The release notes up to the version announced, and whether to say "Updated to". */
+  getReleaseNotes(): Promise<ReleaseNotesViewEncoded>;
+  /**
+   * Fetches the published release notes again, for a copy that updates
+   * itself; does nothing for any other, or while a fetch is under way.
+   */
+  refreshReleaseNotes(): Promise<ReleaseNotesViewEncoded>;
+  /** Hides "Updated to" for good, on this computer. */
+  dismissUpdatedNotice(): Promise<ReleaseNotesViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onReleaseNotesChanged(listener: (view: ReleaseNotesViewEncoded) => void): () => void;
 
   /** The theme chosen on this computer: System, Light or Dark. */
   getAppearance(): Promise<AppearanceViewEncoded>;

@@ -10,6 +10,7 @@ import type {
   MembersViewEncoded,
   MessageSendOutcome,
   MessagesViewEncoded,
+  ReleaseNotesViewEncoded,
   SendReplyRequest,
   ThemeChoice,
   UpdatesViewEncoded,
@@ -34,7 +35,9 @@ import type { TitleBar } from "../src/titleBar.ts";
  * `quietPeopleLoads`, since it runs whenever a channel is on screen); messages calls with `messages`, `answerMessages` and
  * `pushMessages`; join calls with `join`, `answerJoin` and `pushJoin`; live
  * calls with `live` and `pushLive`; update calls with `updates`,
- * `answerUpdates` and `pushUpdates`; appearance calls with `appearance`
+ * `answerUpdates` and `pushUpdates`; release notes calls with
+ * `releaseNotes`, `answerReleaseNotes` and `pushReleaseNotes`, recorded in
+ * `releaseNotesCalls`; appearance calls with `appearance`
  * and `pushAppearance`, choosing the theme as the main process does; the
  * window's frame with `titleBar` (native by default), `isFullScreen` (not
  * full screen by default) and `pushFullScreen`; the menu's Settings… with
@@ -185,6 +188,27 @@ export const idleUpdates: UpdatesViewEncoded = {
 
 type UpdatesCall = "checkForUpdates" | "downloadUpdate" | "setAutomaticDownloads" | "installUpdate";
 
+/** The notes of a build running 0.1.0, which has updated itself nowhere yet. */
+export const runningReleaseNotes: ReleaseNotesViewEncoded = {
+  _tag: "ReleaseNotesView",
+  releases: [
+    {
+      version: "0.1.0",
+      date: null,
+      headline: "The first release of Zeke for Mac.",
+      changes: ["Create workspaces and invite people with a link."],
+      fixed: [],
+    },
+  ],
+  runningVersion: "0.1.0",
+  announcedVersion: null,
+  readyVersion: null,
+  published: "not-needed",
+  justUpdated: false,
+};
+
+type ReleaseNotesCall = "refreshReleaseNotes" | "dismissUpdatedNotice";
+
 /** An argument a call was made with, as the window passed it. */
 type CallArgument = string | boolean | null | ReadonlyArray<string> | SendReplyRequest;
 
@@ -261,6 +285,9 @@ export function stubZeke(
     updates?: UpdatesViewEncoded;
     /** The updates view each call answers with; defaults to the current one. */
     answerUpdates?: Partial<Record<UpdatesCall, UpdatesViewEncoded>>;
+    releaseNotes?: ReleaseNotesViewEncoded;
+    /** The release notes view each call answers with; defaults to the current one. */
+    answerReleaseNotes?: Partial<Record<ReleaseNotesCall, ReleaseNotesViewEncoded>>;
     appearance?: AppearanceViewEncoded;
     titleBar?: TitleBar;
     /** Answers the ask whether the window is full screen; defaults to not. */
@@ -351,6 +378,15 @@ export function stubZeke(
     updateCalls.push(on === undefined ? { name } : { name, on });
     currentUpdates = options.answerUpdates?.[name] ?? currentUpdates;
     return Promise.resolve(currentUpdates);
+  };
+
+  let currentReleaseNotes = options.releaseNotes ?? runningReleaseNotes;
+  const releaseNotesListeners = new Set<(view: ReleaseNotesViewEncoded) => void>();
+  const releaseNotesCalls: Array<ReleaseNotesCall> = [];
+  const respondReleaseNotes = (name: ReleaseNotesCall) => {
+    releaseNotesCalls.push(name);
+    currentReleaseNotes = options.answerReleaseNotes?.[name] ?? currentReleaseNotes;
+    return Promise.resolve(currentReleaseNotes);
   };
 
   let currentAppearance = options.appearance ?? systemAppearance;
@@ -526,6 +562,13 @@ export function stubZeke(
       updateListeners.add(listener);
       return () => updateListeners.delete(listener);
     },
+    getReleaseNotes: () => Promise.resolve(currentReleaseNotes),
+    refreshReleaseNotes: () => respondReleaseNotes("refreshReleaseNotes"),
+    dismissUpdatedNotice: () => respondReleaseNotes("dismissUpdatedNotice"),
+    onReleaseNotesChanged: (listener) => {
+      releaseNotesListeners.add(listener);
+      return () => releaseNotesListeners.delete(listener);
+    },
     getAppearance: () => Promise.resolve(currentAppearance),
     setTheme: (theme) => {
       appearanceCalls.push({ name: "setTheme", theme });
@@ -590,6 +633,11 @@ export function stubZeke(
     pushUpdates(view: UpdatesViewEncoded) {
       currentUpdates = view;
       for (const listener of updateListeners) listener(view);
+    },
+    releaseNotesCalls,
+    pushReleaseNotes(view: ReleaseNotesViewEncoded) {
+      currentReleaseNotes = view;
+      for (const listener of releaseNotesListeners) listener(view);
     },
     appearanceCalls,
     pushAppearance(view: AppearanceViewEncoded) {

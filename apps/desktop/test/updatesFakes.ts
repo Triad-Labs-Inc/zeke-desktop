@@ -21,7 +21,7 @@ import {
   Updates,
   UpdatesListener,
 } from "../src/main/updates/Updates.ts";
-import { UpdatesFile } from "../src/main/updates/updatesFile.ts";
+import { UpdatesFile, UpdatesSettings } from "../src/main/updates/updatesFile.ts";
 
 /** The version the fake app runs. */
 export const runningVersion = "0.1.0";
@@ -267,7 +267,13 @@ export const makeFakeUpdater = () => {
     ),
   );
 
-  return { fake, layer: Updates.layer(testBuild).pipe(Layer.provide(layer)) };
+  return {
+    fake,
+    layer: Updates.layer(testBuild).pipe(
+      Layer.provide(UpdatesSettings.layer),
+      Layer.provide(layer),
+    ),
+  };
 };
 
 /** A failure of any updater step. */

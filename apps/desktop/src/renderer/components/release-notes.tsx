@@ -1,0 +1,137 @@
+import type { ReleaseNotesViewEncoded } from "@zeke/shared";
+import { useEffect, useId } from "react";
+import { formatCalendarDay } from "../lib/days.ts";
+import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
+import { Badge } from "./ui/badge.tsx";
+import { Button } from "./ui/button.tsx";
+
+/**
+ * The release notes, as the window shows them. Every word of them is text
+ * the main process passed on, the published part from a bucket nobody
+ * trusts: it is drawn only as text nodes, with no HTML and no Markdown
+ * beyond the structure the format has (a headline, bullets, "Fixed").
+ */
+
+type Release = ReleaseNotesViewEncoded["releases"][number];
+
+/** The notes of `version`, if the view holds them. */
+export function releaseOf(view: ReleaseNotesViewEncoded | undefined, version: string | null) {
+  return version === null
+    ? undefined
+    : view?.releases.find((release) => release.version === version);
+}
+
+/** A list of bullets, each one line of text. */
+function Bullets({ items }: { items: ReadonlyArray<string> }) {
+  return (
+    <ul className="flex list-disc flex-col gap-1 pl-5 text-sm/[22px]">
+      {items.map((item, index) => (
+        // The same text can come twice, and the list never reorders: the place is the key.
+        <li key={index}>{item}</li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * The first three changes of `release`, under "What's new", for the
+ * Updates card of an update ready or available.
+ */
+export function WhatsNew({ release }: { release: Release }) {
+  const labelId = useId();
+  return (
+    <section aria-labelledby={labelId} className="flex flex-col gap-1">
+      <h3 id={labelId} className="text-[13px]/[18px] font-medium">
+        What's new
+      </h3>
+      <Bullets items={release.changes.slice(0, 3)} />
+    </section>
+  );
+}
+
+/** One release: its version, a pill for the one ready or installed, its day, its notes. */
+function ReleaseEntry({ release, view }: { release: Release; view: ReleaseNotesViewEncoded }) {
+  const titleId = useId();
+  const pill =
+    release.version === view.readyVersion ? (
+      <Badge variant="clay">Ready to install</Badge>
+    ) : release.version === view.runningVersion ? (
+      <Badge variant="muted">Installed</Badge>
+    ) : null;
+  return (
+    <li>
+      <article aria-labelledby={titleId} className="flex flex-col gap-2">
+        <div className="flex items-center gap-2">
+          <h2 id={titleId} className="font-display text-[18px]/6 font-bold">
+            Zeke {release.version}
+          </h2>
+          {pill}
+          {release.date === null ? null : (
+            <time
+              dateTime={release.date}
+              className="ml-auto text-[13px]/[18px] text-muted-foreground"
+            >
+              {formatCalendarDay(release.date)}
+            </time>
+          )}
+        </div>
+        <p className="text-sm/[22px] font-medium">{release.headline}</p>
+        <Bullets items={release.changes} />
+        {release.fixed.length === 0 ? null : (
+          <>
+            <h3 className="text-[13px]/[18px] font-medium text-muted-foreground">Fixed</h3>
+            <Bullets items={release.fixed} />
+          </>
+        )}
+      </article>
+    </li>
+  );
+}
+
+/**
+ * Settings › Updates › Release notes: every release the main process
+ * holds, newest first. Opening it asks for the published notes again (a
+ * copy that does not update itself ignores that). While the notes of the
+ * version announced are missing it says they are loading, or that they
+ * could not load, with Try again; the releases it has show either way.
+ */
+export function ReleaseNotesList({ releaseNotes }: { releaseNotes: ReleaseNotesController }) {
+  const { view, act } = releaseNotes;
+
+  // Once, when the page opens.
+  useEffect(() => {
+    void act(() => window.zeke.refreshReleaseNotes());
+  }, [act]);
+
+  if (view === undefined) {
+    return null;
+  }
+  const announced = view.announcedVersion;
+  const missing = announced !== null && releaseOf(view, announced) === undefined;
+  return (
+    <div className="flex flex-col gap-8">
+      <div aria-live="polite">
+        {missing && view.published === "loading" ? (
+          <p className="text-[13px]/[18px] text-muted-foreground">
+            Loading the notes for Zeke {announced}…
+          </p>
+        ) : null}
+        {missing && view.published === "failed" ? (
+          <div className="flex items-center gap-3">
+            <p className="min-w-0 flex-1 text-[13px]/[18px] text-muted-foreground">
+              Zeke could not load the notes for Zeke {announced}. Check your connection.
+            </p>
+            <Button variant="outline" onClick={() => act(() => window.zeke.refreshReleaseNotes())}>
+              Try again
+            </Button>
+          </div>
+        ) : null}
+      </div>
+      <ol aria-label="Releases" className="flex flex-col gap-8">
+        {view.releases.map((release) => (
+          <ReleaseEntry key={release.version} release={release} view={view} />
+        ))}
+      </ol>
+    </div>
+  );
+}

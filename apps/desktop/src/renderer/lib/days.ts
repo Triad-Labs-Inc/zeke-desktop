@@ -23,6 +23,21 @@ export function formatDay(iso: string) {
   return dayFormat.format(new Date(iso));
 }
 
+const calendarDayFormat = new Intl.DateTimeFormat(windowLocale, {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+/**
+ * "29 Nov 2026", for a calendar day written `YYYY-MM-DD`, such as a
+ * release's day. A day is not an instant, so no time zone moves it.
+ */
+export function formatCalendarDay(day: string) {
+  return calendarDayFormat.format(new Date(`${day}T00:00:00Z`));
+}
+
 /** The `YYYY-MM-DD` a date input shows for `date`, in this computer's time zone. */
 function dayOf(date: Date) {
   const month = String(date.getMonth() + 1).padStart(2, "0");

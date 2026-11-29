@@ -4,6 +4,8 @@ import {
   macChips,
   macFeedMaxBytes,
   macReleaseFiles,
+  macReleaseNotesFile,
+  macReleaseNotesMaxBytes,
   macUpdateFeedFile,
 } from "@zeke/shared";
 import { Effect, Option } from "effect";
@@ -655,6 +657,7 @@ describe("GET /download", () => {
       assert.deepStrictEqual(keysAsked, [
         macBucketKeyOf(macUpdateFeedFile),
         macBucketKeyOf(withdrawnMarker),
+        macBucketKeyOf(macReleaseNotesFile),
       ]);
     }),
   );
@@ -715,11 +718,193 @@ describe("GET /download", () => {
 describe("a server without downloads (Downloads.none)", () => {
   it.effect("answers the page, its script and every file with the plain 404", () =>
     Effect.gen(function* () {
-      for (const path of ["/download", "/download/script.js", macPath(macUpdateFeedFile)]) {
+      for (const path of [
+        "/download",
+        "/download/script.js",
+        "/download/release-notes",
+        macPath(macUpdateFeedFile),
+        macPath(macReleaseNotesFile),
+      ]) {
         const response = yield* fetchWith(Downloads.none, path);
         assert.strictEqual(response.status, 404, path);
         assert.strictEqual(yield* textOf(response), "Not found");
       }
+    }),
+  );
+});
+
+/** A release of the published notes. */
+const noteOf = (releaseVersion: string, changes: Partial<Record<string, unknown>> = {}) => ({
+  version: releaseVersion,
+  date: "2026-11-29",
+  headline: `What ${releaseVersion} brings`,
+  changes: [`A change in ${releaseVersion}`],
+  fixed: [],
+  ...changes,
+});
+
+/** The published notes holding `releases`, newest first. */
+const notesFile = (...releases: ReadonlyArray<unknown>) =>
+  fakeFile(JSON.stringify({ version: 1, releases }), '"notes"');
+
+/** The stored files without the marker, so the feed's version is offered, and with `notes`. */
+const offeredWith = (notes: FakeFile | undefined) => {
+  const { [macBucketKeyOf(withdrawnMarker)]: _marker, ...unmarked } = storedFiles;
+  return notes === undefined
+    ? unmarked
+    : { ...unmarked, [macBucketKeyOf(macReleaseNotesFile)]: notes };
+};
+
+const storedNotes = notesFile(
+  noteOf("1.3.0", { headline: "Not live yet" }),
+  noteOf(version, { fixed: ["A fix in 1.2.3"] }),
+  noteOf("1.2.2", { date: null }),
+);
+
+describe("GET /download/mac/release-notes.json", () => {
+  it.effect("serves the release notes as JSON for no cache to keep, unchanged", () =>
+    Effect.gen(function* () {
+      const response = yield* fetchWith(
+        makeFakeDownloads(offeredWith(storedNotes)).downloads,
+        macPath(macReleaseNotesFile),
+      );
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(response.headers.get("content-type"), "application/json; charset=utf-8");
+      assert.strictEqual(response.headers.get("cache-control"), neverKept);
+      assert.strictEqual(response.headers.get("accept-ranges"), "none");
+      assert.isNull(response.headers.get("content-disposition"));
+      assert.strictEqual(yield* textOf(response), new TextDecoder().decode(storedNotes.bytes));
+    }),
+  );
+
+  it.effect("answers 404 while none is published, and 503 for one over the ceiling", () =>
+    Effect.gen(function* () {
+      const missing = yield* fetchWith(
+        makeFakeDownloads(offeredWith(undefined)).downloads,
+        macPath(macReleaseNotesFile),
+      );
+      assert.strictEqual(missing.status, 404);
+      assert.strictEqual(missing.headers.get("cache-control"), neverKept);
+
+      const { downloads, bodiesRead } = makeFakeDownloads(
+        offeredWith(fakeFile("x".repeat(macReleaseNotesMaxBytes + 1), '"big"')),
+      );
+      const oversized = yield* fetchWith(downloads, macPath(macReleaseNotesFile));
+      assert.strictEqual(oversized.status, 503);
+      assert.deepStrictEqual(bodiesRead, []);
+    }),
+  );
+});
+
+describe("the release notes on the download page", () => {
+  it.effect("says what is new in the version offered, with a link to every release's notes", () =>
+    Effect.gen(function* () {
+      const response = yield* fetchWith(
+        makeFakeDownloads(offeredWith(storedNotes)).downloads,
+        "/download",
+      );
+      assert.strictEqual(response.status, 200);
+      const html = yield* textOf(response);
+      assert.include(html, `New in ${version}`);
+      assert.include(html, `What ${version} brings`);
+      assert.include(
+        html,
+        '<a class="text-link" href="/download/release-notes">All release notes</a>',
+      );
+      assert.notInclude(html, "Not live yet");
+      assert.notInclude(html, "style=");
+    }),
+  );
+
+  it.effect(
+    "is exactly as without notes when they are missing, unreadable or lack the version",
+    () =>
+      Effect.gen(function* () {
+        const plain = yield* textOf(
+          yield* fetchWith(makeFakeDownloads(offeredWith(undefined)).downloads, "/download"),
+        );
+        for (const notes of [
+          fakeFile("{not json", '"bad"'),
+          fakeFile("x".repeat(macReleaseNotesMaxBytes + 1), '"big"'),
+          notesFile(noteOf(version, { headline: "<script>alert(1)</script>" })),
+          notesFile(noteOf("1.2.2")),
+          fakeFile(JSON.stringify({ version: 2, releases: [noteOf(version)] }), '"v2"'),
+        ]) {
+          const response = yield* fetchWith(
+            makeFakeDownloads(offeredWith(notes)).downloads,
+            "/download",
+          );
+          assert.strictEqual(response.status, 200);
+          assert.strictEqual(yield* textOf(response), plain);
+        }
+      }),
+  );
+
+  it.effect("escapes the notes' text", () =>
+    Effect.gen(function* () {
+      const notes = notesFile(noteOf(version, { headline: `Tom & Jerry's "quotes"` }));
+      const html = yield* textOf(
+        yield* fetchWith(makeFakeDownloads(offeredWith(notes)).downloads, "/download"),
+      );
+      assert.include(html, "Tom &amp; Jerry&#39;s &quot;quotes&quot;");
+    }),
+  );
+});
+
+describe("GET /download/release-notes", () => {
+  it.effect(
+    "lists every release up to the version offered, newest first, with its day and fixes",
+    () =>
+      Effect.gen(function* () {
+        const response = yield* fetchWith(
+          makeFakeDownloads(offeredWith(storedNotes)).downloads,
+          "/download/release-notes",
+        );
+        assert.strictEqual(response.status, 200);
+        assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
+        assert.strictEqual(response.headers.get("cache-control"), "no-store");
+        assert.include(response.headers.get("content-security-policy") ?? "", "default-src 'none'");
+        const html = yield* textOf(response);
+        assert.include(html, "<h1>Release notes</h1>");
+        assert.notInclude(html, "Zeke 1.3.0");
+        assert.notInclude(html, "Not live yet");
+        assert.isBelow(html.indexOf(`Zeke ${version}`), html.indexOf("Zeke 1.2.2"));
+        assert.include(html, '<time class="muted small" datetime="2026-11-29">29 Nov 2026</time>');
+        assert.include(html, `A change in ${version}`);
+        assert.include(html, '<h3 class="release-fixed">Fixed</h3>');
+        assert.include(html, "A fix in 1.2.3");
+        // No script, inline style or picker: it follows the system.
+        assert.notInclude(html, "<script");
+        assert.notInclude(html, "style=");
+      }),
+  );
+
+  it.effect("says there are none without notes, or without a version offered", () =>
+    Effect.gen(function* () {
+      for (const files of [
+        offeredWith(undefined),
+        offeredWith(notesFile(noteOf(version, { headline: "<script>alert(1)</script>" }))),
+        // The feed's version is withdrawn.
+        { ...storedFiles, [macBucketKeyOf(macReleaseNotesFile)]: storedNotes },
+      ]) {
+        const response = yield* fetchWith(
+          makeFakeDownloads(files).downloads,
+          "/download/release-notes",
+        );
+        assert.strictEqual(response.status, 200);
+        const html = yield* textOf(response);
+        assert.include(html, "No release notes are available right now.");
+        assert.notInclude(html, "<script>alert");
+        assert.notInclude(html, "<article");
+      }
+    }),
+  );
+
+  it.effect("answers 503 when the feed cannot be read", () =>
+    Effect.gen(function* () {
+      const response = yield* fetchWith(failingDownloads, "/download/release-notes");
+      assert.strictEqual(response.status, 503);
+      assert.include(yield* textOf(response), "Release notes are not available right now.");
     }),
   );
 });

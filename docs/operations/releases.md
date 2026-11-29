@@ -423,12 +423,61 @@ rules**. Deselect **Allow administrators to bypass configured protection
 rules**. Every release and withdrawal then waits for one approval before
 it gets a secret.
 
+## Release notes
+
+Every release has notes, `release-notes/<version>.md` at the repository
+root, written for people who use Zeke: plain words, no pull request
+numbers. The format is tiny and read strictly (a headline, bullets, an
+optional "Fixed" list, plain text only); the one description of it is
+the header of `packages/shared/src/releaseNotes.ts`. Check a file with:
+
+```sh
+node apps/desktop/scripts/release-notes.ts check <version>
+```
+
+- **A release fails early without them.** The Release workflow's
+  `check` job runs that same check for the tagged version, before
+  anything is built, and refuses any file of `release-notes/` that does
+  not read or is not named `<version>.md`.
+- **The app bundles them.** Each build carries every notes file up to its
+  own version, so Settings › Updates › Release notes and the "Updated to
+  Zeke …" card after a restart need no network.
+- **Each release publishes them** as `release-notes.json` beside the feed
+  (`https://work.zeke.so/download/mac/release-notes.json`): every
+  version's notes up to the one released, newest first, each with the day
+  of its tag's commit (`release-notes.ts build`). Like the feed, each
+  release replaces it, and the bucket's lock does not keep it. An
+  installed app that updates itself fetches it to show the notes of the
+  version it found; the download page shows that version's headline, and
+  `https://work.zeke.so/download/release-notes` lists every release.
+  Every reader shows only the versions up to the one it knows is real
+  (the feed's, or the one running), so notes of a version that never went
+  live, or was withdrawn, show nowhere it is not installed. A withdrawal
+  does not touch the file.
+- **Upload order.** The upload step replaces `release-notes.json` and
+  reads it back right after the bucket check, before any file of the
+  version is uploaded and long before the feed moves (step 2 in the
+  header of `apps/desktop/scripts/release-upload.sh`), so the feed never
+  names a version whose notes are not served.
+- **Deploy production before the first release that relies on them.** A
+  Worker deployed before this change does not know the name
+  `release-notes.json` and answers 404 for it, so the upload step's
+  read-back fails: the run stops in step 2, after writing the file to the
+  bucket but before uploading any file of the version, so the version is
+  not spent and installed apps notice nothing. Deploy production
+  (`production-deploy.md`), then **Re-run failed jobs**. The order is:
+  deploy production, then push the tag.
+- **The feed does not change.** No field was added to `latest-mac.yml`,
+  so installed 0.1.2 copies keep updating exactly as before; they simply
+  show no notes.
+
 ## Cut a release
 
-1. **Raise the version** in a pull request: `version` in
+1. **Raise the version and write its notes** in a pull request: `version` in
    `apps/desktop/package.json`, a plain `X.Y.Z` with no suffix, higher
    than the published one (`https://work.zeke.so/download` shows it) and
-   than any version withdrawn before.
+   than any version withdrawn before, and `release-notes/<version>.md`
+   (see "Release notes").
    Merge it as any pull request.
 2. **Tag the merged commit and push the tag**, from a person in the
    ruleset's bypass team:
@@ -460,6 +509,7 @@ refuses a version that is not higher than every version with a file there
 | Version … is not higher than …, which has files in the releases bucket | The `release` job's upload step, before it uploads anything. Raise the version above the one it names.          |
 | Could not reach … / … answered …                                       | `work.zeke.so` did not answer as expected. Check `https://work.zeke.so/health`, then **Re-run all jobs**.       |
 | … answered 404: production's download routes are not deployed          | Deploy production (`production-deploy.md`), then **Re-run all jobs**.                                           |
+| release-notes/… is missing / … does not read as release notes          | Fix the notes in a pull request (the sentence names the file and line); move the tag to the merged commit.      |
 
 A tag that was refused can stay; delete it only if it would confuse
 someone (bypass team only).
@@ -500,10 +550,14 @@ secrets. Its steps, and what a failure in each means:
   entry outside the app or two that collide on a case-insensitive disk,
   an `Info.plist` with another version or bundle id, or an executable for
   the other chip. Fix the build in a pull request.
-- **Upload, then replace the feed installed apps read.** Uploads the
-  files and replaces `latest-mac.yml` in the order the header of
-  `scripts/release-upload.sh` gives, reading each back from
-  `https://work.zeke.so`. Before it replaces the feed, it writes a
+- **Write the release notes to publish** (`release-notes.ts build`).
+  The tags are fetched with the history, for each version's day; a
+  version whose tag is missing gets no day.
+- **Upload, then replace the feed installed apps read.** Replaces the
+  release notes (a 404 there means production is not deployed with them,
+  see "Release notes"), uploads the files and replaces `latest-mac.yml`
+  in the order the header of `scripts/release-upload.sh` gives, reading
+  each back from `https://work.zeke.so`. Before it replaces the feed, it writes a
   withdrawal marker for every version between the live one and this one
   (the versions whose release stopped halfway, which never went live;
   with no feed published it marks none, since a missing feed may be a

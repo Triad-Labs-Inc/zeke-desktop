@@ -19,6 +19,7 @@ import {
   markerOfOneVersion,
   withdrawalMarkers,
 } from "./release-markers.ts";
+import { readPublishedNotes, releaseNotesUpload } from "./release-notes-rules.ts";
 import { checkHigherThanPublic, type PublishedFeed, publishedFeed } from "./release-public.ts";
 import {
   appBundleName,
@@ -281,6 +282,18 @@ const commands: Record<string, Command> = {
       console.log(
         uploadLines(leaptOverMarkers(version, live, readBucketVersions(listingFile), markerFile)),
       );
+    },
+  },
+  "notes-upload": {
+    summary:
+      "Refuses a version not above the public feed's, or notes not of this release, then prints the upload that replaces the release notes (`checkHigherThanPublic`, `releaseNotesUpload`).",
+    parameters: ["version", "release notes"],
+    run: async ([version = "", notesFile = ""]) => {
+      checkReleaseVersion(version, "The version to publish");
+      const published = readPublishedNotes(readFileSync(notesFile, "utf8"), notesFile);
+      const upload = releaseNotesUpload(version, published, notesFile);
+      await checkHigherThanPublic(version);
+      console.log(uploadLines([upload]));
     },
   },
   "feed-upload": {

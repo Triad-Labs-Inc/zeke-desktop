@@ -12,6 +12,8 @@
     "./desktopSignIn": "./src/desktopSignIn.ts",
     "./messageLinks": "./src/messageLinks.ts",
     "./messageText": "./src/messageText.ts",
+    "./PublishedReleaseNotes": "./src/PublishedReleaseNotes.ts",
+    "./releaseNotes": "./src/releaseNotes.ts",
     "./serverOrigins": "./src/serverOrigins.ts",
     "./unsentMessages": "./src/unsentMessages.ts",
     "./workspaceNames": "./src/workspaceNames.ts",
