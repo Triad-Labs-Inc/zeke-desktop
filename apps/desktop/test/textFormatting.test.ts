@@ -9,7 +9,8 @@ import {
   canInsertLink,
   continuedList,
   isInCodeBlock,
-  withoutEmptyMarkers,
+  insertedPairOf,
+  leftEmptyPair,
   type Format,
   insertLink,
   insertText,
@@ -474,12 +475,26 @@ describe("links inside code", () => {
   });
 });
 
-describe("withoutEmptyMarkers", () => {
-  it("drops the empty pairs a format leaves, as words of their own, outside code", () => {
-    expect(withoutEmptyMarkers("hi ** there __ now ~~ ``")).toBe("hi  there  now  ");
-    expect(withoutEmptyMarkers("**")).toBe("");
-    expect(withoutEmptyMarkers("__init__ a**b `**` x")).toBe("__init__ a**b `**` x");
-    expect(withoutEmptyMarkers("```\n** __\n```")).toBe("```\n** __\n```");
+describe("an empty pair the row put at the caret", () => {
+  it("is known from a format that put markers at a caret, and only then", () => {
+    const before = marked("say |");
+    const pair = insertedPairOf(before, applyFormat(before, "bold"));
+    expect(pair).toEqual({ text: "say **", start: 4, end: 6 });
+    const word = marked("wo|rd");
+    expect(insertedPairOf(word, applyFormat(word, "bold"))).toBeUndefined();
+    const on = marked("say *|*");
+    expect(insertedPairOf(on, applyFormat(on, "bold"))).toBeUndefined();
+  });
+
+  it("stays while the caret is inside, goes once it leaves, and is forgotten once anything is typed", () => {
+    const pair = { text: "say ** now", start: 4, end: 6 };
+    expect(leftEmptyPair(pair, marked("say *|* now"))).toBe("keep");
+    const left = leftEmptyPair(pair, marked("say ** no|w"));
+    expect(left === "keep" || left === "forget" ? left : written(left)).toBe("say  no|w");
+    const before = leftEmptyPair(pair, marked("s|ay ** now"));
+    expect(before === "keep" || before === "forget" ? before : written(before)).toBe("s|ay  now");
+    expect(leftEmptyPair(pair, marked("say *x|* now"))).toBe("forget");
+    expect(leftEmptyPair(pair, marked("Say ** now|"))).toBe("forget");
   });
 });
 

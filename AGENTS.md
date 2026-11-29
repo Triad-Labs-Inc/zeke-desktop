@@ -1870,10 +1870,14 @@ traps:
   list starts the next item (the next number), and on an empty item ends
   the list. The mention picker takes Enter first, and an input method's
   Enter is left alone.
-- A format pressed with nothing selected puts empty markers at the caret;
-  a pair left empty (`**`, `__`, `~~`, ` `` `, as a word of its own,
-  outside code) is dropped from what is sent (`withoutEmptyMarkers`). The
-  link button and its shortcuts do nothing inside code (`canInsertLink`).
+- What is sent is exactly what the box shows (after the mention
+  conversion): never clean markers up at send, since the person may have
+  typed them (`2 ** 10`). A format pressed with nothing selected puts
+  empty markers at the caret; the box remembers that one pair, and takes
+  it away through the same edit path when the caret leaves it with
+  nothing typed inside, forgetting it as soon as the text changes
+  (`insertedPairOf`, `leftEmptyPair`). The link button and its shortcuts
+  do nothing inside code (`canInsertLink`).
 - Formatting and the mention rules run at a press or a key, so each reads
   the draft a bounded number of times however many lines or people
   (`test/formattingWork.test.ts` counts the parser's calls).

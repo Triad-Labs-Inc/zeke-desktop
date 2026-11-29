@@ -468,13 +468,42 @@ describe("Guards", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("sends no empty marker pair a format left behind", async () => {
-    const zeke = show();
+  it("takes away the empty pair Bold put at the caret once the caret leaves it", async () => {
+    show();
     const box = await textBox();
     await write(box, "hi ", 3);
     shortcut(box, "b");
     expect(box.value).toBe("hi **");
-    fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(sentTexts(zeke)).toEqual(["hi "]));
+    box.setSelectionRange(1, 1);
+    fireEvent.select(box);
+    await waitFor(() => expect(box.value).toBe("hi "));
+    expect(box.selectionStart).toBe(1);
   });
+
+  it("keeps the pair once something is typed in it, and pairs typed by hand", async () => {
+    show();
+    const box = await textBox();
+    await write(box, "hi ", 3);
+    shortcut(box, "b");
+    await like.type(box, "x");
+    expect(box.value).toBe("hi *x*");
+    box.setSelectionRange(0, 0);
+    fireEvent.select(box);
+    await like.type(box, " typed ** here");
+    box.setSelectionRange(0, 0);
+    fireEvent.select(box);
+    expect(box.value).toContain("typed ** here");
+    expect(box.value).toContain("*x*");
+  });
+
+  for (const typed of ["2 ** 10 = 1024", "fill in: __ blank", "~~ x ~~", "first\n**\nlast"]) {
+    it(`sends ${JSON.stringify(typed)} exactly as typed`, async () => {
+      const zeke = show();
+      const box = await textBox();
+      fireEvent.input(box, { target: { value: typed } });
+      box.setSelectionRange(typed.length, typed.length);
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(sentTexts(zeke)).toEqual([typed]));
+    });
+  }
 });

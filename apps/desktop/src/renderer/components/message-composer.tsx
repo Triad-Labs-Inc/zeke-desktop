@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -22,7 +23,9 @@ import {
   type Format,
   insertText,
   isInCodeBlock,
-  withoutEmptyMarkers,
+  insertedPairOf,
+  type InsertedPair,
+  leftEmptyPair,
 } from "../lib/textFormatting.ts";
 import { useComposerChoicesContext } from "../lib/useComposerChoices.ts";
 import { useTextEdits } from "../lib/useTextEdits.ts";
@@ -226,12 +229,36 @@ export function MessageComposer({
   };
 
   const edits = useTextEdits(textarea, changeText, () => composing.current);
+  // The empty pair the last format put at the caret, until the caret
+  // leaves it (then it goes) or the text changes (then it is forgotten).
+  const insertedPair = useRef<InsertedPair | undefined>(undefined);
   const format = (chosen: Format) => {
     const current = edits.current();
     if (current !== undefined) {
-      edits.apply(applyFormat(current, chosen));
+      const next = applyFormat(current, chosen);
+      edits.apply(next);
+      const inline =
+        chosen === "bold" || chosen === "italic" || chosen === "strike" || chosen === "code";
+      insertedPair.current = inline ? insertedPairOf(current, next) : undefined;
     }
   };
+  // After every render (a key, a click, an edit): take the pair away once
+  // the caret left it with nothing typed inside, as one more edit.
+  useEffect(() => {
+    const pair = insertedPair.current;
+    const current = pair === undefined ? undefined : edits.current();
+    if (pair === undefined || current === undefined) {
+      return;
+    }
+    const result = leftEmptyPair(pair, current);
+    if (result === "keep") {
+      return;
+    }
+    insertedPair.current = undefined;
+    if (result !== "forget") {
+      edits.apply(result);
+    }
+  });
   const openLinkBox = () => {
     const current = edits.current();
     // Inside code a link's markers would show as typed (`canInsertLink`).
@@ -270,8 +297,7 @@ export function MessageComposer({
   // What would be sent, the picked names as tokens: its length is the
   // one the server counts.
   const picked = pickedStillIn(text, messages.pickedOf(draftKey));
-  // Empty marker pairs a format left with nothing typed in them are not sent.
-  const sentText = toSentText(withoutEmptyMarkers(text), picked, mentions.inChannel);
+  const sentText = toSentText(text, picked, mentions.inChannel);
   const problem = messageTextProblem(sentText);
   const tooLongBy = sentText.length - messageMaxLength;
   const tooManyPeople = mentionsTooMany(sentText);

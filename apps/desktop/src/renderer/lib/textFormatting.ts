@@ -32,8 +32,10 @@ import {
  *   not read a format's markers around the selection (bold around
  *   `*a* b`, whose markers would touch), the button does nothing. The one
  *   exception is a format pressed with nothing selected, which puts empty
- *   markers at the caret for what the person types next; a pair still
- *   empty is dropped from what is sent (`withoutEmptyMarkers`).
+ *   markers at the caret for what the person types next; when the caret
+ *   leaves that pair with nothing typed inside, the box takes that one
+ *   pair away (`insertedPairOf`, `leftEmptyPair`). What is sent is always
+ *   exactly what the box shows.
  * - No link goes inside code (`canInsertLink`). Enter's and Shift+Enter's
  *   decisions are here too: `isInCodeBlock`, `continuedList`.
  * - Each line of a selection is wrapped on its own (a line of a list or a
@@ -699,25 +701,66 @@ export function canInsertLink(selection: TextSelection): boolean {
   );
 }
 
-/** Marker pairs with nothing between them: what an empty bold, italics, strikethrough or code leaves. */
-const emptyMarkerPair = /(^|\s)(\*\*|__|~~|``)(?=\s|$)/g;
+/**
+ * An empty pair of markers the row or a shortcut just put at the caret,
+ * and the text it was put in: `[start, end)` holds both markers, the
+ * caret between them.
+ */
+export interface InsertedPair {
+  readonly text: string;
+  readonly start: number;
+  readonly end: number;
+}
 
 /**
- * `text` without the empty marker pairs a format pressed with nothing
- * selected leaves when nothing is typed between them (`**`, `__`, `~~`,
- * ``` `` ```), as a word of its own; outside code, where they are text.
- * The box sends this, so such a pair never reaches a message; `__init__`
- * or `a**b` stay as typed.
+ * The pair a format put at a caret, from the selection before and after
+ * it, or `undefined` when the format did anything else (wrapped a word,
+ * took a format off, did nothing).
  */
-export function withoutEmptyMarkers(text: string): string {
-  const code = formattingSpans(text).filter(
-    (span) => span.kind === "code" || span.kind === "code-block",
-  );
-  const inCode = (position: number) =>
-    code.some((span) => span.openStart <= position && position < span.closeEnd);
-  return text.replaceAll(
-    emptyMarkerPair,
-    (match: string, before: string, _pair: string, offset: number) =>
-      inCode(offset + before.length) ? match : before,
+export function insertedPairOf(
+  before: TextSelection,
+  after: TextSelection,
+): InsertedPair | undefined {
+  const added = after.text.length - before.text.length;
+  const caretBefore = before.selectionStart === before.selectionEnd;
+  const caretAfter = after.selectionStart === after.selectionEnd;
+  if (!caretBefore || !caretAfter || added <= 0) {
+    return undefined;
+  }
+  const start = before.selectionStart;
+  return after.text.slice(0, start) === before.text.slice(0, start)
+    ? { text: after.text, start, end: start + added }
+    : undefined;
+}
+
+/**
+ * What becomes of `pair` at `selection`: `"keep"` while the text is the
+ * same and the caret still between its markers; `"forget"` once the text
+ * changed (something typed in it, or anywhere: the pair is no longer
+ * known to be where it was, nor empty); else the text without that one
+ * pair, the caret having left it with nothing typed inside. Only a pair
+ * the row put there is ever taken away, never one the person typed.
+ */
+export function leftEmptyPair(
+  pair: InsertedPair,
+  selection: TextSelection,
+): "keep" | "forget" | TextSelection {
+  if (selection.text !== pair.text) {
+    return "forget";
+  }
+  const { selectionStart, selectionEnd } = selection;
+  if (selectionStart === selectionEnd && pair.start < selectionStart && selectionStart < pair.end) {
+    return "keep";
+  }
+  const width = pair.end - pair.start;
+  const moved = (position: number) =>
+    position <= pair.start ? position : position >= pair.end ? position - width : pair.start;
+  return replaced(
+    selection.text,
+    pair.start,
+    pair.end,
+    "",
+    moved(selectionStart),
+    moved(selectionEnd),
   );
 }
