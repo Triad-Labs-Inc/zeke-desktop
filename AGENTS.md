@@ -767,7 +767,10 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   the reader is mentioned, in the page's one statement (`selectMessages`).
   `channel-sequences` also answers `mentionCount`, counted through
   `message_mentions_count_idx` and capped like the unread count. A copied
-  conversation history keeps `mentions` and writes no row.
+  conversation history keeps `mentions` and writes no row. An edit
+  resolves its new text the same way and adds or deletes only the rows
+  that text changes (`rewriteMentionRows` says how), so a mention kept is
+  never counted or told twice.
 - Unread is worked out when listed, never kept on a send: the send path
   writes nothing for read positions. `channel-sequences` is the one
   source of read state (`lastReadSequence`, and `unreadCount`, counted
@@ -783,6 +786,18 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   or not (`packages/db/src/readPositions.ts` says why). The two fields are
   optional in `ChannelSequence`, so an app reads a rolled-back server's
   answer, with no read state.
+- An edit (`PATCH …/messages/<messageId>`, `editMessage` in
+  `packages/db/src/messageEdits.ts`) is the author's alone, asked of
+  `canEditMessage` under the send's locks; it keeps nothing of the
+  earlier text and moves no sequence, parent or summary. A not-found is
+  the one `MessageNotFound` body. Every change to an existing message
+  (an edit today; delete and reactions later) takes the channel's next
+  `change` under the channel lock (`latestChangeOf`, beside
+  `latestSequenceOf`) and stamps the row; every query of changed rows
+  repeats `isChangedRow` so `messages_channel_id_change_idx` serves it.
+  Pages read `latestChange` before their rows (a thread page before its
+  parent), and `?changedAfter=` reads the rows changed since, bounded by
+  `messageChangesMaxLimit`.
 - Deleting a message runs the parent foreign key's cascade, one query
   per row, which scans the whole channel when Postgres' statistics are
   older than the channel: an operation that deletes many messages must
@@ -936,6 +951,11 @@ touching either side.
   notification setting) and `NotificationSettingsChanged` (the account's,
   told to the room of every workspace of the person, read from our rows
   in the background, as sign-out does: `tellNotificationSettingsChanged`).
+- An edit tells the room `MessagesChanged` (the channel's latest
+  `change`), routed exactly as a `ChannelMessage`; it carries which
+  message and who only for mention rows the edit added, and
+  `mentionsRemoved` when it deleted one. An edit that changed nothing
+  tells nothing.
 - The room answers who is online (`onlineUsers`, `onlineUserIds` in
   `roomRouting.ts`) for a message's `<!here>`: the people with a live
   connection whose presence is `online`. It changes nothing in the room.
@@ -1820,6 +1840,10 @@ still written, and in a channel `@channel` and `@here`, into tokens
   string (`mentionsKeyOf`) and reads them back itself.
 - A picked name goes in the text escaped (`writtenName`), so no name can
   put a token that counts in the text, even once edited.
+- An edited message's mentions are resolved again by the server; only
+  people the edit newly claims are told (`MessagesChanged`'s `mentions`),
+  and a new mention of a message the person already read past counts in
+  no badge.
 
 ### Formatting and emoji in the message box
 
@@ -2206,6 +2230,10 @@ only in jsdom: scrolling (opening at the bottom, older pages keeping their
 place, no jump while scrolling up through rows not drawn yet),
 `content-visibility`, an input method's Enter and link opening in a real
 Electron window are for a maintainer to confirm on a Mac.
+
+Editing a message (the route, the change numbers, `?changedAfter=`,
+`MessagesChanged` and an edit's mention rows) has run only in tests
+against the local Postgres; the desktop app does not use it yet.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
