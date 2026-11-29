@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from "electron";
+import { app } from "electron";
 import path from "node:path";
 import type { SignInCodeContents } from "./accounts/signInCode.ts";
 import { type AppLink, findAppLink, readAppLink } from "./readAppLink.ts";
@@ -42,18 +42,6 @@ export interface LinkReceivers {
   readonly invite: (code: string) => void;
 }
 
-/** Brings the app's window to the front when a link arrives. */
-const focusWindow = () => {
-  const window = BrowserWindow.getAllWindows()[0];
-  if (window === undefined) {
-    return;
-  }
-  if (window.isMinimized()) {
-    window.restore();
-  }
-  window.focus();
-};
-
 const deliver = (link: AppLink, receivers: LinkReceivers) => {
   if (link.kind === "sign-in") {
     receivers.signIn(link.code);
@@ -62,7 +50,11 @@ const deliver = (link: AppLink, receivers: LinkReceivers) => {
   }
 };
 
-export const claimAppLinks = (scheme: string): AppLinks => {
+/**
+ * `showWindow` brings the app's window to the front when a link arrives:
+ * restored if minimized, shown if a close hid it, and focused.
+ */
+export const claimAppLinks = (scheme: string, showWindow: () => void): AppLinks => {
   if (!app.requestSingleInstanceLock()) {
     return { isOnlyCopy: false, deliverTo: () => {} };
   }
@@ -98,12 +90,12 @@ export const claimAppLinks = (scheme: string): AppLinks => {
 
   app.on("open-url", (event, link) => {
     event.preventDefault();
-    focusWindow();
+    showWindow();
     receive(readAppLink(link, scheme));
   });
 
   app.on("second-instance", (_event, commandLine) => {
-    focusWindow();
+    showWindow();
     receive(findAppLink(commandLine, scheme));
   });
 

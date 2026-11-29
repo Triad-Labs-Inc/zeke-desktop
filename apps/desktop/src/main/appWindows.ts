@@ -1,6 +1,7 @@
 import { BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { Effect } from "effect";
 import { isAppPage, type IpcSender } from "./appPage.ts";
+import { makeWindowHiding } from "./macOptions/windowClosing.ts";
 
 /**
  * The app's windows, as Electron has them: what the accounts and the
@@ -21,16 +22,37 @@ export const sendToAppWindows = (appPageUrl: string, channel: string, payload: u
     }
   });
 
+/** The app's windows hidden by a close, and the hides still pending; see `makeWindowHiding`. */
+const windowHiding = makeWindowHiding();
+
+/** Hides `window` in place of closing it, leaving full screen first. */
+export const hideWindow = (window: BrowserWindow) => windowHiding.hide(window);
+
+/** For the window's `leave-full-screen`: hides it if a close asked and nothing showed it since. */
+export const hideAfterLeavingFullScreen = (window: BrowserWindow) =>
+  windowHiding.leftFullScreen(window);
+
+/**
+ * For the window's `enter-full-screen`: the person went back into full
+ * screen (while a close's exit was still under way, say), so a hide that
+ * was pending is no longer wanted, and a later leave must not hide it.
+ */
+export const keepShownInFullScreen = (window: BrowserWindow) => windowHiding.showing(window);
+
 /**
  * Brings the app's windows to the front: restored if minimized, shown if
- * hidden, and focused, for a menu item that answers in the window. Only a
- * window whose main frame shows the app's own page, so one still loading
- * (hidden until it paints) is left to show itself.
+ * hidden (a close hides it on macOS; see `macOptions/windowClosing.ts`),
+ * and focused: for a menu item that answers in the window, an app link,
+ * a second copy started and the Dock icon. Only a window whose main
+ * frame shows the app's own page, so one still loading (hidden until it
+ * paints) is left to show itself.
  */
 export const showAppWindows = (appPageUrl: string) =>
   Effect.sync(() => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (isAppPage(window.webContents.mainFrame.url, appPageUrl)) {
+        // A hide still waiting for full screen to end must not undo this.
+        windowHiding.showing(window);
         if (window.isMinimized()) {
           window.restore();
         }

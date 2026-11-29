@@ -4,6 +4,7 @@ import type {
   ChannelsViewEncoded,
   JoinViewEncoded,
   LiveViewEncoded,
+  MacOptionsViewEncoded,
   MembersViewEncoded,
   MessagesViewEncoded,
   ReleaseNotesViewEncoded,
@@ -234,6 +235,16 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.appearanceChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.appearanceChanged, handler);
+    };
+  },
+  getMacOptions: () => ipcRenderer.invoke(IpcChannel.getMacOptions),
+  setOpenAtLogin: (open) => ipcRenderer.invoke(IpcChannel.setOpenAtLogin, { open }),
+  setKeepRunning: (on) => ipcRenderer.invoke(IpcChannel.setKeepRunning, { on }),
+  onMacOptionsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: MacOptionsViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.macOptionsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.macOptionsChanged, handler);
     };
   },
   // Read once, here: the main process adds it to a sandboxed preload's

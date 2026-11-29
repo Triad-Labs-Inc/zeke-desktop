@@ -329,7 +329,8 @@ export interface UpdatesFiles {
   /** `updates.json`, at the root of the user-data folder. */
   readonly settingsFile: string;
   /**
-   * Files only an earlier run writes (`accounts.json`, `appearance.json`):
+   * Files only an earlier run writes (`accounts.json`, `appearance.json`,
+   * `mac-options.json`):
    * whether any exists tells an update from a first install, for
    * "Updated to" (`ReleaseNotes.ts`).
    */

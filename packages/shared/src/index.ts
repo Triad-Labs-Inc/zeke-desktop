@@ -141,6 +141,7 @@ export {
   SignInProgress,
 } from "./DesktopAccounts.ts";
 export { AppearanceView, type AppearanceViewEncoded, ThemeChoice } from "./DesktopAppearance.ts";
+export { MacOptionsView, type MacOptionsViewEncoded } from "./DesktopMacOptions.ts";
 export {
   type DesktopBuild,
   desktopBuildQueryParameter,

@@ -150,7 +150,11 @@ A pnpm workspace run by Turborepo.
   each platform. `src/main/appearance` is the theme chosen on this
   computer (`Appearance.ts`, the choice and its file; `appearanceIpc.ts`,
   the window's calls; `electronServices.ts`, `nativeTheme` and the menu's
-  check marks). `src/main/updates` updates the installed app
+  check marks). `src/main/macOptions` is Settings' "On this Mac"
+  (`MacOptions.ts`, the login item and "keep running" with its file;
+  `windowClosing.ts`, what closing the window does; `macOptionsIpc.ts`,
+  the window's calls; `electronServices.ts`, the login item and the
+  window). `src/main/updates` updates the installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
   `updater.ts`, what the steps ask of electron-updater; `updatesFile.ts`,
   `updates.json` (the automatic downloads setting and the version last
@@ -437,6 +441,32 @@ the native frame and gets no option and no argument at all
   on the strip or a header is a click outside the dialog, which closes an
   ordinary one. The traffic lights still work, and the next drag moves
   the window. Do not build a way around it.
+
+### Closing the window on macOS
+
+On macOS, with "Keep Zeke running when the window is closed" on (the
+default, in `mac-options.json`), a close hides the window and the Dock
+icon shows it again; off, closing the last window quits, as it always
+does elsewhere. The rules are `windowClosing.ts`, wired in `index.ts`.
+The traps:
+
+- Nothing may stop a quit or an update's install. `before-quit` (⌘Q, the
+  Dock, a logout) marks the app quitting; an install closes the windows
+  without it, through Electron's `autoUpdater.quitAndInstall()`, which
+  emits `before-quit-for-update` instead (`installingUpdate`). A close
+  during either really closes.
+- A full-screen window leaves full screen before it hides
+  (`makeWindowHiding`): hidden at once, it leaves a black space. That
+  hide stays pending until `leave-full-screen`, and showing the window
+  meanwhile cancels it.
+- The hidden window is the same page, still running: the live view, the
+  timers and what the person typed are kept. Do not pause it. Anything
+  that brings the window forward (the Dock, a link, a second copy, the
+  menu's Settings… and Check for Updates…) uses `showAppWindows`, which
+  shows a hidden one.
+- The login item is macOS's (`app.setLoginItemSettings`), read back after
+  each change and at each view; only the installed app sets it, since a
+  development run would register the Electron binary.
 
 ### Sign-in on the server
 
@@ -894,8 +924,9 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   would drop it. The build's own server keeps them in the user-data folder;
   any other origin gets `servers/<hash>` there (`serverAddress.ts`). A run
   with no server sends no token anywhere. `appearance.json`, the theme,
-  and `updates.json`, whether updates download automatically, hold
-  nothing of an account's, so they sit at the root of the user-data
+  `updates.json`, whether updates download automatically, and
+  `mac-options.json`, whether Zeke keeps running with its window closed,
+  hold nothing of an account's, so they sit at the root of the user-data
   folder for every server.
 - Never put `productName` in `apps/desktop/package.json`: it names the
   data folder and Keychain item, so a development run would share the
@@ -914,7 +945,7 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`,
-  `members`, `appearance` and `updates`; those of `workspaces`, `channels`, `messages`, `live` and
+  `members`, `appearance`, `macOptions` and `updates`; those of `workspaces`, `channels`, `messages`, `live` and
   `invites` reach it through `appWindows.ts`; `appMenu.ts` imports only its
   types. The rest of the main process code runs in tests with fakes, so
   keep Electron calls there.
@@ -1406,6 +1437,8 @@ The traps:
   never turn on `autoDownload` or `autoInstallOnAppQuit`: nothing downloads
   or installs unless `Updates.ts` asks, and nothing restarts unless the
   person asks.
+- A window that hides on close must never stop an install: see "Closing
+  the window on macOS".
 - Hand Squirrel.Mac at most one update per run: once it has staged one,
   `MacUpdater` and Electron's native updater install that one at any
   later install, so a failed install stops updating until Zeke is opened
@@ -1589,6 +1622,17 @@ and its file, and its screens only in jsdom: `nativeTheme` itself, the
 native menu's check marks, no flash of the other theme at start, and the
 control's look in both themes in a real window are for a maintainer to
 confirm on a Mac.
+
+Settings' "On this Mac" was checked in the development app on macOS on
+2026-11-30, driven from a debugger: with the switch on, a close hid the
+window (from full screen too, after leaving it), the Dock's `activate`
+showed the same window with the text typed in its message box, a Dock
+click during the full-screen exit kept it shown, and a quit quit; with
+it off, a close quit the app. Not checked: the red
+button and ⌘W by hand, a link or a menu item showing a hidden window,
+and an update's install with the window hidden
+(`before-quit-for-update`), which only a real release can show. The
+login item can be confirmed only in the installed app, on a Mac.
 
 Settings was checked in the development app's real window on macOS on
 2026-11-29, in light and dark: its sidebar and page, General's theme

@@ -9,6 +9,7 @@ import type {
   HealthReportEncoded,
   JoinViewEncoded,
   LiveViewEncoded,
+  MacOptionsViewEncoded,
   MembersViewEncoded,
   MessageSendAnswerEncoded,
   MessagesViewEncoded,
@@ -111,6 +112,11 @@ export const IpcChannel = {
   setTheme: "appearance:set-theme",
   /** Main to window: the theme was chosen, here or in the menu. */
   appearanceChanged: "appearance:changed",
+  getMacOptions: "mac-options:get",
+  setOpenAtLogin: "mac-options:set-open-at-login",
+  setKeepRunning: "mac-options:set-keep-running",
+  /** Main to window: an option on this Mac changed. */
+  macOptionsChanged: "mac-options:changed",
   /** Whether the sender's window is full screen; answered only for the app's page. */
   getFullScreen: "window:get-full-screen",
   /** Main to window: the window entered or left full screen. */
@@ -252,6 +258,15 @@ export const appearanceChannels = [IpcChannel.getAppearance, IpcChannel.setTheme
 
 export type AppearanceChannel = (typeof appearanceChannels)[number];
 
+/** The channels the window invokes for "On this Mac", like `accountsChannels`. */
+export const macOptionsChannels = [
+  IpcChannel.getMacOptions,
+  IpcChannel.setOpenAtLogin,
+  IpcChannel.setKeepRunning,
+] as const;
+
+export type MacOptionsChannel = (typeof macOptionsChannels)[number];
+
 /**
  * What the preload script exposes to the window as `window.zeke`. Account
  * calls answer with the whole `AccountsView`, workspace calls with the
@@ -260,7 +275,8 @@ export type AppearanceChannel = (typeof appearanceChannels)[number];
  * whole `MessagesView`, live calls with the whole `LiveView`, join
  * calls with the whole `JoinView`, update calls with the whole
  * `UpdatesView`, release notes calls with the whole `ReleaseNotesView`
- * and appearance calls with the whole `AppearanceView`.
+ * appearance calls with the whole `AppearanceView` and Mac option
+ * calls with the whole `MacOptionsView`.
  * None ever
  * holds a token, and none holds an invite code except the `MembersView`'s
  * one link just created. Problems arrive in the view's `notice`.
@@ -662,6 +678,15 @@ export interface ZekeApi {
   setTheme(theme: ThemeChoice): Promise<AppearanceViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onAppearanceChanged(listener: (view: AppearanceViewEncoded) => void): () => void;
+
+  /** "On this Mac": the login item, as macOS reports it, and keeping Zeke running. */
+  getMacOptions(): Promise<MacOptionsViewEncoded>;
+  /** Asks macOS to open Zeke at login, or not; only the installed app on macOS can. */
+  setOpenAtLogin(open: boolean): Promise<MacOptionsViewEncoded>;
+  /** Whether closing the window hides it and keeps Zeke running, on macOS. */
+  setKeepRunning(on: boolean): Promise<MacOptionsViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onMacOptionsChanged(listener: (view: MacOptionsViewEncoded) => void): () => void;
 
   /**
    * The window's title bar, fixed for the window's life: `inset` on macOS,

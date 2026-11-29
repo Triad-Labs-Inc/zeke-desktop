@@ -123,6 +123,9 @@ rm -rf /Applications/Zeke.app \
 security delete-generic-password -s "Zeke Safe Storage"
 ```
 
+If Zeke was set to open at login (Settings › General), turn that off
+first, or remove Zeke from Login Items in System Settings › General.
+
 Not every one of these exists on every Mac. `@zekedesktop-updater` holds
 downloaded updates and `so.zeke.desktop.ShipIt` is Squirrel.Mac's work
 folder for installing one. The last line removes the Keychain item;

@@ -41,17 +41,20 @@ export function SettingsGroup({
 /**
  * One Settings row: its title, with a quieter line under it, on the left,
  * and its control (`children`) on the right. `titleId` lets the control
- * name itself after the title (`aria-labelledby`). A row of a list, such
- * as an account, is an `li`.
+ * name itself after the title (`aria-labelledby`), and `descriptionId`
+ * describe itself with the line under it (`aria-describedby`). A row of
+ * a list, such as an account, is an `li`.
  */
 export function SettingsRow({
   titleId,
+  descriptionId,
   title,
   description,
   element: Element = "div",
   children,
 }: {
   titleId?: string;
+  descriptionId?: string;
   title: ReactNode;
   description?: ReactNode;
   element?: "div" | "li";
@@ -64,7 +67,9 @@ export function SettingsRow({
           {title}
         </p>
         {description === undefined ? null : (
-          <div className="text-[13px]/[18px] text-muted-foreground">{description}</div>
+          <div id={descriptionId} className="text-[13px]/[18px] text-muted-foreground">
+            {description}
+          </div>
         )}
       </div>
       {children === undefined ? null : (
