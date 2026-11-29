@@ -222,6 +222,7 @@ export {
   OlderMessagesStatus,
   OpenThreadView,
   ReplyMarkView,
+  RevealMessageView,
   SendQueueStatus,
   SendReplyRequest,
   QueueFullView,

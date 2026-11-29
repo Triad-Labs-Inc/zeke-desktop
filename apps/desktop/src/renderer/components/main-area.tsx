@@ -5,6 +5,7 @@ import type { MembersController } from "../lib/useMembers.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
+import { useNotificationTarget } from "../lib/useNotificationTarget.ts";
 import { useReportChannelPageShown } from "../lib/useUnread.ts";
 import { allWorkspaces, findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelPage } from "./channel-page.tsx";
@@ -40,6 +41,7 @@ export function MainArea({
   unread,
   pages,
   coveredBySettings,
+  closeSettings,
   onJoinWithCode,
 }: {
   accounts: AccountsController;
@@ -57,6 +59,8 @@ export function MainArea({
    * hidden: the channel is not on screen, so it is not marked read.
    */
   coveredBySettings: boolean;
+  /** Closes Settings, for a notification's click, which shows its message. */
+  closeSettings: () => void;
   onJoinWithCode: () => void;
 }) {
   const selected = findSelectedEntry(workspaces.view);
@@ -64,6 +68,8 @@ export function MainArea({
   const channelPageShown =
     signedIn && selected !== undefined && pages.page === "channel" && !coveredBySettings;
   useReportChannelPageShown(channelPageShown);
+  // A notification's click shows the channel's page, from Members too.
+  useNotificationTarget(messages, pages, closeSettings);
   // The notices outlive what they are about ("You are no longer in …"),
   // so they show above every page.
   const notice = signedIn ? (

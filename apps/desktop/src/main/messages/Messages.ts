@@ -49,11 +49,14 @@ import {
   type NewestPosts,
   newestLoadedIn,
   newestPostsIn,
+  revealHandled,
+  revealMessage,
   type StartedCatchUp,
   type StartedMessagesLoad,
   startCatchUp,
   startCheckForNewer,
   startOlderLoad,
+  withoutUnreachableReveal,
 } from "./messageLists.ts";
 import {
   confirmToken,
@@ -208,6 +211,9 @@ const makeMessages = Effect.gen(function* () {
   // - what is known of the tokens refused with a 401, per token
   //   (`TokenDoubts`: when sending goes on by itself again).
   let tokenDoubts: TokenDoubts = noTokenDoubts;
+  // How many times a message was asked to be brought into view, to number
+  // the next ask (`revealMessage`).
+  let revealsAsked = 0;
 
   // The messages in the view are stored already encoded (see
   // `messageLists.ts`), so the view is built without encoding thousands of
@@ -265,6 +271,9 @@ const makeMessages = Effect.gen(function* () {
   });
 
   const publish = Effect.gen(function* () {
+    // Every change that reaches the window passes here: a target whose
+    // message did not come with the newest messages is not waited for.
+    yield* Ref.update(state, withoutUnreachableReveal);
     yield* listener.changed(yield* view);
   });
 
@@ -1437,6 +1446,13 @@ const makeMessages = Effect.gen(function* () {
       }),
     closeThread: (accountId, workspaceId, channelId) =>
       threads.close({ accountId, workspaceId, channelId }),
+    revealMessage: (key, messageId) =>
+      Effect.gen(function* () {
+        revealsAsked += 1;
+        const id = revealsAsked;
+        yield* updateState((current) => revealMessage(current, key, messageId, id));
+      }),
+    revealHandled: (key, id) => updateState((current) => revealHandled(current, key, id)),
     followOpenThread: threads.follow,
     loadOlderReplies: (accountId, workspaceId, channelId, parentMessageId) =>
       Effect.gen(function* () {
@@ -1518,6 +1534,15 @@ export class Messages extends Context.Service<
     ): Effect.Effect<void>;
     /** Closes the thread open in the channel on screen, if any. */
     closeThread(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
+    /**
+     * For `Notifications`: asks the window, once, to show the page of `key`
+     * and, with a `messageId`, to bring that message of the main list into
+     * view (`revealMessage` in `messageLists.ts`). Nothing unless `key` is
+     * the channel on screen.
+     */
+    revealMessage(key: ChannelKey, messageId: string | null): Effect.Effect<void>;
+    /** For the window: it acted on the target numbered `id` of `key`, which is dropped. */
+    revealHandled(key: ChannelKey, id: number): Effect.Effect<void>;
     /**
      * Runs `follower` with where the open thread is each time a thread
      * opens or closes (see `threadLoads.ts`).

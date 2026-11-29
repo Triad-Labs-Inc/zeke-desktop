@@ -138,7 +138,10 @@ A pnpm workspace run by Turborepo.
   `cacheSql.ts` what every statement module shares, `pendingRemovals.ts`
   the removals not done yet), `src/main/invites` joining with an invite,
   `src/main/unread` the unread marks (`unreadLists.ts`, the rules;
-  `Unread.ts`, the state and the calls).
+  `Unread.ts`, the state and the calls), `src/main/notifications` the
+  desktop notifications and the Dock's badge (`notificationRules.ts`,
+  the rules; `Notifications.ts`, the facts and the calls;
+  `electronServices.ts`, Electron's `Notification` and the Dock).
   What they share sits directly in `src/main`: `ServerApi.ts`, the server
   calls, and `serverRefusals.ts`, what it reads of our server's refusals;
   `channelKey.ts`, the key of a channel through an account;
@@ -491,8 +494,8 @@ The traps:
 - The hidden window is the same page, still running: the live view, the
   timers and what the person typed are kept. Do not pause it. Anything
   that brings the window forward (the Dock, a link, a second copy, the
-  menu's Settings… and Check for Updates…) uses `showAppWindows`, which
-  shows a hidden one.
+  menu's Settings… and Check for Updates…, a notification's click) uses
+  `showAppWindows`, which shows a hidden one.
 - The login item is macOS's (`app.setLoginItemSettings`), read back after
   each change and at each view; only the installed app sets it, since a
   development run would register the Electron binary.
@@ -1025,8 +1028,10 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   registration, waiting and single-instance handling.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`,
-  `members`, `appearance`, `macOptions` and `updates`; those of `workspaces`, `channels`, `messages`, `live`,
-  `unread` and `invites` reach it through `appWindows.ts`; `appMenu.ts` imports only its
+  `members`, `appearance`, `macOptions`, `updates` and `notifications`
+  (which brings the window forward through `appWindows.ts`); those of
+  `workspaces`, `channels`, `messages`, `live`, `unread` and `invites`
+  reach it through `appWindows.ts`; `appMenu.ts` imports only its
   types. The rest of the main process code runs in tests with fakes, so
   keep Electron calls there.
 
@@ -1322,8 +1327,8 @@ account with an explicit state). The traps that cross files:
 `Live` (`src/main/live`) holds one WebSocket per confirmed account (see
 the first trap) per workspace in the rail; each file's header says its
 part. It follows `Workspaces` and `Channels` and calls `Channels`,
-`Members`, `Messages`, `Unread` and `Workspaces`; none of them depends
-on it. The traps:
+`Members`, `Messages`, `Notifications`, `Unread` and `Workspaces`; none
+of them depends on it. The traps:
 
 - An account checked again after the server confirmed it this run keeps
   its connections until the check answers (`Accounts.liveSessions`,
@@ -1637,6 +1642,46 @@ of `unreadLists.ts`. The traps:
   comes on screen. The window draws it in the main list only
   (`layoutMessages`), and counts its height in the row's estimate.
 
+### Notifications in the desktop app
+
+`Notifications` (`src/main/notifications`) shows a system notification,
+while the app runs, for a direct message to the person and a mention of
+them (`@channel` and `@here` included), and keeps the Dock's badge. The
+decision is one pure function over the facts and a rule
+(`notifyDecision` in `notificationRules.ts`, with the rules' reasons at
+its top), so a later setting adds rules and facts, not a second path.
+The traps:
+
+- On macOS only a code-signed app may show a notification (Electron 45;
+  see the note by `Notification.getHistory` in `electron.d.ts`). The
+  development app is signed ad hoc: `show()` fails (`UNErrorDomain`
+  error 1) and nothing appears, which the log says once per run. Check
+  notifications in a signed build; the Dock's badge works in both.
+- Only a live `ChannelMessage` notice, which `Live` hands it, can
+  notify. What a catch-up finds after a reconnect or at start never
+  does, so a computer that wakes up shows no pile of old messages.
+- "The person is looking at it" is `Unread.watched` (`watchedChannel`
+  in `unreadLists.ts`), the very facts that mark the channel read:
+  never compute it a second time.
+- Requests: one `GET channels` per workspace when neither the list on
+  screen nor the cache's saved list knows a channel, for a notice or for
+  the badge (`channelsToAsk` says how often: a failure waits a gap, so a
+  blip never stops a workspace's notifications for the run); then, for a
+  notice that passed every free check, the one message, whose
+  `mentionsReader` alone says whether a channel's `@here` reached the
+  person. Nothing is added to sending or loading a channel.
+- A click goes through the services' own actions, never a value from
+  the page, and ends in a one-shot target in the messages view
+  (`ChannelMessagesView.reveal`): the window shows the channel's page
+  (from Members too), brings the message into view, and says so
+  (`revealHandled`), and only then does the main process drop it. A
+  message not among the newest is not waited for.
+- The badge counts each conversation's unread count and each channel's
+  mention count, what the sidebar badges (`badgeCount`); `Unread`
+  itself never learns a channel's kind.
+- Never log what a notification says, a name or an id;
+  `test/Notifications.test.ts` checks the captured logs.
+
 ### Mentions
 
 The text box (`message-composer.tsx`) stays a plain text area that shows
@@ -1882,6 +1927,17 @@ hides), two computers
 of the same person clearing each other's marks, the clay colours in both
 themes, and the "NEW" line's place while scrolling a long history are
 for a maintainer to confirm on a Mac against `pnpm alchemy dev`.
+
+Notifications and the Dock's badge have run in tests (the rules
+directly, `Notifications` with the fake server, the fake room and a fake
+notifier, the window's side in jsdom) and once in the development app on
+a Mac (2026-11-29), with two accounts: the Dock's badge worked, and no
+notification appeared, as the development app cannot show one (see
+"Notifications in the desktop app"); the app stayed quiet. A notification
+itself (title, subtitle, sound, the permission prompt, a refused
+permission), its click bringing the window forward and landing on the
+message, and the scroll in a long history are for a maintainer to
+confirm in a signed build on a Mac.
 
 Mentions have run only in tests: resolution, the rows, the count and its
 plan against the local Postgres; the routes, the room's online answer

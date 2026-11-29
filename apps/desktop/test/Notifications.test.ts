@@ -1,0 +1,725 @@
+import { assert, describe, it } from "@effect/vitest";
+import type { LiveMentionNotice } from "@zeke/shared";
+import { hereToken, personToken } from "@zeke/shared/mentionTokens";
+import { Effect, Logger, Random } from "effect";
+import { TestClock } from "effect/testing";
+import type { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Channels } from "../src/main/channels/Channels.ts";
+import type { Live } from "../src/main/live/Live.ts";
+import type { Members } from "../src/main/members/Members.ts";
+import { Messages } from "../src/main/messages/Messages.ts";
+import type { Notifications } from "../src/main/notifications/Notifications.ts";
+import { Unread } from "../src/main/unread/Unread.ts";
+import { placesLoadGapMillis } from "../src/main/notifications/notificationRules.ts";
+import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
+import {
+  ada,
+  grace,
+  holdRequests,
+  makeWorld,
+  sealForTest,
+  settle,
+  type TestWorld,
+  waitForView,
+} from "./accountsFakes.ts";
+import {
+  type FakeChannel,
+  installChannelRoutes,
+  makeChannelsWorld,
+  waitForChannels,
+} from "./channelsFakes.ts";
+import { type LiveWorld, liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
+import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
+import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { afterEach } from "vitest";
+import {
+  type FakeMessage,
+  installMessageRoutes,
+  makeMessagesWorld,
+  waitForMessages,
+} from "./messagesFakes.ts";
+import { makeSelectionFile, makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
+
+/**
+ * Desktop notifications and the Dock's badge in the main process, with the
+ * fake server, the fake room standing in for Grace, and a fake system
+ * notifier (`makeFakeNotifier`) that keeps what was shown.
+ */
+
+type Services =
+  Notifications | Unread | Live | Messages | Channels | Members | Workspaces | Accounts;
+
+/**
+ * Ada, signed in here, owns the Analytical Engine, with Grace as a member,
+ * and is a member of Compilers. The Engine has "general", #plans and a
+ * conversation of Ada and Grace that has an entry already; Compilers has
+ * its "general". The Engine is on screen, with "general".
+ */
+const adaWorld = (options: { cacheFolder?: string } = {}) => {
+  const world =
+    options.cacheFolder === undefined
+      ? makeWorld()
+      : makeWorld({ cache: Cache.layer({ folder: options.cacheFolder }) });
+  installMemberRoutes(world.server);
+  const routes = installChannelRoutes(world.server);
+  const messageRoutes = installMessageRoutes(world.server, routes);
+  const liveWorld = makeLiveWorld(world);
+  const token = world.server.addSession(ada);
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
+  });
+  const engine = world.server.addWorkspace("Analytical Engine", [
+    [ada, "owner"],
+    [grace, "member"],
+  ]);
+  const compilers = world.server.addWorkspace("Compilers", [
+    [grace, "owner"],
+    [ada, "member"],
+  ]);
+  const workspaceOf = (id: string) => {
+    const found = world.server.workspaces.find((candidate) => candidate.id === id);
+    if (found === undefined) throw new Error("No workspace");
+    return found;
+  };
+  const general = routes.generalOf(workspaceOf(engine));
+  const compilersGeneral = routes.generalOf(workspaceOf(compilers));
+  const plans = routes.addChannel(engine, "plans", "private", [ada, grace], grace);
+  const direct = routes.addConversation(engine, [grace, ada], grace).conversation;
+  messageRoutes.post(direct, grace, "An old hello");
+  return {
+    world,
+    routes,
+    liveWorld,
+    room: liveWorld.room,
+    notifier: liveWorld.notifier,
+    messageRoutes,
+    engine,
+    compilers,
+    general,
+    compilersGeneral,
+    plans,
+    direct,
+  };
+};
+
+type AdaWorld = ReturnType<typeof adaWorld>;
+
+/** No randomness: every pause is exactly its middle value. */
+const middleRandom: Random.Random = { nextDoubleUnsafe: () => 0.5, nextIntUnsafe: () => 0 };
+
+/** Runs `use` once start-up has settled and both of Ada's connections are open. */
+const run = <A, E>(
+  world: TestWorld,
+  liveWorld: LiveWorld,
+  use: Effect.Effect<A, E, Services>,
+  sockets = 2,
+  workspacesWorld = makeWorkspacesWorld(),
+) =>
+  Effect.gen(function* () {
+    yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
+    yield* waitForWorkspaces((view) =>
+      view.accounts.every((account) => account.status !== "loading"),
+    );
+    yield* waitForChannels((view) => view.workspace?.status === "loaded");
+    yield* waitForMessages((view) => view.channel?.status === "loaded");
+    yield* waitUntil(
+      "every connection open",
+      () => liveWorld.room.openSockets().length === sockets,
+    );
+    yield* waitForLive((view) => view.workspace?.connection === "connected");
+    // The catch-up's answer has reached `Unread`.
+    const unread = yield* Unread;
+    yield* waitUntil("the catch-up", () => liveWorld.unreadViews.length > 0);
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      if ((yield* unread.view).workspaces.length === sockets) break;
+      yield* settle;
+    }
+    return yield* use;
+  }).pipe(
+    Effect.provide(
+      liveLayer(
+        world,
+        workspacesWorld,
+        makeMembersWorld(),
+        makeChannelsWorld(),
+        makeMessagesWorld(),
+        liveWorld,
+      ),
+    ),
+    Effect.provideService(Random.Random, middleRandom),
+  );
+
+/** Lets background work run, without moving the clock. */
+const settleALot = Effect.gen(function* () {
+  for (let index = 0; index < 20; index += 1) yield* settle;
+});
+
+/** The room tells Ada's app that Grace wrote `message`, as the server's notice says it. */
+const tell = (
+  setup: AdaWorld,
+  workspaceId: string,
+  message: FakeMessage,
+  mentions?: LiveMentionNotice,
+) => {
+  for (const socket of setup.room.openSockets(workspaceId)) {
+    socket.notify({
+      _tag: "ChannelMessage",
+      channelId: message.channelId,
+      sequence: message.sequence,
+      authorUserId: message.author?.id ?? null,
+      inMainList: message.parent === null || message.alsoInChannel,
+      ...(mentions === undefined ? {} : { mentions }),
+    });
+  }
+};
+
+/** Grace writes `text` in `channel`, and the room tells Ada's app, with `mentions`. */
+const graceWrites = (
+  setup: AdaWorld,
+  workspaceId: string,
+  channel: FakeChannel,
+  text: string,
+  mentions?: LiveMentionNotice,
+) => {
+  const message = setup.messageRoutes.post(channel, grace, text);
+  tell(setup, workspaceId, message, mentions);
+  return message;
+};
+
+const namesAda: LiveMentionNotice = { userIds: [ada.id], channel: false, here: false };
+const saysHere: LiveMentionNotice = { userIds: [], channel: false, here: true };
+
+/** The reads of one message the app made in `channel`, for a notification. */
+const messageReads = (world: TestWorld, channel: FakeChannel) =>
+  world.server.requests.filter(
+    (request) =>
+      request.method === "GET" &&
+      request.path.includes(`/channels/${channel.id}/messages?`) &&
+      request.path.endsWith("&limit=1"),
+  );
+
+/** The `GET channels` the app made for `workspaceId`. */
+const channelListLoads = (world: TestWorld, workspaceId: string) =>
+  world.server.requests.filter(
+    (request) =>
+      request.method === "GET" && request.path === `/api/workspaces/${workspaceId}/channels`,
+  ).length;
+
+describe("Desktop notifications", () => {
+  it.effect("show a direct message, and nothing for what the catch-up found at start", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, direct } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* settleALot;
+          // "An old hello" was unread at start: the catch-up never notifies.
+          assert.deepStrictEqual(notifier.shown, []);
+          const loadsBefore = channelListLoads(world, engine);
+          const message = graceWrites(setup, engine, direct, "Are you there?");
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+          const [shown] = notifier.shown;
+          assert.strictEqual(shown?.title, "Grace");
+          assert.strictEqual(shown?.subtitle, "Analytical Engine");
+          assert.strictEqual(shown?.body, "Are you there?");
+          // One read of that message, with no `GET channels`: the list on
+          // screen knows the conversation.
+          assert.deepStrictEqual(
+            messageReads(world, direct).map((request) => request.path),
+            [
+              `/api/workspaces/${engine}/channels/${direct.id}/messages?after=${message.sequence - 1}&limit=1`,
+            ],
+          );
+          assert.strictEqual(channelListLoads(world, engine), loadsBefore);
+        }),
+      );
+    }),
+  );
+
+  it.effect("show nothing for Ada's own messages, a duplicate notice, or her notes", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, direct, messageRoutes } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const own = messageRoutes.post(direct, ada, "Mine");
+          tell(setup, engine, own);
+          const message = graceWrites(setup, engine, direct, "Once");
+          tell(setup, engine, message);
+          tell(setup, engine, message);
+          yield* settleALot;
+          assert.lengthOf(notifier.shown, 1);
+          assert.lengthOf(messageReads(world, direct), 1, "Ada's own was never read");
+        }),
+      );
+    }),
+  );
+
+  it.effect("in a channel, show only a mention of Ada, as the server counts it", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, plans, messageRoutes } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          graceWrites(setup, engine, plans, "No mention here");
+          yield* settleALot;
+          assert.lengthOf(messageReads(world, plans), 0, "no mention: never read");
+          // An @here that the server says did not reach Ada (she was away).
+          const away = messageRoutes.post(plans, grace, `${hereToken} lunch`);
+          messageRoutes.hereReachesNobody.add(away.id);
+          tell(setup, engine, away, saysHere);
+          yield* settleALot;
+          assert.lengthOf(messageReads(world, plans), 1);
+          assert.deepStrictEqual(notifier.shown, []);
+          // An @here that reached her, and her name.
+          graceWrites(setup, engine, plans, `${hereToken} cake`, saysHere);
+          graceWrites(setup, engine, plans, `Look ${personToken(ada.id)}`, namesAda);
+          yield* waitUntil("shown", () => notifier.shown.length === 2);
+          assert.deepStrictEqual(
+            notifier.shown.map(({ title, subtitle, body }) => ({ title, subtitle, body })),
+            [
+              { title: "Grace in # plans", subtitle: "Analytical Engine", body: "@here cake" },
+              { title: "Grace in # plans", subtitle: "Analytical Engine", body: "Look @Ada" },
+            ],
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("show nothing for the channel Ada looks at, until the window loses focus", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, general } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const unread = yield* Unread;
+          yield* unread.channelPageShown(true);
+          yield* unread.windowFocusChanged(true);
+          graceWrites(setup, engine, general, `Hi ${personToken(ada.id)}`, namesAda);
+          yield* settleALot;
+          assert.deepStrictEqual(notifier.shown, []);
+          assert.lengthOf(messageReads(world, general), 0);
+          yield* unread.windowFocusChanged(false);
+          graceWrites(setup, engine, general, `Again ${personToken(ada.id)}`, namesAda);
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+          assert.strictEqual(notifier.shown[0]?.title, "Grace in # general");
+        }),
+      );
+    }),
+  );
+
+  it.effect("find another workspace's channel with one GET channels, and open it on a click", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, compilers, compilersGeneral } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const message = graceWrites(
+            setup,
+            compilers,
+            compilersGeneral,
+            `Hi ${personToken(ada.id)}`,
+            namesAda,
+          );
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+          assert.strictEqual(notifier.shown[0]?.title, "Grace in # general");
+          assert.strictEqual(notifier.shown[0]?.subtitle, "Compilers");
+          assert.strictEqual(channelListLoads(world, compilers), 1);
+          graceWrites(setup, compilers, compilersGeneral, `Again ${personToken(ada.id)}`, namesAda);
+          yield* waitUntil("shown again", () => notifier.shown.length === 2);
+          assert.strictEqual(channelListLoads(world, compilers), 1, "kept in memory");
+
+          // The click: the window comes forward, Compilers and its
+          // general are selected, and the message is brought into view.
+          yield* notifier.shown[0]?.click ?? Effect.void;
+          const view = yield* waitForMessages(
+            (current) =>
+              current.channel?.channelId === compilersGeneral.id &&
+              current.channel.reveal !== undefined,
+          );
+          assert.strictEqual(view.channel?.reveal?.messageId, message.id);
+          // The window says it acted on it: it is gone for good.
+          const messages = yield* Messages;
+          const id = view.channel?.reveal?.id ?? 0;
+          const key = { accountId: ada.id, workspaceId: compilers, channelId: compilersGeneral.id };
+          yield* messages.revealHandled(key, id + 1);
+          assert.isDefined(
+            (yield* messages.view).channel?.reveal,
+            "another number changes nothing",
+          );
+          yield* messages.revealHandled(key, id);
+          assert.isUndefined((yield* messages.view).channel?.reveal);
+          assert.strictEqual(notifier.state.broughtForward, 1);
+          assert.deepStrictEqual((yield* (yield* Workspaces).view).selected, {
+            accountId: ada.id,
+            workspaceId: compilers,
+          });
+          // Another channel drops it.
+          yield* (yield* Workspaces).select(ada.id, setup.engine);
+          yield* waitForMessages((current) => current.channel?.channelId === setup.general.id);
+          assert.isUndefined((yield* (yield* Messages).view).channel?.reveal);
+        }),
+      );
+    }),
+  );
+
+  it.effect("open a plain reply's thread on a click", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, direct, messageRoutes } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const parent = graceWrites(setup, engine, direct, "A question");
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+          const reply = messageRoutes.reply(parent, grace, "And a detail");
+          tell(setup, engine, reply);
+          yield* waitUntil("shown", () => notifier.shown.length === 2);
+          assert.strictEqual(notifier.shown[1]?.body, "And a detail");
+          yield* notifier.shown[1]?.click ?? Effect.void;
+          const view = yield* waitForMessages(
+            (current) => current.channel?.thread?.parentMessageId === parent.id,
+          );
+          assert.strictEqual(view.channel?.channelId, direct.id);
+          // The window is asked to show the channel's page, with no message to scroll to.
+          assert.deepStrictEqual(view.channel?.reveal, { messageId: null, id: 1 });
+        }),
+      );
+    }),
+  );
+
+  it.effect("drop the message of a click when it is not among the newest messages", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, compilers, compilersGeneral, messageRoutes } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          graceWrites(setup, compilers, compilersGeneral, `Old ${personToken(ada.id)}`, namesAda);
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+          // Sixty more: the newest page no longer holds it.
+          messageRoutes.postMany(compilersGeneral, grace, 60);
+          yield* notifier.shown[0]?.click ?? Effect.void;
+          const view = yield* waitForMessages(
+            (current) =>
+              current.channel?.channelId === compilersGeneral.id &&
+              current.channel.status === "loaded",
+          );
+          // Still the channel's page, but no scroll away from the bottom.
+          assert.strictEqual(view.channel?.reveal?.messageId, null);
+        }),
+      );
+    }),
+  );
+
+  it.effect("wait for a channel the list lacks, unless Ada chooses another meanwhile", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, plans, compilers, compilersGeneral, routes } =
+        setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const channels = yield* Channels;
+          // Another workspace: its list loads after the switch, held back here.
+          graceWrites(setup, compilers, compilersGeneral, `Hi ${personToken(ada.id)}`, namesAda);
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+          const compilersList = holdRequests(world, `/api/workspaces/${compilers}/channels`, {
+            count: 1,
+          });
+          yield* notifier.shown[0]?.click ?? Effect.void;
+          yield* waitUntil("the list is asked", () => compilersList.held() === 1);
+          yield* settleALot;
+          assert.isUndefined(yield* channels.onScreen, "nothing until the list is there");
+          compilersList.release();
+          yield* waitForMessages(
+            (current) =>
+              current.channel?.channelId === compilersGeneral.id &&
+              current.channel.reveal !== undefined,
+          );
+
+          // Back in the Engine, Ada is added to #news, which the list on
+          // screen lacks: the click loads it again, and Ada picks plans
+          // while that load is out, so the click gives way.
+          yield* (yield* Workspaces).select(ada.id, engine);
+          yield* waitForChannels(
+            (view) => view.workspace?.workspaceId === engine && view.workspace.status === "loaded",
+          );
+          const news = routes.addChannel(engine, "news", "private", [ada, grace], grace);
+          graceWrites(setup, engine, news, `News ${personToken(ada.id)}`, namesAda);
+          yield* waitUntil("shown", () => notifier.shown.length === 2);
+          const engineList = holdRequests(world, `/api/workspaces/${engine}/channels`, {
+            count: 1,
+          });
+          yield* notifier.shown[1]?.click ?? Effect.void;
+          yield* waitUntil("the list is asked", () => engineList.held() === 1);
+          yield* channels.select(ada.id, engine, plans.id);
+          engineList.release();
+          yield* settleALot;
+          yield* waitForChannels((view) =>
+            (view.workspace?.channels ?? []).some((channel) => channel.id === news.id),
+          );
+          yield* settleALot;
+          assert.strictEqual((yield* channels.onScreen)?.channelId, plans.id);
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "try GET channels again after a failure, and a channel it lacked, only after the gap",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, compilers, routes, messageRoutes } = setup;
+        const secret = routes.addChannel(compilers, "secret", "private", [grace], grace);
+        const loads = () => channelListLoads(world, compilers);
+        const mention = () => {
+          const message = messageRoutes.post(secret, grace, `Psst ${personToken(ada.id)}`);
+          tell(setup, compilers, message, namesAda);
+        };
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            // A failed load: nothing shown, and no new load within the gap.
+            const failing = holdRequests(world, `/api/workspaces/${compilers}/channels`, {
+              count: 1,
+            });
+            mention();
+            yield* waitUntil("asked", () => failing.held() === 1);
+            failing.release("fail");
+            yield* settleALot;
+            mention();
+            yield* settleALot;
+            // The failed one never reached the server's log.
+            assert.strictEqual(loads(), 0);
+            // After the gap: a load, which answers without the channel (Ada is not in it).
+            yield* TestClock.adjust(placesLoadGapMillis);
+            mention();
+            yield* waitUntil("loaded", () => loads() === 1);
+            yield* settleALot;
+            assert.deepStrictEqual(notifier.shown, []);
+            // Ada is added: the channel it lacked is asked for again only after the gap.
+            secret.members.add(ada.id);
+            mention();
+            yield* settleALot;
+            assert.strictEqual(loads(), 1);
+            yield* TestClock.adjust(placesLoadGapMillis);
+            mention();
+            yield* waitUntil("shown", () => notifier.shown.length === 1);
+            assert.strictEqual(notifier.shown[0]?.title, "Grace in # secret");
+            assert.strictEqual(loads(), 2);
+          }),
+        );
+      }),
+  );
+
+  it.effect("say nothing when the system refuses, or when the message cannot be read", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, direct } = setup;
+      const secret = "zq-distinctive-notification-text-90210";
+      const logLines: Array<string> = [];
+      const collectLogs = Logger.make((options) => {
+        logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
+      });
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          notifier.state.refuses = true;
+          graceWrites(setup, engine, direct, `Refused ${secret}`);
+          yield* settleALot;
+          assert.deepStrictEqual(notifier.shown, []);
+          assert.lengthOf(messageReads(world, direct), 1);
+          notifier.state.refuses = false;
+
+          // The read fails: nothing is shown, and it is not tried again.
+          world.server.mode = "unavailable";
+          graceWrites(setup, engine, direct, `Unread ${secret}`);
+          yield* settleALot;
+          world.server.mode = "up";
+          yield* settleALot;
+          assert.deepStrictEqual(notifier.shown, []);
+          assert.lengthOf(messageReads(world, direct), 2);
+
+          graceWrites(setup, engine, direct, `Shown ${secret}`);
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+        }),
+      ).pipe(Effect.provide(Logger.layer([collectLogs])));
+      assert.isTrue(
+        logLines.some((line) => line.includes("Reading a message for a notification failed")),
+      );
+      for (const line of logLines) {
+        assert.notInclude(line, secret);
+        assert.notInclude(line, "Grace");
+        assert.notInclude(line, direct.id);
+        assert.notInclude(line, engine);
+      }
+    }),
+  );
+});
+
+describe("The Dock's badge", () => {
+  it.effect("counts unread direct messages and mentions, and clears at zero", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, direct, plans, compilers, compilersGeneral } =
+        setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          // "An old hello", unread since before the start.
+          yield* waitUntil("the start's badge", () => notifier.badges.at(-1) === "1");
+          graceWrites(setup, engine, plans, "Not a mention");
+          graceWrites(setup, engine, direct, "Two");
+          yield* waitUntil("two", () => notifier.badges.at(-1) === "2");
+          graceWrites(setup, engine, plans, `See ${personToken(ada.id)}`, namesAda);
+          yield* waitUntil("three", () => notifier.badges.at(-1) === "3");
+          graceWrites(setup, compilers, compilersGeneral, `Also ${personToken(ada.id)}`, namesAda);
+          yield* waitUntil("four", () => notifier.badges.at(-1) === "4");
+
+          // Ada reads the conversation, then the rest.
+          const unread = yield* Unread;
+          const channels = yield* Channels;
+          yield* channels.select(ada.id, engine, direct.id);
+          yield* unread.channelPageShown(true);
+          yield* unread.windowFocusChanged(true);
+          yield* waitUntil("two left", () => notifier.badges.at(-1) === "2");
+          yield* channels.select(ada.id, engine, plans.id);
+          yield* waitUntil("one left", () => notifier.badges.at(-1) === "1");
+          yield* (yield* Workspaces).select(ada.id, compilers);
+          yield* waitUntil("cleared", () => notifier.badges.at(-1) === "");
+          // Set only when it changed.
+          assert.deepStrictEqual(notifier.badges, ["1", "2", "3", "4", "2", "1", ""]);
+        }),
+      );
+    }),
+  );
+});
+
+describe("The Dock's badge with two accounts in one workspace", () => {
+  afterEach(removeCacheFolders);
+
+  it.live("is set from the start's answers, and still after a notification was refused", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld({ cacheFolder: makeCacheFolder() });
+      const { world, liveWorld, notifier, engine, direct, messageRoutes } = setup;
+      // Grace signs in here too: the Engine is in the rail twice.
+      const adaToken = [...world.server.sessions.keys()][0] ?? "";
+      const graceToken = world.server.addSession(grace);
+      world.file.contents = JSON.stringify({
+        version: 1,
+        accounts: [
+          { ...ada, encryptedToken: sealForTest(adaToken) },
+          { ...grace, encryptedToken: sealForTest(graceToken) },
+        ],
+      });
+      // Two unread in Ada's conversation with Grace; nothing for Grace.
+      messageRoutes.post(direct, grace, "A second hello");
+      // A first start fills the cache, and ends on Grace's tile.
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* waitUntil("the first badge", () => notifier.badges.at(-1) === "2");
+          yield* (yield* Workspaces).select(grace.id, engine);
+          yield* waitForChannels((view) => view.workspace?.accountId === grace.id);
+          yield* settleALot;
+        }),
+        4,
+      );
+      notifier.badges.length = 0;
+      // The next start: Grace's tile on screen, Ada's places only in the cache.
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* waitUntil("the start's badge", () => notifier.badges.at(-1) === "2");
+          // Grace's tile: the badge does not move.
+          yield* (yield* Workspaces).select(grace.id, engine);
+          yield* settleALot;
+          assert.strictEqual(notifier.badges.at(-1), "2");
+          // The system refuses notifications: the badge still follows.
+          notifier.state.refuses = true;
+          const third = messageRoutes.post(direct, grace, "A third");
+          for (const socket of setup.room.openSockets(engine)) {
+            socket.notify({
+              _tag: "ChannelMessage",
+              channelId: direct.id,
+              sequence: third.sequence,
+              authorUserId: grace.id,
+              inMainList: true,
+            });
+          }
+          yield* waitUntil("three", () => notifier.badges.at(-1) === "3");
+          assert.deepStrictEqual(notifier.shown, []);
+        }),
+        4,
+      );
+    }),
+  );
+});
+
+describe("The Dock's badge when a place becomes known later", () => {
+  it.effect("follows the list on screen, with no change of the counts", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, direct, messageRoutes } = setup;
+      const adaToken = [...world.server.sessions.keys()][0] ?? "";
+      const graceToken = world.server.addSession(grace);
+      world.file.contents = JSON.stringify({
+        version: 1,
+        accounts: [
+          { ...ada, encryptedToken: sealForTest(adaToken) },
+          { ...grace, encryptedToken: sealForTest(graceToken) },
+        ],
+      });
+      messageRoutes.post(direct, grace, "A second hello");
+      // Grace's tile on screen at start, and no cache: Ada's places come
+      // only from a load, which fails.
+      const workspacesWorld = makeWorkspacesWorld({
+        selection: makeSelectionFile(
+          JSON.stringify({ version: 1, selected: { accountId: grace.id, workspaceId: engine } }),
+        ),
+      });
+      // The first load of Ada's list fails: the badge's own lookup.
+      const adaList = holdRequests(world, `/api/workspaces/${engine}/channels`, {
+        token: adaToken,
+        count: 1,
+      });
+      adaList.release("fail");
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* settleALot;
+          assert.notInclude(notifier.badges, "2", "Ada's conversation is not known yet");
+          // Ada's tile: her list on screen makes it known, and the badge follows.
+          yield* (yield* Workspaces).select(ada.id, engine);
+          yield* waitUntil("the badge", () => notifier.badges.at(-1) === "2");
+        }),
+        4,
+        workspacesWorld,
+      );
+    }),
+  );
+});

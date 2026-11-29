@@ -488,6 +488,15 @@ export const withPageShown = (state: UnreadState, pageShown: boolean): UnreadSta
   return pageShown && next.visit !== undefined ? arrived(next, next.visit) : next;
 };
 
+/**
+ * The channel the person is looking at: the one on screen, while its page
+ * is what the window shows and the window has focus. Only it is marked
+ * read ({@link settleVisit}), and no notification is shown for a message
+ * in it (`notificationRules.ts`): the person sees it arrive.
+ */
+export const watchedChannel = (state: UnreadState): ChannelKey | undefined =>
+  state.visit !== undefined && state.focused && state.pageShown ? state.visit.key : undefined;
+
 /** A read position to post: channel `key` read up to `sequence`. */
 export interface MarkRead {
   readonly key: ChannelKey;
@@ -507,7 +516,7 @@ export const settleVisit = (
   state: UnreadState,
 ): { readonly state: UnreadState; readonly mark: MarkRead | undefined } => {
   const { visit } = state;
-  if (visit === undefined || !state.focused || !state.pageShown) {
+  if (visit === undefined || watchedChannel(state) === undefined) {
     return { state, mark: undefined };
   }
   const channel = readStateOf(state, visit.key);

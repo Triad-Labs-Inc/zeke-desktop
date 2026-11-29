@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { spacedChannelName } from "../lib/conversations.ts";
+import { spacedChannelName } from "@zeke/shared/channelNames";
 import { type MentionCandidate, writtenName } from "../lib/mentions.ts";
 import type { Presence } from "../lib/useLive.ts";
 import { InitialAvatar, PresenceDot } from "./person-avatar.tsx";

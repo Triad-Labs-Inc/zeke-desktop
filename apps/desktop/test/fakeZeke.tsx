@@ -185,6 +185,7 @@ type MessagesCall =
   | "sendMessage"
   | "openThread"
   | "closeThread"
+  | "revealHandled"
   | "loadOlderReplies"
   | "retryUnsentMessage"
   | "deleteUnsentMessage"
@@ -236,7 +237,7 @@ export const runningReleaseNotes: ReleaseNotesViewEncoded = {
 type ReleaseNotesCall = "refreshReleaseNotes" | "dismissUpdatedNotice";
 
 /** An argument a call was made with, as the window passed it. */
-type CallArgument = string | boolean | null | ReadonlyArray<string> | SendReplyRequest;
+type CallArgument = string | number | boolean | null | ReadonlyArray<string> | SendReplyRequest;
 
 /** `args`, then `optional` only when the window passed it. */
 const withOptional = (
@@ -579,6 +580,15 @@ export function stubZeke(
       ),
     closeThread: (accountId, workspaceId, channelId) =>
       respondThread("closeThread", [accountId, workspaceId, channelId], null),
+    // As the main process does: the target numbered `id` is dropped.
+    revealHandled: (accountId, workspaceId, channelId, id) => {
+      const channel = currentMessages.channel;
+      if (options.answerMessages?.revealHandled === undefined && channel?.reveal?.id === id) {
+        const { reveal: _handled, ...rest } = channel;
+        currentMessages = { ...currentMessages, channel: rest };
+      }
+      return respondMessages("revealHandled", accountId, workspaceId, channelId, id);
+    },
     loadOlderReplies: (accountId, workspaceId, channelId, parentMessageId) =>
       respondMessages("loadOlderReplies", accountId, workspaceId, channelId, parentMessageId),
     retryUnsentMessage: (accountId, workspaceId, channelId, clientMessageId) =>

@@ -14,7 +14,9 @@ import { Effect, Layer, Option, Schema } from "effect";
 import { Messages, MessagesListener } from "../src/main/messages/Messages.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import {
+  ada,
   type FakeServer,
+  grace,
   isActiveMember,
   json,
   notFound,
@@ -168,8 +170,45 @@ export const installMessageRoutes = (
         };
   };
 
-  const messageJson = (message: FakeMessage) => ({
+  /**
+   * What a message mentions, roughly as the real server resolves it: the
+   * test people whose token it holds, and `<!channel>` and `<!here>` in a
+   * channel only; `null` for nothing.
+   */
+  const mentionsOf = (message: FakeMessage) => {
+    const isChannel =
+      routes.channels.find((channel) => channel.id === message.channelId)?.kind === "channel";
+    const people = [ada, grace]
+      .filter((person) => message.text.includes(personToken(person.id)))
+      .map((person) => ({ userId: person.id, name: person.name }));
+    const channel = isChannel && message.text.includes(channelToken);
+    const here = isChannel && message.text.includes(hereToken);
+    return people.length === 0 && !channel && !here ? null : { people, channel, here };
+  };
+
+  /** The messages whose `<!here>` counted for nobody (nobody was online). */
+  const hereReachesNobody = new Set<string>();
+
+  /**
+   * Whether `message` counts as a mention for `readerId`, as `mentionCountOf`
+   * counts one (everyone here counts as online), unless `hereReachesNobody`
+   * names the message.
+   */
+  const mentionsReaderOf = (message: FakeMessage, readerId: string) => {
+    const mentions = mentionsOf(message);
+    return (
+      message.author?.id !== readerId &&
+      mentions !== null &&
+      (mentions.people.some((person) => person.userId === readerId) ||
+        (isMainList(message) &&
+          (mentions.channel || (mentions.here && !hereReachesNobody.has(message.id)))))
+    );
+  };
+
+  const messageJson = (message: FakeMessage, readerId?: string) => ({
     _tag: "Message",
+    mentions: mentionsOf(message),
+    mentionsReader: readerId === undefined ? false : mentionsReaderOf(message, readerId),
     id: message.id,
     channelId: message.channelId,
     sequence: message.sequence,
@@ -471,8 +510,8 @@ export const installMessageRoutes = (
       const page = older.slice(Math.max(0, older.length - limit));
       return json(200, {
         _tag: "ThreadPage",
-        parent: messageJson(parent),
-        replies: page.map(messageJson),
+        parent: messageJson(parent, user.id),
+        replies: page.map((message) => messageJson(message, user.id)),
         latestSequence,
         hasMore: older.length > page.length,
       });
@@ -496,7 +535,7 @@ export const installMessageRoutes = (
         const page = newer.slice(0, limit);
         return json(200, {
           _tag: "MessagePage",
-          messages: page.map(messageJson),
+          messages: page.map((message) => messageJson(message, user.id)),
           latestSequence: latestOf(channel.id),
           hasMore: newer.length > page.length,
         });
@@ -512,7 +551,7 @@ export const installMessageRoutes = (
       const page = older.slice(Math.max(0, older.length - limit));
       return json(200, {
         _tag: "MessagePage",
-        messages: page.map(messageJson),
+        messages: page.map((message) => messageJson(message, user.id)),
         latestSequence,
         hasMore: older.length > page.length,
       });
@@ -572,7 +611,7 @@ export const installMessageRoutes = (
       );
     return json(200, {
       _tag: "MessageSent",
-      message: messageJson(saved),
+      message: messageJson(saved, user.id),
       latestSequence: latestOf(channel.id),
     });
   };
@@ -587,6 +626,7 @@ export const installMessageRoutes = (
     repliesOf,
     readPositionOf,
     setReadPosition,
+    hereReachesNobody,
   };
 };
 

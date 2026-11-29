@@ -378,6 +378,22 @@ export const OpenThreadView = Schema.Struct({
 
 export type OpenThreadView = typeof OpenThreadView.Type;
 
+/**
+ * What a click on a desktop notification asks the window to do, once:
+ * show the channel's page (not Members) and, with a `messageId`, bring
+ * that message of the main list into view once its row is drawn. `null`
+ * asks for the page alone: a plain reply (its thread opens), or a message
+ * that did not come with the newest messages. `id` numbers each ask; the
+ * window says it acted on it (`revealHandled`), and the main process then
+ * drops it.
+ */
+export const RevealMessageView = Schema.Struct({
+  messageId: Schema.NullOr(Schema.String),
+  id: Schema.Int,
+});
+
+export type RevealMessageView = typeof RevealMessageView.Type;
+
 /** The messages of the channel on screen. */
 export const ChannelMessagesView = Schema.Struct({
   /** The channel on screen, in this account's workspace, as the channels view names it. */
@@ -427,6 +443,8 @@ export const ChannelMessagesView = Schema.Struct({
    * main process keeps trying, and quitting meanwhile would lose them.
    */
   savedOnComputer: Schema.Boolean,
+  /** A message to bring into view once, or missing (see {@link RevealMessageView}). */
+  reveal: Schema.optionalKey(RevealMessageView),
 });
 
 export type ChannelMessagesView = typeof ChannelMessagesView.Type;

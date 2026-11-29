@@ -84,6 +84,7 @@ export const IpcChannel = {
   sendMessage: "messages:send",
   openThread: "messages:open-thread",
   closeThread: "messages:close-thread",
+  revealHandled: "messages:reveal-handled",
   loadOlderReplies: "messages:load-older-replies",
   retryUnsentMessage: "messages:retry-unsent",
   deleteUnsentMessage: "messages:delete-unsent",
@@ -219,6 +220,7 @@ export const messagesChannels = [
   IpcChannel.sendMessage,
   IpcChannel.openThread,
   IpcChannel.closeThread,
+  IpcChannel.revealHandled,
   IpcChannel.loadOlderReplies,
   IpcChannel.retryUnsentMessage,
   IpcChannel.deleteUnsentMessage,
@@ -565,6 +567,17 @@ export interface ZekeApi {
     accountId: string,
     workspaceId: string,
     channelId: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * The window acted on `channel.reveal` numbered `id` (it showed the
+   * channel's page, and brought the message into view if it named one):
+   * the main process drops it, so it is acted on once.
+   */
+  revealHandled(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    id: number,
   ): Promise<MessagesViewEncoded>;
   /** Loads the replies before the first one loaded of the open thread; see `thread.olderStatus`. */
   loadOlderReplies(

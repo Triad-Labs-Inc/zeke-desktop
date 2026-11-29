@@ -1,4 +1,4 @@
-import type { OlderMessagesStatus } from "@zeke/shared";
+import type { OlderMessagesStatus, RevealMessageView } from "@zeke/shared";
 import { useEffect, useLayoutEffect, useRef } from "react";
 
 /** At or within this many pixels of the bottom counts as being at the bottom. */
@@ -52,6 +52,48 @@ const scrollToBottom = (scroller: HTMLElement) => {
   scroller.scrollTop = scroller.scrollHeight;
 };
 
+/** The row of message `messageId` inside `content`, if it is drawn. */
+const rowOf = (content: HTMLElement | null, messageId: string) => {
+  if (content === null) {
+    return undefined;
+  }
+  for (const row of content.querySelectorAll<HTMLElement>("[data-message-id]")) {
+    if (row.dataset["messageId"] === messageId) {
+      return row;
+    }
+  }
+  return undefined;
+};
+
+/** A message to bring into view, and whom to tell once it is. */
+interface RevealTarget {
+  readonly reveal: RevealMessageView | undefined;
+  readonly onRevealed: ((id: number) => void) | undefined;
+}
+
+/**
+ * Brings `target`'s message into view in `content`, after every other
+ * move, so it wins over staying at the bottom; once per `reveal.id`
+ * (`revealed` holds the last), once its row is drawn. Only call it while
+ * the list is laid out: hidden, it cannot be scrolled to.
+ */
+const revealIfDue = (
+  content: HTMLElement | null,
+  target: RevealTarget,
+  revealed: { current: number | undefined },
+) => {
+  const { reveal, onRevealed } = target;
+  if (reveal === undefined || reveal.messageId === null || reveal.id === revealed.current) {
+    return;
+  }
+  const row = rowOf(content, reveal.messageId);
+  if (row !== undefined) {
+    revealed.current = reveal.id;
+    row.scrollIntoView({ block: "center" });
+    onRevealed?.(reveal.id);
+  }
+};
+
 /**
  * Where a list of messages scrolls: the channel's main list, and a
  * thread's replies in its panel. The component that uses it is keyed by
@@ -74,15 +116,22 @@ const scrollToBottom = (scroller: HTMLElement) => {
  * - A row drawn for the first time, a code block, a font that loads late
  *   or a window resized all change heights without a new message: someone
  *   at the bottom stays there.
+ * - A message to bring into view (`reveal`, a notification's click) is
+ *   scrolled to the middle once its row is drawn, once per `reveal.id`,
+ *   after everything above, so it wins over staying at the bottom; then
+ *   `onRevealed` tells the main process, which drops it.
  *
  * Put `scroller` and `onScroll` on the scrolling element and `content` on
- * the element inside it that holds the rows.
+ * the element inside it that holds the rows; each message's row carries
+ * its id in `data-message-id`.
  */
 export function useListScroll({
   messages,
   lastId,
   lastIsOwn,
   older,
+  reveal,
+  onRevealed,
 }: {
   /** The loaded messages, oldest first: the first one's id decides what was added above. */
   messages: ReadonlyArray<{ readonly id: string }>;
@@ -95,6 +144,10 @@ export function useListScroll({
     readonly status: OlderMessagesStatus;
     readonly load: () => Promise<unknown>;
   };
+  /** A message to bring into view once, numbered by `id`. */
+  reveal?: RevealMessageView | undefined;
+  /** Called once the message of the target numbered `id` was brought into view. */
+  onRevealed?: (id: number) => void;
 }) {
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -108,6 +161,10 @@ export function useListScroll({
   const owed = useRef<OwedMove | undefined>(undefined);
   // The first message id when older messages were last asked for.
   const askedOlderBefore = useRef<string | undefined>(undefined);
+  // The `reveal.id` last brought into view.
+  const revealed = useRef<number | undefined>(undefined);
+  // The latest `reveal` and `onRevealed`, for the list shown again.
+  const toReveal = useRef<RevealTarget>({ reveal, onRevealed });
   const firstId = messages[0]?.id;
 
   useLayoutEffect(() => {
@@ -131,11 +188,13 @@ export function useListScroll({
         move = "bottom";
       }
     }
+    toReveal.current = { reveal, onRevealed };
     shown.current = { firstId, lastId };
     // With a move still owed from while the list was hidden, both count
     // (the snapshot is still from before it was hidden).
     const due = owed.current === "bottom" || move === "bottom" ? "bottom" : (move ?? owed.current);
     if (!isLaidOut(element)) {
+      // A message to reveal waits too: hidden, it cannot be scrolled to.
       owed.current = due;
       return;
     }
@@ -143,8 +202,9 @@ export function useListScroll({
     if (due !== undefined) {
       makeMove(element, due, was);
     }
+    revealIfDue(content.current, toReveal.current, revealed);
     snapshot.current = measure(element);
-  }, [messages, firstId, lastId, lastIsOwn]);
+  }, [messages, firstId, lastId, lastIsOwn, reveal, onRevealed]);
 
   useEffect(() => {
     const element = scroller.current;
@@ -163,6 +223,7 @@ export function useListScroll({
       } else if (snapshot.current.atBottom) {
         scrollToBottom(element);
       }
+      revealIfDue(content.current, toReveal.current, revealed);
       snapshot.current = measure(element);
     });
     observer.observe(inner);

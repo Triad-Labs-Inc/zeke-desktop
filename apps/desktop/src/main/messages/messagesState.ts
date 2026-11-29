@@ -1,4 +1,9 @@
-import type { MessagesStatus, MessageViewEncoded, OlderMessagesStatus } from "@zeke/shared";
+import type {
+  MessagesStatus,
+  MessageViewEncoded,
+  OlderMessagesStatus,
+  RevealMessageView,
+} from "@zeke/shared";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import type { ChannelOnScreen } from "../channels/channelLists.ts";
 import type { SequenceSpan } from "../cache/messageRuns.ts";
@@ -38,6 +43,11 @@ export interface ChannelMessages {
   readonly olderLoad: number | undefined;
   /** The number of the catch-up load still out, if any. */
   readonly catchUp: number | undefined;
+  /**
+   * What a notification's click asks the window to do once
+   * (`revealMessage` in `messageLists.ts`); it goes with the channel.
+   */
+  readonly reveal: RevealMessageView | undefined;
 }
 
 export interface MessagesState {

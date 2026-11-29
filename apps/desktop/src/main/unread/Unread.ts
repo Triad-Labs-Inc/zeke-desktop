@@ -19,6 +19,7 @@ import {
   type UnreadState,
   unreadForView,
   type WithReload,
+  watchedChannel,
   withChannelMessage,
   withChannelOnScreen,
   withFocus,
@@ -90,6 +91,7 @@ const makeUnread = Effect.gen(function* () {
   // state they made, and the window never gets an older view last.
   const lock = yield* Semaphore.make(1);
   const lastPublished = yield* Ref.make("");
+  const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
   /** The latest sequence to post for each channel waiting for its mark, by `channelKeyText`. */
   const pendingMarks = new Map<string, { readonly key: ChannelKey; readonly sequence: number }>();
   let listSeen: ListSeen | undefined;
@@ -103,6 +105,9 @@ const makeUnread = Effect.gen(function* () {
     const changed = yield* Ref.modify(lastPublished, (last) => [last !== text, text] as const);
     if (changed) {
       yield* listener.changed(current);
+      for (const follower of yield* Ref.get(followers)) {
+        yield* follower;
+      }
     }
   });
 
@@ -303,6 +308,8 @@ const makeUnread = Effect.gen(function* () {
 
   return Unread.of({
     view,
+    watched: Ref.get(state).pipe(Effect.map(watchedChannel)),
+    follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
     sequencesRead,
     // An account id is the person's user id: their own messages never count.
     channelMessage: (key, notice) =>
@@ -318,6 +325,18 @@ export class Unread extends Context.Service<
   Unread,
   {
     readonly view: Effect.Effect<UnreadView>;
+    /**
+     * The channel the person is looking at (`watchedChannel`): on screen,
+     * its page shown, the window focused. For `Notifications`, which shows
+     * nothing for a message there, by the same facts that mark it read.
+     */
+    readonly watched: Effect.Effect<ChannelKey | undefined>;
+    /**
+     * Runs `follower` after every change of the view, right after the
+     * window is told: for `Notifications`, which keeps the Dock's badge.
+     * It runs inside the change, so it must not wait; it forks its work.
+     */
+    follow(follower: Effect.Effect<void>): Effect.Effect<void>;
     /**
      * For `Live`: a `channel-sequences` answer for `workspaceId` through
      * `accountId`, as the catch-up fetched it. It replaces the
