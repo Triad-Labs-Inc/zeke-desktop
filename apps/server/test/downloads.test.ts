@@ -1,5 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { macBucketKeyOf, macChips, macReleaseFiles, macUpdateFeedFile } from "@zeke/shared";
+import {
+  macBucketKeyOf,
+  macChips,
+  macFeedMaxBytes,
+  macReleaseFiles,
+  macUpdateFeedFile,
+} from "@zeke/shared";
 import { Effect, Option } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
@@ -79,8 +85,14 @@ const makeFakeDownloads = (
             ),
           }));
         }),
-      readText: (key) =>
-        Effect.succeed(Option.map(fileAt(key), (file) => new TextDecoder().decode(file.bytes))),
+      readText: (key, maxBytes) =>
+        Option.match(fileAt(key), {
+          onNone: () => Effect.succeedNone,
+          onSome: ({ bytes }) =>
+            bytes.length > maxBytes
+              ? Effect.fail(new DownloadsUnavailable())
+              : Effect.succeedSome(new TextDecoder().decode(bytes)),
+        }),
     }),
   );
   return { downloads, keysAsked, bodiesRead };
@@ -130,6 +142,10 @@ const fetchStored = (path: string, init?: RequestInit) =>
 const textOf = (response: Response) => Effect.promise(() => response.text());
 
 const macPath = (name: string) => `/download/mac/${name}`;
+
+/** The `cache-control` values of the Mac files: neither lets a proxy transform the body. */
+const keptForEver = "public, max-age=31536000, immutable, no-transform";
+const neverKept = "no-store, no-transform";
 
 describe("versionOfFeed", () => {
   it("reads the top-level version, quoted or not", () => {
@@ -230,10 +246,7 @@ describe("GET /download/mac/<name>", () => {
       assert.strictEqual(response.headers.get("content-length"), "10");
       assert.strictEqual(response.headers.get("etag"), '"dmg"');
       assert.strictEqual(response.headers.get("accept-ranges"), "bytes");
-      assert.strictEqual(
-        response.headers.get("cache-control"),
-        "public, max-age=31536000, immutable",
-      );
+      assert.strictEqual(response.headers.get("cache-control"), keptForEver);
       assert.strictEqual(
         response.headers.get("content-disposition"),
         `attachment; filename="${diskImage}"`,
@@ -258,7 +271,7 @@ describe("GET /download/mac/<name>", () => {
       assert.strictEqual(feed.status, 200);
       assert.strictEqual(yield* textOf(feed), feedText);
       assert.strictEqual(feed.headers.get("content-type"), "text/yaml; charset=utf-8");
-      assert.strictEqual(feed.headers.get("cache-control"), "no-store");
+      assert.strictEqual(feed.headers.get("cache-control"), neverKept);
       assert.strictEqual(feed.headers.get("accept-ranges"), "none");
       assert.isNull(feed.headers.get("content-disposition"));
     }),
@@ -273,10 +286,7 @@ describe("GET /download/mac/<name>", () => {
         assert.strictEqual(response.status, 200, method);
         assert.strictEqual(yield* textOf(response), method === "GET" ? markerText : "");
         assert.strictEqual(response.headers.get("content-type"), "text/plain; charset=utf-8");
-        assert.strictEqual(
-          response.headers.get("cache-control"),
-          "public, max-age=31536000, immutable",
-        );
+        assert.strictEqual(response.headers.get("cache-control"), keptForEver);
         assert.isNull(response.headers.get("content-disposition"));
       }
     }),
@@ -290,7 +300,7 @@ describe("GET /download/mac/<name>", () => {
           method,
         });
         assert.strictEqual(response.status, 404, method);
-        assert.strictEqual(response.headers.get("cache-control"), "no-store", method);
+        assert.strictEqual(response.headers.get("cache-control"), neverKept, method);
       }
     }),
   );
@@ -338,7 +348,7 @@ describe("GET /download/mac/<name>", () => {
       const response = yield* fetchStored(macPath(diskImage), { headers: { range: "bytes=10-" } });
       assert.strictEqual(response.status, 416);
       assert.strictEqual(response.headers.get("content-range"), "bytes */10");
-      assert.strictEqual(response.headers.get("cache-control"), "no-store");
+      assert.strictEqual(response.headers.get("cache-control"), neverKept);
     }),
   );
 
@@ -377,13 +387,13 @@ describe("GET /download/mac/<name>", () => {
 
       const failed = yield* fetchStored(macPath(diskImage), { headers: { "if-match": '"other"' } });
       assert.strictEqual(failed.status, 412);
-      assert.strictEqual(failed.headers.get("cache-control"), "no-store");
+      assert.strictEqual(failed.headers.get("cache-control"), neverKept);
 
       const feed = yield* fetchStored(macPath(macUpdateFeedFile), {
         headers: { "if-none-match": '"feed"' },
       });
       assert.strictEqual(feed.status, 304);
-      assert.strictEqual(feed.headers.get("cache-control"), "no-store");
+      assert.strictEqual(feed.headers.get("cache-control"), neverKept);
     }),
   );
 
@@ -422,11 +432,11 @@ describe("GET /download/mac/<name>", () => {
       ] as const) {
         const response = yield* fetchStored(path, init);
         assert.strictEqual(response.status, 404);
-        assert.strictEqual(response.headers.get("cache-control"), "no-store");
+        assert.strictEqual(response.headers.get("cache-control"), neverKept);
       }
       const noFeed = yield* fetchWith(makeFakeDownloads({}).downloads, macPath(macUpdateFeedFile));
       assert.strictEqual(noFeed.status, 404);
-      assert.strictEqual(noFeed.headers.get("cache-control"), "no-store");
+      assert.strictEqual(noFeed.headers.get("cache-control"), neverKept);
     }),
   );
 
@@ -505,8 +515,41 @@ describe("GET /download/mac/<name>", () => {
       });
       const response = yield* fetchWith(downloads, macPath(macUpdateFeedFile));
       assert.strictEqual(response.status, 503);
-      assert.strictEqual(response.headers.get("cache-control"), "no-store");
+      assert.strictEqual(response.headers.get("cache-control"), neverKept);
       assert.strictEqual(releases, 2);
+    }),
+  );
+
+  // electron-updater reads the whole feed into memory before checking it.
+  it.effect("answers 503 for a feed, copy or marker over the ceiling, reading no body", () =>
+    Effect.gen(function* () {
+      const oversized = "x".repeat(macFeedMaxBytes + 1);
+      const atCeiling = "x".repeat(macFeedMaxBytes);
+      for (const name of [macUpdateFeedFile, feedCopy, withdrawnMarker]) {
+        const { downloads, bodiesRead } = makeFakeDownloads({
+          ...storedFiles,
+          [macBucketKeyOf(name)]: fakeFile(oversized, '"big"'),
+        });
+        for (const init of [{}, { method: "HEAD" }, { headers: { "if-none-match": '"big"' } }]) {
+          const response = yield* fetchWith(downloads, macPath(name), init);
+          assert.strictEqual(response.status, 503, name);
+          assert.strictEqual(response.headers.get("cache-control"), neverKept, name);
+        }
+        assert.deepStrictEqual(bodiesRead, [], name);
+
+        const fits = yield* fetchWith(
+          makeFakeDownloads({ [macBucketKeyOf(name)]: fakeFile(atCeiling, '"fits"') }).downloads,
+          macPath(name),
+        );
+        assert.strictEqual(fits.status, 200, name);
+        assert.strictEqual((yield* textOf(fits)).length, macFeedMaxBytes, name);
+      }
+      // The built kinds have no ceiling here: the app checks their size.
+      const largeImage = yield* fetchWith(
+        makeFakeDownloads({ [macBucketKeyOf(diskImage)]: fakeFile(oversized, '"dmg"') }).downloads,
+        macPath(diskImage),
+      );
+      assert.strictEqual(largeImage.status, 200);
     }),
   );
 
@@ -514,7 +557,48 @@ describe("GET /download/mac/<name>", () => {
     Effect.gen(function* () {
       const response = yield* fetchWith(failingDownloads, macPath(diskImage));
       assert.strictEqual(response.status, 503);
-      assert.strictEqual(response.headers.get("cache-control"), "no-store");
+      assert.strictEqual(response.headers.get("cache-control"), neverKept);
+    }),
+  );
+
+  // The installed app cancels an answer that is compressed or declares no
+  // length (responseLimit in the desktop updater); `no-transform` keeps
+  // Cloudflare from compressing it or dropping its length.
+  it.effect("forbids transforming every answer, and declares the length of every body", () =>
+    Effect.gen(function* () {
+      const names = [macUpdateFeedFile, feedCopy, withdrawnMarker, updateArchive, diskImage];
+      const requests: ReadonlyArray<readonly [string, Effect.Effect<Response>]> = [
+        ...names.flatMap((name) => [
+          [name, fetchStored(macPath(name))] as const,
+          [name, fetchStored(macPath(name), { method: "HEAD" })] as const,
+          [name, fetchStored(macPath(name), { headers: { "if-none-match": "*" } })] as const,
+          [name, fetchStored(macPath(name), { headers: { "if-match": '"other"' } })] as const,
+        ]),
+        [diskImage, fetchStored(macPath(diskImage), { headers: { range: "bytes=2-5" } })],
+        [diskImage, fetchStored(macPath(diskImage), { headers: { range: "bytes=10-" } })],
+        ["missing marker", fetchStored(macPath(macReleaseFiles.withdrawnMarker("1.2.4")))],
+        ["failing store", fetchWith(failingDownloads, macPath(macUpdateFeedFile))],
+      ];
+      const statuses = new Set<number>();
+      for (const [name, request] of requests) {
+        const response = yield* request;
+        const label = `${name} ${response.status}`;
+        statuses.add(response.status);
+        assert.include(response.headers.get("cache-control") ?? "", "no-transform", label);
+        assert.isNull(response.headers.get("content-encoding"), label);
+        const body = yield* Effect.promise(() => response.arrayBuffer());
+        if (body.byteLength > 0) {
+          assert.strictEqual(
+            response.headers.get("content-length"),
+            String(body.byteLength),
+            label,
+          );
+        }
+      }
+      assert.deepStrictEqual(
+        [...statuses].toSorted((a, b) => a - b),
+        [200, 206, 304, 404, 412, 416, 503],
+      );
     }),
   );
 });
@@ -522,7 +606,8 @@ describe("GET /download/mac/<name>", () => {
 describe("GET /download", () => {
   it.effect("offers the disk image of each chip for the version the feed names", () =>
     Effect.gen(function* () {
-      const response = yield* fetchStored("/download");
+      const { [macBucketKeyOf(withdrawnMarker)]: _marker, ...unmarked } = storedFiles;
+      const response = yield* fetchWith(makeFakeDownloads(unmarked).downloads, "/download");
       assert.strictEqual(response.status, 200);
       assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
       assert.include(response.headers.get("content-security-policy") ?? "", "script-src 'self'");
@@ -549,27 +634,69 @@ describe("GET /download", () => {
     }),
   );
 
+  it.effect("asks for the marker of the version the feed names", () =>
+    Effect.gen(function* () {
+      const { downloads, keysAsked } = makeFakeDownloads({
+        [macBucketKeyOf(macUpdateFeedFile)]: fakeFile(feedText, '"feed"'),
+      });
+      const response = yield* fetchWith(downloads, "/download");
+      assert.strictEqual(response.status, 200);
+      assert.include(yield* textOf(response), `Version ${version}`);
+      assert.deepStrictEqual(keysAsked, [
+        macBucketKeyOf(macUpdateFeedFile),
+        macBucketKeyOf(withdrawnMarker),
+      ]);
+    }),
+  );
+
   it.effect("says no download is available when there is no feed or it names no version", () =>
     Effect.gen(function* () {
       for (const files of [
         {},
         { [macBucketKeyOf(macUpdateFeedFile)]: fakeFile("version: <b>1.0.0</b>\n", '"x"') },
+        // A withdrawal stopped after its markers, or a version marked while live.
+        storedFiles,
       ]) {
         const response = yield* fetchWith(makeFakeDownloads(files).downloads, "/download");
         assert.strictEqual(response.status, 200);
         const html = yield* textOf(response);
-        assert.include(html, "No download is available yet.");
+        assert.include(html, "No download is available right now.");
+        assert.notInclude(html, ".dmg");
         assert.notInclude(html, "<script");
         assert.notInclude(html, "<b>");
       }
     }),
   );
 
-  it.effect("answers 503 with the page when the feed cannot be read", () =>
+  it.effect("answers 503 with the page when the feed or the marker cannot be read", () =>
     Effect.gen(function* () {
       const response = yield* fetchWith(failingDownloads, "/download");
       assert.strictEqual(response.status, 503);
       assert.include(yield* textOf(response), "Downloads are not available right now.");
+
+      const markerUnreadable = Downloads.of(
+        Option.some({
+          stat: () => Effect.fail(new DownloadsUnavailable()),
+          read: () => Effect.fail(new DownloadsUnavailable()),
+          readText: () => Effect.succeedSome(feedText),
+        }),
+      );
+      const noMarker = yield* fetchWith(markerUnreadable, "/download");
+      assert.strictEqual(noMarker.status, 503);
+      assert.notInclude(yield* textOf(noMarker), ".dmg");
+    }),
+  );
+
+  it.effect("answers 503 with the page, reading nothing, when the feed is over the ceiling", () =>
+    Effect.gen(function* () {
+      const huge = `version: ${version}\n${"#".repeat(macFeedMaxBytes)}\n`;
+      const response = yield* fetchWith(
+        makeFakeDownloads({ [macBucketKeyOf(macUpdateFeedFile)]: fakeFile(huge, '"huge"') })
+          .downloads,
+        "/download",
+      );
+      assert.strictEqual(response.status, 503);
+      assert.notInclude(yield* textOf(response), ".dmg");
     }),
   );
 });

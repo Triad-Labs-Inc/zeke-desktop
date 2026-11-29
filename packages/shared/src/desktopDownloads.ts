@@ -40,13 +40,18 @@ export const macChips = ["arm64", "x64"] as const;
 
 export type MacChip = (typeof macChips)[number];
 
-const releaseVersionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+const releaseVersionPattern = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
 
 /**
  * Whether `text` is a version a release can have: plain `X.Y.Z`, without
  * leading zeros, a pre-release or build metadata. electron-updater offers a
  * pre-release only to an app that runs one, so a release never has a
  * suffix, and nothing else can name a file the server serves.
+ *
+ * Each part has at most nine digits, so every accepted version is one
+ * `semver` can order: it rejects a part past the largest safe integer, and
+ * a file of such a version under the bucket's lock, which nobody can
+ * delete, would make every later release's comparison throw.
  */
 export const isReleaseVersion = (text: string) => releaseVersionPattern.test(text);
 
@@ -89,9 +94,10 @@ export const macReleaseFiles = {
    *
    * - a withdrawal going back, for the version it withdraws and every
    *   version it skips over (`apps/desktop/scripts/release-withdraw.sh`);
-   * - a withdrawal marking one version that is not live, such as a
-   *   release a maintainer stopped on purpose after its files were
-   *   uploaded (the same script's `mark`);
+   * - a withdrawal marking one version, live or not, without reading the
+   *   feed: a release a maintainer stopped on purpose after its files were
+   *   uploaded, or a version the feed names that must stop at once (the
+   *   same script's `mark`);
    * - a release, for every version it leaps over whose files were
    *   uploaded but that never went live: a release run that stopped before
    *   replacing the feed (`apps/desktop/scripts/release-upload.sh`).
@@ -109,6 +115,15 @@ export const macReleaseFiles = {
    */
   withdrawnMarker: (version: string) => `${releaseFileNamePrefix}${version}-withdrawn`,
 };
+
+/**
+ * The largest feed, copy of the feed or withdrawal marker the server
+ * serves, and the largest feed an installed app reads: a feed is a few
+ * hundred bytes. electron-updater reads the whole feed into memory before
+ * anything checks it, and the feed is replaced with the upload token, so a
+ * larger one is refused rather than read.
+ */
+export const macFeedMaxBytes = 64 * 1024;
 
 /** The kinds of file the Mac downloads hold: a version's four, and the feed. */
 export type MacFileKind = keyof typeof macReleaseFiles | "feed";
@@ -138,6 +153,13 @@ export const macFileKinds: Record<
      * release.
      */
     readonly built: boolean;
+    /**
+     * The most bytes the server serves of it, or `undefined` for the
+     * built kinds, whose size the feed states and the installed app checks
+     * (its archive rules). A stored file over it is the bucket's content
+     * gone wrong: the server answers 503, never a cut body.
+     */
+    readonly maxBytes: number | undefined;
   }
 > = {
   diskImage: {
@@ -145,25 +167,35 @@ export const macFileKinds: Record<
     attachment: true,
     immutable: true,
     built: true,
+    maxBytes: undefined,
   },
-  updateArchive: { contentType: "application/zip", attachment: true, immutable: true, built: true },
+  updateArchive: {
+    contentType: "application/zip",
+    attachment: true,
+    immutable: true,
+    built: true,
+    maxBytes: undefined,
+  },
   feedCopy: {
     contentType: "text/yaml; charset=utf-8",
     attachment: false,
     immutable: true,
     built: false,
+    maxBytes: macFeedMaxBytes,
   },
   withdrawnMarker: {
     contentType: "text/plain; charset=utf-8",
     attachment: false,
     immutable: true,
     built: false,
+    maxBytes: macFeedMaxBytes,
   },
   feed: {
     contentType: "text/yaml; charset=utf-8",
     attachment: false,
     immutable: false,
     built: false,
+    maxBytes: macFeedMaxBytes,
   },
 };
 

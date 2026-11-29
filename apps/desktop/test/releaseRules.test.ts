@@ -19,6 +19,7 @@ import {
   feedUpload,
   type FileDigest,
   leaptOverMarkers,
+  markedLiveNotice,
   markerOfOneVersion,
   outgoingFeedCopyUpload,
   publishedFeedFrom,
@@ -194,6 +195,27 @@ describe("checkHigherThanBucket", () => {
     );
     expect(() => checkHigherThanBucket("1.0.0", bucket)).not.toThrow();
     expect(bucket.withdrawn.size).toBe(0);
+  });
+
+  // semver cannot order a part past its largest safe integer: such a key
+  // under the lock would make every later release's comparison throw.
+  it("ignores a key whose version has a part too long to order", () => {
+    const bucket = bucketOf(
+      "mac/Zeke-99999999999999999999.0.0-arm64.dmg",
+      "mac/Zeke-1.0000000000.0-arm64.dmg",
+      "mac/Zeke-1.0.1234567890-withdrawn",
+    );
+    expect(bucket.held.size).toBe(0);
+    expect(() => checkHigherThanBucket("1.0.0", bucket)).not.toThrow();
+  });
+
+  // The most a bucket writer can do: block releases until the lock is
+  // lifted by a deploy (docs/operations/releases.md).
+  it("counts a key with the largest version accepted as held", () => {
+    const bucket = bucketOf("mac/Zeke-999999999.0.0-arm64.dmg");
+    expect(refusal(() => checkHigherThanBucket("2.0.0", bucket))).toContain(
+      "not higher than 999999999.0.0",
+    );
   });
 });
 
@@ -543,41 +565,47 @@ describe("markerOfOneVersion", () => {
     "mac/Zeke-1.3.0-x64.dmg",
   );
 
-  it("marks one held version that is not live, and nothing else", () => {
-    const uploads = markerOfOneVersion("1.3.0", feedOf("1.2.0"), bucket, "marker.txt");
+  it("marks one held version, and nothing else", () => {
+    const uploads = markerOfOneVersion("1.3.0", bucket, "marker.txt");
     expect(keysOf(uploads)).toEqual(["mac/Zeke-1.3.0-withdrawn"]);
     expect(uploads.map(({ publicUrl }) => publicUrl)).toEqual([
       `${macUpdateFeedUrl}/Zeke-1.3.0-withdrawn`,
     ]);
-    expect(keysOf(markerOfOneVersion("1.1.0", feedOf("1.2.0"), bucket, "marker.txt"))).toEqual([
+    expect(keysOf(markerOfOneVersion("1.1.0", bucket, "marker.txt"))).toEqual([
       "mac/Zeke-1.1.0-withdrawn",
     ]);
   });
 
-  it("marks a held version when no feed is published", () => {
-    expect(keysOf(markerOfOneVersion("1.3.0", undefined, bucket, "marker.txt"))).toEqual([
-      "mac/Zeke-1.3.0-withdrawn",
+  // Someone with the upload token announced 1.3.0: the mark must not wait
+  // for a feed they can rewrite again.
+  it("marks the version the feed names as any other", () => {
+    expect(keysOf(markerOfOneVersion("1.2.0", bucket, "marker.txt"))).toEqual([
+      "mac/Zeke-1.2.0-withdrawn",
     ]);
   });
 
-  it("refuses the live version: going back is what takes it away", () => {
-    expect(
-      refusal(() => markerOfOneVersion("1.2.0", feedOf("1.2.0"), bucket, "marker.txt")),
-    ).toContain("Go back from it with the go-back action instead");
-  });
-
   it("refuses a version the bucket holds no file of, and one that is not plain", () => {
-    expect(
-      refusal(() => markerOfOneVersion("1.4.0", feedOf("1.2.0"), bucket, "marker.txt")),
-    ).toContain("holds no file of version 1.4.0");
-    expect(
-      refusal(() => markerOfOneVersion("1.3.0-beta", feedOf("1.2.0"), bucket, "marker.txt")),
-    ).toContain("plain X.Y.Z");
+    expect(refusal(() => markerOfOneVersion("1.4.0", bucket, "marker.txt"))).toContain(
+      "holds no file of version 1.4.0",
+    );
+    expect(refusal(() => markerOfOneVersion("1.3.0-beta", bucket, "marker.txt"))).toContain(
+      "plain X.Y.Z",
+    );
   });
 
   it("writes nothing for a version marked already", () => {
     const marked = bucketOf("mac/Zeke-1.3.0-arm64-mac.zip", markerKeyOf("1.3.0"));
-    expect(markerOfOneVersion("1.3.0", feedOf("1.2.0"), marked, "marker.txt")).toEqual([]);
+    expect(markerOfOneVersion("1.3.0", marked, "marker.txt")).toEqual([]);
+  });
+});
+
+describe("markedLiveNotice", () => {
+  it("warns only when the feed names the marked version", () => {
+    expect(markedLiveNotice("1.3.0", feedOf("1.3.0"))).toContain(
+      "The public feed names version 1.3.0",
+    );
+    expect(markedLiveNotice("1.3.0", feedOf("1.2.0"))).toBeUndefined();
+    expect(markedLiveNotice("1.3.0", undefined)).toBeUndefined();
   });
 });
 

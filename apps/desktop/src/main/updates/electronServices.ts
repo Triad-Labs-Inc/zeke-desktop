@@ -13,9 +13,9 @@ import { measureArchive, readArchive } from "./updateArchive.ts";
 import { type DownloadedArchive, Updater, UpdaterFailed } from "./updater.ts";
 import {
   type Announcement,
-  archiveResponseLimit,
   isFeedRequest,
   readAnnouncement,
+  responseLimit,
   startableChips,
   updatesItself,
   withdrawalOf,
@@ -50,6 +50,16 @@ const withdrawalRequestHeaders = {
   "User-Agent": "electron-builder",
   "Cache-Control": "no-cache",
 };
+
+/**
+ * The download under way: what it fetches and, once its archive's response
+ * was let through, the most it may receive (0 before). Only one runs at a
+ * time, and no other request of the session runs beside it.
+ */
+interface DownloadUnderWay {
+  readonly announcement: Announcement;
+  readonly limit: number;
+}
 
 /**
  * Runs one of electron-updater's calls; any failure is an `UpdaterFailed`.
@@ -108,27 +118,24 @@ const electronUpdater = Layer.effect(
       callback({ cancel: !isFeedRequest(details.url) });
     });
 
-    /**
-     * The download under way: what it fetches and, once its archive's
-     * response was let through, the most it may receive. Only one runs at a
-     * time, and no other request of the session runs beside it.
-     */
-    let downloading: { readonly announcement: Announcement; limit: number } | undefined;
-    // While an archive downloads, every response is cancelled but an
-    // announced archive's declaring a length within its announced size,
-    // whose size the `download-progress` watch below then holds it to.
+    // Every response is judged by what was requested (rule 2,
+    // `responseLimit`): the feed's and a marker's by the catalogue's
+    // ceiling for their kind, and an archive's, only while it downloads, by
+    // its announced size, which the `download-progress` watch below then
+    // holds it to. Anything else is cancelled.
+    let downloadUnderWay: DownloadUnderWay | undefined;
     session.webRequest.onHeadersReceived((details, callback) => {
-      if (downloading === undefined) {
-        callback({ cancel: false });
-        return;
-      }
-      const limit = archiveResponseLimit(
-        downloading.announcement,
-        details.url,
-        details.responseHeaders ?? {},
+      const limit = responseLimit(
+        {
+          url: details.url,
+          method: details.method,
+          statusCode: details.statusCode,
+          headers: details.responseHeaders ?? {},
+        },
+        downloadUnderWay?.announcement,
       );
-      if (limit !== undefined) {
-        downloading.limit = limit;
+      if (limit !== undefined && downloadUnderWay !== undefined) {
+        downloadUnderWay = { ...downloadUnderWay, limit };
       }
       callback({ cancel: limit === undefined });
     });
@@ -160,10 +167,10 @@ const electronUpdater = Layer.effect(
         }),
       ),
       // A `HEAD` request through electron-updater's own session, so the
-      // filter above applies to it too (no download is under way, so its
-      // response is let through). It sends no cookie, follows no redirect
-      // (a redirect fails it, which counts as unknown), and stores nothing:
-      // the partition has no cache, and `no-store` asks for none.
+      // filter and the response gate above apply to it too. It sends no
+      // cookie, follows no redirect (a redirect fails it, which counts as
+      // unknown), and stores nothing: the partition has no cache, and
+      // `no-store` asks for none.
       withdrawal: (version) =>
         Effect.tryPromise({
           try: (signal) =>
@@ -209,13 +216,12 @@ const electronUpdater = Layer.effect(
           // archive let through stops the download (before any is, the limit
           // is 0). Should it finish all the same, it still faces the SHA-512
           // check and rule 3's size check.
-          const current = { announcement, limit: 0 };
           const watchSize = ({ transferred }: ProgressInfo) => {
-            if (transferred > current.limit) {
+            if (transferred > (downloadUnderWay?.limit ?? 0)) {
               void stop();
             }
           };
-          downloading = current;
+          downloadUnderWay = { announcement, limit: 0 };
           updater.on("download-progress", watchSize);
           const download = (async () => {
             const [file] = await updater.downloadUpdate(cancellation);
@@ -224,7 +230,7 @@ const electronUpdater = Layer.effect(
             }
             return { file, size: (await stat(file)).size };
           })().finally(() => {
-            downloading = undefined;
+            downloadUnderWay = undefined;
             updater.off("download-progress", watchSize);
           });
           download.then(

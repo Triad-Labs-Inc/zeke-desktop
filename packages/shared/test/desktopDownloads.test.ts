@@ -3,6 +3,7 @@ import {
   isReleaseVersion,
   macBucketKeyOf,
   macChips,
+  macFeedMaxBytes,
   macFileKinds,
   macFileOf,
   macFileUrlOf,
@@ -65,6 +66,14 @@ describe("isReleaseVersion", () => {
       assert.isFalse(isReleaseVersion(version), version);
     }
   });
+
+  it("accepts parts of up to nine digits, so that semver orders every version", () => {
+    assert.isTrue(isReleaseVersion("999999999.999999999.999999999"));
+    for (const version of ["1000000000.0.0", "1.0.1234567890", "99999999999999999999.0.0"]) {
+      assert.isFalse(isReleaseVersion(version), version);
+    }
+    assert.isUndefined(macFileOf("Zeke-99999999999999999999.0.0-arm64.dmg"));
+  });
 });
 
 describe("macVersionFiles", () => {
@@ -98,7 +107,16 @@ describe("macVersionFiles", () => {
       attachment: false,
       immutable: true,
       built: false,
+      maxBytes: macFeedMaxBytes,
     });
+  });
+
+  it("bounds the feed, its copies and the markers, and leaves the built kinds to the app", () => {
+    assert.strictEqual(macFeedMaxBytes, 64 * 1024);
+    assert.strictEqual(macFileKinds.feed.maxBytes, macFeedMaxBytes);
+    assert.strictEqual(macFileKinds.feedCopy.maxBytes, macFeedMaxBytes);
+    assert.isUndefined(macFileKinds.diskImage.maxBytes);
+    assert.isUndefined(macFileKinds.updateArchive.maxBytes);
   });
 });
 

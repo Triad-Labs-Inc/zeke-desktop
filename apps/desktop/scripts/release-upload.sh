@@ -71,12 +71,8 @@ list_keys "$(node "$scripts/release-feed.ts" versioned-prefix)" "$listing"
 node "$scripts/release-feed.ts" check-above-bucket "$version" "$listing"
 upload_new_files "$binary_uploads"
 outgoing_upload="$(node "$scripts/release-feed.ts" outgoing-feed "$version" "$outgoing_feed")"
-# outgoing-feed wrote the live feed only when one is published.
-if [ -n "$outgoing_upload" ]; then
-  markers="$(node "$scripts/release-feed.ts" leapt-over-markers "$version" "$listing" "$marker" "$outgoing_feed")"
-else
-  markers="$(node "$scripts/release-feed.ts" leapt-over-markers "$version" "$listing" "$marker")"
-fi
+# outgoing-feed left its file empty when no feed is published.
+markers="$(node "$scripts/release-feed.ts" leapt-over-markers "$version" "$listing" "$marker" "$outgoing_feed")"
 write_markers "$markers"
 if [ -n "$outgoing_upload" ]; then
   save_outgoing_feed "$outgoing_upload"

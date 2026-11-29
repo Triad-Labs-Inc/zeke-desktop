@@ -26,11 +26,16 @@
 #
 # `mark <version>` writes the marker of one version and never touches the
 # feed: for a release stopped on purpose after its files were uploaded,
-# which no release marks until a later one leaps over it. It lists the
-# bucket's keys, reads the public feed, refuses a version the bucket holds
-# no file of and the version the feed names now (go back from that one
-# instead), writes the marker only if absent, and checks that the public
-# address serves it. A version marked already is left as it is.
+# which no release marks until a later one leaps over it (and none at all
+# while no feed is published), and for an emergency: a version the feed
+# names that must stop at once, such as a stopped build someone with the
+# upload token announced. It lists the bucket's keys, refuses a version
+# the bucket holds no file of, writes the marker only if absent, and
+# checks that the public address serves it. It does not depend on the
+# feed, which that same token can rewrite: installed apps ask for the
+# marker before every download and at Restart. When the feed names the
+# marked version, it warns that the feed must still be repaired, with
+# `go-back` or a new release. A version marked already is left as it is.
 #
 # The Withdraw release workflow runs it:
 #
@@ -45,6 +50,14 @@ version="${2:?$usage}"
 scripts="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=release-r2.sh
 . "$scripts/release-r2.sh"
+
+case "$action" in
+  go-back | mark) ;;
+  *)
+    echo "::error::Unknown action '$action'. $usage"
+    exit 2
+    ;;
+esac
 
 work="$(mktemp -d)"
 listing="$work/versioned-keys.json"
@@ -66,18 +79,8 @@ case "$action" in
     echo "The feed offers version $version again."
     ;;
   mark)
-    # live-feed prints the file it wrote only when a feed is published.
-    live="$(node "$scripts/release-feed.ts" live-feed "$work/live.yml")"
-    if [ -n "$live" ]; then
-      markers="$(node "$scripts/release-feed.ts" mark "$version" "$listing" "$marker" "$live")"
-    else
-      markers="$(node "$scripts/release-feed.ts" mark "$version" "$listing" "$marker")"
-    fi
+    markers="$(node "$scripts/release-feed.ts" mark "$version" "$listing" "$marker")"
     write_markers "$markers"
     echo "Version $version is marked withdrawn: no installed app takes it."
-    ;;
-  *)
-    echo "::error::Unknown action '$action'. $usage"
-    exit 2
     ;;
 esac

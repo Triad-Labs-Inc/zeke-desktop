@@ -4,11 +4,16 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { promisify } from "node:util";
 import { type ArchiveDigest, UpdaterFailed } from "./updater.ts";
-import { type ArchiveContents, executableEntry, infoPlistEntry } from "./updateRules.ts";
+import {
+  type ArchiveContents,
+  executableEntry,
+  infoPlistEntry,
+  readArchiveListing,
+} from "./updateRules.ts";
 
 const run = promisify(execFile);
 
-/** Room for the listing of an app of tens of thousands of files. */
+/** Room for the listing of the most entries rule 3 accepts (`maxArchiveEntries`). */
 const maxListingBytes = 16 * 1024 * 1024;
 
 /** An `Info.plist` is a few kilobytes; anything near this is not one. */
@@ -21,8 +26,10 @@ const maxInfoPlistBytes = 1024 * 1024;
 const maxExecutableBytes = 4 * 1024 * 1024;
 
 /**
- * Lists a downloaded update archive and reads its app's `Info.plist` and
- * main executable, with macOS's own `unzip`, without a shell. Nothing is
+ * Lists a downloaded update archive's entries with the sizes they declare
+ * (`unzip -Z -s -T`, read by `readArchiveListing`) and reads its app's
+ * `Info.plist` and main executable, with macOS's own `unzip`, without a
+ * shell. Nothing is
  * extracted: the rules in `updateRules.ts` judge what this reads. Any
  * failure, such as an archive without those entries, is an `UpdaterFailed`.
  */
@@ -33,13 +40,20 @@ export const readArchive = (
   Effect.tryPromise({
     try: async () => {
       const [listing, infoPlist] = await Promise.all([
-        run("/usr/bin/unzip", ["-Z1", file], { encoding: "utf8", maxBuffer: maxListingBytes }),
+        run("/usr/bin/unzip", ["-Z", "-s", "-T", file], {
+          encoding: "utf8",
+          maxBuffer: maxListingBytes,
+        }),
         // The entry's name holds none of unzip's wildcards (`*`, `?`, `[`).
         run("/usr/bin/unzip", ["-p", file, infoPlistEntry(appName)], {
           encoding: "utf8",
           maxBuffer: maxInfoPlistBytes,
         }),
       ]);
+      const entries = readArchiveListing(listing.stdout);
+      if (entries === undefined) {
+        throw new Error("The archive's listing does not read as one.");
+      }
       // A plain file name, so no wildcard either.
       const executable = executableEntry(infoPlist.stdout, appName);
       if (executable === undefined) {
@@ -50,7 +64,7 @@ export const readArchive = (
         maxBuffer: maxExecutableBytes,
       });
       return {
-        entries: listing.stdout.split("\n").filter((entry) => entry !== ""),
+        entries,
         infoPlist: infoPlist.stdout,
         executable: executableBytes.stdout,
       };

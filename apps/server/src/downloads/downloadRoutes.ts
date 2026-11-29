@@ -1,9 +1,11 @@
 import {
   macBucketKeyOf,
   macDownloadsPath,
+  macFeedMaxBytes,
   type MacFile,
   macFileKinds,
   macFileOf,
+  macReleaseFiles,
   macUpdateFeedFile,
 } from "@zeke/shared";
 import { Effect, Option } from "effect";
@@ -24,14 +26,17 @@ import { conditionsOutcomeOf } from "./preconditions.ts";
  * The desktop app's downloads, public and without sign-in:
  *
  * - `GET /download`: the page, offering the disk image of the version the
- *   feed names, one per chip (`downloadPage.ts`).
+ *   feed names, one per chip, unless that version has a withdrawal marker
+ *   (`downloadPage.ts`).
  * - `GET /download/mac/<name>`: a published file, the update feed
  *   `latest-mac.yml` included, for the names `macFileOf` in `@zeke/shared`
  *   accepts; no other name reaches the store.
  *   An installed app asks here for its updates (`macUpdateFeedUrl` in
  *   `@zeke/shared`), and for a version's withdrawal marker before it
  *   installs it (`macReleaseFiles.withdrawnMarker`): a missing file's 404
- *   is never cached, so a later withdrawal is seen at once.
+ *   is never cached, so a later withdrawal is seen at once. A feed, copy
+ *   or marker larger than its kind's `maxBytes` is a 503: electron-updater
+ *   reads the whole feed into memory before anything checks it.
  *
  * `HEAD` answers as a whole `GET` without the body; any other method, any
  * other name, and every path on a server without downloads is the plain
@@ -50,14 +55,27 @@ export const isDownloadsPath = (pathname: string) =>
 
 const notFound = () => HttpServerResponse.text("Not found", { status: 404 });
 
-const notStored = { "cache-control": "no-store" };
+/**
+ * The `cache-control` of every answer about a Mac file, kept for ever or
+ * never. Each says `no-transform`, so Cloudflare neither compresses it nor
+ * drops its `content-length`: the installed app's updater cancels an answer
+ * that arrives compressed or without a declared length (`responseLimit` in
+ * the desktop app's `updateRules.ts`), so a compressed feed would stop
+ * every update.
+ */
+const macCacheControl = (keep: "for-ever" | "never") =>
+  keep === "for-ever"
+    ? "public, max-age=31536000, immutable, no-transform"
+    : "no-store, no-transform";
+
+const notStored = { "cache-control": macCacheControl("never") };
 
 /** An accepted name with no file yet: it may be published later, so no cache may keep the 404. */
 const missingFile = () => HttpServerResponse.text("Not found", { status: 404, headers: notStored });
 
 /** A file of a version never changes (see `macFileKinds`); the feed must not be kept. */
 const cacheControlOf = (file: MacFile) =>
-  macFileKinds[file.kind].immutable ? "public, max-age=31536000, immutable" : "no-store";
+  macCacheControl(macFileKinds[file.kind].immutable ? "for-ever" : "never");
 
 /** A request's headers, as Effect reads them: lower-case names. */
 type RequestHeaders = Readonly<Record<string, string | undefined>>;
@@ -90,6 +108,11 @@ const answerFromSnapshot = Effect.fnUntraced(function* (
   if (Option.isNone(stored)) {
     return Option.some(missingFile());
   }
+  if (kind.maxBytes !== undefined && stored.value.size > kind.maxBytes) {
+    // The bucket holds the wrong content: a 503, never a cut body.
+    yield* Effect.logWarning("A releases bucket file is larger than allowed.");
+    return yield* new DownloadsUnavailable();
+  }
   const outcome = conditionsOutcomeOf(request.headers, stored.value.etag);
   if (outcome !== "send") {
     return Option.some(
@@ -97,7 +120,7 @@ const answerFromSnapshot = Effect.fnUntraced(function* (
         status: outcome,
         headers: {
           etag: stored.value.etag,
-          "cache-control": outcome === 304 ? cacheControlOf(file) : "no-store",
+          "cache-control": outcome === 304 ? cacheControlOf(file) : macCacheControl("never"),
         },
       }),
     );
@@ -158,11 +181,21 @@ const sendMacFile = Effect.fnUntraced(function* (
   return yield* new DownloadsUnavailable();
 });
 
-/** `GET /download`: the page for the version the feed names. */
+/**
+ * `GET /download`: the page for the version the feed names, unless that
+ * version has a withdrawal marker: a withdrawal that stopped after writing
+ * its markers, or a version marked while the feed still names it, is
+ * never offered.
+ */
 const downloadPage = Effect.fnUntraced(
   function* (files: ReleaseFiles) {
-    const feed = yield* files.readText(macBucketKeyOf(macUpdateFeedFile));
-    return downloadPageResponse(Option.getOrUndefined(Option.map(feed, versionOfFeed)));
+    const feed = yield* files.readText(macBucketKeyOf(macUpdateFeedFile), macFeedMaxBytes);
+    const version = Option.getOrUndefined(Option.map(feed, versionOfFeed));
+    if (version === undefined) {
+      return downloadPageResponse(undefined);
+    }
+    const marker = yield* files.stat(macBucketKeyOf(macReleaseFiles.withdrawnMarker(version)));
+    return downloadPageResponse(Option.isSome(marker) ? undefined : version);
   },
   Effect.catchTag("DownloadsUnavailable", () => Effect.succeed(downloadsDownPageResponse())),
 );

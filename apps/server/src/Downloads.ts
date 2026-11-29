@@ -41,8 +41,14 @@ export interface ReleaseFiles {
     version: { readonly etag: string; readonly span: ByteSpan | undefined },
   ) => Effect.Effect<Option.Option<StoredFileBody>, DownloadsUnavailable>;
 
-  /** A small stored file as text, or `None` when there is none. */
-  readonly readText: (key: string) => Effect.Effect<Option.Option<string>, DownloadsUnavailable>;
+  /**
+   * A small stored file as text, or `None` when there is none. A file
+   * larger than `maxBytes` is not read: it fails as unavailable.
+   */
+  readonly readText: (
+    key: string,
+    maxBytes: number,
+  ) => Effect.Effect<Option.Option<string>, DownloadsUnavailable>;
 }
 
 /**

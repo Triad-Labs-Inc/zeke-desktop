@@ -171,8 +171,8 @@ describe("Restart to update", () => {
     }),
   );
 
-  // electron-updater would hand the same file straight back, and every Restart would repeat.
-  it.effect("waits for the next check when the changed file cannot be deleted", () =>
+  // electron-updater hands a file it downloaded this run back while it exists, unread.
+  it.effect("stops for the run when the changed file cannot be deleted", () =>
     run((updates, fake) =>
       Effect.gen(function* () {
         yield* passFirstCheck;
@@ -183,21 +183,20 @@ describe("Restart to update", () => {
         yield* settle;
         assert.strictEqual(fake.installs, 0);
         assert.deepStrictEqual(fake.discarded, [downloadedFile]);
-        assert.deepStrictEqual(fake.told, [notices.changedLater]);
+        assert.deepStrictEqual(fake.told, [notices.installFailed]);
         assert.deepStrictEqual(yield* updates.view, {
           _tag: "UpdatesView",
-          status: "idle",
+          status: "stopped",
           runningVersion,
           newVersion: null,
-          notice: notices.changedLater,
+          notice: notices.installFailed,
         });
-        assert.strictEqual(fake.downloads, 1);
 
-        fake.discardDeletes = true;
-        fake.digest = Effect.succeed(digestOf("0.2.0"));
+        const checks = fake.checks;
         yield* passInterval;
-        assert.strictEqual(fake.downloads, 2);
-        assert.strictEqual((yield* updates.view).status, "ready");
+        assert.strictEqual(fake.checks, checks);
+        assert.strictEqual(fake.downloads, 1);
+        assert.strictEqual(fake.archivesRead.length, 2);
       }),
     ),
   );

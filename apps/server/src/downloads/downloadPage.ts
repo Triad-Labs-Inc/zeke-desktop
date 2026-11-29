@@ -89,12 +89,15 @@ const notePage = (sentence: string) => `<!doctype html>
 const htmlType = "text/html; charset=utf-8";
 
 /**
- * The page for the version the feed names, or the "nothing yet" page when
- * there is no feed or it names no version.
+ * The page for `version`, or the "nothing to download" page when there is
+ * none to offer: no feed, a feed that names no version, or a version
+ * withdrawn.
  */
 export const downloadPageResponse = (version: string | undefined) =>
   pageFileResponse(
-    version === undefined ? notePage("No download is available yet.") : availablePage(version),
+    version === undefined
+      ? notePage("No download is available right now.")
+      : availablePage(version),
     htmlType,
   );
 

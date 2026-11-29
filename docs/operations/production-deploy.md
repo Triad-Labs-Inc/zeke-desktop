@@ -17,11 +17,15 @@ nobody deploys `prod` from their own computer.
 > read-and-write role working in the result. Expect to fix something on the
 > first deploy, and read each step's output.
 >
-> The releases bucket adds three things only a deploy can prove: that the
+> The releases bucket adds four things only a deploy can prove: that the
 > bucket's binding resolves in the running Worker as declared, that
-> Alchemy's R2 provider code stays out of the Worker's bundle, and that a
-> 150 MB file streams through the Worker at `/download/mac/`. The download
-> routes have run only in tests, with a fake store.
+> Alchemy's R2 provider code stays out of the Worker's bundle, that a
+> 150 MB file streams through the Worker at `/download/mac/`, and that
+> Cloudflare passes the feed, markers and archives there uncompressed and
+> with their `content-length` (they say `no-transform`): an installed app
+> cancels any of them that arrives otherwise, and would never update
+> (`releases.md`, "Check a release"). The download routes have run only
+> in tests, with a fake store.
 
 What the Stack creates for `prod` and why is in the code:
 `alchemy.run.ts`, `apps/server/src/serverDatabase.ts` (which kind of
@@ -319,7 +323,7 @@ also waits for one approval.
    `installedServerAddress` in
    `apps/desktop/src/main/accounts/serverAddress.ts` is
    `productionServerOrigin`. See `packaged-app.md`.)
-4. `https://work.zeke.so/download` shows "No download is available yet."
+4. `https://work.zeke.so/download` shows "No download is available right now."
    until the first release (`releases.md`).
 
 ## 9. Roll back, and restore

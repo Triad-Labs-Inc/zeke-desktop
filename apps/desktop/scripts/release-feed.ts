@@ -27,13 +27,14 @@
  *     Refuses unless the version is higher than the one the public feed
  *     names now; then writes that feed's exact bytes to the out file and
  *     prints the upload that saves them as its version's copy, only if
- *     absent. Prints nothing when no feed is published yet.
- *   node release-feed.ts leapt-over-markers <version> <key listing> <marker file> [<live feed>]
+ *     absent. When no feed is published yet, it leaves the out file empty
+ *     and prints nothing.
+ *   node release-feed.ts leapt-over-markers <version> <key listing> <marker file> <live feed>
  *     Writes a withdrawal marker's text to the marker file and prints the
  *     markers the release writes, each only if absent, for the versions
  *     it leaps over that never went live (`leaptOverMarkers`). The live
- *     feed is the file `outgoing-feed` wrote, left out when it printed
- *     nothing.
+ *     feed is the file `outgoing-feed` wrote: empty when no feed is
+ *     published.
  *   node release-feed.ts feed-upload <version> <feed>
  *     Prints the upload that replaces the feed every installed app reads,
  *     after checking that the file is exactly that version's feed.
@@ -47,17 +48,14 @@
  *     archive the copy names with the SHA-512 and size it states. Then
  *     writes a marker's text to the marker file and prints the markers to
  *     write, each only if absent, before the feed is replaced.
- *   node release-feed.ts live-feed <out file>
- *     Writes the exact bytes of the feed the public address serves now to
- *     the out file and prints its name, or prints nothing when no feed is
- *     published.
- *   node release-feed.ts mark <version> <key listing> <marker file> [<live feed>]
- *     Refuses unless the bucket holds a file of that version and it is not
- *     the version the live feed names (`markerOfOneVersion`). Prints
- *     nothing when the version is marked already; otherwise writes a
- *     marker's text to the marker file and prints that version's marker,
- *     to be written only if absent. The live feed is the file `live-feed`
- *     wrote, left out when it printed nothing.
+ *   node release-feed.ts mark <version> <key listing> <marker file>
+ *     Refuses unless the bucket holds a file of that version, whatever the
+ *     feed says (`markerOfOneVersion`). Prints nothing when the version is
+ *     marked already; otherwise writes a marker's text to the marker file
+ *     and prints that version's marker, to be written only if absent.
+ *     Then reads the public feed, only to warn on standard error when it
+ *     names that version (`markedLiveNotice`); a feed it cannot read is a
+ *     warning too, never a refusal.
  *
  * What a marker is: `macReleaseFiles.withdrawnMarker` in
  * `@zeke/shared/desktopDownloads`.
@@ -81,6 +79,7 @@ import {
   feedUpload,
   type FileDigest,
   leaptOverMarkers,
+  markedLiveNotice,
   markerOfOneVersion,
   outgoingFeedCopyUpload,
   publicFeedUrl,
@@ -134,15 +133,30 @@ const write = (builderFeedFile: string, distFolder: string, version: string, out
   );
 };
 
-/**
- * A command: the names of its arguments, all required but for `optional`,
- * one last argument it may be given, and what it does with them.
- */
+/** A command: the names of its arguments, all required, and what it does with them. */
 interface Command {
   readonly parameters: ReadonlyArray<string>;
-  readonly optional?: string;
   readonly run: (args: ReadonlyArray<string>) => void | Promise<void>;
 }
+
+/**
+ * Warns when the public feed names version `version`, which was just
+ * marked. Only a warning: the marker does not depend on the feed, which
+ * the upload token can rewrite, so a feed that cannot be read never stops
+ * a mark.
+ */
+const warnWhenFeedNames = async (version: string) => {
+  try {
+    const live = await publishedFeed();
+    const notice = markedLiveNotice(version, live?.feed);
+    if (notice !== undefined) console.error(`::warning::${notice}`);
+  } catch (error) {
+    if (!(error instanceof ReleaseRefused)) throw error;
+    console.error(
+      `::warning::${error.message} Check whether the public feed names version ${version}; if it does, repair it with the go-back action or a new release.`,
+    );
+  }
+};
 
 const commands: Record<string, Command> = {
   write: {
@@ -196,6 +210,8 @@ const commands: Record<string, Command> = {
       checkReleaseVersion(version, "The version to publish");
       const live = await checkHigherThanPublic(version);
       if (live === undefined) {
+        // `leapt-over-markers` reads an empty file as no feed published.
+        writeFileSync(outFile, "");
         console.error("ok: no feed is published yet, so there is none to save");
         return;
       }
@@ -205,11 +221,11 @@ const commands: Record<string, Command> = {
     },
   },
   "leapt-over-markers": {
-    parameters: ["version", "key listing", "marker file"],
-    optional: "live feed",
-    run: ([version = "", listingFile = "", markerFile = "", liveFeedFile]) => {
+    parameters: ["version", "key listing", "marker file", "live feed"],
+    run: ([version = "", listingFile = "", markerFile = "", liveFeedFile = ""]) => {
       checkReleaseVersion(version, "The version to publish");
-      const live = liveFeedFile === undefined ? undefined : readFeedFile(liveFeedFile);
+      const liveText = readFileSync(liveFeedFile, "utf8");
+      const live = liveText === "" ? undefined : readFeed(liveText, liveFeedFile);
       writeMarkerFile(markerFile);
       console.log(
         uploadLines(leaptOverMarkers(version, live, readBucketVersions(listingFile), markerFile)),
@@ -253,54 +269,29 @@ const commands: Record<string, Command> = {
       console.log(uploadLines(withdrawalMarkers(version, current, bucket, markerFile)));
     },
   },
-  "live-feed": {
-    parameters: ["out file"],
-    run: async ([outFile = ""]) => {
-      const live = await publishedFeed();
-      if (live === undefined) {
-        console.error("ok: no feed is published");
-        return;
-      }
-      writeFileSync(outFile, live.bytes);
-      console.error(`ok: the public feed names version ${live.feed.version}`);
-      console.log(outFile);
-    },
-  },
   mark: {
     parameters: ["version", "key listing", "marker file"],
-    optional: "live feed",
-    run: ([version = "", listingFile = "", markerFile = "", liveFeedFile]) => {
-      const live = liveFeedFile === undefined ? undefined : readFeedFile(liveFeedFile);
-      const uploads = markerOfOneVersion(
-        version,
-        live,
-        readBucketVersions(listingFile),
-        markerFile,
-      );
+    run: async ([version = "", listingFile = "", markerFile = ""]) => {
+      const uploads = markerOfOneVersion(version, readBucketVersions(listingFile), markerFile);
       if (uploads.length === 0) {
         console.error(`ok: version ${version} is marked withdrawn already`);
-        return;
+      } else {
+        writeMarkerFile(markerFile);
+        console.log(uploadLines(uploads));
       }
-      writeMarkerFile(markerFile);
-      console.log(uploadLines(uploads));
+      await warnWhenFeedNames(version);
     },
   },
 };
 
-/** Whether `command` takes `count` arguments. */
-const takes = (command: Command, count: number) =>
-  count === command.parameters.length ||
-  (command.optional !== undefined && count === command.parameters.length + 1);
-
 const [name = "", ...args] = process.argv.slice(2);
 const command = commands[name];
-if (command === undefined || !takes(command, args.length) || args.includes("")) {
-  const usages = Object.entries(commands).map(([commandName, { parameters, optional }]) =>
+if (command === undefined || args.length !== command.parameters.length || args.includes("")) {
+  const usages = Object.entries(commands).map(([commandName, { parameters }]) =>
     [
       "  node release-feed.ts",
       commandName,
       ...parameters.map((parameter) => `<${parameter}>`),
-      ...(optional === undefined ? [] : [`[<${optional}>]`]),
     ].join(" "),
   );
   console.error(`Usage:\n${usages.join("\n")}`);

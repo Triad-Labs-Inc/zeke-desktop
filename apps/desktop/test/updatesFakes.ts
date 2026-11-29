@@ -2,6 +2,7 @@ import type { UpdatesView } from "@zeke/shared";
 import type { MacChip } from "@zeke/shared/desktopDownloads";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
+import { isDeepStrictEqual } from "node:util";
 import plist from "plist";
 import { appId } from "../src/main/appIdentity.ts";
 import {
@@ -66,11 +67,11 @@ export const archiveOf = (
   executable: Uint8Array = machOHeaders.arm64,
 ): ArchiveContents => ({
   entries: [
-    "Zeke.app/",
-    "Zeke.app/Contents/",
-    "Zeke.app/Contents/Info.plist",
-    "Zeke.app/Contents/MacOS/Zeke",
-    ...extraEntries,
+    { name: "Zeke.app/", size: 0 },
+    { name: "Zeke.app/Contents/", size: 0 },
+    { name: "Zeke.app/Contents/Info.plist", size: 1_604 },
+    { name: "Zeke.app/Contents/MacOS/Zeke", size: 68_784 },
+    ...extraEntries.map((name) => ({ name, size: 0 })),
   ],
   infoPlist: plist.build({
     CFBundleIdentifier: appId,
@@ -93,6 +94,14 @@ export interface FakeUpdater {
   digest: Effect.Effect<ArchiveDigest, UpdaterFailed>;
   /** Whether deleting an archive works; a locked file stays. */
   discardDeletes: boolean;
+  /**
+   * The archive downloaded earlier in this run, and what it was downloaded
+   * for, while its file still exists: electron-updater hands it back for
+   * the same announcement without downloading again
+   * (`DownloadedUpdateHelper.validateDownloadedPath` checks only that the
+   * file is still there).
+   */
+  kept: { readonly announcement: Announcement; readonly archive: DownloadedArchive } | undefined;
   /** Whether telling the window about a change dies, as a frame going away can. */
   listenerDies: boolean;
   /** Squirrel.Mac taking the update: by default the app quits, so it never returns. */
@@ -127,6 +136,7 @@ export const makeFakeUpdater = () => {
     archive: Effect.succeed(archiveOf(newerRelease.version)),
     digest: Effect.succeed(digestOf(newerRelease.version)),
     discardDeletes: true,
+    kept: undefined,
     listenerDies: false,
     install: Effect.never,
     restartFromPrompt: false,
@@ -159,10 +169,20 @@ export const makeFakeUpdater = () => {
             fake.withdrawalsAsked.push(version);
             return fake.withdrawal;
           }),
-        download: () =>
+        download: (announcement) =>
           Effect.suspend(() => {
+            const { kept } = fake;
+            if (kept !== undefined && isDeepStrictEqual(kept.announcement, announcement)) {
+              return Effect.succeed(kept.archive);
+            }
             fake.downloads += 1;
-            return fake.download;
+            return fake.download.pipe(
+              Effect.tap((archive) =>
+                Effect.sync(() => {
+                  fake.kept = { announcement, archive };
+                }),
+              ),
+            );
           }),
         readArchive: (file) =>
           Effect.suspend(() => {
@@ -177,6 +197,9 @@ export const makeFakeUpdater = () => {
         discard: (file) =>
           Effect.sync(() => {
             fake.discarded.push(file);
+            if (fake.discardDeletes && fake.kept?.archive.file === file) {
+              fake.kept = undefined;
+            }
             return fake.discardDeletes;
           }),
         install: Effect.suspend(() => {

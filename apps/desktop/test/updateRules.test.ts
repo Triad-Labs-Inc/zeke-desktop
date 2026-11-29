@@ -1,10 +1,10 @@
-import { macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
+import { macFeedMaxBytes, macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
 import plist from "plist";
 import { describe, expect, it } from "vitest";
 import { appId } from "../src/main/appIdentity.ts";
 import {
-  archiveResponseLimit,
   executableEntry,
+  expandsWithinLimits,
   hasAnnouncedSize,
   holdsOnlyTheApp,
   isAcceptable,
@@ -15,8 +15,12 @@ import {
   isNewerVersion,
   isSameArchive,
   machOChip,
+  maxArchiveEntries,
   maxArchiveSize,
+  maxExpandedSize,
   readAnnouncement,
+  readArchiveListing,
+  responseLimit,
   startableChips,
   updatesItself,
   withdrawalOf,
@@ -159,68 +163,136 @@ describe("hasAnnouncedSize", () => {
 /** Response headers declaring `length`. */
 const withLength = (length: string) => ({ "Content-Length": [length] });
 
-describe("archiveResponseLimit", () => {
+/** A `GET` answered 200 for `url`, with `headers`. */
+const answerTo = (url: string, headers: Record<string, ReadonlyArray<string>>) => ({
+  url,
+  method: "GET",
+  statusCode: 200,
+  headers,
+});
+
+describe("responseLimit", () => {
   const archiveUrl = `${macUpdateFeedUrl}/Zeke-0.2.0-arm64-mac.zip`;
+  const feedUrl = `${macUpdateFeedUrl}/latest-mac.yml?noCache=1`;
+  const markerUrl = `${macUpdateFeedUrl}/Zeke-0.2.0-withdrawn`;
 
-  it("receives an archive declaring a length within its announced size, up to that size", () => {
-    for (const headers of [withLength("116681288"), { "content-length": ["1000"] }]) {
-      expect(archiveResponseLimit(newerRelease, archiveUrl, headers)).toBe(archiveSize);
-    }
-    expect(
-      archiveResponseLimit(
-        newerRelease,
-        `${macUpdateFeedUrl}/Zeke-0.2.0-x64-mac.zip`,
-        withLength("1000"),
-      ),
-    ).toBe(124_027_174);
+  describe("while an archive downloads", () => {
+    it("receives an archive declaring a length within its announced size, up to that size", () => {
+      for (const headers of [
+        withLength("116681288"),
+        { "content-length": ["1000"] },
+        { ...withLength("1000"), "Content-Encoding": ["identity"] },
+      ]) {
+        expect(responseLimit(answerTo(archiveUrl, headers), newerRelease)).toBe(archiveSize);
+      }
+      expect(
+        responseLimit(
+          answerTo(`${macUpdateFeedUrl}/Zeke-0.2.0-x64-mac.zip`, withLength("1000")),
+          newerRelease,
+        ),
+      ).toBe(124_027_174);
+    });
+
+    it("refuses an archive with no length, a longer one, one not a byte count, or encoded", () => {
+      for (const headers of [
+        {},
+        withLength("116681289"),
+        withLength("124027174"),
+        withLength("-1"),
+        withLength("1e9"),
+        withLength(""),
+        { "Content-Length": ["1000", "1000"] },
+        { "Content-Length": ["1000"], "content-length": ["1000"] },
+        { ...withLength("1000"), "Content-Encoding": ["gzip"] },
+      ]) {
+        expect(responseLimit(answerTo(archiveUrl, headers), newerRelease)).toBeUndefined();
+      }
+    });
+
+    it("refuses an archive the announcement names twice, or without a size", () => {
+      const twice = { ...newerRelease, files: [...newerRelease.files, newerRelease.files[0]!] };
+      expect(responseLimit(answerTo(archiveUrl, withLength("1000")), twice)).toBeUndefined();
+      const noSize = {
+        ...newerRelease,
+        files: newerRelease.files.map((file) => ({ ...file, size: undefined })),
+      };
+      expect(responseLimit(answerTo(archiveUrl, withLength("1000")), noSize)).toBeUndefined();
+    });
+
+    // Nothing else of the session runs during a download, so anything else is a stray.
+    it("refuses every response for a file the announcement does not name", () => {
+      for (const url of [
+        feedUrl,
+        markerUrl,
+        `${macUpdateFeedUrl}/Zeke-0.3.0-arm64-mac.zip`,
+        `${macUpdateFeedUrl}/zeke-0.2.0-arm64-mac.zip`,
+        "https://evil.example/download/mac/Zeke-0.2.0-arm64-mac.zip",
+        "not a url",
+      ]) {
+        expect(responseLimit(answerTo(url, withLength("10")), newerRelease)).toBeUndefined();
+      }
+    });
+
+    // electron-updater would fetch the name trimmed, and nothing would match it.
+    it("refuses the response for a file whose announced name the address normalised", () => {
+      const untrimmed = {
+        ...newerRelease,
+        files: [{ url: "Zeke-0.2.0-arm64-mac.zip ", sha512: "x", size: archiveSize }],
+      };
+      expect(
+        responseLimit(answerTo(archiveUrl, withLength("5000000000")), untrimmed),
+      ).toBeUndefined();
+    });
   });
 
-  it("refuses an archive with no length, a longer one, or one that is not a byte count", () => {
-    for (const headers of [
-      {},
-      withLength("116681289"),
-      withLength("124027174"),
-      withLength("-1"),
-      withLength("1e9"),
-      withLength(""),
-      { "Content-Length": ["1000", "1000"] },
-      { "Content-Length": ["1000"], "content-length": ["1000"] },
-    ]) {
-      expect(archiveResponseLimit(newerRelease, archiveUrl, headers)).toBeUndefined();
-    }
-  });
+  describe("while no archive downloads", () => {
+    it("receives the feed, or its 404, declaring a length within the catalogue's ceiling", () => {
+      for (const length of ["496", String(macFeedMaxBytes)]) {
+        expect(responseLimit(answerTo(feedUrl, withLength(length)), undefined)).toBe(
+          macFeedMaxBytes,
+        );
+      }
+      expect(
+        responseLimit({ ...answerTo(feedUrl, withLength("9")), statusCode: 404 }, undefined),
+      ).toBe(macFeedMaxBytes);
+    });
 
-  it("refuses an archive the announcement names twice, or without a size", () => {
-    const twice = { ...newerRelease, files: [...newerRelease.files, newerRelease.files[0]!] };
-    expect(archiveResponseLimit(twice, archiveUrl, withLength("1000"))).toBeUndefined();
-    const noSize = {
-      ...newerRelease,
-      files: newerRelease.files.map((file) => ({ ...file, size: undefined })),
-    };
-    expect(archiveResponseLimit(noSize, archiveUrl, withLength("1000"))).toBeUndefined();
-  });
+    it("refuses a feed with no length, a longer one, or encoded", () => {
+      for (const headers of [
+        {},
+        withLength(String(macFeedMaxBytes + 1)),
+        { ...withLength("100"), "content-encoding": ["br"] },
+      ]) {
+        expect(responseLimit(answerTo(feedUrl, headers), undefined)).toBeUndefined();
+      }
+      expect(
+        responseLimit({ ...answerTo(feedUrl, {}), statusCode: 404 }, undefined),
+      ).toBeUndefined();
+    });
 
-  // Nothing else of the session runs during a download, so anything else is a stray.
-  it("refuses every response for a file the announcement does not name", () => {
-    for (const url of [
-      `${macUpdateFeedUrl}/latest-mac.yml?noCache=1`,
-      `${macUpdateFeedUrl}/Zeke-0.2.0-withdrawn`,
-      `${macUpdateFeedUrl}/Zeke-0.3.0-arm64-mac.zip`,
-      `${macUpdateFeedUrl}/zeke-0.2.0-arm64-mac.zip`,
-      "https://evil.example/download/mac/Zeke-0.2.0-arm64-mac.zip",
-      "not a url",
-    ]) {
-      expect(archiveResponseLimit(newerRelease, url, withLength("1000"))).toBeUndefined();
-    }
-  });
+    // The server answers a marker's HEAD as a whole GET without the body.
+    it("receives a marker's HEAD, or a bodiless answer, whatever length it declares", () => {
+      for (const response of [
+        { ...answerTo(markerUrl, {}), method: "HEAD", statusCode: 404 },
+        { ...answerTo(markerUrl, withLength("9")), method: "HEAD", statusCode: 404 },
+        { ...answerTo(markerUrl, withLength("1000000")), method: "HEAD" },
+        { ...answerTo(feedUrl, {}), statusCode: 304 },
+      ]) {
+        expect(responseLimit(response, undefined)).toBe(macFeedMaxBytes);
+      }
+    });
 
-  // electron-updater would fetch the name trimmed, and nothing would match it.
-  it("refuses the response for a file whose announced name the address normalised", () => {
-    const untrimmed = {
-      ...newerRelease,
-      files: [{ url: "Zeke-0.2.0-arm64-mac.zip ", sha512: "x", size: archiveSize }],
-    };
-    expect(archiveResponseLimit(untrimmed, archiveUrl, withLength("5000000000"))).toBeUndefined();
+    it("refuses a marker's GET over the ceiling, and every archive", () => {
+      expect(
+        responseLimit(answerTo(markerUrl, withLength(String(macFeedMaxBytes + 1))), undefined),
+      ).toBeUndefined();
+      for (const response of [
+        answerTo(archiveUrl, withLength("1000")),
+        { ...answerTo(archiveUrl, {}), method: "HEAD" },
+      ]) {
+        expect(responseLimit(response, undefined)).toBeUndefined();
+      }
+    });
   });
 });
 
@@ -274,6 +346,19 @@ describe("isAnnouncedArchive", () => {
       [{ ...archive, contents: archiveOf("0.2.0", ["Zeke.app/../evil"]) }, app],
       [{ ...archive, contents: archiveOf("0.1.0") }, app],
       [{ ...archive, contents: archiveOf("0.2.0", [], machOHeaders.x64) }, app],
+      [
+        {
+          ...archive,
+          contents: {
+            ...archive.contents,
+            entries: [
+              ...archive.contents.entries,
+              { name: "Zeke.app/Contents/Resources/huge", size: maxExpandedSize },
+            ],
+          },
+        },
+        app,
+      ],
       [archive, { ...app, appId: "com.example.other" }],
       [archive, { ...app, startableChips: ["x64"] as const }],
     ] as const) {
@@ -387,6 +472,55 @@ describe("isAcceptable", () => {
       ),
     );
     expect(accepted).toEqual([]);
+  });
+});
+
+describe("readArchiveListing", () => {
+  // The shape of `unzip -Z -s -T` on macOS, as it lists a built archive.
+  const listing = [
+    "Archive:  /caches/zeke-updater/pending/Zeke-0.2.0-arm64-mac.zip",
+    "Zip file size: 116690728 bytes, number of entries: 4",
+    "drwxr-xr-x  6.3 unx        0 bx stor 20261129.080620 Zeke.app/",
+    "-rw-r--r--  6.3 unx     1604 bx defN 20261129.080626 Zeke.app/Contents/Info.plist",
+    "-rwxr-xr-x  6.3 unx 206261616 bx defN 20261129.080626 Zeke.app/Contents/Frameworks/Electron Framework",
+    "-rw-r--r--  6.3 unx        1 tx stor 20261129.080626 Zeke.app/  two spaces^J",
+    "4 files, 206263221 bytes uncompressed, 85073628 bytes compressed:  58.8%",
+    "",
+  ].join("\n");
+
+  it("reads every entry's name, spaces and all, and its declared size", () => {
+    expect(readArchiveListing(listing)).toEqual([
+      { name: "Zeke.app/", size: 0 },
+      { name: "Zeke.app/Contents/Info.plist", size: 1604 },
+      { name: "Zeke.app/Contents/Frameworks/Electron Framework", size: 206261616 },
+      { name: "Zeke.app/  two spaces^J", size: 1 },
+    ]);
+  });
+
+  it("refuses a listing whose entry lines are not as many as its header states", () => {
+    expect(readArchiveListing(listing.replace("entries: 4", "entries: 5"))).toBeUndefined();
+    expect(readArchiveListing(listing.replace(" 1604 bx defN ", " 1604 bx "))).toBeUndefined();
+    expect(readArchiveListing(listing.replace(/^Zip file size.*$/m, ""))).toBeUndefined();
+    expect(readArchiveListing("")).toBeUndefined();
+  });
+});
+
+/** An archive entry declaring `size`. */
+const entryOfSize = (size: number) => ({ name: "Zeke.app/x", size });
+
+describe("expandsWithinLimits", () => {
+  it("accepts up to the most entries and bytes", () => {
+    expect(
+      expandsWithinLimits(Array.from({ length: maxArchiveEntries }, () => entryOfSize(0))),
+    ).toBe(true);
+    expect(expandsWithinLimits([entryOfSize(maxExpandedSize - 1), entryOfSize(1)])).toBe(true);
+  });
+
+  it("refuses one entry more, or one byte more", () => {
+    expect(
+      expandsWithinLimits(Array.from({ length: maxArchiveEntries + 1 }, () => entryOfSize(0))),
+    ).toBe(false);
+    expect(expandsWithinLimits([entryOfSize(maxExpandedSize), entryOfSize(1)])).toBe(false);
   });
 });
 

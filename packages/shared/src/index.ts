@@ -304,6 +304,7 @@ export {
   type MacChip,
   macChips,
   macDownloadsPath,
+  macFeedMaxBytes,
   type MacFile,
   macFileKinds,
   type MacFileKind,

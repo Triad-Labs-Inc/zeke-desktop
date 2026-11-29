@@ -10,7 +10,12 @@ import plist from "plist";
 import packageJson from "../package.json" with { type: "json" };
 import { appId, installedAppName } from "../src/main/appIdentity.ts";
 import { measureArchive, readArchive } from "../src/main/updates/updateArchive.ts";
-import { holdsOnlyTheApp, isAnnouncedApp, machOChip } from "../src/main/updates/updateRules.ts";
+import {
+  expandsWithinLimits,
+  holdsOnlyTheApp,
+  isAnnouncedApp,
+  machOChip,
+} from "../src/main/updates/updateRules.ts";
 import { machOHeaders } from "./updatesFakes.ts";
 
 /** The tools macOS ships, which the updater uses; a Linux runner may lack `zip`. */
@@ -38,12 +43,20 @@ describe.skipIf(!hasZipTools)("readArchive", () => {
         const { folder, archive } = zipOf({
           "Zeke.app/Contents/Info.plist": infoPlistNaming("Launcher"),
           "Zeke.app/Contents/MacOS/Launcher": machOHeaders.x64,
+          "Zeke.app/Contents/Resources/  spaced name": "four",
         });
         try {
           const contents = yield* readArchive(archive, "Zeke");
-          assert.includeMembers(
+          assert.includeDeepMembers(
             [...contents.entries],
-            ["Zeke.app/Contents/Info.plist", "Zeke.app/Contents/MacOS/Launcher"],
+            [
+              {
+                name: "Zeke.app/Contents/Info.plist",
+                size: Buffer.byteLength(infoPlistNaming("Launcher")),
+              },
+              { name: "Zeke.app/Contents/MacOS/Launcher", size: machOHeaders.x64.byteLength },
+              { name: "Zeke.app/Contents/Resources/  spaced name", size: 4 },
+            ],
           );
           assert.strictEqual(contents.infoPlist, infoPlistNaming("Launcher"));
           assert.deepStrictEqual([...contents.executable], [...machOHeaders.x64]);
@@ -118,7 +131,14 @@ describe.skipIf(!hasZipTools || builtArchives.length === 0)("A built update zip"
       for (const { chip, file } of builtArchives) {
         const { entries, infoPlist, executable } = yield* readArchive(file, installedAppName);
         const name = path.basename(file);
-        assert.isTrue(holdsOnlyTheApp(entries, installedAppName), name);
+        assert.isTrue(expandsWithinLimits(entries), name);
+        assert.isTrue(
+          holdsOnlyTheApp(
+            entries.map((entry) => entry.name),
+            installedAppName,
+          ),
+          name,
+        );
         assert.isTrue(isAnnouncedApp(infoPlist, packageJson.version, appId), name);
         assert.strictEqual(machOChip(executable), chip, name);
       }

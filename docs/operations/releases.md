@@ -24,7 +24,9 @@ to be reinstalled by hand.
 > 2026-11-29; where a page did not show a label, the step says
 > "Unconfirmed". What has run: the release rules, the update rules and the
 > download routes in tests with fakes, and the ad-hoc build on a macOS
-> runner (`packaged-app.md`).
+> runner (`packaged-app.md`). The first real release must also show an
+> installed older Zeke taking the update through Cloudflare (see "Check a
+> release").
 >
 > REHEARSAL-RESULT-PLACEHOLDER
 >
@@ -65,16 +67,21 @@ numbers and the function that holds each; the others are named for what
 they are. In the order an update meets them:
 
 - **The fixed feed address** built into the signed app, over HTTPS to
-  `work.zeke.so`. Nothing at run time can change it.
-- **Rule 1:** only a version strictly newer than the one running, written
-  plain `X.Y.Z`. An app never installs an older version.
-- **Rule 2** (`isFeedRequest`, `archiveResponseLimit`): only the
-  announced version's update archives, by their catalogue names, under
-  the feed address. electron-updater's session cancels every request but
-  the feed's, an update archive's and a withdrawal marker's there, a
-  redirect's included. Every file must state its size, at most 1 GiB; the
-  archive's response must declare a length within that size, and the
-  download stops if more arrives.
+  `work.zeke.so`. Nothing at run time can change it. The feed is at most
+  64 KiB (`macFeedMaxBytes` in `packages/shared/src/desktopDownloads.ts`):
+  the server answers 503 for a larger one.
+- **Rule 1** (`isNewerVersion`): only a version strictly newer than the
+  one running, written plain `X.Y.Z`. An app never installs an older
+  version.
+- **Rule 2** (`isFeedRequest`, `responseLimit`): only the announced
+  version's update archives, by their catalogue names, under the feed
+  address. electron-updater's session cancels every request but the
+  feed's, an update archive's and a withdrawal marker's there, a
+  redirect's included. Every file must state its size, at most 1 GiB;
+  every response must declare, uncompressed, a length within the
+  catalogue's ceiling for its kind (the feed, a marker) or, only during a
+  download, the archive's announced size, and the download stops if more
+  arrives.
 - **Rule 6** (`withdrawalOf`): only a version the server says was never
   withdrawn. After the feed announces a version and before any download,
   and again at **Restart to update** before the file is read through, the
@@ -85,7 +92,9 @@ they are. In the order an update meets them:
 - **electron-updater's SHA-512 check:** after the download, the archive's
   SHA-512 must be the one the feed names.
 - **Rule 3** (`isAnnouncedArchive`): an archive of the size the feed
-  announces for it, holding exactly `Zeke.app`, with no two entries that
+  announces for it, declaring at most `maxArchiveEntries` entries and
+  `maxExpandedSize` bytes once extracted, holding exactly `Zeke.app`,
+  with no two entries that
   would land on the same file of a case-insensitive disk, whose
   `Info.plist` names the announced version and our bundle id,
   `so.zeke.desktop`, and whose main executable is built for a chip the Mac
@@ -96,7 +105,9 @@ they are. In the order an update meets them:
 - **Rule 5** (`isArchiveToHandOver`): as the last step before the
   hand-over, the app reads the downloaded file through again: its SHA-512
   must still be the announced one and rule 3 must still hold, or the app
-  deletes it and downloads it again. An app attempts one install per run:
+  deletes it and downloads it again; if it cannot delete it, updating
+  stops until Zeke is quit and opened again. An app attempts one install
+  per run:
   after a failed one it updates nothing more until it is opened again,
   and an update Squirrel.Mac had already staged then installs as it
   quits.
@@ -129,14 +140,28 @@ They can:
 
 - hide a release, or every update, by replacing or deleting the feed;
 - mark versions withdrawn, which only blocks them;
+- block every future release, until a deploy changes the bucket's lock:
+  upload a file under a catalogue name with a version as high as the
+  catalogue accepts (nine digits a part, such as `999999999.0.0`), and the
+  release job refuses every lower version. The recovery needs whoever
+  deploys the Stack: narrow or remove the lock in
+  `apps/server/src/downloads/releasesBucket.ts` and deploy, delete the
+  key with a Cloudflare admin's R2 access, then restore the lock and
+  deploy again;
 - announce a genuine build whose release run stopped before replacing the
-  feed, to the Macs below it, only until a maintainer marks it (the
-  Withdraw release workflow's `mark`) or a later release leaps over it
-  (a release marks every such version between the live one and its
-  own). That build passed every signature and notarisation check of the
-  release job, and announcing it is what the job was about to do;
+  feed, to the Macs below it. Answer it by marking that version at once
+  (the Withdraw release workflow's `mark`, which never reads the feed, so
+  it works on the version the feed names too): installed apps ask for the
+  marker before every download and at Restart, so they refuse it from
+  then on; then repair the feed with `go-back` or a new release. Without
+  a mark, a later release marks it only while a feed is live (a release
+  marks every such version between the live one and its own); with no
+  feed published a release marks nothing. That build passed every
+  signature and notarisation check of the release job, and announcing it
+  is what the job was about to do;
 - change what a **new** person downloads from the page, which offers the
-  DMGs of the version the feed names: point it at a genuine older
+  DMGs of the version the feed names unless that version has a marker:
+  point it at a genuine older
   version, or add a DMG under a new name with a feed of their own. What
   protects that person is Gatekeeper and notarisation: a DMG that is not
   signed and notarised is refused with a warning, but one signed and
@@ -504,6 +529,21 @@ repositories pay nothing for standard runners.
 The first release cannot be checked this way: it needs an earlier release
 installed. Check it with the second.
 
+5. **Cloudflare's answers.** The installed app cancels a feed, marker or
+   archive response that arrives compressed or without a declared length,
+   so an app would never update if Cloudflare compressed the feed. The
+   download routes forbid it with `no-transform`, and only production
+   shows what Cloudflare actually sends. Look at the feed:
+
+   ```sh
+   curl -sI --compressed https://work.zeke.so/download/mac/latest-mac.yml
+   ```
+
+   Expect `content-length`, no `content-encoding`, and
+   `cache-control: no-store, no-transform`. Until an installed older Zeke
+   has taken an update through Cloudflare (step 4, with the second
+   release), this is unproven.
+
 ## Pull a bad release back
 
 **Actions** > **Withdraw release** > **Run workflow**, from the branch
@@ -539,16 +579,23 @@ What it does, and does not do:
   moves the feed past a withdrawal.
 - A run that stops after writing the markers and before replacing the
   feed leaves the version still offered marked as withdrawn: installed
-  apps already refuse it, and no withdrawal can go back to it. Run the
-  workflow again to finish the withdrawal.
+  apps already refuse it, the download page offers no download, and no
+  withdrawal can go back to it. Run the workflow again to finish the
+  withdrawal.
 
 **Mark one version.** When you stopped a release on purpose after its
-files were uploaded: mark that version so no app can ever be offered it.
-Run the same workflow with **action**: `mark` and **version**: the
-stopped release's version. It writes that version's permanent withdrawal
-marker, checks that the server serves it, and leaves the feed alone. It
-refuses the version the feed names now (go back from it with `go-back`
-instead) and a version the bucket holds no file of; a version marked
+files were uploaded, or a version the feed names must stop at once (a
+stopped build someone announced with the upload token, say): mark that
+version so no app can ever be offered it. Run the same workflow with
+**action**: `mark` and **version**: that version. It writes the
+version's permanent withdrawal marker, checks that the server serves it,
+and leaves the feed alone; it never reads the feed to decide, since the
+upload token can rewrite it. Installed apps ask for the marker before
+every download and at **Restart to update**, so they refuse the version
+at once, and the download page stops offering it. When the feed names
+the marked version, the run warns that nobody is offered any update
+until you repair the feed: go back with `go-back`, or release a fix. It
+refuses only a version the bucket holds no file of; a version marked
 already is left as it is, and the run succeeds. A marked version is spent
 like any other: the next release must be higher.
 

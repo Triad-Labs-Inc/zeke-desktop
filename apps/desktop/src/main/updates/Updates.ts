@@ -44,7 +44,9 @@ import {
  * `MacUpdater` and Electron's native updater both remember it was staged
  * and never stage another this run: a later install would install that
  * earlier update, not the one just confirmed. So only one install is ever
- * attempted per run. A staged update still installs when Zeke quits
+ * attempted per run. Updating also stops when an archive that changed after
+ * its check cannot be deleted (see `install`). A staged update still
+ * installs when Zeke quits
  * (Squirrel.Mac's ShipIt waits for the app to end); it is the one the feed
  * announced moments before the attempt and Squirrel.Mac's own checks
  * accepted, and the app it installs looks for anything newer on start.
@@ -88,7 +90,6 @@ export const notices = {
   notConfirmed: "Zeke could not confirm the update. Check your connection and try again.",
   withdrawn: "That update is no longer available. Zeke will look for a newer one.",
   changed: "Zeke could not install the update. Zeke is downloading it again.",
-  changedLater: "Zeke could not install the update. Zeke will download it again later.",
   newer: (version: string) =>
     `A newer version, Zeke ${version}, is available. Zeke is downloading it.`,
   replaced: (version: string) =>
@@ -142,7 +143,8 @@ interface InHand {
  *   whether it still announces the update in hand.
  * - `restarting`: asking the feed the same before an install, reading the
  *   archive through again, then handed to Squirrel.Mac.
- * - `stopped`: an install failed; nothing more this run.
+ * - `stopped`: an install failed, or the archive changed after it was
+ *   checked and could not be deleted; nothing more this run.
  */
 type Progress =
   | { readonly status: "idle" | "stopped" }
@@ -440,13 +442,16 @@ const makeUpdates = Effect.gen(function* () {
           if (!(yield* isUnchanged(inHand))) {
             // Squirrel.Mac was handed nothing, so the feed's archive is
             // downloaded again (the check just made is the one to follow).
-            // A file that could not be deleted waits for the next periodic
-            // check instead: electron-updater would hand it straight back.
+            // A file that could not be deleted stops updating for this run:
+            // electron-updater hands a file it downloaded this run straight
+            // back while it exists, without reading it, so no download could
+            // replace it until Zeke starts again (and then it checks the
+            // file's SHA-512 before reusing it).
             const deleted = yield* updater.discard(inHand.file);
             yield* Effect.logWarning("The update in hand changed after it was checked.");
             if (!deleted) {
-              yield* setProgress({ status: "idle" }, notices.changedLater);
-              return yield* Deferred.succeed(notRestarted, notices.changedLater);
+              yield* setProgress({ status: "stopped" }, notices.installFailed);
+              return yield* Deferred.succeed(notRestarted, notices.installFailed);
             }
             yield* Deferred.succeed(notRestarted, notices.changed);
             return yield* getVersion(inHand.announcement, notices.changed);

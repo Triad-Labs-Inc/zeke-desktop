@@ -4,6 +4,7 @@ import {
   type MacChip,
   type MacFile,
   type MacFileKind,
+  macFileKinds,
   macFileOf,
   macUpdateFeedUrl,
   macVersionFileOf,
@@ -27,21 +28,27 @@ import semver from "semver";
  *    electron-updater fetches from the feed address; its session refuses
  *    every request but the feed's, an update archive's and a withdrawal
  *    marker's there (`isFeedRequest`), redirects included. Every file must
- *    also state its size, at most `maxArchiveSize`. While an archive
- *    downloads, every response but an announced archive's declaring a
- *    length within its announced size is cancelled
- *    (`archiveResponseLimit`), and the download stops once it has received
- *    more than that size: an announcement cannot fill the disk.
+ *    also state its size, at most `maxArchiveSize`. Every response that
+ *    session receives must declare, unencoded, a length within the most
+ *    its requested file may hold, or be cancelled (`responseLimit`): the
+ *    catalogue's `maxBytes` for the feed and a marker, and, only while an
+ *    archive downloads, the size announced for that archive. The download
+ *    also stops once it has received more than that size: neither the
+ *    feed nor an announcement can fill the memory or the disk.
  * 3. After the download (whose SHA-512 electron-updater checked against
  *    the feed), the archive must be the size the feed announced for it,
- *    hold exactly the app, with no two entries that land on the same file
- *    of a case-insensitive disk, its `Info.plist` must name the announced
- *    version and our bundle id, and its main executable must be built for
- *    a chip this run can start. Without the second part, `unzip` could show
- *    us one `Info.plist` while Squirrel.Mac's `ditto` extracted another over
- *    it. Without the last, a genuine arm64 archive published under the x64
- *    name (electron-updater chooses by the name alone) would leave an Intel
- *    Mac with an app that cannot start.
+ *    declare at most `maxArchiveEntries` entries and `maxExpandedSize`
+ *    bytes once extracted (`expandsWithinLimits`, which says what those
+ *    declared sizes are worth), and hold exactly the app, with no two
+ *    entries that land on the same file of a case-insensitive disk; its
+ *    `Info.plist` must name the announced version and our bundle id, and
+ *    its main executable must be built for a chip this run can start.
+ *    Without the limits, an archive within `maxArchiveSize` could fill the
+ *    disk when Squirrel.Mac extracts it. Without the case-insensitive
+ *    check, `unzip` could show us one `Info.plist` while Squirrel.Mac's
+ *    `ditto` extracted another over it. Without the chip, a genuine arm64
+ *    archive published under the x64 name (electron-updater chooses by the
+ *    name alone) would leave an Intel Mac with an app that cannot start.
  *    `isAnnouncedArchive` is the whole rule.
  * 4. Before installing, the feed must still announce the same archive: the
  *    same version, and the downloaded file under the same name with the
@@ -231,46 +238,84 @@ const soleFileNamed = (announcement: Announcement, fileName: string): AnnouncedF
   return others.length === 0 ? named : undefined;
 };
 
-/**
- * The length a response declares in its `Content-Length` header, read from
- * Electron's response headers (any case); `undefined` when there is none,
- * or it is not one plain byte count.
- */
-const declaredLength = (
-  headers: Readonly<Record<string, ReadonlyArray<string>>>,
-): number | undefined => {
-  const [value, ...others] = Object.entries(headers).flatMap(([name, values]) =>
-    name.toLowerCase() === "content-length" ? values : [],
+/** Response headers, as Electron reports them: any case, each with its values. */
+type ResponseHeaders = Readonly<Record<string, ReadonlyArray<string>>>;
+
+/** Every value of the header `name` (lower-case) in `headers`. */
+const headerValues = (headers: ResponseHeaders, name: string): ReadonlyArray<string> =>
+  Object.entries(headers).flatMap(([header, values]) =>
+    header.toLowerCase() === name ? values : [],
   );
+
+/**
+ * The length a response declares in its `Content-Length` header;
+ * `undefined` when there is none, or it is not one plain byte count.
+ */
+const declaredLength = (headers: ResponseHeaders): number | undefined => {
+  const [value, ...others] = headerValues(headers, "content-length");
   return value !== undefined && others.length === 0 && /^\d+$/.test(value)
     ? Number(value)
     : undefined;
 };
 
 /**
- * Rule 2, while an archive of `announcement` downloads: the most a
- * response to `requestUrl`, whose headers are `headers`, may bring. It is
- * the size announced for the file it brings, when that is a file the
- * announcement names and the response declares a length within that size;
- * `undefined` for any other response, which is cancelled. No request for
- * the feed or a marker runs while an archive downloads (`Updates.ts` runs
- * one step at a time), so any other response is a stray. electron-updater
- * reports how much it received only against a declared length
- * (`download-progress`), so without one nothing could stop a download that
- * never ends.
+ * Whether a response's body comes as it is stored: no `Content-Encoding`
+ * but `identity`. Chromium would decode a compressed body, whose declared
+ * length says nothing of what it expands to.
  */
-export const archiveResponseLimit = (
-  announcement: Announcement,
-  requestUrl: string,
-  headers: Readonly<Record<string, ReadonlyArray<string>>>,
+const isUnencoded = (headers: ResponseHeaders): boolean =>
+  headerValues(headers, "content-encoding").every(
+    (value) => value.trim().toLowerCase() === "identity",
+  );
+
+/** A response electron-updater's session received, before its body. */
+export interface ResponseHead {
+  readonly url: string;
+  /** The request's method. */
+  readonly method: string;
+  readonly statusCode: number;
+  readonly headers: ResponseHeaders;
+}
+
+/**
+ * Whether a response carries no body, whatever its headers say: the answer
+ * to a `HEAD` (the withdrawal marker's request), a 204 or a 304.
+ */
+const isBodiless = ({ method, statusCode }: ResponseHead): boolean =>
+  method === "HEAD" || statusCode === 204 || statusCode === 304;
+
+/**
+ * Rule 2: the most bytes a response of electron-updater's session may
+ * bring, given what it requested and the announcement of the archive
+ * `downloading`, if one downloads; `undefined` when the response is
+ * cancelled. The most is the size announced for the archive, while it
+ * downloads, and otherwise the catalogue's `maxBytes` for the kind of file
+ * requested, which no archive has. So while an archive downloads every
+ * other response is cancelled (`Updates.ts` runs one step at a time, so it
+ * is a stray), and an archive outside a download is too. A response with a
+ * body must also declare its length, within that most, and come unencoded:
+ * electron-updater reads the feed whole into memory before anything checks
+ * it, and reports how much of an archive it received only against a
+ * declared length (`download-progress`), so without one nothing could stop
+ * a download that never ends.
+ */
+export const responseLimit = (
+  response: ResponseHead,
+  downloading: Announcement | undefined,
 ): number | undefined => {
-  const requested = requestedFileOf(requestUrl);
-  const announcedSize =
-    requested === undefined ? undefined : soleFileNamed(announcement, requested.name)?.size;
-  const length = declaredLength(headers);
-  return announcedSize !== undefined && length !== undefined && length <= announcedSize
-    ? announcedSize
-    : undefined;
+  const requested = requestedFileOf(response.url);
+  if (requested === undefined) {
+    return undefined;
+  }
+  const most =
+    downloading === undefined
+      ? macFileKinds[requested.kind].maxBytes
+      : soleFileNamed(downloading, requested.name)?.size;
+  if (most === undefined || isBodiless(response)) {
+    return most;
+  }
+  const length = declaredLength(response.headers);
+  return length !== undefined && length <= most && isUnencoded(response.headers) ? most : undefined;
 };
 
 /**
@@ -341,8 +386,72 @@ const unusualCharacter = /[\\\p{Cc}]/u;
 const nameOnDisk = (entry: string) =>
   entry.replace(/\/$/, "").toUpperCase().toLowerCase().normalize("NFD");
 
+/** An archive entry, as its listing (`readArchiveListing`) gives it. */
+export interface ArchiveEntry {
+  /** As stored, a folder's ending with `/`. */
+  readonly name: string;
+  /** The size the archive declares for it once extracted, in bytes. */
+  readonly size: number;
+}
+
 /**
- * Whether an archive's entries, as `unzip -Z1` lists them, hold exactly
+ * One entry's line in `unzip -Z -s -T`: permissions, zip version, host
+ * system, size once extracted, type, method and `yyyymmdd.hhmmss`, each
+ * without a space, then one space and the whole rest of the line as the
+ * name, spaces included (unzip writes a control character in it as `^X`).
+ */
+const listingEntryLine = /^\S+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\d{6,8}\.\d{6} (.+)$/;
+
+/** The header line of the same listing, which states how many entries the archive holds. */
+const listingHeaderLine = /^Zip file size: \d+ bytes, number of entries: (\d+)$/;
+
+/**
+ * The entries of an archive's `unzip -Z -s -T` listing; `undefined` unless
+ * it holds exactly as many entry lines as its header states, so that no
+ * entry goes unread (the other lines, the archive's path and the totals,
+ * match neither form).
+ */
+export const readArchiveListing = (listing: string): ReadonlyArray<ArchiveEntry> | undefined => {
+  const lines = listing.split("\n");
+  const entries = lines.flatMap((line) => {
+    const [, size = "", name = ""] = listingEntryLine.exec(line) ?? [];
+    return name === "" ? [] : [{ name, size: Number(size) }];
+  });
+  const stated = lines.flatMap((line) => {
+    const [, count] = listingHeaderLine.exec(line) ?? [];
+    return count === undefined ? [] : [Number(count)];
+  });
+  return stated.length === 1 && stated[0] === entries.length ? entries : undefined;
+};
+
+/**
+ * The most entries an archive may hold. Today's archives hold 601; this
+ * leaves room for years of growth.
+ */
+export const maxArchiveEntries = 20_000;
+
+/**
+ * The most bytes an archive may take once extracted. Today's take 272 MB
+ * (arm64: 272,149,887 bytes) and 279 MB (x64: 279,482,929 bytes); this
+ * leaves room for years of growth.
+ */
+export const maxExpandedSize = 4 * 1024 ** 3;
+
+/**
+ * Whether an archive's entries stay within `maxArchiveEntries` and, all
+ * together, `maxExpandedSize`: Squirrel.Mac extracts the archive (with
+ * `ditto`) before it checks the signature, so an archive within
+ * `maxArchiveSize` could otherwise fill the disk at Restart. The sizes are
+ * the ones the archive declares for its entries (its central directory),
+ * not measured: an archive whose declared sizes lie passes this, and only
+ * what Squirrel.Mac's extraction does then limits it.
+ */
+export const expandsWithinLimits = (entries: ReadonlyArray<ArchiveEntry>): boolean =>
+  entries.length <= maxArchiveEntries &&
+  entries.reduce((total, entry) => total + entry.size, 0) <= maxExpandedSize;
+
+/**
+ * Whether an archive's entries, by name, hold exactly
  * the app: every entry inside the one top-level `<appName>.app/` folder,
  * none climbing out of it or holding a backslash or a control character,
  * no two landing on the same file of a case-insensitive disk (whatever
@@ -435,8 +544,8 @@ export const machOChip = (executable: Uint8Array): MacChip | undefined => {
 
 /** What a downloaded archive holds, as `unzip` reads it (`updateArchive.ts`). */
 export interface ArchiveContents {
-  /** Every entry's name, folders ending with `/`. */
-  readonly entries: ReadonlyArray<string>;
+  /** Every entry, with the size it declares. */
+  readonly entries: ReadonlyArray<ArchiveEntry>;
   /** The text of the app's `Info.plist` (`infoPlistEntry`). */
   readonly infoPlist: string;
   /** The app's main executable (`executableEntry`). */
@@ -473,7 +582,11 @@ export const isAnnouncedArchive = (
   const chip = machOChip(archive.contents.executable);
   return (
     hasAnnouncedSize(announcement, archive.fileName, archive.size) &&
-    holdsOnlyTheApp(archive.contents.entries, app.appName) &&
+    expandsWithinLimits(archive.contents.entries) &&
+    holdsOnlyTheApp(
+      archive.contents.entries.map((entry) => entry.name),
+      app.appName,
+    ) &&
     isAnnouncedApp(archive.contents.infoPlist, announcement.version, app.appId) &&
     app.startableChips.some((startable) => startable === chip)
   );

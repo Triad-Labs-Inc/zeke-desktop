@@ -7,9 +7,13 @@
 #   version is the one to go back to.
 # - `mark` writes the permanent withdrawal marker of one version and leaves
 #   the feed as it is: for a release you stopped on purpose after its
-#   files were uploaded, so no app can ever be offered it. It refuses the
-#   version the feed names now (go back from that one instead) and a
-#   version the bucket holds no file of.
+#   files were uploaded, so no app can ever be offered it, and for an
+#   emergency, any version the feed names that must stop at once (such as
+#   a stopped build someone with the upload token announced). Installed
+#   apps refuse a marked version whatever the feed says. It refuses only a
+#   version the bucket holds no file of. When the feed names the marked
+#   version, the run warns that the feed must still be repaired with
+#   `go-back` or a new release.
 #
 # What `go-back` does and does not do:
 #
@@ -37,7 +41,8 @@ on:
         description: >-
           go-back offers an earlier version again in place of the newest.
           mark marks one version withdrawn without touching the feed: for a
-          release stopped on purpose after its files were uploaded.
+          release stopped on purpose after its files were uploaded, or a
+          version the feed names that must stop at once.
         type: choice
         options:
           - go-back
@@ -47,7 +52,7 @@ on:
         description: >-
           For go-back: the earlier published version to offer again, such
           as 1.2.0, lower than the version published now. For mark: the
-          version to mark, which must not be the version published now.
+          version to mark, which the bucket holds files of.
         type: string
         required: true
 

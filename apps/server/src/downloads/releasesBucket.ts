@@ -105,11 +105,20 @@ const downloadsFromBucket = (bucket: Cloudflare.R2.ReadBucketClient) =>
             return Effect.succeedSome({ ...storedFileOf(object), body: object.readable });
           }),
         ),
-      readText: (key) =>
+      readText: (key, maxBytes) =>
         answerFailure(bucket.get(key)).pipe(
-          Effect.flatMap((object) =>
-            object === null ? Effect.succeedNone : answerFailure(object.text()).pipe(Effect.asSome),
-          ),
+          Effect.flatMap((object) => {
+            if (object === null) {
+              return Effect.succeedNone;
+            }
+            // The size comes with the object, before its body is read.
+            if (object.size > maxBytes) {
+              return Effect.logWarning("A releases bucket file is larger than allowed.").pipe(
+                Effect.andThen(Effect.fail(downloadsUnavailable)),
+              );
+            }
+            return answerFailure(object.text()).pipe(Effect.asSome);
+          }),
         ),
     }),
   );

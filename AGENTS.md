@@ -1317,8 +1317,10 @@ The traps:
   offering the previous version, a re-run of an old run from moving the
   feed back, a withdrawal from offering a release that never went live,
   and a version whose run stopped halfway marked withdrawn once a later
-  release is out (a run stopped on purpose is marked at once, with the
-  Withdraw release workflow's `mark`). Installed apps obey the withdrawal markers, not the
+  release is out while a feed is live (with no feed published a release
+  marks nothing; a run stopped on purpose is marked at once, with the
+  Withdraw release workflow's `mark`, which never reads the feed, so it
+  also stops a version the feed names). Installed apps obey the withdrawal markers, not the
   feed, since the feed is written with the same token as the files
   (`macReleaseFiles.withdrawnMarker`).
 - The Release workflow runs only on a `v*` tag, and its secrets live only

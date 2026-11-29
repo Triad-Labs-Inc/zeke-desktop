@@ -497,7 +497,8 @@ export const withdrawalMarkers = (
  * ({@link checkHigherThanBucket}), and an app takes only a version higher
  * than its own, so no app that runs this release or a later one can ever
  * be offered them. A version whose release a maintainer stopped on
- * purpose is marked at once instead ({@link markerOfOneVersion}).
+ * purpose is marked at once instead ({@link markerOfOneVersion}); with no
+ * feed published, that is the only way it is marked.
  */
 export const leaptOverMarkers = (
   version: string,
@@ -518,15 +519,16 @@ export const leaptOverMarkers = (
  * The marker that withdraws version `version` on its own, without
  * touching the feed: for a release a maintainer stopped on purpose after
  * its files were uploaded, which would otherwise wait unmarked until a
- * later release leaps over it ({@link leaptOverMarkers}). Refuses a
- * version the bucket holds no file of, and the version `live` names
- * (`undefined` when no feed is published): installed apps are offered
- * that one now, and only a withdrawal, which marks it and puts an earlier
- * feed back, may take it away. Empty when the version is marked already.
+ * later release leaps over it ({@link leaptOverMarkers}), and for an
+ * emergency, a version the feed names that must stop at once (someone
+ * with the upload token announced a stopped build). It never reads the
+ * feed, which that same token can rewrite: installed apps ask for the
+ * marker before every download and at Restart, so they refuse the version
+ * whatever the feed says. Refuses a version the bucket holds no file of.
+ * Empty when the version is marked already.
  */
 export const markerOfOneVersion = (
   version: string,
-  live: UpdateFeed | undefined,
   bucket: BucketVersions,
   markerFile: string,
 ): ReadonlyArray<Upload> => {
@@ -536,13 +538,23 @@ export const markerOfOneVersion = (
       `The releases bucket holds no file of version ${version}, so there is nothing to mark.`,
     );
   }
-  if (live?.version === version) {
-    throw new ReleaseRefused(
-      `Version ${version} is the version the public feed names now. Go back from it with the go-back action instead, which marks it and offers an earlier version again.`,
-    );
-  }
   return markerUploads([version], () => true, bucket, markerFile);
 };
+
+/**
+ * What to tell the person who marked version `version` when `live`, the
+ * feed the public address serves (`undefined` when none is), names it:
+ * installed apps refuse it once it is marked, but the feed keeps naming
+ * it until a go-back or a new release repairs it. `undefined` when the feed names
+ * another version or none.
+ */
+export const markedLiveNotice = (
+  version: string,
+  live: UpdateFeed | undefined,
+): string | undefined =>
+  live?.version === version
+    ? `The public feed names version ${version}. Once its marker is written, installed apps refuse it, but nobody is offered any update until the feed is repaired: go back to an earlier version with the go-back action, or release a fix.`
+    : undefined;
 
 /**
  * Refuses unless `served`, what `url` served, is the file `listed` names:
