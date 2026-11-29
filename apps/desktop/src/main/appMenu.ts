@@ -41,9 +41,10 @@ const themeChoices: ReadonlyArray<{ readonly choice: ThemeChoice; readonly label
  * Light, Dark), text size and full screen.
  *
  * A plain template, without Electron, so tests can read it; `index.ts`
- * builds and sets the menu, with `checkForUpdates` from the updates, which
- * is `undefined` for a build that does not update itself (one signed ad
- * hoc): it gets no Check for Updates…, `theme` from the appearance, and
+ * builds and sets the menu, with `checkForUpdates`, which opens Settings at
+ * Updates in the window and starts a check there (no dialog answers it),
+ * and is `undefined` for a build that does not update itself (one signed
+ * ad hoc): it gets no Check for Updates…, `theme` from the appearance, and
  * `openSettings`, which tells the window to open Settings. The window also
  * answers ⌘, itself, for a development run's default menu; both open
  * Settings at General, so a press seen by both acts once.

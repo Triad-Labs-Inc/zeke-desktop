@@ -1,4 +1,4 @@
-import { type LucideIcon, SettingsIcon, UsersIcon } from "lucide-react";
+import { CircleArrowUpIcon, type LucideIcon, SettingsIcon, UsersIcon } from "lucide-react";
 
 /** What the list and the page show of one section of Settings. */
 export interface SettingsSectionEntry {
@@ -20,6 +20,7 @@ const settingsSections = {
     icon: UsersIcon,
     description: "The Google accounts signed in to Zeke on this computer.",
   },
+  updates: { label: "Updates", icon: CircleArrowUpIcon },
 } satisfies Record<string, SettingsSectionEntry>;
 
 export type SettingsSection = keyof typeof settingsSections;

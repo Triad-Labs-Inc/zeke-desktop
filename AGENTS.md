@@ -95,9 +95,11 @@ production workflow; see `docs/operations/production-deploy.md`.
 The installed Mac app updates itself. The Release workflow, started by a
 `v<version>` tag, uploads signed and notarised builds to an R2 bucket that
 only the `prod` Worker reads; the Worker serves them, the download page
-and the feed at `/download`. The app's main process checks the feed,
-downloads and checks an update, and installs it only when the person
-restarts. See `docs/operations/releases.md`.
+and the feed at `/download`. The app's main process checks the feed every
+hour, downloads and checks an update (or, with automatic downloads off,
+waits for the person to ask), and installs it only when the person
+restarts. Settings › Updates shows where that is. See
+`docs/operations/releases.md`.
 
 Better Auth answers who a person is. Our own tables answer which workspaces
 they belong to and what they may do there.
@@ -148,8 +150,10 @@ A pnpm workspace run by Turborepo.
   the window's calls; `electronServices.ts`, `nativeTheme` and the menu's
   check marks). `src/main/updates` updates the installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
-  `updater.ts`, what the steps ask of electron-updater;
-  `electronServices.ts`, electron-updater and the dialogs). See "Sign-in in the
+  `updater.ts`, what the steps ask of electron-updater; `updatesFile.ts`,
+  the automatic downloads setting and its file; `updatesIpc.ts`, the
+  window's calls; `electronServices.ts`, electron-updater and the
+  window). See "Sign-in in the
   desktop app", "Workspaces in the desktop app", "Members and invites in
   the desktop app", "Channels in the desktop app", "Messages in the
   desktop app", "Sending offline in the desktop app", "Live delivery in
@@ -174,9 +178,12 @@ A pnpm workspace run by Turborepo.
   window, not a dialog: `lib/useSettings.ts` opens and closes it (its
   rules are there), `lib/settingsSections.ts` lists its sections, and
   `settings-sidebar.tsx`, `settings-page.tsx` and `settings-rows.tsx`
-  draw it. The workspace's sidebar and main column stay mounted,
-  `hidden`, underneath, so code in them that measures layout must cope
-  with a size of 0 (`isLaidOut` in `useListScroll.ts`).
+  draw it; `updates-settings.tsx` is its Updates section, and
+  `restart-to-update.tsx` the one Restart to update (the Updates card,
+  the sidebar's `update-ready.tsx` and the account menu use it). The
+  workspace's sidebar and main column stay mounted, `hidden`,
+  underneath, so code in them that measures layout must cope with a
+  size of 0 (`isLaidOut` in `useListScroll.ts`).
 - `docker-compose.yml`: the local Postgres, on `127.0.0.1:54320`.
 - `apps/server`: the Cloudflare Worker. `src/Server.ts` declares it for the
   Stack; tests call its handlers without Cloudflare. `src/Auth.ts` is the
@@ -337,9 +344,11 @@ ui-sdk.dev) as the behaviour layer underneath.
   (`--online`, `--away`), the six avatar tints (`--avatar-1` to
   `--avatar-6`; `lib/avatarTint.ts` picks one from a person's user id, so
   never pick one any other way), the band behind the message whose
-  thread is open (`--thread-tint`) and the border a step darker than
+  thread is open (`--thread-tint`), the border a step darker than
   `--border` (`--border-strong`: the focused message box, and Send's icon
-  while there is nothing to send).
+  while there is nothing to send) and the logo's clay (`--clay`: the dot
+  that says an update is ready or available, `update-dot.tsx`, and the
+  ready card's icon).
 - **Dark mode is a `.dark` class on `<html>`** that follows the operating
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
@@ -874,7 +883,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   would drop it. The build's own server keeps them in the user-data folder;
   any other origin gets `servers/<hash>` there (`serverAddress.ts`). A run
   with no server sends no token anywhere. `appearance.json`, the theme,
-  holds nothing of an account's, so it sits at the root of the user-data
+  and `updates.json`, whether updates download automatically, hold
+  nothing of an account's, so they sit at the root of the user-data
   folder for every server.
 - Never put `productName` in `apps/desktop/package.json`: it names the
   data folder and Keychain item, so a development run would share the
@@ -1390,8 +1400,21 @@ The traps:
   later install, so a failed install stops updating until Zeke is opened
   again (`stopped` in `Updates.ts`).
 - `updates/electronServices.ts` is the only file that imports
-  `electron-updater`. The window gets the `UpdatesView` and one action,
-  `installUpdate`, with no argument: no address, path or file crosses IPC.
+  `electron-updater`. The window gets the `UpdatesView` (only numbers,
+  booleans, versions, literals and the notice's fixed sentences; the
+  window owns every other word) and four actions:
+  `checkForUpdates`, `downloadUpdate` and `installUpdate` with no
+  argument, `setAutomaticDownloads` with one boolean, decoded first. No
+  address, path, file name or key crosses IPC.
+- Only the timing changes with the setting, never the checks: a download
+  the person asks for (or turning automatic downloads on) runs a whole
+  check again with the download forced for that flow, so the feed and the
+  withdrawal marker are asked afresh. A check the person asks for starts
+  only where a periodic one could (`idle`, `available`) or from `ready`,
+  never beside another flow. The Mac menu's Check for Updates… opens
+  Settings › Updates and starts that check; no dialog answers it. It and
+  the account menu's Check for updates… exist only in a copy that
+  updates itself.
 - Never log what the updater or R2 says (addresses, keys): only fixed
   sentences.
 - The bucket's lock refuses to replace a published file, so a version
@@ -1468,10 +1491,11 @@ built window under its Content Security Policy, in Chromium, in light and
 dark and from the keyboard. A maintainer saw the layout, the dark theme and the
 fonts in the real Electron window on macOS the same day; the dialog and
 tooltip there are still for a maintainer to confirm, and so are the radio
-group, the select, the alert dialog, the checkbox, the avatar and the
-dropdown menu and the separator (`components/ui/radio-group.tsx`,
-`select.tsx`, `alert-dialog.tsx`, `checkbox.tsx`, `avatar.tsx`,
-`dropdown-menu.tsx`, `separator.tsx`), which have run only in jsdom tests.
+group, the select, the alert dialog, the checkbox, the avatar, the
+dropdown menu, the separator, the switch and the progress bar
+(`components/ui/radio-group.tsx`, `select.tsx`, `alert-dialog.tsx`,
+`checkbox.tsx`, `avatar.tsx`, `dropdown-menu.tsx`, `separator.tsx`,
+`switch.tsx`, `progress.tsx`), which have run only in jsdom tests.
 
 Sign-in from the desktop app through the browser and two accounts signed in
 at once were proven on macOS on 2026-11-26 with throwaway code. A real Google
@@ -1556,7 +1580,13 @@ workflows, the upload to R2, the bucket and its lock, and the download
 routes on Cloudflare (the binding, streaming a 150 MB file through the
 Worker). The update rules, `Updates`, the release rules and the download
 routes have run in tests with fakes; the "Update ready" screen only in
-jsdom.
+jsdom. So have Settings › Updates and updating on demand (`checkNow`,
+`downloadAvailable`, the automatic downloads setting and `updates.json`,
+the download's progress, the clay dots and the account menu's row): the
+real flow (a check, a download with its progress, the restart) can be
+confirmed only with the next real release. The section's look in each
+state was seen in the development app's real window on 2026-11-29, in
+light and dark, with views sent to the window from a debugger.
 One update was rehearsed on a Mac on 2026-11-29 with two builds signed
 with a throwaway self-signed certificate and a feed served from the same
 Mac: the installed 0.1.0 found, downloaded and installed 0.1.1 in place

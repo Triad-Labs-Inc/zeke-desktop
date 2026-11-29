@@ -28,6 +28,12 @@ export interface ArchiveDigest {
   readonly size: number;
 }
 
+/** How far a download has come: the bytes received so far, of `total`. */
+export interface DownloadProgress {
+  readonly received: number;
+  readonly total: number;
+}
+
 /** electron-updater and the archive tools, behind the calls `Updates` makes. */
 export class Updater extends Context.Service<
   Updater,
@@ -54,9 +60,15 @@ export class Updater extends Context.Service<
      * when the archive's response does not declare a length within the size
      * announced for it, or sends more than that size. Interrupting it
      * stops the transfer, deletes an archive that finished meanwhile, and
-     * returns once electron-updater has let go of it.
+     * returns once electron-updater has let go of it. `onProgress` hears
+     * how far it has come, as often as electron-updater says (about once a
+     * second), from electron-updater's event, so it must be synchronous;
+     * it only reports, and decides nothing.
      */
-    download(announcement: Announcement): Effect.Effect<DownloadedArchive, UpdaterFailed>;
+    download(
+      announcement: Announcement,
+      onProgress: (progress: DownloadProgress) => Effect.Effect<void>,
+    ): Effect.Effect<DownloadedArchive, UpdaterFailed>;
     /** Lists a downloaded archive and reads its app's `Info.plist` and main executable. */
     readArchive(file: string): Effect.Effect<ArchiveContents, UpdaterFailed>;
     /** Reads a downloaded archive through, a part at a time, and measures it. */

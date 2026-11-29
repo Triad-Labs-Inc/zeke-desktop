@@ -43,7 +43,7 @@ import { Channels } from "./channels/Channels.ts";
 import { type ChannelsIpcHandlers, makeChannelsIpcHandlers } from "./channels/channelsIpc.ts";
 import { electronChannelsListener } from "./channels/electronServices.ts";
 import { isAppSender } from "./appPage.ts";
-import { ipcSenderOf, sendToAppWindow, sendToAppWindows } from "./appWindows.ts";
+import { ipcSenderOf, sendToAppWindow, sendToAppWindows, showAppWindows } from "./appWindows.ts";
 import { makeHealthReport } from "./healthReport.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
 import { Join } from "./invites/Join.ts";
@@ -127,6 +127,17 @@ const createWindow = Effect.sync(() => {
  */
 const openSettingsFromMenu = () => {
   Effect.runSync(sendToAppWindows(appPageUrl(), IpcChannel.openSettings, "general"));
+};
+
+/**
+ * The menu's Check for Updates…: brings the window to the front, opens
+ * Settings at Updates, where the check shows how it goes, and starts it
+ * (`checkNow`). The check starts even with no window open.
+ */
+const checkForUpdatesFromMenu = (checkNow: () => void) => () => {
+  Effect.runSync(showAppWindows(appPageUrl()));
+  Effect.runSync(sendToAppWindows(appPageUrl(), IpcChannel.openSettings, "updates"));
+  checkNow();
 };
 
 /** Starts the runner, the utility process that will run agent tasks. */
@@ -267,7 +278,12 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(joinChannels, joinHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
-    const updates = yield* startUpdates(build, appPageUrl());
+    // Its setting, like the theme below, belongs to the computer.
+    const updates = yield* startUpdates(
+      build,
+      appPageUrl(),
+      path.join(app.getPath("userData"), "updates.json"),
+    );
     // Ready at once, unlike the handlers above, which wait for the accounts.
     answerWindowCalls(updatesChannels, Promise.resolve(updates.handlers));
 
@@ -283,7 +299,11 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     if (build === "installed" && process.platform === "darwin") {
       Menu.setApplicationMenu(
         Menu.buildFromTemplate(
-          installedAppMenu(updates.checkFromMenu, appearance.menu, openSettingsFromMenu),
+          installedAppMenu(
+            updates.checkNow === undefined ? undefined : checkForUpdatesFromMenu(updates.checkNow),
+            appearance.menu,
+            openSettingsFromMenu,
+          ),
         ),
       );
     }

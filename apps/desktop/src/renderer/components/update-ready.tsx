@@ -1,27 +1,15 @@
-import { useId, useState } from "react";
+import { useId } from "react";
 import type { UpdatesController } from "../lib/useUpdates.ts";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "./ui/alert-dialog.tsx";
-import { Button } from "./ui/button.tsx";
+import { RestartToUpdateButton } from "./restart-to-update.tsx";
 
 /**
  * "Update ready" and Restart to update, at the foot of the sidebar on every
  * page, while the main process has a newer version downloaded and checked.
  * Nothing restarts until the person asks; they can ignore it for as long as
- * they like. Restarting keeps every message sent or waiting to send (the
- * send queue is on disk), but not text typed into a box and not sent,
- * which lives only in the window: with any such text the button asks first
- * (`hasDrafts`). Why a restart did not happen shows as a quiet line: in the
- * card when the update is still ready, in its place otherwise.
+ * they like. The button asks first when text typed and not sent would be
+ * lost (`RestartToUpdateButton`). Why a restart did not happen shows as a
+ * quiet line: in the card when the update is still ready, in its place
+ * otherwise.
  */
 export function UpdateReady({
   updates,
@@ -31,19 +19,7 @@ export function UpdateReady({
   hasDrafts: () => boolean;
 }) {
   const headingId = useId();
-  const [asking, setAsking] = useState(false);
   const { view, notice } = updates;
-  const restart = () => updates.act(() => window.zeke.installUpdate());
-
-  const changeOpen = (next: boolean) => {
-    if (!next) {
-      setAsking(false);
-    } else if (hasDrafts()) {
-      setAsking(true);
-    } else {
-      void restart();
-    }
-  };
 
   if (view?.status !== "ready" && view?.status !== "restarting") {
     return notice === null ? null : (
@@ -75,23 +51,7 @@ export function UpdateReady({
           Restarting…
         </p>
       ) : (
-        <AlertDialog open={asking} onOpenChange={changeOpen}>
-          <AlertDialogTrigger render={<Button className="w-full" />}>
-            Restart to update
-          </AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Restart to update?</AlertDialogTitle>
-              <AlertDialogDescription>
-                Text you have typed but not sent will be lost.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Not now</AlertDialogCancel>
-              <AlertDialogAction action={restart}>Restart</AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        <RestartToUpdateButton updates={updates} hasDrafts={hasDrafts} className="w-full" />
       )}
     </section>
   );

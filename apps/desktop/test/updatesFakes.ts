@@ -5,24 +5,52 @@ import { TestClock } from "effect/testing";
 import { isDeepStrictEqual } from "node:util";
 import plist from "plist";
 import { appId } from "../src/main/appIdentity.ts";
+import { SelectionFileFailed } from "../src/main/workspaces/SelectionFile.ts";
 import {
   type ArchiveDigest,
   type DownloadedArchive,
+  type DownloadProgress,
   Updater,
   UpdaterFailed,
 } from "../src/main/updates/updater.ts";
 import type { Announcement, ArchiveContents, Withdrawal } from "../src/main/updates/updateRules.ts";
 import {
-  type CheckAnswer,
   checkInterval,
   firstCheckDelay,
-  UpdatePrompt,
+  type ThisBuild,
   Updates,
   UpdatesListener,
 } from "../src/main/updates/Updates.ts";
+import { UpdatesFile } from "../src/main/updates/updatesFile.ts";
 
 /** The version the fake app runs. */
 export const runningVersion = "0.1.0";
+
+/** The build the fake app is: Apple silicon. */
+export const testBuild: ThisBuild = { platform: "mac", chip: "arm64" };
+
+/** The view of a run that has done nothing yet; tests spread their changes over it. */
+export const startView: UpdatesView = {
+  _tag: "UpdatesView",
+  status: "idle",
+  runningVersion,
+  platform: "mac",
+  chip: "arm64",
+  newVersion: null,
+  notice: null,
+  problem: null,
+  lastCheckedAt: null,
+  download: null,
+  automaticDownloads: true,
+};
+
+/** What a view says about where updating is, without the clock, the bytes or the setting. */
+export const summaryOf = ({ status, newVersion, notice, problem }: UpdatesView) => ({
+  status,
+  newVersion,
+  notice,
+  problem,
+});
 
 /** The first bytes of the real main executables of the built app, per chip (`unzip -p … | xxd`). */
 export const machOHeaders = {
@@ -106,8 +134,14 @@ export interface FakeUpdater {
   listenerDies: boolean;
   /** Squirrel.Mac taking the update: by default the app quits, so it never returns. */
   install: Effect.Effect<never, UpdaterFailed>;
-  /** Whether the person chooses Restart to update in the menu's message box. */
-  restartFromPrompt: boolean;
+  /** The text of `updates.json`, or `undefined` for no file. */
+  settingsFile: string | undefined;
+  /** Whether reading `updates.json` fails, as an unreadable file does. */
+  settingsFileReadFails: boolean;
+  /** What was written to `updates.json`, in order. */
+  settingsWrites: Array<string>;
+  /** Tells `Updates` how far the latest download has come, as electron-updater would. */
+  reportProgress: (progress: DownloadProgress) => Effect.Effect<void>;
   checks: number;
   /** The versions whose withdrawal marker was asked about, in order. */
   withdrawalsAsked: Array<string>;
@@ -117,15 +151,12 @@ export interface FakeUpdater {
   discarded: Array<string>;
   installs: number;
   views: Array<UpdatesView>;
-  answers: Array<CheckAnswer>;
-  /** What the menu said about a restart that did not happen. */
-  told: Array<string>;
 }
 
 /**
- * A stand-in for electron-updater, the window and the menu's message boxes.
- * Each call answers with the effect set in `fake`, and counts itself; the
- * views sent and the answers shown are recorded.
+ * A stand-in for electron-updater, the window and `updates.json`. Each
+ * call answers with the effect set in `fake`, and counts itself; the views
+ * sent and the file's writes are recorded.
  */
 export const makeFakeUpdater = () => {
   const fake: FakeUpdater = {
@@ -139,7 +170,10 @@ export const makeFakeUpdater = () => {
     kept: undefined,
     listenerDies: false,
     install: Effect.never,
-    restartFromPrompt: false,
+    settingsFile: undefined,
+    settingsFileReadFails: false,
+    settingsWrites: [],
+    reportProgress: () => Effect.void,
     checks: 0,
     withdrawalsAsked: [],
     downloads: 0,
@@ -148,8 +182,6 @@ export const makeFakeUpdater = () => {
     discarded: [],
     installs: 0,
     views: [],
-    answers: [],
-    told: [],
   };
 
   const layer = Layer.mergeAll(
@@ -169,8 +201,9 @@ export const makeFakeUpdater = () => {
             fake.withdrawalsAsked.push(version);
             return fake.withdrawal;
           }),
-        download: (announcement) =>
+        download: (announcement, onProgress) =>
           Effect.suspend(() => {
+            fake.reportProgress = onProgress;
             const { kept } = fake;
             if (kept !== undefined && isDeepStrictEqual(kept.announcement, announcement)) {
               return Effect.succeed(kept.archive);
@@ -218,19 +251,23 @@ export const makeFakeUpdater = () => {
       }),
     ),
     Layer.succeed(
-      UpdatePrompt,
-      UpdatePrompt.of({
-        answerCheck: (answer) =>
+      UpdatesFile,
+      UpdatesFile.of({
+        read: Effect.suspend(() =>
+          fake.settingsFileReadFails
+            ? Effect.fail(new SelectionFileFailed({ operation: "read" }))
+            : Effect.succeed(fake.settingsFile),
+        ),
+        write: (contents) =>
           Effect.sync(() => {
-            fake.answers.push(answer);
-            return fake.restartFromPrompt;
+            fake.settingsWrites.push(contents);
+            fake.settingsFile = contents;
           }),
-        tellNotRestarted: (notice) => Effect.sync(() => void fake.told.push(notice)),
       }),
     ),
   );
 
-  return { fake, layer: Updates.layer.pipe(Layer.provide(layer)) };
+  return { fake, layer: Updates.layer(testBuild).pipe(Layer.provide(layer)) };
 };
 
 /** A failure of any updater step. */
@@ -260,3 +297,6 @@ export const passFirstCheck = TestClock.adjust(firstCheckDelay).pipe(Effect.andT
 
 /** Moves the clock to the next periodic check, and lets it run. */
 export const passInterval = TestClock.adjust(checkInterval).pipe(Effect.andThen(settle));
+
+/** The text of `updates.json` with automatic downloads off. */
+export const automaticDownloadsOff = JSON.stringify({ version: 1, automaticDownloads: false });

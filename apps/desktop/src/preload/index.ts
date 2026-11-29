@@ -205,6 +205,9 @@ const api: ZekeApi = {
     };
   },
   getUpdates: () => ipcRenderer.invoke(IpcChannel.getUpdates),
+  checkForUpdates: () => ipcRenderer.invoke(IpcChannel.checkForUpdates),
+  downloadUpdate: () => ipcRenderer.invoke(IpcChannel.downloadUpdate),
+  setAutomaticDownloads: (on) => ipcRenderer.invoke(IpcChannel.setAutomaticDownloads, { on }),
   installUpdate: () => ipcRenderer.invoke(IpcChannel.installUpdate),
   onUpdatesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: UpdatesViewEncoded) => listener(view);

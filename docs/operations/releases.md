@@ -557,9 +557,10 @@ repositories pay nothing for standard runners.
 
 4. **Update an older copy.** On a Mac with an older **released** Zeke
    (a local build cannot update, see `packaged-app.md`), signed in: **Zeke**
-   menu > **Check for Updates…**. It answers "A new version is on its way",
-   and once downloaded, **Update ready** appears at the foot of the
-   sidebar. Click **Restart to update** (if a text box holds unsent text,
+   menu > **Check for Updates…**. Settings opens at **Updates**, which
+   shows the check, then the download with its progress, and once
+   downloaded, **Zeke X is ready** (and **Update ready** at the foot of the
+   sidebar). Click **Restart to update** (if a text box holds unsent text,
    confirm with **Restart**). Zeke quits and opens again. **Zeke** > **About
    Zeke** shows the new version, the accounts are still signed in, and no
    Keychain prompt appeared.
@@ -612,7 +613,8 @@ What it does, and does not do:
 - Apps on a version older than the withdrawn one stop being offered it,
   and the download page offers the earlier version again. An app that
   already downloaded it drops it when the person clicks **Restart to
-  update** or chooses **Check for Updates…**, since the feed no longer
+  update** or checks for updates (**Check now** in Settings › Updates,
+  or **Check for Updates…**), since the feed no longer
   announces it.
 - Apps that already installed the withdrawn version stay on it: an app
   never installs an older version. They move on only when a higher

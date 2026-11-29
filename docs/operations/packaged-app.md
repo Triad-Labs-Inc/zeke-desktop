@@ -215,9 +215,16 @@ and `scripts/packaged-app-check.ts` checks each one in the binary.
 An installed release updates itself on macOS (`apps/desktop/src/main/updates`).
 A development run and a local build never do.
 
-- **When it checks**: about 10 seconds after start, then every 4 hours,
-  and when the person chooses **Zeke** > **Check for Updates…**, which
-  always answers in a dialog.
+- **When it checks**: about 10 seconds after start, then every hour, and
+  when the person asks: **Check now** in Settings › Updates, **Check for
+  updates…** in the account menu, or **Zeke** > **Check for Updates…**,
+  which opens Settings › Updates, where the check shows how it goes.
+- **What it downloads by itself**: a version a check finds, at once,
+  while **Download updates automatically** is on (the default, remembered
+  in `updates.json` at the root of the user-data folder). With it off,
+  Settings says the version is available and downloads it only when the
+  person clicks **Download**, after asking the feed and the withdrawal
+  marker again.
 - **What a check sends**: a request for
   `https://work.zeke.so/download/mac/latest-mac.yml`; when it announces a
   newer version, a `HEAD` request for that version's withdrawal marker,
@@ -234,8 +241,7 @@ A development run and a local build never do.
   likes. Restarting first reads the downloaded archive through again,
   then asks the feed and the withdrawal marker once more, and hands it to
   Squirrel.Mac only if the archive is unchanged and the feed still
-  announces that version and file; otherwise the card, or the dialog when
-  the restart was chosen from the menu, says why. If installing fails,
+  announces that version and file; otherwise the card says why. If installing fails,
   Zeke says so and updates nothing more until it is quit and opened again;
   an update Squirrel.Mac had already staged installs as it quits.
 - **What restarting loses**: text typed into a box and not sent, which
