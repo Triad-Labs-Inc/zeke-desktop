@@ -79,17 +79,14 @@ r2_temp="$(mktemp -d)"
 trap 'rm -rf "$r2_temp"' EXIT
 
 # Fetches the public address `url` with `method`, GET or HEAD, as installed
-# apps' client asks for it, following no redirect, with the accept-encoding
-# the installed app's updater (Electron 45's network stack) was seen to
-# send on its feed, marker and archive requests in the update rehearsal on
-# a Mac (2026-11-29): keep it equal to what the app sends, or an edge that
-# compresses only for an encoding the app accepts goes unnoticed here.
-# `--compressed` decodes only what the runner's curl supports, and an
-# answer it cannot decode is refused anyway: `served-response` refuses any
-# `content-encoding` on a file installed apps fetch, and the SHA-256
-# comparison refuses bytes that are not the file's. It saves the decoded
-# body to `body` (/dev/null for a HEAD) and the raw response headers,
-# status lines included, to `headers`, for a `release-feed.ts` command to judge
+# apps' client asks for it, following no redirect. The accept-encoding is
+# what the app's network stack was seen to send on its feed, marker and
+# archive requests (update rehearsal, 2026-11-29); keep it equal to what the
+# app sends. With `--compressed`, curl stops with an error on an encoding it
+# cannot decode, and a compressed answer it can decode is refused afterwards
+# by `served-response` for a file installed apps fetch. It saves the body to
+# `body` (/dev/null for a HEAD) and the raw response headers, status lines
+# included, to `headers`, for a `release-feed.ts` command to judge
 # (`served-response`, `served-marker`, `served-status`, `withdrawal`).
 #
 # `--fail` makes curl exit 22 on a status of 400 or more, such as the 404

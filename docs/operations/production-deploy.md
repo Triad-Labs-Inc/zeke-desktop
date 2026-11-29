@@ -24,8 +24,9 @@ nobody deploys `prod` from their own computer.
 > Cloudflare passes the feed, markers and archives there uncompressed and
 > with their `content-length` (they say `no-transform`): an installed app
 > cancels any of them that arrives otherwise, and would never update. A
-> `GET` shows it (a `HEAD` cannot):
-> `curl -s --compressed -D - -o /dev/null https://work.zeke.so/download/mac/latest-mac.yml`,
+> `GET` shows it (a `HEAD` cannot), asking for the encodings the app asks
+> for, since curl asks only for those its own build supports:
+> `curl -s -H 'accept-encoding: gzip, deflate, br, zstd' -D - -o /dev/null https://work.zeke.so/download/mac/latest-mac.yml`,
 > and the same for `Zeke-<version>-arm64-mac.zip`, must each show
 > `content-length`, no `content-encoding`, no `transfer-encoding: chunked`,
 > and `cache-control` with `no-transform` (`releases.md`, "Check a

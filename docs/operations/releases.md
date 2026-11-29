@@ -35,14 +35,17 @@ to be reinstalled by hand.
 > downloaded the archive, showed the update as ready, and at Restart asked
 > the feed and the marker again, was replaced in place by 0.1.1 and
 > started again, with its data folder untouched. It sent three requests
-> and no account data. It did not follow a feed answered with a redirect,
+> before Restart (the feed, the withdrawal marker, the archive) and two at
+> Restart (the feed and the marker again), none with account data. It did not follow a feed answered with a redirect,
 > did not take an older version, and did not download a version whose
 > withdrawal marker existed. A self-signed certificate cannot run under
 > the hardened runtime and is a different program to the Keychain in
 > every build, so the rehearsal says nothing about the hardened runtime,
 > notarisation, Gatekeeper, or the Keychain staying quiet across an
 > update (0.1.1 was asked for the Keychain item 0.1.0 made): the first
-> real release proves those.
+> real release proves the hardened runtime, notarisation and Gatekeeper,
+> and the first two real releases the Keychain staying quiet, since that
+> needs an update from one to the other.
 >
 > Expect to fix something on the first release, and read each step's
 > output.
@@ -572,11 +575,14 @@ installed. Check it with the second.
    archive (before the feed moves) or a feed (after) that installed apps
    would cancel, judged by their own rule; look for yourself with a
    `GET` (a `HEAD` cannot show a `GET`'s framing), printing the headers
-   and discarding the body, for the feed and one update archive:
+   and discarding the body, for the feed and one update archive. Name the
+   encodings yourself: curl asks only for those its own build supports,
+   and the app asks for these four, so without the header you could see
+   an uncompressed answer where the app would get a compressed one:
 
    ```sh
-   curl -s --compressed -D - -o /dev/null https://work.zeke.so/download/mac/latest-mac.yml
-   curl -s --compressed -D - -o /dev/null https://work.zeke.so/download/mac/Zeke-<version>-arm64-mac.zip
+   curl -s -H 'accept-encoding: gzip, deflate, br, zstd' -D - -o /dev/null https://work.zeke.so/download/mac/latest-mac.yml
+   curl -s -H 'accept-encoding: gzip, deflate, br, zstd' -D - -o /dev/null https://work.zeke.so/download/mac/Zeke-<version>-arm64-mac.zip
    ```
 
    Each must show status 200 (not a redirect), `content-length`, no
