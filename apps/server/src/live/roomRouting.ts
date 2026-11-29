@@ -113,6 +113,10 @@ export type {
  * - `ChannelRead`: the connections of the one person who read the channel,
  *   so their other computers follow; nobody else learns how far anyone
  *   has read.
+ * - `ChannelNotifyChanged` and `NotificationSettingsChanged`: the
+ *   connections of the one person who changed their notification
+ *   settings (a channel's own, or their account's), so their other
+ *   computers follow; nobody else learns anyone's settings.
  * - `Typing` and `ThreadTyping` (typing in one of the channel's threads):
  *   connections of the other people in the channel. A typing message from
  *   a connection is forwarded only if its person is in the channel, so a
@@ -931,6 +935,38 @@ const channelRead = (
   closings: [],
 });
 
+/** Someone set their own notification setting for a channel: only their own connections hear it. */
+const channelNotifyChanged = (
+  state: RoomState,
+  command: Extract<RoomCommand, { readonly kind: "ChannelNotifyChanged" }>,
+  now: number,
+): RoomOutcome => ({
+  state,
+  deliveries: deliverTo(
+    state,
+    now,
+    { _tag: "ChannelNotifyChanged", channelId: command.channelId, setting: command.setting },
+    (_connection, member) => member.userId === command.userId,
+  ),
+  closings: [],
+});
+
+/** Someone saved their account's notification settings: only their own connections hear it. */
+const notificationSettingsChanged = (
+  state: RoomState,
+  command: Extract<RoomCommand, { readonly kind: "NotificationSettingsChanged" }>,
+  now: number,
+): RoomOutcome => ({
+  state,
+  deliveries: deliverTo(
+    state,
+    now,
+    { _tag: "NotificationSettingsChanged" },
+    (_connection, member) => member.userId === command.userId,
+  ),
+  closings: [],
+});
+
 /**
  * Who is online now, for a message's `<!here>`: the people with a live
  * connection (see {@link closingDue}) whose app says it is in use
@@ -957,6 +993,12 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
   }
   if (command.kind === "ChannelRead") {
     return channelRead(state, command, now);
+  }
+  if (command.kind === "ChannelNotifyChanged") {
+    return channelNotifyChanged(state, command, now);
+  }
+  if (command.kind === "NotificationSettingsChanged") {
+    return notificationSettingsChanged(state, command, now);
   }
   if (command.kind === "ChannelsChanged") {
     return {

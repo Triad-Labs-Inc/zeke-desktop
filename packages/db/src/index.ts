@@ -41,6 +41,11 @@
 export { Database, DatabaseError, makeDatabase } from "./Database.ts";
 export { localDatabase, localDatabaseUrl } from "./localDatabase.ts";
 export { checkDatabase } from "./checkDatabase.ts";
+export {
+  findNotificationSettings,
+  saveNotificationSettings,
+  setChannelNotify,
+} from "./notificationSettings.ts";
 export { makeAuthDatabase } from "./authDatabase.ts";
 export {
   addChannelMember,

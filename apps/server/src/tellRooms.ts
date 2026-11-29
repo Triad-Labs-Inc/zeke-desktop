@@ -4,9 +4,10 @@ import type {
   SentMessage,
   WorkspaceMember,
 } from "@zeke/db";
+import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { Context, Effect, Option } from "effect";
 import type { SignedInUser } from "./Auth.ts";
-import type { RoomSentMessage } from "./live/roomProtocol.ts";
+import type { RoomCommand, RoomSentMessage } from "./live/roomProtocol.ts";
 import { Rooms } from "./Rooms.ts";
 import { RoutingNotes } from "./RoutingNotes.ts";
 import { Workspaces } from "./Workspaces.ts";
@@ -140,6 +141,51 @@ export const tellChannelRead = (access: ChannelAccess, lastReadSequence: number)
       lastReadSequence,
     });
   });
+
+/**
+ * The person set their own notification setting for a channel: their own
+ * other computers hear it (`ChannelNotifyChanged`). Nobody else hears it.
+ */
+export const tellChannelNotifyChanged = (access: ChannelAccess, setting: ChannelNotify) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(access.workspaceId, {
+      kind: "ChannelNotifyChanged",
+      userId: access.userId,
+      channelId: access.channelId,
+      setting,
+    });
+  });
+
+/**
+ * The person saved their account's notification settings: the rooms of
+ * all their workspaces tell their own connections to read them again
+ * (`NotificationSettingsChanged`), so each of their computers hears it
+ * through whichever workspace it is connected to. Their workspaces are
+ * read from our rows, in the background, as for a sign-out; a failed read
+ * is logged by the workspace query, and the other computers read the
+ * settings again at their next live check.
+ */
+export const tellNotificationSettingsChanged = (user: SignedInUser) =>
+  tellEveryRoomOf(user, { kind: "NotificationSettingsChanged", userId: user.id });
+
+/**
+ * Tells `command` to the room of every workspace of `user`, read from our
+ * rows, in the background. A failed read is logged by the workspace query,
+ * and nobody is told: each caller says what heals that.
+ */
+const tellEveryRoomOf = (user: SignedInUser, command: RoomCommand) =>
+  inBackground(
+    Effect.gen(function* () {
+      const workspaces = yield* (yield* Workspaces).list(user).pipe(Effect.option);
+      if (Option.isNone(workspaces)) {
+        return;
+      }
+      const rooms = yield* Rooms;
+      for (const workspace of workspaces.value) {
+        yield* rooms.tell(workspace.id, command);
+      }
+    }),
+  );
 
 /**
  * Reads the notes of `userIds` now and tells the room in one command
@@ -324,21 +370,10 @@ export const tellInviteAccepted = (user: SignedInUser, workspaceId: string) =>
 
 /**
  * A session signed out: the rooms of the person's workspaces close the
- * connections opened with it. Their workspaces are read from our rows.
+ * connections opened with it. Their workspaces are read from our rows. If
+ * that read fails, the signed-out session can no longer pass a check, so
+ * the rooms close its connections at the check deadline
+ * (`liveCheckDeadlineSeconds`).
  */
 export const tellSessionEnded = (user: SignedInUser, sessionId: string) =>
-  inBackground(
-    Effect.gen(function* () {
-      const workspaces = yield* (yield* Workspaces).list(user).pipe(Effect.option);
-      if (Option.isNone(workspaces)) {
-        // Logged by the workspace query. The signed-out session can no
-        // longer pass a check, so the rooms close its connections at the
-        // check deadline (`liveCheckDeadlineSeconds`).
-        return;
-      }
-      const rooms = yield* Rooms;
-      for (const workspace of workspaces.value) {
-        yield* rooms.tell(workspace.id, { kind: "SessionEnded", sessionId });
-      }
-    }),
-  );
+  tellEveryRoomOf(user, { kind: "SessionEnded", sessionId });

@@ -1,5 +1,11 @@
 import { generalChannelName } from "@zeke/shared/channelNames";
 import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
+import {
+  channelNotifyValues,
+  defaultChannelNotify,
+  defaultNotificationSettings,
+  notifyAboutValues,
+} from "@zeke/shared/notifySettings";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, sql } from "drizzle-orm";
 import {
@@ -19,6 +25,13 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+
+/**
+ * `('a', 'b')` for a CHECK constraint, from a list of plain lowercase
+ * words in our own code (never a value from a request).
+ */
+const valueList = (values: ReadonlyArray<string>) =>
+  sql.raw(`(${values.map((value) => `'${value}'`).join(", ")})`);
 
 /**
  * One row per service. `checkDatabase` (behind `GET /health`) only reads
@@ -401,6 +414,11 @@ export const channels = pgTable(
  *
  * `last_read_sequence` is this person's read position: `readPositions.ts`
  * says the rules, and where each new row starts.
+ *
+ * `notify` is this person's own notification setting for the channel (or
+ * conversation): `usual` defers to their account's
+ * (`notification_settings`). Every new row starts at `usual`; rows keep
+ * their value like the read position does. `notificationSettings.ts` sets it.
  */
 export const channelMembers = pgTable(
   "channel_members",
@@ -410,9 +428,15 @@ export const channelMembers = pgTable(
     userId: text("user_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     lastReadSequence: bigint("last_read_sequence", { mode: "number" }).default(0).notNull(),
+    notify: text("notify", { enum: channelNotifyValues }).default(defaultChannelNotify).notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.channelId, table.userId] }),
+    // The same list as `channelNotifyValues` in `@zeke/shared/notifySettings`.
+    check(
+      "channel_members_notify_check",
+      sql`${table.notify} in ${valueList(channelNotifyValues)}`,
+    ),
     foreignKey({
       name: "channel_members_channel_fkey",
       columns: [table.channelId, table.workspaceId],
@@ -426,6 +450,36 @@ export const channelMembers = pgTable(
     // The channels of one person in one workspace. It also serves the
     // foreign key above when a member row is deleted.
     index("channel_members_workspace_id_user_id_idx").on(table.workspaceId, table.userId),
+  ],
+);
+
+/**
+ * One person's notification settings, for every workspace of their
+ * account: the account's "Notify me about", whether a notification shows
+ * the message, and whether it plays a sound. No row means the defaults
+ * (`defaultNotificationSettings`), so a row is written only when the person
+ * saves (`notificationSettings.ts`). It belongs to the account, not to a
+ * workspace, so it carries no workspace; deleting the user deletes it.
+ */
+export const notificationSettings = pgTable(
+  "notification_settings",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    notifyAbout: text("notify_about", { enum: notifyAboutValues })
+      .default(defaultNotificationSettings.notifyAbout)
+      .notNull(),
+    showMessage: boolean("show_message").default(defaultNotificationSettings.showMessage).notNull(),
+    playSound: boolean("play_sound").default(defaultNotificationSettings.playSound).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // The same list as `notifyAboutValues` in `@zeke/shared/notifySettings`.
+    check(
+      "notification_settings_notify_about_check",
+      sql`${table.notifyAbout} in ${valueList(notifyAboutValues)}`,
+    ),
   ],
 );
 

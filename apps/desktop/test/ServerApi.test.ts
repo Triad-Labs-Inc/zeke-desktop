@@ -8,7 +8,7 @@ import { refusalSentence } from "../src/main/serverRefusals.ts";
 import { ada, grace, makeFakeServer, scheme, serverAddress } from "./accountsFakes.ts";
 import { installChannelRoutes } from "./channelsFakes.ts";
 import { installMemberRoutes } from "./membersFakes.ts";
-import { installLiveCheckRoute } from "./liveFakes.ts";
+import { installLiveCheckRoute, installNotificationSettingsRoutes } from "./liveFakes.ts";
 import { installMessageRoutes } from "./messagesFakes.ts";
 
 /**
@@ -1497,6 +1497,7 @@ describe("ServerApi live calls", () => {
           lastReadSequence: 0,
           unreadCount: 3,
           mentionCount: 0,
+          notifySetting: "usual",
         });
         assert.strictEqual(gone.name, "WorkspaceNotFound");
         const [request] = server.requests;
@@ -1533,6 +1534,65 @@ describe("ServerApi live calls", () => {
         assert.strictEqual(request?.headers["content-type"], "application/json");
         assert.strictEqual(request?.body, JSON.stringify({ sequence: 2 }));
       }),
+  );
+
+  it.effect("set a channel's own notification setting with a PUT of the setting", () =>
+    Effect.gen(function* () {
+      const { server, token, id, design } = messagesServer();
+      const [saved, gone] = yield* withFetch(server.fetch, (api) =>
+        Effect.all([
+          api.setChannelNotify(token, id, design.id, "nothing"),
+          api.setChannelNotify(token, id, crypto.randomUUID(), "all").pipe(Effect.flip),
+        ]),
+      );
+      assert.deepStrictEqual(saved, {
+        _tag: "ChannelNotifySaved",
+        channelId: design.id,
+        setting: "nothing",
+      });
+      assert.strictEqual(gone.name, "ChannelNotFound");
+      const [request] = server.requests;
+      assert.strictEqual(request?.method, "PUT");
+      assert.strictEqual(
+        request?.path,
+        `/api/workspaces/${id}/channels/${design.id}/notification-setting`,
+      );
+      assert.strictEqual(request?.headers["authorization"], `Bearer ${token}`);
+      assert.strictEqual(request?.headers["content-type"], "application/json");
+      assert.strictEqual(request?.body, JSON.stringify({ setting: "nothing" }));
+    }),
+  );
+
+  it.effect("read and save the account's notification settings, whole, under /api/me", () =>
+    Effect.gen(function* () {
+      const server = makeFakeServer();
+      installNotificationSettingsRoutes(server);
+      const token = server.addSession(ada);
+      const settings = { notifyAbout: "all", showMessage: false, playSound: true } as const;
+      const [before, saved, after, signedOut] = yield* withFetch(server.fetch, (api) =>
+        Effect.all([
+          api.notificationSettings(token),
+          api.saveNotificationSettings(token, settings),
+          api.notificationSettings(token),
+          api.notificationSettings("not-a-session").pipe(Effect.flip),
+        ]),
+      );
+      assert.deepStrictEqual(before, {
+        _tag: "NotificationSettings",
+        notifyAbout: "direct-and-mentions",
+        showMessage: true,
+        playSound: true,
+      });
+      assert.deepStrictEqual(saved, { _tag: "NotificationSettings", ...settings });
+      assert.deepStrictEqual(after, saved);
+      assert.instanceOf(signedOut, NotSignedIn);
+      const put = server.requests[1];
+      assert.strictEqual(put?.method, "PUT");
+      assert.strictEqual(put?.path, "/api/me/notification-settings");
+      assert.strictEqual(put?.headers["authorization"], `Bearer ${token}`);
+      assert.strictEqual(put?.headers["content-type"], "application/json");
+      assert.strictEqual(put?.body, JSON.stringify(settings));
+    }),
   );
 
   it.effect("check the live connection with a POST, JSON, the bearer token and no body", () =>

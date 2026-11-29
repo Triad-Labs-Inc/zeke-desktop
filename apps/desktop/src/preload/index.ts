@@ -7,6 +7,7 @@ import type {
   MacOptionsViewEncoded,
   MembersViewEncoded,
   MessagesViewEncoded,
+  NotificationSettingsViewEncoded,
   ReleaseNotesViewEncoded,
   UnreadViewEncoded,
   UpdatesViewEncoded,
@@ -212,11 +213,31 @@ const api: ZekeApi = {
   getUnread: () => ipcRenderer.invoke(IpcChannel.getUnread),
   reportChannelPageShown: (shown) =>
     ipcRenderer.invoke(IpcChannel.reportChannelPageShown, { shown }),
+  setChannelNotify: (accountId, workspaceId, channelId, setting) =>
+    ipcRenderer.invoke(IpcChannel.setChannelNotify, {
+      accountId,
+      workspaceId,
+      channelId,
+      setting,
+    }),
   onUnreadChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: UnreadViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.unreadChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.unreadChanged, handler);
+    };
+  },
+  getNotificationSettings: () => ipcRenderer.invoke(IpcChannel.getNotificationSettings),
+  saveNotificationSettings: (accountId, settings) =>
+    ipcRenderer.invoke(IpcChannel.saveNotificationSettings, { accountId, settings }),
+  reloadNotificationSettings: (accountId) =>
+    ipcRenderer.invoke(IpcChannel.reloadNotificationSettings, { accountId }),
+  onNotificationSettingsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: NotificationSettingsViewEncoded) =>
+      listener(view);
+    ipcRenderer.on(IpcChannel.notificationSettingsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.notificationSettingsChanged, handler);
     };
   },
   getUpdates: () => ipcRenderer.invoke(IpcChannel.getUpdates),

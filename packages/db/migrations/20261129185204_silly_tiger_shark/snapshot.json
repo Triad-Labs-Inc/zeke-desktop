@@ -1,0 +1,250 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "be8cfdda-481d-4512-86a6-5e986004a24c",
+  "prevIds": [
+    "4b29f9cd-58ef-40c4-9fb7-e61c5d0e3e03"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "notification_settings"
+      ],
+      "writes": [
+        "s|tbl|public.notification_settings",
+        "n|tbl|public.notification_settings",
+        "e|tbl|public.notification_settings",
+        "n|rel|public.notification_settings",
+        "n|type|public.notification_settings",
+        "n|rel|public.notification_settings_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "channel_members",
+        "notify"
+      ],
+      "writes": [
+        "s|col|public.channel_members.notify",
+        "n|col|public.channel_members.notify",
+        "e|col|public.channel_members.notify"
+      ],
+      "reads": [
+        "n|tbl|public.channel_members",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "notification_settings"
+      ],
+      "writes": [
+        "s|fk|public.notification_settings.notification_settings_user_id_users_id_fkey",
+        "n|fk|public.notification_settings.notification_settings_user_id_users_id_fkey",
+        "e|fk|public.notification_settings.notification_settings_user_id_users_id_fkey",
+        "n|con|public.notification_settings.notification_settings_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.notification_settings",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.notification_settings.user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "channel_members"
+      ],
+      "writes": [
+        "s|ck|public.channel_members.channel_members_notify_check",
+        "n|ck|public.channel_members.channel_members_notify_check",
+        "e|ck|public.channel_members.channel_members_notify_check",
+        "n|con|public.channel_members.channel_members_notify_check"
+      ],
+      "reads": [
+        "n|tbl|public.channel_members",
+        "n|sch|public",
+        "n|col|public.channel_members.notify"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "notification_settings",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_members",
+        "name": "notify",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'usual'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notification_settings",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notification_settings",
+        "name": "notify_about",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'direct-and-mentions'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notification_settings",
+        "name": "show_message",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notification_settings",
+        "name": "play_sound",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notification_settings",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notification_settings",
+        "name": "notification_settings_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notification_settings",
+        "name": "notification_settings_pkey",
+        "columns": [
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "channel_members",
+        "name": "channel_members_notify_check",
+        "value": "\"notify\" in ('usual', 'all', 'mentions', 'nothing')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notification_settings",
+        "name": "notification_settings_notify_about_check",
+        "value": "\"notify_about\" in ('all', 'direct-and-mentions', 'nothing')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

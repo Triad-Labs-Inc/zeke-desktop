@@ -1,7 +1,7 @@
 import type { ChannelVisibility } from "@zeke/shared";
 import { channelNameMaxLength, channelNameRule, isChannelName } from "@zeke/shared/channelNames";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
-import { LockIcon, PlusIcon } from "lucide-react";
+import { BellOffIcon, LockIcon, PlusIcon } from "lucide-react";
 import {
   type FormEvent,
   type ReactNode,
@@ -70,37 +70,74 @@ export function ChannelMark({
  * `mentionCount` (unread mentions of the person, `@channel` and `@here`
  * included), the clay count a direct message shows sits at the right,
  * read as words ("2 mentions"), and the name is semibold too.
+ *
+ * A `muted` channel (the person's own setting is "Nothing (mute)") is
+ * never semibold: its mark and name are grey, a bell with a line through
+ * it sits at the right, and the accessible name ends with ", muted". Its
+ * mention count still shows.
  */
 export function ChannelLabel({
   channel,
   unread: unreadMessages = false,
   mentionCount = 0,
+  muted = false,
 }: {
   channel: Pick<ChannelEntry, "name" | "visibility">;
   unread?: boolean;
   mentionCount?: number;
+  muted?: boolean;
 }) {
   const unread = unreadMessages || mentionCount > 0;
+  const bold = unread && !muted;
   return (
     <>
       <ChannelMark
         visibility={channel.visibility}
-        className={cn(unread && "font-semibold text-foreground [&_svg]:text-foreground")}
+        className={cn(bold && "font-semibold text-foreground [&_svg]:text-foreground")}
       />
-      <span title={channel.name} className={cn("min-w-0 truncate", unread && "font-semibold")}>
+      <span
+        title={channel.name}
+        className={cn(
+          "min-w-0 truncate",
+          bold && "font-semibold",
+          muted && "text-muted-foreground",
+        )}
+      >
         {channel.name}
       </span>
       {channel.visibility === "private" ? <span className="sr-only">, private</span> : null}
       {unread ? <span className="sr-only">, unread</span> : null}
-      {mentionCount > 0 ? (
-        <span className="ml-auto flex shrink-0 pl-1">
-          <Badge variant="count" aria-hidden="true">
-            {unreadCountLabel(mentionCount)}
-          </Badge>
-          <span className="sr-only">, {unreadCountWords(mentionCount, "mention", "mentions")}</span>
+      {muted ? <span className="sr-only">, muted</span> : null}
+      {muted || mentionCount > 0 ? (
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
+          {muted ? <MutedMark /> : null}
+          {mentionCount > 0 ? (
+            <>
+              <Badge variant="count" aria-hidden="true">
+                {unreadCountLabel(mentionCount)}
+              </Badge>
+              <span className="sr-only">
+                , {unreadCountWords(mentionCount, "mention", "mentions")}
+              </span>
+            </>
+          ) : null}
         </span>
       ) : null}
     </>
+  );
+}
+
+/**
+ * The bell with a line through it beside a muted channel or conversation
+ * in the sidebar. Decoration: the row's accessible name says ", muted".
+ */
+export function MutedMark() {
+  return (
+    <BellOffIcon
+      aria-hidden="true"
+      data-slot="muted-mark"
+      className="size-3.5 shrink-0 text-muted-foreground"
+    />
   );
 }
 

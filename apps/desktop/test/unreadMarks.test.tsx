@@ -122,11 +122,19 @@ const channelsView: ChannelsViewEncoded = {
   },
 };
 
-/** The unread view: `channels` unread in the Engine, and Compilers' state. */
+type NotifySettings = UnreadViewEncoded["workspaces"][number]["notifySettings"];
+
+/**
+ * The unread view: `channels` unread in the Engine, and Compilers' state;
+ * `engineSettings` and `compilersSettings` are each workspace's channel
+ * settings.
+ */
 const unreadView = (
   channels: ReadonlyArray<{ channelId: string; unreadCount: number; mentionCount?: number }>,
   compilersUnread = false,
   newLine: UnreadViewEncoded["newLine"] = null,
+  engineSettings: NotifySettings = [],
+  compilersSettings: NotifySettings = [],
 ): UnreadViewEncoded => ({
   _tag: "UnreadView",
   workspaces: [
@@ -134,13 +142,15 @@ const unreadView = (
       accountId: adaAccount.id,
       workspaceId: engineId,
       channels: channels.map((unreadChannel) => ({ mentionCount: 0, ...unreadChannel })),
+      notifySettings: engineSettings,
     },
     {
       accountId: adaAccount.id,
       workspaceId: compilersId,
       channels: compilersUnread
-        ? [{ channelId: "c-compilers", unreadCount: 1, mentionCount: 0 }]
+        ? [{ channelId: "c-compilers", unreadCount: 1, mentionCount: 2 }]
         : [],
+      notifySettings: compilersSettings,
     },
   ],
   newLine,
@@ -216,6 +226,64 @@ describe("The rail's unread dot", () => {
     expect(within(rail()).getByRole("button", { name: "Analytical Engine" })).toBeTruthy();
     act(() => zeke.pushUnread(unreadView([{ channelId: design.id, unreadCount: 1 }], false)));
     await waitFor(() => within(rail()).getByRole("button", { name: "Compilers" }));
+  });
+
+  it("leaves out a muted channel, even with a mention of the person", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces,
+      channels: channelsView,
+      unread: unreadView([], true, null, [], [{ channelId: "c-compilers", setting: "nothing" }]),
+    });
+    render(<App />);
+    await waitFor(() => within(rail()).getByRole("button", { name: "Compilers" }));
+    expect(within(rail()).queryByRole("button", { name: "Compilers, unread messages" })).toBeNull();
+    // Any other setting counts as before.
+    act(() =>
+      zeke.pushUnread(
+        unreadView([], true, null, [], [{ channelId: "c-compilers", setting: "mentions" }]),
+      ),
+    );
+    await waitFor(() => within(rail()).getByRole("button", { name: "Compilers, unread messages" }));
+  });
+});
+
+describe("A muted channel in the sidebar", () => {
+  it("says muted, keeps its mention count, and stops saying unread", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces,
+      channels: channelsView,
+      unread: unreadView(
+        [
+          { channelId: design.id, unreadCount: 4, mentionCount: 2 },
+          { channelId: withGrace.id, unreadCount: 3, mentionCount: 1 },
+        ],
+        false,
+        null,
+        [
+          { channelId: design.id, setting: "nothing" },
+          { channelId: general.id, setting: "nothing" },
+          { channelId: withGrace.id, setting: "nothing" },
+        ],
+      ),
+    });
+    render(<App />);
+    const channels = await waitFor(() => within(sidebar()).getByRole("list", { name: "Channels" }));
+    const designRow = within(channels).getByRole("button", {
+      name: "design, unread, muted, 2 mentions",
+    });
+    expect(designRow.textContent).toContain("2");
+    expect(designRow.querySelector('[data-slot="muted-mark"]')).not.toBeNull();
+    expect(within(channels).getByRole("button", { name: "general, muted" })).toBeTruthy();
+    const directMessages = within(sidebar()).getByRole("list", { name: "Direct messages" });
+    expect(
+      within(directMessages).getByRole("button", {
+        name: "Grace Hopper, muted, 1 mention",
+      }),
+    ).toBeTruthy();
+    // Like a muted channel: a pill for the mention only, not its 3 unread messages.
+    expect(within(directMessages).queryByRole("button", { name: /unread messages/ })).toBeNull();
   });
 });
 

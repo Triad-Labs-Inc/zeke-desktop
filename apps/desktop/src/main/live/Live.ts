@@ -1,5 +1,6 @@
 import {
   type LiveChannelMessage,
+  type LiveChannelNotifyChanged,
   type LiveChannelRead,
   type LiveNotice,
   type LiveThreadTypingNotice,
@@ -24,6 +25,7 @@ import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { Members } from "../members/Members.ts";
 import { Messages } from "../messages/Messages.ts";
+import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
 import { Notifications } from "../notifications/Notifications.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
@@ -84,7 +86,14 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   catch-up finds.
  * - `ChannelRead` (the person read a channel, maybe on another computer)
  *   → `Unread.channelRead`. The catch-up's `channel-sequences` answer
- *   goes to `Unread.sequencesRead`, the read state of every channel.
+ *   goes to `Unread.sequencesRead`, the read state of every channel, and
+ *   their notification settings.
+ * - `ChannelNotifyChanged` (the person set a channel's notifications,
+ *   maybe on another computer) → `Unread.channelNotifyChanged`.
+ * - `NotificationSettingsChanged` (the person saved their account's
+ *   notification settings) → `NotificationSettings.reload` of the
+ *   connection's account; so does every open and passed check
+ *   (`reloadAll`), since a notice can be lost.
  * - `ChannelsChanged` → `Channels.refresh` and
  *   `Channels.refreshPeopleQuietly` (who is in the channel on screen may
  *   be what changed), for the selected workspace only; others load again
@@ -159,6 +168,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const messages = yield* Messages;
     const unread = yield* Unread;
     const notifications = yield* Notifications;
+    const notificationSettings = yield* NotificationSettings;
     const server = yield* ServerApi;
     const liveSocket = yield* LiveSocket;
     const listener = yield* LiveListener;
@@ -336,6 +346,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const reloadAll = (running: RunningConnection) =>
       Effect.gen(function* () {
         yield* reloadWorkspaces(running.accountId);
+        yield* notificationSettings.reload(running.accountId);
         yield* catchUpMessages(running);
         if (yield* isSelected(running)) {
           yield* Effect.all([reloadChannels, reloadChannelPeople, reloadMembers], {
@@ -489,6 +500,13 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         scope,
       ).pipe(Effect.asVoid);
 
+    /** The person set a channel's notifications, maybe on another computer: in the background, as above. */
+    const channelNotifyChanged = (running: RunningConnection, notice: LiveChannelNotifyChanged) =>
+      Effect.forkIn(
+        unread.channelNotifyChanged(channelOf(running, notice.channelId), notice.setting),
+        scope,
+      ).pipe(Effect.asVoid);
+
     const handleNotice = (running: RunningConnection, notice: LiveNotice) =>
       Effect.gen(function* () {
         if (Predicate.isTagged(notice, "Hello")) {
@@ -521,6 +539,16 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         }
         if (Predicate.isTagged(notice, "ChannelRead")) {
           yield* channelRead(running, notice);
+          return;
+        }
+        if (Predicate.isTagged(notice, "ChannelNotifyChanged")) {
+          yield* channelNotifyChanged(running, notice);
+          return;
+        }
+        if (Predicate.isTagged(notice, "NotificationSettingsChanged")) {
+          // Returns at once: the load is coalesced per account, so a notice
+          // heard in each of the account's workspaces makes at most two.
+          yield* notificationSettings.reload(running.accountId);
           return;
         }
         if (Predicate.isTagged(notice, "ChannelsChanged")) {

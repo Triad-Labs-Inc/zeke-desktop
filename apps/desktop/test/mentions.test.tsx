@@ -466,6 +466,7 @@ describe("The sidebar", () => {
             accountId: adaAccount.id,
             workspaceId: engineId,
             channels: [{ channelId: crowd.id, unreadCount: 0, mentionCount: 2 }],
+            notifySettings: [],
           },
         ],
         newLine: null,

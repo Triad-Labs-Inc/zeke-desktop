@@ -21,6 +21,7 @@ import {
   macOptionsChannels,
   membersChannels,
   messagesChannels,
+  notificationSettingsChannels,
   releaseNotesChannels,
   unreadChannels,
   updatesChannels,
@@ -73,6 +74,12 @@ import { makeMembersIpcHandlers, type MembersIpcHandlers } from "./members/membe
 import { electronMessagesListener } from "./messages/electronServices.ts";
 import { Messages } from "./messages/Messages.ts";
 import { makeMessagesIpcHandlers, type MessagesIpcHandlers } from "./messages/messagesIpc.ts";
+import { electronNotificationSettingsListener } from "./notificationSettings/electronServices.ts";
+import { NotificationSettings } from "./notificationSettings/NotificationSettings.ts";
+import {
+  makeNotificationSettingsIpcHandlers,
+  type NotificationSettingsIpcHandlers,
+} from "./notificationSettings/notificationSettingsIpc.ts";
 import { electronNotifier } from "./notifications/electronServices.ts";
 import { Notifications } from "./notifications/Notifications.ts";
 import { ServerApi } from "./ServerApi.ts";
@@ -226,8 +233,9 @@ const startRunner = Effect.sync(() =>
  * channels follow the selected workspace (`Workspaces.follow`), the
  * messages follow the channel on screen (`Channels.follow`), the unread
  * marks follow the workspaces and the channel on screen, the
- * notifications follow the unread marks (the Dock's badge) and the channel
- * list (a click's channel), and the live connections follow the
+ * notification settings follow the accounts, the notifications follow the
+ * unread marks (the Dock's badge) and the channel list (a click's
+ * channel) and read the settings, and the live connections follow the
  * workspaces and the channel on screen and call the rest, so each is built
  * on top of the ones it follows.
  */
@@ -285,6 +293,9 @@ const servicesLayer = (
   );
   const join = Join.layer.pipe(Layer.provide([server, electronJoinListener(appPageUrl())]));
   const unread = Unread.layer.pipe(Layer.provide([server, electronUnreadListener(appPageUrl())]));
+  const notificationSettings = NotificationSettings.layer.pipe(
+    Layer.provide([server, electronNotificationSettingsListener(appPageUrl())]),
+  );
   const notifications = Notifications.layer.pipe(
     Layer.provide([server, electronNotifier(appPageUrl())]),
   );
@@ -299,6 +310,7 @@ const servicesLayer = (
             members,
             Layer.mergeAll(messages, unread).pipe(Layer.provideMerge(channels)),
             join,
+            notificationSettings,
           ).pipe(Layer.provideMerge(workspaces.pipe(Layer.provideMerge(accounts)))),
         ),
       ),
@@ -344,6 +356,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const messagesHandlers = Promise.withResolvers<MessagesIpcHandlers>();
     const liveHandlers = Promise.withResolvers<LiveIpcHandlers>();
     const unreadHandlers = Promise.withResolvers<UnreadIpcHandlers>();
+    const notificationSettingsHandlers = Promise.withResolvers<NotificationSettingsIpcHandlers>();
     const joinHandlers = Promise.withResolvers<JoinIpcHandlers>();
 
     ipcMain.handle(IpcChannel.getHealthReport, () => Effect.runPromise(makeHealthReport));
@@ -360,6 +373,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(messagesChannels, messagesHandlers.promise);
     answerWindowCalls(liveChannels, liveHandlers.promise);
     answerWindowCalls(unreadChannels, unreadHandlers.promise);
+    answerWindowCalls(notificationSettingsChannels, notificationSettingsHandlers.promise);
     answerWindowCalls(joinChannels, joinHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
@@ -451,6 +465,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       messagesHandlers.resolve(yield* makeMessagesIpcHandlers);
       liveHandlers.resolve(yield* makeLiveIpcHandlers);
       unreadHandlers.resolve(yield* makeUnreadIpcHandlers);
+      notificationSettingsHandlers.resolve(yield* makeNotificationSettingsIpcHandlers);
       joinHandlers.resolve(yield* makeJoinIpcHandlers);
       // Electron calls this outside this Effect; it runs with its services.
       const runFork = Effect.runForkWith(yield* Effect.context<Accounts | Join | Unread>());

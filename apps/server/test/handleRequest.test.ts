@@ -14,6 +14,7 @@ import { pageFontPath } from "../src/pageFonts/pageFonts.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
 import { Messages } from "../src/Messages.ts";
+import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Workspaces } from "../src/Workspaces.ts";
@@ -34,6 +35,7 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
       Effect.provideService(Channels, Channels.unavailable),
       Effect.provideService(Conversations, Conversations.unavailable),
       Effect.provideService(Messages, Messages.unavailable),
+      Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
       Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
       Effect.provideService(Rooms, Rooms.unavailable),
       Effect.provideService(Downloads, Downloads.none),

@@ -14,6 +14,7 @@ import { roomsFromNamespace } from "./live/cloudflareRooms.ts";
 import Room from "./live/Room.ts";
 import { Members } from "./Members.ts";
 import { Messages } from "./Messages.ts";
+import { NotificationSettings } from "./NotificationSettings.ts";
 import { readPublicOrigin } from "./publicOrigin.ts";
 import { Rooms } from "./Rooms.ts";
 import { RoutingNotes } from "./RoutingNotes.ts";
@@ -43,7 +44,8 @@ const readSignInSecrets = Effect.gen(function* () {
 /**
  * The services that need a database, reached through Hyperdrive: the
  * health check, sign-in, workspaces, members, invites, channels,
- * conversations, messages and the routing notes of live delivery.
+ * conversations, messages, notification settings and the routing notes of
+ * live delivery.
  *
  * The public origin (see `publicOrigin.ts`) is read here only, so a stage
  * without a database never binds it.
@@ -67,6 +69,7 @@ const makeDatabaseServices = ({ kind, connectionString }: ConnectedServerDatabas
       channels: Channels.fromDatabase(database),
       conversations: Conversations.fromDatabase(database),
       messages: Messages.fromDatabase(database),
+      notificationSettings: NotificationSettings.fromDatabase(database),
       routingNotes: RoutingNotes.fromDatabase(database),
     };
   });
@@ -81,6 +84,7 @@ const servicesWithoutDatabase = {
   channels: Channels.unavailable,
   conversations: Conversations.unavailable,
   messages: Messages.unavailable,
+  notificationSettings: NotificationSettings.unavailable,
   routingNotes: RoutingNotes.unavailable,
 };
 
@@ -133,6 +137,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       channels,
       conversations,
       messages,
+      notificationSettings,
       routingNotes,
     } =
       serverDatabase.kind === "none"
@@ -158,6 +163,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(Channels, channels),
         Effect.provideService(Conversations, conversations),
         Effect.provideService(Messages, messages),
+        Effect.provideService(NotificationSettings, notificationSettings),
         Effect.provideService(RoutingNotes, routingNotes),
         Effect.provideService(Rooms, rooms),
         Effect.provideService(Downloads, downloads),

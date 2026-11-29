@@ -15,6 +15,7 @@ import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
 import { Messages } from "../src/Messages.ts";
+import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Workspaces } from "../src/Workspaces.ts";
@@ -65,6 +66,7 @@ export interface TestServices {
   readonly channels?: Channels["Service"];
   readonly conversations?: Conversations["Service"];
   readonly messages?: Messages["Service"];
+  readonly notificationSettings?: NotificationSettings["Service"];
   readonly routingNotes?: RoutingNotes["Service"];
   readonly rooms?: Rooms["Service"];
 }
@@ -85,6 +87,10 @@ export const makeTestHandler = (auth: Auth["Service"], services: TestServices = 
       Effect.provideService(Channels, services.channels ?? Channels.unavailable),
       Effect.provideService(Conversations, services.conversations ?? Conversations.unavailable),
       Effect.provideService(Messages, services.messages ?? Messages.unavailable),
+      Effect.provideService(
+        NotificationSettings,
+        services.notificationSettings ?? NotificationSettings.unavailable,
+      ),
       Effect.provideService(RoutingNotes, services.routingNotes ?? RoutingNotes.unavailable),
       Effect.provideService(Rooms, services.rooms ?? Rooms.unavailable),
       Effect.provideService(Downloads, Downloads.none),
@@ -118,6 +124,7 @@ export const makeSignInServer = Effect.gen(function* () {
     channels: Channels.fromDatabase(database),
     conversations: Conversations.fromDatabase(database),
     messages: Messages.fromDatabase(database),
+    notificationSettings: NotificationSettings.fromDatabase(database),
     routingNotes: RoutingNotes.fromDatabase(database),
     rooms: recordedRooms.rooms,
   };

@@ -9,6 +9,7 @@ import {
 import { DateTime, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { isAccountPath, routeAccount } from "./accountRoutes.ts";
 import { Auth, isAuthPath } from "./Auth.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { handleDownloadsRequest, isDownloadsPath } from "./downloads/downloadRoutes.ts";
@@ -102,6 +103,13 @@ export const handleRequest = Effect.gen(function* () {
 
   if (isGet && pathname === currentUserPath) {
     return yield* currentUser;
+  }
+
+  if (isAccountPath(pathname)) {
+    const route = routeAccount(request.method);
+    if (route !== undefined) {
+      return yield* route;
+    }
   }
 
   if (isWorkspacesPath(pathname)) {

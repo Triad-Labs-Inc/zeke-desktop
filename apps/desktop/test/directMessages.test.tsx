@@ -170,7 +170,7 @@ const person = (who: { userId: string; name: string }, role: WorkspaceRole, isYo
 const headerButtons = () =>
   within(header())
     .queryAllByRole("button")
-    .map((button) => button.textContent);
+    .map((button) => button.getAttribute("aria-label") ?? button.textContent);
 
 /** The calls that added people to a conversation. */
 const addCalls = (zeke: ReturnType<typeof stubZeke>) =>
@@ -477,11 +477,11 @@ describe("The conversation page", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Grace Hopper, online" }),
     ).toBeTruthy();
-    expect(headerButtons()).toEqual(["Add people", "Hide"]);
+    expect(headerButtons()).toEqual(["Conversation actions", "Add people", "Hide"]);
     expect(screen.getByRole("textbox", { name: "Message Grace Hopper" })).toBeTruthy();
   });
 
-  it("names a group by the others, with how many people are in it, and no channel actions", async () => {
+  it("names a group by the others, with how many people are in it, and no channel actions but notifications", async () => {
     stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("owner"),
@@ -492,7 +492,7 @@ describe("The conversation page", () => {
       await screen.findByRole("heading", { level: 1, name: "Grace Hopper, Alan Turing" }),
     ).toBeTruthy();
     expect(header().textContent).toContain("3 people");
-    expect(headerButtons()).toEqual(["Add people", "Hide"]);
+    expect(headerButtons()).toEqual(["Conversation actions", "Add people", "Hide"]);
     expect(header().textContent).not.toContain("#");
     expect(screen.getByRole("textbox", { name: "Message Grace Hopper, Alan Turing" })).toBeTruthy();
   });

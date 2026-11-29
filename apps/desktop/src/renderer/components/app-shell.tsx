@@ -6,6 +6,7 @@ import { useJoin } from "../lib/useJoin.ts";
 import { useLive } from "../lib/useLive.ts";
 import { useMembers } from "../lib/useMembers.ts";
 import { useMessages } from "../lib/useMessages.ts";
+import { useNotificationSettings } from "../lib/useNotificationSettings.ts";
 import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
 import { useSettings } from "../lib/useSettings.ts";
 import { useUnread } from "../lib/useUnread.ts";
@@ -45,6 +46,7 @@ export function AppShell() {
   const updates = useUpdates();
   const releaseNotes = useReleaseNotes();
   const appearance = useAppearance();
+  const notificationSettings = useNotificationSettings();
   const pages = useWorkspacePage(findSelectedEntry(workspaces.view));
   const workspaceSidebar = useRef<HTMLElement>(null);
   const settings = useSettings(workspaces.view, workspaceSidebar);
@@ -129,6 +131,7 @@ export function AppShell() {
           appearance={appearance}
           updates={updates}
           releaseNotes={releaseNotes}
+          notificationSettings={notificationSettings}
         />
       ) : null}
       <JoinDialog

@@ -2,19 +2,30 @@ import {
   type LiveClientMessage,
   type LiveNotice,
   type LiveView,
+  type NotificationSettingsView,
+  notificationSettingsPath,
+  SaveNotificationSettingsRequest,
   type UnreadView,
   livePing,
   livePong,
   readLiveClientMessage,
   writeLiveNotice,
 } from "@zeke/shared";
-import { Effect, Layer } from "effect";
+import {
+  defaultNotificationSettings,
+  type NotificationSettingsValues,
+} from "@zeke/shared/notifySettings";
+import { Effect, Layer, Option, Schema } from "effect";
 import { Live, LiveListener } from "../src/main/live/Live.ts";
 import {
   LiveSocket,
   type OpenRawSocket,
   type RawSocketHandlers,
 } from "../src/main/live/LiveSocket.ts";
+import {
+  NotificationSettings,
+  NotificationSettingsListener,
+} from "../src/main/notificationSettings/NotificationSettings.ts";
 import type { NotificationContent } from "../src/main/notifications/notificationRules.ts";
 import { Notifications, Notifier } from "../src/main/notifications/Notifications.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
@@ -200,6 +211,66 @@ export const makeUnreadListener = () => {
   return Object.assign(views, { layer });
 };
 
+/** Collects every view of the notification settings the window would have been sent. */
+export const makeNotificationSettingsListener = () => {
+  const views: Array<NotificationSettingsView> = [];
+  const layer = Layer.succeed(
+    NotificationSettingsListener,
+    NotificationSettingsListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
+  );
+  return Object.assign(views, { layer });
+};
+
+const decodeSaveSettings = Schema.decodeUnknownOption(
+  Schema.fromJsonString(SaveNotificationSettingsRequest),
+);
+
+/**
+ * `GET` and `PUT /api/me/notification-settings` on the fake server, as the
+ * real server answers them: per person, the defaults until they save, a
+ * `PUT` only with `content-type: application/json` and a whole, valid body.
+ * `settings` holds what each person saved, by user id, for a test to set
+ * or read.
+ */
+export const installNotificationSettingsRoutes = (server: FakeServer) => {
+  const settings = new Map<string, NotificationSettingsValues>();
+  const answering = server.answer;
+  server.answer = async (input, init) => {
+    const url = requestUrl(input);
+    if (url.pathname !== notificationSettingsPath) {
+      return answering(input, init);
+    }
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    server.requests.push({ method, path: url.pathname, headers, body });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    if (method === "PUT") {
+      const request =
+        headers["content-type"] === "application/json" ? decodeSaveSettings(body) : Option.none();
+      if (Option.isNone(request)) {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+      }
+      settings.set(user.id, request.value);
+    } else if (method !== "GET") {
+      return new Response("Not found", { status: 404 });
+    }
+    return json(200, {
+      _tag: "NotificationSettings",
+      ...(settings.get(user.id) ?? defaultNotificationSettings),
+    });
+  };
+  return { settings };
+};
+
 /**
  * A stand-in for the system's notifications, the Dock and the window:
  * keeps what was shown, with its click, every badge set, and how often the
@@ -207,15 +278,17 @@ export const makeUnreadListener = () => {
  * system the person told not to show notifications.
  */
 export const makeFakeNotifier = () => {
-  const shown: Array<NotificationContent & { readonly click: Effect.Effect<void> }> = [];
+  const shown: Array<
+    NotificationContent & { readonly silent: boolean; readonly click: Effect.Effect<void> }
+  > = [];
   const badges: Array<string> = [];
   const state = { refuses: false, broughtForward: 0 };
   const layer = Layer.succeed(
     Notifier,
     Notifier.of({
-      show: (content, onClick) =>
+      show: (content, { silent }, onClick) =>
         Effect.sync(() => {
-          if (!state.refuses) shown.push({ ...content, click: onClick });
+          if (!state.refuses) shown.push({ ...content, silent, click: onClick });
         }),
       setBadge: (text) => Effect.sync(() => badges.push(text)),
       bringWindowForward: Effect.sync(() => {
@@ -232,16 +305,22 @@ export interface LiveWorld {
   readonly room: FakeRoom;
   readonly liveViews: ReturnType<typeof makeLiveListener>;
   readonly unreadViews: ReturnType<typeof makeUnreadListener>;
+  readonly settingsViews: ReturnType<typeof makeNotificationSettingsListener>;
+  /** What each person saved as their notification settings on the fake server. */
+  readonly savedSettings: Map<string, NotificationSettingsValues>;
   readonly notifier: FakeNotifier;
 }
 
-/** The live world over `world`'s server; installs the check route on it. */
+/** The live world over `world`'s server; installs the check and notification settings routes on it. */
 export const makeLiveWorld = (world: TestWorld): LiveWorld => {
   installLiveCheckRoute(world.server);
+  const { settings } = installNotificationSettingsRoutes(world.server);
   return {
     room: makeFakeRoom(world.server),
     liveViews: makeLiveListener(),
     unreadViews: makeUnreadListener(),
+    settingsViews: makeNotificationSettingsListener(),
+    savedSettings: settings,
     notifier: makeFakeNotifier(),
   };
 };
@@ -275,9 +354,13 @@ export const liveLayer = (
     Layer.provide([server, liveWorld.unreadViews.layer]),
     Layer.provideMerge(messages),
   );
+  const notificationSettings = NotificationSettings.layer.pipe(
+    Layer.provide([server, liveWorld.settingsViews.layer]),
+    Layer.provideMerge(unread),
+  );
   const notifications = Notifications.layer.pipe(
     Layer.provide([server, liveWorld.notifier.layer]),
-    Layer.provideMerge(unread),
+    Layer.provideMerge(notificationSettings),
   );
   return Live.layer({ serverAddress: address }).pipe(
     Layer.provide([server, liveWorld.room.layer, liveWorld.liveViews.layer]),

@@ -11,8 +11,11 @@ import type {
   MembersViewEncoded,
   MessageSendOutcome,
   MessagesViewEncoded,
+  NotificationSettingsViewEncoded,
   ReleaseNotesViewEncoded,
+  SaveNotificationSettingsRequest,
   SendReplyRequest,
+  ChannelNotify,
   ThemeChoice,
   UnreadViewEncoded,
   UpdatesViewEncoded,
@@ -37,8 +40,11 @@ import type { TitleBar } from "../src/titleBar.ts";
  * `quietPeopleLoads`, since it runs whenever a channel is on screen); messages calls with `messages`, `answerMessages` and
  * `pushMessages`; join calls with `join`, `answerJoin` and `pushJoin`; live
  * calls with `live` and `pushLive`; unread marks with `unread` and
- * `pushUnread`, and the window's reports of showing the channel's page in
- * `channelPageReports`; update calls with `updates`,
+ * `pushUnread`, the window's reports of showing the channel's page in
+ * `channelPageReports` and its channel settings in `channelNotifyCalls`;
+ * notification settings with `notificationSettings`,
+ * `answerSaveNotificationSettings`, `pushNotificationSettings` and
+ * `notificationSettingsCalls`; update calls with `updates`,
  * `answerUpdates` and `pushUpdates`; release notes calls with
  * `releaseNotes`, `answerReleaseNotes` and `pushReleaseNotes`, recorded in
  * `releaseNotesCalls`; appearance calls with `appearance`
@@ -198,6 +204,11 @@ export const emptyLive: LiveViewEncoded = { _tag: "LiveView", workspace: null };
 
 export const emptyUnread: UnreadViewEncoded = { _tag: "UnreadView", workspaces: [], newLine: null };
 
+export const emptyNotificationSettings: NotificationSettingsViewEncoded = {
+  _tag: "NotificationSettingsView",
+  accounts: [],
+};
+
 type LiveCall = "refreshLive" | "reportLiveUse" | "reportTyping";
 
 export const idleUpdates: UpdatesViewEncoded = {
@@ -310,6 +321,12 @@ export function stubZeke(
     answerJoin?: Partial<Record<JoinCall, JoinViewEncoded>>;
     live?: LiveViewEncoded;
     unread?: UnreadViewEncoded;
+    notificationSettings?: NotificationSettingsViewEncoded;
+    /**
+     * What saving an account's notification settings answers with;
+     * defaults to the current view with the settings applied as saved.
+     */
+    answerSaveNotificationSettings?: NotificationSettingsViewEncoded;
     updates?: UpdatesViewEncoded;
     /** The updates view each call answers with; defaults to the current one. */
     answerUpdates?: Partial<Record<UpdatesCall, UpdatesViewEncoded>>;
@@ -409,6 +426,23 @@ export function stubZeke(
   const unreadListeners = new Set<(view: UnreadViewEncoded) => void>();
   /** What the window said about showing the channel's page, in order. */
   const channelPageReports: Array<boolean> = [];
+  /** Every `setChannelNotify` call, as the window passed it. */
+  const channelNotifyCalls: Array<{
+    accountId: string;
+    workspaceId: string;
+    channelId: string;
+    setting: ChannelNotify;
+  }> = [];
+
+  let currentNotificationSettings = options.notificationSettings ?? emptyNotificationSettings;
+  const notificationSettingsListeners = new Set<(view: NotificationSettingsViewEncoded) => void>();
+  /** Every `saveNotificationSettings` call, as the window passed it. */
+  const notificationSettingsCalls: Array<{
+    accountId: string;
+    settings: SaveNotificationSettingsRequest;
+  }> = [];
+  /** Every `reloadNotificationSettings` call's account. */
+  const notificationSettingsReloads: Array<string> = [];
 
   let currentUpdates = options.updates ?? idleUpdates;
   const updateListeners = new Set<(view: UpdatesViewEncoded) => void>();
@@ -619,9 +653,32 @@ export function stubZeke(
       channelPageReports.push(shown);
       return Promise.resolve();
     },
+    setChannelNotify: (accountId, workspaceId, channelId, setting) => {
+      channelNotifyCalls.push({ accountId, workspaceId, channelId, setting });
+      return Promise.resolve(currentUnread);
+    },
     onUnreadChanged: (listener) => {
       unreadListeners.add(listener);
       return () => unreadListeners.delete(listener);
+    },
+    getNotificationSettings: () => Promise.resolve(currentNotificationSettings),
+    saveNotificationSettings: (accountId, settings) => {
+      notificationSettingsCalls.push({ accountId, settings });
+      currentNotificationSettings = options.answerSaveNotificationSettings ?? {
+        ...currentNotificationSettings,
+        accounts: currentNotificationSettings.accounts.map((account) =>
+          account.accountId === accountId ? { ...account, ...settings } : account,
+        ),
+      };
+      return Promise.resolve(currentNotificationSettings);
+    },
+    reloadNotificationSettings: (accountId) => {
+      notificationSettingsReloads.push(accountId);
+      return Promise.resolve(currentNotificationSettings);
+    },
+    onNotificationSettingsChanged: (listener) => {
+      notificationSettingsListeners.add(listener);
+      return () => notificationSettingsListeners.delete(listener);
     },
     getUpdates: () => Promise.resolve(currentUpdates),
     checkForUpdates: () => respondUpdates("checkForUpdates"),
@@ -710,6 +767,13 @@ export function stubZeke(
       for (const listener of liveListeners) listener(view);
     },
     channelPageReports,
+    channelNotifyCalls,
+    notificationSettingsCalls,
+    notificationSettingsReloads,
+    pushNotificationSettings(view: NotificationSettingsViewEncoded) {
+      currentNotificationSettings = view;
+      for (const listener of notificationSettingsListeners) listener(view);
+    },
     pushUnread(view: UnreadViewEncoded) {
       currentUnread = view;
       for (const listener of unreadListeners) listener(view);

@@ -1,4 +1,5 @@
 import type { ChannelSequence, UnreadView } from "@zeke/shared";
+import { type ChannelNotify, defaultChannelNotify } from "@zeke/shared/notifySettings";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 
@@ -71,6 +72,16 @@ import { type ChannelKey, isSameChannel } from "../channelKey.ts";
  * either is above 0: a mention in a plain reply leaves the channel read
  * but counts.
  *
+ * Beside its read state each channel keeps the person's own notification
+ * setting for it (`notify`): from each answer (a server from before channel
+ * settings sends none, which is `usual`), and from a `ChannelNotifyChanged`
+ * notice (the person changed it on another computer, or this one). A
+ * change made here shows at once (`pendingNotify`) until the server
+ * answers: the answer replaces it ({@link withNotifySaved}), a refusal
+ * puts the server's back ({@link withNotifyFailed}). A muted channel
+ * (`nothing`) is counted as any other; what it changes is the window's and
+ * the notifications' to decide, from the view's `notifySettings`.
+ *
  * The "NEW" line belongs to one visit of a channel ({@link Visit}): the
  * time it stays on screen. It is decided once per arrival, when the
  * channel comes on screen, its page is shown again, or the window gets
@@ -107,6 +118,10 @@ export interface ChannelReadState {
   readonly hiddenMentions: number;
   /** A mark failed: none is posted again until the next trigger (see the top of this file). */
   readonly markBlocked: boolean;
+  /** The person's own notification setting for the channel, as the server is known to hold it. */
+  readonly notify: ChannelNotify;
+  /** A setting chosen here and not yet answered by the server; it shows in place of `notify`. */
+  readonly pendingNotify: ChannelNotify | undefined;
 }
 
 /** The read state of one workspace through one account. */
@@ -265,6 +280,8 @@ export const withSequencesAnswer = (
       answerIsOlder
         ? { ...confirmRead(known, answer.lastReadSequence).channel, markBlocked: false }
         : {
+            notify: answer.notifySetting ?? defaultChannelNotify,
+            pendingNotify: known?.pendingNotify,
             lastReadSequence: answer.lastReadSequence,
             confirmedReadSequence: answer.lastReadSequence,
             unreadCount: answer.unreadCount,
@@ -432,6 +449,80 @@ export const withoutChannels = (
   return { ...state, workspaces: new Map(state.workspaces).set(key, { ...workspace, channels }) };
 };
 
+/**
+ * What is known of the person's own notification setting for channel
+ * `key`: nothing yet for a workspace no answer has come for (the app has
+ * just started, or the workspace just reached the rail), `not-in-channel`
+ * for a channel the answer does not list (a public channel only viewed, one
+ * joined or a conversation that reached the person since), else the
+ * setting as shown, a change not yet answered included.
+ */
+export type HeldNotify =
+  | { readonly kind: "workspace-not-known" }
+  | { readonly kind: "not-in-channel" }
+  | { readonly kind: "held"; readonly setting: ChannelNotify };
+
+export const heldNotifyOf = (state: UnreadState, key: ChannelKey): HeldNotify => {
+  if (!state.workspaces.has(keyOfChannel(key))) {
+    return { kind: "workspace-not-known" };
+  }
+  const channel = readStateOf(state, key);
+  return channel === undefined
+    ? { kind: "not-in-channel" }
+    : { kind: "held", setting: channel.pendingNotify ?? channel.notify };
+};
+
+/**
+ * Takes a `ChannelNotifyChanged` notice: the server now holds `setting` for
+ * channel `key`. A change made here that it matches is done.
+ */
+export const withChannelNotify = (
+  state: UnreadState,
+  key: ChannelKey,
+  setting: ChannelNotify,
+): UnreadState =>
+  updateChannel(state, key, (channel) => ({
+    ...channel,
+    notify: setting,
+    pendingNotify: channel.pendingNotify === setting ? undefined : channel.pendingNotify,
+  }));
+
+/** The person chose `setting` for channel `key` here: it shows at once, until the server answers. */
+export const withNotifyPending = (
+  state: UnreadState,
+  key: ChannelKey,
+  setting: ChannelNotify,
+): UnreadState => updateChannel(state, key, (channel) => ({ ...channel, pendingNotify: setting }));
+
+/**
+ * The server saved `stored` for channel `key`, answering the change to
+ * `sent` made here. A newer change made meanwhile still shows.
+ */
+export const withNotifySaved = (
+  state: UnreadState,
+  key: ChannelKey,
+  sent: ChannelNotify,
+  stored: ChannelNotify,
+): UnreadState =>
+  updateChannel(state, key, (channel) => ({
+    ...channel,
+    notify: stored,
+    pendingNotify: channel.pendingNotify === sent ? undefined : channel.pendingNotify,
+  }));
+
+/**
+ * The change to `sent` for channel `key` could not be saved: the server's
+ * setting shows again, unless a newer change was made meanwhile.
+ */
+export const withNotifyFailed = (
+  state: UnreadState,
+  key: ChannelKey,
+  sent: ChannelNotify,
+): UnreadState =>
+  updateChannel(state, key, (channel) =>
+    channel.pendingNotify === sent ? { ...channel, pendingNotify: undefined } : channel,
+  );
+
 /** `visit` after an arrival: its line may be decided, and its channel's failed mark tried again. */
 const arrived = (state: UnreadState, visit: Visit): UnreadState =>
   updateChannel({ ...state, visit: { ...visit, lineMayStart: true } }, visit.key, (channel) =>
@@ -567,6 +658,12 @@ export const unreadForView = (state: UnreadState): UnreadView => ({
         unreadCount: channel.unreadCount,
         mentionCount: channel.mentionCount,
       })),
+    notifySettings: [...channels]
+      .map(([channelId, channel]) => ({
+        channelId,
+        setting: channel.pendingNotify ?? channel.notify,
+      }))
+      .filter((entry) => entry.setting !== defaultChannelNotify),
   })),
   newLine:
     state.visit === undefined || state.visit.newAfterSequence === null

@@ -9,6 +9,13 @@ import type { Live } from "../src/main/live/Live.ts";
 import type { Members } from "../src/main/members/Members.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
 import type { Notifications } from "../src/main/notifications/Notifications.ts";
+import { NotificationSettings } from "../src/main/notificationSettings/NotificationSettings.ts";
+import { settingsNotices } from "../src/main/notificationSettings/settingsLists.ts";
+import { makeNotificationSettingsIpcHandlers } from "../src/main/notificationSettings/notificationSettingsIpc.ts";
+import { makeUnreadIpcHandlers } from "../src/main/unread/unreadIpc.ts";
+import { IpcChannel } from "../src/ipc.ts";
+import { type ChannelNotify, notificationSettingsPath } from "@zeke/shared";
+import { defaultNotificationSettings } from "@zeke/shared/notifySettings";
 import { Unread } from "../src/main/unread/Unread.ts";
 import { placesLoadGapMillis } from "../src/main/notifications/notificationRules.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
@@ -48,7 +55,15 @@ import { makeSelectionFile, makeWorkspacesWorld, waitForWorkspaces } from "./wor
  */
 
 type Services =
-  Notifications | Unread | Live | Messages | Channels | Members | Workspaces | Accounts;
+  | Notifications
+  | NotificationSettings
+  | Unread
+  | Live
+  | Messages
+  | Channels
+  | Members
+  | Workspaces
+  | Accounts;
 
 /**
  * Ada, signed in here, owns the Analytical Engine, with Grace as a member,
@@ -386,10 +401,14 @@ describe("Desktop notifications", () => {
         Effect.gen(function* () {
           const parent = graceWrites(setup, engine, direct, "A question");
           yield* waitUntil("shown", () => notifier.shown.length === 1);
-          const reply = messageRoutes.reply(parent, grace, "And a detail");
-          tell(setup, engine, reply);
+          // A plain reply notifies only as a mention, in a direct message too.
+          tell(setup, engine, messageRoutes.reply(parent, grace, "And a detail"));
+          yield* settleALot;
+          assert.lengthOf(notifier.shown, 1);
+          const reply = messageRoutes.reply(parent, grace, `${personToken(ada.id)} see this`);
+          tell(setup, engine, reply, namesAda);
           yield* waitUntil("shown", () => notifier.shown.length === 2);
-          assert.strictEqual(notifier.shown[1]?.body, "And a detail");
+          assert.strictEqual(notifier.shown[1]?.body, "@Ada see this");
           yield* notifier.shown[1]?.click ?? Effect.void;
           const view = yield* waitForMessages(
             (current) => current.channel?.thread?.parentMessageId === parent.id,
@@ -719,6 +738,422 @@ describe("The Dock's badge when a place becomes known later", () => {
         }),
         4,
         workspacesWorld,
+      );
+    }),
+  );
+});
+
+/** Waits until Ada's notification settings satisfy `done`, letting background work run. */
+const waitForAdaSettings = (
+  done: (
+    account: Effect.Success<NotificationSettings["Service"]["view"]>["accounts"][number],
+  ) => boolean,
+) =>
+  Effect.gen(function* () {
+    const settings = yield* NotificationSettings;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const account = (yield* settings.view).accounts.find((entry) => entry.accountId === ada.id);
+      if (account !== undefined && done(account)) return account;
+      yield* settle;
+    }
+    return yield* Effect.die(new Error("Ada's notification settings never got there"));
+  });
+
+/** What `Unread.notifyOf` answers for a channel whose setting it holds. */
+const heldSetting = (setting: ChannelNotify) => ({ kind: "held", setting }) as const;
+
+/** Waits until `Unread` holds `setting` as Ada's own for `channelId` of `workspaceId`. */
+const waitForChannelNotify = (workspaceId: string, channelId: string, setting: ChannelNotify) =>
+  Effect.gen(function* () {
+    const unread = yield* Unread;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const held = yield* unread.notifyOf({ accountId: ada.id, workspaceId, channelId });
+      if (held.kind === "held" && held.setting === setting) return held;
+      yield* settle;
+    }
+    return yield* Effect.die(new Error("The channel's setting never got there"));
+  });
+
+describe("The person's notification settings", () => {
+  it.effect("load at start, decide what notifies and how, save, and follow the room's notice", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, plans, direct } = setup;
+      liveWorld.savedSettings.set(ada.id, {
+        notifyAbout: "all",
+        showMessage: false,
+        playSound: false,
+      });
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* waitForAdaSettings(
+            (account) => account.status === "loaded" && account.notifyAbout === "all",
+          );
+          // All new messages: a plain message in a channel notifies, silent
+          // and without its text.
+          graceWrites(setup, engine, plans, "The secret plan");
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+          assert.deepStrictEqual(
+            { ...notifier.shown[0], click: undefined },
+            {
+              title: "Grace in # plans",
+              subtitle: "Analytical Engine",
+              body: "New message",
+              silent: true,
+              click: undefined,
+            },
+          );
+
+          // Ada saves Nothing: shown at once, then saved on the server.
+          const settings = yield* NotificationSettings;
+          yield* settings.save(ada.id, { ...defaultNotificationSettings, notifyAbout: "nothing" });
+          const saving = (yield* settings.view).accounts.find(
+            (entry) => entry.accountId === ada.id,
+          );
+          assert.strictEqual(saving?.notifyAbout, "nothing");
+          yield* waitForAdaSettings((account) => !account.saving);
+          assert.strictEqual(liveWorld.savedSettings.get(ada.id)?.notifyAbout, "nothing");
+          graceWrites(setup, engine, direct, "Not even this");
+          graceWrites(setup, engine, plans, `${personToken(ada.id)} nor this`, namesAda);
+          yield* settleALot;
+          assert.lengthOf(notifier.shown, 1);
+
+          // Another computer of Ada's saves the defaults: the room says so.
+          liveWorld.savedSettings.set(ada.id, defaultNotificationSettings);
+          for (const socket of setup.room.openSockets(engine)) {
+            socket.notify({ _tag: "NotificationSettingsChanged" });
+          }
+          yield* waitForAdaSettings((account) => account.notifyAbout === "direct-and-mentions");
+          graceWrites(setup, engine, direct, "Back again");
+          yield* waitUntil("shown", () => notifier.shown.length === 2);
+          assert.strictEqual(notifier.shown[1]?.body, "Back again");
+          assert.strictEqual(notifier.shown[1]?.silent, false);
+        }),
+      );
+    }),
+  );
+
+  it.effect("keep what the server holds, with a notice, when a save fails", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* waitForAdaSettings((account) => account.status === "loaded");
+          const held = holdRequests(world, notificationSettingsPath, { count: 1 });
+          const settings = yield* NotificationSettings;
+          yield* settings.save(ada.id, { ...defaultNotificationSettings, playSound: false });
+          yield* waitForAdaSettings((account) => account.saving && !account.playSound);
+          // A second save while one is out changes nothing.
+          yield* settings.save(ada.id, { ...defaultNotificationSettings, notifyAbout: "all" });
+          yield* waitUntil("held", () => held.held() === 1);
+          held.release("fail");
+          const after = yield* waitForAdaSettings((account) => !account.saving);
+          assert.deepStrictEqual(after, {
+            accountId: ada.id,
+            status: "loaded",
+            ...defaultNotificationSettings,
+            saving: false,
+            notice: settingsNotices.notSaved,
+          });
+          assert.isUndefined(liveWorld.savedSettings.get(ada.id));
+        }),
+      );
+    }),
+  );
+
+  it.effect("a muted channel never notifies, and the Dock still counts its mentions", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, plans, direct, messageRoutes } = setup;
+      messageRoutes.setNotify(plans.id, ada.id, "nothing");
+      messageRoutes.setNotify(direct.id, ada.id, "nothing");
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* waitForChannelNotify(engine, plans.id, "nothing");
+          const view = yield* (yield* Unread).view;
+          assert.sameDeepMembers(
+            [
+              ...(view.workspaces.find((workspace) => workspace.workspaceId === engine)
+                ?.notifySettings ?? []),
+            ],
+            [
+              { channelId: plans.id, setting: "nothing" },
+              { channelId: direct.id, setting: "nothing" },
+            ],
+          );
+          // "An old hello" is unread in the muted conversation: no badge for it.
+          yield* settleALot;
+          assert.notInclude(notifier.badges, "1");
+          graceWrites(setup, engine, plans, `${personToken(ada.id)} look`, namesAda);
+          yield* waitUntil("the mention counts", () => notifier.badges.at(-1) === "1");
+          graceWrites(setup, engine, direct, "Hello again");
+          yield* settleALot;
+          assert.strictEqual(notifier.badges.at(-1), "1");
+          assert.deepStrictEqual(notifier.shown, []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("a channel's own setting wins over the account's, both ways", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, plans, direct, messageRoutes } = setup;
+      liveWorld.savedSettings.set(ada.id, {
+        ...defaultNotificationSettings,
+        notifyAbout: "nothing",
+      });
+      messageRoutes.setNotify(plans.id, ada.id, "all");
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* waitForAdaSettings((account) => account.notifyAbout === "nothing");
+          yield* waitForChannelNotify(engine, plans.id, "all");
+          // The account says Nothing, #plans says All new messages.
+          graceWrites(setup, engine, direct, "Not this");
+          graceWrites(setup, engine, plans, "But this");
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+          assert.strictEqual(notifier.shown[0]?.body, "But this");
+
+          // Ada mutes #plans on another computer, and her account says All.
+          messageRoutes.setNotify(plans.id, ada.id, "nothing");
+          liveWorld.savedSettings.set(ada.id, {
+            ...defaultNotificationSettings,
+            notifyAbout: "all",
+          });
+          for (const socket of setup.room.openSockets(engine)) {
+            socket.notify({
+              _tag: "ChannelNotifyChanged",
+              channelId: plans.id,
+              setting: "nothing",
+            });
+            socket.notify({ _tag: "NotificationSettingsChanged" });
+          }
+          yield* waitForAdaSettings((account) => account.notifyAbout === "all");
+          yield* waitForChannelNotify(engine, plans.id, "nothing");
+          graceWrites(setup, engine, plans, "Muted now");
+          graceWrites(setup, engine, direct, "This one shows");
+          yield* waitUntil("shown", () => notifier.shown.length === 2);
+          yield* settleALot;
+          assert.deepStrictEqual(
+            notifier.shown.map((shown) => shown.body),
+            ["But this", "This one shows"],
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "a channel's setting chosen here shows at once, is saved, and is put back if it fails",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, engine, plans, general, messageRoutes } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const unread = yield* Unread;
+            const plansKey = { accountId: ada.id, workspaceId: engine, channelId: plans.id };
+            yield* unread.setChannelNotify(plansKey, "mentions");
+            assert.deepStrictEqual(yield* unread.notifyOf(plansKey), heldSetting("mentions"));
+            yield* waitUntil(
+              "saved",
+              () => messageRoutes.notifyOf(plans.id, ada.id) === "mentions",
+            );
+
+            // The server cannot be reached: the setting goes back, with a notice.
+            const generalKey = { ...plansKey, channelId: general.id };
+            const save = holdRequests(
+              world,
+              `/api/workspaces/${engine}/channels/${general.id}/notification-setting`,
+              { count: 1 },
+            );
+            yield* unread.setChannelNotify(generalKey, "nothing");
+            assert.deepStrictEqual(yield* unread.notifyOf(generalKey), heldSetting("nothing"));
+            yield* waitUntil("held", () => save.held() === 1);
+            save.release("fail");
+            yield* waitForChannelNotify(engine, general.id, "usual");
+            const channelsView = yield* waitForChannels((view) => view.notice !== null);
+            assert.isString(channelsView.notice);
+            assert.strictEqual(messageRoutes.notifyOf(general.id, ada.id), "usual");
+            assert.deepStrictEqual(yield* unread.notifyOf(plansKey), heldSetting("mentions"));
+
+            // A channel of a workspace not on screen: nothing is done.
+            yield* unread.setChannelNotify({ ...plansKey, workspaceId: "elsewhere" }, "all");
+            assert.deepStrictEqual(
+              yield* unread.notifyOf({ ...plansKey, workspaceId: "elsewhere" }),
+              { kind: "workspace-not-known" },
+            );
+          }),
+        );
+      }),
+  );
+
+  it.effect("take from the window only what decodes, naming the account and the channel", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, plans, messageRoutes } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* waitForAdaSettings((account) => account.status === "loaded");
+          const settingsIpc = yield* makeNotificationSettingsIpcHandlers;
+          const unreadIpc = yield* makeUnreadIpcHandlers;
+          for (const input of [
+            undefined,
+            {
+              accountId: ada.id,
+              settings: { notifyAbout: "loud", showMessage: true, playSound: true },
+            },
+            { accountId: ada.id, settings: { notifyAbout: "all" } },
+          ]) {
+            yield* settingsIpc[IpcChannel.saveNotificationSettings](input);
+          }
+          yield* unreadIpc[IpcChannel.setChannelNotify]({
+            accountId: ada.id,
+            workspaceId: engine,
+            channelId: plans.id,
+            setting: "loud",
+          });
+          yield* settleALot;
+          assert.isUndefined(liveWorld.savedSettings.get(ada.id));
+          assert.strictEqual(messageRoutes.notifyOf(plans.id, ada.id), "usual");
+
+          const answer = yield* settingsIpc[IpcChannel.saveNotificationSettings]({
+            accountId: ada.id,
+            settings: { ...defaultNotificationSettings, showMessage: false },
+          });
+          assert.isTrue(answer.accounts.find((entry) => entry.accountId === ada.id)?.saving);
+          const unreadAnswer = yield* unreadIpc[IpcChannel.setChannelNotify]({
+            accountId: ada.id,
+            workspaceId: engine,
+            channelId: plans.id,
+            setting: "all",
+          });
+          assert.deepStrictEqual(
+            unreadAnswer.workspaces.find((workspace) => workspace.workspaceId === engine)
+              ?.notifySettings,
+            [{ channelId: plans.id, setting: "all" }],
+          );
+          yield* waitUntil(
+            "both saved",
+            () =>
+              liveWorld.savedSettings.get(ada.id)?.showMessage === false &&
+              messageRoutes.notifyOf(plans.id, ada.id) === "all",
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "show nothing until both settings are known: the account's, and the workspace's channels'",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, engine, direct, compilers, compilersGeneral } = setup;
+        const accountLoad = holdRequests(world, notificationSettingsPath, { count: 1 });
+        const compilersAnswer = holdRequests(
+          world,
+          `/api/workspaces/${compilers}/channel-sequences`,
+          {
+            count: 1,
+          },
+        );
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* waitUntil("the account's load", () => accountLoad.held() === 1);
+            graceWrites(setup, engine, direct, "Too early");
+            yield* settleALot;
+            assert.deepStrictEqual(notifier.shown, []);
+            accountLoad.release();
+            yield* waitForAdaSettings((account) => account.status === "loaded");
+
+            // The Compilers' channels' settings have not arrived: a muted
+            // channel there would look like any other.
+            yield* waitUntil("the Compilers' answer", () => compilersAnswer.held() === 1);
+            graceWrites(setup, compilers, compilersGeneral, `${personToken(ada.id)} hi`, namesAda);
+            yield* settleALot;
+            assert.deepStrictEqual(notifier.shown, []);
+            compilersAnswer.release();
+            yield* waitForChannelNotify(compilers, compilersGeneral.id, "usual");
+            graceWrites(setup, compilers, compilersGeneral, `${personToken(ada.id)} now`, namesAda);
+            yield* waitUntil("shown", () => notifier.shown.length === 1);
+            assert.strictEqual(notifier.shown[0]?.body, "@Ada now");
+          }),
+        );
+      }),
+  );
+
+  it.effect("end on the setting saved, even when an answer read before it lands after it", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, general, plans, messageRoutes } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          // The next answer for the Engine is read now, and arrives only when released.
+          const answering = world.server.answer;
+          const late = Promise.withResolvers<void>();
+          let heldOld = false;
+          world.server.answer = async (input, init) => {
+            const path = new URL(String(input instanceof Request ? input.url : input)).pathname;
+            if (heldOld || path !== `/api/workspaces/${engine}/channel-sequences`) {
+              return answering(input, init);
+            }
+            heldOld = true;
+            const old = await answering(input, init);
+            await late.promise;
+            return old;
+          };
+          // A notice the app cannot count (an @here) asks for the Engine's answer.
+          const message = messageRoutes.post(general, grace, "Anyone?");
+          for (const socket of setup.room.openSockets(engine)) {
+            socket.notify({
+              _tag: "ChannelMessage",
+              channelId: general.id,
+              sequence: message.sequence,
+              authorUserId: grace.id,
+              inMainList: true,
+              mentions: saysHere,
+            });
+          }
+          yield* waitUntil("the old answer read", () => heldOld);
+
+          // Ada mutes #plans on another computer meanwhile.
+          messageRoutes.setNotify(plans.id, ada.id, "nothing");
+          for (const socket of setup.room.openSockets(engine)) {
+            socket.notify({
+              _tag: "ChannelNotifyChanged",
+              channelId: plans.id,
+              setting: "nothing",
+            });
+          }
+          yield* waitForChannelNotify(engine, plans.id, "nothing");
+          late.resolve();
+          yield* settleALot;
+          // The old answer said `usual`; the one asked for after the notice wins.
+          yield* waitForChannelNotify(engine, plans.id, "nothing");
+          const unread = yield* Unread;
+          assert.deepStrictEqual(
+            yield* unread.notifyOf({ accountId: ada.id, workspaceId: engine, channelId: plans.id }),
+            heldSetting("nothing"),
+          );
+        }),
       );
     }),
   );

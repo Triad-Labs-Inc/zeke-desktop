@@ -1,6 +1,13 @@
 import type { ChannelView, LiveMentionNotice, MessageMentions, UnreadView } from "@zeke/shared";
 import { spacedChannelName } from "@zeke/shared/channelNames";
 import { plainMentionText } from "@zeke/shared/mentionClaims";
+import {
+  type ChannelNotify,
+  defaultChannelNotify,
+  defaultNotificationSettings,
+  isMutedSetting,
+  type NotifyAbout,
+} from "@zeke/shared/notifySettings";
 import { unreadCountLabel } from "@zeke/shared/unreadCounts";
 import { type ChannelKey, channelKeyText } from "../channelKey.ts";
 
@@ -10,10 +17,25 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  * the calls they ask for.
  *
  * Whether a message notifies is one decision, {@link notifyDecision}, over
- * the facts and a rule ({@link NotifyRule}). Today there is one rule, the
- * default: direct messages and mentions. A later setting will add others
- * ("All new messages", "Nothing", a channel's own setting) as more rules
- * and more facts, without a second decision.
+ * the facts and the person's two settings ({@link NotifyRule}): the
+ * account's "Notify me about" and the channel's own setting, which wins
+ * over the account's in both directions ({@link effectiveRule}):
+ *
+ * | Channel's setting | Account's setting            | Notifies for                         |
+ * | ----------------- | ---------------------------- | ------------------------------------ |
+ * | Nothing (mute)    | any                          | nothing                              |
+ * | All new messages  | any                          | every main-list message, a mention   |
+ * | Mentions only     | any                          | a mention                            |
+ * | My usual setting  | All new messages             | every main-list message, a mention   |
+ * | My usual setting  | Direct messages and mentions | a direct message, a mention          |
+ * | My usual setting  | Nothing                      | nothing                              |
+ *
+ * A mention is what the server says mentions the person
+ * (`mentionsReader`), `@channel` and `@here` included. A plain reply in a
+ * thread (not also sent to the main list) notifies only as a mention,
+ * under every setting: the person follows threads in their panel, not by
+ * notifications. "Mentions only" is not offered for a direct message, but
+ * means the same there if the server holds it.
  *
  * The decision is made in stages, each as cheap as the facts it needs,
  * so most notices end at the first:
@@ -27,25 +49,69 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  *    Only a live notice gets here: what a catch-up
  *    finds after a reconnect or at start never notifies, so a computer
  *    that wakes up does not show a pile of old messages.
- * 2. The place: a channel or a conversation, and which one. A
- *    conversation that is not the person's notes may notify; a channel
- *    only when the notice's `mentions` may concern the person: their id
- *    listed, `channel`, or `here`.
- * 3. The message itself, read through the ordinary route: in a channel it
- *    notifies only if the server says it counts as a mention for the
- *    person (`mentionsReader`), which alone knows whether an `@here`
- *    reached them. A history line never notifies.
+ *    The rule comes first of all: under "nothing" (a muted channel, or
+ *    the account's Nothing) no notice goes further.
+ * 2. The place: a channel or a conversation, and which one. A message the
+ *    rule takes whatever it says (a main-list message under "all", one in
+ *    a direct message under "direct messages and mentions") goes on; any
+ *    other only when the notice's `mentions` may concern the person: their
+ *    id listed, `channel`, or `here`. The person's notes never notify.
+ * 3. The message itself, read through the ordinary route, for its text: a
+ *    message that went on only as a possible mention notifies only if the
+ *    server says it counts as a mention for the person (`mentionsReader`),
+ *    which alone knows whether an `@here` reached them. A history line
+ *    never notifies.
+ *
+ * Both settings must be known before anything notifies: the account's
+ * once its first load answered (`NotificationSettings`), a channel's once
+ * a `channel-sequences` answer for its workspace arrived (`Unread`). Until
+ * then a muted channel would look like any other, so `Notifications`
+ * shows nothing. A channel the answer does not list (a public channel only
+ * viewed, one joined, or a conversation that reached the person since)
+ * has no setting of its own here: it is `not-in-channel`, which
+ * {@link effectiveRule} never lets go further than "direct messages and
+ * mentions", so "All new messages" takes only channels the person is in.
  *
  * The Dock's badge is the number of unread direct messages and unread
  * mentions in channels, over every workspace `Unread` knows
- * ({@link badgeCount}): what the sidebar's badges count, the unread count
- * of a conversation and the mention count of a channel.
+ * ({@link badgeCount}), as the sidebar's badges show them: the unread
+ * count of a conversation and the mention count of a channel, and only the
+ * mention count of a muted conversation, which the sidebar badges the same
+ * way.
  */
 
-/** Which messages notify. Only the default exists today; see the top of this file. */
-export type NotifyRule = "direct-messages-and-mentions";
+/** The person's two settings for one channel: see the table at the top of this file. */
+export interface NotifyRule {
+  /** The account's "Notify me about". */
+  readonly notifyAbout: NotifyAbout;
+  /**
+   * The channel's own setting; `usual` defers to the account's.
+   * `not-in-channel`: a channel the person is not known to be in, which
+   * has none (see the top of this file).
+   */
+  readonly channel: ChannelNotify | "not-in-channel";
+}
 
-export const defaultNotifyRule: NotifyRule = "direct-messages-and-mentions";
+/** The rule of someone who never changed a setting. */
+export const defaultNotifyRule: NotifyRule = {
+  notifyAbout: defaultNotificationSettings.notifyAbout,
+  channel: defaultChannelNotify,
+};
+
+/** What a rule comes down to: the channel's setting, or the account's for `usual`. */
+export type EffectiveRule = NotifyAbout | Exclude<ChannelNotify, typeof defaultChannelNotify>;
+
+/**
+ * The setting that decides, by the table at the top of this file. A
+ * channel the person is not known to be in follows the account's, but
+ * never "All new messages": only a direct message or a mention.
+ */
+export const effectiveRule = (rule: NotifyRule): EffectiveRule => {
+  if (rule.channel === "not-in-channel") {
+    return rule.notifyAbout === "all" ? "direct-and-mentions" : rule.notifyAbout;
+  }
+  return rule.channel === defaultChannelNotify ? rule.notifyAbout : rule.channel;
+};
 
 /** What kind of place a message is in, as far as notifications care. */
 export type NotifyPlace =
@@ -75,6 +141,8 @@ export interface NotifyFacts {
   readonly authorUserId?: string | null | undefined;
   /** Who it counts as a mention for, as the notice says; `undefined` for nobody. */
   readonly mentions?: LiveMentionNotice | undefined;
+  /** Whether it shows in the main list (not a plain reply), as the notice says. */
+  readonly inMainList?: boolean | undefined;
   /** Whether the person is looking at its channel now. */
   readonly watched: boolean;
   /** The place, once looked up; `undefined` before, or when it could not be found. */
@@ -94,8 +162,27 @@ const mayMention = (mentions: LiveMentionNotice | undefined, ownUserId: string) 
   mentions !== undefined &&
   (mentions.userIds.includes(ownUserId) || mentions.channel || mentions.here);
 
-/** The default rule, in the stages at the top of this file. */
-const directMessagesAndMentions = (facts: NotifyFacts): NotifyAnswer => {
+/**
+ * Whether `rule` takes a message whatever it says, before any mention: a
+ * main-list message under "all", one in a direct message under "direct
+ * messages and mentions". A plain reply never is (see the top of this file).
+ */
+const takesWithoutMention = (rule: EffectiveRule, place: NotifyPlace, inMainList: boolean) => {
+  if (!inMainList) {
+    return false;
+  }
+  if (rule === "all") {
+    return true;
+  }
+  return rule === "direct-and-mentions" && place.kind === "conversation";
+};
+
+/** The decision: what to do next with a notice, by `rule`, in the stages at the top of this file. */
+export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnswer => {
+  const decides = effectiveRule(rule);
+  if (decides === "nothing") {
+    return "no";
+  }
   if (facts.authorUserId === undefined || facts.authorUserId === facts.ownUserId) {
     return "no";
   }
@@ -106,8 +193,11 @@ const directMessagesAndMentions = (facts: NotifyFacts): NotifyAnswer => {
   if (place === undefined) {
     return "find-place";
   }
-  const isDirect = place.kind === "conversation" && !place.isNotes;
-  if (!isDirect && (place.kind !== "channel" || !mayMention(facts.mentions, facts.ownUserId))) {
+  if (place.kind === "conversation" && place.isNotes) {
+    return "no";
+  }
+  const takenAnyway = takesWithoutMention(decides, place, facts.inMainList ?? false);
+  if (!takenAnyway && !mayMention(facts.mentions, facts.ownUserId)) {
     return "no";
   }
   if (message === undefined) {
@@ -116,17 +206,8 @@ const directMessagesAndMentions = (facts: NotifyFacts): NotifyAnswer => {
   if (message.isHistoryLine || message.authorUserId === facts.ownUserId) {
     return "no";
   }
-  return isDirect || message.mentionsReader ? "notify" : "no";
+  return takenAnyway || message.mentionsReader ? "notify" : "no";
 };
-
-/** Each rule's decision: a new rule must add its own here. */
-const decisions: Readonly<Record<NotifyRule, (facts: NotifyFacts) => NotifyAnswer>> = {
-  "direct-messages-and-mentions": directMessagesAndMentions,
-};
-
-/** The decision: what to do next with a notice, by `rule`. */
-export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnswer =>
-  decisions[rule](facts);
 
 /**
  * The sequences already decided, per channel (`channelKeyText`), newest
@@ -217,6 +298,10 @@ export interface NotificationContent {
 
 /** What the content is made from. */
 export interface ContentFacts {
+  /** The account's "Show the message in each notification": off, the text is left out. */
+  readonly showMessage: boolean;
+  /** Whether the server says the message mentions the person, for the words in the text's place. */
+  readonly mentionsReader: boolean;
   readonly place: NotifyPlace;
   readonly workspaceName: string;
   /** `null` for an account that no longer exists. */
@@ -261,28 +346,44 @@ const cut = (text: string, max: number) => {
         .trimEnd()}…`;
 };
 
+/** The body in the text's place, with "Show the message" off: see {@link notificationContent}. */
+const hiddenBodyOf = (facts: ContentFacts) => {
+  if (facts.mentionsReader) {
+    return "Mentioned you";
+  }
+  return facts.place.kind === "conversation" ? "Sent you a message" : "New message";
+};
+
 /**
  * The notification of a message: "Grace in # design" (a direct message:
  * "Grace"), the workspace's name below it, and the text, plain, with each
  * mention written as people read it ("@Ada", "@channel", "@here"; a person
  * the message does not name, "@unknown", as the window shows it), cut to
- * {@link bodyMaxLength}.
+ * {@link bodyMaxLength}. With "Show the message" off, the text is never
+ * read: the body says only "Mentioned you" for a mention, "Sent you a
+ * message" for a direct message, and "New message" for anything else (a
+ * channel's message under "All new messages"); the title and subtitle
+ * stay as they are.
  */
 export const notificationContent = (facts: ContentFacts): NotificationContent => {
   const sender = plainName(facts.authorName ?? "", "Deleted account");
+  const title =
+    facts.place.kind === "channel"
+      ? `${sender} in ${spacedChannelName(plainName(facts.place.name, "channel"))}`
+      : sender;
+  if (!facts.showMessage) {
+    return {
+      title,
+      subtitle: facts.workspaceName,
+      body: hiddenBodyOf(facts),
+    };
+  }
   const people = facts.mentions?.people ?? [];
   const text = plainMentionText(
     facts.text,
     (userId) => people.find((person) => person.userId === userId)?.name,
   );
-  return {
-    title:
-      facts.place.kind === "channel"
-        ? `${sender} in ${spacedChannelName(plainName(facts.place.name, "channel"))}`
-        : sender,
-    subtitle: facts.workspaceName,
-    body: cut(text.trim(), bodyMaxLength),
-  };
+  return { title, subtitle: facts.workspaceName, body: cut(text.trim(), bodyMaxLength) };
 };
 
 /** Where a notification's click takes the person. */
@@ -295,10 +396,10 @@ export interface NotificationTarget {
 
 /**
  * The Dock's badge: over every workspace `view` lists, the unread count of
- * each conversation and the mention count of each channel (see the top of
- * this file). `placeOf` says which a channel is; one it does not know
- * counts nothing and is listed in `unknown`, by workspace, for the caller
- * to look up and count again.
+ * each conversation (its mention count when it is muted) and the mention
+ * count of each channel (see the top of this file). `placeOf` says which
+ * a channel is; one it does not know counts nothing and is listed in
+ * `unknown`, by workspace, for the caller to look up and count again.
  */
 export const badgeCount = (
   view: UnreadView,
@@ -311,6 +412,11 @@ export const badgeCount = (
   const unknown: Array<{ readonly accountId: string; readonly workspaceId: string }> = [];
   for (const workspace of view.workspaces) {
     let lacksOne = false;
+    const muted = new Set(
+      workspace.notifySettings
+        .filter((entry) => isMutedSetting(entry.setting))
+        .map((entry) => entry.channelId),
+    );
     for (const channel of workspace.channels) {
       const place = placeOf({
         accountId: workspace.accountId,
@@ -320,7 +426,10 @@ export const badgeCount = (
       if (place === undefined) {
         lacksOne = true;
       } else {
-        count += place.kind === "conversation" ? channel.unreadCount : channel.mentionCount;
+        count +=
+          place.kind === "conversation" && !muted.has(channel.channelId)
+            ? channel.unreadCount
+            : channel.mentionCount;
       }
     }
     if (lacksOne) {

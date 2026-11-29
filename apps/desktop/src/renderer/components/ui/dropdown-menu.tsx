@@ -1,10 +1,16 @@
 import {
   Menu as MenuPrimitive,
   MenuContent as MenuContentPrimitive,
+  MenuGroupLabel as MenuGroupLabelPrimitive,
   MenuItem as MenuItemPrimitive,
+  MenuItemIndicator as MenuItemIndicatorPrimitive,
+  MenuRadioGroup as MenuRadioGroupPrimitive,
+  MenuRadioItem as MenuRadioItemPrimitive,
+  MenuSeparator as MenuSeparatorPrimitive,
   MenuTrigger as MenuTriggerPrimitive,
 } from "@ui-sdk/react/menu";
-import type { ComponentProps } from "react";
+import { CheckIcon } from "lucide-react";
+import type { ComponentProps, ReactNode } from "react";
 import { cn } from "../../lib/utils.ts";
 
 // shadcn's dropdown menu over ui-sdk's Menu. ui-sdk's parts set their own
@@ -77,4 +83,86 @@ function DropdownMenuItem({ className, variant = "default", ...props }: Dropdown
   );
 }
 
-export { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger };
+/**
+ * Radio items that share one value, shadcn's `DropdownMenuRadioGroup`.
+ * Name it with a {@link DropdownMenuLabel} inside. ui-sdk keeps the menu
+ * open when one is chosen, unless an item says `closeOnSelect`.
+ */
+function DropdownMenuRadioGroup<T extends string = string>(
+  props: ComponentProps<typeof MenuRadioGroupPrimitive<T>>,
+) {
+  return <MenuRadioGroupPrimitive<T> {...props} />;
+}
+
+type DropdownMenuRadioItemProps = Omit<
+  ComponentProps<typeof MenuRadioItemPrimitive>,
+  "className" | "children"
+> & {
+  className?: string;
+  children?: ReactNode;
+};
+
+/**
+ * One choice of a radio group, with a check at its left while it is the
+ * one chosen (`data-checked`), and the room for it kept while not.
+ */
+function DropdownMenuRadioItem({ className, children, ...props }: DropdownMenuRadioItemProps) {
+  return (
+    <MenuRadioItemPrimitive
+      className={cn(
+        "relative flex cursor-default items-center gap-2 rounded-sm py-1.5 pr-2 pl-7 text-[13px]/4 outline-hidden select-none",
+        "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
+        "data-disabled:pointer-events-none data-disabled:opacity-50",
+        className,
+      )}
+      {...props}
+    >
+      <MenuItemIndicatorPrimitive className="absolute left-2 flex size-3.5 items-center justify-center [&_svg]:size-3.5">
+        <CheckIcon aria-hidden="true" />
+      </MenuItemIndicatorPrimitive>
+      {children}
+    </MenuRadioItemPrimitive>
+  );
+}
+
+type DropdownMenuLabelProps = Omit<ComponentProps<typeof MenuGroupLabelPrimitive>, "className"> & {
+  className?: string;
+};
+
+/** A group's heading, which names the group: small, muted and in capitals by its style. */
+function DropdownMenuLabel({ className, ...props }: DropdownMenuLabelProps) {
+  return (
+    <MenuGroupLabelPrimitive
+      className={cn(
+        "px-2 pt-1.5 pb-1 text-[11px]/4 font-medium tracking-[0.06em] text-muted-foreground uppercase",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+type DropdownMenuSeparatorProps = Omit<
+  ComponentProps<typeof MenuSeparatorPrimitive>,
+  "className"
+> & {
+  className?: string;
+};
+
+/** A line between groups; not a focus stop. */
+function DropdownMenuSeparator({ className, ...props }: DropdownMenuSeparatorProps) {
+  return (
+    <MenuSeparatorPrimitive className={cn("-mx-1 my-1 h-px bg-border", className)} {...props} />
+  );
+}
+
+export {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+};

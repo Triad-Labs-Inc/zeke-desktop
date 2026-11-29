@@ -3,15 +3,20 @@ import type { ChannelKey } from "../src/main/channelKey.ts";
 import {
   emptyUnread,
   markTrailingAfter,
+  heldNotifyOf,
   onlyWorkspaces,
   readStateOf,
   settleVisit,
   type UnreadState,
   unreadForView,
   withChannelMessage,
+  withChannelNotify,
   withChannelOnScreen,
   withFocus,
   withMarkFailed,
+  withNotifyFailed,
+  withNotifyPending,
+  withNotifySaved,
   withoutChannels,
   withPageShown,
   withReadPosition,
@@ -33,6 +38,7 @@ type Answer = {
   readonly lastReadSequence?: number;
   readonly unreadCount?: number;
   readonly mentionCount?: number;
+  readonly notifySetting?: "usual" | "all" | "mentions" | "nothing";
 };
 
 /** A state that knows general and plans of the Engine, as an answer said. */
@@ -425,6 +431,75 @@ describe("mentions", () => {
   });
 });
 
+/** Channel `key`'s own setting as `heldNotifyOf` knows it, or what it says instead. */
+const notifyOf = (state: UnreadState, key: ChannelKey) => {
+  const held = heldNotifyOf(state, key);
+  return held.kind === "held" ? held.setting : held.kind;
+};
+
+describe("a channel's own notification setting", () => {
+  it("comes from each answer, `usual` when it says none, and from the notice", () => {
+    const state = known([
+      { channelId: "general", latestSequence: 1, lastReadSequence: 1, unreadCount: 0 },
+      {
+        channelId: "plans",
+        latestSequence: 1,
+        lastReadSequence: 1,
+        unreadCount: 0,
+        notifySetting: "nothing",
+      },
+    ]);
+    assert.strictEqual(notifyOf(state, general), "usual");
+    assert.strictEqual(notifyOf(state, plans), "nothing");
+    assert.strictEqual(notifyOf(withChannelNotify(state, plans, "all"), plans), "all");
+    // A channel the answer does not list is one the person is not known to
+    // be in, and a notice for it changes nothing; a workspace no answer
+    // came for is not known at all.
+    const other = { ...plans, channelId: "other" };
+    assert.strictEqual(notifyOf(state, other), "not-in-channel");
+    assert.strictEqual(withChannelNotify(state, other, "all"), state);
+    assert.strictEqual(
+      notifyOf(state, { ...plans, workspaceId: "compilers" }),
+      "workspace-not-known",
+    );
+  });
+
+  it("shows a change made here at once, until the server answers or refuses", () => {
+    const pending = withNotifyPending(known(), plans, "nothing");
+    assert.strictEqual(notifyOf(pending, plans), "nothing");
+    // An answer read meanwhile keeps the change on screen.
+    const answered = withSequencesAnswer(pending, ada, engine, [
+      { channelId: "plans", latestSequence: 0, lastReadSequence: 0, unreadCount: 0 },
+    ]);
+    assert.strictEqual(notifyOf(answered, plans), "nothing");
+    assert.strictEqual(
+      notifyOf(withNotifySaved(pending, plans, "nothing", "nothing"), plans),
+      "nothing",
+    );
+    assert.isUndefined(
+      readStateOf(withNotifySaved(pending, plans, "nothing", "nothing"), plans)?.pendingNotify,
+    );
+    assert.strictEqual(notifyOf(withNotifyFailed(pending, plans, "nothing"), plans), "usual");
+    // A newer change made while the first was out stays.
+    const newer = withNotifyPending(pending, plans, "all");
+    assert.strictEqual(notifyOf(withNotifyFailed(newer, plans, "nothing"), plans), "all");
+    assert.strictEqual(notifyOf(withNotifySaved(newer, plans, "nothing", "nothing"), plans), "all");
+    // The room's notice of the very change ends it.
+    assert.isUndefined(readStateOf(withChannelNotify(newer, plans, "all"), plans)?.pendingNotify);
+  });
+
+  it("is in the view only when it is not `usual`, a muted channel counted as any other", () => {
+    let state = withNotifyPending(known(), plans, "nothing");
+    state = withChannelMessage(state, plans, fromGrace(1), ada).state;
+    const [workspace] = unreadForView(state).workspaces;
+    assert.deepStrictEqual(workspace?.notifySettings, [{ channelId: "plans", setting: "nothing" }]);
+    assert.deepStrictEqual(
+      workspace?.channels.find((channel) => channel.channelId === "plans")?.unreadCount,
+      1,
+    );
+  });
+});
+
 describe("the view", () => {
   it("lists only unread channels, drops a channel that left the list, and a workspace that left", () => {
     let state = known();
@@ -436,8 +511,9 @@ describe("the view", () => {
         accountId: ada,
         workspaceId: engine,
         channels: [{ channelId: "general", unreadCount: 2, mentionCount: 0 }],
+        notifySettings: [],
       },
-      { accountId: ada, workspaceId: "compilers", channels: [] },
+      { accountId: ada, workspaceId: "compilers", channels: [], notifySettings: [] },
     ]);
     const left = withoutChannels(state, ada, engine, ["general"]);
     assert.deepStrictEqual(unreadForView(left).workspaces[0]?.channels, []);

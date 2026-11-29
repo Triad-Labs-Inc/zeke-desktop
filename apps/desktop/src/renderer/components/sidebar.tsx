@@ -5,7 +5,7 @@ import { type ReactNode, type RefObject, useId } from "react";
 import { conversationsIn, ordinaryChannels } from "../lib/conversations.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import { liveOf, presenceOf } from "../lib/useLive.ts";
-import { mentionCountIn, unreadCountIn } from "../lib/useUnread.ts";
+import { isMutedIn, mentionCountIn, unreadCountIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
@@ -44,7 +44,8 @@ export const sidebarBodyClass =
  * its owner, and its pages: Members, the channels the person is in, then
  * their direct messages. An unread channel's name is semibold, and one
  * with unread mentions of the person shows how many; a direct message
- * with unread messages also shows how many.
+ * with unread messages also shows how many. A muted one is grey with a
+ * bell-off mark, never semibold, and keeps its count.
  * At its foot, a quiet "Reconnecting…" while the workspace's live
  * connection has been down for more than a moment. When Rename's dialog
  * closes after its button has gone, the sidebar itself takes focus; see
@@ -226,6 +227,11 @@ function SidebarChannels({
                       { accountId: entry.accountId, workspaceId: entry.workspace.id },
                       channel.id,
                     )}
+                    muted={isMutedIn(
+                      unread,
+                      { accountId: entry.accountId, workspaceId: entry.workspace.id },
+                      channel.id,
+                    )}
                   />
                 </button>
               </li>
@@ -302,6 +308,16 @@ function SidebarConversations({
                   viewerId={entry.accountId}
                   presenceOf={(userId) => presenceOf(shownLive, userId)}
                   unreadCount={unreadCountIn(
+                    unread,
+                    { accountId: entry.accountId, workspaceId: entry.workspace.id },
+                    conversation.id,
+                  )}
+                  mentionCount={mentionCountIn(
+                    unread,
+                    { accountId: entry.accountId, workspaceId: entry.workspace.id },
+                    conversation.id,
+                  )}
+                  muted={isMutedIn(
                     unread,
                     { accountId: entry.accountId, workspaceId: entry.workspace.id },
                     conversation.id,

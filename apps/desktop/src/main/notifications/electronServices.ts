@@ -44,7 +44,7 @@ function notifierFor(appPageUrl: string) {
     }
   };
   return Notifier.of({
-    show: (content, onClick) =>
+    show: (content, { silent }, onClick) =>
       Effect.sync(() => {
         try {
           if (!Notification.isSupported()) {
@@ -55,8 +55,8 @@ function notifierFor(appPageUrl: string) {
             title: content.title,
             subtitle: content.subtitle,
             body: process.platform === "linux" ? escapedForMarkup(content.body) : content.body,
-            // The system's default sound.
-            silent: false,
+            // The system's default sound, unless the account's "Play a sound" is off.
+            silent,
           });
           notification.on("click", () => {
             release(notification);

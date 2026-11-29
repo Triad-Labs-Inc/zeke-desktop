@@ -93,6 +93,7 @@ export {
   LiveActive,
   LiveAway,
   LiveChannelMessage,
+  LiveChannelNotifyChanged,
   LiveChannelRead,
   LiveChannelsChanged,
   LiveChecked,
@@ -101,6 +102,7 @@ export {
   LiveMembersChanged,
   LiveMentionNotice,
   LiveNotice,
+  LiveNotificationSettingsChanged,
   LivePersonPresence,
   LivePresence,
   LivePresenceChange,
@@ -139,6 +141,22 @@ export {
   type MessageTextProblem,
 } from "./messageText.ts";
 export { CurrentUser, currentUserPath, NotSignedIn, SignInUnavailable } from "./CurrentUser.ts";
+export {
+  ChannelNotify,
+  channelNotifyPath,
+  ChannelNotifySaved,
+  NotificationSettings,
+  notificationSettingsPath,
+  NotifyAbout,
+  SaveNotificationSettingsRequest,
+  SetChannelNotifyRequest,
+} from "./NotificationSettings.ts";
+export {
+  NotificationSettingsAccountView,
+  NotificationSettingsStatus,
+  NotificationSettingsView,
+  type NotificationSettingsViewEncoded,
+} from "./DesktopNotificationSettings.ts";
 export {
   AccountId,
   AccountStatus,
@@ -244,6 +262,7 @@ export {
   WorkspaceLiveView,
 } from "./DesktopLive.ts";
 export {
+  UnreadChannelNotifyView,
   UnreadChannelView,
   UnreadNewLine,
   UnreadView,

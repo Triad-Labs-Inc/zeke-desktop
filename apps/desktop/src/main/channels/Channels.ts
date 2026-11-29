@@ -1247,6 +1247,15 @@ const makeChannels = Effect.gen(function* () {
       }),
     channelGone: channelRefused,
     workspaceGone: workspaceRefused,
+    runChannelAction: (accountId, workspaceId, channelId, call) =>
+      Effect.gen(function* () {
+        yield* setNotice(null);
+        const session = yield* sessionFor(accountId, workspaceId);
+        if (session === undefined) {
+          return Option.none();
+        }
+        return yield* callFor(session, workspaceId, channelId, call, channelWords());
+      }),
     refresh,
     refreshPeopleQuietly,
     select,
@@ -1358,6 +1367,22 @@ export class Channels extends Context.Service<
       workspaceId: string,
       options?: { readonly quiet: boolean },
     ): Effect.Effect<void>;
+    /**
+     * Runs another service's action on channel `channelId` of the workspace
+     * on screen, by the channel actions' rules: it clears the notice, does
+     * nothing unless that workspace is on screen, sends `call` with the
+     * account's `signed-in` token only, and on a refusal shows the notice
+     * and repairs what it says is out of date (a channel or workspace
+     * gone) exactly as a channel action does. Answers the server's answer,
+     * or nothing when there is none. For `Unread`'s channel notification
+     * setting, which works for a conversation too.
+     */
+    runChannelAction<A>(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      call: (token: string) => Effect.Effect<A, ChannelsCallFailure>,
+    ): Effect.Effect<Option.Option<A>>;
     /**
      * Loads the person's channels in the selected workspace again. It shows
      * no notice, since the window calls it whenever it gets focus.

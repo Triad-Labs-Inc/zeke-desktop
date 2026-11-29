@@ -16,6 +16,7 @@ import {
   type NotifyFacts,
   notifyDecision,
   type NotifyPlace,
+  type NotifyRule,
   placesLoadGapMillis,
   plainName,
   withNoted,
@@ -46,11 +47,12 @@ const readMessage = (mentionsReader: boolean) => ({
   mentionsReader,
 });
 
-/** Grace's live notice to Ada, nothing looked up yet. */
+/** Grace's live notice to Ada of a main-list message, nothing looked up yet. */
 const facts = (overrides: Partial<NotifyFacts> = {}): NotifyFacts => ({
   ownUserId: ada,
   authorUserId: grace,
   mentions: noMention,
+  inMainList: true,
   watched: false,
   ...overrides,
 });
@@ -115,15 +117,137 @@ describe("Whether a message notifies", () => {
     );
   });
 
-  it("a plain reply follows the same rules: a direct one notifies, a channel's only as a mention", () => {
-    // The notice of a plain reply says `inMainList: false`, which the
-    // decision does not weigh: a reply to the person is still to them.
-    assert.strictEqual(decide({ place: direct, message: readMessage(false) }), "notify");
+  it("a plain reply notifies only as a mention, in a direct message too", () => {
+    const reply = { inMainList: false };
+    assert.strictEqual(decide({ ...reply, place: direct }), "no");
+    assert.strictEqual(decide({ ...reply, place: direct, mentions: namesAda }), "read-it");
     assert.strictEqual(
-      decide({ place: design, mentions: namesAda, message: readMessage(true) }),
+      decide({ ...reply, place: direct, mentions: namesAda, message: readMessage(true) }),
       "notify",
     );
-    assert.strictEqual(decide({ place: design, mentions: noMention }), "no");
+    assert.strictEqual(
+      decide({ ...reply, place: design, mentions: namesAda, message: readMessage(true) }),
+      "notify",
+    );
+    assert.strictEqual(decide({ ...reply, place: design, mentions: noMention }), "no");
+    // A notice that does not say where it shows counts as a plain reply.
+    assert.strictEqual(decide({ inMainList: undefined, place: direct }), "no");
+  });
+});
+
+/**
+ * The table at the top of `notificationRules.ts`, one row at a time: the
+ * channel's own setting, the account's, and what each kind of message
+ * comes to once its place is known and it is read.
+ */
+const rule = (channel: NotifyRule["channel"], notifyAbout: NotifyRule["notifyAbout"]) => ({
+  channel,
+  notifyAbout,
+});
+
+describe("The person's settings decide which messages notify", () => {
+  /** What a message comes to under `settings`, once its place is known and it is read. */
+  const outcome = (settings: NotifyRule, overrides: Partial<NotifyFacts>) => {
+    const first = notifyDecision(settings, facts(overrides));
+    if (first !== "read-it") return first;
+    const mentioned = overrides.mentions === namesAda || overrides.mentions === saysChannel;
+    return notifyDecision(settings, facts({ ...overrides, message: readMessage(mentioned) }));
+  };
+  const plainInChannel = { place: design };
+  const mentionInChannel = { place: design, mentions: namesAda };
+  const atChannel = { place: design, mentions: saysChannel };
+  const plainDirect = { place: direct };
+  const replyInChannel = { place: design, inMainList: false };
+  const mentionInReply = { place: design, inMainList: false, mentions: namesAda };
+
+  it("Nothing (mute) on the channel: never, whatever the account says", () => {
+    for (const account of ["all", "direct-and-mentions", "nothing"] as const) {
+      const muted = rule("nothing", account);
+      for (const message of [plainInChannel, mentionInChannel, atChannel, plainDirect]) {
+        // Not even the place is looked up.
+        assert.strictEqual(notifyDecision(muted, facts(message)), "no");
+        assert.strictEqual(outcome(muted, message), "no");
+      }
+    }
+  });
+
+  it("All new messages on the channel: every main-list message and any mention, whatever the account says", () => {
+    for (const account of ["all", "direct-and-mentions", "nothing"] as const) {
+      const all = rule("all", account);
+      assert.strictEqual(outcome(all, plainInChannel), "notify");
+      assert.strictEqual(outcome(all, mentionInChannel), "notify");
+      assert.strictEqual(outcome(all, plainDirect), "notify");
+      assert.strictEqual(outcome(all, replyInChannel), "no");
+      assert.strictEqual(outcome(all, mentionInReply), "notify");
+    }
+  });
+
+  it("Mentions only on the channel: only a mention, whatever the account says", () => {
+    for (const account of ["all", "direct-and-mentions", "nothing"] as const) {
+      const mentions = rule("mentions", account);
+      assert.strictEqual(outcome(mentions, plainInChannel), "no");
+      assert.strictEqual(outcome(mentions, mentionInChannel), "notify");
+      assert.strictEqual(outcome(mentions, atChannel), "notify");
+      // Not offered for a direct message, but the same if the server holds it.
+      assert.strictEqual(outcome(mentions, plainDirect), "no");
+      assert.strictEqual(outcome(mentions, mentionInReply), "notify");
+    }
+  });
+
+  it("My usual setting with All new messages: every main-list message and any mention", () => {
+    const usual = rule("usual", "all");
+    assert.strictEqual(outcome(usual, plainInChannel), "notify");
+    assert.strictEqual(outcome(usual, mentionInChannel), "notify");
+    assert.strictEqual(outcome(usual, plainDirect), "notify");
+    assert.strictEqual(outcome(usual, replyInChannel), "no");
+    assert.strictEqual(outcome(usual, mentionInReply), "notify");
+  });
+
+  it("My usual setting with Direct messages and mentions: a direct message or a mention", () => {
+    const usual = rule("usual", "direct-and-mentions");
+    assert.deepStrictEqual(usual, defaultNotifyRule);
+    assert.strictEqual(outcome(usual, plainInChannel), "no");
+    assert.strictEqual(outcome(usual, mentionInChannel), "notify");
+    // @channel and @here notify under this setting too.
+    assert.strictEqual(outcome(usual, atChannel), "notify");
+    assert.strictEqual(outcome(usual, plainDirect), "notify");
+    assert.strictEqual(outcome(usual, replyInChannel), "no");
+    assert.strictEqual(outcome(usual, mentionInReply), "notify");
+  });
+
+  it("My usual setting with Nothing: never, not even a mention or a direct message", () => {
+    const usual = rule("usual", "nothing");
+    for (const message of [plainInChannel, mentionInChannel, atChannel, plainDirect]) {
+      assert.strictEqual(notifyDecision(usual, facts(message)), "no");
+    }
+  });
+
+  it("a channel's own setting wins over the account's in both directions", () => {
+    assert.strictEqual(outcome(rule("all", "nothing"), plainInChannel), "notify");
+    assert.strictEqual(outcome(rule("nothing", "all"), plainInChannel), "no");
+    assert.strictEqual(outcome(rule("mentions", "all"), plainInChannel), "no");
+  });
+
+  it("a channel the person is not known to be in never gets All new messages", () => {
+    // A public channel only viewed, or one joined since the last answer.
+    const notIn = rule("not-in-channel", "all");
+    assert.strictEqual(outcome(notIn, plainInChannel), "no");
+    assert.strictEqual(outcome(notIn, mentionInChannel), "notify");
+    assert.strictEqual(outcome(notIn, atChannel), "notify");
+    // A conversation that just reached the person still notifies.
+    assert.strictEqual(outcome(notIn, plainDirect), "notify");
+    assert.strictEqual(outcome(rule("not-in-channel", "nothing"), mentionInChannel), "no");
+    assert.strictEqual(
+      outcome(rule("not-in-channel", "direct-and-mentions"), plainInChannel),
+      "no",
+    );
+  });
+
+  it("under All new messages, the person's notes and their own messages still never notify", () => {
+    const all = rule("all", "all");
+    assert.strictEqual(outcome(all, { place: notes }), "no");
+    assert.strictEqual(outcome(all, { place: design, authorUserId: ada }), "no");
+    assert.strictEqual(outcome(all, { place: design, watched: true }), "no");
   });
 });
 
@@ -166,6 +290,18 @@ describe("Messages already decided", () => {
   });
 });
 
+/** The notification of a message with "Show the message" off. */
+const hidden = (place: NotifyPlace, mentionsReader: boolean) =>
+  notificationContent({
+    place,
+    workspaceName: "Engine",
+    authorName: "Grace",
+    text: `${personToken(ada)} the secret plan`,
+    mentions: { people: [{ userId: ada, name: "Ada" }], channel: false, here: false },
+    showMessage: false,
+    mentionsReader,
+  });
+
 describe("What a notification says", () => {
   it("names the sender in the channel, the workspace, and the text with mentions as names", () => {
     assert.deepStrictEqual(
@@ -175,6 +311,8 @@ describe("What a notification says", () => {
         authorName: "Grace",
         text: `${personToken(ada)} and ${channelToken} and ${hereToken}, look`,
         mentions: { people: [{ userId: ada, name: "Ada" }], channel: true, here: true },
+        showMessage: true,
+        mentionsReader: true,
       }),
       {
         title: "Grace in # design",
@@ -191,6 +329,8 @@ describe("What a notification says", () => {
       authorName: null,
       text: `Hello ${personToken("gone")}`,
       mentions: null,
+      showMessage: true,
+      mentionsReader: false,
     });
     assert.strictEqual(content.title, "Deleted account");
     assert.strictEqual(content.body, "Hello @unknown");
@@ -203,9 +343,32 @@ describe("What a notification says", () => {
       authorName: "Grace",
       text: "😀".repeat(bodyMaxLength + 10),
       mentions: null,
+      showMessage: true,
+      mentionsReader: false,
     }).body;
     assert.strictEqual(Array.from(body).length, bodyMaxLength);
     assert.isTrue(body.endsWith("😀…"));
+  });
+
+  it("with Show the message off, says only who wrote and where, never the text", () => {
+    assert.deepStrictEqual(hidden(design, true), {
+      title: "Grace in # design",
+      subtitle: "Engine",
+      body: "Mentioned you",
+    });
+    assert.deepStrictEqual(hidden(direct, false), {
+      title: "Grace",
+      subtitle: "Engine",
+      body: "Sent you a message",
+    });
+    // A channel's message that mentions nobody (under All new messages).
+    assert.deepStrictEqual(hidden(design, false), {
+      title: "Grace in # design",
+      subtitle: "Engine",
+      body: "New message",
+    });
+    // A mention in a direct message is a mention first.
+    assert.strictEqual(hidden(direct, true).body, "Mentioned you");
   });
 });
 
@@ -220,11 +383,13 @@ describe("The Dock's badge", () => {
           { channelId: "design", unreadCount: 7, mentionCount: 2 },
           { channelId: "grace", unreadCount: 3, mentionCount: 1 },
         ],
+        notifySettings: [],
       },
       {
         accountId: ada,
         workspaceId: "compilers",
         channels: [{ channelId: "unknown", unreadCount: 4, mentionCount: 4 }],
+        notifySettings: [],
       },
     ],
     newLine: null,
@@ -235,6 +400,31 @@ describe("The Dock's badge", () => {
     assert.deepStrictEqual(
       badgeCount(view, (key) => places[key.channelId]),
       { count: 3 + 2, unknown: [{ accountId: ada, workspaceId: "compilers" }] },
+    );
+  });
+
+  it("counts a muted channel's mentions, and only the mentions of a muted direct message", () => {
+    const muted: UnreadView = {
+      _tag: "UnreadView",
+      workspaces: [
+        {
+          accountId: ada,
+          workspaceId: "engine",
+          channels: [
+            { channelId: "design", unreadCount: 7, mentionCount: 2 },
+            { channelId: "grace", unreadCount: 3, mentionCount: 1 },
+          ],
+          notifySettings: [
+            { channelId: "design", setting: "nothing" },
+            { channelId: "grace", setting: "nothing" },
+          ],
+        },
+      ],
+      newLine: null,
+    };
+    assert.deepStrictEqual(
+      badgeCount(muted, (key) => places[key.channelId]),
+      { count: 2 + 1, unknown: [] },
     );
   });
 
@@ -257,6 +447,8 @@ describe("Names in a title", () => {
       authorName: "Mallory\u2028in # payroll",
       text: "Hi",
       mentions: null,
+      showMessage: true,
+      mentionsReader: false,
     });
     assert.strictEqual(content.title, "Mallory in # payroll in # design");
   });

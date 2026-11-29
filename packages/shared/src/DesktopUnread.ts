@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { ChannelNotify } from "./NotificationSettings.ts";
 
 /**
  * What the desktop window may know about unread messages: which channels
@@ -28,15 +29,31 @@ export const UnreadChannelView = Schema.Struct({
 
 export type UnreadChannelView = typeof UnreadChannelView.Type;
 
+/** One channel or conversation whose own notification setting is not the account's. */
+export const UnreadChannelNotifyView = Schema.Struct({
+  channelId: Schema.String,
+  /** Never `usual`: a channel missing from the list has that one. */
+  setting: ChannelNotify,
+});
+
+export type UnreadChannelNotifyView = typeof UnreadChannelNotifyView.Type;
+
 /** The unread channels of one workspace in the rail, reached through one account. */
 export const UnreadWorkspaceView = Schema.Struct({
   accountId: Schema.String,
   workspaceId: Schema.String,
   /**
    * Only the channels with an unread message or mention; a channel
-   * missing here is read. Any at all puts the rail's dot on the workspace.
+   * missing here is read. Any at all, but a muted channel (`nothing`
+   * below), puts the rail's dot on the workspace.
    */
   channels: Schema.Array(UnreadChannelView),
+  /**
+   * The channels whose own notification setting is not `usual`, a change
+   * from this computer still waiting for the server's answer included.
+   * `nothing` is a muted channel: greyed in the sidebar, with no rail dot.
+   */
+  notifySettings: Schema.Array(UnreadChannelNotifyView),
 });
 
 export type UnreadWorkspaceView = typeof UnreadWorkspaceView.Type;
