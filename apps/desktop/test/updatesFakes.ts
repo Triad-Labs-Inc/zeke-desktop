@@ -40,8 +40,7 @@ export const startView: UpdatesView = {
   notice: null,
   problem: null,
   lastCheckedAt: null,
-  receivedBytes: null,
-  totalBytes: null,
+  download: null,
   automaticDownloads: true,
 };
 

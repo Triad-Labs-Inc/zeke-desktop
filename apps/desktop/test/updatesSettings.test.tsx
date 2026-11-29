@@ -40,8 +40,7 @@ const downloading: UpdatesViewEncoded = {
   ...idleUpdates,
   status: "downloading",
   newVersion: "0.2.0",
-  receivedBytes: 61_700_000,
-  totalBytes: 98_000_000,
+  download: { receivedBytes: 61_700_000, totalBytes: 98_000_000 },
 };
 const ready: UpdatesViewEncoded = { ...idleUpdates, status: "ready", newVersion: "0.2.0" };
 const restarting: UpdatesViewEncoded = { ...ready, status: "restarting" };
@@ -51,14 +50,8 @@ const stopped: UpdatesViewEncoded = {
   notice: "Zeke could not install the update. Quit Zeke and open it again to try once more.",
 };
 const unavailable: UpdatesViewEncoded = { ...idleUpdates, status: "unavailable" };
-const checkFailed: UpdatesViewEncoded = {
-  ...idleUpdates,
-  problem: { during: "check", sentence: "Check your connection and try again." },
-};
-const downloadFailed: UpdatesViewEncoded = {
-  ...idleUpdates,
-  problem: { during: "download", sentence: "Check your connection and try again." },
-};
+const checkFailed: UpdatesViewEncoded = { ...idleUpdates, problem: "check" };
+const downloadFailed: UpdatesViewEncoded = { ...idleUpdates, problem: "download" };
 
 /** Opens Settings at Updates, as the Mac menu's Check for Updates… does, and resolves to the page. */
 async function openUpdates(zeke: ReturnType<typeof stubZeke>) {
@@ -76,19 +69,44 @@ const checkButton = (page: HTMLElement) =>
   within(page).getByRole("button", { name: /^(Check now|Try again)$/ });
 
 describe("Settings › Updates' card", () => {
-  it("says Zeke is up to date, with the version running, before and after a check", async () => {
+  it("claims nothing before the feed has answered, then says Zeke is up to date", async () => {
     const zeke = stubZeke({ view: signedIn });
     const page = await openUpdates(zeke);
-    expect(card(page, "Zeke is up to date").textContent).toContain("You have 0.1.0.");
+    expect(card(page, "Zeke has not checked for updates yet").textContent).toContain(
+      "You have 0.1.0.",
+    );
+    expect(within(page).queryByRole("region", { name: "Zeke is up to date" })).toBeNull();
     expect(within(page).getByText("Not checked yet")).toBeTruthy();
 
     act(() =>
       zeke.pushUpdates({ ...idleUpdates, lastCheckedAt: Date.now() - 2.5 * 60 * 60 * 1000 }),
     );
-    expect((await within(page).findByText(/is the newest version/)).textContent).toBe(
-      "0.1.0 is the newest version.",
-    );
+    const upToDate = await within(page).findByRole("region", { name: "Zeke is up to date" });
+    expect(upToDate.textContent).toContain("0.1.0 is the newest version.");
     expect(within(page).getByText("Last checked 2 hours ago")).toBeTruthy();
+  });
+
+  it("keeps the card and its lines in one live region that stays, the bytes left quiet", async () => {
+    const zeke = stubZeke({ view: signedIn, updates: checking });
+    const page = await openUpdates(zeke);
+    const live = card(page, "Checking for updates…").closest("[aria-live]");
+    expect(live?.getAttribute("aria-live")).toBe("polite");
+
+    act(() => zeke.pushUpdates(downloading));
+    const downloadingCard = await within(page).findByRole("region", {
+      name: "Downloading Zeke 0.2.0…",
+    });
+    // The same live region, still mounted.
+    expect(downloadingCard.closest("[aria-live='polite']")).toBe(live);
+    expect(
+      within(downloadingCard)
+        .getByText(/62 of 98 MB/)
+        .getAttribute("aria-live"),
+    ).toBe("off");
+
+    act(() => zeke.pushUpdates({ ...ready, notice: "Zeke could not confirm the update." }));
+    const notice = await within(page).findByText("Zeke could not confirm the update.");
+    expect(notice.closest("[aria-live='polite']")).toBe(live);
   });
 
   it("says it is checking, with Check now disabled", async () => {
@@ -100,12 +118,14 @@ describe("Settings › Updates' card", () => {
   it("shows a download's progress in whole megabytes, with a named bar", async () => {
     const zeke = stubZeke({
       view: signedIn,
-      updates: { ...downloading, receivedBytes: null, totalBytes: null },
+      updates: { ...downloading, download: { receivedBytes: 0, totalBytes: null } },
     });
     const page = await openUpdates(zeke);
     const region = card(page, "Downloading Zeke 0.2.0…");
     expect(region.textContent).toContain("You can keep working.");
     expect(region.textContent).not.toContain("MB");
+    // No bar until the size is known.
+    expect(within(region).queryByRole("progressbar")).toBeNull();
     expect(checkButton(page).hasAttribute("disabled")).toBe(true);
 
     act(() => zeke.pushUpdates(downloading));
@@ -180,7 +200,7 @@ describe("Settings › Updates' card", () => {
     const notice = "Zeke could not confirm the update. Check your connection and try again.";
     const page = await openUpdates(stubZeke({ view: signedIn, updates: { ...ready, notice } }));
     expect(card(page, "Zeke 0.2.0 is ready")).toBeTruthy();
-    expect(within(page).getByRole("status").textContent).toBe(notice);
+    expect(within(page).getByText(notice)).toBeTruthy();
   });
 
   it("offers nothing after a failed install, Check now included", async () => {
@@ -333,6 +353,16 @@ describe("An update seen from everywhere", () => {
     await user.click(within(menu).getByRole("button", { name: "View" }));
     expect(await screen.findByRole("main", { name: "Updates" })).toBeTruthy();
     expect(zeke.updateCalls).toEqual([]);
+  });
+
+  it("offers no Check for updates… in a copy that does not update itself", async () => {
+    stubZeke({ view: signedIn, updates: unavailable });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Account menu" }));
+    const menu = await screen.findByRole("dialog", { name: "Account menu" });
+    expect(within(menu).getByRole("button", { name: "Settings" })).toBeTruthy();
+    expect(within(menu).queryByRole("button", { name: "Check for updates…" })).toBeNull();
   });
 
   it("opens Settings at Updates and checks from the account menu's Check for updates…", async () => {

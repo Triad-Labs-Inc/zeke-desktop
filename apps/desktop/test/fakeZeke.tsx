@@ -179,8 +179,7 @@ export const idleUpdates: UpdatesViewEncoded = {
   notice: null,
   problem: null,
   lastCheckedAt: null,
-  receivedBytes: null,
-  totalBytes: null,
+  download: null,
   automaticDownloads: true,
 };
 

@@ -205,7 +205,7 @@ const electronUpdater = Layer.effect(
         // Only tells `Updates` how far it has come, for the window; the
         // size rule below is `watchSize`'s alone.
         const reportProgress = ({ transferred, total }: ProgressInfo) => {
-          Effect.runFork(onProgress({ received: transferred, total }));
+          Effect.runSync(onProgress({ received: transferred, total }));
         };
         return Effect.callback<DownloadedArchive, UpdaterFailed>((resume) => {
           const cancellation = new CancellationToken();

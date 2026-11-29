@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Deferred, Duration, Effect } from "effect";
 import { TestClock } from "effect/testing";
-import { notices, problems, progressPublishInterval } from "../src/main/updates/Updates.ts";
+import { notices, progressPublishInterval } from "../src/main/updates/Updates.ts";
 import {
   archiveOf,
   automaticDownloadsOff,
@@ -112,7 +112,7 @@ describe("With automatic downloads off", () => {
             status: "available",
             newVersion: "0.2.0",
             notice: null,
-            problem: problems.check,
+            problem: "check",
           });
           assert.strictEqual(fake.downloads, 0);
         }),
@@ -191,7 +191,7 @@ describe("With automatic downloads off", () => {
               status: "available",
               newVersion: "0.2.0",
               notice: null,
-              problem: problems.check,
+              problem: "check",
             });
             assert.strictEqual(fake.downloads, 0);
           }),
@@ -236,6 +236,58 @@ describe("With automatic downloads off", () => {
           problem: null,
         });
       }),
+    ),
+  );
+});
+
+describe("A failed download with automatic downloads off", () => {
+  it.effect("goes back to available with the problem, and Download works again", () =>
+    run(
+      (updates, fake) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          fake.download = updaterFailed;
+          yield* updates.downloadAvailable;
+          yield* settle;
+          assert.deepStrictEqual(summaryOf(yield* updates.view), {
+            status: "available",
+            newVersion: "0.2.0",
+            notice: null,
+            problem: "download",
+          });
+
+          fake.download = Effect.succeed(downloadOf("0.2.0"));
+          yield* updates.downloadAvailable;
+          yield* settle;
+          assert.deepStrictEqual(summaryOf(yield* updates.view), {
+            status: "ready",
+            newVersion: "0.2.0",
+            notice: null,
+            problem: null,
+          });
+          assert.strictEqual(fake.downloads, 2);
+          // Each Download asked the feed afresh.
+          assert.strictEqual(fake.checks, 3);
+        }),
+      offByFile,
+    ),
+  );
+
+  it.effect("goes back to available after an archive that is not the app announced", () =>
+    run(
+      (updates, fake) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          fake.archive = Effect.succeed(archiveOf("0.1.0"));
+          yield* updates.downloadAvailable;
+          yield* settle;
+          assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+          assert.deepStrictEqual(
+            [(yield* updates.view).status, (yield* updates.view).problem],
+            ["available", "download"],
+          );
+        }),
+      offByFile,
     ),
   );
 });
@@ -361,23 +413,26 @@ describe("A download's progress", () => {
           Effect.gen(function* () {
             yield* passFirstCheck;
             const before = fake.views.length;
-            assert.isNull((yield* updates.view).receivedBytes);
-            assert.isNull((yield* updates.view).totalBytes);
+            // Nothing counted yet, and the size not known.
+            assert.deepStrictEqual((yield* updates.view).download, {
+              receivedBytes: 0,
+              totalBytes: null,
+            });
 
             yield* fake.reportProgress({ received: 1_000, total: 98_000_000 });
             yield* fake.reportProgress({ received: 2_000, total: 98_000_000 });
             yield* fake.reportProgress({ received: 62_000_000, total: 98_000_000 });
             // The view has the latest at once; the window hears nothing yet.
-            assert.strictEqual((yield* updates.view).receivedBytes, 62_000_000);
+            assert.strictEqual((yield* updates.view).download?.receivedBytes, 62_000_000);
             assert.strictEqual(fake.views.length, before);
 
             yield* TestClock.adjust(progressPublishInterval);
             yield* settle;
             assert.strictEqual(fake.views.length, before + 1);
-            assert.deepStrictEqual(
-              [fake.views.at(-1)?.receivedBytes, fake.views.at(-1)?.totalBytes],
-              [62_000_000, 98_000_000],
-            );
+            assert.deepStrictEqual(fake.views.at(-1)?.download, {
+              receivedBytes: 62_000_000,
+              totalBytes: 98_000_000,
+            });
 
             // Nothing new: nothing sent.
             yield* TestClock.adjust(Duration.seconds(5));
@@ -387,8 +442,7 @@ describe("A download's progress", () => {
             yield* Deferred.succeed(finished, undefined);
             yield* settle;
             assert.strictEqual((yield* updates.view).status, "ready");
-            assert.isNull((yield* updates.view).receivedBytes);
-            assert.isNull((yield* updates.view).totalBytes);
+            assert.isNull((yield* updates.view).download);
           }),
         (fake) => {
           fake.download = Deferred.await(finished).pipe(Effect.as(downloadOf("0.2.0")));

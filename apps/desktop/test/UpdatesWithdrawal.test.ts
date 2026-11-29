@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Duration, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
-import { notices, problems, stepTimeouts, Updates } from "../src/main/updates/Updates.ts";
+import { notices, stepTimeouts, Updates } from "../src/main/updates/Updates.ts";
 import {
   archiveOf,
   digestOf,
@@ -182,7 +182,7 @@ describe("A withdrawn version", () => {
               fake.withdrawal = Effect.succeed("unknown");
               yield* updates.checkNow;
               yield* settle;
-              assert.deepStrictEqual((yield* updates.view).problem, problems.check);
+              assert.deepStrictEqual((yield* updates.view).problem, "check");
               assert.isNull((yield* updates.view).lastCheckedAt);
             }),
           (fake) => {

@@ -6,8 +6,9 @@ import { Schema } from "effect";
  * is and asks for four things, none with more than one boolean: check now,
  * download the version available, download automatically or not, and
  * restart into the update that is ready. Only numbers, booleans, version
- * strings, fixed sentences and the literals below cross IPC: no address,
- * path, file name or key of an update ever does.
+ * strings, the literals below and the fixed sentences of `notice` cross
+ * IPC: no address, path, file name or key of an update ever does. The
+ * window owns the words for everything else.
  *
  * - `unavailable`: this copy never updates itself (a development run, not
  *   macOS, or a build that is not a signed release).
@@ -21,8 +22,9 @@ import { Schema } from "effect";
  *   until the person restarts to update.
  * - `restarting`: the person asked; Zeke is confirming the update with the
  *   feed, then handing it to macOS, and will quit.
- * - `stopped`: installing failed; nothing more is checked or installed until
- *   Zeke is quit and opened again.
+ * - `stopped`: installing failed, or a downloaded update that changed
+ *   after its check could not be deleted; nothing more is checked,
+ *   downloaded or installed until Zeke is quit and opened again.
  */
 export const UpdateStatus = Schema.Literals([
   "unavailable",
@@ -47,14 +49,8 @@ export const UpdateChip = Schema.NullOr(Schema.Literals(["arm64", "x64"]));
 
 export type UpdateChip = typeof UpdateChip.Type;
 
-/**
- * What went wrong with the latest check or download, for the page to say:
- * which step failed and a fixed sentence about it.
- */
-export const UpdateProblem = Schema.Struct({
-  during: Schema.Literals(["check", "download"]),
-  sentence: Schema.String,
-});
+/** Which step of the latest check or download failed; the window says it in its own words. */
+export const UpdateProblem = Schema.Literals(["check", "download"]);
 
 export type UpdateProblem = typeof UpdateProblem.Type;
 
@@ -77,10 +73,17 @@ export const UpdatesView = Schema.TaggedStruct("UpdatesView", {
   problem: Schema.NullOr(UpdateProblem),
   /** When the feed last answered a check, in epoch milliseconds; `null` before any answer this run. */
   lastCheckedAt: Schema.NullOr(Schema.Finite),
-  /** While `downloading`, the bytes received so far; `null` until the first are counted. */
-  receivedBytes: Schema.NullOr(Schema.Finite),
-  /** While `downloading`, the size of the download; `null` until it is known. */
-  totalBytes: Schema.NullOr(Schema.Finite),
+  /**
+   * How far the download has come, while `downloading`; `null` otherwise.
+   * Until electron-updater first reports (it reports only once the
+   * download's size is known), `receivedBytes` is 0 and `totalBytes` null.
+   */
+  download: Schema.NullOr(
+    Schema.Struct({
+      receivedBytes: Schema.Finite,
+      totalBytes: Schema.NullOr(Schema.Finite),
+    }),
+  ),
   /** Whether a version found is downloaded at once, without asking. */
   automaticDownloads: Schema.Boolean,
 });

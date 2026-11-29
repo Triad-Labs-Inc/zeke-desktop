@@ -1,12 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Deferred, Duration, Effect } from "effect";
 import { TestClock } from "effect/testing";
-import {
-  checkInterval,
-  firstCheckDelay,
-  problems,
-  stepTimeouts,
-} from "../src/main/updates/Updates.ts";
+import { checkInterval, firstCheckDelay, stepTimeouts } from "../src/main/updates/Updates.ts";
 import { macUpdateArchiveMaxBytes } from "@zeke/shared/desktopDownloads";
 import {
   archiveOf,
@@ -150,7 +145,7 @@ describe("Updates", () => {
             yield* settle;
             assert.strictEqual((yield* updates.view).status, "idle");
             assert.isNull((yield* updates.view).notice);
-            assert.deepStrictEqual((yield* updates.view).problem, problems.download);
+            assert.deepStrictEqual((yield* updates.view).problem, "download");
             // The updater was told to stop each time, not left working.
             assert.strictEqual(interrupted, 2);
           }),
@@ -168,7 +163,7 @@ describe("Updates", () => {
           yield* passFirstCheck;
           assert.strictEqual((yield* updates.view).status, "idle");
           assert.isNull((yield* updates.view).notice);
-          assert.deepStrictEqual((yield* updates.view).problem, problems.download);
+          assert.deepStrictEqual((yield* updates.view).problem, "download");
           assert.deepStrictEqual(fake.archivesRead, []);
         }),
       (fake) => {
@@ -255,7 +250,7 @@ describe("Updates", () => {
               yield* passFirstCheck;
               assert.strictEqual((yield* updates.view).status, "idle");
               assert.isNull((yield* updates.view).notice);
-              assert.deepStrictEqual((yield* updates.view).problem, problems.download);
+              assert.deepStrictEqual((yield* updates.view).problem, "download");
               assert.deepStrictEqual(fake.discarded, [downloadedFile]);
               assert.isFalse(fake.views.some((view) => view.status === "ready"));
             }),
@@ -359,7 +354,7 @@ describe("A check the person asks for", () => {
         Effect.gen(function* () {
           yield* updates.checkNow;
           yield* settle;
-          assert.deepStrictEqual(yield* updates.view, { ...startView, problem: problems.check });
+          assert.deepStrictEqual(yield* updates.view, { ...startView, problem: "check" });
 
           // A later answer clears it.
           fake.check = Effect.undefined;
@@ -381,7 +376,7 @@ describe("A check the person asks for", () => {
           yield* updates.checkNow;
           yield* settle;
           yield* passInterval;
-          assert.deepStrictEqual((yield* updates.view).problem, problems.check);
+          assert.deepStrictEqual((yield* updates.view).problem, "check");
           assert.isNull((yield* updates.view).lastCheckedAt);
         }),
       (fake) => {
@@ -447,7 +442,7 @@ describe("A check the person asks for", () => {
           status: "ready",
           newVersion: "0.2.0",
           notice: null,
-          problem: problems.check,
+          problem: "check",
         });
       }),
     ),
@@ -516,7 +511,7 @@ describe("A check the person asks for", () => {
               yield* settle;
               assert.strictEqual(fake.checks, 1);
               // The periodic check failed, but the person had asked meanwhile.
-              assert.deepStrictEqual((yield* updates.view).problem, problems.check);
+              assert.deepStrictEqual((yield* updates.view).problem, "check");
             }),
           (fake) => {
             fake.check = Deferred.await(answer).pipe(Effect.andThen(updaterFailed));

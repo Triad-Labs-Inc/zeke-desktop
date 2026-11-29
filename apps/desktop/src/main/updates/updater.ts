@@ -62,7 +62,8 @@ export class Updater extends Context.Service<
      * stops the transfer, deletes an archive that finished meanwhile, and
      * returns once electron-updater has let go of it. `onProgress` hears
      * how far it has come, as often as electron-updater says (about once a
-     * second); it only reports, and decides nothing.
+     * second), from electron-updater's event, so it must be synchronous;
+     * it only reports, and decides nothing.
      */
     download(
       announcement: Announcement,

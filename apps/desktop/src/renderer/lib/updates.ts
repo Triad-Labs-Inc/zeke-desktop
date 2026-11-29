@@ -35,7 +35,7 @@ export function megabytesOf(bytes: number) {
   return Math.round(bytes / 1_000_000);
 }
 
-/** "62 of 98 MB", for a download's progress. */
+/** "62 of 98 MB", for a download's progress; never more received than the size. */
 export function downloadedOf(received: number, total: number) {
   return `${megabytesOf(Math.min(received, total))} of ${megabytesOf(total)} MB`;
 }
@@ -55,3 +55,29 @@ export function updateBadgeOf(view: UpdatesViewEncoded | undefined) {
       return null;
   }
 }
+
+/**
+ * The title of an update the person can act on: "Zeke 0.1.3 is ready" or
+ * "Zeke 0.1.3 is available"; `null` in any other state. The Updates card
+ * and the account menu's row both say it.
+ */
+export function updateTitleOf(view: UpdatesViewEncoded | undefined) {
+  switch (view?.status) {
+    case "ready":
+      return `Zeke ${view.newVersion ?? ""} is ready`;
+    case "available":
+      return `Zeke ${view.newVersion ?? ""} is available`;
+    default:
+      return null;
+  }
+}
+
+/** The title of a problem: which step failed. */
+export function problemTitleOf(problem: NonNullable<UpdatesViewEncoded["problem"]>) {
+  return problem === "check"
+    ? "Zeke could not check for updates"
+    : "Zeke could not download the update";
+}
+
+/** What the person can do about a problem, whichever step failed. */
+export const problemAdvice = "Check your connection and try again.";

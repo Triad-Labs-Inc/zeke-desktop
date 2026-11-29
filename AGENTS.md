@@ -180,9 +180,10 @@ A pnpm workspace run by Turborepo.
   `settings-sidebar.tsx`, `settings-page.tsx` and `settings-rows.tsx`
   draw it; `updates-settings.tsx` is its Updates section, and
   `restart-to-update.tsx` the one Restart to update (the Updates card,
-  the sidebar's `update-ready.tsx` and the account menu use it). The workspace's sidebar and main column stay mounted,
-  `hidden`, underneath, so code in them that measures layout must cope
-  with a size of 0 (`isLaidOut` in `useListScroll.ts`).
+  the sidebar's `update-ready.tsx` and the account menu use it). The
+  workspace's sidebar and main column stay mounted, `hidden`,
+  underneath, so code in them that measures layout must cope with a
+  size of 0 (`isLaidOut` in `useListScroll.ts`).
 - `docker-compose.yml`: the local Postgres, on `127.0.0.1:54320`.
 - `apps/server`: the Cloudflare Worker. `src/Server.ts` declares it for the
   Stack; tests call its handlers without Cloudflare. `src/Auth.ts` is the
@@ -1400,7 +1401,8 @@ The traps:
   again (`stopped` in `Updates.ts`).
 - `updates/electronServices.ts` is the only file that imports
   `electron-updater`. The window gets the `UpdatesView` (only numbers,
-  booleans, versions, fixed sentences and literals) and four actions:
+  booleans, versions, literals and the notice's fixed sentences; the
+  window owns every other word) and four actions:
   `checkForUpdates`, `downloadUpdate` and `installUpdate` with no
   argument, `setAutomaticDownloads` with one boolean, decoded first. No
   address, path, file name or key crosses IPC.
@@ -1410,7 +1412,9 @@ The traps:
   withdrawal marker are asked afresh. A check the person asks for starts
   only where a periodic one could (`idle`, `available`) or from `ready`,
   never beside another flow. The Mac menu's Check for Updates… opens
-  Settings › Updates and starts that check; no dialog answers it.
+  Settings › Updates and starts that check; no dialog answers it. It and
+  the account menu's Check for updates… exist only in a copy that
+  updates itself.
 - Never log what the updater or R2 says (addresses, keys): only fixed
   sentences.
 - The bucket's lock refuses to replace a published file, so a version
@@ -1579,9 +1583,10 @@ routes have run in tests with fakes; the "Update ready" screen only in
 jsdom. So have Settings › Updates and updating on demand (`checkNow`,
 `downloadAvailable`, the automatic downloads setting and `updates.json`,
 the download's progress, the clay dots and the account menu's row): the
-real flow (a check, a download with its progress, the restart) has run
-only in tests and jsdom, and can be confirmed only with the next real
-release.
+real flow (a check, a download with its progress, the restart) can be
+confirmed only with the next real release. The section's look in each
+state was seen in the development app's real window on 2026-11-29, in
+light and dark, with views sent to the window from a debugger.
 One update was rehearsed on a Mac on 2026-11-29 with two builds signed
 with a throwaway self-signed certificate and a feed served from the same
 Mac: the installed 0.1.0 found, downloaded and installed 0.1.1 in place

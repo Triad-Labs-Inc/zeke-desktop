@@ -1,8 +1,14 @@
 import type { UpdatesViewEncoded } from "@zeke/shared";
-import { ArrowUpIcon, CheckIcon, DownloadIcon, LoaderCircleIcon } from "lucide-react";
+import { ArrowUpIcon, CheckIcon, DownloadIcon, LoaderCircleIcon, MinusIcon } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import { relativeTime } from "../lib/relativeTime.ts";
-import { buildNameOf, downloadedOf } from "../lib/updates.ts";
+import {
+  buildNameOf,
+  downloadedOf,
+  problemAdvice,
+  problemTitleOf,
+  updateTitleOf,
+} from "../lib/updates.ts";
 import { useNow } from "../lib/useNow.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import { cn } from "../lib/utils.ts";
@@ -32,6 +38,11 @@ const checkStartsNothing: ReadonlyArray<UpdatesViewEncoded["status"]> = [
  * main process decides everything; this only shows its view and passes
  * the person's clicks on. A copy of Zeke that does not update itself shows
  * a quiet line in place of the card.
+ *
+ * The card and the lines under it sit in one live region that stays
+ * mounted, so a screen reader hears "Checking for updates…" and then what
+ * the check found; the download's bytes are left out of it (the progress
+ * bar carries them), so they are not read out at every tick.
  */
 export function UpdatesSettings({
   updates,
@@ -49,27 +60,26 @@ export function UpdatesSettings({
   const unavailable = view.status === "unavailable";
   // The stopped card already says why; the notice would repeat it.
   const showNotice = notice !== null && view.status !== "stopped";
-  // In these states the card does not say the problem itself.
-  const showProblemLine =
-    view.problem !== null && (view.status === "available" || view.status === "ready");
+  // Only in these states is a problem a line under the card; in `idle` the
+  // card says it, and elsewhere it is not news.
+  const problemLine =
+    view.problem !== null && (view.status === "available" || view.status === "ready")
+      ? `${problemTitleOf(view.problem)}. ${problemAdvice}`
+      : null;
 
   return (
     <div className="flex flex-col gap-4">
-      {unavailable ? (
-        <p className="text-muted-foreground">This copy of Zeke does not update itself.</p>
-      ) : (
-        <UpdateStatusCard view={view} updates={updates} hasDrafts={hasDrafts} />
-      )}
-      {showProblemLine && view.problem !== null ? (
-        <p role="status" className="text-[13px]/[18px] text-muted-foreground">
-          {problemTitleOf(view.problem)}. {view.problem.sentence}
-        </p>
-      ) : null}
-      {showNotice ? (
-        <p role="status" className="text-[13px]/[18px] text-muted-foreground">
-          {notice}
-        </p>
-      ) : null}
+      <div aria-live="polite" className="flex flex-col gap-4">
+        {unavailable ? (
+          <p className="text-muted-foreground">This copy of Zeke does not update itself.</p>
+        ) : (
+          <UpdateStatusCard view={view} updates={updates} hasDrafts={hasDrafts} />
+        )}
+        {problemLine === null ? null : (
+          <p className="text-[13px]/[18px] text-muted-foreground">{problemLine}</p>
+        )}
+        {showNotice ? <p className="text-[13px]/[18px] text-muted-foreground">{notice}</p> : null}
+      </div>
 
       <SettingsGroup>
         <SettingsRow
@@ -110,17 +120,11 @@ export function UpdatesSettings({
   );
 }
 
-/** The card's title for a problem: which step failed. */
-function problemTitleOf(problem: NonNullable<UpdatesViewEncoded["problem"]>) {
-  return problem.during === "check"
-    ? "Zeke could not check for updates"
-    : "Zeke could not download the update";
-}
-
 /** The round icon's colours, by what it says. */
 const iconTones = {
   good: "bg-online text-white",
   busy: "bg-muted text-foreground",
+  quiet: "bg-muted text-muted-foreground",
   update: "bg-clay text-white",
   problem: "bg-destructive text-white",
 } as const;
@@ -128,13 +132,15 @@ const iconTones = {
 /**
  * The status card's frame: a 28-pixel round icon, the title and the line
  * under it (with anything `below` them), and the state's action at the
- * right.
+ * right. A `detail` that changes all the time (the bytes downloaded) is
+ * `quietDetail`: the live region around the card does not read it out.
  */
 function StatusCard({
   icon,
   tone,
   title,
   detail,
+  quietDetail = false,
   below,
   action,
 }: {
@@ -142,6 +148,7 @@ function StatusCard({
   tone: keyof typeof iconTones;
   title: string;
   detail: string;
+  quietDetail?: boolean;
   below?: ReactNode;
   action?: ReactNode;
 }) {
@@ -165,7 +172,12 @@ function StatusCard({
           <h2 id={titleId} className="text-sm/5 font-medium">
             {title}
           </h2>
-          <p className="text-[13px]/[18px] text-muted-foreground">{detail}</p>
+          <p
+            aria-live={quietDetail ? "off" : undefined}
+            className="text-[13px]/[18px] text-muted-foreground"
+          >
+            {detail}
+          </p>
         </div>
         {below}
       </div>
@@ -203,7 +215,7 @@ function UpdateStatusCard({
         <StatusCard
           icon={<ArrowUpIcon />}
           tone="update"
-          title={`Zeke ${newVersion} is available`}
+          title={updateTitleOf(view) ?? ""}
           detail={`You have ${running}.`}
           action={
             <Button onClick={() => updates.act(() => window.zeke.downloadUpdate())}>
@@ -213,25 +225,31 @@ function UpdateStatusCard({
         />
       );
     case "downloading": {
-      const { receivedBytes, totalBytes } = view;
-      const counted = receivedBytes !== null && totalBytes !== null && totalBytes > 0;
+      // Until the size is known there is no bar: it would only say "busy",
+      // which the title says already.
+      const receivedBytes = view.download?.receivedBytes ?? 0;
+      const totalBytes = view.download?.totalBytes ?? null;
+      const sized = totalBytes !== null && totalBytes > 0;
       return (
         <StatusCard
           icon={<DownloadIcon />}
           tone="busy"
           title={`Downloading Zeke ${newVersion}…`}
           detail={
-            counted
+            sized
               ? `${downloadedOf(receivedBytes, totalBytes)}. You can keep working.`
               : "You can keep working."
           }
+          quietDetail
           below={
-            <Progress
-              aria-label={`Downloading Zeke ${newVersion}`}
-              value={counted ? Math.min(receivedBytes, totalBytes) : null}
-              max={counted ? totalBytes : 100}
-              getValueLabel={() => (counted ? downloadedOf(receivedBytes, totalBytes) : "")}
-            />
+            sized ? (
+              <Progress
+                aria-label={`Downloading Zeke ${newVersion}`}
+                value={receivedBytes}
+                max={totalBytes}
+                getValueLabel={() => downloadedOf(receivedBytes, totalBytes)}
+              />
+            ) : null
           }
         />
       );
@@ -241,7 +259,7 @@ function UpdateStatusCard({
         <StatusCard
           icon={<ArrowUpIcon />}
           tone="update"
-          title={`Zeke ${newVersion} is ready`}
+          title={updateTitleOf(view) ?? ""}
           detail={`You have ${running}. Restart to finish updating; it takes a few seconds.`}
           below={
             <>
@@ -279,7 +297,18 @@ function UpdateStatusCard({
             icon={<span className="text-sm font-bold">!</span>}
             tone="problem"
             title={problemTitleOf(view.problem)}
-            detail={view.problem.sentence}
+            detail={problemAdvice}
+          />
+        );
+      }
+      // Up to date only once the feed has said so this run.
+      if (view.lastCheckedAt === null) {
+        return (
+          <StatusCard
+            icon={<MinusIcon />}
+            tone="quiet"
+            title="Zeke has not checked for updates yet"
+            detail={`You have ${running}.`}
           />
         );
       }
@@ -288,11 +317,7 @@ function UpdateStatusCard({
           icon={<CheckIcon strokeWidth={3} />}
           tone="good"
           title="Zeke is up to date"
-          detail={
-            view.lastCheckedAt === null
-              ? `You have ${running}.`
-              : `${running} is the newest version.`
-          }
+          detail={`${running} is the newest version.`}
         />
       );
     case "unavailable":

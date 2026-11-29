@@ -10,7 +10,7 @@ import {
   waitingCountOf,
 } from "../lib/sendQueueLine.ts";
 import type { SettingsSection } from "../lib/settingsSections.ts";
-import { updateBadgeOf } from "../lib/updates.ts";
+import { updateBadgeOf, updateTitleOf } from "../lib/updates.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import {
@@ -66,8 +66,8 @@ type AfterMenu =
  * initial (the account of the workspace on screen, else the first one),
  * and the popover it opens. The popover shows that account, Settings
  * (with its shortcut), Accounts, which opens Settings at its Accounts
- * section, Check for updates…, which opens Settings at Updates and starts
- * a check, and Sign out for that account ("Remove" once it is signed out,
+ * section, Check for updates… (only in a copy that updates itself), which
+ * opens Settings at Updates and starts a check, and Sign out for that account ("Remove" once it is signed out,
  * as in Settings). While an update is ready, a row on top says so with
  * Restart (asking first about text not sent, as everywhere); while one is
  * available, the row opens Settings at Updates. Either way the button
@@ -97,6 +97,9 @@ export function AccountMenu({
   const afterMenu = useRef<AfterMenu>(undefined);
   const restarter = useRestartToUpdate(updates, messages.hasDrafts);
   const updateBadge = updateBadgeOf(updates.view);
+  const updateTitle = updateTitleOf(updates.view);
+  // A copy that does not update itself offers no check, as the Mac menu does not.
+  const canCheckForUpdates = updates.view !== undefined && updates.view.status !== "unavailable";
 
   const list = accounts.view?.accounts ?? [];
   const selected = findSelectedEntry(workspaces.view);
@@ -196,14 +199,11 @@ export function AccountMenu({
           align="end"
           className="flex w-66 flex-col gap-1.5 rounded-lg p-1.5"
         >
-          {updateBadge === null || updates.view === undefined ? null : (
+          {updateTitle === null ? null : (
             <>
               <div className="flex items-center gap-2.5 px-2 py-1">
                 <UpdateDot />
-                <p className="min-w-0 flex-1 truncate text-sm/5">
-                  Zeke {updates.view.newVersion}{" "}
-                  {updates.view.status === "ready" ? "is ready" : "is available"}
-                </p>
+                <p className="min-w-0 flex-1 truncate text-sm/5">{updateTitle}</p>
                 <Button
                   variant="outline"
                   className="h-7"
@@ -215,7 +215,7 @@ export function AccountMenu({
                     )
                   }
                 >
-                  {updates.view.status === "ready" ? "Restart" : "View"}
+                  {updates.view?.status === "ready" ? "Restart" : "View"}
                 </Button>
               </div>
               <Separator />
@@ -260,13 +260,15 @@ export function AccountMenu({
             >
               Accounts
             </Button>
-            <Button
-              variant="ghost"
-              className="h-8 w-full justify-start text-sm"
-              onClick={() => closeMenuThen({ kind: "check-for-updates" })}
-            >
-              Check for updates…
-            </Button>
+            {canCheckForUpdates ? (
+              <Button
+                variant="ghost"
+                className="h-8 w-full justify-start text-sm"
+                onClick={() => closeMenuThen({ kind: "check-for-updates" })}
+              >
+                Check for updates…
+              </Button>
+            ) : null}
           </div>
 
           {shown === undefined ? null : (

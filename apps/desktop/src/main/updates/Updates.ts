@@ -48,29 +48,38 @@ import { readAutomaticDownloads, UpdatesFile, writeAutomaticDownloads } from "./
  * at a time. A check from `available` that finds no answer stays
  * `available`; one that finds nothing newer (or the version withdrawn)
  * goes back to `idle`; one that finds a version follows the setting again.
+ * The setting is read when the feed answers: turning automatic downloads
+ * on while a check from `available` is under way downloads what that check
+ * finds, but if it gets no answer it stays `available`, downloading
+ * nothing until the next check or the person's Download (a version is
+ * downloaded only right after the feed and the server answered for it).
  *
- * A failed check or download goes back to where it started, logs a fixed
- * sentence and waits for the next one. The view says so (`problem`) after
- * a failed download, and after a failed check only when the person asked
- * for it, so a laptop offline for a minute shows nothing red; the next
- * answer from the feed clears it. Every path that lets go of an update in
- * hand deletes its archive, and a flow that dies deletes whatever archive
- * the state holds (`forkGuarded`). Why a restart did not happen is the
- * view's `notice`.
+ * A failed check goes back to where it started (`idle`, `available` or
+ * `ready`). A failed download (the transfer, or an archive rule 3
+ * refuses) goes back to `available` with that version while automatic
+ * downloads are off, so Download is still there, and to `idle` while they
+ * are on, where the next check finds it again. Either way it logs a fixed
+ * sentence. The view says so (`problem`) after a failed download, and
+ * after a failed check only when the person asked for it, so a laptop
+ * offline for a minute shows nothing red; the next answer from the feed
+ * clears it. Every path that lets go of an update in hand deletes its
+ * archive, and a flow that dies deletes whatever archive the state holds
+ * (`forkGuarded`). Why a restart did not happen is the view's `notice`.
  *
  * A failed install is the end of updating for this run: `stopped` checks,
- * downloads and installs nothing more until Zeke is opened again. Squirrel.Mac
- * may already have staged that update when it fails (it stages it, then
- * relaunches; the relaunch can fail), and from then on electron-updater's
- * `MacUpdater` and Electron's native updater both remember it was staged
- * and never stage another this run: a later install would install that
- * earlier update, not the one just confirmed. So only one install is ever
- * attempted per run. Updating also stops when an archive that changed after
- * its check cannot be deleted (see `dropChangedArchive`). A staged update still
- * installs when Zeke quits
- * (Squirrel.Mac's ShipIt waits for the app to end); it is the one the feed
- * announced moments before the attempt and Squirrel.Mac's own checks
- * accepted, and the app it installs looks for anything newer on start.
+ * downloads and installs nothing more until Zeke is opened again.
+ * Squirrel.Mac may already have staged that update when it fails (it
+ * stages it, then relaunches; the relaunch can fail), and from then on
+ * electron-updater's `MacUpdater` and Electron's native updater both
+ * remember it was staged and never stage another this run: a later
+ * install would install that earlier update, not the one just confirmed.
+ * So only one install is ever attempted per run. Updating also stops
+ * when an archive that changed after its check cannot be deleted (see
+ * `dropChangedArchive`). A staged
+ * update still installs when Zeke quits (Squirrel.Mac's ShipIt waits for
+ * the app to end); it is the one the feed announced moments before the
+ * attempt and Squirrel.Mac's own checks accepted, and the app it installs
+ * looks for anything newer on start.
  *
  * A check or download that takes too long is interrupted, and the
  * `Updater` stops electron-updater's work with it, so nothing keeps
@@ -96,12 +105,6 @@ export const notices = {
   replaced: (version: string) =>
     `That update is no longer available. Zeke is downloading Zeke ${version} instead.`,
 } as const;
-
-/** What people read when the latest check or download failed. */
-export const problems = {
-  check: { during: "check", sentence: "Check your connection and try again." },
-  download: { during: "download", sentence: "Check your connection and try again." },
-} as const satisfies Record<string, UpdateProblem>;
 
 /** How long after start the first check waits, so it never competes with opening the window. */
 export const firstCheckDelay = Duration.seconds(10);
@@ -245,7 +248,6 @@ const viewOf = (
   bytes: DownloadProgress | null,
 ): UpdatesView => {
   const status = statusOf(current.progress);
-  const counting = status === "downloading" && bytes !== null;
   return {
     _tag: "UpdatesView",
     status,
@@ -256,8 +258,10 @@ const viewOf = (
     notice: current.notice,
     problem: current.problem,
     lastCheckedAt: current.lastCheckedAt,
-    receivedBytes: counting ? bytes.received : null,
-    totalBytes: counting ? bytes.total : null,
+    download:
+      status !== "downloading"
+        ? null
+        : { receivedBytes: bytes?.received ?? 0, totalBytes: bytes?.total ?? null },
     automaticDownloads: current.automaticDownloads,
   };
 };
@@ -280,23 +284,42 @@ const noticeInstead = (
 const inHandOf = ({ announcement, file }: InHand): InHand => ({ announcement, file });
 
 /**
- * The state of a check that starts from `idle` or `available`, or
- * `undefined` from any other state, where no check starts.
+ * The state of a check that starts from `idle` (`available` undefined) or
+ * from `available` (the version it showed).
  */
-const checkingFrom = (current: UpdatesState, asked: boolean): UpdatesState | undefined => {
-  const { progress } = current;
-  if (progress.status !== "idle" && progress.status !== "available") {
-    return undefined;
-  }
-  const available = progress.status === "available" ? progress.announcement : undefined;
-  return { ...current, progress: { status: "checking", asked, available }, notice: null };
-};
+const checkingFrom = (
+  current: UpdatesState,
+  available: Announcement | undefined,
+  asked: boolean,
+): UpdatesState => ({
+  ...current,
+  progress: { status: "checking", asked, available },
+  notice: null,
+});
 
-/** What a check the person asked for does: start a check, re-confirm the update in hand, or nothing. */
-type CheckStart =
-  | { readonly kind: "check" }
-  | { readonly kind: "recheck"; readonly inHand: InHand }
-  | { readonly kind: "nothing" };
+/**
+ * Whether a flow downloads the version the feed announces: as the setting
+ * says, or always (the person asked to download or to restart).
+ */
+type DownloadChoice = "by-setting" | "always";
+
+/** How a flow follows the feed: the notice it shows until it ends, and whether it downloads. */
+interface FlowOptions {
+  readonly notice: string | null;
+  readonly download: DownloadChoice;
+}
+
+/** A check or a download, by the setting, with no notice. */
+const bySetting: FlowOptions = { notice: null, download: "by-setting" };
+
+/**
+ * What one start does: the state it moves to, and the flow it runs there,
+ * if any (marking a check under way as asked for runs none).
+ */
+interface Start {
+  readonly next: UpdatesState;
+  readonly flow: Effect.Effect<unknown> | undefined;
+}
 
 const makeUpdates = (build: ThisBuild) =>
   Effect.gen(function* () {
@@ -464,9 +487,25 @@ const makeUpdates = (build: ThisBuild) =>
     });
 
     /**
+     * After a download of `announcement` failed: the problem shows, and the
+     * version stays `available` while automatic downloads are off, so the
+     * person can press Download again; while they are on, `idle`, where the
+     * next check finds it again. Nothing is downloaded or trusted here: a
+     * Download from `available` asks the feed afresh.
+     */
+    const afterFailedDownload = (announcement: Announcement) =>
+      Effect.gen(function* () {
+        yield* noteProblem("download");
+        const { automaticDownloads } = yield* Ref.get(state);
+        return yield* automaticDownloads
+          ? setProgress({ status: "idle" })
+          : setProgress({ status: "available", announcement });
+      });
+
+    /**
      * Downloads what `announcement` names, checks the archive, and ends
-     * `ready`, or `idle` with a problem when either fails. `notice` shows
-     * until then.
+     * `ready`, or with a problem when either fails (`afterFailedDownload`).
+     * `notice` shows until then.
      */
     const getVersion = (announcement: Announcement, notice: string | null) =>
       Effect.gen(function* () {
@@ -482,8 +521,7 @@ const makeUpdates = (build: ThisBuild) =>
         );
         if (Result.isFailure(downloaded)) {
           yield* Effect.logWarning("Downloading an update failed.");
-          yield* noteProblem(problems.download);
-          return yield* setProgress({ status: "idle" });
+          return yield* afterFailedDownload(announcement);
         }
         const { file, size } = downloaded.success;
         yield* setProgress({ status: "verifying", announcement, file }, notice);
@@ -493,8 +531,7 @@ const makeUpdates = (build: ThisBuild) =>
         if (!accepted) {
           yield* updater.discard(file);
           yield* Effect.logWarning("A downloaded update was not the app it announced.");
-          yield* noteProblem(problems.download);
-          return yield* setProgress({ status: "idle" });
+          return yield* afterFailedDownload(announcement);
         }
         return yield* setProgress({ status: "ready", announcement, file });
       });
@@ -502,19 +539,18 @@ const makeUpdates = (build: ThisBuild) =>
     /**
      * Follows what the feed answered: a version to download, or to show as
      * `available` while automatic downloads are off and the flow does not
-     * force a download; or nothing to do.
+     * always download; or nothing to do.
      */
     const followFeed = (
       found: FeedAnswer & { readonly kind: "version" | "none" },
-      notice: string | null,
-      forceDownload: boolean,
+      { notice, download }: FlowOptions,
     ) =>
       Effect.gen(function* () {
         if (found.kind === "none") {
           return yield* setProgress({ status: "idle" }, notice);
         }
         const { automaticDownloads } = yield* Ref.get(state);
-        return yield* automaticDownloads || forceDownload
+        return yield* automaticDownloads || download === "always"
           ? getVersion(found.announcement, notice)
           : setProgress({ status: "available", announcement: found.announcement }, notice);
       });
@@ -523,8 +559,7 @@ const makeUpdates = (build: ThisBuild) =>
     const replaceInHand = (
       inHand: InHand,
       found: FeedAnswer & { readonly kind: "version" | "none" },
-      notice: string | null,
-      forceDownload: boolean,
+      options: FlowOptions,
     ) =>
       updater
         .discard(inHand.file)
@@ -532,7 +567,7 @@ const makeUpdates = (build: ThisBuild) =>
           Effect.andThen(
             Effect.logWarning("The update in hand is no longer the one the feed announces."),
           ),
-          Effect.andThen(followFeed(found, notice, forceDownload)),
+          Effect.andThen(followFeed(found, options)),
         );
 
     /**
@@ -541,16 +576,17 @@ const makeUpdates = (build: ThisBuild) =>
      * problem when the person asked for it. `notice` shows until the check
      * ends.
      */
-    const runCheck = (notice: string | null, forceDownload: boolean) =>
+    const runCheck = (options: FlowOptions) =>
       Effect.gen(function* () {
+        const { notice } = options;
         const found = yield* askFeed;
         if (found.kind !== "unreachable") {
-          return yield* followFeed(found, notice, forceDownload);
+          return yield* followFeed(found, options);
         }
         const { progress } = yield* Ref.get(state);
         const checking = progress.status === "checking" ? progress : undefined;
         if (checking?.asked === true) {
-          yield* noteProblem(problems.check);
+          yield* noteProblem("check");
         }
         return yield* checking?.available === undefined
           ? setProgress({ status: "idle" }, notice)
@@ -579,7 +615,7 @@ const makeUpdates = (build: ThisBuild) =>
           { status: "checking", asked: false, available: undefined },
           notices.changed,
         );
-        return yield* runCheck(notices.changed, true);
+        return yield* runCheck({ notice: notices.changed, download: "always" });
       });
 
     /**
@@ -594,11 +630,11 @@ const makeUpdates = (build: ThisBuild) =>
           case "confirmed":
             return yield* setProgress({ status: "ready", ...inHand });
           case "unreachable":
-            yield* noteProblem(problems.check);
+            yield* noteProblem("check");
             return yield* setProgress({ status: "ready", ...inHand });
           case "none":
           case "version":
-            return yield* replaceInHand(inHand, found, null, false);
+            return yield* replaceInHand(inHand, found, bySetting);
         }
         return found satisfies never;
       });
@@ -630,7 +666,10 @@ const makeUpdates = (build: ThisBuild) =>
             return yield* setProgress({ status: "ready", ...inHand }, notices.notConfirmed);
           case "none":
           case "version":
-            return yield* replaceInHand(inHand, found, noticeInstead(found, inHand), true);
+            return yield* replaceInHand(inHand, found, {
+              notice: noticeInstead(found, inHand),
+              download: "always",
+            });
         }
         return found satisfies never;
       });
@@ -671,15 +710,40 @@ const makeUpdates = (build: ThisBuild) =>
         scope,
       );
 
-    /** A check that starts on its own, from `idle` or `available` only. */
-    const periodicCheck = Effect.gen(function* () {
-      const starts = yield* Ref.modify(state, (current): readonly [boolean, UpdatesState] => {
-        const next = checkingFrom(current, false);
-        return next === undefined ? [false, current] : [true, next];
+    /**
+     * The one way a flow starts: `decide` reads the state and says what it
+     * moves to and which flow runs there, in one atomic step, so two starts
+     * can never both see the same state; `undefined` changes nothing. Then
+     * the window hears of it and the flow runs in the background.
+     */
+    const startWith = (decide: (current: UpdatesState) => Start | undefined) =>
+      Effect.gen(function* () {
+        const flow = yield* Ref.modify(
+          state,
+          (current): readonly [Effect.Effect<unknown> | undefined, UpdatesState] => {
+            const start = decide(current);
+            return start === undefined ? [undefined, current] : [start.flow, start.next];
+          },
+        );
+        if (flow !== undefined) {
+          yield* publish;
+          yield* forkGuarded(flow);
+        }
       });
-      if (starts) {
-        yield* publish;
-        yield* forkGuarded(runCheck(null, false));
+
+    /** A check that starts on its own, from `idle` or `available` only. */
+    const periodicCheck = startWith((current): Start | undefined => {
+      const { progress } = current;
+      switch (progress.status) {
+        case "idle":
+          return { next: checkingFrom(current, undefined, false), flow: runCheck(bySetting) };
+        case "available":
+          return {
+            next: checkingFrom(current, progress.announcement, false),
+            flow: runCheck(bySetting),
+          };
+        default:
+          return undefined;
       }
     });
 
@@ -689,62 +753,52 @@ const makeUpdates = (build: ThisBuild) =>
      * check runs, marks it as asked for, so a failure shows. Anything else
      * (downloading, restarting, stopped) starts nothing.
      */
-    const checkNow = Effect.gen(function* () {
-      const start = yield* Ref.modify(state, (current): readonly [CheckStart, UpdatesState] => {
-        const { progress } = current;
-        switch (progress.status) {
-          case "idle":
-          case "available": {
-            const next = checkingFrom(current, true);
-            return next === undefined ? [{ kind: "nothing" }, current] : [{ kind: "check" }, next];
-          }
-          case "ready":
-            return [
-              { kind: "recheck", inHand: inHandOf(progress) },
-              {
-                ...current,
-                progress: { status: "confirming", ...inHandOf(progress) },
-                notice: null,
-              },
-            ];
-          case "checking":
-            return [{ kind: "nothing" }, { ...current, progress: { ...progress, asked: true } }];
-          case "confirming":
-          case "downloading":
-          case "verifying":
-          case "restarting":
-          case "stopped":
-            return [{ kind: "nothing" }, current];
-        }
-        return progress satisfies never;
-      });
-      if (start.kind === "check") {
-        yield* publish;
-        yield* forkGuarded(runCheck(null, false));
-      } else if (start.kind === "recheck") {
-        yield* publish;
-        yield* forkGuarded(recheck(start.inHand));
+    const checkNow = startWith((current): Start | undefined => {
+      const { progress } = current;
+      switch (progress.status) {
+        case "idle":
+          return { next: checkingFrom(current, undefined, true), flow: runCheck(bySetting) };
+        case "available":
+          return {
+            next: checkingFrom(current, progress.announcement, true),
+            flow: runCheck(bySetting),
+          };
+        case "ready":
+          return {
+            next: {
+              ...current,
+              progress: { status: "confirming", ...inHandOf(progress) },
+              notice: null,
+            },
+            flow: recheck(inHandOf(progress)),
+          };
+        case "checking":
+          return { next: { ...current, progress: { ...progress, asked: true } }, flow: undefined };
+        case "confirming":
+        case "downloading":
+        case "verifying":
+        case "restarting":
+        case "stopped":
+          return undefined;
       }
+      return progress satisfies never;
     });
 
     /**
      * Downloads the version `available` shows: a whole check again, so the
      * feed and the withdrawal marker are asked afresh (rules 1, 2 and 6),
-     * with the download forced for this one flow. It downloads what the
-     * feed announces now, which may be newer, or nothing if it no longer
+     * downloading always in this one flow. It downloads what the feed
+     * announces now, which may be newer, or nothing if it no longer
      * announces one. From any other state it does nothing.
      */
-    const downloadAvailable = Effect.gen(function* () {
-      const starts = yield* Ref.modify(state, (current): readonly [boolean, UpdatesState] => {
-        const next =
-          current.progress.status === "available" ? checkingFrom(current, true) : undefined;
-        return next === undefined ? [false, current] : [true, next];
-      });
-      if (starts) {
-        yield* publish;
-        yield* forkGuarded(runCheck(null, true));
-      }
-    });
+    const downloadAvailable = startWith((current) =>
+      current.progress.status === "available"
+        ? {
+            next: checkingFrom(current, current.progress.announcement, true),
+            flow: runCheck({ notice: null, download: "always" }),
+          }
+        : undefined,
+    );
 
     /**
      * Turns automatic downloads on or off, and remembers it. Turning them on
@@ -766,27 +820,18 @@ const makeUpdates = (build: ThisBuild) =>
      * background. Does nothing when no update is ready (one restarting was
      * asked for already).
      */
-    const installUpdate = Effect.gen(function* () {
-      const inHand = yield* Ref.modify(
-        state,
-        (current): readonly [InHand | undefined, UpdatesState] =>
-          current.progress.status === "ready"
-            ? [
-                inHandOf(current.progress),
-                {
-                  ...current,
-                  progress: { status: "restarting", ...inHandOf(current.progress) },
-                  notice: null,
-                },
-              ]
-            : [undefined, current],
-      );
-      if (inHand === undefined) {
-        return;
-      }
-      yield* publish;
-      yield* forkGuarded(install(inHand));
-    });
+    const installUpdate = startWith((current) =>
+      current.progress.status === "ready"
+        ? {
+            next: {
+              ...current,
+              progress: { status: "restarting", ...inHandOf(current.progress) },
+              notice: null,
+            },
+            flow: install(inHandOf(current.progress)),
+          }
+        : undefined,
+    );
 
     yield* Effect.forkIn(
       Effect.sleep(firstCheckDelay).pipe(
@@ -837,8 +882,7 @@ export class Updates extends Context.Service<
           notice: null,
           problem: null,
           lastCheckedAt: null,
-          receivedBytes: null,
-          totalBytes: null,
+          download: null,
           automaticDownloads: true,
         }),
         installUpdate: Effect.void,

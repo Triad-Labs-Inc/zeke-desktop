@@ -1,6 +1,5 @@
 import { type ReactNode, useState } from "react";
 import type { UpdatesController } from "../lib/useUpdates.ts";
-import { cn } from "../lib/utils.ts";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -76,7 +75,7 @@ export function RestartQuestion({ restart }: { restart: () => Promise<unknown> }
 export function RestartToUpdateButton({
   updates,
   hasDrafts,
-  className,
+  className = "",
   children = "Restart to update",
 }: {
   updates: UpdatesController;
@@ -94,9 +93,7 @@ export function RestartToUpdateButton({
   };
   return (
     <AlertDialog open={restarter.asking} onOpenChange={changeOpen}>
-      <AlertDialogTrigger render={<Button className={cn(className)} />}>
-        {children}
-      </AlertDialogTrigger>
+      <AlertDialogTrigger render={<Button className={className} />}>{children}</AlertDialogTrigger>
       <RestartQuestion restart={restarter.restart} />
     </AlertDialog>
   );
