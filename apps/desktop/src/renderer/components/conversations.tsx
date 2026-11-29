@@ -1,6 +1,6 @@
 import type { AddConversationPeopleOutcome, ConversationCandidatesView } from "@zeke/shared";
 import { conversationTitle } from "@zeke/shared/conversationTitles";
-import { unreadCountLabel } from "@zeke/shared/unreadCounts";
+import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { conversationPeopleLimit } from "@zeke/shared/workspacePermissions";
 import { SquarePenIcon, UserPlusIcon, UsersRoundIcon } from "lucide-react";
 import { type ReactNode, useId, useRef, useState } from "react";
@@ -144,7 +144,7 @@ function UnreadCount({ count }: { count: number }) {
         {unreadCountLabel(count)}
       </Badge>
       <span className="sr-only">
-        , {count > 99 ? "more than 99" : count} unread {count === 1 ? "message" : "messages"}
+        , {unreadCountWords(count, "unread message", "unread messages")}
       </span>
     </>
   );

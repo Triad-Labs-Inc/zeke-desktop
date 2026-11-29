@@ -161,6 +161,16 @@ export interface RoomNotesRead {
 export interface RoomSentMessage {
   readonly authorUserId: string | null;
   readonly inMainList: boolean;
+  /**
+   * Who the message counts as a mention for (`message_mentions` rows):
+   * the people mentioned by name who got one, and whether `<!channel>` or
+   * `<!here>` gave anyone one. `null` when nobody got one.
+   */
+  readonly mentions: {
+    readonly userIds: ReadonlyArray<string>;
+    readonly channel: boolean;
+    readonly here: boolean;
+  } | null;
 }
 
 /**

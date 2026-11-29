@@ -13,6 +13,7 @@ import {
   heartbeatSilenceMilliseconds,
   maxConnectionsPerPerson,
   nextAlarmAt,
+  onlineUserIds,
   rebuildRoom,
   receive,
   type RoomConnection,
@@ -318,7 +319,7 @@ describe("a sent message's author", () => {
         channelId: secret,
         sequence: 8,
         isPublic: false,
-        sent: { authorUserId: null, inMainList: false },
+        sent: { authorUserId: null, inMainList: false, mentions: null },
       },
       now,
     );
@@ -330,6 +331,83 @@ describe("a sent message's author", () => {
       authorUserId: null,
       inMainList: false,
     });
+  });
+});
+
+describe("a sent message's mentions", () => {
+  it("ride on the notice when someone got a mention, and never otherwise", () => {
+    const mentions = { userIds: ["grace"], channel: false, here: true };
+    const outcome = applyCommand(
+      fullRoom(),
+      {
+        kind: "ChannelMessage",
+        channelId: secret,
+        sequence: 9,
+        isPublic: false,
+        sent: { authorUserId: "ada", inMainList: true, mentions },
+      },
+      now,
+    );
+    assert.deepStrictEqual(recipients(outcome, "ChannelMessage"), ["ada-1", "grace-1"]);
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "ChannelMessage",
+        channelId: secret,
+        sequence: 9,
+        authorUserId: "ada",
+        inMainList: true,
+        mentions,
+      });
+    }
+    const firstEntry = applyCommand(
+      fullRoom(),
+      {
+        kind: "NotesRefreshed",
+        read: null,
+        channelsChangedFor: [],
+        inChannel: null,
+        isPublic: false,
+        membersChanged: false,
+        thenMessage: {
+          channelId: adaAndMary,
+          sequence: 1,
+          isPublic: false,
+          sent: { authorUserId: "ada", inMainList: true, mentions },
+        },
+      },
+      now,
+    );
+    const toMary = firstEntry.deliveries.find(
+      (delivery) =>
+        delivery.connectionId === "mary-1" && Predicate.isTagged(delivery.notice, "ChannelMessage"),
+    );
+    assert.deepInclude(toMary?.notice, { mentions });
+  });
+});
+
+describe("who is online", () => {
+  it("is everyone with a live connection in use, once each, not away, gone or past a deadline", () => {
+    let state = fullRoom();
+    // Grace's app went idle; Linus has a second connection that is away.
+    state = receive(
+      state,
+      { connectionId: "grace-1", message: { _tag: "Away" }, typingAllowed: true },
+      now,
+    ).state;
+    state = connect(
+      state,
+      {
+        connection: connectionOf("linus", { connectionId: "linus-2", presence: "away" }),
+        member: reread("linus"),
+      },
+      now,
+    ).state;
+    // Quinn leaves.
+    state = disconnect(state, "quinn-1", now).state;
+    assert.deepStrictEqual([...onlineUserIds(state, now)].toSorted(), ["ada", "linus", "mary"]);
+    // Past the check deadline, no connection is live.
+    assert.deepStrictEqual(onlineUserIds(state, now + checkDeadline), []);
+    assert.deepStrictEqual(onlineUserIds(emptyRoom, now), []);
   });
 });
 
@@ -1511,7 +1589,7 @@ describe("a conversation", () => {
           channelId: adaAndLinus,
           sequence: 1,
           isPublic: false,
-          sent: { authorUserId: "ada", inMainList: true },
+          sent: { authorUserId: "ada", inMainList: true, mentions: null },
         },
       },
       now,

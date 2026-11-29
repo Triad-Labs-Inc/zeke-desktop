@@ -94,7 +94,7 @@ const tellFirstEntry = (
  * A message was saved: the channel's latest sequence, whether the channel
  * is public, and, from the saved message, who wrote it and whether it
  * shows in the main list, so an app can count it as unread without asking
- * for it. A conversation's first entry (sequence 1) also hands the room
+ * for it, and who it counts as a mention for (`mentionRows`, never text). A conversation's first entry (sequence 1) also hands the room
  * its people's notes ({@link tellFirstEntry}); a retry answered with that
  * same saved message does it again, which is harmless.
  *
@@ -111,6 +111,7 @@ export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
         ? {
             authorUserId: sent.message.author?.userId ?? null,
             inMainList: sent.message.reply === null || sent.message.reply.alsoInChannel,
+            mentions: sent.mentionRows,
           }
         : null;
     yield* (yield* Rooms).tell(access.workspaceId, {

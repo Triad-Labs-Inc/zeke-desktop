@@ -186,8 +186,11 @@ A pnpm workspace run by Turborepo.
   are `message-list.tsx` (the main list), `thread-panel.tsx` (the open
   thread) and `message-rows.tsx`, the rows both draw;
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
-  words about threads. `lib/titleBar.ts` marks `<html>` with the title
-  bar; see "The title bar on macOS" below. Settings is a page of the
+  words about threads. `lib/mentions.ts` holds the rules of mentions in
+  the window (how a token shows, what the text box sends, who the
+  picker offers) and `lib/mentionPeople.ts` the people at hand for
+  them; see "Mentions" below. `lib/titleBar.ts` marks `<html>` with the
+  title bar; see "The title bar on macOS" below. Settings is a page of the
   window, not a dialog: `lib/useSettings.ts` opens and closes it (its
   rules are there), `lib/settingsSections.ts` lists its sections, and
   `settings-sidebar.tsx`, `settings-page.tsx` and `settings-rows.tsx`
@@ -228,9 +231,14 @@ A pnpm workspace run by Turborepo.
   `workspaceNames.ts`, `channelNames.ts`, `messageText.ts`,
   `conversationTitles.ts` (a conversation's title, the one way both
   sides name one), `unreadCounts.ts` (the unread count's cap and its
-  "99+"), `unsentMessages.ts` and `releaseNotes.ts` (the release
-  notes' format and parser), are for the window to use without bundling
-  Effect. `desktopDownloads.ts` holds the feed's address
+  "99+"), `mentionTokens.ts` (the mention tokens of a message's text),
+  `messageMarkdown.ts` (how the window reads a message's text, and so the
+  one rule of where a token counts, `countedMentions`),
+  `mentionClaims.ts` (what a text claims to mention, through that rule,
+  for the server and the window), `unsentMessages.ts` and
+  `releaseNotes.ts` (the release notes' format and parser), are for the
+  window to use without bundling Effect. `desktopDownloads.ts` holds the
+  feed's address
   and every release file's name, which the server, the packager, the app
   and the release scripts all read. `PublishedReleaseNotes.ts` is the
   strict Schema of the published `release-notes.json`.
@@ -370,7 +378,9 @@ ui-sdk.dev) as the behaviour layer underneath.
   that says an update is ready or available, `update-dot.tsx`, and the
   ready card's icon), which is also the colour of unread marks, with the
   text on it (`--clay-foreground`: a direct message's count, the rail's
-  dot, the "NEW" line).
+  dot, the "NEW" line), and a mention in a message's text with the
+  highlight behind a mention of the person and behind `@channel` and
+  `@here` (`--mention`, `--mention-highlight`).
 - **Dark mode is a `.dark` class on `<html>`** that follows the operating
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
@@ -413,6 +423,18 @@ UI SDK traps:
 - An alert dialog's confirming button (`AlertDialogAction`) takes the call
   as its `action`: the dialog stays open, the button pending, until the
   returned Promise settles.
+- The trigger menu (`components/ui/trigger-menu.tsx`, the mention
+  picker) opens on a typed trigger only for input a person made
+  (`isTrusted`), which jsdom's and user-event's events never are: tests
+  type through `@ui-sdk/core/testing`'s `mount(...).type` (see
+  `test/mentions.test.tsx`). The text box's own key handler runs before
+  the menu's, and its `preventDefault` skips the menu's, so a box that
+  sends on Enter leaves Enter alone while the controller says the menu
+  is open. Escape reaches the menu through the document, so nothing may
+  stop it from bubbling; the thread panel, which closes on Escape, skips
+  an Escape from the picker's text box while its list is open
+  (`textarea[aria-haspopup="listbox"][data-open]`: the box keeps the
+  Textarea's own `data-slot`).
 
 ### The title bar on macOS
 
@@ -680,6 +702,23 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
 - The send route takes a 64 KiB body, every other route 4 KiB (`messageRoutes.ts`).
 - Never log message text; `apps/server/test/messages.test.ts` checks the
   captured logs.
+- Mentions are tokens in the text (`mentionTokens.ts`: `<@id>`,
+  `<!channel>`, `<!here>`), counted only where the window shows one
+  (never in code or after a backslash: `countedMentions` in
+  `messageMarkdown.ts`, read through `mentionClaimsOf` on the server and
+  in the text box), resolved from our rows when the message is
+  sent (`packages/db/src/mentions.ts` says the rules): `messages.mentions`
+  is what it shows, `message_mentions` who it counts for, one row per
+  message and person. A text with no token adds no statement to the send;
+  one with tokens adds at most one to resolve the people and one
+  insert-select per kind of row. The route asks the room who is online
+  (`Rooms.onlineUsers`) only for `<!here>` in a channel, before the send;
+  a room that cannot say makes `<!here>` count for nobody, never fails
+  the send. Reads carry each mentioned person's current name and whether
+  the reader is mentioned, in the page's one statement (`selectMessages`).
+  `channel-sequences` also answers `mentionCount`, counted through
+  `message_mentions_count_idx` and capped like the unread count. A copied
+  conversation history keeps `mentions` and writes no row.
 - Unread is worked out when listed, never kept on a send: the send path
   writes nothing for read positions. `channel-sequences` is the one
   source of read state (`lastReadSequence`, and `unreadCount`, counted
@@ -838,9 +877,15 @@ touching either side.
   it is in the main list (`authorUserId`, `inMainList`, from the saved
   message in `tellMessageSent`; never for a history line, nor for a
   retry answered behind the latest sequence), so an app counts it as
-  unread without a request. `ChannelRead` goes to the reader's own
+  unread without a request, and, for a message that counts as a mention
+  for someone, for whom (`mentions`: the people named who got a row, and
+  whether `<!channel>` or `<!here>` gave anyone one), never any text.
+  `ChannelRead` goes to the reader's own
   connections only (`channelRead` in `roomRouting.ts`): nobody learns how
   far someone else has read.
+- The room answers who is online (`onlineUsers`, `onlineUserIds` in
+  `roomRouting.ts`) for a message's `<!here>`: the people with a live
+  connection whose presence is `online`. It changes nothing in the room.
 - Typing in a thread is a kind of its own (`ThreadTyping`), so an app
   that does not know it ignores it. The room cannot check the message id:
   it forwards it exactly as `Typing`, to the same people, throttled per
@@ -1396,8 +1441,13 @@ Each file's header has the details; the traps:
   the queue in the same write, as `saveMessages` does.
 - A conversation is a `channels` row whose `conversation` column holds
   its people as JSON, and a history line keeps its `event` as JSON
-  (layout 4); a value that does not read back makes the file unusable,
-  as any other.
+  (layout 4), and a message its `mentions` (layout 6); a value that does
+  not read back makes the file unusable, as any other. A message saved
+  again keeps its row but takes the newest `mentions`, so a renamed
+  person's new name shows. Layout 6's step
+  drops every run (a row of layout 5 cannot say what it mentions, and a
+  saved message is never read again), so the first open after the
+  update loads each channel from the server.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -1575,11 +1625,35 @@ of `unreadLists.ts`. The traps:
   waits for the next trigger (an answer, focus, the page shown again, a
   notice for the channel, opening it), never a loop (`withMarkFailed`). A
   channel only viewed has no read state and is never marked.
+- It counts mentions of the person beside the unread messages
+  (`mentionCount`): the answer's count, one more for a notice whose
+  `mentions` name the person or say `channel`, and a fresh answer for one
+  that says `here`. Marking read clears both, and the channel on screen
+  is marked for a mention alone (one in a plain reply). The sidebar shows
+  a channel's mention count with the direct messages' badge.
 - The "NEW" line belongs to one stay of a channel on screen: decided when
   it comes on screen or the window gets focus back, never by a message
   that arrives while the person watches, and gone once another channel
   comes on screen. The window draws it in the main list only
   (`layoutMessages`), and counts its height in the row's estimate.
+
+### Mentions
+
+The text box (`message-composer.tsx`) stays a plain text area that shows
+names: the picker (`components/ui/trigger-menu.tsx` over UI SDK's
+TriggerMenu) inserts `@Full Name`, the draft remembers who was picked
+(`MessagesController.pickedOf`), and the send turns each picked name
+still written, and in a channel `@channel` and `@here`, into tokens
+(`toSentText` in `lib/mentions.ts`). The traps:
+
+- A saved message shows its mentions by what the server answered
+  (`MessageView.mentions`): an id it does not name shows as `@unknown`,
+  never a name looked up elsewhere. Only an unsent message and a reply's
+  excerpt use the people at hand (`MentionPeopleContext`).
+- Rows stay memoised on plain values: a row takes its mentions as one
+  string (`mentionsKeyOf`) and reads them back itself.
+- A picked name goes in the text escaped (`writtenName`), so no name can
+  put a token that counts in the text, even once edited.
 
 ### Guests
 
@@ -1808,6 +1882,18 @@ hides), two computers
 of the same person clearing each other's marks, the clay colours in both
 themes, and the "NEW" line's place while scrolling a long history are
 for a maintainer to confirm on a Mac against `pnpm alchemy dev`.
+
+Mentions have run only in tests: resolution, the rows, the count and its
+plan against the local Postgres; the routes, the room's online answer
+and its failure with the fake rooms; `Unread`'s mention count with the
+fake server and room; the cache's layout 6 on real SQLite files; and the
+picker, the warning, the rendering and the sidebar's count only in
+jsdom, the picker through UI SDK's trusted test events. The picker's
+place above the box and its look in both themes, typing "@" with a real
+keyboard and an input method, the mention colours in both themes, the
+online answer from a real room under `pnpm alchemy dev`, and the first
+open after the cache's layout 6 drops the runs are for a maintainer to
+confirm on a Mac.
 
 Offline sending (the send queue, its retries, the "Waiting to send" and
 "Not sent" rows, the line under the text box, "Messages not sent" and

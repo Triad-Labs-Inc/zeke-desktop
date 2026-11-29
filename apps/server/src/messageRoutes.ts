@@ -15,12 +15,14 @@ import {
   ThreadPage,
   type ThreadSummary,
 } from "@zeke/shared";
+import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Conversations } from "./Conversations.ts";
 import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
 import { Messages } from "./Messages.ts";
+import { Rooms } from "./Rooms.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import { tellChannelRead, tellMessageSent } from "./tellRooms.ts";
 
@@ -71,7 +73,10 @@ import { tellChannelRead, tellMessageSent } from "./tellRooms.ts";
  * `ChannelNotFound` answer whatever they sent.
  *
  * After a send, the workspace's room is told the channel's latest sequence
- * (`tellRooms.ts`), never the text.
+ * (`tellRooms.ts`), never the text. A text with `<!here>` in a channel
+ * first asks the room who is online (`Rooms.onlineUsers`), which never
+ * fails: when the room cannot say, `<!here>` counts for nobody. A text that
+ * names more people than a message may mention is a 400.
  *
  * The text of a message is never logged, here or below: an invalid body is
  * answered with a fixed message that does not repeat it.
@@ -200,6 +205,8 @@ const toMessage = (message: ChannelMessage): Message => ({
           alsoInChannel: message.reply.alsoInChannel,
           thread: toThreadSummary(message.reply.thread),
         },
+  mentions: message.mentions,
+  mentionsReader: message.mentionsReader,
 });
 
 const messagePageResponse = (page: ChannelMessagePage) =>
@@ -220,6 +227,10 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
     const body = yield* decodeJsonBody(SendMessageRequest, invalidSendRequest, {
       maxBodySize: maxMessageBodySize,
     });
+    // Who is online matters only for `<!here>` in a channel: only then is
+    // the room asked, before the send, with the workspace id our rows gave.
+    const asksHere = access.kind === "channel" && mentionClaimsOf(body.text).here;
+    const onlineUserIds = asksHere ? yield* (yield* Rooms).onlineUsers(access.workspaceId) : [];
     const sent = yield* (yield* Messages).send(access, {
       clientMessageId: body.clientMessageId,
       text: body.text,
@@ -227,6 +238,7 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
         body.parentMessageId === undefined
           ? null
           : { parentMessageId: body.parentMessageId, alsoInChannel: body.alsoInChannel ?? false },
+      onlineUserIds,
     });
     yield* tellMessageSent(access, sent);
     return yield* encodeMessageSent(

@@ -73,6 +73,21 @@ export const ReplyMarkView = Schema.Struct({
 
 export type ReplyMarkView = typeof ReplyMarkView.Type;
 
+/**
+ * What a message mentions, from the server's `MessageMentions`: the people
+ * with their current names, and whether `<!channel>` and `<!here>`
+ * counted. The window shows each token of the text by it
+ * (`mentionTokens.ts`): a person's token whose id is not among `people`
+ * shows as an unknown person.
+ */
+export const MessageMentionsView = Schema.Struct({
+  people: Schema.Array(MessageAuthorView),
+  channel: Schema.Boolean,
+  here: Schema.Boolean,
+});
+
+export type MessageMentionsView = typeof MessageMentionsView.Type;
+
 /** One message, as the window shows it. */
 export const MessageView = Schema.Struct({
   id: Schema.String,
@@ -110,6 +125,10 @@ export const MessageView = Schema.Struct({
    * main list it opens the reply's own thread.
    */
   reply: Schema.NullOr(ReplyMarkView),
+  /** `null` when it mentions nobody. */
+  mentions: Schema.NullOr(MessageMentionsView),
+  /** Whether it counts as a mention of the person looking (`Message.mentionsReader`). */
+  mentionsReader: Schema.Boolean,
 });
 
 export type MessageView = typeof MessageView.Type;

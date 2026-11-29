@@ -1,11 +1,11 @@
-import { safeLinkUrl } from "@zeke/shared/messageLinks";
+import { safeLinkUrl } from "../src/messageLinks.ts";
 import { describe, expect, it } from "vitest";
 import {
   type MessageBlock,
   type MessageInline,
   maxEmphasisDepth,
   parseMessage,
-} from "../src/renderer/lib/messageMarkdown.ts";
+} from "../src/messageMarkdown.ts";
 
 const text = (value: string): MessageInline => ({ kind: "text", text: value });
 const code = (value: string): MessageInline => ({ kind: "code", code: value });
@@ -438,5 +438,36 @@ describe("parseMessage on hostile text", () => {
       }
     }
     expect(problems).toEqual([]);
+  });
+});
+
+const mention = (token: Extract<MessageInline, { kind: "mention" }>["mention"]): MessageInline => ({
+  kind: "mention",
+  mention: token,
+});
+
+describe("mention tokens", () => {
+  it("are read as mention pieces, in emphasis and link labels too, but not in code", () => {
+    expect(parseMessage("Hi <@u-ada>, **<!channel>** and [<!here>](https://example.com)")).toEqual([
+      paragraph(
+        text("Hi "),
+        mention({ kind: "person", userId: "u-ada" }),
+        text(", "),
+        bold(mention({ kind: "channel" })),
+        text(" and "),
+        link("https://example.com/", mention({ kind: "here" })),
+      ),
+    ]);
+    expect(parseMessage("`<@u-ada>`")).toEqual([paragraph(code("<@u-ada>"))]);
+  });
+
+  it("leave a < that starts no token as typed, and end a bare URL before one", () => {
+    expect(parseMessage("a < b <@ <b>")).toEqual([paragraph(text("a < b <@ <b>"))]);
+    expect(parseMessage("https://example.com<@u-ada>")).toEqual([
+      paragraph(
+        link("https://example.com/", text("https://example.com")),
+        mention({ kind: "person", userId: "u-ada" }),
+      ),
+    ]);
   });
 });

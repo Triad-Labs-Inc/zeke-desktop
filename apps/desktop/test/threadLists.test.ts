@@ -57,6 +57,8 @@ const message = (sequence: number, thread: ThreadSummary | null = null): Message
   event: null,
   thread,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
 });
 
 /** Reply `sequence` to message `parent`, its thread now `thread`. */

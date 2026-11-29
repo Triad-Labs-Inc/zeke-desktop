@@ -148,6 +148,8 @@ describe("the message routes", () => {
               event: null,
               thread: null,
               reply: null,
+              mentions: null,
+              mentionsReader: false,
             },
           );
 
@@ -650,6 +652,7 @@ describe("the channel sequences route", () => {
                 latestSequence: 0,
                 lastReadSequence: 0,
                 unreadCount: 0,
+                mentionCount: 0,
               };
             });
 
@@ -658,8 +661,20 @@ describe("the channel sequences route", () => {
             (yield* latestOf(team.linus)).channels,
             sortedById([
               // His own messages are never unread for him.
-              { channelId: generalId, latestSequence: 2, lastReadSequence: 0, unreadCount: 0 },
-              { channelId: secret.id, latestSequence: 0, lastReadSequence: 0, unreadCount: 0 },
+              {
+                channelId: generalId,
+                latestSequence: 2,
+                lastReadSequence: 0,
+                unreadCount: 0,
+                mentionCount: 0,
+              },
+              {
+                channelId: secret.id,
+                latestSequence: 0,
+                lastReadSequence: 0,
+                unreadCount: 0,
+                mentionCount: 0,
+              },
               yield* notesOf(team.linus),
             ]),
           );
@@ -667,8 +682,20 @@ describe("the channel sequences route", () => {
             (yield* latestOf(team.ada)).channels,
             sortedById([
               // Linus's two are unread for Ada.
-              { channelId: generalId, latestSequence: 2, lastReadSequence: 0, unreadCount: 2 },
-              { channelId: news.id, latestSequence: 1, lastReadSequence: 0, unreadCount: 0 },
+              {
+                channelId: generalId,
+                latestSequence: 2,
+                lastReadSequence: 0,
+                unreadCount: 2,
+                mentionCount: 0,
+              },
+              {
+                channelId: news.id,
+                latestSequence: 1,
+                lastReadSequence: 0,
+                unreadCount: 0,
+                mentionCount: 0,
+              },
               yield* notesOf(team.ada),
             ]),
           );
@@ -687,7 +714,13 @@ describe("the channel sequences route", () => {
             (yield* latestOf(team.mary)).channels,
             // Added after "news": what came before is not new to her.
             sortedById([
-              { channelId: news.id, latestSequence: 1, lastReadSequence: 1, unreadCount: 0 },
+              {
+                channelId: news.id,
+                latestSequence: 1,
+                lastReadSequence: 1,
+                unreadCount: 0,
+                mentionCount: 0,
+              },
               marysNotes,
             ]),
           );

@@ -169,6 +169,8 @@ const encodedMessage = {
   event: null,
   thread: null,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
 } as const;
 
 const encodedSummary = {
@@ -295,6 +297,28 @@ describe("Message, MessagePage and MessageSent", () => {
   );
 });
 
+describe("a message's mentions", () => {
+  it.effect("decode and encode back, and read as none from a server from before mentions", () =>
+    Effect.gen(function* () {
+      const decodeMessage = Schema.decodeUnknownEffect(Message);
+      const mentioning = {
+        ...encodedMessage,
+        text: "<@u2> <!here>",
+        mentions: { people: [{ userId: "u2", name: "Linus" }], channel: false, here: true },
+        mentionsReader: true,
+      } as const;
+      const decoded = yield* decodeMessage(mentioning);
+      assert.deepStrictEqual(decoded.mentions, mentioning.mentions);
+      assert.deepStrictEqual(yield* Schema.encodeEffect(Message)(decoded), mentioning);
+      const { mentions: _mentions, mentionsReader: _reader, ...older } = encodedMessage;
+      const fromOlder = yield* decodeMessage(older);
+      assert.isNull(fromOlder.mentions);
+      assert.isFalse(fromOlder.mentionsReader);
+      yield* fails(decodeMessage({ ...mentioning, mentions: { people: [], channel: "yes" } }));
+    }),
+  );
+});
+
 describe("ThreadPage", () => {
   it.effect("decodes the encoded form and encodes it back unchanged", () =>
     Effect.gen(function* () {
@@ -364,7 +388,10 @@ describe("read state", () => {
           ...answer,
           channels: [older],
         });
+        yield* decode({ ...answer, channels: [{ ...entry, mentionCount: 100 }] });
         for (const wrong of [
+          { ...entry, mentionCount: 101 },
+          { ...entry, mentionCount: -1 },
           { ...entry, unreadCount: 101 },
           { ...entry, unreadCount: -1 },
           { ...entry, lastReadSequence: -1 },

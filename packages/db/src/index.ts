@@ -90,6 +90,7 @@ export {
 export type {
   ChannelMessage,
   ChannelMessageEvent,
+  ChannelMessageMentions,
   ChannelMessagePage,
   MessageReplyDetails,
   ThreadSummaryDetails,
@@ -104,6 +105,7 @@ export {
   sendMessage,
   type SentMessage,
 } from "./messages.ts";
+export { type MentionRowsWritten, TooManyMentions } from "./mentions.ts";
 export { markChannelRead } from "./readPositions.ts";
 export {
   listThreadReplies,

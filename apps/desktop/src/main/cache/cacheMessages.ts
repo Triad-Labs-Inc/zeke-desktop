@@ -1,4 +1,4 @@
-import { Message, MessageEvent, type ThreadSummary } from "@zeke/shared";
+import { Message, MessageEvent, MessageMentions, type ThreadSummary } from "@zeke/shared";
 import { DateTime, Schema } from "effect";
 import type { DatabaseSync } from "node:sqlite";
 import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
@@ -34,13 +34,15 @@ import {
 
 const decodeMessages = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(Message)));
 const encodeEvent = Schema.encodeSync(MessageEvent);
+const encodeMentions = Schema.encodeSync(MessageMentions);
 
 /** The main list's rows: every row but the plain replies, as `messages_main_list_idx` says. */
 const mainListRow = "(m.parent_message_id IS NULL OR m.also_in_channel = 1)";
 
 const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_id,
   a.name AS author_name, m.text, m.created_at, m.event, m.parent_message_id, m.parent_sequence,
-  m.parent_excerpt, m.parent_excerpt_cut, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence`;
+  m.parent_excerpt, m.parent_excerpt_cut, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence,
+  m.mentions, m.mentions_reader`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -57,11 +59,18 @@ export const messageRowStatements = {
     ORDER BY m.sequence DESC LIMIT ?`,
   parent: `SELECT ${messageColumns}, m.thread_known_from ${fromMessages}
     WHERE m.run_id = ? AND m.sequence = ? AND m.message_id = ? AND m.parent_message_id IS NULL`,
-  insert: `INSERT OR IGNORE INTO messages
+  // A row already there keeps everything but its mentions, which follow
+  // the newest read: a mentioned person's name can change, the rest of a
+  // saved message cannot.
+  insert: `INSERT INTO messages
       (run_id, sequence, message_id, client_message_id, author_id, text, created_at, event,
        parent_message_id, parent_sequence, parent_excerpt, parent_excerpt_cut, also_in_channel,
-       reply_count, last_reply_at, last_reply_sequence)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       reply_count, last_reply_at, last_reply_sequence, mentions, mentions_reader)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (run_id, sequence) DO UPDATE SET
+      mentions = excluded.mentions, mentions_reader = excluded.mentions_reader
+    WHERE message_id = excluded.message_id
+      AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader)`,
   // Only forward, and only on a parent: a reply keeps the summary it was read with.
   summaryForward: `UPDATE messages SET reply_count = ?, last_reply_at = ?, last_reply_sequence = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
@@ -122,6 +131,8 @@ const messageOfRow = (channelId: string, row: Row) => ({
           alsoInChannel: row["also_in_channel"] === 1,
           thread: summaryOf(row),
         },
+  mentions: jsonColumn(row["mentions"]),
+  mentionsReader: row["mentions_reader"] === 1,
 });
 
 /** Where the run knows the thread of the parent's `row` from, `undefined` for nowhere. */
@@ -160,7 +171,10 @@ export const makeMessageRows = (database: DatabaseSync) => {
     saveAuthor: database.prepare(messageRowStatements.saveAuthor),
   };
 
-  /** Inserts a message unless its row is there already, and its author's name. */
+  /**
+   * Inserts a message, or brings the mentions of its row up to date when it
+   * is there already, and saves its author's name.
+   */
   const insert = (runId: string, message: Message) => {
     const { reply } = message;
     statements.insert.run(
@@ -178,6 +192,8 @@ export const makeMessageRows = (database: DatabaseSync) => {
       reply?.parentExcerptCut === true ? 1 : 0,
       reply?.alsoInChannel === true ? 1 : 0,
       ...summaryColumns(reply === null ? message.thread : reply.thread),
+      message.mentions === null ? null : JSON.stringify(encodeMentions(message.mentions)),
+      message.mentionsReader ? 1 : 0,
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);

@@ -28,6 +28,8 @@ const message = (sequence: number): Message => ({
   event: null,
   thread: null,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
 });
 
 const page = (sequences: ReadonlyArray<number>, latestSequence: number): MessagePage => ({

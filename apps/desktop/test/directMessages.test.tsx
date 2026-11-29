@@ -721,6 +721,8 @@ describe("History lines", () => {
     event: null,
     thread: null,
     reply: null,
+    mentions: null,
+    mentionsReader: false,
     ...extra,
   });
   const line = (

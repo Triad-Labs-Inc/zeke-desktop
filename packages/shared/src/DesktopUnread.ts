@@ -10,14 +10,20 @@ import { Schema } from "effect";
  * holds no message text.
  */
 
-/** One channel or conversation with unread messages. */
+/** One channel or conversation with unread messages, or unread mentions, or both. */
 export const UnreadChannelView = Schema.Struct({
   channelId: Schema.String,
   /**
-   * How many messages are unread, 1 or more. The server stops counting at
+   * How many messages are unread. The server stops counting at
    * `unreadCountCap`, and the window shows anything past 99 as "99+".
    */
-  unreadCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  unreadCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /**
+   * How many mentions of the person are unread, `<!channel>` and `<!here>`
+   * included, and those in a plain reply, which leaves the channel itself
+   * read. Capped like `unreadCount`. A channel's badge counts these.
+   */
+  mentionCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 
 export type UnreadChannelView = typeof UnreadChannelView.Type;
@@ -27,8 +33,8 @@ export const UnreadWorkspaceView = Schema.Struct({
   accountId: Schema.String,
   workspaceId: Schema.String,
   /**
-   * Only the channels with something unread; a channel missing here is
-   * read. Any at all puts the rail's dot on the workspace.
+   * Only the channels with an unread message or mention; a channel
+   * missing here is read. Any at all puts the rail's dot on the workspace.
    */
   channels: Schema.Array(UnreadChannelView),
 });

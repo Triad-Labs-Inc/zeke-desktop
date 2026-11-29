@@ -22,6 +22,8 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
         lastReplySequence: 5,
       },
       reply: null,
+      mentions: null,
+      mentionsReader: false,
     },
     {
       id: "30000000-0000-4000-8000-000000000002",
@@ -39,6 +41,8 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
         parentExcerptCut: false,
         alsoInChannel: true,
       },
+      mentions: null,
+      mentionsReader: false,
     },
     {
       id: "30000000-0000-4000-8000-000000000003",
@@ -50,6 +54,8 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       event: { people: [{ userId: "linus", name: "Linus" }], sharedHistory: true },
       thread: null,
       reply: null,
+      mentions: null,
+      mentionsReader: false,
     },
   ],
   hasOlder: false,

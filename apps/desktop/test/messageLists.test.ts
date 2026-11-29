@@ -72,6 +72,8 @@ const message = (
   event: null,
   thread: null,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
 });
 
 /** Messages `from` to `to`, both included. */
@@ -435,6 +437,8 @@ describe("addMessages", () => {
         event: null,
         thread: null,
         reply: null,
+        mentions: null,
+        mentionsReader: false,
       },
       {
         id: uuid(2),
@@ -446,6 +450,8 @@ describe("addMessages", () => {
         event: null,
         thread: null,
         reply: null,
+        mentions: null,
+        mentionsReader: false,
       },
     ]);
   });

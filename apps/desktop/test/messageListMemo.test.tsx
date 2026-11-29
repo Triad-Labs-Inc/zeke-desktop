@@ -46,6 +46,8 @@ const manyMessages = (count: number): MessageEncoded[] =>
       event: null,
       thread: null,
       reply: null,
+      mentions: null,
+      mentionsReader: false,
     };
   });
 

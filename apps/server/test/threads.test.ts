@@ -128,14 +128,14 @@ describe("sending a reply", () => {
             channelId: generalId,
             sequence: 2,
             isPublic: true,
-            sent: { authorUserId: team.ada.user.id, inMainList: false },
+            sent: { authorUserId: team.ada.user.id, inMainList: false, mentions: null },
           });
           assert.deepInclude(told, {
             kind: "ChannelMessage",
             channelId: generalId,
             sequence: 3,
             isPublic: true,
-            sent: { authorUserId: team.grace.user.id, inMainList: true },
+            sent: { authorUserId: team.grace.user.id, inMainList: true, mentions: null },
           });
 
           const newest = yield* expectJson(

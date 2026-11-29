@@ -124,7 +124,7 @@ const channelsView: ChannelsViewEncoded = {
 
 /** The unread view: `channels` unread in the Engine, and Compilers' state. */
 const unreadView = (
-  channels: ReadonlyArray<{ channelId: string; unreadCount: number }>,
+  channels: ReadonlyArray<{ channelId: string; unreadCount: number; mentionCount?: number }>,
   compilersUnread = false,
   newLine: UnreadViewEncoded["newLine"] = null,
 ): UnreadViewEncoded => ({
@@ -133,12 +133,14 @@ const unreadView = (
     {
       accountId: adaAccount.id,
       workspaceId: engineId,
-      channels: [...channels],
+      channels: channels.map((unreadChannel) => ({ mentionCount: 0, ...unreadChannel })),
     },
     {
       accountId: adaAccount.id,
       workspaceId: compilersId,
-      channels: compilersUnread ? [{ channelId: "c-compilers", unreadCount: 1 }] : [],
+      channels: compilersUnread
+        ? [{ channelId: "c-compilers", unreadCount: 1, mentionCount: 0 }]
+        : [],
     },
   ],
   newLine,
@@ -234,6 +236,8 @@ const message = (
   event: null,
   thread: null,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
 });
 
 const messagesView = (messages: ReadonlyArray<MessageEncoded>): MessagesViewEncoded => ({

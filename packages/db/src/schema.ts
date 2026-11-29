@@ -495,6 +495,19 @@ export interface PeopleAddedEvent {
 }
 
 /**
+ * What a message mentions, in `messages.mentions`, as the send resolved it
+ * from our rows (`mentions.ts`): the people who were active members of the
+ * workspace then, in the order their tokens came, and whether `<!channel>`
+ * and `<!here>` counted (only in a channel). Names are read from `users`
+ * when the message is read, so a renamed person shows their current name.
+ */
+export interface StoredMentions {
+  readonly userIds: ReadonlyArray<string>;
+  readonly channel: boolean;
+  readonly here: boolean;
+}
+
+/**
  * Whether a `messages` row shows in its channel's main list: every row but
  * a plain reply (a reply not sent with `also_in_channel`). The partial
  * index `messages_main_list_idx` is built on this condition, and every
@@ -548,6 +561,11 @@ const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgCol
  * written in each reply's transaction (`sendMessage` says why it is
  * stored); the CHECKs keep it empty on every reply and whole on every
  * parent with replies.
+ *
+ * `mentions` is what the message mentions ({@link StoredMentions}), null
+ * when it mentions nobody, so a message with no mention costs nothing
+ * more. It says what to show; who a mention counts for is
+ * {@link messageMentions}.
  */
 export const messages = pgTable(
   "messages",
@@ -567,6 +585,7 @@ export const messages = pgTable(
     replyCount: integer("reply_count").default(0).notNull(),
     lastReplyAt: timestamp("last_reply_at", { withTimezone: true }),
     lastReplySequence: bigint("last_reply_sequence", { mode: "number" }),
+    mentions: jsonb("mentions").$type<StoredMentions>(),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -629,3 +648,53 @@ export const messages = pgTable(
 
 /** {@link mainListCondition} over `messages`, for every main-list query. */
 export const isMainListRow = mainListCondition(messages.parentMessageId, messages.alsoInChannel);
+
+/**
+ * Who a message counts as a mention for: one row per message and person,
+ * written in the send's transaction (`mentions.ts` says for whom). It is
+ * the counting half of a mention, beside `messages.mentions`, the showing
+ * half: a message shows every person it names, while only the people in
+ * the channel then, and not its author, are counted and will be notified;
+ * `<!channel>` and `<!here>` name nobody but count for many. Counting from
+ * `messages.mentions` would mean reading every message past a read
+ * position; these rows are counted through one index,
+ * `(user_id, channel_id, sequence)`, as `channel-sequences` does.
+ *
+ * `sequence` is the message's, copied so the count needs no join. Neither
+ * form blocks editing or deleting a message later: an edit rewrites
+ * `messages.mentions` and replaces the message's rows here, and deleting
+ * the message deletes its rows (the foreign key's cascade). Deleting the
+ * user deletes theirs.
+ */
+export const messageMentions = pgTable(
+  "message_mentions",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    sequence: bigint("sequence", { mode: "number" }).notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.messageId, table.userId] }),
+    // The message, in the same channel; its rows go with it, so deleting a
+    // channel or a workspace deletes them through its messages. There is
+    // no second key to `channels`: its cascade would look rows up by
+    // channel, which no index here starts with. `workspace_id` is the
+    // message's, copied from the same `ChannelAccess` by the one insert
+    // (`mentions.ts`).
+    foreignKey({
+      name: "message_mentions_message_fkey",
+      columns: [table.messageId, table.channelId],
+      foreignColumns: [messages.id, messages.channelId],
+    }).onDelete("cascade"),
+    // Counting a person's mentions in a channel past their read position.
+    // The person first, so the same index serves the foreign key to
+    // `users` when a user is deleted, and no second index competes with it
+    // for the count.
+    index("message_mentions_count_idx").on(table.userId, table.channelId, table.sequence),
+    check("message_mentions_sequence_check", sql`${table.sequence} >= 1`),
+  ],
+);

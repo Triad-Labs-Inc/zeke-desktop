@@ -1,3 +1,4 @@
+import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import {
   ChannelNotFound,
   ConversationPersonGone,
@@ -299,7 +300,7 @@ export const notGoneCountIn = (
 /** Why a message was not sent, for people, on its row. */
 export const problemSentences: Readonly<Record<UnsentProblem, string>> = {
   "not-in-channel": "Join this channel to post in it.",
-  invalid: `A message needs 1 to ${formatCharacterCount(messageMaxLength)} characters, and not only spaces.`,
+  invalid: `A message needs 1 to ${formatCharacterCount(messageMaxLength)} characters, not only spaces, and mentions at most ${maxMentionedPeople} people.`,
   gone: "You were not in this channel when Zeke tried to send it.",
   "was-gone": "You were not in this channel when Zeke tried to send it.",
   "not-done": "Zeke could not send it.",

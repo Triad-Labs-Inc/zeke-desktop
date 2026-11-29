@@ -59,6 +59,18 @@ import { type ChannelKey, isSameChannel } from "../channelKey.ts";
  * notes space, where nothing ever counts) would make every catch-up walk
  * the channel's whole history.
  *
+ * Mentions are counted beside the unread messages, the same way
+ * (`mentionCount`): the server's count in each answer (its
+ * `message_mentions` rows past the read position, a plain reply's
+ * included), and one more for a `ChannelMessage` past what was counted
+ * whose `mentions` name this account's person or say `channel`, written by
+ * someone else. A notice whose `mentions` say `here` cannot be counted
+ * here (the app cannot know whether its person was online when it was
+ * sent), so it asks for the answer again. Marking read clears the mention
+ * count with the unread count, and the channel on screen is marked when
+ * either is above 0: a mention in a plain reply leaves the channel read
+ * but counts.
+ *
  * The "NEW" line belongs to one visit of a channel ({@link Visit}): the
  * time it stays on screen. It is decided once per arrival, when the
  * channel comes on screen, its page is shown again, or the window gets
@@ -89,6 +101,10 @@ export interface ChannelReadState {
   readonly countedThrough: number;
   /** Unread messages a mark not yet confirmed took out of the count, given back if it fails. */
   readonly hiddenUnread: number;
+  /** Unread mentions of the person past `lastReadSequence`, at most `unreadCountCap`. */
+  readonly mentionCount: number;
+  /** Mentions a mark not yet confirmed took out of the count, given back if it fails. */
+  readonly hiddenMentions: number;
   /** A mark failed: none is posted again until the next trigger (see the top of this file). */
   readonly markBlocked: boolean;
 }
@@ -174,7 +190,7 @@ export interface WithReload {
  * moves up to it, a count it covers entirely becomes 0, and a mark it
  * confirms gives up what it kept aside. `needsReload` says a newer
  * position stops short of what was counted while some of it is counted
- * unread: how many of those it read only the server can say (a mark
+ * unread, or as mentions: how many of those it read only the server can say (a mark
  * posted before more messages were counted, a read on another computer).
  */
 const confirmRead = (
@@ -191,18 +207,24 @@ const confirmRead = (
         lastReadSequence,
         unreadCount: 0,
         hiddenUnread: 0,
+        mentionCount: 0,
+        hiddenMentions: 0,
       },
       needsReload: false,
     };
   }
+  const markConfirmed = confirmedReadSequence >= lastReadSequence;
   return {
     channel: {
       ...channel,
       confirmedReadSequence,
       lastReadSequence,
-      hiddenUnread: confirmedReadSequence >= lastReadSequence ? 0 : channel.hiddenUnread,
+      hiddenUnread: markConfirmed ? 0 : channel.hiddenUnread,
+      hiddenMentions: markConfirmed ? 0 : channel.hiddenMentions,
     },
-    needsReload: position > channel.confirmedReadSequence && channel.unreadCount > 0,
+    needsReload:
+      position > channel.confirmedReadSequence &&
+      (channel.unreadCount > 0 || channel.mentionCount > 0),
   };
 };
 
@@ -248,6 +270,9 @@ export const withSequencesAnswer = (
             unreadCount: answer.unreadCount,
             countedThrough: answer.latestSequence,
             hiddenUnread: 0,
+            // A server from before mentions sends no count: none here.
+            mentionCount: answer.mentionCount ?? 0,
+            hiddenMentions: 0,
             markBlocked: false,
           },
     );
@@ -264,6 +289,12 @@ export interface ChannelMessageNotice {
   /** `undefined` when the notice does not say (a history line, a retry, an older server). */
   readonly authorUserId?: string | null;
   readonly inMainList?: boolean;
+  /** Who the message counts as a mention for; `undefined` when nobody. */
+  readonly mentions?: {
+    readonly userIds: ReadonlyArray<string>;
+    readonly channel: boolean;
+    readonly here: boolean;
+  };
 }
 
 /**
@@ -280,6 +311,10 @@ export interface ChannelMessageNotice {
  * would count in a channel the state does not know, unless that channel is
  * on screen (see the top of this file). A notice for a known channel is a
  * trigger: a channel whose mark failed may be marked again.
+ *
+ * Its `mentions` count one more mention when they name `ownUserId` or say
+ * `channel` and someone else wrote it; `here` alone cannot be counted here
+ * and asks for the answer again, like anything else it cannot count.
  */
 export const withChannelMessage = (
   state: UnreadState,
@@ -289,12 +324,20 @@ export const withChannelMessage = (
 ): WithReload => {
   const channel = readStateOf(state, key);
   const says = notice.authorUserId !== undefined && notice.inMainList !== undefined;
-  const counts = says && notice.inMainList && notice.authorUserId !== ownUserId;
+  const byOther = says && notice.authorUserId !== ownUserId;
+  const counts = byOther && (notice.inMainList ?? false);
+  const { mentions } = notice;
+  const mentionsOwn =
+    byOther && mentions !== undefined && (mentions.channel || mentions.userIds.includes(ownUserId));
+  const maybeMentionsOwn = byOther && mentions !== undefined && mentions.here && !mentionsOwn;
   if (channel === undefined) {
     const onScreen = state.visit !== undefined && isSameChannel(state.visit.key, key);
     return {
       state,
-      needsReload: counts && !onScreen && state.workspaces.has(keyOfChannel(key)),
+      needsReload:
+        (counts || mentionsOwn || maybeMentionsOwn) &&
+        !onScreen &&
+        state.workspaces.has(keyOfChannel(key)),
     };
   }
   if (notice.sequence <= channel.countedThrough) {
@@ -308,9 +351,12 @@ export const withChannelMessage = (
     state: withChannel(state, key, {
       ...unblocked,
       unreadCount: counts ? Math.min(channel.unreadCount + 1, unreadCountCap) : channel.unreadCount,
+      mentionCount: mentionsOwn
+        ? Math.min(channel.mentionCount + 1, unreadCountCap)
+        : channel.mentionCount,
       countedThrough: notice.sequence,
     }),
-    needsReload: notice.sequence > channel.countedThrough + 1,
+    needsReload: notice.sequence > channel.countedThrough + 1 || maybeMentionsOwn,
   };
 };
 
@@ -346,6 +392,8 @@ export const withMarkFailed = (state: UnreadState, key: ChannelKey): UnreadState
     lastReadSequence: channel.confirmedReadSequence,
     unreadCount: Math.min(channel.unreadCount + channel.hiddenUnread, unreadCountCap),
     hiddenUnread: 0,
+    mentionCount: Math.min(channel.mentionCount + channel.hiddenMentions, unreadCountCap),
+    hiddenMentions: 0,
     markBlocked: true,
   }));
 
@@ -451,9 +499,9 @@ export interface MarkRead {
  * shown, the window has no focus, its read state is not known, or its last
  * mark failed and no trigger came since. Otherwise, at the first settle
  * after an arrival, the "NEW" line is decided (see the top of this file);
- * then, if anything is unread, or the read position trails what was
- * counted by {@link markTrailingAfter}, it is marked read here at once and
- * `mark` says what to post.
+ * then, if anything is unread, a mention included, or the read position
+ * trails what was counted by {@link markTrailingAfter}, it is marked read
+ * here at once and `mark` says what to post.
  */
 export const settleVisit = (
   state: UnreadState,
@@ -481,7 +529,7 @@ export const settleVisit = (
     };
   }
   const trails = channel.countedThrough - channel.lastReadSequence >= markTrailingAfter;
-  if (channel.unreadCount === 0 && !trails) {
+  if (channel.unreadCount === 0 && channel.mentionCount === 0 && !trails) {
     return { state: next, mark: undefined };
   }
   return {
@@ -490,6 +538,8 @@ export const settleVisit = (
       lastReadSequence: Math.max(channel.lastReadSequence, channel.countedThrough),
       unreadCount: 0,
       hiddenUnread: Math.min(channel.hiddenUnread + channel.unreadCount, unreadCountCap),
+      mentionCount: 0,
+      hiddenMentions: Math.min(channel.hiddenMentions + channel.mentionCount, unreadCountCap),
     }),
     mark: { key: visit.key, sequence: channel.countedThrough },
   };
@@ -502,8 +552,12 @@ export const unreadForView = (state: UnreadState): UnreadView => ({
     accountId,
     workspaceId,
     channels: [...channels]
-      .filter(([, channel]) => channel.unreadCount > 0)
-      .map(([channelId, channel]) => ({ channelId, unreadCount: channel.unreadCount })),
+      .filter(([, channel]) => channel.unreadCount > 0 || channel.mentionCount > 0)
+      .map(([channelId, channel]) => ({
+        channelId,
+        unreadCount: channel.unreadCount,
+        mentionCount: channel.mentionCount,
+      })),
   })),
   newLine:
     state.visit === undefined || state.visit.newAfterSequence === null

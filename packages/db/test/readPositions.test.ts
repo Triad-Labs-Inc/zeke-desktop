@@ -227,6 +227,7 @@ describe("the unread count", () => {
             latestSequence: 3,
             lastReadSequence: 0,
             unreadCount: 3,
+            mentionCount: 0,
           });
           assert.isUndefined(inGraces.find((entry) => entry.channelId === general));
         }),

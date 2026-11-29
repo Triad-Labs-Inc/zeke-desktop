@@ -67,6 +67,18 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
             parentExcerptCut: message.reply.parentExcerptCut,
             alsoInChannel: message.reply.alsoInChannel,
           },
+    mentions:
+      message.mentions === null
+        ? null
+        : {
+            people: message.mentions.people.map((person) => ({
+              userId: person.userId,
+              name: person.name,
+            })),
+            channel: message.mentions.channel,
+            here: message.mentions.here,
+          },
+    mentionsReader: message.mentionsReader,
   });
 
 /** Whether `incoming` is a newer summary of a thread than `known` (see the top of this file). */

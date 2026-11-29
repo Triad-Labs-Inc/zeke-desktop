@@ -1,5 +1,6 @@
 import type { ChannelVisibility } from "@zeke/shared";
 import { channelNameMaxLength, channelNameRule, isChannelName } from "@zeke/shared/channelNames";
+import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { LockIcon, PlusIcon } from "lucide-react";
 import {
   type FormEvent,
@@ -16,6 +17,7 @@ import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   Dialog,
@@ -64,15 +66,21 @@ export function ChannelMark({
  * whole name is its `title`). A private channel's accessible name ends
  * with ", private", since the lock itself is hidden from screen readers.
  * With `unread` (the sidebar's list), the mark and the name are semibold in
- * the text colour, and the accessible name ends with ", unread".
+ * the text colour, and the accessible name ends with ", unread". With a
+ * `mentionCount` (unread mentions of the person, `@channel` and `@here`
+ * included), the clay count a direct message shows sits at the right,
+ * read as words ("2 mentions"), and the name is semibold too.
  */
 export function ChannelLabel({
   channel,
-  unread = false,
+  unread: unreadMessages = false,
+  mentionCount = 0,
 }: {
   channel: Pick<ChannelEntry, "name" | "visibility">;
   unread?: boolean;
+  mentionCount?: number;
 }) {
+  const unread = unreadMessages || mentionCount > 0;
   return (
     <>
       <ChannelMark
@@ -84,6 +92,14 @@ export function ChannelLabel({
       </span>
       {channel.visibility === "private" ? <span className="sr-only">, private</span> : null}
       {unread ? <span className="sr-only">, unread</span> : null}
+      {mentionCount > 0 ? (
+        <span className="ml-auto flex shrink-0 pl-1">
+          <Badge variant="count" aria-hidden="true">
+            {unreadCountLabel(mentionCount)}
+          </Badge>
+          <span className="sr-only">, {unreadCountWords(mentionCount, "mention", "mentions")}</span>
+        </span>
+      ) : null}
     </>
   );
 }

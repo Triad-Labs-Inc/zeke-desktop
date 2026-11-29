@@ -1493,9 +1493,10 @@ describe("ServerApi live calls", () => {
         assert.deepInclude(sequences.channels, {
           channelId: design.id,
           latestSequence: 3,
-          // Grace's three are unread for Ada.
+          // Grace's three are unread for Ada; none mentions her.
           lastReadSequence: 0,
           unreadCount: 3,
+          mentionCount: 0,
         });
         assert.strictEqual(gone.name, "WorkspaceNotFound");
         const [request] = server.requests;

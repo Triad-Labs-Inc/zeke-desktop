@@ -1,6 +1,7 @@
 import type { ChannelMessagesViewEncoded, MessagesViewEncoded } from "@zeke/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { withPutBack } from "./composerText.ts";
+import type { NamedPerson } from "./mentions.ts";
 import type { ChannelEntry } from "./useChannels.ts";
 import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
@@ -22,6 +23,14 @@ export interface MessagesController extends MainProcessView<MessagesViewEncoded>
   readonly draftOf: (key: string) => string;
   /** Keeps `text` as the box's draft; an empty text clears it. */
   readonly setDraft: (key: string, text: string) => void;
+  /**
+   * The people the person picked from the mention picker in that box's
+   * draft, kept beside its text (and dropped with it), so the names turn
+   * into mentions when it is sent, after switching away and back too.
+   */
+  readonly pickedOf: (key: string) => ReadonlyArray<NamedPerson>;
+  /** Keeps `picked` as the box's picked people; none clears them. */
+  readonly setPicked: (key: string, picked: ReadonlyArray<NamedPerson>) => void;
   /** Whether any text box holds text not sent, which restarting the app would lose. */
   readonly hasDrafts: () => boolean;
   /**
@@ -29,7 +38,7 @@ export interface MessagesController extends MainProcessView<MessagesViewEncoded>
    * draft, before what was typed there since (`withPutBack`). A text box
    * of that key on screen takes the new draft (`putBackCountOf`).
    */
-  readonly putBack: (key: string, sent: string) => void;
+  readonly putBack: (key: string, sent: string, picked: ReadonlyArray<NamedPerson>) => void;
   /**
    * How many times a text was put back into the box's draft: a text box
    * shows the draft again when it changes. Kept only for boxes put back
@@ -62,6 +71,8 @@ export function useMessages(): MessagesController {
   // A ref, not state: a draft changes on every key press and must never
   // render the page again; only the text box reads it.
   const drafts = useRef(new Map<string, string>());
+  // Beside each draft, the people picked in it; a ref for the same reason.
+  const picks = useRef(new Map<string, ReadonlyArray<NamedPerson>>());
   // State, unlike the drafts: a text put back must reach a text box of
   // that channel already on screen (the person came back before the
   // main process answered). Rare, so rendering again costs nothing.
@@ -89,6 +100,7 @@ export function useMessages(): MessagesController {
         // order is oldest change first.
         drafts.current.delete(key);
         if (text === "") {
+          picks.current.delete(key);
           return;
         }
         drafts.current.set(key, text);
@@ -97,14 +109,28 @@ export function useMessages(): MessagesController {
             break;
           }
           drafts.current.delete(oldest);
+          picks.current.delete(oldest);
+        }
+      },
+      pickedOf: (key: string) => picks.current.get(key) ?? [],
+      setPicked: (key: string, picked: ReadonlyArray<NamedPerson>) => {
+        if (picked.length === 0 || !drafts.current.has(key)) {
+          picks.current.delete(key);
+        } else {
+          picks.current.set(key, picked);
         }
       },
     }),
     [],
   );
   const putBack = useCallback(
-    (key: string, sent: string) => {
+    (key: string, sent: string, picked: ReadonlyArray<NamedPerson>) => {
+      const kept = draftFunctions.pickedOf(key);
       draftFunctions.setDraft(key, withPutBack(sent, draftFunctions.draftOf(key)));
+      draftFunctions.setPicked(key, [
+        ...picked,
+        ...kept.filter((person) => !picked.some((other) => other.userId === person.userId)),
+      ]);
       setPutBackCounts((current) => new Map(current).set(key, (current.get(key) ?? 0) + 1));
     },
     [draftFunctions],

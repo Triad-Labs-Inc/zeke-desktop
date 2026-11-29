@@ -122,6 +122,8 @@ const message = (sequence: number, text: string): MessageEncoded => ({
   event: null,
   thread: null,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
 });
 
 const messagesView = (messages: ReadonlyArray<MessageEncoded>): MessagesViewEncoded => ({

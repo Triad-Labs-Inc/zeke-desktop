@@ -68,6 +68,8 @@ export {
   MessageEvent,
   MessageEventPerson,
   MessageId,
+  MessageMentionPerson,
+  MessageMentions,
   MessageNotFound,
   MessagePage,
   messagePageMaxLimit,
@@ -85,6 +87,7 @@ export {
   ThreadPage,
   threadRepliesPath,
   ThreadSummary,
+  tooManyMentionsMessage,
 } from "./Messages.ts";
 export {
   LiveActive,
@@ -96,6 +99,7 @@ export {
   LiveClientMessage,
   LiveHello,
   LiveMembersChanged,
+  LiveMentionNotice,
   LiveNotice,
   LivePersonPresence,
   LivePresence,
@@ -208,6 +212,7 @@ export {
   MessageSendAnswer,
   type MessageSendAnswerEncoded,
   MessageEventView,
+  MessageMentionsView,
   MessageSendOutcome,
   MessagesView,
   MessagesStatus,

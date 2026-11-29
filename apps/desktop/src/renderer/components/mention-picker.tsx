@@ -1,0 +1,172 @@
+import { useState } from "react";
+import { spacedChannelName } from "../lib/conversations.ts";
+import { type MentionCandidate, writtenName } from "../lib/mentions.ts";
+import type { Presence } from "../lib/useLive.ts";
+import { InitialAvatar, PresenceDot } from "./person-avatar.tsx";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "./ui/alert-dialog.tsx";
+import {
+  TriggerMenuContent,
+  TriggerMenuItem,
+  TriggerMenuList,
+  TriggerMenuSeparator,
+  TriggerMenuStatus,
+} from "./ui/trigger-menu.tsx";
+
+/**
+ * What the text box shows for mentions (`message-composer.tsx` holds the
+ * picker's controller, what was picked and the warning's state): the
+ * picker's list above the box, and the question before `@channel` or
+ * `@here` goes to a big channel. The rules are in `lib/mentions.ts`.
+ */
+
+/**
+ * What the text box needs for mentions, worked out once by the page: who
+ * the picker offers, whether `@channel` and `@here` exist here (a channel,
+ * not a conversation), the channel's name and how many people are in it,
+ * for the picker's words and the warning, and each person's presence.
+ */
+export interface ComposerMentions {
+  readonly candidates: ReadonlyArray<MentionCandidate>;
+  readonly inChannel: boolean;
+  readonly channelName: string;
+  readonly peopleInChannel: number;
+  readonly presenceOf: (userId: string) => Presence | undefined;
+  /** Called when the picker opens, to load what it lists if it is missing. */
+  readonly onPickerOpen?: () => void;
+}
+
+/** No one to mention: a box with no picker people (tests, and a page that has none). */
+export const noComposerMentions: ComposerMentions = {
+  candidates: [],
+  inChannel: false,
+  channelName: "",
+  peopleInChannel: 0,
+  presenceOf: () => undefined,
+};
+
+/**
+ * The picker's list, above the text box (`anchor`): the channel's people,
+ * then anyone else it may name, each with "Not in this channel" at the
+ * right, then in a channel a line and `@channel` and `@here`. Picking a
+ * person inserts their name as `writtenName` writes it, and calls
+ * `onPick`. Goes inside the composer's `TriggerMenu`.
+ */
+export function MentionPickerContent({
+  mentions,
+  anchor,
+  onPick,
+}: {
+  mentions: ComposerMentions;
+  anchor: HTMLElement | null;
+  onPick: (candidate: MentionCandidate) => void;
+}) {
+  const people = mentions.candidates.filter((candidate) => candidate.inChannel);
+  const others = mentions.candidates.filter((candidate) => !candidate.inChannel);
+  const place = spacedChannelName(mentions.channelName);
+  return (
+    <TriggerMenuContent side="top" align="start" anchor={anchor} aria-label="Mention">
+      {/* Inside the popup, so it is on the page only while the popup is. */}
+      <TriggerMenuStatus />
+      <TriggerMenuList>
+        {[...people, ...others].map((candidate) => (
+          <TriggerMenuItem
+            key={candidate.userId}
+            value={candidate.userId}
+            label={writtenName(candidate.name)}
+            onSelect={() => onPick(candidate)}
+          >
+            <InitialAvatar userId={candidate.userId} name={candidate.name} size="2xs" />
+            <span className="min-w-0 truncate font-medium">{candidate.name}</span>
+            <PresenceDot presence={mentions.presenceOf(candidate.userId)} />
+            {candidate.inChannel ? null : (
+              <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                Not in this channel
+              </span>
+            )}
+          </TriggerMenuItem>
+        ))}
+        {mentions.inChannel ? (
+          <>
+            {mentions.candidates.length > 0 ? <TriggerMenuSeparator /> : null}
+            <TriggerMenuItem value="channel" label="channel">
+              <span className="font-medium">@channel</span>
+              <span className="min-w-0 truncate text-xs text-muted-foreground">
+                Everyone in {place}
+              </span>
+            </TriggerMenuItem>
+            <TriggerMenuItem value="here" label="here">
+              <span className="font-medium">@here</span>
+              <span className="min-w-0 truncate text-xs text-muted-foreground">
+                Everyone online in {place}
+              </span>
+            </TriggerMenuItem>
+          </>
+        ) : null}
+      </TriggerMenuList>
+    </TriggerMenuContent>
+  );
+}
+
+/**
+ * The question before `@channel` or `@here` goes to a channel of six
+ * people or more (`broadcastNeedingWarning`): "Notify all 8 people in
+ * # design?" for `@channel`, "Notify everyone online in # design?" for
+ * `@here`. "Edit message" goes back to the text, which stays as it was;
+ * "Send anyway" sends it.
+ */
+export function BroadcastWarning({
+  broadcast,
+  mentions,
+  onEdit,
+  onSend,
+}: {
+  broadcast: "channel" | "here" | null;
+  mentions: ComposerMentions;
+  onEdit: () => void;
+  onSend: () => Promise<unknown> | undefined;
+}) {
+  // The words stay while the dialog closes.
+  const [shown, setShown] = useState(broadcast);
+  if (broadcast !== null && broadcast !== shown) {
+    setShown(broadcast);
+  }
+  const place = spacedChannelName(mentions.channelName);
+  return (
+    <AlertDialog
+      open={broadcast !== null}
+      onOpenChange={(open) => {
+        if (!open) {
+          onEdit();
+        }
+      }}
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {shown === "here"
+              ? `Notify everyone online in ${place}?`
+              : `Notify all ${mentions.peopleInChannel} people in ${place}?`}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {shown === "here"
+              ? "@here sends a notification to everyone online in the channel, whatever their usual setting."
+              : "@channel sends a notification to everyone in the channel, whatever their usual setting."}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Edit message</AlertDialogCancel>
+          <AlertDialogAction action={onSend}>Send anyway</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}

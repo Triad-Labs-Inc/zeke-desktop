@@ -32,6 +32,8 @@ const message = (sequence: number, thread: ThreadSummary | null = null): Message
   event: null,
   thread,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
 });
 
 const reply = (sequence: number, parent: number, thread: ThreadSummary): Message => ({
