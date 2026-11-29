@@ -1531,6 +1531,11 @@ maintainer to confirm, following `docs/operations/two-computer-test.md`.
 ## Working agreements
 
 - Small, typed, compiling PRs over big broken ones.
+- Slowness is a bug. When a command, test run, build, check or subagent
+  drags, do not wait it out: find the bottleneck and fix it before running
+  it again, and run only the scope the change needs. Write down a cause
+  that will come back where the next agent will find it: in this file or
+  in `docs/operations/`.
 - Write code a junior engineer can understand: boring, explicit, well named.
   Add structure only when a real need forces it.
 - Every PR is discussed and planned before implementation begins.
