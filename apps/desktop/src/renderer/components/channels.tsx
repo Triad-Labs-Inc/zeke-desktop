@@ -74,7 +74,8 @@ export function ChannelMark({
  * A `muted` channel (the person's own setting is "Nothing (mute)") is
  * never semibold: its mark and name are grey, a bell with a line through
  * it sits at the right, and the accessible name ends with ", muted". Its
- * mention count still shows.
+ * mention count still shows, and only a mention makes its name say
+ * ", unread": its plain unread messages show nowhere.
  */
 export function ChannelLabel({
   channel,
@@ -87,7 +88,9 @@ export function ChannelLabel({
   mentionCount?: number;
   muted?: boolean;
 }) {
-  const unread = unreadMessages || mentionCount > 0;
+  // A muted channel's plain unread messages show nowhere, not even to a
+  // screen reader: only a mention of the person makes it unread.
+  const unread = muted ? mentionCount > 0 : unreadMessages || mentionCount > 0;
   const bold = unread && !muted;
   return (
     <>

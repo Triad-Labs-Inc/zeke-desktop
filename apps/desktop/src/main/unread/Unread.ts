@@ -113,6 +113,16 @@ const makeUnread = Effect.gen(function* () {
   const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
   /** The latest sequence to post for each channel waiting for its mark, by `channelKeyText`. */
   const pendingMarks = new Map<string, { readonly key: ChannelKey; readonly sequence: number }>();
+  /**
+   * The setting being sent for each channel, by `channelKeyText`, and
+   * whether the room's echo of it, arriving before the answer, asked for
+   * the workspace's answer already: a change of this computer's reloads
+   * once, whichever of the echo and the answer comes first.
+   */
+  const notifiesOut = new Map<
+    string,
+    { readonly setting: ChannelNotify; readonly reloaded: boolean }
+  >();
   /** The latest notification setting to send for each channel, by `channelKeyText`. */
   const pendingNotifies = new Map<
     string,
@@ -297,12 +307,15 @@ const makeUnread = Effect.gen(function* () {
         return;
       }
       const { key, setting } = pending;
+      notifiesOut.set(notifyKey, { setting, reloaded: false });
       const answer = yield* channels.runChannelAction(
         key.accountId,
         key.workspaceId,
         key.channelId,
         (token) => server.setChannelNotify(token, key.workspaceId, key.channelId, setting),
       );
+      const out = notifiesOut.get(notifyKey);
+      notifiesOut.delete(notifyKey);
       if (Option.isNone(answer)) {
         // `Channels` showed why and logged it.
         yield* changeState((current) => withNotifyFailed(current, key, setting));
@@ -315,7 +328,11 @@ const makeUnread = Effect.gen(function* () {
           key.workspaceId,
         ),
       );
-      yield* reloadAfterNotifyChange(key);
+      // The room's echo of this very change may have come first and asked
+      // for the workspace's answer already: one reload per change.
+      if (out?.reloaded !== true) {
+        yield* reloadAfterNotifyChange(key);
+      }
     });
 
   /**
@@ -417,12 +434,23 @@ const makeUnread = Effect.gen(function* () {
       changeAndReload(key, (current) => withReadPosition(current, key, lastReadSequence)),
     channelNotifyChanged: (key, setting) =>
       Effect.gen(function* () {
+        const notifyKey = channelKeyText(key);
+        const out = notifiesOut.get(notifyKey);
+        // The room's echo of a change this computer is sending, before its
+        // answer: this asks for the workspace's answer, and the answer
+        // then does not (`postNotify`).
+        const echoOfOneOut = out !== undefined && out.setting === setting;
+        if (echoOfOneOut) {
+          notifiesOut.set(notifyKey, { setting, reloaded: true });
+        }
         // The room's echo of a change this computer made and saw answered
         // (the save's answer reloaded already): the setting held matches
         // and nothing is pending, so it asks for no second answer.
         const echoed =
-          isNotifySettled(yield* Ref.get(state), key, setting) &&
-          !pendingNotifies.has(channelKeyText(key));
+          (echoOfOneOut && out.reloaded) ||
+          (!echoOfOneOut &&
+            isNotifySettled(yield* Ref.get(state), key, setting) &&
+            !pendingNotifies.has(notifyKey));
         yield* changeState((current) =>
           withNotifyConfirmed(
             withChannelNotify(current, key, setting),

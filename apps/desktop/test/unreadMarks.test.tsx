@@ -270,6 +270,7 @@ describe("A muted channel in the sidebar", () => {
       unread: unreadView(
         [
           { channelId: design.id, unreadCount: 4, mentionCount: 2 },
+          { channelId: general.id, unreadCount: 5 },
           { channelId: withGrace.id, unreadCount: 3, mentionCount: 1 },
         ],
         false,
@@ -288,6 +289,7 @@ describe("A muted channel in the sidebar", () => {
     });
     expect(designRow.textContent).toContain("2");
     expect(designRow.querySelector('[data-slot="muted-mark"]')).not.toBeNull();
+    // Five plain unread messages in a muted channel: no ", unread" in its name.
     expect(within(channels).getByRole("button", { name: "general, muted" })).toBeTruthy();
     const directMessages = within(sidebar()).getByRole("list", { name: "Direct messages" });
     expect(

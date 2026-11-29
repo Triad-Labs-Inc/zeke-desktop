@@ -1317,4 +1317,50 @@ describe("The person's notification settings", () => {
         );
       }),
   );
+
+  it.effect(
+    "ask the workspace's answer once when the room's echo comes before the save's answer",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, engine, plans, messageRoutes } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const sequencesAsks = () =>
+              world.server.requests.filter(
+                (request) => request.path === `/api/workspaces/${engine}/channel-sequences`,
+              ).length;
+            const unread = yield* Unread;
+            yield* settleALot;
+            const before = sequencesAsks();
+            const save = holdRequests(
+              world,
+              `/api/workspaces/${engine}/channels/${plans.id}/notification-setting`,
+              { count: 1 },
+            );
+            yield* unread.setChannelNotify(
+              { accountId: ada.id, workspaceId: engine, channelId: plans.id },
+              "nothing",
+            );
+            yield* waitUntil("the save sent", () => save.held() === 1);
+            // The server saved it and told the room, whose echo arrives first.
+            messageRoutes.setNotify(plans.id, ada.id, "nothing");
+            for (const socket of setup.room.openSockets(engine)) {
+              socket.notify({
+                _tag: "ChannelNotifyChanged",
+                channelId: plans.id,
+                setting: "nothing",
+              });
+            }
+            yield* waitUntil("the echo's reload", () => sequencesAsks() === before + 1);
+            save.release();
+            yield* waitForChannelNotify(engine, plans.id, "nothing");
+            yield* settleALot;
+            assert.strictEqual(sequencesAsks(), before + 1, "one reload for the change");
+          }),
+        );
+      }),
+  );
 });
