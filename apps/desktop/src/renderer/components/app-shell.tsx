@@ -116,6 +116,7 @@ export function AppShell() {
           unread={unread}
           pages={pages}
           coveredBySettings={settingsOpen}
+          closeSettings={settings.close}
           onJoinWithCode={pasteInvite}
         />
       </div>

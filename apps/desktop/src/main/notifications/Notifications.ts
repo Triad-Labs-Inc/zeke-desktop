@@ -1,0 +1,483 @@
+import { type ChannelView, type LiveChannelMessage, type Message, NotSignedIn } from "@zeke/shared";
+import { Clock, Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
+import { Accounts } from "../accounts/Accounts.ts";
+import { describeFailure } from "../accounts/accountSessions.ts";
+import { Cache } from "../cache/Cache.ts";
+import { type ChannelKey, isSameChannel } from "../channelKey.ts";
+import { fromChannelList } from "../channels/channelLists.ts";
+import { Channels } from "../channels/Channels.ts";
+import { makeCoalesced } from "../coalesced.ts";
+import { Messages } from "../messages/Messages.ts";
+import { ServerApi } from "../ServerApi.ts";
+import { Unread } from "../unread/Unread.ts";
+import { Workspaces } from "../workspaces/Workspaces.ts";
+import {
+  badgeCount,
+  badgeText,
+  channelsToAsk,
+  defaultNotifyRule,
+  isNoted,
+  type NotificationContent,
+  type NotificationTarget,
+  notificationContent,
+  type Noted,
+  type NotifyFacts,
+  notifyDecision,
+  type NotifyPlace,
+  noPlacesLoads,
+  type PlacesLoads,
+  placeOfChannel,
+  withNoted,
+} from "./notificationRules.ts";
+
+/**
+ * Desktop notifications and the Dock's badge, decided in the main process
+ * while the app runs; nothing is shown while it is closed. The rules, and
+ * why, are at the top of `notificationRules.ts`; this file gathers the
+ * facts and makes the calls.
+ *
+ * `Live` hands it each live `ChannelMessage` notice (`channelMessage`); it
+ * depends on neither `Live` nor the room. What a catch-up finds never
+ * comes here. The person's focus on a channel comes from `Unread`
+ * (`Unread.watched`), the same facts that mark a channel read.
+ *
+ * Requests, never for sending or loading a channel:
+ *
+ * - a channel's kind and name come from what the app holds: the list on
+ *   screen (`Channels.view`), else the local cache's saved list of that
+ *   workspace (`Cache.channels`), else one `GET channels` for the
+ *   workspace, kept in memory per account and workspace (`lookUp`). Both a
+ *   notice that may notify and the Dock's badge (a channel with unread
+ *   counts whose kind is not known) can send it; how often is
+ *   `channelsToAsk`'s rule. Names learned for a workspace not on screen
+ *   are kept as they were and can be stale (a rename) until the next
+ *   lookup of that workspace.
+ * - the message itself, one `messages?after=<sequence - 1>&limit=1` per
+ *   notice that passed every other check, for its text and the server's
+ *   `mentionsReader`. A read that fails is not tried again.
+ *
+ * Every call carries a `signed-in` account's token; a 401 asks `Accounts`
+ * to check the account. A click brings the window forward and selects the
+ * account's workspace and the channel through `Workspaces.select` and
+ * `Channels.select`, the services' own actions; then, for a plain reply,
+ * opens its thread (`Messages.openThread`), and in every case asks the
+ * window once to show the channel's page and, for any other message, to
+ * bring it into view (`Messages.revealMessage`). A channel not in the list
+ * yet waits for the list (the server's answer after the switch) up to
+ * {@link openWaitMillis}; one that never comes (a conversation hidden
+ * meanwhile) leaves the app where it is, and so does a selection the
+ * person makes meanwhile.
+ *
+ * A known gap: with every window closed (macOS keeps the app running),
+ * bringing the window forward does nothing; macOS activating the app may
+ * open one through `index.ts`'s `activate`, which has not been seen.
+ *
+ * Nothing here logs a message's text, a name or an id: every log line is a
+ * fixed sentence, with at most a failure's name.
+ */
+
+/** What the system offers: Electron's `Notification`, the Dock and the window. */
+export class Notifier extends Context.Service<
+  Notifier,
+  {
+    /**
+     * Shows a notification with the system's default sound, and runs
+     * `onClick` when the person clicks it. Never fails: a system that
+     * cannot show one, or that the person refused, shows nothing.
+     */
+    show(content: NotificationContent, onClick: Effect.Effect<void>): Effect.Effect<void>;
+    /** Sets the Dock's badge on macOS (`""` clears it); nothing elsewhere. */
+    setBadge(text: string): Effect.Effect<void>;
+    /** Brings the app's window forward: restored if minimised, shown and focused. */
+    readonly bringWindowForward: Effect.Effect<void>;
+  }
+>()("@zeke/desktop/Notifier") {}
+
+/** How long a click waits for the channel to appear in the list on screen. */
+export const openWaitMillis = 10_000;
+
+/**
+ * A click waiting for its channel in the list on screen, numbered, with
+ * the channel on screen when it began waiting (`before`, taken once a list
+ * is known): another one means the person chose a channel themselves.
+ */
+interface PendingOpen extends NotificationTarget {
+  readonly id: number;
+  readonly before: string | undefined;
+}
+
+/** What is known of one workspace's places: the places, and its `GET channels`. */
+interface PlaceMemory {
+  readonly places: Map<string, NotifyPlace>;
+  loads: PlacesLoads;
+}
+
+const placesKey = (accountId: string, workspaceId: string) =>
+  JSON.stringify([accountId, workspaceId]);
+
+const readFactsOf = (message: Message) => ({
+  authorUserId: message.author?.userId ?? null,
+  isHistoryLine: message.event !== null,
+  mentionsReader: message.mentionsReader,
+});
+
+const makeNotifications = Effect.gen(function* () {
+  const accounts = yield* Accounts;
+  const workspaces = yield* Workspaces;
+  const channels = yield* Channels;
+  const messages = yield* Messages;
+  const unread = yield* Unread;
+  const cache = yield* Cache;
+  const server = yield* ServerApi;
+  const notifier = yield* Notifier;
+  // Reads, clicks and the badge run in the layer's scope.
+  const scope = yield* Effect.scope;
+
+  const noted = yield* Ref.make<Noted>(new Map());
+  const memory = new Map<string, PlaceMemory>();
+  // Lookups one at a time, so two notices of a channel nobody knows make one request.
+  const placesLock = yield* Semaphore.make(1);
+  // The badge is worked out at most once more while a run is out.
+  const coalesced = yield* makeCoalesced(scope);
+  let lastBadge = "";
+  const pendingOpen = yield* Ref.make<PendingOpen | undefined>(undefined);
+  let opensAsked = 0;
+
+  /** Logs `sentence` with the failure's name, and asks `Accounts` to check the account on a 401. */
+  const callFailed = (sentence: string, failure: Parameters<typeof describeFailure>[0]) =>
+    Effect.gen(function* () {
+      yield* Effect.logWarning(`${sentence}: ${describeFailure(failure)}`);
+      if (failure instanceof NotSignedIn) {
+        yield* Effect.forkIn(accounts.checkAccounts, scope);
+      }
+    });
+
+  /** The account's `signed-in` token, if it has one. */
+  const tokenOf = (accountId: string) =>
+    Effect.map(
+      accounts.signedInSessions,
+      (sessions) => sessions.find((session) => session.accountId === accountId)?.token,
+    );
+
+  const memoryOf = (accountId: string, workspaceId: string) => {
+    const key = placesKey(accountId, workspaceId);
+    const known = memory.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const fresh: PlaceMemory = { places: new Map(), loads: noPlacesLoads };
+    memory.set(key, fresh);
+    return fresh;
+  };
+
+  const remember = (accountId: string, workspaceId: string, list: ReadonlyArray<ChannelView>) => {
+    const { places } = memoryOf(accountId, workspaceId);
+    for (const channel of list) {
+      places.set(channel.id, placeOfChannel(channel));
+    }
+  };
+
+  const knownPlace = (key: ChannelKey) =>
+    memory.get(placesKey(key.accountId, key.workspaceId))?.places.get(key.channelId);
+
+  /** Takes the places of the list on screen, the freshest the app holds. */
+  const rememberScreen = Effect.gen(function* () {
+    const shown = (yield* channels.view).workspace;
+    if (shown === null) {
+      return;
+    }
+    remember(shown.accountId, shown.workspaceId, [
+      ...shown.channels,
+      ...(shown.viewedChannel === null ? [] : [shown.viewedChannel]),
+    ]);
+  });
+
+  /**
+   * Makes sure the places of `channelIds` in a workspace are known, if the
+   * app can know them: the list on screen, then the cache's saved list,
+   * then one `GET channels` when `channelsToAsk` allows it (`fromNotice`
+   * for a notice, not the badge).
+   */
+  const lookUp = (
+    accountId: string,
+    workspaceId: string,
+    channelIds: ReadonlyArray<string>,
+    fromNotice: boolean,
+  ) =>
+    Effect.gen(function* () {
+      const lacking = () =>
+        channelIds.filter(
+          (channelId) => knownPlace({ accountId, workspaceId, channelId }) === undefined,
+        );
+      yield* rememberScreen;
+      if (lacking().length === 0) {
+        return;
+      }
+      remember(accountId, workspaceId, yield* cache.channels(accountId, workspaceId));
+      const place = memoryOf(accountId, workspaceId);
+      const now = yield* Clock.currentTimeMillis;
+      if (channelsToAsk(place.loads, lacking(), fromNotice, now).length === 0) {
+        return;
+      }
+      const token = yield* tokenOf(accountId);
+      if (token === undefined) {
+        return;
+      }
+      const answer = yield* server.listChannels(token, workspaceId).pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        // What was known stays; another try waits for the gap.
+        place.loads = { ...place.loads, last: { at: now, failed: true } };
+        yield* callFailed("Loading the channels for a notification failed", answer.failure);
+        return;
+      }
+      remember(accountId, workspaceId, fromChannelList(answer.success, accountId).list);
+      const listed = new Set(
+        fromChannelList(answer.success, accountId).list.map((channel) => channel.id),
+      );
+      place.loads = {
+        missingAfterLoad: new Set(channelIds.filter((channelId) => !listed.has(channelId))),
+        last: { at: now, failed: false },
+      };
+    }).pipe(Semaphore.withPermit(placesLock));
+
+  /** Reads message `sequence` of `key`, with the account's `signed-in` token; `undefined` if it cannot. */
+  const readMessage = (key: ChannelKey, sequence: number) =>
+    Effect.gen(function* () {
+      const token = yield* tokenOf(key.accountId);
+      if (token === undefined) {
+        return undefined;
+      }
+      const answer = yield* server
+        .listMessagesAfter(token, key.workspaceId, key.channelId, {
+          after: sequence - 1,
+          limit: 1,
+        })
+        .pipe(Effect.result);
+      if (Result.isFailure(answer)) {
+        yield* callFailed("Reading a message for a notification failed", answer.failure);
+        return undefined;
+      }
+      return answer.success.messages.find((message) => message.sequence === sequence);
+    });
+
+  const isWatched = (key: ChannelKey) =>
+    Effect.map(unread.watched, (watched) => watched !== undefined && isSameChannel(watched, key));
+
+  /** Drops the click numbered `id`, if it still waits. */
+  const dropOpen = (id: number) =>
+    Ref.update(pendingOpen, (current) => (current?.id === id ? undefined : current));
+
+  /**
+   * Takes the click's channel when the list on screen holds it: selects
+   * it, opens a plain reply's thread, and asks the window to show it. A
+   * click is dropped when its workspace is no longer the one selected, or
+   * the person chose another channel meanwhile.
+   */
+  const openWhenListed = Effect.gen(function* () {
+    const pending = yield* Ref.get(pendingOpen);
+    if (pending === undefined) {
+      return;
+    }
+    const { accountId, workspaceId, channelId } = pending.key;
+    const selected = (yield* workspaces.view).selected;
+    if (selected?.accountId !== accountId || selected.workspaceId !== workspaceId) {
+      // The person went elsewhere, or the workspace is not in the rail.
+      yield* dropOpen(pending.id);
+      return;
+    }
+    const list = yield* channels.listOnScreen;
+    if (list === undefined || list.accountId !== accountId || list.workspaceId !== workspaceId) {
+      return;
+    }
+    const onScreen = (yield* channels.onScreen)?.channelId;
+    if (pending.before === undefined) {
+      // The first list known since the click: what it shows is the baseline.
+      yield* Ref.update(pendingOpen, (current) =>
+        current?.id === pending.id ? { ...current, before: onScreen } : current,
+      );
+    } else if (onScreen !== pending.before && onScreen !== channelId) {
+      yield* dropOpen(pending.id);
+      return;
+    }
+    if (!list.channelIds.includes(channelId)) {
+      return;
+    }
+    const taken = yield* Ref.modify(pendingOpen, (current) =>
+      current?.id === pending.id ? ([true, undefined] as const) : ([false, current] as const),
+    );
+    if (!taken) {
+      return;
+    }
+    yield* channels.select(accountId, workspaceId, channelId);
+    if (pending.threadParentId !== null) {
+      yield* messages.openThread(accountId, workspaceId, channelId, pending.threadParentId);
+    }
+    yield* messages.revealMessage(
+      pending.key,
+      pending.threadParentId === null ? pending.messageId : null,
+    );
+  });
+
+  /** A notification was clicked: see the top of this file. */
+  const open = (target: NotificationTarget) =>
+    Effect.gen(function* () {
+      yield* notifier.bringWindowForward;
+      opensAsked += 1;
+      const id = opensAsked;
+      yield* Ref.set(pendingOpen, { ...target, id, before: undefined });
+      yield* workspaces.select(target.key.accountId, target.key.workspaceId);
+      yield* openWhenListed;
+      const list = yield* channels.listOnScreen;
+      if (
+        (yield* Ref.get(pendingOpen))?.id === id &&
+        list?.accountId === target.key.accountId &&
+        list.workspaceId === target.key.workspaceId
+      ) {
+        // The list on screen is known and lacks it (a channel joined or a
+        // conversation started since it loaded): load it again, quietly. A
+        // list still loading brings it by itself.
+        yield* Effect.forkIn(channels.refresh, scope);
+      }
+      // A channel that never shows up (hidden meanwhile) is given up.
+      yield* Effect.forkIn(Effect.sleep(openWaitMillis).pipe(Effect.andThen(dropOpen(id))), scope);
+    });
+
+  /** Shows the notification of `message`, read for the notice of `key`. */
+  const show = (key: ChannelKey, place: NotifyPlace, message: Message) =>
+    Effect.gen(function* () {
+      const workspaceName =
+        (yield* workspaces.view).accounts
+          .find((list) => list.accountId === key.accountId)
+          ?.workspaces.find((workspace) => workspace.id === key.workspaceId)?.name ?? "";
+      const target: NotificationTarget = {
+        key,
+        messageId: message.id,
+        threadParentId:
+          message.reply !== null && !message.reply.alsoInChannel
+            ? message.reply.parentMessageId
+            : null,
+      };
+      yield* notifier.show(
+        notificationContent({
+          place,
+          workspaceName,
+          authorName: message.author?.name ?? null,
+          text: message.text,
+          mentions: message.mentions,
+        }),
+        Effect.forkIn(open(target), scope).pipe(Effect.asVoid),
+      );
+    });
+
+  const channelMessage = (key: ChannelKey, notice: LiveChannelMessage) =>
+    Effect.gen(function* () {
+      const { sequence } = notice;
+      let facts: NotifyFacts = {
+        // An account id is the person's user id.
+        ownUserId: key.accountId,
+        authorUserId: notice.authorUserId,
+        mentions: notice.mentions,
+        watched: yield* isWatched(key),
+      };
+      let read: Message | undefined;
+      // Each answer names what to do next, until `no` or `notify`.
+      for (;;) {
+        const answer = notifyDecision(defaultNotifyRule, facts);
+        switch (answer) {
+          case "no":
+            return;
+          case "find-place": {
+            // A notice the room sent twice stops here, decided once.
+            const first = yield* Ref.modify(noted, (current) =>
+              isNoted(current, key, sequence)
+                ? ([false, current] as const)
+                : ([true, withNoted(current, key, sequence)] as const),
+            );
+            if (!first) {
+              return;
+            }
+            yield* lookUp(key.accountId, key.workspaceId, [key.channelId], true);
+            const place = knownPlace(key);
+            if (place === undefined) {
+              return;
+            }
+            facts = { ...facts, place };
+            break;
+          }
+          case "read-it": {
+            const message = yield* readMessage(key, sequence);
+            if (message === undefined) {
+              return;
+            }
+            read = message;
+            // The person may have opened the channel meanwhile.
+            facts = { ...facts, watched: yield* isWatched(key), message: readFactsOf(message) };
+            break;
+          }
+          case "notify":
+            if (read !== undefined && facts.place !== undefined) {
+              yield* show(key, facts.place, read);
+            }
+            return;
+        }
+      }
+    });
+
+  /** Sets the Dock's badge from `Unread`'s view, when its number changed. */
+  const updateBadge = Effect.gen(function* () {
+    const view = yield* unread.view;
+    yield* rememberScreen.pipe(Semaphore.withPermit(placesLock));
+    const first = badgeCount(view, knownPlace);
+    for (const workspace of first.unknown) {
+      const listed = view.workspaces.find(
+        (candidate) =>
+          candidate.accountId === workspace.accountId &&
+          candidate.workspaceId === workspace.workspaceId,
+      );
+      yield* lookUp(
+        workspace.accountId,
+        workspace.workspaceId,
+        (listed?.channels ?? []).map((channel) => channel.channelId),
+        false,
+      );
+    }
+    const { count } = first.unknown.length === 0 ? first : badgeCount(view, knownPlace);
+    const text = badgeText(count);
+    if (text !== lastBadge) {
+      lastBadge = text;
+      yield* notifier.setBadge(text);
+    }
+  });
+  const badgeAgain = coalesced("badge", updateBadge);
+
+  // Run inside the followed services' changes, so the work goes to its
+  // own fiber: it never holds up the change that ran it. The badge follows
+  // the unread counts, and the channel lists too: a list on screen can
+  // make a place known that no lookup could find (a load that failed, an
+  // account not signed in yet), with no change of the counts.
+  yield* unread.follow(badgeAgain);
+  yield* channels.follow(
+    Effect.andThen(Effect.forkIn(openWhenListed, scope), badgeAgain).pipe(Effect.asVoid),
+  );
+  yield* workspaces.follow(badgeAgain);
+
+  return Notifications.of({
+    channelMessage: (key, notice) =>
+      channelMessage(key, notice).pipe(
+        Effect.catchCause(() => Effect.logWarning("Deciding a notification failed.")),
+      ),
+  });
+});
+
+export class Notifications extends Context.Service<
+  Notifications,
+  {
+    /**
+     * For `Live`: the room said channel `key` has a new message, live. It
+     * may show a notification (see `notificationRules.ts`); it never fails.
+     */
+    channelMessage(key: ChannelKey, notice: LiveChannelMessage): Effect.Effect<void>;
+  }
+>()("@zeke/desktop/Notifications") {
+  static readonly layer = Layer.effect(Notifications, makeNotifications);
+}

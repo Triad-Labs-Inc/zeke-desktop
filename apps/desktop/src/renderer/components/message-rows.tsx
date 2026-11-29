@@ -112,6 +112,7 @@ export function MessageRows({
     message.event === null ? (
       <MessageRow
         key={message.id}
+        messageId={message.id}
         text={message.text}
         mentionsKey={mentionsKeyOf(message.mentions)}
         readerId={viewerId}
@@ -332,6 +333,7 @@ function DayHeading({ label }: { label: string }) {
  * outside itself, so nothing in it sticks out.
  */
 const MessageRow = memo(function MessageRow({
+  messageId,
   text,
   mentionsKey,
   readerId,
@@ -352,6 +354,8 @@ const MessageRow = memo(function MessageRow({
   unsentNotSent,
   threadIsOpen,
 }: RowThread & {
+  /** For bringing it into view (`useListScroll`'s `reveal`). */
+  messageId: string;
   text: string;
   /** What the message mentions, as `mentionsKeyOf` writes it; `null` for none. */
   mentionsKey: string | null;
@@ -386,6 +390,7 @@ const MessageRow = memo(function MessageRow({
         : "[contain-intrinsic-size:auto_22px]";
   return (
     <li
+      data-message-id={messageId}
       // For tests: the band is the only sign on screen.
       data-thread-open={threadIsOpen ? "true" : undefined}
       className={cn("group px-6 [content-visibility:auto]", estimatedHeight)}

@@ -158,6 +158,8 @@ const api: ZekeApi = {
     }),
   closeThread: (accountId, workspaceId, channelId) =>
     ipcRenderer.invoke(IpcChannel.closeThread, { accountId, workspaceId, channelId }),
+  revealHandled: (accountId, workspaceId, channelId, id) =>
+    ipcRenderer.invoke(IpcChannel.revealHandled, { accountId, workspaceId, channelId, id }),
   loadOlderReplies: (accountId, workspaceId, channelId, parentMessageId) =>
     ipcRenderer.invoke(IpcChannel.loadOlderReplies, {
       accountId,

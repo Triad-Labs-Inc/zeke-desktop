@@ -269,6 +269,7 @@ export const followChannel = (
           load: undefined,
           olderLoad: undefined,
           catchUp: undefined,
+          reveal: undefined,
         },
       },
       target,
@@ -693,6 +694,53 @@ export const finishSavedSend = (
 };
 
 /**
+ * Asks the window, once, to show the channel's page and, with a
+ * `messageId`, to bring that message of the main list into view (a
+ * notification's click), numbered `id`; only while `key` is the channel on
+ * screen. `null` asks for the page alone (a plain reply's click, whose
+ * thread opens). Another channel drops it, and so does
+ * {@link revealHandled}.
+ */
+export const revealMessage = (
+  state: MessagesState,
+  key: ChannelKey,
+  messageId: string | null,
+  id: number,
+): MessagesState =>
+  state.channel === undefined || !isOnScreen(state, key)
+    ? state
+    : { ...state, channel: { ...state.channel, reveal: { messageId, id } } };
+
+/** The window acted on the target numbered `id` of channel `key`: it is dropped. */
+export const revealHandled = (state: MessagesState, key: ChannelKey, id: number): MessagesState =>
+  state.channel === undefined || !isOnScreen(state, key) || state.channel.reveal?.id !== id
+    ? state
+    : { ...state, channel: { ...state.channel, reveal: undefined } };
+
+/**
+ * A target's message that is not among the loaded messages once the
+ * newest are (no load or catch-up out) is not waited for: it would only
+ * arrive with an older page, much later, and scroll away from where the
+ * person reads. The target keeps asking for the channel's page, without
+ * the message, so the list stays at the bottom.
+ */
+export const withoutUnreachableReveal = (state: MessagesState): MessagesState => {
+  const channel = state.channel;
+  const messageId = channel?.reveal?.messageId ?? null;
+  if (
+    channel?.reveal === undefined ||
+    messageId === null ||
+    channel.status === "loading" ||
+    channel.load !== undefined ||
+    channel.catchUp !== undefined ||
+    channel.messages.some((message) => message.id === messageId)
+  ) {
+    return state;
+  }
+  return { ...state, channel: { ...channel, reveal: { ...channel.reveal, messageId: null } } };
+};
+
+/**
  * The messages as the window sees them: no token, no load numbers, and no
  * id the window has no use for. `null` when no channel is on screen. The
  * messages are the stored array itself, already as the window gets it;
@@ -730,5 +778,6 @@ export const messagesForView = (
             rows.filter((row) => row.reply?.parentMessageId === thread.parentMessageId),
           ),
     ...queue,
+    ...(channel.reveal === undefined ? {} : { reveal: channel.reveal }),
   };
 };

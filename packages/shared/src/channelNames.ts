@@ -37,3 +37,11 @@ export const isChannelName = (name: string) =>
  * no other channel can take its name.
  */
 export const generalChannelName = "general";
+
+/**
+ * A channel's name with its mark and a space after it, as the product
+ * writes it inside a sentence: "# design" ("Everyone in # design" in the
+ * mention picker, "Grace in # design" in a desktop notification's title).
+ * Elsewhere the window writes "#design" (`placeName`).
+ */
+export const spacedChannelName = (channelName: string) => `# ${channelName}`;

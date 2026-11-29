@@ -55,16 +55,6 @@ export function placeName(channel: ChannelEntry, viewerId: string): string {
 }
 
 /**
- * A channel's name as the mention picker and the broadcast warning write
- * it, the owner's copy: "# design", with a space after the mark ("Everyone
- * in # design", "Notify all 8 people in # design?"). Elsewhere, see
- * {@link placeName}.
- */
-export function spacedChannelName(channelName: string): string {
-  return `# ${channelName}`;
-}
-
-/**
  * What the channel's text box is called, and says while empty: "Message
  * #design", "Message Grace Hopper", or "Write a note" in the person's
  * notes.

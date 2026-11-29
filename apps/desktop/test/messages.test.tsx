@@ -560,6 +560,104 @@ describe("The message list", () => {
 });
 
 describe("Scrolling the messages", () => {
+  it("brings a notification's message into view once, when its row is drawn", async () => {
+    installFakeLayout(1000, 400);
+    const scrolledTo: Array<{ id: string | undefined; options: unknown }> = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+      this: Element,
+      options?: boolean | ScrollIntoViewOptions,
+    ) {
+      scrolledTo.push({
+        id: this instanceof HTMLElement ? this.dataset["messageId"] : undefined,
+        options,
+      });
+    });
+    const reveal = { messageId: "m-25", id: 1 };
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      // Not loaded yet: nothing to bring into view.
+      messages: messagesView({ messages: manyMessages(20), reveal }),
+    });
+    render(<App />);
+    const list = await messageList();
+    expect(scrolledTo).toEqual([]);
+    expect(list.scrollTop).toBe(600);
+
+    act(() => zeke.pushMessages(messagesView({ messages: manyMessages(30), reveal })));
+    expect(scrolledTo).toEqual([{ id: "m-25", options: { block: "center" } }]);
+
+    // The same ask again does nothing; a new one, for the same message, does.
+    act(() => zeke.pushMessages(messagesView({ messages: manyMessages(31), reveal })));
+    expect(scrolledTo).toHaveLength(1);
+    act(() =>
+      zeke.pushMessages(messagesView({ messages: manyMessages(31), reveal: { ...reveal, id: 2 } })),
+    );
+    expect(scrolledTo).toHaveLength(2);
+    // Each was reported once, so the main process drops it.
+    expect(
+      zeke.messageCalls
+        .filter((call) => call.name === "revealHandled")
+        .map((call) => call.arguments),
+    ).toEqual([
+      [adaAccount.id, engineId, general.id, 1],
+      [adaAccount.id, engineId, general.id, 2],
+    ]);
+  });
+
+  it("shows the channel's page for a click while Members is shown, and never scrolls to it twice", async () => {
+    installFakeLayout(1000, 400);
+    const scrolledTo: Array<string | undefined> = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      scrolledTo.push(this instanceof HTMLElement ? this.dataset["messageId"] : undefined);
+    });
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(),
+      messages: messagesView({ messages: manyMessages(20) }),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await messageList();
+    const sidebar = screen.getByRole("complementary", { name: "Workspace" });
+    await user.click(within(sidebar).getByRole("button", { name: "Members" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+
+    // The click on a notification: the channel's page comes back, and the
+    // message is brought into view and reported, once.
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ messages: manyMessages(20), reveal: { messageId: "m-5", id: 7 } }),
+      ),
+    );
+    await messageList();
+    await waitFor(() => expect(scrolledTo).toEqual(["m-5"]));
+    const handled = () => zeke.messageCalls.filter((call) => call.name === "revealHandled");
+    expect(handled().map((call) => call.arguments)).toEqual([
+      [adaAccount.id, engineId, general.id, 7],
+    ]);
+
+    // Members and back: the list is drawn again, and does not scroll to it again.
+    act(() => zeke.pushMessages(messagesView({ messages: manyMessages(20) })));
+    await user.click(within(sidebar).getByRole("button", { name: "Members" }));
+    await user.click(within(sidebar).getByRole("button", { name: "general" }));
+    await messageList();
+    expect(scrolledTo).toEqual(["m-5"]);
+
+    // A target with no message (a plain reply's thread) shows the page and is reported at once.
+    await user.click(within(sidebar).getByRole("button", { name: "Members" }));
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ messages: manyMessages(20), reveal: { messageId: null, id: 8 } }),
+      ),
+    );
+    await messageList();
+    await waitFor(() => expect(handled()).toHaveLength(2));
+    expect(scrolledTo).toEqual(["m-5"]);
+  });
+
   it("opens at the newest message, and follows new ones only for someone at the bottom", async () => {
     installFakeLayout(1000, 400);
     const zeke = stubZeke({
@@ -719,6 +817,42 @@ describe("Scrolling the messages", () => {
       );
       await showListAgain(user);
       expect(list.scrollTop).toBe(700);
+    });
+
+    it("closes Settings for a notification's click, and brings its message into view once shown", async () => {
+      installFakeLayout(1000, 400);
+      vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+      const scrolledTo: Array<string | undefined> = [];
+      vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+        scrolledTo.push(this instanceof HTMLElement ? this.dataset["messageId"] : undefined);
+      });
+      const zeke = stubZeke({
+        view: oneAccount,
+        workspaces: workspacesAs("member"),
+        channels: channelsView(),
+        messages: messagesView({ messages: manyMessages(20) }),
+      });
+      render(<App />);
+      await messageList();
+
+      await hideListBehindSettings(zeke);
+      act(() =>
+        zeke.pushMessages(
+          messagesView({ messages: manyMessages(20), reveal: { messageId: "m-5", id: 3 } }),
+        ),
+      );
+      await waitFor(() => expect(screen.queryByRole("main", { name: "General" })).toBeNull());
+      // Hidden, it cannot be scrolled to: nothing yet, and nothing reported.
+      expect(scrolledTo).toEqual([]);
+      const handled = () => zeke.messageCalls.filter((call) => call.name === "revealHandled");
+      expect(handled()).toEqual([]);
+
+      fakeLayout.clientHeight = 400;
+      act(() => resizeAll());
+      expect(scrolledTo).toEqual(["m-5"]);
+      expect(handled().map((call) => call.arguments)).toEqual([
+        [adaAccount.id, engineId, general.id, 3],
+      ]);
     });
   });
 

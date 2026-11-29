@@ -24,6 +24,7 @@ import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { Members } from "../members/Members.ts";
 import { Messages } from "../messages/Messages.ts";
+import { Notifications } from "../notifications/Notifications.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
@@ -78,7 +79,9 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   The catch-up after an open or a passed check reloads the list for a
  *   channel the server listed that the list lacks. The notice goes to
  *   `Unread.channelMessage` too, which counts it as unread in any
- *   workspace.
+ *   workspace, and to `Notifications.channelMessage`, which may show a
+ *   desktop notification for it: only a live notice does, never what the
+ *   catch-up finds.
  * - `ChannelRead` (the person read a channel, maybe on another computer)
  *   → `Unread.channelRead`. The catch-up's `channel-sequences` answer
  *   goes to `Unread.sequencesRead`, the read state of every channel.
@@ -155,6 +158,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const members = yield* Members;
     const messages = yield* Messages;
     const unread = yield* Unread;
+    const notifications = yield* Notifications;
     const server = yield* ServerApi;
     const liveSocket = yield* LiveSocket;
     const listener = yield* LiveListener;
@@ -462,6 +466,7 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         Effect.all(
           [
             unread.channelMessage(key, notice),
+            notifications.channelMessage(key, notice),
             messages
               .channelAdvanced(key, notice.sequence)
               .pipe(Effect.andThen(endTypingOfPosters(running, notice.channelId))),

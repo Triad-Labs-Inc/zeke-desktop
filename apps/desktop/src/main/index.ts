@@ -73,6 +73,8 @@ import { makeMembersIpcHandlers, type MembersIpcHandlers } from "./members/membe
 import { electronMessagesListener } from "./messages/electronServices.ts";
 import { Messages } from "./messages/Messages.ts";
 import { makeMessagesIpcHandlers, type MessagesIpcHandlers } from "./messages/messagesIpc.ts";
+import { electronNotifier } from "./notifications/electronServices.ts";
+import { Notifications } from "./notifications/Notifications.ts";
 import { ServerApi } from "./ServerApi.ts";
 import { electronUnreadListener } from "./unread/electronServices.ts";
 import { Unread } from "./unread/Unread.ts";
@@ -223,9 +225,11 @@ const startRunner = Effect.sync(() =>
  * workspaces follow the accounts (`Accounts.follow`), the members and
  * channels follow the selected workspace (`Workspaces.follow`), the
  * messages follow the channel on screen (`Channels.follow`), the unread
- * marks follow the workspaces and the channel on screen, and the live
- * connections follow the workspaces and the channel on screen and call the
- * rest, so each is built on top of the ones it follows.
+ * marks follow the workspaces and the channel on screen, the
+ * notifications follow the unread marks (the Dock's badge) and the channel
+ * list (a click's channel), and the live connections follow the
+ * workspaces and the channel on screen and call the rest, so each is built
+ * on top of the ones it follows.
  */
 const servicesLayer = (
   build: DesktopBuild,
@@ -281,16 +285,23 @@ const servicesLayer = (
   );
   const join = Join.layer.pipe(Layer.provide([server, electronJoinListener(appPageUrl())]));
   const unread = Unread.layer.pipe(Layer.provide([server, electronUnreadListener(appPageUrl())]));
+  const notifications = Notifications.layer.pipe(
+    Layer.provide([server, electronNotifier(appPageUrl())]),
+  );
   const live = Live.layer({ serverAddress }).pipe(
     Layer.provide([server, LiveSocket.layer, electronLiveListener(appPageUrl())]),
   );
   return live.pipe(
     Layer.provideMerge(
-      Layer.mergeAll(
-        members,
-        Layer.mergeAll(messages, unread).pipe(Layer.provideMerge(channels)),
-        join,
-      ).pipe(Layer.provideMerge(workspaces.pipe(Layer.provideMerge(accounts)))),
+      notifications.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            members,
+            Layer.mergeAll(messages, unread).pipe(Layer.provideMerge(channels)),
+            join,
+          ).pipe(Layer.provideMerge(workspaces.pipe(Layer.provideMerge(accounts)))),
+        ),
+      ),
     ),
   );
 };

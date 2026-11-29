@@ -36,6 +36,9 @@ import {
  * (`newAfterSequence`, from the main process's unread view), and stays
  * there while the channel is on screen.
  *
+ * A notification's click brings its message into view once
+ * (`view.reveal`, through `useListScroll`).
+ *
  * Every written message offers "Reply in thread", and one with replies
  * the line under it; a reply sent with "Also send to" carries its
  * "replied to a thread" mark. Each opens the thread in the panel beside
@@ -148,6 +151,14 @@ function MessageList({
   newAfterSequence: number | null;
 }) {
   const actions = useMessageActions(messages, entry, channel);
+  const { act } = messages;
+  const onRevealed = useCallback(
+    (id: number) =>
+      void act(() =>
+        window.zeke.revealHandled(entry.accountId, entry.workspace.id, channel.id, id),
+      ),
+    [act, entry.accountId, entry.workspace.id, channel.id],
+  );
   const loadOlder = () =>
     messages.act(() =>
       window.zeke.loadOlderMessages(entry.accountId, entry.workspace.id, channel.id),
@@ -161,6 +172,8 @@ function MessageList({
     lastId: lastUnsent?.clientMessageId ?? last?.id,
     lastIsOwn: lastUnsent !== undefined || (last?.isOwn ?? false),
     older: { hasOlder: view.hasOlder, status: view.olderStatus, load: loadOlder },
+    reveal: view.reveal,
+    onRevealed,
   });
 
   const unsentReplies = useMemo(

@@ -15,6 +15,8 @@ import {
   type OpenRawSocket,
   type RawSocketHandlers,
 } from "../src/main/live/LiveSocket.ts";
+import type { NotificationContent } from "../src/main/notifications/notificationRules.ts";
+import { Notifications, Notifier } from "../src/main/notifications/Notifications.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { Unread, UnreadListener } from "../src/main/unread/Unread.ts";
 import {
@@ -198,10 +200,39 @@ export const makeUnreadListener = () => {
   return Object.assign(views, { layer });
 };
 
+/**
+ * A stand-in for the system's notifications, the Dock and the window:
+ * keeps what was shown, with its click, every badge set, and how often the
+ * window was brought forward. With `refuses`, it shows nothing, as a
+ * system the person told not to show notifications.
+ */
+export const makeFakeNotifier = () => {
+  const shown: Array<NotificationContent & { readonly click: Effect.Effect<void> }> = [];
+  const badges: Array<string> = [];
+  const state = { refuses: false, broughtForward: 0 };
+  const layer = Layer.succeed(
+    Notifier,
+    Notifier.of({
+      show: (content, onClick) =>
+        Effect.sync(() => {
+          if (!state.refuses) shown.push({ ...content, click: onClick });
+        }),
+      setBadge: (text) => Effect.sync(() => badges.push(text)),
+      bringWindowForward: Effect.sync(() => {
+        state.broughtForward += 1;
+      }),
+    }),
+  );
+  return { shown, badges, state, layer };
+};
+
+export type FakeNotifier = ReturnType<typeof makeFakeNotifier>;
+
 export interface LiveWorld {
   readonly room: FakeRoom;
   readonly liveViews: ReturnType<typeof makeLiveListener>;
   readonly unreadViews: ReturnType<typeof makeUnreadListener>;
+  readonly notifier: FakeNotifier;
 }
 
 /** The live world over `world`'s server; installs the check route on it. */
@@ -211,6 +242,7 @@ export const makeLiveWorld = (world: TestWorld): LiveWorld => {
     room: makeFakeRoom(world.server),
     liveViews: makeLiveListener(),
     unreadViews: makeUnreadListener(),
+    notifier: makeFakeNotifier(),
   };
 };
 
@@ -218,7 +250,7 @@ export const makeLiveWorld = (world: TestWorld): LiveWorld => {
  * `Live` on top of every other service, as the app builds them; every
  * service is provided. `Unread` starts as if no window had focus, as no
  * Electron tells it otherwise here: a test gives focus with
- * `Unread.windowFocusChanged`.
+ * `Unread.windowFocusChanged`. Notifications go to `liveWorld.notifier`.
  */
 export const liveLayer = (
   world: TestWorld,
@@ -243,9 +275,13 @@ export const liveLayer = (
     Layer.provide([server, liveWorld.unreadViews.layer]),
     Layer.provideMerge(messages),
   );
+  const notifications = Notifications.layer.pipe(
+    Layer.provide([server, liveWorld.notifier.layer]),
+    Layer.provideMerge(unread),
+  );
   return Live.layer({ serverAddress: address }).pipe(
     Layer.provide([server, liveWorld.room.layer, liveWorld.liveViews.layer]),
-    Layer.provideMerge(unread),
+    Layer.provideMerge(notifications),
   );
 };
 

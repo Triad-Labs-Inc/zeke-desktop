@@ -42,6 +42,10 @@ const decodeSend = Schema.decodeUnknownOption(
 const decodeThread = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, parentMessageId: MessageId }),
 );
+/** A one-shot target of the channel on screen the window acted on, by its number. */
+const decodeRevealHandled = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, id: Schema.Int }),
+);
 /** An unsent message of the channel on screen, by the id the main process made; `Messages` checks it is queued there. */
 const decodeUnsent = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, clientMessageId: ClientMessageId }),
@@ -128,6 +132,16 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
     ),
     [IpcChannel.closeThread]: withRequest(decodeChannel, "a thread to close", (request) =>
       messages.closeThread(request.accountId, request.workspaceId, request.channelId),
+    ),
+    [IpcChannel.revealHandled]: withRequest(decodeRevealHandled, "a handled target", (request) =>
+      messages.revealHandled(
+        {
+          accountId: request.accountId,
+          workspaceId: request.workspaceId,
+          channelId: request.channelId,
+        },
+        request.id,
+      ),
     ),
     [IpcChannel.loadOlderReplies]: withRequest(
       decodeThread,
