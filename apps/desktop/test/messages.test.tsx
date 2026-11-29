@@ -22,7 +22,7 @@ import {
   emptyWorkspaces,
   graceAccount,
   installDialogShims,
-  openAccountsDialog,
+  openAccountsSettings,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -263,6 +263,10 @@ function installFakeLayout(scrollHeight = 1000, clientHeight = 400) {
       return scrollTops.get(this) ?? 0;
     },
     set(this: HTMLElement, value: number) {
+      if (fakeLayout.clientHeight === 0) {
+        // Hidden (`display: none`): a browser ignores it.
+        return;
+      }
       const highest = Math.max(0, fakeLayout.scrollHeight - fakeLayout.clientHeight);
       scrollTops.set(this, Math.min(Math.max(0, value), highest));
     },
@@ -273,6 +277,45 @@ function removeFakeLayout() {
   for (const name of ["scrollHeight", "clientHeight", "scrollTop"]) {
     Reflect.deleteProperty(HTMLElement.prototype, name);
   }
+}
+
+/**
+ * jsdom has no ResizeObserver either: this one tells its callback only
+ * when `resizeAll` says the layout changed.
+ */
+const resizeCallbacks = new Set<() => void>();
+class FakeResizeObserver {
+  readonly #callback: () => void;
+  constructor(callback: () => void) {
+    this.#callback = callback;
+  }
+  observe() {
+    resizeCallbacks.add(this.#callback);
+  }
+  disconnect() {
+    resizeCallbacks.delete(this.#callback);
+  }
+}
+const resizeAll = () => {
+  for (const callback of resizeCallbacks) callback();
+};
+
+/**
+ * Hides the message list as Settings does (`display: none`, which has no
+ * size), from the main process's Settings….
+ */
+async function hideListBehindSettings(zeke: ReturnType<typeof stubZeke>) {
+  act(() => zeke.pushOpenSettings("general"));
+  await screen.findByRole("main", { name: "General" });
+  fakeLayout.clientHeight = 0;
+}
+
+/** Closes Settings with Escape: the list has its size again, which its observer hears. */
+async function showListAgain(user: ReturnType<typeof userEvent.setup>) {
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("main", { name: "General" })).toBeNull());
+  fakeLayout.clientHeight = 400;
+  act(() => resizeAll());
 }
 
 /** Scrolls the list to `top`, as the person would. */
@@ -597,6 +640,84 @@ describe("Scrolling the messages", () => {
     expect(list.scrollTop).toBe(550);
     expect(within(list).getAllByRole("listitem")).toHaveLength(70);
     expect(list.textContent).toContain("This is the start of #general.");
+  });
+
+  describe("while Settings hides the list", () => {
+    it("keeps someone who scrolled up where they were when another person's message arrives", async () => {
+      installFakeLayout(1000, 400);
+      vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+      const zeke = stubZeke({
+        view: oneAccount,
+        workspaces: workspacesAs("member"),
+        channels: channelsView(),
+        messages: messagesView({ messages: manyMessages(20) }),
+      });
+      const user = userEvent.setup();
+      render(<App />);
+      const list = await messageList();
+      scrollTo(list, 400);
+
+      await hideListBehindSettings(zeke);
+      fakeLayout.scrollHeight = 1100;
+      act(() => zeke.pushMessages(messagesView({ messages: manyMessages(21) })));
+      await showListAgain(user);
+      expect(list.scrollTop).toBe(400);
+    });
+
+    it("keeps the same message in view when older messages arrived meanwhile", async () => {
+      installFakeLayout(1000, 400);
+      vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+      const newest = manyMessages(20, 51);
+      const zeke = stubZeke({
+        view: oneAccount,
+        workspaces: workspacesAs("member"),
+        channels: channelsView(),
+        messages: messagesView({ messages: newest, hasOlder: true }),
+      });
+      const user = userEvent.setup();
+      render(<App />);
+      const list = await messageList();
+      scrollTo(list, 100);
+
+      await hideListBehindSettings(zeke);
+      // Fifty older messages, 500 pixels tall, arrive above while it is hidden.
+      fakeLayout.scrollHeight = 1500;
+      act(() =>
+        zeke.pushMessages(
+          messagesView({ messages: [...manyMessages(50, 1), ...newest], hasOlder: false }),
+        ),
+      );
+      expect(list.scrollTop).toBe(100);
+      await showListAgain(user);
+      expect(list.scrollTop).toBe(600);
+    });
+
+    it("goes to the bottom once shown when the person's own message arrived meanwhile", async () => {
+      installFakeLayout(1000, 400);
+      vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+      const before = manyMessages(20);
+      const zeke = stubZeke({
+        view: oneAccount,
+        workspaces: workspacesAs("member"),
+        channels: channelsView(),
+        messages: messagesView({ messages: before }),
+      });
+      const user = userEvent.setup();
+      render(<App />);
+      const list = await messageList();
+      scrollTo(list, 400);
+
+      await hideListBehindSettings(zeke);
+      // Sent from another computer, say: the person's own, while scrolled up.
+      fakeLayout.scrollHeight = 1100;
+      act(() =>
+        zeke.pushMessages(
+          messagesView({ messages: [...before, message(21, now.toISOString(), ada, "Mine")] }),
+        ),
+      );
+      await showListAgain(user);
+      expect(list.scrollTop).toBe(700);
+    });
   });
 
   it("offers loading older messages as a button, and Try again when it failed", async () => {
@@ -1379,7 +1500,7 @@ describe("Unsent messages", () => {
     ).toEqual([[adaAccount.id, engineId, "c-@Grace", "h-1"]]);
   });
 
-  it("opens Messages not sent from the account's row in the Accounts dialog", async () => {
+  it("opens Messages not sent from the account's row in Settings", async () => {
     stubZeke({
       view: oneAccount,
       workspaces: workspacesAs("member"),
@@ -1388,7 +1509,7 @@ describe("Unsent messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    const accounts = await openAccountsDialog(user);
+    const accounts = await openAccountsSettings(user);
     await user.click(within(accounts).getByRole("button", { name: "See messages not sent" }));
     const dialog = await screen.findByRole("dialog", { name: "Messages not sent" });
     expect(dialog.textContent).toContain("First plan");
@@ -1464,8 +1585,8 @@ describe("Unsent messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    const dialog = await openAccountsDialog(user);
-    await user.click(within(dialog).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
+    const page = await openAccountsSettings(user);
+    await user.click(within(page).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
     const confirm = await screen.findByRole("alertdialog", {
       name: `Sign out of ${adaAccount.email}?`,
     });
@@ -1475,7 +1596,7 @@ describe("Unsent messages", () => {
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
     expect(zeke.calls).toEqual([]);
 
-    await user.click(within(dialog).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
+    await user.click(within(page).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
     await user.click(
       within(await screen.findByRole("alertdialog")).getByRole("button", {
         name: "Sign out anyway",
@@ -1493,8 +1614,8 @@ describe("Unsent messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    const dialog = await openAccountsDialog(user);
-    await user.click(within(dialog).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
+    const page = await openAccountsSettings(user);
+    await user.click(within(page).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(zeke.calls).toEqual([{ name: "signOut", argument: adaAccount.id }]);
   });
@@ -1509,8 +1630,8 @@ describe("Unsent messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    const dialog = await openAccountsDialog(user);
-    await user.click(within(dialog).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
+    const page = await openAccountsSettings(user);
+    await user.click(within(page).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
     const confirm = await screen.findByRole("alertdialog", {
       name: `Sign out of ${adaAccount.email}?`,
     });
@@ -1528,11 +1649,9 @@ describe("Unsent messages", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    const dialog = await openAccountsDialog(user);
-    expect(dialog.textContent).toContain(
-      "1 message not sent yet. It sends after you sign in again.",
-    );
-    await user.click(within(dialog).getByRole("button", { name: `Remove ${adaAccount.email}` }));
+    const page = await openAccountsSettings(user);
+    expect(page.textContent).toContain("1 message not sent yet. It sends after you sign in again.");
+    await user.click(within(page).getByRole("button", { name: `Remove ${adaAccount.email}` }));
     const confirm = await screen.findByRole("alertdialog", {
       name: `Remove ${adaAccount.email}?`,
     });

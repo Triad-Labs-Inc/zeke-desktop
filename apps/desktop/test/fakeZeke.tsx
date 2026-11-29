@@ -37,7 +37,8 @@ import type { TitleBar } from "../src/titleBar.ts";
  * `answerUpdates` and `pushUpdates`; appearance calls with `appearance`
  * and `pushAppearance`, choosing the theme as the main process does; the
  * window's frame with `titleBar` (native by default), `isFullScreen` (not
- * full screen by default) and `pushFullScreen`. Each
+ * full screen by default) and `pushFullScreen`; the menu's Settings… with
+ * `pushOpenSettings`. Each
  * call's arguments are recorded in order (`workspaceCalls`, `memberCalls`,
  * `channelCalls`, `messageCalls`, `joinCalls`, `liveCalls`, `updateCalls`,
  * `appearanceCalls`), as the window passed them; an optional
@@ -351,6 +352,7 @@ export function stubZeke(
   const appearanceCalls: Array<{ name: "setTheme"; theme: ThemeChoice }> = [];
 
   const fullScreenListeners = new Set<(fullScreen: boolean) => void>();
+  const openSettingsListeners = new Set<(section: unknown) => void>();
 
   const respond = (name: AccountsCall, argument?: string) => {
     calls.push(argument === undefined ? { name } : { name, argument });
@@ -531,6 +533,10 @@ export function stubZeke(
       fullScreenListeners.add(listener);
       return () => fullScreenListeners.delete(listener);
     },
+    onOpenSettings: (listener) => {
+      openSettingsListeners.add(listener);
+      return () => openSettingsListeners.delete(listener);
+    },
   };
   vi.stubGlobal("zeke", zeke);
 
@@ -584,17 +590,21 @@ export function stubZeke(
     pushFullScreen(fullScreen: boolean) {
       for (const listener of fullScreenListeners) listener(fullScreen);
     },
+    /** As the main process does for the menu's Settings…; any value, as IPC could carry. */
+    pushOpenSettings(section: unknown) {
+      for (const listener of openSettingsListeners) listener(section);
+    },
   };
 }
 
 /**
- * Opens the Accounts dialog the way a person does: the rail's account
- * menu, then its Accounts row. Resolves to the dialog.
+ * Opens Settings at Accounts the way a person does: the rail's account
+ * menu, then its Accounts row. Resolves to the Settings page.
  */
-export async function openAccountsDialog(user: UserEvent) {
+export async function openAccountsSettings(user: UserEvent) {
   await user.click(await screen.findByRole("button", { name: "Account menu" }));
   await user.click(await screen.findByRole("button", { name: "Accounts" }));
-  return screen.findByRole("dialog", { name: "Accounts" });
+  return screen.findByRole("main", { name: "Accounts" });
 }
 
 /**

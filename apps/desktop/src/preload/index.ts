@@ -233,6 +233,13 @@ const api: ZekeApi = {
       ipcRenderer.off(IpcChannel.fullScreenChanged, handler);
     };
   },
+  onOpenSettings: (listener) => {
+    const handler = (_event: IpcRendererEvent, section: unknown) => listener(section);
+    ipcRenderer.on(IpcChannel.openSettings, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.openSettings, handler);
+    };
+  },
 };
 
 contextBridge.exposeInMainWorld("zeke", api);

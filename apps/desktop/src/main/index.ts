@@ -43,7 +43,7 @@ import { Channels } from "./channels/Channels.ts";
 import { type ChannelsIpcHandlers, makeChannelsIpcHandlers } from "./channels/channelsIpc.ts";
 import { electronChannelsListener } from "./channels/electronServices.ts";
 import { isAppSender } from "./appPage.ts";
-import { ipcSenderOf, sendToAppWindow } from "./appWindows.ts";
+import { ipcSenderOf, sendToAppWindow, sendToAppWindows } from "./appWindows.ts";
 import { makeHealthReport } from "./healthReport.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
 import { Join } from "./invites/Join.ts";
@@ -120,6 +120,14 @@ const createWindow = Effect.sync(() => {
 
   void mainWindow.loadURL(appPageUrl());
 });
+
+/**
+ * The menu's Settings…: tells the app's window to open Settings at
+ * General. With no window open there is nothing to show it in.
+ */
+const openSettingsFromMenu = () => {
+  Effect.runSync(sendToAppWindows(appPageUrl(), IpcChannel.openSettings, "general"));
+};
 
 /** Starts the runner, the utility process that will run agent tasks. */
 const startRunner = Effect.sync(() =>
@@ -274,7 +282,9 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
 
     if (build === "installed" && process.platform === "darwin") {
       Menu.setApplicationMenu(
-        Menu.buildFromTemplate(installedAppMenu(updates.checkFromMenu, appearance.menu)),
+        Menu.buildFromTemplate(
+          installedAppMenu(updates.checkFromMenu, appearance.menu, openSettingsFromMenu),
+        ),
       );
     }
 

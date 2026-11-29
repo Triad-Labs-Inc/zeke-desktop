@@ -33,21 +33,25 @@ const themeChoices: ReadonlyArray<{ readonly choice: ThemeChoice; readonly label
  * labels and shortcuts: File (Close Window), Edit and Window. The app menu
  * is written out instead of taking the `appMenu` role, which cannot take
  * an item of ours: About (with the app's name and version), Check for
- * Updates…, Services, Hide, Hide Others, Show All and Quit, each by its
- * role but ours. macOS titles the first menu with the app's name. The View
- * menu is written out instead of taking the `viewMenu` role, which would
- * add Reload, Force Reload and Toggle Developer Tools with their
- * shortcuts: it keeps the theme (System, Light, Dark), text size and full
- * screen.
+ * Updates…, Settings… (⌘,), Services, Hide, Hide Others, Show All and
+ * Quit, each by its role but ours. macOS titles the first menu with the
+ * app's name. The View menu is written out instead of taking the
+ * `viewMenu` role, which would add Reload, Force Reload and Toggle
+ * Developer Tools with their shortcuts: it keeps the theme (System,
+ * Light, Dark), text size and full screen.
  *
  * A plain template, without Electron, so tests can read it; `index.ts`
  * builds and sets the menu, with `checkForUpdates` from the updates, which
  * is `undefined` for a build that does not update itself (one signed ad
- * hoc): it gets no Check for Updates…, and `theme` from the appearance.
+ * hoc): it gets no Check for Updates…, `theme` from the appearance, and
+ * `openSettings`, which tells the window to open Settings. The window also
+ * answers ⌘, itself, for a development run's default menu; both open
+ * Settings at General, so a press seen by both acts once.
  */
 export const installedAppMenu = (
   checkForUpdates: (() => void) | undefined,
   theme: ThemeMenu,
+  openSettings: () => void,
 ): Array<MenuItemConstructorOptions> => [
   {
     label: installedAppName,
@@ -56,6 +60,8 @@ export const installedAppMenu = (
       ...(checkForUpdates === undefined
         ? []
         : [{ label: "Check for Updates…", click: checkForUpdates }]),
+      { type: "separator" },
+      { label: "Settings…", accelerator: "CommandOrControl+,", click: openSettings },
       { type: "separator" },
       { role: "services" },
       { type: "separator" },
