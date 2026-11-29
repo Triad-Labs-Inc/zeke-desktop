@@ -1,5 +1,12 @@
 import { type DesktopBuild, desktopLinkScheme } from "@zeke/shared";
-import { app, BrowserWindow, ipcMain, Menu, utilityProcess } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  type IpcMainInvokeEvent,
+  Menu,
+  utilityProcess,
+} from "electron";
 import { Effect, Layer } from "effect";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -36,7 +43,7 @@ import { Channels } from "./channels/Channels.ts";
 import { type ChannelsIpcHandlers, makeChannelsIpcHandlers } from "./channels/channelsIpc.ts";
 import { electronChannelsListener } from "./channels/electronServices.ts";
 import { isAppSender } from "./appPage.ts";
-import { ipcSenderOf } from "./appWindows.ts";
+import { ipcSenderOf, sendToAppWindow } from "./appWindows.ts";
 import { makeHealthReport } from "./healthReport.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
 import { Join } from "./invites/Join.ts";
@@ -53,6 +60,7 @@ import { Messages } from "./messages/Messages.ts";
 import { makeMessagesIpcHandlers, type MessagesIpcHandlers } from "./messages/messagesIpc.ts";
 import { ServerApi } from "./ServerApi.ts";
 import { startUpdates } from "./updates/electronServices.ts";
+import { windowFrameFor } from "./windowFrame.ts";
 import { electronWorkspacesListener } from "./workspaces/electronServices.ts";
 import { nodeSelectionFile } from "./workspaces/SelectionFile.ts";
 import { Workspaces } from "./workspaces/Workspaces.ts";
@@ -72,6 +80,8 @@ const appPageUrl = () => {
 };
 
 const createWindow = Effect.sync(() => {
+  // macOS hides its title bar and tells the page; elsewhere this adds nothing.
+  const frame = windowFrameFor(process.platform);
   const mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -82,15 +92,27 @@ const createWindow = Effect.sync(() => {
     title: "Zeke",
     // Hidden until the page has painted, so the empty white window never flashes.
     show: false,
+    ...frame.windowOptions,
     webPreferences: {
       preload: path.join(import.meta.dirname, "../preload/index.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      ...frame.webPreferences,
     },
   });
 
   mainWindow.once("ready-to-show", () => mainWindow.show());
+
+  // macOS hides the traffic lights in full screen, and the page then closes
+  // the strip it leaves for them (`renderer/lib/titleBar.ts`). The page
+  // cannot see it by itself: `display-mode: fullscreen` does not match here.
+  mainWindow.on("enter-full-screen", () =>
+    sendToAppWindow(mainWindow, appPageUrl(), IpcChannel.fullScreenChanged, true),
+  );
+  mainWindow.on("leave-full-screen", () =>
+    sendToAppWindow(mainWindow, appPageUrl(), IpcChannel.fullScreenChanged, false),
+  );
 
   // The window shows only our own page: no pop-ups, no navigating away.
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -182,10 +204,16 @@ const servicesLayer = (
   );
 };
 
+/** Refuses a window call that is not from our own page in our own window's main frame; see `isAppSender`. */
+const refuseOtherSenders = (event: IpcMainInvokeEvent) => {
+  if (!isAppSender(ipcSenderOf(event), appPageUrl())) {
+    throw new Error("These calls are answered only for the app's window.");
+  }
+};
+
 /**
  * Answers the window's calls on `channels` with `handlers`, once they are
- * ready, and only for our own page in our own window's main frame; see
- * `isAppSender`.
+ * ready, and only for our own page in our own window's main frame.
  */
 const answerWindowCalls = <Channel extends string>(
   channels: ReadonlyArray<Channel>,
@@ -193,9 +221,7 @@ const answerWindowCalls = <Channel extends string>(
 ) => {
   for (const channel of channels) {
     ipcMain.handle(channel, async (event, input: unknown) => {
-      if (!isAppSender(ipcSenderOf(event), appPageUrl())) {
-        throw new Error("These calls are answered only for the app's window.");
-      }
+      refuseOtherSenders(event);
       const ready = await handlers;
       return Effect.runPromise(ready[channel](input));
     });
@@ -218,6 +244,12 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const joinHandlers = Promise.withResolvers<JoinIpcHandlers>();
 
     ipcMain.handle(IpcChannel.getHealthReport, () => Effect.runPromise(makeHealthReport));
+    // Not through `answerWindowCalls`: the answer is about the window that
+    // asks, which only the event names.
+    ipcMain.handle(IpcChannel.getFullScreen, (event) => {
+      refuseOtherSenders(event);
+      return BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false;
+    });
     answerWindowCalls(accountsChannels, accountsHandlers.promise);
     answerWindowCalls(workspacesChannels, workspacesHandlers.promise);
     answerWindowCalls(membersChannels, membersHandlers.promise);

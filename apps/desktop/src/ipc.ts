@@ -17,6 +17,7 @@ import type {
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
+import type { TitleBar } from "./titleBar.ts";
 
 /** IPC channel names shared by the main process and the preload script. */
 export const IpcChannel = {
@@ -101,6 +102,10 @@ export const IpcChannel = {
   setTheme: "appearance:set-theme",
   /** Main to window: the theme was chosen, here or in the menu. */
   appearanceChanged: "appearance:changed",
+  /** Whether the sender's window is full screen; answered only for the app's page. */
+  getFullScreen: "window:get-full-screen",
+  /** Main to window: the window entered or left full screen. */
+  fullScreenChanged: "window:full-screen-changed",
 } as const;
 
 /**
@@ -607,4 +612,16 @@ export interface ZekeApi {
   setTheme(theme: ThemeChoice): Promise<AppearanceViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onAppearanceChanged(listener: (view: AppearanceViewEncoded) => void): () => void;
+
+  /**
+   * The window's title bar, fixed for the window's life: `inset` on macOS,
+   * where the page leaves a strip for the traffic lights, `native`
+   * elsewhere. A constant, not a call, so the first paint has it; see
+   * `titleBar.ts`.
+   */
+  readonly titleBar: TitleBar;
+  /** Whether the window is full screen, where macOS hides the traffic lights. */
+  isFullScreen(): Promise<boolean>;
+  /** Calls `listener` whenever the window enters or leaves full screen; returns a function that stops it. */
+  onFullScreenChanged(listener: (fullScreen: boolean) => void): () => void;
 }

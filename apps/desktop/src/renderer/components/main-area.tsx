@@ -114,7 +114,7 @@ export function MainArea({
 
 function Header({ title }: { title: string }) {
   return (
-    <header className="flex h-12 shrink-0 items-center border-b px-6">
+    <header className="window-drag flex h-12 shrink-0 items-center border-b px-6">
       <h1 title={title} className="truncate font-display text-base/5 font-bold">
         {title}
       </h1>

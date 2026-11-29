@@ -72,7 +72,7 @@ function SelectContent({
       sideOffset={sideOffset}
       align={align}
       className={cn(
-        "z-50 min-w-(--anchor-width) overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md",
+        "window-no-drag z-50 min-w-(--anchor-width) overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md",
         "max-h-(--available-height)",
         className,
       )}

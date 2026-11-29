@@ -110,7 +110,8 @@ A pnpm workspace run by Turborepo.
 - `apps/desktop`: the Electron app, built with electron-vite. `src/main` is
   the main process, `src/preload` the bridge to the window, `src/renderer` the
   window, `src/runner` the runner. `src/ipc.ts` names the IPC channels and the
-  `window.zeke` API. `src/main/accounts` is sign-in and the signed-in
+  `window.zeke` API, and `src/titleBar.ts` how the window's title bar
+  reaches the page. `src/main/accounts` is sign-in and the signed-in
   accounts, `src/main/workspaces` their workspaces and the remembered
   selection, `src/main/members` the people and invite links of the selected
   workspace, `src/main/channels` its channels and the remembered channel,
@@ -140,8 +141,9 @@ A pnpm workspace run by Turborepo.
   file only this user can read; `appPage.ts`, which page and frame may call
   the main process; `appWindows.ts`, which reads Electron's real frames
   for that sender check and sends views to the window; `appIdentity.ts`,
-  the bundle id and the installed app's name; and `appMenu.ts`, the
-  installed app's menu. `src/main/appearance` is the theme chosen on this
+  the bundle id and the installed app's name; `appMenu.ts`, the
+  installed app's menu; and `windowFrame.ts`, the window's title bar on
+  each platform. `src/main/appearance` is the theme chosen on this
   computer (`Appearance.ts`, the choice and its file; `appearanceIpc.ts`,
   the window's calls; `electronServices.ts`, `nativeTheme` and the menu's
   check marks). `src/main/updates` updates the installed app
@@ -167,7 +169,8 @@ A pnpm workspace run by Turborepo.
   are `message-list.tsx` (the main list), `thread-panel.tsx` (the open
   thread) and `message-rows.tsx`, the rows both draw;
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
-  words about threads.
+  words about threads. `lib/titleBar.ts` marks `<html>` with the title
+  bar; see "The title bar on macOS" below.
 - `docker-compose.yml`: the local Postgres, on `127.0.0.1:54320`.
 - `apps/server`: the Cloudflare Worker. `src/Server.ts` declares it for the
   Stack; tests call its handlers without Cloudflare. `src/Auth.ts` is the
@@ -371,6 +374,41 @@ UI SDK traps:
 - An alert dialog's confirming button (`AlertDialogAction`) takes the call
   as its `action`: the dialog stays open, the button pending, until the
   returned Promise settles.
+
+### The title bar on macOS
+
+On macOS the window hides its title bar (`titleBarStyle: "hidden"`): the
+columns reach the top and the traffic lights sit over a strip at the top
+of the rail and the sidebar (`app-shell.tsx`). Every other platform keeps
+the native frame and gets no option and no argument at all
+(`windowFrameFor` in `src/main/windowFrame.ts`). The traps:
+
+- The page learns its title bar from a command-line argument
+  (`webPreferences.additionalArguments`, read from `process.argv` in the
+  preload, `src/titleBar.ts`), not from an IPC call, so the first paint
+  already has the strip; an answer would arrive a frame late and shift the
+  layout. `lib/titleBar.ts` sets `data-title-bar` on `<html>` and keeps
+  `data-full-screen` in step; everything else is CSS in `styles.css` keyed
+  on them, with no props.
+- macOS hides the lights in full screen, so the strip closes there: the
+  `inset-title-bar:` variant matches only an inset title bar out of full
+  screen.
+- A drag region (`window-drag`) swallows every click and hover inside it,
+  whatever lies on top. The header at the top of the main column is one
+  (the thread panel's is not: it sits under the channel's header, not at
+  the top of the window); `styles.css` frees
+  every button, link, field, tabbable element and element with a `title`
+  inside one; anything else that needs a click or hover there takes
+  `window-no-drag`.
+  Every top-layer element in `components/ui` (dialog, alert dialog, menu,
+  select list, popover, tooltip) carries `window-no-drag`, or a header
+  under it takes its clicks; give a new one the class too. Drag regions
+  apply only under `[data-title-bar="inset"]`: on a native frame nothing
+  moves the window.
+- While a dialog is open nothing on the page drags the window: a press
+  on the strip or a header is a click outside the dialog, which closes an
+  ordinary one. The traffic lights still work, and the next drag moves
+  the window. Do not build a way around it.
 
 ### Sign-in on the server
 
@@ -1480,6 +1518,19 @@ with fakes for Electron and its file, and its screens only in jsdom:
 `nativeTheme` itself, the native menu's check marks, no flash of the
 other theme at start, and the popover's position and look in both themes
 in a real window are for a maintainer to confirm on a Mac.
+
+The title bar on macOS was checked in the development app's real window
+on macOS 27 on 2026-11-29, in light and dark: the lights' place over the
+strip, dragging from the strip and from the channel and Members headers,
+a double click zooming the window, every channel header control by mouse
+and keyboard with its tooltip, the "…" menu and the people dialog, the
+thread panel, full screen and back, the minimum size, and no flash at
+start. The arm64 app from `dist:dir` was started the same day with a
+data folder of its own and showed the strip and the lights over its
+sign-in screen. Not checked: a conversation's header in a real window
+(the same header, seen only in jsdom), an alert dialog over a header, and
+an earlier macOS with its smaller lights. Other platforms have run only
+in tests, which prove they get no window option and no argument.
 
 Releases and updates have run nowhere for real: the Developer ID
 signature, notarisation and stapling, the Release and Withdraw release

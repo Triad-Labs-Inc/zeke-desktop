@@ -33,7 +33,7 @@ function PopoverContent({ className, sideOffset = 6, ...props }: PopoverContentP
     <PopoverContentPrimitive
       sideOffset={sideOffset}
       className={cn(
-        "z-50 w-72 rounded-md border bg-popover p-4 text-popover-foreground shadow-md outline-hidden",
+        "window-no-drag z-50 w-72 rounded-md border bg-popover p-4 text-popover-foreground shadow-md outline-hidden",
         className,
       )}
       {...props}

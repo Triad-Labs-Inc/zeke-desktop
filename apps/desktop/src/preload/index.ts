@@ -11,6 +11,7 @@ import type {
 } from "@zeke/shared";
 import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron";
 import { IpcChannel, type ZekeApi } from "../ipc.ts";
+import { titleBarFromArguments } from "../titleBar.ts";
 
 // The window is sandboxed and isolated: this object is all it can reach.
 const api: ZekeApi = {
@@ -219,6 +220,17 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.appearanceChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.appearanceChanged, handler);
+    };
+  },
+  // Read once, here: the main process adds it to a sandboxed preload's
+  // `process.argv` through `webPreferences.additionalArguments`.
+  titleBar: titleBarFromArguments(process.argv),
+  isFullScreen: () => ipcRenderer.invoke(IpcChannel.getFullScreen),
+  onFullScreenChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, fullScreen: boolean) => listener(fullScreen);
+    ipcRenderer.on(IpcChannel.fullScreenChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.fullScreenChanged, handler);
     };
   },
 };

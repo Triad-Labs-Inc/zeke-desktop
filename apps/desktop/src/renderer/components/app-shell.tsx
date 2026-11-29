@@ -36,21 +36,36 @@ export function AppShell() {
   const pasteInvite = () => setPastingInvite(true);
   return (
     <div className="flex h-screen overflow-hidden">
-      <Rail
-        accounts={accounts}
-        workspaces={workspaces}
-        messages={messages}
-        pages={pages}
-        appearance={appearance}
-        onJoinWithCode={pasteInvite}
-      />
-      <Sidebar
-        workspaces={workspaces}
-        channels={channels}
-        pages={pages}
-        live={live}
-        footer={<UpdateReady updates={updates} hasDrafts={messages.hasDrafts} />}
-      />
+      <div className="flex shrink-0 flex-col">
+        {/*
+         * On macOS the traffic lights sit here, over the rail and the
+         * sidebar, and the strip moves the window. Its right border carries
+         * on the sidebar's, so that runs the window's full height; the
+         * rail's starts below, clear of the lights. Elsewhere, and in full
+         * screen, it has no height and the columns are as they always were.
+         */}
+        <div
+          aria-hidden="true"
+          className="window-drag h-0 shrink-0 border-r border-sidebar-border bg-sidebar inset-title-bar:h-(--title-bar-height)"
+        />
+        <div className="flex min-h-0 flex-1">
+          <Rail
+            accounts={accounts}
+            workspaces={workspaces}
+            messages={messages}
+            pages={pages}
+            appearance={appearance}
+            onJoinWithCode={pasteInvite}
+          />
+          <Sidebar
+            workspaces={workspaces}
+            channels={channels}
+            pages={pages}
+            live={live}
+            footer={<UpdateReady updates={updates} hasDrafts={messages.hasDrafts} />}
+          />
+        </div>
+      </div>
       <MainArea
         accounts={accounts}
         workspaces={workspaces}

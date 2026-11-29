@@ -16,6 +16,57 @@
 /* Dark values sit under `.dark`, which systemAppearance.ts sets on <html>. */
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * The inset title bar (macOS): lib/titleBar.ts sets `data-title-bar` and
+ * `data-full-screen` on <html>. This variant applies only while macOS draws
+ * the traffic lights over the page: an inset title bar, not full screen.
+ * A native frame never matches it.
+ */
+@custom-variant inset-title-bar (&:is([data-title-bar="inset"]:not([data-full-screen]) *));
+
+/*
+ * Drag regions, only with an inset title bar: on a native frame nothing on
+ * the page moves the window. `window-drag` makes an element move the window
+ * (and zoom it on a double click, which Electron does by itself).
+ *
+ * A drag region swallows every click and hover inside it, whatever sits on
+ * top, so whatever can be clicked inside one must be `no-drag`. Rather than
+ * a class on each control, the second rule frees every control inside a
+ * drag region at once: buttons, links, form fields, ARIA buttons and links,
+ * anything reachable with Tab, and anything with a `title`, whose tooltip
+ * needs hover. A heading focused only by code (`tabindex="-1"`) stays
+ * draggable around its text. `window-no-drag` covers the rest: every
+ * top-layer element in components/ui (dialogs, menus, lists, popovers,
+ * tooltips), which can lie over a header and would lose its clicks to it.
+ *
+ * Both spellings: Electron documents the prefixed one, Chromium also reads
+ * the standard one.
+ */
+[data-title-bar="inset"] .window-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+[data-title-bar="inset"]
+  :is(
+    .window-drag
+      :is(
+        button,
+        a[href],
+        input,
+        select,
+        textarea,
+        [role="button"],
+        [role="link"],
+        [tabindex]:not([tabindex="-1"]),
+        [title]
+      ),
+    .window-no-drag
+  ) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
 /* Tokens shadcn has no name for. Kept here so a theme.css paste keeps them. */
 :root {
   --font-display: "Manrope Variable", "Manrope", system-ui, sans-serif;
@@ -34,6 +85,13 @@
   --avatar-6: #c7dddb;
   /* The band behind the message whose thread is open (message-rows.tsx). */
   --thread-tint: #fbf4e2;
+  /*
+   * The strip over the rail and the sidebar that holds macOS's traffic
+   * lights (app-shell.tsx). The main process's copy, which places the
+   * lights, is `titleBarStripHeight` in src/main/windowFrame.ts; change both
+   * together.
+   */
+  --title-bar-height: 28px;
   color-scheme: light;
 }
 
