@@ -21,6 +21,7 @@ import {
   type ConnectedServerDatabase,
   connectServerDatabase,
   planDatabaseKind,
+  productionWorkerPlacement,
 } from "./serverDatabase.ts";
 import { Workspaces } from "./Workspaces.ts";
 
@@ -103,6 +104,11 @@ export default class Server extends Cloudflare.Worker<Server>()(
       // preview addresses, where sign-in would not work anyway. Every
       // other Worker keeps both, Cloudflare's default.
       workersDev: databaseKind !== "production",
+      // Only the `prod` Worker has a database far from some callers, so
+      // only it runs next to its database (`productionWorkerPlacement`).
+      // Placement moves the fetch handler; a room (Durable Object) that
+      // exists stays where it is, and a new one starts near the Worker.
+      ...(databaseKind === "production" ? { placement: productionWorkerPlacement } : {}),
     };
   }),
   Effect.gen(function* () {

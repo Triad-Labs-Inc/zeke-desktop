@@ -53,6 +53,19 @@ bucket cannot be emptied
 ([Cloudflare](https://developers.cloudflare.com/r2/buckets/bucket-locks/)).
 Published files therefore stay for ever, and storage only grows.
 
+**Where the Worker runs**: the `prod` Worker handles requests in the
+Cloudflare data centre closest to AWS us-east-1, where the database is
+(`productionWorkerPlacement` in `apps/server/src/serverDatabase.ts`),
+because a request makes several database calls in a row. A far-away
+person's request still enters Cloudflare nearby and is forwarded once.
+Placement moves only the Worker's request handler
+([Cloudflare](https://developers.cloudflare.com/workers/configuration/placement/)):
+a workspace's room (a Durable Object) stays where it was created, and a
+new one is created near where the Worker runs
+([Cloudflare](https://developers.cloudflare.com/durable-objects/reference/data-location/)).
+The deploy that first turns placement on plans a change to the Worker
+`Server` only.
+
 The order: deploy first (this page), then create the R2 upload token and
 the rest of `releases.md`'s setup, then the first release.
 
@@ -331,6 +344,11 @@ also waits for one approval.
    `productionServerOrigin`. See `packaged-app.md`.)
 4. `https://work.zeke.so/download` shows "No download is available right now."
    until the first release (`releases.md`).
+5. `curl -s -o /dev/null -D - https://work.zeke.so/health | grep -i cf-placement`
+   shows a value such as `remote-IAD` when asked from far away (`local-…`
+   with an airport near Virginia when asked from nearby). No
+   `cf-placement` header means placement is not active. Cloudflare says
+   it may remove the header.
 
 ## 9. Roll back, and restore
 

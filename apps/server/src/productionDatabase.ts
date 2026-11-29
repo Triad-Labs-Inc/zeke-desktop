@@ -21,6 +21,8 @@ import { fileURLToPath } from "node:url";
  * REPLACES it, which Alchemy refuses here (the explicit `name` and
  * `RemovalPolicy.protect()` below). Change the size in place with
  * `productionDatabaseSize`. See `docs/operations/production-deploy.md`.
+ * The Worker is placed next to this region by `productionWorkerPlacement`
+ * in `serverDatabase.ts`: change the two together.
  */
 const productionDatabaseRegion = "us-east";
 const productionDatabaseSize = "PS_5";
