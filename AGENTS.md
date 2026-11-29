@@ -1444,7 +1444,14 @@ routes on Cloudflare (the binding, streaming a 150 MB file through the
 Worker). The update rules, `Updates`, the release rules and the download
 routes have run in tests with fakes; the "Update ready" screen only in
 jsdom.
-REHEARSAL-RESULT-PLACEHOLDER
+One update was rehearsed on a Mac on 2026-11-29 with two builds signed
+with a throwaway self-signed certificate and a feed served from the same
+Mac: the installed 0.1.0 found, downloaded and installed 0.1.1 in place
+and started again with its data, did not follow a redirected feed, did
+not take an older version, and refused a version with a withdrawal
+marker. A self-signed build cannot use the hardened runtime and is a
+different program to the Keychain in every build, so that proved nothing
+about either.
 An installed app finding, downloading and installing a real update from
 `https://work.zeke.so`, the Keychain staying quiet across it, and moving
 from an ad-hoc build to the first signed one are for a maintainer to

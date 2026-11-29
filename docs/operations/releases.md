@@ -28,7 +28,21 @@ to be reinstalled by hand.
 > installed older Zeke taking the update through Cloudflare (see "Check a
 > release").
 >
-> REHEARSAL-RESULT-PLACEHOLDER
+> One update was rehearsed on a Mac (Apple silicon, 2026-11-29) with two
+> builds of this code, 0.1.0 and 0.1.1, signed with a throwaway
+> self-signed certificate and pointed at a feed served from the same Mac:
+> the installed 0.1.0 asked the feed, asked for the withdrawal marker,
+> downloaded the archive, showed the update as ready, and at Restart asked
+> the feed and the marker again, was replaced in place by 0.1.1 and
+> started again, with its data folder untouched. It sent three requests
+> and no account data. It did not follow a feed answered with a redirect,
+> did not take an older version, and did not download a version whose
+> withdrawal marker existed. A self-signed certificate cannot run under
+> the hardened runtime and is a different program to the Keychain in
+> every build, so the rehearsal says nothing about the hardened runtime,
+> notarisation, Gatekeeper, or the Keychain staying quiet across an
+> update (0.1.1 was asked for the Keychain item 0.1.0 made): the first
+> real release proves those.
 >
 > Expect to fix something on the first release, and read each step's
 > output.

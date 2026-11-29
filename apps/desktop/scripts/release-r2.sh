@@ -79,10 +79,17 @@ r2_temp="$(mktemp -d)"
 trap 'rm -rf "$r2_temp"' EXIT
 
 # Fetches the public address `url` with `method`, GET or HEAD, as installed
-# apps' client asks for it, with the accept-encoding Chromium sends and
-# following no redirect, saving the decoded body (`--compressed`) to `body`
-# (/dev/null for a HEAD) and the raw response headers, status lines
-# included, to `headers`, for a `release-feed.ts` command to judge
+# apps' client asks for it, following no redirect, with the accept-encoding
+# the installed app's updater (Electron 45's network stack) was seen to
+# send on its feed, marker and archive requests in the update rehearsal on
+# a Mac (2026-11-29): keep it equal to what the app sends, or an edge that
+# compresses only for an encoding the app accepts goes unnoticed here.
+# `--compressed` decodes only what the runner's curl supports, and an
+# answer it cannot decode is refused anyway: `served-response` refuses any
+# `content-encoding` on a file installed apps fetch, and the SHA-256
+# comparison refuses bytes that are not the file's. It saves the decoded
+# body to `body` (/dev/null for a HEAD) and the raw response headers,
+# status lines included, to `headers`, for a `release-feed.ts` command to judge
 # (`served-response`, `served-marker`, `served-status`, `withdrawal`).
 #
 # `--fail` makes curl exit 22 on a status of 400 or more, such as the 404
@@ -103,7 +110,7 @@ fetch_public() {
       ;;
   esac
   curl --fail --silent --show-error --compressed "${args[@]}" \
-    -H 'accept-encoding: gzip, deflate, br' --dump-header "$headers" --output "$body" "$url"
+    -H 'accept-encoding: gzip, deflate, br, zstd' --dump-header "$headers" --output "$body" "$url"
 }
 
 # Fails unless the public address serves exactly the local file with a
