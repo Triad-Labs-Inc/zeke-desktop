@@ -1,0 +1,342 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "cd3de6ec-a895-414a-9b9a-b1bd1823e5f3",
+  "prevIds": [
+    "be8cfdda-481d-4512-86a6-5e986004a24c"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "thread_reads"
+      ],
+      "writes": [
+        "s|tbl|public.thread_reads",
+        "n|tbl|public.thread_reads",
+        "e|tbl|public.thread_reads",
+        "n|rel|public.thread_reads",
+        "n|type|public.thread_reads",
+        "n|rel|public.thread_reads_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "messages",
+        "recent_replier_ids"
+      ],
+      "writes": [
+        "s|col|public.messages.recent_replier_ids",
+        "n|col|public.messages.recent_replier_ids",
+        "e|col|public.messages.recent_replier_ids"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "thread_reads",
+        "thread_reads_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.thread_reads_user_id_idx",
+        "n|idx|public.thread_reads_user_id_idx",
+        "e|idx|public.thread_reads_user_id_idx",
+        "n|rel|public.thread_reads_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.thread_reads",
+        "n|sch|public",
+        "n|col|public.thread_reads.user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "thread_reads"
+      ],
+      "writes": [
+        "s|fk|public.thread_reads.thread_reads_user_id_users_id_fkey",
+        "n|fk|public.thread_reads.thread_reads_user_id_users_id_fkey",
+        "e|fk|public.thread_reads.thread_reads_user_id_users_id_fkey",
+        "n|con|public.thread_reads.thread_reads_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.thread_reads",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.thread_reads.user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "thread_reads"
+      ],
+      "writes": [
+        "s|fk|public.thread_reads.thread_reads_parent_fkey",
+        "n|fk|public.thread_reads.thread_reads_parent_fkey",
+        "e|fk|public.thread_reads.thread_reads_parent_fkey",
+        "n|con|public.thread_reads.thread_reads_parent_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.thread_reads",
+        "n|sch|public",
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.thread_reads.parent_message_id",
+        "n|col|public.thread_reads.channel_id",
+        "n|col|public.messages.id",
+        "n|col|public.messages.channel_id",
+        "e|uniqueness|public.messages.channel_id.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "messages"
+      ],
+      "writes": [
+        "s|ck|public.messages.messages_recent_repliers_check",
+        "n|ck|public.messages.messages_recent_repliers_check",
+        "e|ck|public.messages.messages_recent_repliers_check",
+        "n|con|public.messages.messages_recent_repliers_check"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.recent_replier_ids"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "thread_reads",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "recent_replier_ids",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "thread_reads",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "thread_reads",
+        "name": "channel_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "thread_reads",
+        "name": "parent_message_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "thread_reads",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "thread_reads",
+        "name": "last_seen_sequence",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "thread_reads",
+        "name": "thread_reads_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "thread_reads",
+        "name": "thread_reads_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "thread_reads",
+        "name": "thread_reads_parent_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "parent_message_id",
+          "channel_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "messages",
+        "columnsTo": [
+          "id",
+          "channel_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "thread_reads",
+        "name": "thread_reads_pkey",
+        "columns": [
+          "parent_message_id",
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_recent_repliers_check",
+        "value": "cardinality(\"recent_replier_ids\") <= 3",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "thread_reads",
+        "name": "thread_reads_last_seen_sequence_check",
+        "value": "\"last_seen_sequence\" >= 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

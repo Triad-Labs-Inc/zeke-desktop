@@ -2,6 +2,7 @@ import {
   type LiveChannelMessage,
   type LiveChannelNotifyChanged,
   type LiveChannelRead,
+  type LiveThreadRead,
   type LiveNotice,
   type LiveThreadTypingNotice,
   type LiveTypingNotice,
@@ -88,6 +89,9 @@ import { makeOwnSignals } from "./ownSignals.ts";
  *   → `Unread.channelRead`. The catch-up's `channel-sequences` answer
  *   goes to `Unread.sequencesRead`, the read state of every channel, and
  *   their notification settings.
+ * - `ThreadRead` (the person opened a thread, maybe on another computer)
+ *   → `Messages.threadRead`, which moves their seen position in it, so
+ *   its "New" clears here too.
  * - `ChannelNotifyChanged` (the person set a channel's notifications,
  *   maybe on another computer) → `Unread.channelNotifyChanged`.
  * - `NotificationSettingsChanged` (the person saved their account's
@@ -501,6 +505,17 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         scope,
       ).pipe(Effect.asVoid);
 
+    /** The person saw a thread, maybe on another computer: in the background, as above. */
+    const threadRead = (running: RunningConnection, notice: LiveThreadRead) =>
+      Effect.forkIn(
+        messages.threadRead(
+          channelOf(running, notice.channelId),
+          notice.parentMessageId,
+          notice.lastSeenSequence,
+        ),
+        scope,
+      ).pipe(Effect.asVoid);
+
     /** The person set a channel's notifications, maybe on another computer: in the background, as above. */
     const channelNotifyChanged = (running: RunningConnection, notice: LiveChannelNotifyChanged) =>
       Effect.forkIn(
@@ -540,6 +555,10 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
         }
         if (Predicate.isTagged(notice, "ChannelRead")) {
           yield* channelRead(running, notice);
+          return;
+        }
+        if (Predicate.isTagged(notice, "ThreadRead")) {
+          yield* threadRead(running, notice);
           return;
         }
         if (Predicate.isTagged(notice, "ChannelNotifyChanged")) {

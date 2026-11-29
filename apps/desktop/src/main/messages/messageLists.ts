@@ -32,11 +32,13 @@ import {
   summariesIn,
   toMessageView,
   withNewerSummaries,
+  withNewerSummary,
   withSummariesKeptFrom,
 } from "./messageViews.ts";
 import { threadAfterStretch, threadForView } from "./openThread.ts";
 import { showsInMainList, unsentRepliesCountsOf } from "./sendQueue.ts";
 import { type StartedThreadLoad, startStaleThreadLoad } from "./threadLists.ts";
+import { withThreadMarksShown } from "./threadSeen.ts";
 
 /**
  * What the app knows about the messages of the channel on screen, and
@@ -590,7 +592,7 @@ export const addMessages = (
     return state;
   }
   const inSpan = messagesInSpan(stretch, key.channelId);
-  const summaries = summariesIn(inSpan);
+  const summaries = summariesIn(inSpan, key.accountId);
   const change = joinRun(channel.run, stretch);
   const run = runAfter(channel.run, stretch.span, change);
   const incoming = inSpan
@@ -598,11 +600,12 @@ export const addMessages = (
     .map((message) => toMessageView(message, key.accountId));
   const messages = withNewerSummaries(
     change === "replace"
-      ? withSummariesKeptFrom(incoming, channel.messages)
+      ? withSummariesKeptFrom(incoming, channel.messages, key.accountId)
       : change === "merge"
         ? mergeBySequence(channel.messages, incoming)
         : channel.messages,
     summaries,
+    key.accountId,
   );
   const thread = threadAfterStretch(
     state.thread,
@@ -628,6 +631,38 @@ export const addMessages = (
             olderStatus: "idle",
           }
         : { ...channel, messages, run },
+  };
+};
+
+/**
+ * The thread summaries `messages` tell of (a page read again only for
+ * them), merged forward onto the parents loaded in the main list and the
+ * open thread's parent, while `key` is the channel on screen; nothing
+ * else of the page enters. The very same state when nothing is newer.
+ */
+export const withSummariesFrom = (
+  state: MessagesState,
+  key: ChannelKey,
+  messages: ReadonlyArray<Message>,
+): MessagesState => {
+  const { channel, thread } = state;
+  if (channel === undefined || !isSameChannel(channel.target, key)) {
+    return state;
+  }
+  const summaries = summariesIn(messages, key.accountId);
+  const loaded = withNewerSummaries(channel.messages, summaries, key.accountId);
+  const parent =
+    thread?.parent === undefined
+      ? undefined
+      : withNewerSummary(thread.parent, summaries, key.accountId);
+  const parentChanged = thread !== undefined && parent !== thread.parent;
+  if (loaded === channel.messages && !parentChanged) {
+    return state;
+  }
+  return {
+    ...state,
+    channel: loaded === channel.messages ? channel : { ...channel, messages: loaded },
+    thread: parentChanged && thread !== undefined ? { ...thread, parent } : thread,
   };
 };
 
@@ -760,12 +795,13 @@ export const messagesForView = (
     return null;
   }
   const { rows, ...queue } = sending;
+  const shown = withThreadMarksShown(state, channel.messages, thread?.parent);
   return {
     accountId: channel.target.accountId,
     workspaceId: channel.target.workspaceId,
     channelId: channel.target.channelId,
     status: channel.status,
-    messages: channel.messages,
+    messages: shown.messages,
     hasOlder: channel.hasOlder,
     olderStatus: channel.olderStatus,
     unsent: rows.filter(showsInMainList),
@@ -774,7 +810,7 @@ export const messagesForView = (
       thread === undefined
         ? null
         : threadForView(
-            thread,
+            { ...thread, parent: shown.parent },
             rows.filter((row) => row.reply?.parentMessageId === thread.parentMessageId),
           ),
     ...queue,

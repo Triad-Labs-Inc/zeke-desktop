@@ -17,8 +17,9 @@
 // The channel check is `findChannelAccess` in `channels.ts`, built on a
 // `WorkspaceMember`, and it is the only way to get a `ChannelAccess`, whose
 // class is not exported either. An operation on one channel's data (its
-// people in `channels.ts`, its messages in `messages.ts` and its threads
-// in `threads.ts`) takes a
+// people in `channels.ts`, its messages in `messages.ts`, its threads
+// in `threads.ts` and what each person has seen of them in
+// `threadReads.ts`) takes a
 // `ChannelAccess`, never a bare channel id.
 //
 // A conversation (`conversations.ts`) is a channel row of another kind: an
@@ -98,6 +99,7 @@ export type {
   ChannelMessageMentions,
   ChannelMessagePage,
   MessageReplyDetails,
+  ThreadReplierDetails,
   ThreadSummaryDetails,
 } from "./messageRows.ts";
 export {
@@ -112,6 +114,7 @@ export {
 } from "./messages.ts";
 export { type MentionRowsWritten, TooManyMentions } from "./mentions.ts";
 export { markChannelRead } from "./readPositions.ts";
+export { markThreadRead, type ThreadSeen } from "./threadReads.ts";
 export {
   listThreadReplies,
   ParentMessageNotFound,

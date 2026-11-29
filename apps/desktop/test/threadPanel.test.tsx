@@ -157,6 +157,10 @@ const summary = (replyCount: number, lastReplyAt = "2026-11-25T11:14:00.000Z") =
   replyCount,
   lastReplyAt,
   lastReplySequence: 10 + replyCount,
+  recentRepliers: [{ userId: grace.userId, name: grace.name }],
+  following: false,
+  lastSeenSequence: 0,
+  hasNew: false,
 });
 
 /** A reply to `parent`, shown in the main list too when `alsoInChannel`. */
@@ -419,6 +423,60 @@ describe("The line under a message with replies", () => {
     const user = userEvent.setup();
     await user.click(within(list).getByRole("button", { name: "1 reply not sent" }));
     expect(callsNamed(zeke, "openThread")).toEqual([[...at, lunch.id]]);
+  });
+});
+
+/** The avatars' letters in a reply line, in order: a deleted account shows "?". */
+const avatarLetters = (line: HTMLElement) =>
+  [...line.querySelectorAll('[data-slot="avatar"]')].map((avatar) => avatar.textContent);
+
+describe("The reply line's repliers, New and View thread", () => {
+  const time = formatTime("2026-11-25T11:14:00.000Z");
+
+  it("shows the recent repliers newest first, a deleted account as ?, and New when there is news", async () => {
+    const busyThread = {
+      ...summary(3),
+      recentRepliers: [
+        { userId: alan.userId, name: alan.name },
+        { userId: "u-gone", name: null },
+        { userId: grace.userId, name: grace.name },
+      ],
+      hasNew: true,
+    };
+    const busy = message(1, "Shall we ship it?", { thread: busyThread });
+    const zeke = renderThreads({ messages: messagesView({ messages: [busy, lunch] }) });
+    const list = await mainList();
+    const line = within(list).getByRole("button", {
+      name: `3 replies · new replies · Last reply ${time}`,
+    });
+    expect(avatarLetters(line)).toEqual(["A", "?", "G"]);
+    expect(within(line).getByText("New")).toBeTruthy();
+
+    // Seen: no New, and the name says no new replies.
+    act(() =>
+      zeke.pushMessages(
+        messagesView({ messages: [{ ...busy, thread: { ...busyThread, hasNew: false } }, lunch] }),
+      ),
+    );
+    const seen = within(list).getByRole("button", { name: `3 replies · Last reply ${time}` });
+    expect(within(seen).queryByText("New")).toBeNull();
+  });
+
+  it("holds View thread for hover and keyboard focus, and keeps its name and its button", async () => {
+    const zeke = renderThreads({ messages: messagesView({ messages: [shipIt, lunch] }) });
+    const list = await mainList();
+    const line = within(list).getByRole("button", { name: `3 replies · Last reply ${time}` });
+    // Both texts are drawn, one shown by CSS at a time, so the line keeps its height.
+    expect(within(line).getByText(`Last reply ${time}`)).toBeTruthy();
+    expect(within(line).getByText("View thread")).toBeTruthy();
+
+    // Hovered or focused, the name still says what the thread holds.
+    const user = userEvent.setup();
+    await user.hover(line);
+    expect(line.getAttribute("aria-label")).toBe(`3 replies · Last reply ${time}`);
+    act(() => line.focus());
+    await user.keyboard("{Enter}");
+    expect(callsNamed(zeke, "openThread")).toEqual([[...at, shipIt.id]]);
   });
 });
 

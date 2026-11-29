@@ -1,4 +1,4 @@
-import { Message, MessageEvent, MessageMentions, type ThreadSummary } from "@zeke/shared";
+import { Message, MessageEvent, MessageMentions, ThreadSummary } from "@zeke/shared";
 import { DateTime, Schema } from "effect";
 import type { DatabaseSync } from "node:sqlite";
 import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
@@ -28,13 +28,17 @@ import {
  *
  * A thread's summary on its parent's row only moves forward (a larger
  * `last_reply_sequence`), so a late answer never puts an older count
- * back; `thread_known_from` on a parent follows `knowledgeAfterThreadPage`,
- * the same rule as the open thread in `openThread.ts`.
+ * back; what the account's person has seen of it (`thread_following`,
+ * `thread_seen`) moves forward on its own, from whichever answer says
+ * more, as in `messageViews.ts`. `thread_known_from` on a parent follows
+ * `knowledgeAfterThreadPage`, the same rule as the open thread in
+ * `openThread.ts`.
  */
 
 const decodeMessages = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(Message)));
 const encodeEvent = Schema.encodeSync(MessageEvent);
 const encodeMentions = Schema.encodeSync(MessageMentions);
+const encodeRepliers = Schema.encodeSync(ThreadSummary.fields.recentRepliers);
 
 /** The main list's rows: every row but the plain replies, as `messages_main_list_idx` says. */
 const mainListRow = "(m.parent_message_id IS NULL OR m.also_in_channel = 1)";
@@ -42,9 +46,12 @@ const mainListRow = "(m.parent_message_id IS NULL OR m.also_in_channel = 1)";
 const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_id,
   a.name AS author_name, m.text, m.created_at, m.event, m.parent_message_id, m.parent_sequence,
   m.parent_excerpt, m.parent_excerpt_cut, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence,
-  m.mentions, m.mentions_reader`;
+  m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
+
+/** A thread's parent with replies, as `messages_thread_parent_idx` says. */
+const threadParentRow = "parent_message_id IS NULL AND reply_count > 0";
 
 /** Every statement on message rows, as SQL, for the test that checks their plans. */
 export const messageRowStatements = {
@@ -65,34 +72,59 @@ export const messageRowStatements = {
   insert: `INSERT INTO messages
       (run_id, sequence, message_id, client_message_id, author_id, text, created_at, event,
        parent_message_id, parent_sequence, parent_excerpt, parent_excerpt_cut, also_in_channel,
-       reply_count, last_reply_at, last_reply_sequence, mentions, mentions_reader)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
+       thread_seen, mentions, mentions_reader)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       mentions = excluded.mentions, mentions_reader = excluded.mentions_reader
     WHERE message_id = excluded.message_id
       AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader)`,
   // Only forward, and only on a parent: a reply keeps the summary it was read with.
-  summaryForward: `UPDATE messages SET reply_count = ?, last_reply_at = ?, last_reply_sequence = ?
+  summaryForward: `UPDATE messages
+    SET reply_count = ?, last_reply_at = ?, last_reply_sequence = ?, recent_repliers = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
       AND (last_reply_sequence IS NULL OR last_reply_sequence < ?)`,
+  // Only forward, each on its own, and only on a parent.
+  seenForward: `UPDATE messages
+    SET thread_following = max(thread_following, ?), thread_seen = max(thread_seen, ?)
+    WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
+      AND (thread_following < ? OR thread_seen < ?)`,
+  // A thread seen (the mark's answer, another computer's notice), found by
+  // its parent's id: through `messages_thread_parent_idx`, whose `WHERE` it
+  // repeats word for word, so only parents with replies are looked at.
+  seenById: `UPDATE messages SET thread_following = 1, thread_seen = max(thread_seen, ?)
+    WHERE run_id = ? AND message_id = ? AND ${threadParentRow}
+      AND (thread_following = 0 OR thread_seen < ?)`,
   setKnownFrom: "UPDATE messages SET thread_known_from = ? WHERE run_id = ? AND sequence = ?",
   // A parent's summary in a run about to be replaced, to keep the newer one.
-  summaryIn: `SELECT reply_count, last_reply_at, last_reply_sequence FROM messages
+  summaryIn: `SELECT reply_count, last_reply_at, last_reply_sequence, recent_repliers,
+      thread_following, thread_seen FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
       AND reply_count > 0`,
   saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
     ON CONFLICT (user_id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name`,
 } as const;
 
-/** A summary as its three columns hold it; for a row with none, 0 and NULLs. */
+/**
+ * A summary's own columns (the thread's state, not what the person has
+ * seen of it); for a row with none, 0 and NULLs. The repliers are the
+ * JSON of `ThreadSummary.recentRepliers`.
+ */
 const summaryColumns = (summary: ThreadSummary | null) =>
   summary === null
-    ? ([0, null, null] as const)
+    ? ([0, null, null, null] as const)
     : ([
         summary.replyCount,
         DateTime.formatIso(summary.lastReplyAt),
         summary.lastReplySequence,
+        JSON.stringify(encodeRepliers(summary.recentRepliers)),
       ] as const);
+
+/** What the person has seen of a summary's thread, as its two columns hold it. */
+const seenColumns = (summary: ThreadSummary | null) =>
+  summary === null
+    ? ([0, 0] as const)
+    : ([summary.following ? 1 : 0, summary.lastSeenSequence] as const);
 
 /** A row's summary columns as a summary: `null` when it counts no reply. */
 const summaryOf = (row: Row) =>
@@ -102,6 +134,9 @@ const summaryOf = (row: Row) =>
         replyCount: row["reply_count"],
         lastReplyAt: row["last_reply_at"],
         lastReplySequence: row["last_reply_sequence"],
+        recentRepliers: jsonColumn(row["recent_repliers"]) ?? [],
+        following: row["thread_following"] === 1,
+        lastSeenSequence: row["thread_seen"],
       };
 
 /** One row as the encoded form of a `Message` of `channelId`, for its decoder to check. */
@@ -166,6 +201,8 @@ export const makeMessageRows = (database: DatabaseSync) => {
     parent: database.prepare(messageRowStatements.parent),
     insert: database.prepare(messageRowStatements.insert),
     summaryForward: database.prepare(messageRowStatements.summaryForward),
+    seenForward: database.prepare(messageRowStatements.seenForward),
+    seenById: database.prepare(messageRowStatements.seenById),
     setKnownFrom: database.prepare(messageRowStatements.setKnownFrom),
     summaryIn: database.prepare(messageRowStatements.summaryIn),
     saveAuthor: database.prepare(messageRowStatements.saveAuthor),
@@ -192,6 +229,7 @@ export const makeMessageRows = (database: DatabaseSync) => {
       reply?.parentExcerptCut === true ? 1 : 0,
       reply?.alsoInChannel === true ? 1 : 0,
       ...summaryColumns(reply === null ? message.thread : reply.thread),
+      ...seenColumns(reply === null ? message.thread : reply.thread),
       message.mentions === null ? null : JSON.stringify(encodeMentions(message.mentions)),
       message.mentionsReader ? 1 : 0,
     );
@@ -200,7 +238,10 @@ export const makeMessageRows = (database: DatabaseSync) => {
     }
   };
 
-  /** Moves the parent's summary forward to `summary`, if the parent is in the run. */
+  /**
+   * Moves the parent's summary forward to `summary`, and what the person
+   * has seen of it, each on its own, if the parent is in the run.
+   */
   const moveSummaryForward = (
     runId: string,
     parent: { readonly id: string; readonly sequence: number },
@@ -213,6 +254,8 @@ export const makeMessageRows = (database: DatabaseSync) => {
       parent.id,
       summary.lastReplySequence,
     );
+    const [following, seen] = seenColumns(summary);
+    statements.seenForward.run(following, seen, runId, parent.sequence, parent.id, following, seen);
   };
 
   /** Every summary `messages` tell of, moved forward on the parents the run holds. */
@@ -237,6 +280,15 @@ export const makeMessageRows = (database: DatabaseSync) => {
     moveSummariesForward,
 
     /**
+     * The person has seen the thread of `parentMessageId` up to
+     * `sequence`: moved forward on its parent's row, if the run `runId`
+     * holds it with replies, and followed. Never back.
+     */
+    moveSeenForward: (runId: string, parentMessageId: string, sequence: number) => {
+      statements.seenById.run(sequence, runId, parentMessageId, sequence);
+    },
+
+    /**
      * Before the run `oldRunId` is dropped for `newRunId`: each of
      * `messages`, just written to the new run, that the old run holds too
      * keeps the newer of the two summaries, since the stretch that
@@ -249,14 +301,27 @@ export const makeMessageRows = (database: DatabaseSync) => {
         const row = statements.summaryIn.get(oldRunId, message.sequence, message.id);
         if (row !== undefined) {
           const lastReplySequence = numberOf(row["last_reply_sequence"]);
+          const repliers = row["recent_repliers"] === null ? null : textOf(row["recent_repliers"]);
           statements.summaryForward.run(
             numberOf(row["reply_count"]),
             textOf(row["last_reply_at"]),
             lastReplySequence,
+            repliers,
             newRunId,
             message.sequence,
             message.id,
             lastReplySequence,
+          );
+          const following = numberOf(row["thread_following"]);
+          const seen = numberOf(row["thread_seen"]);
+          statements.seenForward.run(
+            following,
+            seen,
+            newRunId,
+            message.sequence,
+            message.id,
+            following,
+            seen,
           );
         }
       }

@@ -4,6 +4,7 @@ import {
   ChannelSequences,
   InvalidWorkspaceRequest,
   MarkChannelReadRequest,
+  MarkThreadReadRequest,
   type Message,
   MessagePage,
   formatCharacterCount,
@@ -13,6 +14,7 @@ import {
   MessageSent,
   SendMessageRequest,
   ThreadPage,
+  ThreadReadPosition,
   type ThreadSummary,
 } from "@zeke/shared";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
@@ -24,7 +26,7 @@ import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "
 import { Messages } from "./Messages.ts";
 import { Rooms } from "./Rooms.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
-import { tellChannelRead, tellMessageSent } from "./tellRooms.ts";
+import { tellChannelRead, tellMessageSent, tellThreadRead } from "./tellRooms.ts";
 
 /**
  * The message routes, under `/api/workspaces/<id>/channels/<channelId>`;
@@ -50,6 +52,17 @@ import { tellChannelRead, tellMessageSent } from "./tellRooms.ts";
  *   `threadRepliesPath`. A message id that is not a uuid, not a message of
  *   this channel, a reply or a history line is the one 404
  *   `MessageNotFound`, checked after the query.
+ * - `POST messages/<messageId>/thread-read` with
+ *   `{ "sequence": <a whole number of 0 or more> }`: moves the person's
+ *   seen position in that message's thread forward to it, never past the
+ *   thread's last reply sequence, and answers `ThreadReadPosition` with
+ *   the position stored. Only someone who follows the thread (wrote its
+ *   parent, replied in it, was named in a reply) has one: for anyone
+ *   else nothing is written and the answer says 0, since opening a
+ *   thread follows nothing. Whoever can read the channel may ask. The
+ *   message id is checked as for `replies`, after the body: the one 404
+ *   `MessageNotFound`. After a write, the person's own connections hear
+ *   `ThreadRead`.
  * - `POST read` with `{ "sequence": <a whole number of 0 or more> }`:
  *   moves the person's read position in the channel forward to it, never
  *   past the channel's latest sequence, and answers `ChannelReadPosition`
@@ -87,6 +100,7 @@ const encodeChannelSequences = HttpServerResponse.schemaJson(ChannelSequences);
 const encodeMessageSent = HttpServerResponse.schemaJson(MessageSent);
 const encodeThreadPage = HttpServerResponse.schemaJson(ThreadPage);
 const encodeChannelReadPosition = HttpServerResponse.schemaJson(ChannelReadPosition);
+const encodeThreadReadPosition = HttpServerResponse.schemaJson(ThreadReadPosition);
 
 /**
  * The most body bytes a message may take. A text holds at most
@@ -174,6 +188,9 @@ const toThreadSummary = (summary: ThreadSummaryDetails): ThreadSummary => ({
   replyCount: summary.replyCount,
   lastReplyAt: DateTime.fromDateUnsafe(summary.lastReplyAt),
   lastReplySequence: summary.lastReplySequence,
+  recentRepliers: summary.recentRepliers,
+  following: summary.following,
+  lastSeenSequence: summary.lastSeenSequence,
 });
 
 const toMessage = (message: ChannelMessage): Message => ({
@@ -311,6 +328,36 @@ const markChannelRead = (rawWorkspaceId: string, rawChannelId: string) =>
     );
   });
 
+const invalidMarkThreadReadRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "sequence": <a whole number of 0 or more> }.',
+});
+
+/** `POST /api/workspaces/<id>/channels/<channelId>/messages/<messageId>/thread-read`. */
+const markThreadRead = (rawWorkspaceId: string, rawChannelId: string, rawMessageId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const body = yield* decodeJsonBody(MarkThreadReadRequest, invalidMarkThreadReadRequest);
+    const seen = yield* (yield* Messages).markThreadRead(access, {
+      parentMessageId: rawMessageId,
+      sequence: body.sequence,
+    });
+    // The room and the answer name the parent's id as stored, never as the
+    // path wrote it (a uuid in capitals names the same message). Nothing
+    // was written for someone who does not follow the thread: nothing to tell.
+    if (seen.following) {
+      yield* tellThreadRead(access, seen);
+    }
+    return yield* encodeThreadReadPosition(
+      {
+        _tag: "ThreadReadPosition",
+        channelId: access.channelId,
+        parentMessageId: seen.parentMessageId,
+        lastSeenSequence: seen.lastSeenSequence,
+      },
+      privateResponse,
+    );
+  });
+
 /** The route for `method` on `…/channels/<channelId>/read`, or `undefined`. */
 export const routeChannelRead = (method: string, rawWorkspaceId: string, rawChannelId: string) =>
   method === "POST" ? answerFailures(markChannelRead(rawWorkspaceId, rawChannelId)) : undefined;
@@ -367,6 +414,11 @@ export const routeMessages = (
   if (item === "replies" && rest.length === 0 && method === "GET") {
     return answerFailures(
       listThreadReplies(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)),
+    );
+  }
+  if (item === "thread-read" && rest.length === 0 && method === "POST") {
+    return answerFailures(
+      markThreadRead(rawWorkspaceId, rawChannelId, decodeSegment(rawMessageId)),
     );
   }
   return undefined;

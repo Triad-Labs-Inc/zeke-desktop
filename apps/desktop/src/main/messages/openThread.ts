@@ -147,7 +147,7 @@ export const threadAfterStretch = (
   const arrived = messages.find((message) => message.id === thread.parentMessageId);
   const known =
     thread.parent ?? (arrived === undefined ? undefined : toMessageView(arrived, accountId));
-  const parent = known === undefined ? undefined : withNewerSummary(known, summaries);
+  const parent = known === undefined ? undefined : withNewerSummary(known, summaries, accountId);
   const parentSequence =
     thread.parentSequence ??
     parent?.sequence ??
@@ -194,6 +194,7 @@ export const threadAfterPage = (
   const parent = withNewerSummary(
     thread.parent ?? toMessageView(page.parent, accountId),
     summaries,
+    accountId,
   );
   const withParent = { ...thread, parent, parentSequence: page.parent.sequence };
   if (page.claim === undefined) {

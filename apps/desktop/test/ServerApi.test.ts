@@ -1188,6 +1188,10 @@ describe("ServerApi message calls", () => {
           replyCount: 1,
           lastReplyAt: sent.message.createdAt,
           lastReplySequence: 4,
+          recentRepliers: [{ userId: ada.id, name: ada.name }],
+          // Ada has seen her own reply.
+          following: true,
+          lastSeenSequence: 4,
         },
       });
       assert.strictEqual(newest.parent.thread?.replyCount, 1);
@@ -1533,6 +1537,42 @@ describe("ServerApi live calls", () => {
         assert.strictEqual(request?.headers["authorization"], `Bearer ${token}`);
         assert.strictEqual(request?.headers["content-type"], "application/json");
         assert.strictEqual(request?.body, JSON.stringify({ sequence: 2 }));
+      }),
+  );
+
+  it.effect(
+    "mark a thread seen with a POST of the sequence, read the position, and MessageNotFound",
+    () =>
+      Effect.gen(function* () {
+        const { server, token, id, design, messageRoutes } = messagesServer();
+        const parent = messageRoutes.messagesOf(design.id)[0];
+        if (parent === undefined) throw new Error("No parent");
+        messageRoutes.reply(parent, grace, "A reply");
+        // Ada follows the thread (only a follower's position is kept).
+        messageRoutes.setSeen(parent.id, ada.id, 0);
+        const [moved, gone] = yield* withFetch(server.fetch, (api) =>
+          Effect.all([
+            api.markThreadRead(token, id, design.id, parent.id, 50),
+            api.markThreadRead(token, id, design.id, crypto.randomUUID(), 1).pipe(Effect.flip),
+          ]),
+        );
+        // Never past the thread's last reply.
+        assert.deepStrictEqual(moved, {
+          _tag: "ThreadReadPosition",
+          channelId: design.id,
+          parentMessageId: parent.id,
+          lastSeenSequence: 4,
+        });
+        assert.strictEqual(gone.name, "MessageNotFound");
+        const [request] = server.requests;
+        assert.strictEqual(request?.method, "POST");
+        assert.strictEqual(
+          request?.path,
+          `/api/workspaces/${id}/channels/${design.id}/messages/${parent.id}/thread-read`,
+        );
+        assert.strictEqual(request?.headers["authorization"], `Bearer ${token}`);
+        assert.strictEqual(request?.headers["content-type"], "application/json");
+        assert.strictEqual(request?.body, JSON.stringify({ sequence: 50 }));
       }),
   );
 

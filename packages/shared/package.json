@@ -19,6 +19,7 @@
     "./PublishedReleaseNotes": "./src/PublishedReleaseNotes.ts",
     "./releaseNotes": "./src/releaseNotes.ts",
     "./serverOrigins": "./src/serverOrigins.ts",
+    "./threadSummaries": "./src/threadSummaries.ts",
     "./unreadCounts": "./src/unreadCounts.ts",
     "./unsentMessages": "./src/unsentMessages.ts",
     "./workspaceNames": "./src/workspaceNames.ts",

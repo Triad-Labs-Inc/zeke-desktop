@@ -17,6 +17,18 @@ const buttonVariants = cva(
         outline: "border border-input bg-background hover:bg-accent hover:text-accent-foreground",
         ghost: "hover:bg-accent hover:text-accent-foreground",
         link: "text-primary underline-offset-4 hover:underline",
+        // A row that is a button, such as the line under a message with
+        // replies: its border is always there, transparent until hover or
+        // keyboard focus show it on the surface colour, so it never
+        // changes size. Its text is normal weight (a part that should
+        // stand out sets its own), and the focus outline is drawn inside
+        // its border, so a row that clips what is drawn outside it (a
+        // message's row, with `content-visibility`) still shows all of it.
+        row: [
+          "border border-transparent text-left font-normal whitespace-normal",
+          "hover:border-border hover:bg-background focus-visible:border-border focus-visible:bg-background",
+          "focus-visible:-outline-offset-2",
+        ],
         // The message box's Send: `default` while it can send; while it
         // cannot, no background and a pale icon, at full opacity (also
         // while pending, which is disabled too) so that colour is the one
@@ -31,6 +43,8 @@ const buttonVariants = cva(
         icon: "size-8",
         // An icon button in a 28-pixel row, such as the message box's.
         "icon-row": "h-7 w-8",
+        // A `row` with 4 pixels inside its border.
+        row: "rounded-md p-1",
       },
     },
     defaultVariants: {

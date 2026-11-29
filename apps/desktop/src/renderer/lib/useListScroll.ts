@@ -52,6 +52,17 @@ const scrollToBottom = (scroller: HTMLElement) => {
   scroller.scrollTop = scroller.scrollHeight;
 };
 
+/**
+ * Whether the list is still to follow the bottom, from where it stood
+ * (`was`) and stands (`now`): at the bottom now, or at it before and not
+ * scrolled up since. Only scrolling up leaves the bottom: content that
+ * grew below (a row drawn for the first time taller than its estimate, a
+ * thread's line appearing under a message) moves the end down without the
+ * person doing anything, and must not count as leaving it.
+ */
+const followsBottom = (was: ScrollSnapshot, now: ScrollSnapshot) =>
+  now.atBottom || (was.atBottom && now.scrollTop >= was.scrollTop);
+
 /** The row of message `messageId` inside `content`, if it is drawn. */
 const rowOf = (content: HTMLElement | null, messageId: string) => {
   if (content === null) {
@@ -75,23 +86,26 @@ interface RevealTarget {
  * Brings `target`'s message into view in `content`, after every other
  * move, so it wins over staying at the bottom; once per `reveal.id`
  * (`revealed` holds the last), once its row is drawn. Only call it while
- * the list is laid out: hidden, it cannot be scrolled to.
+ * the list is laid out: hidden, it cannot be scrolled to. Says whether
+ * it brought one into view now.
  */
 const revealIfDue = (
   content: HTMLElement | null,
   target: RevealTarget,
   revealed: { current: number | undefined },
-) => {
+): boolean => {
   const { reveal, onRevealed } = target;
   if (reveal === undefined || reveal.messageId === null || reveal.id === revealed.current) {
-    return;
+    return false;
   }
   const row = rowOf(content, reveal.messageId);
-  if (row !== undefined) {
-    revealed.current = reveal.id;
-    row.scrollIntoView({ block: "center" });
-    onRevealed?.(reveal.id);
+  if (row === undefined) {
+    return false;
   }
+  revealed.current = reveal.id;
+  row.scrollIntoView({ block: "center" });
+  onRevealed?.(reveal.id);
+  return true;
 };
 
 /**
@@ -115,7 +129,9 @@ const revealIfDue = (
  *   and never while a load is out or after one failed (then Try again).
  * - A row drawn for the first time, a code block, a font that loads late
  *   or a window resized all change heights without a new message: someone
- *   at the bottom stays there.
+ *   at the bottom stays there. Only a scroll upwards leaves the bottom
+ *   (`followsBottom`): a render or a scroll event that comes with such a
+ *   change does not.
  * - A message to bring into view (`reveal`, a notification's click) is
  *   scrolled to the middle once its row is drawn, once per `reveal.id`,
  *   after everything above, so it wins over staying at the bottom; then
@@ -202,7 +218,13 @@ export function useListScroll({
     if (due !== undefined) {
       makeMove(element, due, was);
     }
-    revealIfDue(content.current, toReveal.current, revealed);
+    const revealedNow = revealIfDue(content.current, toReveal.current, revealed);
+    // Rows that grew in this render (a thread's line appeared) moved the
+    // end down: someone at the bottom stays there.
+    const now = measure(element);
+    if (!revealedNow && !now.atBottom && followsBottom(was, now)) {
+      scrollToBottom(element);
+    }
     snapshot.current = measure(element);
   }, [messages, firstId, lastId, lastIsOwn, reveal, onRevealed]);
 
@@ -238,7 +260,12 @@ export function useListScroll({
     if (element === null || owed.current !== undefined) {
       return;
     }
-    snapshot.current = measure(element);
+    const now = measure(element);
+    // A scroll event can come after the content grew below: setting the
+    // scroll position draws the rows near the bottom for the first time
+    // (`content-visibility`). Read as "not at the bottom", the resize that
+    // follows would leave the newest row clipped (`followsBottom`).
+    snapshot.current = { ...now, atBottom: followsBottom(snapshot.current, now) };
     if (
       element.scrollTop <= loadOlderWithinPx &&
       older.hasOlder &&

@@ -123,7 +123,8 @@ A pnpm workspace run by Turborepo.
   them (`sendQueue.ts`, the rules of sending; `messagesState.ts` the
   state's shape; `messageLists.ts` the main
   list; `openThread.ts`, `threadLists.ts` and `threadLoads.ts` the open
-  thread; `messageViews.ts` messages as the window gets them;
+  thread; `threadSeen.ts` marking the open thread seen;
+  `messageViews.ts` messages as the window gets them;
   `latestKnown.ts` how far each channel has got; `loadFailures.ts` what a
   failed call says is gone),
   `src/main/live` the live connections (`LiveSocket.ts` is the only code
@@ -245,8 +246,10 @@ A pnpm workspace run by Turborepo.
   `mentionClaims.ts` (what a text claims to mention, through that rule,
   for the server and the window), `notifySettings.ts` (the notification
   settings' values, defaults and words, for the database's checks, the
-  Schemas and the window), `unsentMessages.ts` and `releaseNotes.ts`
-  (the release notes' format and parser), are for the window to use
+  Schemas and the window), `threadSummaries.ts` (how many recent
+  repliers a thread keeps, and `threadHasNewReplies`, the one rule of a
+  thread's "New"), `unsentMessages.ts` and `releaseNotes.ts` (the
+  release notes' format and parser), are for the window to use
   without bundling Effect. `desktopDownloads.ts` holds the feed's address
   and every release file's name, which the server, the packager, the app
   and the release scripts all read. `PublishedReleaseNotes.ts` is the
@@ -254,7 +257,8 @@ A pnpm workspace run by Turborepo.
 - `packages/db`: the only code that talks to Postgres. It holds the Drizzle
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
-  (`routingNotes.ts`). It exports operations and keeps its tables
+  (`routingNotes.ts`), and what each person has seen of a thread
+  (`threadReads.ts`). It exports operations and keeps its tables
   private, so the checks of design decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
   `makeAuthDatabase`. The server imports it; the desktop app never does,
@@ -702,7 +706,21 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   same `sendMessage`. Its parent's summary (`reply_count`,
   `last_reply_*`) is stored and written in the reply's transaction under
   the channel lock (`countReply`); never update it outside that lock.
-  Every reply read carries its parent's summary through one join.
+  Every reply read carries its parent's summary through one join. The
+  recent repliers, the replier's own `thread_reads` row and a row for
+  each person the reply names by name are kept in that same statement
+  (`countReply`): never write any of them elsewhere on a send.
+- What each person has seen of a thread is `thread_reads`
+  (`threadReads.ts` says the rules), read with every summary in the
+  page's one statement by primary keys (`selectMessages`), never per
+  message, and a thread page reads its parent's once for the page. A
+  person follows a thread they started, replied in, or were named in (by
+  name, never `@channel` or `@here`), as Slack does; opening one follows
+  nothing: `markThreadRead` moves a follower's row forward only, never
+  past the last reply, and writes nothing for anyone else
+  (`following: false`, and no `ThreadRead`). A migration that changes
+  either must keep the backfill's promise: nothing shows "New" because
+  of a deploy.
 - A parent that is not a message of this channel (another channel's,
   another workspace's, none, and for the thread route a reply or a
   history line too) is one 404 `MessageNotFound` with one body
@@ -905,7 +923,8 @@ touching either side.
   whether `<!channel>` or `<!here>` gave anyone one), never any text.
   `ChannelRead` goes to the reader's own
   connections only (`channelRead` in `roomRouting.ts`): nobody learns how
-  far someone else has read. So do `ChannelNotifyChanged` (a channel's own
+  far someone else has read. So do `ThreadRead` (a thread seen),
+  `ChannelNotifyChanged` (a channel's own
   notification setting) and `NotificationSettingsChanged` (the account's,
   told to the room of every workspace of the person, read from our rows
   in the background, as sign-out does: `tellNotificationSettingsChanged`).
@@ -1233,9 +1252,36 @@ explained in the file named:
   `lastReplySequence`), from any reply read, and a run replaced keeps the
   newer summary of a parent the old run held too (`withSummariesKeptFrom`,
   `keepNewerSummaries`): never take a summary because it arrived later.
+  What the person has seen of it (`following`, `lastSeenSequence`) moves
+  forward on its own, from any read, the mark's answer and the live
+  `ThreadRead`, so an answer read before they opened the thread never
+  brings its "New" back (`mergeSummaries` in `messageViews.ts`, and
+  `seenForward` in the cache). The summary view's `hasNew` is worked out
+  there by `threadHasNewReplies` alone, for the main list and the panel.
   A thread page whose latest sequence is past the run's end starts the
   catch-up, and an open thread that did not load tries again when the
   live connection opens or passes a check.
+- The open thread is marked seen by the facts that mark a channel read
+  (`Unread.watched`, followed through `Unread.followWatched`, so
+  `Messages` depends on `Unread` and never the other way); the rules are
+  at the top of `threadSeen.ts`, settled in every change of the state
+  (`settleThreadSeen`), only for a thread the person follows, and only
+  once the thread's replies are loaded and not `stale`. A
+  mark shows at once as an overlay (`threadMarks`), so a failed post
+  undoes itself; it waits for the next trigger (a newer reply, focus or
+  the page shown again, another thread opened), never a loop. The mark's
+  answer and a `ThreadRead` from another computer also move the cached
+  parent (`Cache.saveThreadSeen`), on screen or not: a channel opened
+  from its cached run asks only for what came after it, so a stale seen
+  position there would bring "New" back. A `ThreadRead` lost while the
+  app slept heals through a read: after each live open and passed check,
+  and after its catch-up, the channel on screen reads its newest page
+  again for its thread summaries alone (`refreshThreadSummaries`, one
+  request), which heals the threads of that page (and the open thread's
+  parent when it is among them). The page never enters as a stretch: a
+  newest page past the run's end would replace the run and drop the
+  history loaded before it. A channel not on screen heals at the first
+  open or passed check while it is on screen.
 - From send until saved, the main process owns a message's text and
   makes its `clientMessageId`; the window never gives one. Try again,
   `retryUnsentMessage`, is the only way to send a message that was not
@@ -1476,7 +1522,10 @@ Each file's header has the details; the traps:
   person's new name shows. Layout 6's step
   drops every run (a row of layout 5 cannot say what it mentions, and a
   saved message is never read again), so the first open after the
-  update loads each channel from the server.
+  update loads each channel from the server. Layout 7 adds a summary's
+  repliers (JSON) and the person's `thread_following` and `thread_seen`,
+  and drops every run again: a summary of layout 6 cannot say its
+  repliers, and a summary moves forward only with a newer reply.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -2048,6 +2097,22 @@ the real server under `pnpm alchemy dev`, and the whole flow in a real
 Electron window, are for a maintainer to confirm, and so is the
 one-time migration of a large cache file to layout 5 (it builds two
 indexes over every message, which the benchmark does not time).
+
+A thread's "New" and its repliers (the `thread_reads` table and the
+recent repliers on the server, the backfill migration, the seen
+position in `Messages`, layout 7 of the cache, the `ThreadRead` notice
+and the reply line's avatars, "New" and "View thread") have run only in
+tests: the database parts against the local Postgres, the main process
+with the fake server and fake room, and the reply line in jsdom. The
+line's look on hover and keyboard focus (the border, the chevron, no
+change of height), the avatars' overlap and ring in both themes and on
+the band of an open thread, marking a thread seen when the window gets
+focus, and the "New" clearing on a second computer were seen in a real
+Electron window with two accounts on 2026-11-30. Not seen there yet:
+following a thread by being named in a reply, opening a thread one does
+not follow (no mark), the reply line as the `row` variant of `Button`,
+and a seen position changed while the app slept healing at the next
+live open (the newest page read again).
 
 `Messages` has run only with a fake server and fakes for Electron: the
 messages against a real server in a real Electron window, and links

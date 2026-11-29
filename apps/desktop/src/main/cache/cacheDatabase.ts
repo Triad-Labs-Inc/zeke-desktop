@@ -1,4 +1,4 @@
-import { ChannelView, ConversationView, WorkspaceView } from "@zeke/shared";
+import { ChannelView, ConversationView, type Message, WorkspaceView } from "@zeke/shared";
 import { Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -689,6 +689,32 @@ const makeCacheDatabase = (database: DatabaseSync) => {
           rows.writeThreadPage(run.runId, run.span, page);
         }
       }),
+
+    /**
+     * The person has seen the thread of `parentMessageId` in the channel up
+     * to `sequence`: moved forward on its parent in the channel's cached
+     * run, if the run holds it (see `moveSeenForward` in
+     * `cacheMessages.ts`). One small statement; the queue is not touched.
+     */
+    saveSummaries: (workspaceId: string, channelId: string, messages: ReadonlyArray<Message>) =>
+      inTransaction(database, () => {
+        const run = runOf(workspaceId, channelId);
+        if (run !== undefined) {
+          rows.moveSummariesForward(run.runId, messages);
+        }
+      }),
+
+    saveThreadSeen: (
+      workspaceId: string,
+      channelId: string,
+      parentMessageId: string,
+      sequence: number,
+    ) => {
+      const run = runOf(workspaceId, channelId);
+      if (run !== undefined) {
+        rows.moveSeenForward(run.runId, parentMessageId, sequence);
+      }
+    },
 
     /**
      * Takes a channel's row away and drops its run: it is gone for the

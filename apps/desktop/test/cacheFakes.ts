@@ -65,10 +65,30 @@ export const stretchOf = (messages: ReadonlyArray<Message>): MessageStretch => {
 export const cachedMessages = (stretch: MessageStretch | undefined) => stretch?.messages ?? [];
 
 /**
+ * Takes the cache file at `filePath` back to layout 6, as an app before
+ * threads' repliers and seen positions left it.
+ */
+export const toLayout6 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      DROP INDEX messages_thread_parent_idx;
+      ALTER TABLE messages DROP COLUMN recent_repliers;
+      ALTER TABLE messages DROP COLUMN thread_following;
+      ALTER TABLE messages DROP COLUMN thread_seen;
+      PRAGMA user_version = 6;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 5, as an app before
  * mentions left it: no mention columns on the messages.
  */
 export const toLayout5 = (filePath: string) => {
+  toLayout6(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

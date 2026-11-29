@@ -21,6 +21,7 @@ import {
   messageMentions,
   messages,
   type PeopleAddedEvent,
+  threadReads,
   users,
 } from "./schema.ts";
 
@@ -50,12 +51,27 @@ export interface ChannelMessageEvent {
   readonly sharedHistory: boolean;
 }
 
-/** A thread's state, stored on its parent (see `messages` in `schema.ts`). */
+/** One of a thread's recent repliers, with their name now: `null` for an account deleted since. */
+export interface ThreadReplierDetails {
+  readonly userId: string;
+  readonly name: string | null;
+}
+
+/**
+ * A thread's state, stored on its parent (see `messages` in `schema.ts`),
+ * with what the person reading has seen of it (`threadReads.ts`).
+ */
 export interface ThreadSummaryDetails {
   /** 1 or more. */
   readonly replyCount: number;
   readonly lastReplyAt: Date;
   readonly lastReplySequence: number;
+  /** The last different people who replied, newest first, at most `maxRecentRepliers`. */
+  readonly recentRepliers: ReadonlyArray<ThreadReplierDetails>;
+  /** Whether the reader follows the thread: they wrote its parent, or have a `thread_reads` row. */
+  readonly following: boolean;
+  /** The last reply sequence the reader has seen: 0 with no row. */
+  readonly lastSeenSequence: number;
 }
 
 /** What marks a message as a reply in a thread. */
@@ -121,6 +137,32 @@ export interface ChannelMessagePage {
 /** A reply's parent, joined to the reply in every read. */
 const parents = alias(messages, "parents");
 
+/**
+ * The repliers a summary names (`recent_replier_ids`, newest first), each
+ * with the name its account has now, as JSON: `[{ userId, name }]`, with a
+ * `null` name for an account deleted since. One lookup in `users` by its
+ * primary key per id, `maxRecentRepliers` at most.
+ */
+const recentRepliersOf = (replierIds: SQLWrapper) => sql<unknown>`(
+  select coalesce(
+    json_agg(json_build_object('userId', named.user_id, 'name', replier.name)
+      order by named.position),
+    '[]'::json)
+  from unnest(${replierIds}) with ordinality as named(user_id, position)
+  left join ${users} as replier on replier.id = named.user_id
+)`;
+
+/**
+ * The last reply sequence `userId` has seen of the thread under
+ * `parentMessageId`, or `null` when they have no row: one lookup by
+ * `thread_reads`' primary key.
+ */
+const seenSequenceOf = (parentMessageId: SQLWrapper, userId: string) => sql`(
+  select ${threadReads.lastSeenSequence} from ${threadReads}
+  where ${threadReads.parentMessageId} = ${parentMessageId}
+    and ${threadReads.userId} = ${userId}
+)`;
+
 /** The columns a read takes from the message's own row. */
 const ownColumns = {
   id: messages.id,
@@ -138,6 +180,7 @@ const ownColumns = {
   parentMessageId: messages.parentMessageId,
   alsoInChannel: messages.alsoInChannel,
   mentions: messages.mentions,
+  recentReplierIds: messages.recentReplierIds,
 };
 
 /** The excerpt's length as SQL: a constant, so it is written into the statement. */
@@ -159,6 +202,10 @@ interface MessageRow {
   readonly replyCount: number;
   readonly lastReplyAt: Date | null;
   readonly lastReplySequence: number | null;
+  /** The repliers with their names now, unchecked; `null` with no reply. */
+  readonly recentRepliers: unknown;
+  /** The reader's seen position of the row's own thread; `null` with no row. */
+  readonly seenSequence: number | null;
   readonly parentMessageId: string | null;
   readonly alsoInChannel: boolean;
   readonly parentSequence: number | null;
@@ -167,6 +214,11 @@ interface MessageRow {
   readonly parentReplyCount: number | null;
   readonly parentLastReplyAt: Date | null;
   readonly parentLastReplySequence: number | null;
+  readonly parentAuthorUserId: string | null;
+  /** The parent's repliers with their names now, unchecked; `null` for no reply. */
+  readonly parentRecentRepliers: unknown;
+  /** The reader's seen position of the parent's thread; `null` with no row. */
+  readonly parentSeenSequence: number | null;
   /** Unchecked here: {@link decodeMentions} reads it. */
   readonly mentions: unknown;
   /** The mentioned people with their names now, unchecked; `null` with no mention. */
@@ -199,6 +251,12 @@ const StoredMentionsRow = Schema.Struct({
 const MentionPeopleRow = Schema.Array(
   Schema.Struct({ userId: Schema.String, name: Schema.String }),
 );
+
+const ThreadRepliersRow = Schema.Array(
+  Schema.Struct({ userId: Schema.String, name: Schema.NullOr(Schema.String) }),
+);
+
+const decodeThreadRepliers = Schema.decodeUnknownSync(ThreadRepliersRow);
 
 const decodeStoredMentions = Schema.decodeUnknownSync(StoredMentionsRow);
 const decodeMentionPeople = Schema.decodeUnknownSync(MentionPeopleRow);
@@ -242,23 +300,40 @@ const unknownKind = (_kind: never): never => {
   throw new Error("A message row has a kind this server cannot read.");
 };
 
+/** A thread's summary as a row reads it, for its parent or for a reply's parent. */
+interface SummaryColumns {
+  readonly replyCount: number;
+  readonly lastReplyAt: Date | null;
+  readonly lastReplySequence: number | null;
+  readonly recentRepliers: unknown;
+  /** Who wrote the parent, to tell whether the reader follows the thread. */
+  readonly parentAuthorUserId: string | null;
+  readonly seenSequence: number | null;
+}
+
 /**
- * A thread summary from its three columns: `null` with no reply. The
- * `messages_thread_summary_check` constraint sets the other two exactly
- * when there is a reply, so a count without them is a defect.
+ * A thread summary from its columns, for the person `readerId`: `null`
+ * with no reply. The `messages_thread_summary_check` constraint sets the
+ * last reply exactly when there is a reply, so a count without it is a
+ * defect. The reader follows the thread when they wrote its parent or
+ * have a row (`threadReads.ts`).
  */
-const toSummary = (
-  replyCount: number,
-  lastReplyAt: Date | null,
-  lastReplySequence: number | null,
-): ThreadSummaryDetails | null => {
+const toSummary = (columns: SummaryColumns, readerId: string): ThreadSummaryDetails | null => {
+  const { replyCount, lastReplyAt, lastReplySequence } = columns;
   if (replyCount === 0) {
     return null;
   }
   if (lastReplyAt === null || lastReplySequence === null) {
     throw new Error("A thread summary is missing its last reply.");
   }
-  return { replyCount, lastReplyAt, lastReplySequence };
+  return {
+    replyCount,
+    lastReplyAt,
+    lastReplySequence,
+    recentRepliers: decodeThreadRepliers(columns.recentRepliers ?? []),
+    following: columns.parentAuthorUserId === readerId || columns.seenSequence !== null,
+    lastSeenSequence: columns.seenSequence ?? 0,
+  };
 };
 
 /**
@@ -267,14 +342,20 @@ const toSummary = (
  * counted it on the parent, so a reply without a parent or a summary is a
  * defect.
  */
-const toReply = (row: MessageRow): MessageReplyDetails | null => {
+const toReply = (row: MessageRow, readerId: string): MessageReplyDetails | null => {
   if (row.parentMessageId === null) {
     return null;
   }
   const thread = toSummary(
-    row.parentReplyCount ?? 0,
-    row.parentLastReplyAt,
-    row.parentLastReplySequence,
+    {
+      replyCount: row.parentReplyCount ?? 0,
+      lastReplyAt: row.parentLastReplyAt,
+      lastReplySequence: row.parentLastReplySequence,
+      recentRepliers: row.parentRecentRepliers,
+      parentAuthorUserId: row.parentAuthorUserId,
+      seenSequence: row.parentSeenSequence,
+    },
+    readerId,
   );
   if (
     row.parentSequence === null ||
@@ -301,6 +382,7 @@ const toReply = (row: MessageRow): MessageReplyDetails | null => {
  */
 export const toChannelMessages = (
   db: EffectPgDatabase | Transaction,
+  access: ChannelAccess,
   rows: ReadonlyArray<MessageRow>,
 ) =>
   Effect.gen(function* () {
@@ -344,8 +426,18 @@ export const toChannelMessages = (
                 }),
                 sharedHistory: event.sharedHistory,
               },
-        thread: toSummary(row.replyCount, row.lastReplyAt, row.lastReplySequence),
-        reply: toReply(row),
+        thread: toSummary(
+          {
+            replyCount: row.replyCount,
+            lastReplyAt: row.lastReplyAt,
+            lastReplySequence: row.lastReplySequence,
+            recentRepliers: row.recentRepliers,
+            parentAuthorUserId: row.authorUserId,
+            seenSequence: row.seenSequence,
+          },
+          access.userId,
+        ),
+        reply: toReply(row, access.userId),
         mentions: decodeMentions(row),
         mentionsReader: row.mentionsReader,
       };
@@ -353,8 +445,12 @@ export const toChannelMessages = (
   });
 
 /** One row as a message; see {@link toChannelMessages}. */
-export const toChannelMessage = (db: EffectPgDatabase | Transaction, row: MessageRow) =>
-  toChannelMessages(db, [row]).pipe(
+export const toChannelMessage = (
+  db: EffectPgDatabase | Transaction,
+  access: ChannelAccess,
+  row: MessageRow,
+) =>
+  toChannelMessages(db, access, [row]).pipe(
     Effect.flatMap(([message]) =>
       message === undefined
         ? Effect.die(new Error("A message row was lost while reading it."))
@@ -390,12 +486,24 @@ const bySequence = (order: PageOrder, sequence: SQLWrapper) =>
  * whether the row counts as a mention for the person reading, `access`'s
  * (`message_mentions` by its primary key). No extra round trip per page,
  * and no query per message.
+ *
+ * So are the threads: for a parent with replies, and for a reply's parent,
+ * the recent repliers with their current names ({@link recentRepliersOf})
+ * and the reader's seen position (`thread_reads` by its primary key,
+ * {@link seenSequenceOf}), each only for a row whose thread has a reply.
  */
 export const selectMessages = (
   db: EffectPgDatabase | Transaction,
   access: ChannelAccess,
   filter: SQL | undefined,
   bound?: PageBound,
+  /**
+   * For a thread's page, whose rows all have this one parent: its
+   * repliers and the reader's seen position are read once for the page
+   * (subqueries that do not depend on the row, which Postgres runs once),
+   * not once per reply.
+   */
+  threadParentId?: string,
 ) => {
   const rows = db
     .select(ownColumns)
@@ -424,6 +532,35 @@ export const selectMessages = (
       parentReplyCount: parents.replyCount,
       parentLastReplyAt: parents.lastReplyAt,
       parentLastReplySequence: parents.lastReplySequence,
+      parentAuthorUserId: parents.authorUserId,
+      recentRepliers: sql<unknown>`case when ${page.replyCount} > 0 then ${recentRepliersOf(page.recentReplierIds)} end`,
+      seenSequence: sql<
+        number | null
+      >`case when ${page.replyCount} > 0 then ${seenSequenceOf(page.id, access.userId)} end`.mapWith(
+        Number,
+      ),
+      ...(threadParentId === undefined
+        ? {
+            parentRecentRepliers: sql<unknown>`case when ${parents.replyCount} > 0 then ${recentRepliersOf(parents.recentReplierIds)} end`,
+            parentSeenSequence: sql<
+              number | null
+            >`case when ${parents.replyCount} > 0 then ${seenSequenceOf(parents.id, access.userId)} end`.mapWith(
+              Number,
+            ),
+          }
+        : {
+            parentRecentRepliers: sql<unknown>`(
+              select case when thread_parent.reply_count > 0
+                then ${recentRepliersOf(sql`thread_parent.recent_replier_ids`)} end
+              from ${messages} as thread_parent
+              where thread_parent.id = ${threadParentId}::uuid
+                and thread_parent.channel_id = ${access.channelId}::uuid
+            )`,
+            parentSeenSequence: sql<number | null>`${seenSequenceOf(
+              sql`${threadParentId}::uuid`,
+              access.userId,
+            )}`.mapWith(Number),
+          }),
       mentionPeople: sql<unknown>`case when ${page.mentions} is null then null else (
         select coalesce(
           json_agg(json_build_object('userId', mentioned.id, 'name', mentioned.name)
@@ -511,8 +648,21 @@ export type PageOrder = "ascending" | "descending";
 export const pageQuery = (
   db: EffectPgDatabase | Transaction,
   access: ChannelAccess,
-  input: { readonly filter: SQL | undefined; readonly order: PageOrder; readonly limit: number },
-) => selectMessages(db, access, input.filter, { order: input.order, limit: input.limit + 1 });
+  input: {
+    readonly filter: SQL | undefined;
+    readonly order: PageOrder;
+    readonly limit: number;
+    /** For a thread's page: its parent (see {@link selectMessages}). */
+    readonly threadParentId?: string;
+  },
+) =>
+  selectMessages(
+    db,
+    access,
+    input.filter,
+    { order: input.order, limit: input.limit + 1 },
+    input.threadParentId,
+  );
 
 /**
  * The page {@link pageQuery} reads: at most `limit` messages in ascending
@@ -528,6 +678,7 @@ export const readPage = (
     readonly order: PageOrder;
     readonly limit: number;
     readonly latestSequence: number;
+    readonly threadParentId?: string;
   },
 ) =>
   Effect.gen(function* () {
@@ -535,7 +686,7 @@ export const readPage = (
     const pageRows = rows.slice(0, input.limit);
     const ascending = input.order === "ascending" ? pageRows : pageRows.toReversed();
     return {
-      messages: yield* toChannelMessages(db, ascending),
+      messages: yield* toChannelMessages(db, access, ascending),
       latestSequence: input.latestSequence,
       hasMore: rows.length > input.limit,
     } satisfies ChannelMessagePage;

@@ -461,9 +461,12 @@ describe("Catching up from the cache", () => {
       assert.deepStrictEqual(queriesTo(world, `/api/workspaces/${compilers}/channel-sequences`), [
         "",
       ]);
+      // What came while away arrives by the feed page; then the newest
+      // page is read again for its threads' summaries alone.
       assert.deepStrictEqual(queriesTo(world, messagesPath(engine, general.id)), [
         "limit=50",
         "after=2&limit=100",
+        "limit=50",
       ]);
       // #design is behind too, and is caught up when it is opened.
       assert.deepStrictEqual(queriesTo(world, messagesPath(engine, design.id)), []);

@@ -177,6 +177,12 @@ const encodedSummary = {
   replyCount: 2,
   lastReplyAt: "2026-11-27T10:05:00.000Z",
   lastReplySequence: 6,
+  recentRepliers: [
+    { userId: "u2", name: "Linus" },
+    { userId: "u3", name: null },
+  ],
+  following: true,
+  lastSeenSequence: 5,
 } as const;
 
 /** A parent with two replies. */
@@ -262,6 +268,13 @@ describe("Message, MessagePage and MessageSent", () => {
         { ...encodedSummary, replyCount: 1.5 },
         { ...encodedSummary, lastReplySequence: 0 },
         { ...encodedSummary, lastReplyAt: "yesterday" },
+        { ...encodedSummary, lastSeenSequence: -1 },
+        { ...encodedSummary, following: "yes" },
+        { ...encodedSummary, recentRepliers: [{ userId: "u2" }] },
+        {
+          ...encodedSummary,
+          recentRepliers: ["u1", "u2", "u3", "u4"].map((userId) => ({ userId, name: "A" })),
+        },
       ]) {
         yield* fails(decodeMessage({ ...encodedParent, thread }));
       }
@@ -273,6 +286,21 @@ describe("Message, MessagePage and MessageSent", () => {
       ]) {
         yield* fails(decodeMessage({ ...encodedReply, reply }));
       }
+    }),
+  );
+
+  it.effect("read a summary from a server from before repliers and seen positions", () =>
+    Effect.gen(function* () {
+      const { recentRepliers: _r, following: _f, lastSeenSequence: _l, ...older } = encodedSummary;
+      const decoded = yield* Schema.decodeEffect(Message)({ ...encodedParent, thread: older });
+      assert.deepStrictEqual(
+        [
+          decoded.thread?.recentRepliers,
+          decoded.thread?.following,
+          decoded.thread?.lastSeenSequence,
+        ],
+        [[], false, 0],
+      );
     }),
   );
 

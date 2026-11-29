@@ -43,6 +43,9 @@ const summary = (count: number, last: number): ThreadSummary => ({
   replyCount: count,
   lastReplyAt: at(last),
   lastReplySequence: last,
+  recentRepliers: [],
+  following: false,
+  lastSeenSequence: 0,
 });
 
 const message = (sequence: number, thread: ThreadSummary | null = null): Message => ({
@@ -228,8 +231,8 @@ describe("a thread's pages", () => {
         page: threadPage(message(2, summary(3, 9)), [], 10, true),
       }),
     );
-    const summaries = summariesIn([message(2, summary(1, 4))]);
-    expect(withNewerSummaries(newer.channel?.messages ?? [], summaries)).toBe(
+    const summaries = summariesIn([message(2, summary(1, 4))], "ada");
+    expect(withNewerSummaries(newer.channel?.messages ?? [], summaries, "ada")).toBe(
       newer.channel?.messages,
     );
     const [cachedLoad, loading] = startThreadLoad(newer);

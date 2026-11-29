@@ -9,6 +9,7 @@ import type { ChannelOnScreen } from "../channels/channelLists.ts";
 import type { SequenceSpan } from "../cache/messageRuns.ts";
 import type { LatestKnown } from "./latestKnown.ts";
 import type { OpenThread } from "./openThread.ts";
+import type { ThreadMark } from "./threadSeen.ts";
 
 /**
  * The shape of the messages' state, which `Messages` keeps in one `Ref`,
@@ -76,6 +77,19 @@ export interface MessagesState {
    * server answers it again or `Accounts` confirms it (`confirmToken`).
    */
   readonly refusedTokens: ReadonlySet<string>;
+  /**
+   * The threads marked seen whose answer has not come yet, by
+   * `threadMarkKey`: shown at once over the summaries (`threadSeen.ts`).
+   */
+  readonly threadMarks: ReadonlyMap<string, ThreadMark>;
+  /**
+   * The last reply sequence of each thread whose mark failed or came back
+   * short, by `threadMarkKey`: not marked again at it until the next
+   * trigger (`threadSeen.ts`).
+   */
+  readonly blockedThreadMarks: ReadonlyMap<string, number>;
+  /** The open thread at the last settle (`settleThreadSeen`), to tell when another one opened. */
+  readonly settledThread: string | undefined;
   readonly notice: string | null;
 }
 
@@ -87,6 +101,9 @@ export const noMessages: MessagesState = {
   offline: new Set(),
   latestKnown: new Map(),
   refusedTokens: new Set(),
+  threadMarks: new Map(),
+  blockedThreadMarks: new Map(),
+  settledThread: undefined,
   notice: null,
 };
 

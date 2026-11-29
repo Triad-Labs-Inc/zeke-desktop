@@ -113,6 +113,8 @@ export type {
  * - `ChannelRead`: the connections of the one person who read the channel,
  *   so their other computers follow; nobody else learns how far anyone
  *   has read.
+ * - `ThreadRead`: likewise, the connections of the one person who opened
+ *   the thread.
  * - `ChannelNotifyChanged` and `NotificationSettingsChanged`: the
  *   connections of the one person who changed their notification
  *   settings (a channel's own, or their account's), so their other
@@ -986,6 +988,27 @@ export const onlineUserIds = (state: RoomState, now: number): ReadonlyArray<stri
   return [...online];
 };
 
+/** Someone saw a thread: only their own connections hear it. */
+const threadRead = (
+  state: RoomState,
+  command: Extract<RoomCommand, { readonly kind: "ThreadRead" }>,
+  now: number,
+): RoomOutcome => ({
+  state,
+  deliveries: deliverTo(
+    state,
+    now,
+    {
+      _tag: "ThreadRead",
+      channelId: command.channelId,
+      parentMessageId: command.parentMessageId,
+      lastSeenSequence: command.lastSeenSequence,
+    },
+    (_connection, member) => member.userId === command.userId,
+  ),
+  closings: [],
+});
+
 /** What the room does with a command from the Worker. */
 export const applyCommand = (state: RoomState, command: RoomCommand, now: number): RoomOutcome => {
   if (command.kind === "ChannelMessage") {
@@ -993,6 +1016,9 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
   }
   if (command.kind === "ChannelRead") {
     return channelRead(state, command, now);
+  }
+  if (command.kind === "ThreadRead") {
+    return threadRead(state, command, now);
   }
   if (command.kind === "ChannelNotifyChanged") {
     return channelNotifyChanged(state, command, now);

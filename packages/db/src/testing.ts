@@ -10,6 +10,7 @@
 // them to set up cases and to remove what they created. They still go
 // through the package, so the tables stay private.
 
+import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { isAlwaysInGeneral } from "@zeke/shared/workspacePermissions";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
@@ -218,7 +219,9 @@ export const insertMessagesForTests = (input: {
       .execute(
         sql`update ${messages} as parent
           set reply_count = parent.reply_count + ${input.count}::int,
-            last_reply_at = newest.created_at, last_reply_sequence = newest.sequence
+            last_reply_at = newest.created_at, last_reply_sequence = newest.sequence,
+            recent_replier_ids = (array_prepend(${input.authorUserId}::text,
+              array_remove(parent.recent_replier_ids, ${input.authorUserId}::text)))[1:${sql.raw(String(maxRecentRepliers))}]
           from (select created_at, sequence from ${messages}
               where channel_id = ${input.channelId}::uuid
               order by sequence desc limit 1) as newest

@@ -332,11 +332,12 @@ describe("Losing the connection", () => {
         }),
       );
       // The screen's own first loads, and once more when the socket opened.
-      // Messages: the first page only; after that, one request per
-      // workspace says how far each channel has got, and nothing moved on.
-      assert.deepStrictEqual(first, [2, 2, 1, 1, 1]);
-      assert.deepStrictEqual(afterReconnect, [3, 3, 1, 2, 1]);
-      assert.deepStrictEqual(otherWorkspace, [3, 3, 1, 2, 2]);
+      // Messages: the first page, and the newest page of the channel on
+      // screen again at each open (for its threads' seen positions); one
+      // request per workspace says how far each channel has got.
+      assert.deepStrictEqual(first, [2, 2, 2, 1, 1]);
+      assert.deepStrictEqual(afterReconnect, [3, 3, 3, 2, 1]);
+      assert.deepStrictEqual(otherWorkspace, [3, 3, 3, 2, 2]);
     }),
   );
 

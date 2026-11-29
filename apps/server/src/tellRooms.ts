@@ -2,6 +2,7 @@ import type {
   ChannelAccess,
   PeopleAddedToConversation,
   SentMessage,
+  ThreadSeen,
   WorkspaceMember,
 } from "@zeke/db";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
@@ -186,6 +187,22 @@ const tellEveryRoomOf = (user: SignedInUser, command: RoomCommand) =>
       }
     }),
   );
+
+/**
+ * The person moved their seen position in a thread: their own other
+ * computers hear it (`ThreadRead`), so the thread's "New" clears there
+ * too. Nobody else hears it.
+ */
+export const tellThreadRead = (access: ChannelAccess, seen: ThreadSeen) =>
+  Effect.gen(function* () {
+    yield* (yield* Rooms).tell(access.workspaceId, {
+      kind: "ThreadRead",
+      userId: access.userId,
+      channelId: access.channelId,
+      parentMessageId: seen.parentMessageId,
+      lastSeenSequence: seen.lastSeenSequence,
+    });
+  });
 
 /**
  * Reads the notes of `userIds` now and tells the room in one command

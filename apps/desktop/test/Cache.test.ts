@@ -643,6 +643,9 @@ const scenarioMessage = (channelId: string, s: number): Message =>
             replyCount: 1,
             lastReplyAt: message(channelId, s).createdAt,
             lastReplySequence: s,
+            recentRepliers: [],
+            following: false,
+            lastSeenSequence: 0,
           },
         },
       }
@@ -2024,6 +2027,9 @@ describe("conversations in the cache", () => {
             replyCount: sequence - 1,
             lastReplyAt: message(generalId, sequence).createdAt,
             lastReplySequence: sequence,
+            recentRepliers: [],
+            following: false,
+            lastSeenSequence: 0,
           },
         },
       });

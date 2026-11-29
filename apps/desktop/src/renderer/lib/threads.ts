@@ -41,6 +41,8 @@ export function withExcerpt(words: string, excerpt: string): string {
 export interface ThreadLineWords {
   /** "3 replies", or `null` before the first reply is saved. */
   readonly replies: string | null;
+  /** "New" when the thread has replies the person has not seen, else `null`. */
+  readonly newMark: string | null;
   /** "Last reply 14:05", `null` exactly when `replies` is. */
   readonly lastReply: string | null;
   /** "1 reply waiting to send", or `null`. */
@@ -53,13 +55,15 @@ export interface ThreadLineWords {
  * The words of the line under a message: its saved replies with the time
  * of the last one (`shortWhen`, so one on another day reads "Last reply
  * yesterday at 14:05" or "Last reply 23 Nov"), and the person's replies
- * there that the server has not saved yet. `null` when there is nothing
- * to say, and no line.
+ * there that the server has not saved yet; "New" after the count when the
+ * main process says the thread has replies the person has not seen
+ * (`hasNew`). `null` when there is nothing to say, and no line.
  */
 export function threadLineWords(
   thread: {
     readonly replyCount: number;
     readonly lastReplyAt: string | null;
+    readonly hasNew: boolean;
     readonly waiting: number;
     readonly notSent: number;
   },
@@ -67,6 +71,7 @@ export function threadLineWords(
 ): ThreadLineWords | null {
   const hasReplies = thread.replyCount > 0 && thread.lastReplyAt !== null;
   const replies = hasReplies ? repliesCount(thread.replyCount) : null;
+  const newMark = hasReplies && thread.hasNew ? "New" : null;
   const lastReply =
     hasReplies && thread.lastReplyAt !== null
       ? `Last reply ${shortWhen(thread.lastReplyAt, now)}`
@@ -75,8 +80,50 @@ export function threadLineWords(
   const notSent = thread.notSent > 0 ? `${repliesCount(thread.notSent)} not sent` : null;
   return replies === null && waiting === null && notSent === null
     ? null
-    : { replies, lastReply, waiting, notSent };
+    : { replies, newMark, lastReply, waiting, notSent };
 }
+
+/**
+ * The line's name for screen readers, its parts in order: "3 replies ·
+ * new replies · Last reply 14:05", without the "View thread" it shows on
+ * hover, which says what the button does, not what the thread holds.
+ */
+export function threadLineName(words: ThreadLineWords): string {
+  return [
+    words.replies,
+    words.newMark === null ? null : "new replies",
+    words.lastReply,
+    words.waiting,
+    words.notSent,
+  ]
+    .filter((part) => part !== null)
+    .join(" · ");
+}
+
+/** One of a thread's recent repliers as the line draws them: `null` names a deleted account. */
+export interface ReplierFace {
+  readonly userId: string;
+  readonly name: string | null;
+}
+
+/**
+ * The repliers as one string, so a row stays memoised on plain values
+ * (rows compare their props, and a push from the main process brings
+ * fresh arrays every time); {@link repliersOf} reads it back.
+ */
+export const repliersKeyOf = (repliers: ReadonlyArray<ReplierFace>): string =>
+  JSON.stringify(repliers);
+
+/** {@link repliersKeyOf}'s string read back. */
+export const repliersOf = (key: string): ReadonlyArray<ReplierFace> => {
+  // Only `repliersKeyOf` writes it, from a view already decoded: a light
+  // check is enough to give it its type.
+  const parsed: unknown = JSON.parse(key);
+  return Array.isArray(parsed) ? parsed.filter(isReplier) : [];
+};
+
+const isReplier = (entry: unknown): entry is ReplierFace =>
+  typeof entry === "object" && entry !== null && "userId" in entry && "name" in entry;
 
 /** The person's unsent replies of each thread of the channel, by the thread's message. */
 export function unsentRepliesByThread(

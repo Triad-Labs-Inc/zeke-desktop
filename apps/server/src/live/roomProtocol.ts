@@ -183,6 +183,8 @@ export interface RoomSentMessage {
  *   it (see {@link RoomSentMessage}).
  * - `ChannelRead`: the person `userId` moved their read position in a
  *   channel: tell their own connections, and nobody else's.
+ * - `ThreadRead`: the person `userId` moved their seen position in a
+ *   thread: tell their own connections, and nobody else's.
  * - `ChannelNotifyChanged`: the person `userId` set their own notification
  *   setting for a channel: tell their own connections, and nobody else's.
  * - `NotificationSettingsChanged`: the person `userId` saved their
@@ -221,6 +223,13 @@ export type RoomCommand =
       readonly userId: string;
       readonly channelId: string;
       readonly lastReadSequence: number;
+    }
+  | {
+      readonly kind: "ThreadRead";
+      readonly userId: string;
+      readonly channelId: string;
+      readonly parentMessageId: string;
+      readonly lastSeenSequence: number;
     }
   | {
       readonly kind: "ChannelNotifyChanged";

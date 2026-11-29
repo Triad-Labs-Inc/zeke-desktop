@@ -59,6 +59,7 @@ import {
   ChannelSequences,
   channelSequencesPath,
   MarkChannelReadRequest,
+  MarkThreadReadRequest,
   messagesBeforePath,
   MessageSent,
   channelMessagesPath,
@@ -74,6 +75,8 @@ import {
   signOutPath,
   StartConversationRequest,
   ThreadPage,
+  threadReadPath,
+  ThreadReadPosition,
   threadRepliesPath,
   Workspace,
   WorkspaceActionNotAllowed,
@@ -179,6 +182,8 @@ const decodeThreadPage = Schema.decodeUnknownEffect(ThreadPage);
 const decodeChannelSequences = Schema.decodeUnknownEffect(ChannelSequences);
 const decodeChannelReadPosition = Schema.decodeUnknownEffect(ChannelReadPosition);
 const encodeMarkChannelRead = Schema.encodeEffect(MarkChannelReadRequest);
+const decodeThreadReadPosition = Schema.decodeUnknownEffect(ThreadReadPosition);
+const encodeMarkThreadRead = Schema.encodeEffect(MarkThreadReadRequest);
 const decodeNotificationSettings = Schema.decodeUnknownEffect(NotificationSettings);
 const encodeSaveNotificationSettings = Schema.encodeEffect(SaveNotificationSettingsRequest);
 const decodeChannelNotifySaved = Schema.decodeUnknownEffect(ChannelNotifySaved);
@@ -492,6 +497,22 @@ export class ServerApi extends Context.Service<
       channelId: string,
       sequence: number,
     ): Effect.Effect<ChannelReadPosition, ChannelsCallFailure>;
+
+    /**
+     * Moves the token's person's seen position in the thread of message
+     * `messageId` forward to `sequence`, at
+     * `POST …/messages/<messageId>/thread-read`, and answers the position
+     * the server now holds (never past the thread's last reply sequence).
+     * A 404 `MessageNotFound` means the message has no thread in this
+     * channel.
+     */
+    markThreadRead(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      sequence: number,
+    ): Effect.Effect<ThreadReadPosition, ThreadCallFailure>;
 
     /**
      * Sets the token's person's own notification setting for a channel or
@@ -1133,6 +1154,17 @@ const makeServerApi = ({
           jsonRequest("POST", body, bearer(token)),
           [noSuchWorkspace, noSuchChannel],
           decodeChannelReadPosition,
+        );
+      }),
+
+    markThreadRead: (token, workspaceId, channelId, messageId, sequence) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeMarkThreadRead({ sequence }));
+        return yield* sendReadingRefusals(
+          threadReadPath(workspaceId, channelId, messageId),
+          jsonRequest("POST", body, bearer(token)),
+          [noSuchWorkspace, noSuchChannel, noSuchMessage],
+          decodeThreadReadPosition,
         );
       }),
 

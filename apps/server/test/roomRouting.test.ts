@@ -453,6 +453,52 @@ describe("a channel read", () => {
   });
 });
 
+describe("a thread read", () => {
+  it("reaches only the reader's own connections, every one of them", () => {
+    const state = connect(
+      fullRoom(),
+      { connection: connectionOf("ada", { connectionId: "ada-2" }), member: reread("ada") },
+      now,
+    ).state;
+    const parentMessageId = crypto.randomUUID();
+    const outcome = applyCommand(
+      state,
+      {
+        kind: "ThreadRead",
+        userId: "ada",
+        channelId: general,
+        parentMessageId,
+        lastSeenSequence: 7,
+      },
+      now,
+    );
+    const notice = {
+      _tag: "ThreadRead" as const,
+      channelId: general,
+      parentMessageId,
+      lastSeenSequence: 7,
+    };
+    assert.strictEqual(outcome.state, state);
+    assert.deepStrictEqual(outcome.closings, []);
+    assert.deepStrictEqual(outcome.deliveries, [
+      { connectionId: "ada-1", notice },
+      { connectionId: "ada-2", notice },
+    ]);
+    const nobody = applyCommand(
+      fullRoom(),
+      {
+        kind: "ThreadRead",
+        userId: "eve",
+        channelId: general,
+        parentMessageId,
+        lastSeenSequence: 1,
+      },
+      now,
+    );
+    assert.deepStrictEqual(nobody.deliveries, []);
+  });
+});
+
 /** The full room with a second connection of Ada's. */
 const withSecondAda = () =>
   connect(

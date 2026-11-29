@@ -361,7 +361,14 @@ try {
           parentExcerpt: parent.text.slice(0, 80),
           parentExcerptCut: parent.text.length > 80,
           alsoInChannel: sequence % 50 === 0,
-          thread: { replyCount, lastReplyAt: base.createdAt, lastReplySequence: sequence },
+          thread: {
+            replyCount,
+            lastReplyAt: base.createdAt,
+            lastReplySequence: sequence,
+            recentRepliers: [],
+            following: false,
+            lastSeenSequence: 0,
+          },
         },
       };
     };
