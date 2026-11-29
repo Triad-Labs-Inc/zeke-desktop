@@ -133,6 +133,26 @@ export const unsentMentionNames = (
 });
 
 /**
+ * What "Copy text" puts on the clipboard for a message: its text as
+ * written, Markdown markers and all, with each mention token that counts
+ * written as the message shows it (`mentionLook`: `@Ada Lovelace`,
+ * `@unknown`, `@channel`). The source rather than plain text, so pasting
+ * it into the text box gives the same formatting back; a pasted `@Name`
+ * is plain words there, as any name typed without the picker. Line
+ * breaks read as `\n`, as `countedMentions` counts them.
+ */
+export const copiedMessageText = (text: string, names: MentionNames): string => {
+  const source = text.replaceAll(/\r\n?/g, "\n");
+  let written = "";
+  let from = 0;
+  for (const { token, start, end } of countedMentions(source)) {
+    written += source.slice(from, start) + mentionLook(token, names).text;
+    from = end;
+  }
+  return written + source.slice(from);
+};
+
+/**
  * A reply's excerpt of its parent (as `threadExcerpt` gives it, maybe
  * ending in "…") as plain text, its tokens as `@Name` from the people at
  * hand (`@unknown` for anyone else), a token the excerpt cut in half

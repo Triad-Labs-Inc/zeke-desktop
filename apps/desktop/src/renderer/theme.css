@@ -48,7 +48,11 @@
   --font-serif: ui-serif, Georgia, serif; /* derived */
   --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
   --radius: 10px;
-  /* The design defines one shadow, for floating menus. A tweakcn paste brings the full scale. */
+  /*
+   * The design defines two shadows: the bar over a message (xs) and
+   * floating menus (md). A tweakcn paste brings the full scale.
+   */
+  --shadow-xs: 0px 1px 2px #37352f14;
   --shadow-md: 0px 6px 20px #37352f14;
 }
 
@@ -89,6 +93,7 @@
   --font-serif: ui-serif, Georgia, serif; /* derived */
   --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
   --radius: 10px;
+  --shadow-xs: 0px 1px 2px #00000066; /* derived */
   --shadow-md: 0px 6px 20px #00000066; /* derived */
 }
 
@@ -135,5 +140,6 @@
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 
+  --shadow-xs: var(--shadow-xs);
   --shadow-md: var(--shadow-md);
 }

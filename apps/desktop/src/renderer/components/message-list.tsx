@@ -39,8 +39,8 @@ import {
  * A notification's click brings its message into view once
  * (`view.reveal`, through `useListScroll`).
  *
- * Every written message offers "Reply in thread", and one with replies
- * the line under it; a reply sent with "Also send to" carries its
+ * Every written message offers "Reply in thread" in the bar over it
+ * (with More beside it), and one with replies the line under it; a reply sent with "Also send to" carries its
  * "replied to a thread" mark. Each opens the thread in the panel beside
  * the list (`thread-panel.tsx`); the rows are in `message-rows.tsx`.
  *

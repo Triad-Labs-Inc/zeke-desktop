@@ -9,6 +9,7 @@ import { historyLineText } from "../lib/conversations.ts";
 import { type DayStyle, formatTime, layoutMessages } from "../lib/messageGroups.ts";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
 import {
+  copiedMessageText,
   mentionNamesOf,
   mentionsKeyOf,
   plainExcerpt,
@@ -23,10 +24,12 @@ import {
 } from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
+import { MessageActionBar, MessageActionButton, MessageMoreMenu } from "./message-actions.tsx";
 import { MessageText } from "./message-text.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
+import { DropdownMenuItem } from "./ui/dropdown-menu.tsx";
 
 /**
  * The pieces both lists of messages draw: the channel's main list
@@ -325,11 +328,15 @@ function DayHeading({ label }: { label: string }) {
  * objects every time) renders again only the rows whose values changed:
  * usually the new last one, and the one before it when its group changed.
  *
- * With an `openThreadId`, "Reply in thread" shows at its top right on
- * hover, or when anything in the row has the focus, so it is reached from
- * the keyboard too; a reply shown in the main list carries its "replied
- * to a thread" mark above its text, and a message with replies (or the
- * person's unsent replies) the line under it. Each opens the thread.
+ * On hover, while anything in the row has the focus, or while its More
+ * menu is open, the row takes the sidebar's background and the bar over
+ * the message shows at its top right (`message-actions.tsx`): "Reply in
+ * thread" with an `openThreadId` (not in the thread panel), then More,
+ * whose menu has "Copy text". The bar is one tab stop after the row's
+ * other controls, so it is reached from the keyboard too. A reply shown
+ * in the main list carries its "replied to a thread" mark above its text,
+ * and a message with replies (or the person's unsent replies) the line
+ * under it. Each opens the thread.
  *
  * With `threadIsOpen`, the message (not the day above it) sits on a band
  * of `--thread-tint` the width of the list.
@@ -346,7 +353,8 @@ function DayHeading({ label }: { label: string }) {
  * remembers the real height. An estimate short of the real height makes
  * the list grow as the rows near the bottom are first drawn, so keep each
  * one exact for its usual case. It also clips what the row draws
- * outside itself, so nothing in it sticks out.
+ * outside itself, so the row turns it off while its bar shows (the bar
+ * reaches 14 pixels above the message); nothing else in it sticks out.
  */
 const MessageRow = memo(function MessageRow({
   messageId,
@@ -406,7 +414,14 @@ const MessageRow = memo(function MessageRow({
       data-message-id={messageId}
       // For tests: the band is the only sign on screen.
       data-thread-open={threadIsOpen ? "true" : undefined}
-      className="group px-6 [content-visibility:auto]"
+      className={cn(
+        "group isolate px-6 [content-visibility:auto]",
+        // `content-visibility: auto` clips what the row draws outside
+        // itself, and the bar over the message reaches above the row: while
+        // the bar shows, the row is drawn whole. On screen, it is the same
+        // height either way.
+        "has-[[aria-expanded=true]]:[content-visibility:visible] focus-within:[content-visibility:visible] hover:[content-visibility:visible]",
+      )}
       style={{ containIntrinsicSize: `auto ${estimatedHeight}px` }}
     >
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
@@ -482,24 +497,60 @@ const MessageRow = memo(function MessageRow({
             />
           )}
         </div>
-        {openThreadId === null ? null : (
-          <Button
-            variant="outline"
+        {threadIsOpen ? null : (
+          // The pointer's background, from 6 pixels above the message (in a
+          // group's gap) to its end, edge to edge, behind the row's content
+          // (the row is `isolate`). Not on the band, which keeps its tint.
+          <div
+            aria-hidden="true"
             className={cn(
-              "absolute top-0 right-0 gap-1 px-2 py-px text-xs/[18px] opacity-0 shadow-xs group-focus-within:opacity-100 group-hover:opacity-100",
-              // Inside the band's padding, where it sits on other rows.
-              threadIsOpen && "top-1.5 right-6",
+              "absolute -inset-x-6 bottom-0 -z-10 hidden bg-sidebar group-focus-within:block group-hover:block group-has-[[aria-expanded=true]]:block",
+              startsGroup ? "top-3.5" : "top-0",
             )}
-            onClick={() => onOpenThread(openThreadId)}
-          >
-            <MessageSquareIcon aria-hidden="true" className="size-3.5" />
-            Reply in thread
-          </Button>
+          />
         )}
+        <MessageActionBar
+          className={cn(
+            // 14 pixels above that background's top and 20 from the list's
+            // right edge: over a group's gap, or the row above.
+            threadIsOpen
+              ? "-top-3.5 right-5"
+              : startsGroup
+                ? "top-0 -right-1"
+                : "-top-3.5 -right-1",
+          )}
+        >
+          {openThreadId === null ? null : (
+            <MessageActionButton
+              label="Reply in thread"
+              icon={MessageSquareIcon}
+              onClick={() => onOpenThread(openThreadId)}
+            />
+          )}
+          <MessageMoreMenu>
+            <DropdownMenuItem onSelect={() => copyText(copiedMessageText(text, mentions))}>
+              Copy text
+            </DropdownMenuItem>
+          </MessageMoreMenu>
+        </MessageActionBar>
       </div>
     </li>
   );
 });
+
+/**
+ * Puts `text` on the system clipboard, for "Copy text". The page's own
+ * clipboard API, which Electron allows a focused page by default; a
+ * failure says so in the log in a fixed sentence, never with the text.
+ */
+const copyText = (text: string) => {
+  // Through a Promise, so a page without the API fails the same way.
+  Promise.resolve()
+    .then(() => navigator.clipboard.writeText(text))
+    .catch(() => {
+      console.error("Could not copy a message's text");
+    });
+};
 
 /**
  * The height of {@link ThreadLine}: 2 pixels above it, its 1px border and

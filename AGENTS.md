@@ -194,7 +194,8 @@ A pnpm workspace run by Turborepo.
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below. The messages
   are `message-list.tsx` (the main list), `thread-panel.tsx` (the open
-  thread) and `message-rows.tsx`, the rows both draw;
+  thread) and `message-rows.tsx`, the rows both draw, with
+  `message-actions.tsx`, the bar over a message and its More menu;
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
   words about threads. `lib/mentions.ts` holds the rules of mentions in
   the window (how a token shows, what the text box sends, who the
@@ -2022,6 +2023,13 @@ keys on a Mac keyboard (and that no menu takes them), the row's look in
 both themes, and quotes, lists and code blocks in the message list and
 the thread panel in a real window are for a maintainer to confirm on a
 Mac.
+
+The bar over a message and its More menu (`message-actions.tsx`) have
+run only in jsdom: the bar showing on hover and focus, the row's
+background, the bar not clipped above a row (`content-visibility` is
+turned off while it shows), its look in both themes, and Copy text
+reaching the system clipboard (the page's `navigator.clipboard`) are for
+a maintainer to confirm on a Mac.
 
 The theme picker (`src/main/appearance`, the View menu's theme items and
 the segmented control in Settings) has run only with fakes for Electron

@@ -1,5 +1,6 @@
 import {
   Toolbar as ToolbarPrimitive,
+  ToolbarButton as ToolbarButtonPrimitive,
   ToolbarGroup as ToolbarGroupPrimitive,
   ToolbarSeparator as ToolbarSeparatorPrimitive,
 } from "@ui-sdk/react/toolbar";
@@ -9,8 +10,7 @@ import { cn } from "../../lib/utils.ts";
 // ui-sdk's Toolbar: one tab stop, and the arrow keys move between its
 // buttons, toggles and fields (roving focus). Toggles inside join it on
 // their own. ui-sdk's parts set their own data-slot (toolbar,
-// toolbar-group, toolbar-separator). Add ui-sdk's ToolbarButton here when
-// a row needs a plain button.
+// toolbar-group, toolbar-separator, toolbar-button).
 
 type ToolbarProps = Omit<ComponentProps<typeof ToolbarPrimitive>, "className"> & {
   className?: string;
@@ -19,6 +19,15 @@ type ToolbarProps = Omit<ComponentProps<typeof ToolbarPrimitive>, "className"> &
 /** A row of controls. Name it with `aria-label`. */
 function Toolbar({ className, ...props }: ToolbarProps) {
   return <ToolbarPrimitive className={cn("flex items-center gap-0.5", className)} {...props} />;
+}
+
+/**
+ * A plain button in the row, joining its arrow keys. It has no look of
+ * its own: render our `Button` through it (`render={<Button … />}`), and a
+ * menu trigger the same way, as UI SDK asks for a menu in a toolbar.
+ */
+function ToolbarButton(props: ComponentProps<typeof ToolbarButtonPrimitive>) {
+  return <ToolbarButtonPrimitive {...props} />;
 }
 
 type ToolbarGroupProps = Omit<ComponentProps<typeof ToolbarGroupPrimitive>, "className"> & {
@@ -46,4 +55,4 @@ function ToolbarSeparator({ className, ...props }: ToolbarSeparatorProps) {
   );
 }
 
-export { Toolbar, ToolbarGroup, ToolbarSeparator };
+export { Toolbar, ToolbarButton, ToolbarGroup, ToolbarSeparator };

@@ -142,6 +142,24 @@ function DropdownMenuLabel({ className, ...props }: DropdownMenuLabelProps) {
   );
 }
 
+/**
+ * A hint of an item's key, at the item's right in the secondary colour,
+ * shadcn's `DropdownMenuShortcut`: `<DropdownMenuItem>Edit
+ * <DropdownMenuShortcut>E</DropdownMenuShortcut></DropdownMenuItem>`. Only
+ * a hint: the key itself is the screen's to handle, and the item says it
+ * with `aria-keyshortcuts`.
+ */
+function DropdownMenuShortcut({ className, ...props }: ComponentProps<"span">) {
+  return (
+    <span
+      data-slot="dropdown-menu-shortcut"
+      aria-hidden="true"
+      className={cn("ml-auto pl-4 text-xs/[18px] text-muted-foreground", className)}
+      {...props}
+    />
+  );
+}
+
 type DropdownMenuSeparatorProps = Omit<
   ComponentProps<typeof MenuSeparatorPrimitive>,
   "className"
@@ -164,5 +182,6 @@ export {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 };

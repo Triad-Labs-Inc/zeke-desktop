@@ -43,6 +43,8 @@ const buttonVariants = cva(
         icon: "size-8",
         // An icon button in a 28-pixel row, such as the message box's.
         "icon-row": "h-7 w-8",
+        // A 28-pixel square icon button, such as those of the bar over a message.
+        "icon-sm": "size-7",
         // A `row` with 4 pixels inside its border.
         row: "rounded-md p-1",
       },
