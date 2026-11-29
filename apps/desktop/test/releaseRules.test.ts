@@ -1,43 +1,30 @@
 import {
-  macBucketKeyOf,
   macFileOf,
-  macReleaseFiles,
   macUpdateArchiveMaxBytes,
   macUpdateFeedUrl,
 } from "@zeke/shared/desktopDownloads";
 import { describe, expect, it } from "vitest";
 import {
   binaryUploads,
-  bucketVersionsOf,
   builtApps,
+  checkArchiveForApps,
   checkHigherThanBucket,
   checkHigherThanPublished,
   checkReleaseVersion,
-  checkServedAsListed,
-  checkServedFraming,
-  checkWithdrawal,
   feedCopyKeyOf,
   feedText,
   feedUpload,
   type FileDigest,
-  lastResponseHeadersOf,
-  leaptOverMarkers,
-  markedLiveNotice,
-  markerOfOneVersion,
   outgoingFeedCopyUpload,
   publishedFeedFrom,
   publishedFeedOf,
   readFeed,
-  ReleaseRefused,
   releaseBinaries,
   uploadLines,
-  type Upload,
   versionOfTag,
-  withdrawalMarkers,
 } from "../scripts/release-rules.ts";
-
-const arm64Zip = { url: "Zeke-1.2.0-arm64-mac.zip", sha512: "YXJtNjQ=", size: 100 };
-const x64Zip = { url: "Zeke-1.2.0-x64-mac.zip", sha512: "eDY0", size: 200 };
+import { archiveOf, machOHeaders } from "./updatesFakes.ts";
+import { arm64Zip, bucketOf, feedOf, markerKeyOf, refusal, x64Zip } from "./releaseFixtures.ts";
 
 /** A feed as electron-builder writes it for version 1.2.0: zips, DMGs, and the old single-file fields. */
 const builderFeedText = `version: 1.2.0
@@ -76,16 +63,6 @@ const measureFrom =
   };
 
 const measureZips = measureFrom(measuredZips);
-
-const refusal = (run: () => unknown) => {
-  try {
-    run();
-  } catch (error) {
-    if (error instanceof ReleaseRefused) return error.message;
-    throw error;
-  }
-  throw new Error("Expected a refusal.");
-};
 
 describe("versionOfTag", () => {
   it("releases the version a tag names when it is package.json's", () => {
@@ -140,19 +117,6 @@ describe("publishedFeedFrom", () => {
     );
   });
 });
-
-/** What the bucket's listing of `keys` says, as a release and a withdrawal read it. */
-const bucketOf = (...keys: ReadonlyArray<string>) => bucketVersionsOf(keys);
-
-/** The bucket's key of version `version`'s withdrawal marker. */
-const markerKeyOf = (version: string) => macBucketKeyOf(macReleaseFiles.withdrawnMarker(version));
-
-/** The keys of marker uploads, each checked to come from the marker file `marker.txt`. */
-const keysOf = (uploads: ReadonlyArray<Upload>) =>
-  uploads.map(({ key, file, contentType }) => {
-    expect([file, contentType]).toEqual(["marker.txt", "text/plain; charset=utf-8"]);
-    return key;
-  });
 
 describe("checkHigherThanBucket", () => {
   it("accepts any version when the bucket holds no version's file", () => {
@@ -376,20 +340,6 @@ describe("feedText", () => {
   });
 });
 
-/** A published feed of `version`. */
-const feedOf = (version: string) =>
-  readFeed(
-    feedText({
-      version,
-      files: [
-        { ...arm64Zip, url: `Zeke-${version}-arm64-mac.zip` },
-        { ...x64Zip, url: `Zeke-${version}-x64-mac.zip` },
-      ],
-      releaseDate: "2026-11-29T00:00:00.000Z",
-    }),
-    "a feed",
-  );
-
 describe("binaryUploads, outgoingFeedCopyUpload and feedUpload", () => {
   const uploads = [
     ...binaryUploads("1.2.0", "dist"),
@@ -437,226 +387,6 @@ describe("binaryUploads, outgoingFeedCopyUpload and feedUpload", () => {
   });
 });
 
-describe("checkWithdrawal", () => {
-  const bucket = bucketOf("mac/Zeke-1.1.0-mac.yml", "mac/Zeke-1.2.0-arm64-mac.zip");
-
-  it("accepts going back to an earlier version's copy", () => {
-    expect(() => checkWithdrawal("1.1.0", feedOf("1.1.0"), feedOf("1.2.0"), bucket)).not.toThrow();
-  });
-
-  it("refuses a copy that is not exactly that version's feed", () => {
-    expect(
-      refusal(() => checkWithdrawal("1.1.0", feedOf("1.0.0"), feedOf("1.2.0"), bucket)),
-    ).toContain("is not the feed of version 1.1.0");
-    const copy = feedOf("1.1.0");
-    const withDiskImage = {
-      ...copy,
-      files: [...copy.files, { url: "Zeke-1.1.0-x64.dmg", sha512: "eA==", size: 1 }],
-    } as const;
-    expect(
-      refusal(() => checkWithdrawal("1.1.0", withDiskImage, feedOf("1.2.0"), bucket)),
-    ).toContain("is not the feed of version 1.1.0");
-  });
-
-  it("refuses a version that is not lower than the published one", () => {
-    expect(
-      refusal(() => checkWithdrawal("1.2.0", feedOf("1.2.0"), feedOf("1.2.0"), bucket)),
-    ).toContain("not lower");
-    expect(
-      refusal(() => checkWithdrawal("1.3.0", feedOf("1.3.0"), feedOf("1.2.0"), bucket)),
-    ).toContain("not lower");
-  });
-
-  // 1.2.0 was live; a 1.3.0 run saved 1.2.0's copy and stopped before
-  // replacing the feed; 1.2.0 was withdrawn to 1.1.0, then 1.4.0 released.
-  // The copy is there, but 1.2.0 was explicitly withdrawn.
-  it("refuses a version a withdrawal marked, though its copy exists", () => {
-    const marked = bucketOf(
-      "mac/Zeke-1.1.0-mac.yml",
-      "mac/Zeke-1.2.0-mac.yml",
-      markerKeyOf("1.2.0"),
-      "mac/Zeke-1.3.0-arm64-mac.zip",
-      "mac/Zeke-1.4.0-arm64-mac.zip",
-    );
-    expect(
-      refusal(() => checkWithdrawal("1.2.0", feedOf("1.2.0"), feedOf("1.4.0"), marked)),
-    ).toContain("was withdrawn, or skipped over by a withdrawal");
-    expect(() => checkWithdrawal("1.1.0", feedOf("1.1.0"), feedOf("1.4.0"), marked)).not.toThrow();
-  });
-});
-
-describe("withdrawalMarkers", () => {
-  // 1.1.0, 1.2.0 and 1.3.0 were each live; going back from 1.3.0 to 1.1.0
-  // skips over 1.2.0, whose copy 1.3.0's release saved.
-  it("marks the live version and every version skipped over, never the target", () => {
-    const bucket = bucketOf(
-      "mac/Zeke-1.0.0-mac.yml",
-      "mac/Zeke-1.1.0-mac.yml",
-      "mac/Zeke-1.2.0-mac.yml",
-      "mac/Zeke-1.2.0-arm64-mac.zip",
-      "mac/Zeke-1.3.0-arm64-mac.zip",
-      "mac/Zeke-1.3.0-x64.dmg",
-    );
-    expect(keysOf(withdrawalMarkers("1.1.0", feedOf("1.3.0"), bucket, "marker.txt"))).toEqual([
-      "mac/Zeke-1.2.0-withdrawn",
-      "mac/Zeke-1.3.0-withdrawn",
-    ]);
-  });
-
-  it("leaves out versions above the live one and versions already marked", () => {
-    const bucket = bucketOf(
-      "mac/Zeke-1.2.0-arm64-mac.zip",
-      markerKeyOf("1.2.0"),
-      "mac/Zeke-1.3.0-arm64-mac.zip",
-      "mac/Zeke-1.5.0-arm64.dmg",
-    );
-    expect(keysOf(withdrawalMarkers("1.1.0", feedOf("1.3.0"), bucket, "marker.txt"))).toEqual([
-      "mac/Zeke-1.3.0-withdrawn",
-    ]);
-  });
-
-  it("marks the live version even when the listing lacks its files", () => {
-    expect(keysOf(withdrawalMarkers("1.1.0", feedOf("1.2.0"), bucketOf(), "marker.txt"))).toEqual([
-      "mac/Zeke-1.2.0-withdrawn",
-    ]);
-  });
-
-  it("reads each marker back where installed apps ask for it", () => {
-    expect(
-      withdrawalMarkers("1.1.0", feedOf("1.2.0"), bucketOf(), "marker.txt").map(
-        ({ publicUrl }) => publicUrl,
-      ),
-    ).toEqual([`${macUpdateFeedUrl}/Zeke-1.2.0-withdrawn`]);
-  });
-});
-
-describe("leaptOverMarkers", () => {
-  // 1.2.0 is live; a 1.3.0 run uploaded its files and stopped before
-  // replacing the feed; now 1.4.0 is released.
-  it("marks a version between the live one and the release, which never went live", () => {
-    const bucket = bucketOf(
-      "mac/Zeke-1.1.0-mac.yml",
-      "mac/Zeke-1.1.0-arm64-mac.zip",
-      "mac/Zeke-1.2.0-arm64-mac.zip",
-      "mac/Zeke-1.3.0-arm64-mac.zip",
-      "mac/Zeke-1.3.0-x64.dmg",
-    );
-    expect(keysOf(leaptOverMarkers("1.4.0", feedOf("1.2.0"), bucket, "marker.txt"))).toEqual([
-      "mac/Zeke-1.3.0-withdrawn",
-    ]);
-  });
-
-  // 1.1.0 and 1.2.0 were live, then 1.2.0 was withdrawn back to 1.1.0,
-  // which marked it. A release marks neither the live version nor an
-  // earlier one: an earlier live version stays one a withdrawal can go
-  // back to.
-  it("never marks the live version, an earlier one, or one already marked", () => {
-    const bucket = bucketOf(
-      "mac/Zeke-1.0.0-arm64-mac.zip",
-      "mac/Zeke-1.0.0-mac.yml",
-      "mac/Zeke-1.1.0-arm64-mac.zip",
-      "mac/Zeke-1.1.0-mac.yml",
-      "mac/Zeke-1.2.0-arm64-mac.zip",
-      markerKeyOf("1.2.0"),
-    );
-    expect(leaptOverMarkers("1.3.0", feedOf("1.1.0"), bucket, "marker.txt")).toEqual([]);
-  });
-
-  // The feed was removed to pause updates while 1.0.0 was live and 1.1.0
-  // was a stopped run. Marking them would leave no version to go back to,
-  // and no app on 1.2.0 or later is ever offered a lower one.
-  it("marks nothing when no feed is published", () => {
-    const bucket = bucketOf(
-      "mac/Zeke-0.9.0-mac.yml",
-      "mac/Zeke-1.0.0-x64-mac.zip",
-      "mac/Zeke-1.1.0-arm64.dmg",
-    );
-    expect(leaptOverMarkers("1.2.0", undefined, bucket, "marker.txt")).toEqual([]);
-  });
-
-  it("never marks the version being released", () => {
-    const bucket = bucketOf("mac/Zeke-1.3.0-arm64.dmg");
-    expect(leaptOverMarkers("1.3.0", feedOf("1.2.0"), bucket, "marker.txt")).toEqual([]);
-  });
-});
-
-describe("markerOfOneVersion", () => {
-  // 1.2.0 is live; a 1.3.0 run uploaded its files and was cancelled on
-  // purpose before replacing the feed.
-  const bucket = bucketOf(
-    "mac/Zeke-1.1.0-mac.yml",
-    "mac/Zeke-1.2.0-arm64-mac.zip",
-    "mac/Zeke-1.3.0-arm64-mac.zip",
-    "mac/Zeke-1.3.0-x64.dmg",
-  );
-
-  it("marks one held version, and nothing else", () => {
-    const uploads = markerOfOneVersion("1.3.0", bucket, "marker.txt");
-    expect(keysOf(uploads)).toEqual(["mac/Zeke-1.3.0-withdrawn"]);
-    expect(uploads.map(({ publicUrl }) => publicUrl)).toEqual([
-      `${macUpdateFeedUrl}/Zeke-1.3.0-withdrawn`,
-    ]);
-    expect(keysOf(markerOfOneVersion("1.1.0", bucket, "marker.txt"))).toEqual([
-      "mac/Zeke-1.1.0-withdrawn",
-    ]);
-  });
-
-  // Someone with the upload token announced 1.3.0: the mark must not wait
-  // for a feed they can rewrite again.
-  it("marks the version the feed names as any other", () => {
-    expect(keysOf(markerOfOneVersion("1.2.0", bucket, "marker.txt"))).toEqual([
-      "mac/Zeke-1.2.0-withdrawn",
-    ]);
-  });
-
-  it("refuses a version the bucket holds no file of, and one that is not plain", () => {
-    expect(refusal(() => markerOfOneVersion("1.4.0", bucket, "marker.txt"))).toContain(
-      "holds no file of version 1.4.0",
-    );
-    expect(refusal(() => markerOfOneVersion("1.3.0-beta", bucket, "marker.txt"))).toContain(
-      "plain X.Y.Z",
-    );
-  });
-
-  it("writes nothing for a version marked already", () => {
-    const marked = bucketOf("mac/Zeke-1.3.0-arm64-mac.zip", markerKeyOf("1.3.0"));
-    expect(markerOfOneVersion("1.3.0", marked, "marker.txt")).toEqual([]);
-  });
-});
-
-describe("markedLiveNotice", () => {
-  it("warns only when the feed names the marked version", () => {
-    expect(markedLiveNotice("1.3.0", feedOf("1.3.0"))).toContain(
-      "The public feed names version 1.3.0",
-    );
-    expect(markedLiveNotice("1.3.0", feedOf("1.2.0"))).toBeUndefined();
-    expect(markedLiveNotice("1.3.0", undefined)).toBeUndefined();
-  });
-});
-
-describe("checkServedAsListed", () => {
-  const url = `${macUpdateFeedUrl}/${arm64Zip.url}`;
-
-  it("accepts a file served with the SHA-512 and size the feed states", () => {
-    expect(() =>
-      checkServedAsListed(arm64Zip, { sha512: arm64Zip.sha512, size: arm64Zip.size }, url),
-    ).not.toThrow();
-  });
-
-  // A copy of the feed whose archives are not served as it states must not
-  // be put back: installed apps would reject or fail to download them.
-  it("refuses a file served with another SHA-512 or size", () => {
-    for (const served of [
-      { sha512: "b3RoZXI=", size: arm64Zip.size },
-      { sha512: arm64Zip.sha512, size: arm64Zip.size + 1 },
-    ]) {
-      expect(refusal(() => checkServedAsListed(arm64Zip, served, url))).toContain(
-        `${url} does not serve the file the feed names`,
-      );
-    }
-  });
-});
-
 describe("feedCopyKeyOf", () => {
   it("is the version's copy under mac/", () => {
     expect(feedCopyKeyOf("1.1.0")).toBe("mac/Zeke-1.1.0-mac.yml");
@@ -668,66 +398,59 @@ describe("feedCopyKeyOf", () => {
   });
 });
 
-describe("lastResponseHeadersOf", () => {
-  it("reads the last response's headers, names in lower case, every value kept", () => {
-    const dumped =
-      "HTTP/1.1 100 Continue\r\n\r\n" +
-      "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nVary: a\r\nvary: b\r\n\r\n";
-    const headers = lastResponseHeadersOf(dumped);
-    expect(headers.get("content-length")).toEqual(["12"]);
-    expect(headers.get("vary")).toEqual(["a", "b"]);
-    expect(headers.has("http/1.1 100 continue")).toBe(false);
-  });
+/** The arm64 archive of 1.2.0 as the release reads it, holding `contents`. */
+const archive = (contents = archiveOf("1.2.0")) => ({
+  fileName: "Zeke-1.2.0-arm64-mac.zip",
+  sha512: arm64Zip.sha512,
+  size: arm64Zip.size,
+  contents,
 });
 
-/** Response headers as `curl --dump-header` writes them for one HTTP/2 200. */
-const headersOf = (...lines: ReadonlyArray<string>) =>
-  lastResponseHeadersOf(["HTTP/2 200", ...lines, "", ""].join("\r\n"));
+describe("checkArchiveForApps", () => {
+  const feed = feedOf("1.2.0");
+  it("accepts an archive the feed names, holding the app of that version for the chip", () => {
+    expect(() => checkArchiveForApps("1.2.0", feed, archive(), "arm64")).not.toThrow();
+    expect(() =>
+      checkArchiveForApps(
+        "1.2.0",
+        feed,
+        {
+          ...archive(archiveOf("1.2.0", [], machOHeaders.x64)),
+          fileName: "Zeke-1.2.0-x64-mac.zip",
+          ...x64Zip,
+        },
+        "x64",
+      ),
+    ).not.toThrow();
+  });
 
-describe("checkServedFraming", () => {
-  const feedUrl = `${macUpdateFeedUrl}/latest-mac.yml`;
-  const archiveUrl = `${macUpdateFeedUrl}/${arm64Zip.url}`;
-
-  it("accepts the feed and an archive served unencoded with their exact length", () => {
-    for (const url of [feedUrl, archiveUrl]) {
-      expect(() => checkServedFraming(url, headersOf("content-length: 100"), 100)).not.toThrow();
-      expect(() =>
-        checkServedFraming(
-          url,
-          headersOf("content-length: 100", "content-encoding: identity"),
-          100,
-        ),
-      ).not.toThrow();
+  // Each is what every installed app refuses just before installing.
+  it("refuses what installed apps refuse: another chip, version, entry or digest", () => {
+    for (const [refused, chip] of [
+      [archive(), "x64"],
+      [archive(archiveOf("1.1.0")), "arm64"],
+      [archive(archiveOf("1.2.0", ["Zeke.app/Contents/info.plist"])), "arm64"],
+      [archive(archiveOf("1.2.0", ["Zeke.app/Contents/a^Jb"])), "arm64"],
+      [archive(archiveOf("1.2.0", ["Other.app/"])), "arm64"],
+      [{ ...archive(), sha512: "b3RoZXI=" }, "arm64"],
+      [{ ...archive(), size: arm64Zip.size + 1 }, "arm64"],
+    ] as const) {
+      expect(refusal(() => checkArchiveForApps("1.2.0", feed, refused, chip))).toContain(
+        "would refuse Zeke-1.2.0",
+      );
     }
   });
 
-  // Every installed app cancels such an answer (rule 2) and would never update.
-  it("refuses a compressed answer, a missing or wrong length, and a chunked one", () => {
-    for (const url of [feedUrl, archiveUrl]) {
-      expect(
-        refusal(() =>
-          checkServedFraming(url, headersOf("content-length: 80", "content-encoding: gzip"), 100),
-        ),
-      ).toContain("content-encoding gzip");
-      expect(
-        refusal(() => checkServedFraming(url, headersOf("transfer-encoding: chunked"), 100)),
-      ).toContain("content-length missing");
-      expect(
-        refusal(() => checkServedFraming(url, headersOf("content-length: 99"), 100)),
-      ).toContain("content-length 99, not its size, 100");
-      expect(
-        refusal(() =>
-          checkServedFraming(url, headersOf("content-length: 100", "content-length: 100"), 100),
-        ),
-      ).toContain("every installed app cancels");
-    }
-  });
-
-  it("leaves the other files alone", () => {
-    for (const name of ["Zeke-1.2.0-arm64.dmg", "Zeke-1.2.0-mac.yml", "other.txt"]) {
-      expect(() =>
-        checkServedFraming(`${macUpdateFeedUrl}/${name}`, headersOf("content-encoding: gzip"), 100),
-      ).not.toThrow();
-    }
+  it("refuses a feed installed apps would not download from, or of another version", () => {
+    const oversized = {
+      ...feed,
+      files: feed.files.map((file) => ({ ...file, size: macUpdateArchiveMaxBytes + 1 })),
+    };
+    expect(refusal(() => checkArchiveForApps("1.2.0", oversized, archive(), "arm64"))).toContain(
+      "Installed apps would refuse the feed",
+    );
+    expect(refusal(() => checkArchiveForApps("1.3.0", feed, archive(), "arm64"))).toContain(
+      "is not the feed of version 1.3.0",
+    );
   });
 });

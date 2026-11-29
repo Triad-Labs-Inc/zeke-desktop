@@ -1,107 +1,84 @@
 /**
  * The update feed and the uploads of a release or a withdrawal, for the
- * release workflows' shell scripts. The rules are in `release-rules.ts`;
- * this file reads and writes files around them. Run from anywhere:
+ * release workflows' shell scripts: each command reads and writes files
+ * around a rule of `release-rules.ts`, `release-markers.ts` or
+ * `release-served.ts`. Run with no arguments to print every command's
+ * parameters. Run from anywhere:
  *
- *   node release-feed.ts write <electron-builder's latest-mac.yml> <dist folder> <version> <out file>
- *     Writes the feed the release publishes: the two update archives
- *     alone, each checked against its file on disk.
- *   node release-feed.ts binaries <version> <dist folder>
- *     Prints each built app, DMG and update archive as its kind (`app`,
- *     `diskImage`, `updateArchive`) and its file, tab-separated, one per
- *     line.
- *   node release-feed.ts app-bundle
- *     Prints the app's folder name (`Zeke.app`), as an update archive
- *     holds it.
- *   node release-feed.ts versioned-prefix
- *     Prints the prefix of the bucket's keys of every version's files,
- *     the withdrawal markers among them.
- *   node release-feed.ts check-above-bucket <version> <key listing>
- *     Refuses unless the version is higher than every version with a file
- *     in the bucket; the listing is the JSON array of keys (or `null`)
- *     that `list_keys` in `release-r2.sh` wrote.
- *   node release-feed.ts binary-uploads <version> <dist folder>
- *     Prints the DMGs and update archives a release uploads, each only if
- *     absent (see `uploadLines`).
- *   node release-feed.ts outgoing-feed <version> <out file>
- *     Refuses unless the version is higher than the one the public feed
- *     names now; then writes that feed's exact bytes to the out file and
- *     prints the upload that saves them as its version's copy, only if
- *     absent. When no feed is published yet, it leaves the out file empty
- *     and prints nothing.
- *   node release-feed.ts leapt-over-markers <version> <key listing> <marker file> <live feed>
- *     Writes a withdrawal marker's text to the marker file and prints the
- *     markers the release writes, each only if absent, for the versions
- *     it leaps over that never went live (`leaptOverMarkers`). The live
- *     feed is the file `outgoing-feed` wrote: empty when no feed is
- *     published.
- *   node release-feed.ts feed-upload <version> <feed>
- *     Prints the upload that replaces the feed every installed app reads,
- *     after checking that the file is exactly that version's feed.
- *   node release-feed.ts withdrawal-sources <version>
- *     Prints, tab-separated, the bucket key of that version's copy of the
- *     feed and the public address of the feed apps read now.
- *   node release-feed.ts withdrawal <version> <copy of its feed> <current public feed> <key listing> <marker file>
- *     Refuses a withdrawal to that version unless the copy is its feed,
- *     the version is lower than the current one, the bucket holds no
- *     withdrawal marker for it, and the public address serves every
- *     archive the copy names with the SHA-512 and size it states. Then
- *     writes a marker's text to the marker file and prints the markers to
- *     write, each only if absent, before the feed is replaced.
- *   node release-feed.ts mark <version> <key listing> <marker file>
- *     Refuses unless the bucket holds a file of that version, whatever the
- *     feed says (`markerOfOneVersion`). Prints nothing when the version is
- *     marked already; otherwise writes a marker's text to the marker file
- *     and prints that version's marker, to be written only if absent. It
- *     reads nothing from the server, so nothing slow stands before the
- *     marker is written.
- *   node release-feed.ts mark-notice <version>
- *     Run only after the marker is written: reads the public feed and
- *     warns on standard error when it names that version
- *     (`markedLiveNotice`). A feed it cannot read is a warning too; it
- *     always exits 0 on a refusal, since the marker is already written.
- *   node release-feed.ts served-framing <public address> <file> <headers file>
- *     Refuses unless the headers `curl --dump-header` wrote for a `GET` of
- *     the public address are what installed apps accept for the feed or an
- *     update archive: no `content-encoding` and a `content-length` equal to
- *     the file's size (`checkServedFraming`). Any other file passes.
+ * - `write`: the feed the release publishes (`publishedFeedOf`).
+ * - `archives`: refuses unless installed apps on each chip would install
+ *   its update archive from that feed (`checkArchiveForApps`).
+ * - `binaries`: each built app, DMG and update archive, as its kind and
+ *   its file (`builtApps`, `releaseBinaries`).
+ * - `app-bundle`: the app's folder name in an archive (`appBundleName`).
+ * - `versioned-prefix`: the prefix of every version's keys
+ *   (`versionedKeyPrefix`).
+ * - `check-above-bucket`: refuses a version not above the bucket's
+ *   (`checkHigherThanBucket`).
+ * - `binary-uploads`: the DMGs and archives to upload (`binaryUploads`).
+ * - `outgoing-feed`: refuses a version not above the public feed's, and
+ *   saves that feed (`checkHigherThanPublic`, `outgoingFeedCopyUpload`).
+ * - `leapt-over-markers`: the markers a release writes (`leaptOverMarkers`).
+ * - `feed-upload`: the upload that replaces the feed (`feedUpload`).
+ * - `withdrawal-sources`: where a go-back reads the two feeds
+ *   (`feedCopyKeyOf`, `publicFeedUrl`).
+ * - `withdrawal-downloads`: refuses a go-back that may not happen, then
+ *   names the target's archives to fetch (`checkWithdrawal`,
+ *   `servedDownloadsOf`).
+ * - `withdrawal`: refuses a go-back whose archives were not served as
+ *   installed apps accept them, then prints its markers
+ *   (`checkServedDownload`, `withdrawalMarkers`).
+ * - `mark`: one version's marker (`markerOfOneVersion`).
+ * - `mark-notice`: after a mark, warns when the feed names that version
+ *   (`markedLiveNotice`).
+ * - `served-framing`: refuses an answer installed apps would cancel
+ *   (`checkServedFraming`).
  *
- * What a marker is: `macReleaseFiles.withdrawnMarker` in
- * `@zeke/shared/desktopDownloads`.
- *
- * Exits 1 with a sentence when a rule refuses, and 2 on wrong arguments.
+ * Uploads print as `uploadLines`. Exits 1 with a sentence when a rule
+ * refuses, and 2 on wrong arguments.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
-import { Option, Schema } from "effect";
-import { checkFeedFilesServed, checkHigherThanPublic, publishedFeed } from "./release-public.ts";
+import { macChips, macReleaseFiles } from "@zeke/shared/desktopDownloads";
+import { Effect, Option, Schema } from "effect";
+import { installedAppName } from "../src/main/appIdentity.ts";
+import { measureArchive, readArchive } from "../src/main/updates/updateArchive.ts";
+import {
+  checkWithdrawal,
+  leaptOverMarkers,
+  markedLiveNotice,
+  markerOfOneVersion,
+  withdrawalMarkers,
+} from "./release-markers.ts";
+import { checkHigherThanPublic, type PublishedFeed, publishedFeed } from "./release-public.ts";
 import {
   appBundleName,
   binaryUploads,
   bucketVersionsOf,
   builtApps,
+  checkArchiveForApps,
   checkHigherThanBucket,
   checkReleaseVersion,
-  checkServedFraming,
-  checkWithdrawal,
   feedCopyKeyOf,
   feedText,
   feedUpload,
   type FileDigest,
-  lastResponseHeadersOf,
-  leaptOverMarkers,
-  markedLiveNotice,
-  markerOfOneVersion,
   outgoingFeedCopyUpload,
   publicFeedUrl,
   publishedFeedOf,
   readFeed,
   ReleaseRefused,
   releaseBinaries,
+  type UpdateFeed,
   uploadLines,
   versionedKeyPrefix,
-  withdrawalMarkers,
 } from "./release-rules.ts";
+import {
+  checkServedDownload,
+  checkServedFraming,
+  lastResponseHeadersOf,
+  servedDownloadsOf,
+} from "./release-served.ts";
 
 /** A file's SHA-512 in base64, as electron-builder writes it, and its size. */
 const measure = (file: string): FileDigest => {
@@ -110,6 +87,20 @@ const measure = (file: string): FileDigest => {
 };
 
 const readFeedFile = (file: string) => readFeed(readFileSync(file, "utf8"), file);
+
+/**
+ * The live feed `outgoing-feed` saves for `leapt-over-markers`: its exact
+ * bytes, or an empty file when no feed is published.
+ */
+const writeLiveFeed = (file: string, live: PublishedFeed | undefined) => {
+  writeFileSync(file, live?.bytes ?? "");
+};
+
+/** The live feed {@link writeLiveFeed} saved, or `undefined` when no feed is published. */
+const readLiveFeed = (file: string): UpdateFeed | undefined => {
+  const text = readFileSync(file, "utf8");
+  return text === "" ? undefined : readFeed(text, file);
+};
 
 /** What `list-objects-v2 --query 'Contents[].Key' --output json` prints: `null` for no keys. */
 const KeyListing = Schema.NullOr(Schema.Array(Schema.String));
@@ -144,6 +135,32 @@ const write = (builderFeedFile: string, distFolder: string, version: string, out
   );
 };
 
+/**
+ * Judges each update archive in `distFolder` with the installed app's own
+ * code: read and measured as `Updates.ts` reads it before installing, then
+ * judged against the feed in `feedFile` for its chip.
+ */
+const checkArchives = async (version: string, feedFile: string, distFolder: string) => {
+  const feed = readFeedFile(feedFile);
+  for (const chip of macChips) {
+    const fileName = macReleaseFiles.updateArchive(version, chip);
+    const file = `${distFolder}/${fileName}`;
+    const read = await Effect.runPromise(
+      Effect.all([measureArchive(file), readArchive(file, installedAppName)], {
+        concurrency: "unbounded",
+      }).pipe(Effect.option),
+    );
+    if (Option.isNone(read)) {
+      throw new ReleaseRefused(
+        `${file} cannot be read as installed apps read an update archive (its listing, Info.plist and executable), so every installed app would refuse it.`,
+      );
+    }
+    const [digest, contents] = read.value;
+    checkArchiveForApps(version, feed, { fileName, ...digest, contents }, chip);
+    console.log(`ok: installed apps on ${chip} would install ${fileName} from this feed`);
+  }
+};
+
 /** A command: the names of its arguments, all required, and what it does with them. */
 interface Command {
   readonly parameters: ReadonlyArray<string>;
@@ -174,6 +191,11 @@ const commands: Record<string, Command> = {
     parameters: ["electron-builder's latest-mac.yml", "dist folder", "version", "out file"],
     run: ([builderFeedFile = "", distFolder = "", version = "", outFile = ""]) =>
       write(builderFeedFile, distFolder, version, outFile),
+  },
+  archives: {
+    parameters: ["version", "published feed", "dist folder"],
+    run: ([version = "", feedFile = "", distFolder = ""]) =>
+      checkArchives(version, feedFile, distFolder),
   },
   binaries: {
     parameters: ["version", "dist folder"],
@@ -220,14 +242,12 @@ const commands: Record<string, Command> = {
     run: async ([version = "", outFile = ""]) => {
       checkReleaseVersion(version, "The version to publish");
       const live = await checkHigherThanPublic(version);
-      if (live === undefined) {
-        // `leapt-over-markers` reads an empty file as no feed published.
-        writeFileSync(outFile, "");
+      const upload = live === undefined ? undefined : outgoingFeedCopyUpload(live.feed, outFile);
+      writeLiveFeed(outFile, live);
+      if (upload === undefined) {
         console.error("ok: no feed is published yet, so there is none to save");
         return;
       }
-      const upload = outgoingFeedCopyUpload(live.feed, outFile);
-      writeFileSync(outFile, live.bytes);
       console.log(uploadLines([upload]));
     },
   },
@@ -235,8 +255,7 @@ const commands: Record<string, Command> = {
     parameters: ["version", "key listing", "marker file", "live feed"],
     run: ([version = "", listingFile = "", markerFile = "", liveFeedFile = ""]) => {
       checkReleaseVersion(version, "The version to publish");
-      const liveText = readFileSync(liveFeedFile, "utf8");
-      const live = liveText === "" ? undefined : readFeed(liveText, liveFeedFile);
+      const live = readLiveFeed(liveFeedFile);
       writeMarkerFile(markerFile);
       console.log(
         uploadLines(leaptOverMarkers(version, live, readBucketVersions(listingFile), markerFile)),
@@ -255,6 +274,23 @@ const commands: Record<string, Command> = {
       console.log([feedCopyKeyOf(version), publicFeedUrl].join("\t"));
     },
   },
+  "withdrawal-downloads": {
+    parameters: ["version", "copy of its feed", "current public feed", "key listing", "folder"],
+    run: ([version = "", copyFile = "", currentFeedFile = "", listingFile = "", folder = ""]) => {
+      const copy = readFeedFile(copyFile);
+      checkWithdrawal(
+        version,
+        copy,
+        readFeedFile(currentFeedFile),
+        readBucketVersions(listingFile),
+      );
+      console.log(
+        servedDownloadsOf(copy, folder)
+          .map(({ url, body, headers }) => [url, body, headers].join("\t"))
+          .join("\n"),
+      );
+    },
+  },
   withdrawal: {
     parameters: [
       "version",
@@ -262,19 +298,28 @@ const commands: Record<string, Command> = {
       "current public feed",
       "key listing",
       "marker file",
+      "folder",
     ],
-    run: async ([
+    run: ([
       version = "",
       copyFile = "",
       currentFeedFile = "",
       listingFile = "",
       markerFile = "",
+      folder = "",
     ]) => {
       const copy = readFeedFile(copyFile);
       const current = readFeedFile(currentFeedFile);
       const bucket = readBucketVersions(listingFile);
       checkWithdrawal(version, copy, current, bucket);
-      await checkFeedFilesServed(copy);
+      for (const download of servedDownloadsOf(copy, folder)) {
+        const headers = lastResponseHeadersOf(readFileSync(download.headers, "utf8"));
+        checkServedDownload(download, measure(download.body), headers);
+        // Standard error: standard output carries only the marker uploads.
+        console.error(
+          `ok: ${download.url} serves the file the feed names, as installed apps accept it`,
+        );
+      }
       console.error(`ok: version ${version}'s copy of the feed can be put back`);
       writeMarkerFile(markerFile);
       console.log(uploadLines(withdrawalMarkers(version, current, bucket, markerFile)));

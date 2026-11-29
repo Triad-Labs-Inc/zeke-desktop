@@ -103,8 +103,10 @@ they are. In the order an update meets them:
   can start (electron-updater picks the archive by its name alone). An
   entry name containing `^`, `?` or a backslash is refused (macOS
   `unzip` prints a control character as `^` and a letter, and DEL or a C1
-  control as `?`), and the release job refuses to publish such an
-  archive.
+  control as `?`). The release job runs rules 1 to 3 and 5 themselves on
+  each built archive against the feed it publishes, before uploading
+  (`release-feed.ts archives`), so it never publishes an archive installed
+  apps refuse.
 - **At Restart to update**, in this order: rule 5 first, then rule 4 and
   rule 6 asked last, immediately before the hand-over to Squirrel.Mac.
   A withdrawal that lands after the marker was answered and before
@@ -458,7 +460,7 @@ secrets. Its steps, and what a failure in each means:
   (`scripts/release-verify.sh`). It refuses an app or DMG whose signature
   does not verify, is not of the team in `APPLE_TEAM_ID`, is not accepted
   by Gatekeeper as notarised Developer ID, or has no stapled ticket; an
-  update archive that holds another version; and an app that fails
+  update archive whose app is another version; and an app that fails
   `packaged-app-check.ts --signed` (hardened runtime, entitlements,
   contents). For a DMG Apple rejects, it prints the notarytool log too.
   To read a submission's log later, on a Mac with any team API key:
@@ -472,6 +474,13 @@ secrets. Its steps, and what a failure in each means:
   start or did not take a link; see `packaged-app.md`.
 - **Write the feed to publish.** The zips on disk are not what
   electron-builder's feed describes, or it lists an unexpected file.
+- **Judge the update archives as installed apps will**
+  (`release-feed.ts archives`). The installed app's own rules
+  (`src/main/updates/updateRules.ts`) refuse the feed or an archive on
+  its chip: its SHA-512 or size, too many entries or expanded bytes, an
+  entry outside the app or two that collide on a case-insensitive disk,
+  an `Info.plist` with another version or bundle id, or an executable for
+  the other chip. Fix the build in a pull request.
 - **Upload, then replace the feed installed apps read.** Uploads the
   files and replaces `latest-mac.yml` in the order the header of
   `scripts/release-upload.sh` gives, reading each back from
@@ -568,7 +577,9 @@ version to offer again, such as `1.1.0`. You can go back only to a
 version that was live and was never marked withdrawn. Only a version that a later release replaced has
 a copy of its feed: that release saved the feed it replaced. The workflow
 checks that `https://work.zeke.so` serves that version's update zips as
-its copy describes them, writes a permanent withdrawal marker
+its copy describes them and as installed apps accept them (requested as
+their client requests, each must arrive unencoded with its exact
+`content-length`), writes a permanent withdrawal marker
 (`Zeke-<version>-withdrawn`) for the withdrawn version and every version
 it skips over, checks that the server serves each, puts the copy back as
 the feed and reads it back (`scripts/release-withdraw.sh`). Installed

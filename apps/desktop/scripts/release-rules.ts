@@ -1,12 +1,14 @@
 /**
  * The rules of a desktop release, as pure functions: which tag and version
  * may be released, what the public server's answers say is published,
- * which files a release uploads, and the update feed it publishes. The
- * files and their kinds are the catalogue in `@zeke/shared/desktopDownloads`.
- * The release workflows' scripts (`release-check.ts`, `release-feed.ts`,
- * `release-public.ts`) do the reading and writing around them;
- * `test/releaseRules.test.ts` tests them. See
- * `.github/workflows/release.yml`.
+ * which files a release uploads, the update feed it publishes, and whether
+ * installed apps would install its update archives from that feed. The
+ * withdrawal markers' rules are in `release-markers.ts`, and what the
+ * server must serve in `release-served.ts`. The files and their kinds are
+ * the catalogue in `@zeke/shared/desktopDownloads`. The release workflows'
+ * scripts (`release-check.ts`, `release-feed.ts`, `release-public.ts`) do
+ * the reading and writing around them; `test/releaseRules.test.ts` tests
+ * them. See `.github/workflows/release.yml`.
  *
  * Every refusal is a `ReleaseRefused` whose message is a sentence for the
  * person who started the release.
@@ -16,11 +18,10 @@ import {
   isReleaseVersion,
   macBucketKeyOf,
   macChips,
+  type MacChip,
   type MacFile,
   macFileKinds,
   macFileUrlOf,
-  type MacFileKind,
-  macFileOf,
   macReleaseFiles,
   macUpdateArchiveMaxBytes,
   macUpdateFeedFile,
@@ -32,7 +33,13 @@ import { productionServerOrigin } from "@zeke/shared/serverOrigins";
 import { Option, Schema } from "effect";
 import semver from "semver";
 import { parse, stringify } from "yaml";
-import { installedAppName } from "../src/main/appIdentity.ts";
+import { appId, installedAppName } from "../src/main/appIdentity.ts";
+import {
+  isAcceptable,
+  isArchiveToHandOver,
+  type MeasuredArchiveFacts,
+  readAnnouncement,
+} from "../src/main/updates/updateRules.ts";
 
 export class ReleaseRefused extends Error {}
 
@@ -350,7 +357,7 @@ export const feedText = (feed: UpdateFeed) => stringify(feed, { version: "1.1" }
  * Refuses a published feed that is not exactly version `version`'s: its
  * version and its two update archives, nothing else.
  */
-const checkFeedOfVersion = (feed: UpdateFeed, version: string, source: string) => {
+export const checkFeedOfVersion = (feed: UpdateFeed, version: string, source: string) => {
   const expected = updateArchivesOf(version)
     .map((file) => file.name)
     .toSorted();
@@ -358,6 +365,44 @@ const checkFeedOfVersion = (feed: UpdateFeed, version: string, source: string) =
   if (feed.version !== version || listed.join("\n") !== expected.join("\n")) {
     throw new ReleaseRefused(
       `${source} is not the feed of version ${version}: it names version ${feed.version} and the files ${listed.join(", ")}.`,
+    );
+  }
+};
+
+/**
+ * A version below every release, as an installed app's running version
+ * when the feed is judged as such an app judges it.
+ */
+const lowestVersion = "0.0.0";
+
+/**
+ * Refuses unless every installed app on `chip` would install `archive`, an
+ * update archive of version `version`, from `feed`, the feed the release is
+ * about to publish: the app's own rules (`src/main/updates/updateRules.ts`)
+ * decide, not a copy of them. The feed must be one an app on an older
+ * version downloads from (rules 1 and 2, `isAcceptable`), and the archive
+ * one it hands to Squirrel.Mac (rules 3 and 5, `isArchiveToHandOver`): the
+ * SHA-512 and size the feed states, its entries and expanded size within
+ * the ceilings, exactly the app, its `Info.plist` naming this version and
+ * the bundle id, its executable built for `chip`.
+ */
+export const checkArchiveForApps = (
+  version: string,
+  feed: UpdateFeed,
+  archive: MeasuredArchiveFacts,
+  chip: MacChip,
+) => {
+  checkFeedOfVersion(feed, version, "The feed to publish");
+  const announcement = readAnnouncement(feed);
+  if (announcement === undefined || !isAcceptable(announcement, lowestVersion)) {
+    throw new ReleaseRefused(
+      `Installed apps would refuse the feed of version ${version} (rules 1 and 2 of src/main/updates/updateRules.ts), so it is not published.`,
+    );
+  }
+  const app = { appName: installedAppName, appId, startableChips: [chip] };
+  if (!isArchiveToHandOver(announcement, archive, app)) {
+    throw new ReleaseRefused(
+      `Every installed app on ${chip} would refuse ${archive.fileName} from the feed of version ${version} (rules 3 and 5 of src/main/updates/updateRules.ts: its SHA-512 or size, its entries, its Info.plist or its executable's chip), so nothing is published.`,
     );
   }
 };
@@ -375,7 +420,8 @@ export interface Upload {
   readonly publicUrl: string;
 }
 
-const uploadOf = ({ name, kind }: MacFile, file: string): Upload => ({
+/** The upload of the catalogue's file `name`, of kind `kind`, from `file`. */
+export const uploadOf = ({ name, kind }: MacFile, file: string): Upload => ({
   key: macBucketKeyOf(name),
   file,
   contentType: macFileKinds[kind].contentType,
@@ -411,225 +457,6 @@ export const outgoingFeedCopyUpload = (live: UpdateFeed, liveFile: string): Uplo
 export const feedCopyKeyOf = (version: string) => {
   checkReleaseVersion(version, "The version to go back to");
   return macBucketKeyOf(macReleaseFiles.feedCopy(version));
-};
-
-/**
- * Refuses a withdrawal to version `version`, whose copy of the feed the
- * bucket holds as `copy` (when one exists: the header of
- * `release-upload.sh`), unless the copy is exactly that version's feed,
- * the version is lower than the one the public feed names now
- * (`current`), and `bucket` holds no withdrawal marker for it: a
- * withdrawal goes back, and only to a version that was never marked. The
- * withdrawal then checks that the public address serves each archive the
- * copy names ({@link checkServedAsListed}) before it writes the markers
- * ({@link withdrawalMarkers}) and puts the copy back.
- */
-export const checkWithdrawal = (
-  version: string,
-  copy: UpdateFeed,
-  current: UpdateFeed,
-  bucket: BucketVersions,
-) => {
-  checkFeedOfVersion(copy, version, `The bucket's ${macReleaseFiles.feedCopy(version)}`);
-  if (!semver.lt(version, current.version)) {
-    throw new ReleaseRefused(
-      `Version ${version} is not lower than ${current.version}, the version the public feed names now: a withdrawal goes back to an earlier version.`,
-    );
-  }
-  if (bucket.withdrawn.has(version)) {
-    throw new ReleaseRefused(
-      `Version ${version} was withdrawn, or skipped over by a withdrawal or a release, before (the bucket holds ${macBucketKeyOf(macReleaseFiles.withdrawnMarker(version))}), so it is never offered again. Go back to a version that was live and never withdrawn, or release a fix.`,
-    );
-  }
-};
-
-/**
- * The withdrawal markers (`macReleaseFiles.withdrawnMarker`), each to be
- * written from `markerFile` only if absent, of every version of
- * `candidates` that `marks` accepts and the bucket holds no marker for,
- * lowest first.
- */
-const markerUploads = (
-  candidates: Iterable<string>,
-  marks: (version: string) => boolean,
-  bucket: BucketVersions,
-  markerFile: string,
-): ReadonlyArray<Upload> =>
-  [...new Set(candidates)]
-    .filter((candidate) => marks(candidate) && !bucket.withdrawn.has(candidate))
-    .toSorted(semver.compare)
-    .map((candidate) =>
-      uploadOf(
-        { name: macReleaseFiles.withdrawnMarker(candidate), kind: "withdrawnMarker" },
-        markerFile,
-      ),
-    );
-
-/**
- * The markers a withdrawal from `current` back to version `version` writes
- * before it replaces the feed: one for every version above `version` up to
- * the live one that the bucket holds, the live version always included.
- * Each of them may have a copy of its feed, or get one (a release that
- * replaced it, or a run that stopped after saving the live feed's copy),
- * so without its marker a later withdrawal could offer it again
- * ({@link checkWithdrawal}).
- */
-export const withdrawalMarkers = (
-  version: string,
-  current: UpdateFeed,
-  bucket: BucketVersions,
-  markerFile: string,
-): ReadonlyArray<Upload> =>
-  markerUploads(
-    [...bucket.held, current.version],
-    (candidate) => semver.gt(candidate, version) && semver.lte(candidate, current.version),
-    bucket,
-    markerFile,
-  );
-
-/**
- * The markers the release of version `version` writes before it replaces
- * `live`, the feed installed apps are served now (`undefined` when none
- * is): one for every version the bucket holds above the live one and
- * below `version`. Such a version's files were uploaded by a release run
- * that stopped before replacing the feed, so it never went live: the feed
- * moves forward only to a release, and back only by a withdrawal, which
- * marks every version above the one it goes back to. Without its marker,
- * someone who can write the feed could announce it to every Mac still on
- * an older version.
- *
- * With no feed published, it marks nothing. A missing feed need not mean
- * a first release: an operator may have removed the feed to pause
- * updates, and marking every held version then would leave no version a
- * withdrawal could go back to. Nothing is lost by leaving them: the
- * release is higher than every version the bucket holds
- * ({@link checkHigherThanBucket}), and an app takes only a version higher
- * than its own, so no app that runs this release or a later one can ever
- * be offered them. A version whose release a maintainer stopped on
- * purpose is marked at once instead ({@link markerOfOneVersion}); with no
- * feed published, that is the only way it is marked.
- */
-export const leaptOverMarkers = (
-  version: string,
-  live: UpdateFeed | undefined,
-  bucket: BucketVersions,
-  markerFile: string,
-): ReadonlyArray<Upload> =>
-  live === undefined
-    ? []
-    : markerUploads(
-        bucket.held,
-        (candidate) => semver.gt(candidate, live.version) && semver.lt(candidate, version),
-        bucket,
-        markerFile,
-      );
-
-/**
- * The marker that withdraws version `version` on its own, without
- * touching the feed: for a release a maintainer stopped on purpose after
- * its files were uploaded, which would otherwise wait unmarked until a
- * later release leaps over it ({@link leaptOverMarkers}), and for an
- * emergency, a version the feed names that must stop at once (someone
- * with the upload token announced a stopped build). It never reads the
- * feed, which that same token can rewrite: installed apps ask for the
- * marker before every download and at Restart, so they refuse the version
- * whatever the feed says. Refuses a version the bucket holds no file of.
- * Empty when the version is marked already.
- */
-export const markerOfOneVersion = (
-  version: string,
-  bucket: BucketVersions,
-  markerFile: string,
-): ReadonlyArray<Upload> => {
-  checkReleaseVersion(version, "The version to mark");
-  if (!bucket.held.has(version)) {
-    throw new ReleaseRefused(
-      `The releases bucket holds no file of version ${version}, so there is nothing to mark.`,
-    );
-  }
-  return markerUploads([version], () => true, bucket, markerFile);
-};
-
-/**
- * What to tell the person who marked version `version` when `live`, the
- * feed the public address serves (`undefined` when none is), names it:
- * installed apps refuse it once it is marked, but the feed keeps naming
- * it until a go-back or a new release repairs it. `undefined` when the feed names
- * another version or none.
- */
-export const markedLiveNotice = (
-  version: string,
-  live: UpdateFeed | undefined,
-): string | undefined =>
-  live?.version === version
-    ? `The public feed names version ${version}. Once its marker is written, installed apps refuse it, but nobody is offered any update until the feed is repaired: go back to an earlier version with the go-back action, or release a fix.`
-    : undefined;
-
-/**
- * Refuses unless `served`, what `url` served, is the file `listed` names:
- * its SHA-512 and size. A feed must never send installed apps to an
- * archive they would reject or cannot download.
- */
-export const checkServedAsListed = (listed: FeedFile, served: FileDigest, url: string) => {
-  if (served.sha512 !== listed.sha512 || served.size !== listed.size) {
-    throw new ReleaseRefused(
-      `${url} does not serve the file the feed names (its SHA-512 or size differs), so the feed is not put back.`,
-    );
-  }
-};
-
-/**
- * The headers of the last response in `text`, as `curl --dump-header`
- * writes them (one block per response, a status line first), names in
- * lower case, each with every value it was given.
- */
-export const lastResponseHeadersOf = (text: string): ReadonlyMap<string, ReadonlyArray<string>> => {
-  const blocks = text.split(/\r?\n\r?\n/).filter((block) => block.trim() !== "");
-  const headers = new Map<string, Array<string>>();
-  for (const line of (blocks.at(-1) ?? "").split(/\r?\n/).slice(1)) {
-    const colon = line.indexOf(":");
-    if (colon <= 0) continue;
-    const name = line.slice(0, colon).trim().toLowerCase();
-    headers.set(name, [...(headers.get(name) ?? []), line.slice(colon + 1).trim()]);
-  }
-  return headers;
-};
-
-/**
- * The kinds of file every installed app cancels unless the response
- * declares its length and arrives unencoded (rule 2, `responseLimit` in
- * `src/main/updates/updateRules.ts`). A marker is asked for with `HEAD`,
- * which brings no body.
- */
-const framedKinds: ReadonlySet<MacFileKind> = new Set(["feed", "updateArchive"]);
-
-/**
- * Refuses unless the public address `url` answered, with `headers` (what
- * {@link lastResponseHeadersOf} read from a `GET` sending the
- * `accept-encoding` Chromium sends), as installed apps accept a feed or an
- * update archive: no `content-encoding` but `identity`, and one
- * `content-length` equal to `size`, the file's size. Every installed app
- * would cancel any other answer and never update. Any other file passes.
- */
-export const checkServedFraming = (
-  url: string,
-  headers: ReadonlyMap<string, ReadonlyArray<string>>,
-  size: number,
-) => {
-  const kind = macFileOf(url.slice(url.lastIndexOf("/") + 1))?.kind;
-  if (kind === undefined || !framedKinds.has(kind)) return;
-  const encodings = headers.get("content-encoding") ?? [];
-  if (encodings.some((value) => value.toLowerCase() !== "identity")) {
-    throw new ReleaseRefused(
-      `${url} arrives with content-encoding ${encodings.join(", ")}: every installed app cancels a compressed answer and would never update.`,
-    );
-  }
-  const lengths = headers.get("content-length") ?? [];
-  if (lengths.length !== 1 || lengths[0] !== String(size)) {
-    throw new ReleaseRefused(
-      `${url} arrives with content-length ${lengths.join(", ") || "missing"}, not its size, ${size}: every installed app cancels an answer without its exact length and would never update.`,
-    );
-  }
 };
 
 /** Uploads as lines of tab-separated fields, for the shell scripts that run them. */

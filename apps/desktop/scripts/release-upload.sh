@@ -26,7 +26,7 @@
 #    went live, and once this release is out it must never be installed
 #    (what a marker is: `macReleaseFiles.withdrawnMarker` in
 #    packages/shared/src/desktopDownloads.ts; the rule: `leaptOverMarkers`
-#    in release-rules.ts); with no feed published it marks nothing, since
+#    in release-markers.ts); with no feed published it marks nothing, since
 #    a missing feed may be a pause, not a first release, and every version
 #    the bucket holds is below this one, so no app that runs this release
 #    or a later one is ever offered one of them;
@@ -66,7 +66,7 @@ scripts="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=release-r2.sh
 . "$scripts/release-r2.sh"
 
-work="$(mktemp -d)"
+work="$r2_temp"
 listing="$work/versioned-keys.json"
 outgoing_feed="$work/outgoing-feed.yml"
 marker="$work/marker.txt"

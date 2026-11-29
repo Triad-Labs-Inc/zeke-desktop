@@ -45,7 +45,7 @@ import {
  * and never stage another this run: a later install would install that
  * earlier update, not the one just confirmed. So only one install is ever
  * attempted per run. Updating also stops when an archive that changed after
- * its check cannot be deleted (see `install`). A staged update still
+ * its check cannot be deleted (see `dropChangedArchive`). A staged update still
  * installs when Zeke quits
  * (Squirrel.Mac's ShipIt waits for the app to end); it is the one the feed
  * announced moments before the attempt and Squirrel.Mac's own checks
@@ -399,12 +399,38 @@ const makeUpdates = Effect.gen(function* () {
         Effect.andThen(followFeed(found, notice)),
       );
 
-  /** A check from `idle`. `answer` is settled as soon as it is known, before any download. */
-  const runCheck = (answer: Deferred.Deferred<CheckAnswer>) =>
+  /**
+   * A check, in `checking` with `answer`. `answer` is settled as soon as it
+   * is known, before any download. `notice` shows until the check ends.
+   */
+  const runCheck = (answer: Deferred.Deferred<CheckAnswer>, notice: string | null = null) =>
     Effect.gen(function* () {
       const found = yield* askFeed;
       yield* Deferred.succeed(answer, answerFor(found, updater.runningVersion));
-      return yield* followFeed(found, null);
+      return yield* followFeed(found, notice);
+    });
+
+  /**
+   * Lets go of an update in hand whose file changed after it was checked
+   * (rule 5); Squirrel.Mac was handed nothing. Updating then starts again
+   * from the feed, asked afresh (rule 6), as a check does. A file that
+   * cannot be deleted stops updating for this run: electron-updater hands a
+   * file it downloaded this run straight back while it exists, without
+   * reading it, so no download could replace it until Zeke starts again
+   * (and then it checks the file's SHA-512 before reusing it).
+   */
+  const dropChangedArchive = (inHand: InHand, notRestarted: Deferred.Deferred<string>) =>
+    Effect.gen(function* () {
+      const deleted = yield* updater.discard(inHand.file);
+      yield* Effect.logWarning("The update in hand changed after it was checked.");
+      if (!deleted) {
+        yield* setProgress({ status: "stopped" }, notices.installFailed);
+        return yield* Deferred.succeed(notRestarted, notices.installFailed);
+      }
+      const answer = yield* Deferred.make<CheckAnswer>();
+      yield* setProgress({ status: "checking", answer }, notices.changed);
+      yield* Deferred.succeed(notRestarted, notices.changed);
+      return yield* runCheck(answer, notices.changed);
     });
 
   /** Check for Updates… while an update is ready: is it still the one to install? */
@@ -440,30 +466,12 @@ const makeUpdates = Effect.gen(function* () {
   const install = (inHand: InHand, notRestarted: Deferred.Deferred<string>) =>
     Effect.gen(function* () {
       if (!(yield* isUnchanged(inHand))) {
-        // Squirrel.Mac was handed nothing. A file that could not be deleted
-        // stops updating for this run: electron-updater hands a file it
-        // downloaded this run straight back while it exists, without reading
-        // it, so no download could replace it until Zeke starts again (and
-        // then it checks the file's SHA-512 before reusing it).
-        const deleted = yield* updater.discard(inHand.file);
-        yield* Effect.logWarning("The update in hand changed after it was checked.");
-        if (!deleted) {
-          yield* setProgress({ status: "stopped" }, notices.installFailed);
-          return yield* Deferred.succeed(notRestarted, notices.installFailed);
-        }
-        // Updating starts again from the feed, asked afresh (rule 6) before
-        // anything is downloaded.
-        yield* Deferred.succeed(notRestarted, notices.changed);
-        return yield* followFeed(yield* askFeed, notices.changed);
+        return yield* dropChangedArchive(inHand, notRestarted);
       }
       const found = yield* reconfirm(inHand);
       switch (found.kind) {
         case "confirmed": {
-          // The feed and the marker were the last things asked. A withdrawal
-          // that lands after the marker answered and before Squirrel.Mac
-          // installs (a moment) is not seen by this install; the next start
-          // checks only for later versions. What rule 5 cannot close is at
-          // the top of `updateRules.ts`. A failure, however late, returns here.
+          // A failure, however late, returns here (see the top of this file).
           yield* Effect.exit(updater.install);
           yield* Effect.logWarning("Installing an update failed.");
           yield* updater.discard(inHand.file);
@@ -484,8 +492,9 @@ const makeUpdates = Effect.gen(function* () {
     });
 
   /**
-   * After a flow died: deletes the archive the state holds, if any, and
-   * goes back to `idle`; or, from `restarting`, to `stopped`: nothing tells
+   * After a flow died: deletes the archive the state holds, if any, tells
+   * whoever waits on the state's check answer that it failed, and goes back
+   * to `idle`; or, from `restarting`, to `stopped`: nothing tells
    * whether it died before the hand-over to Squirrel.Mac (while reading the
    * archive through, say) or after it, so it stops for the run.
    * A flow is never in `stopped` when it dies: entering it is its last step,
@@ -495,6 +504,9 @@ const makeUpdates = Effect.gen(function* () {
     const { progress } = yield* Ref.get(state);
     if ("file" in progress) {
       yield* updater.discard(progress.file);
+    }
+    if ("answer" in progress) {
+      yield* failed(progress.answer);
     }
     return yield* progress.status === "restarting"
       ? setProgress({ status: "stopped" }, notices.installFailed)

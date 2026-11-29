@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Deferred, Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { notices } from "../src/main/updates/Updates.ts";
 import {
   archiveOf,
@@ -193,6 +193,38 @@ describe("Restart to update", () => {
         });
       }),
     ),
+  );
+
+  it.effect(
+    "shows a check, not a restart, while the feed is asked again after a changed file",
+    () =>
+      run((updates, fake) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          fake.digest = Effect.succeed({ ...digestOf("0.2.0"), sha512: "other" });
+          const answered = Deferred.makeUnsafe<void>();
+          fake.check = Deferred.await(answered).pipe(Effect.as(undefined));
+          yield* updates.installUpdate;
+          yield* settle;
+          assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+          assert.deepStrictEqual(yield* updates.view, {
+            _tag: "UpdatesView",
+            status: "checking",
+            runningVersion,
+            newVersion: null,
+            notice: notices.changed,
+          });
+          // A check from the menu meanwhile waits for that check's answer.
+          const menu = yield* Effect.forkChild(updates.checkFromMenu);
+          yield* settle;
+          assert.deepStrictEqual(fake.answers, []);
+          yield* Deferred.succeed(answered, undefined);
+          yield* Fiber.join(menu);
+          assert.deepStrictEqual(fake.answers, [{ kind: "up-to-date", runningVersion }]);
+          assert.strictEqual((yield* updates.view).status, "idle");
+          assert.strictEqual(fake.installs, 0);
+        }),
+      ),
   );
 
   // electron-updater hands a file it downloaded this run back while it exists, unread.

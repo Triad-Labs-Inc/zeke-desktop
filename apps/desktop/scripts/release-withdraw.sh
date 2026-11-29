@@ -10,9 +10,12 @@
 #
 # 1. lists the bucket's keys of every version's files, markers included;
 # 2. refuses unless the copy is exactly that version's feed, the version is
-#    lower than the one published now, the bucket holds no marker for it,
-#    and the public address serves every update archive the copy names
-#    with the SHA-512 and size the copy states;
+#    lower than the one published now, and the bucket holds no marker for
+#    it; then fetches every update archive the copy names as installed
+#    apps' client asks for it (`fetch_public` in release-r2.sh, as a
+#    release checks its own), and refuses unless each arrives with the
+#    SHA-512 and size the copy states, unencoded, with one content-length
+#    equal to its size: every installed app would cancel any other answer;
 # 3. writes a marker, only if absent, for every version above it up to the
 #    live one that has a file in the bucket: the version withdrawn and
 #    every version skipped over; then checks that the public address
@@ -63,7 +66,7 @@ case "$action" in
     ;;
 esac
 
-work="$(mktemp -d)"
+work="$r2_temp"
 listing="$work/versioned-keys.json"
 marker="$work/marker.txt"
 
@@ -76,7 +79,13 @@ case "$action" in
     IFS=$'\t' read -r copy_key feed_url <<<"$sources"
     get_object "$copy_key" "$copy"
     curl --fail --silent --show-error --max-time 30 --output "$current" "$feed_url"
-    markers="$(node "$scripts/release-feed.ts" withdrawal "$version" "$copy" "$current" "$listing" "$marker")"
+    downloads="$(node "$scripts/release-feed.ts" withdrawal-downloads "$version" "$copy" "$current" "$listing" "$work")"
+    # Read on descriptor 3, so no command in the loop can consume the list.
+    while IFS=$'\t' read -r url body headers <&3; do
+      echo "Fetching $url as installed apps do"
+      fetch_public "$url" "$body" "$headers"
+    done 3<<<"$downloads"
+    markers="$(node "$scripts/release-feed.ts" withdrawal "$version" "$copy" "$current" "$listing" "$marker" "$work")"
     feed_upload="$(node "$scripts/release-feed.ts" feed-upload "$version" "$copy")"
     write_markers "$markers"
     replace_feed "$feed_upload"

@@ -151,7 +151,9 @@ A pnpm workspace run by Turborepo.
   the desktop app", "The local cache in the desktop app" and "Updates and
   releases" below. `scripts/` holds the Electron check, the
   cache benchmark, the packaged app's checks (see Commands) and the
-  release scripts (`release-*`, with their rules in `release-rules.ts`),
+  release scripts (`release-*`, with their rules in `release-rules.ts`,
+  `release-markers.ts` for withdrawal markers and `release-served.ts`
+  for what the server must serve),
   which `.github/workflows/release.yml` and `withdraw-release.yml` run.
   `electron-builder.ts` packages the macOS app, with `build/` (its icon
   and entitlements); see `docs/operations/packaged-app.md`.

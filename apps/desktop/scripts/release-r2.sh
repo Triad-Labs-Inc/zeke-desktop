@@ -73,20 +73,35 @@ list_keys() {
     --query 'Contents[].Key' --output json >"$file"
 }
 
+# A folder for what the functions below fetch, deleted when the script
+# ends, however it ends.
+r2_temp="$(mktemp -d)"
+trap 'rm -rf "$r2_temp"' EXIT
+
+# Fetches the public address `url` as installed apps' client asks for it,
+# with the accept-encoding Chromium sends, saving the decoded body
+# (`--compressed`) to `body` and the raw response headers to `headers`, for
+# `release-feed.ts served-framing` and `withdrawal` to judge.
+fetch_public() {
+  local url="$1" body="$2" headers="$3"
+  curl --fail --silent --show-error --max-time 900 --compressed \
+    -H 'accept-encoding: gzip, deflate, br' --dump-header "$headers" --output "$body" "$url"
+}
+
 # Fails unless the public address serves exactly the local file, and, for
 # the feed or an update archive, serves it as every installed app accepts
-# it (`release-feed.ts served-framing`): asked with the accept-encoding
-# Chromium sends, it must arrive unencoded with its exact content-length,
-# or every installed app would cancel it and never update. curl decodes
-# the body (`--compressed`) and saves the raw headers.
+# it (`release-feed.ts served-framing`): it must arrive unencoded with its
+# exact content-length, or every installed app would cancel it and never
+# update.
 check_public_copy() {
   local url="$1" file="$2"
-  local expected actual headers
-  headers="$(mktemp)"
-  expected="$(sha256_of "$file")"
-  actual="$(curl --fail --silent --show-error --max-time 900 --compressed \
-    -H 'accept-encoding: gzip, deflate, br' --dump-header "$headers" "$url" | sha256_of)"
+  local body="$r2_temp/served" headers="$r2_temp/served.headers"
+  local expected actual
+  fetch_public "$url" "$body" "$headers"
   node "$scripts/release-feed.ts" served-framing "$url" "$file" "$headers"
+  expected="$(sha256_of "$file")"
+  actual="$(sha256_of "$body")"
+  rm -f "$body" "$headers"
   if [ "$actual" != "$expected" ]; then
     echo "::error::$url does not serve the uploaded $file (SHA-256 $actual, expected $expected)."
     exit 1
@@ -119,8 +134,7 @@ save_outgoing_feed() {
   local key file content_type public_url
   IFS=$'\t' read -r key file content_type public_url <<<"$1"
   if ! put_object new "$key" "$file" "$content_type"; then
-    local existing
-    existing="$(mktemp)"
+    local existing="$r2_temp/existing-copy"
     get_object "$key" "$existing"
     if [ "$(sha256_of "$existing")" != "$(sha256_of "$file")" ]; then
       echo "::error::$key could not be written, and the bucket's copy is not the live feed, so the feed is not replaced."

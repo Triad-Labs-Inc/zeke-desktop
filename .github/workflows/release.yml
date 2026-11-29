@@ -14,7 +14,9 @@
 # Developer ID certificate, notarised and stapled; checks every signature,
 # notarisation ticket and the app inside each update archive, and
 # notarises the DMGs (scripts/release-verify.sh); starts the arm64 app;
-# and uploads (scripts/release-upload.sh, whose header gives the order and
+# writes the feed it publishes and judges each update archive against it
+# with the installed app's own rules (`release-feed.ts archives`); and
+# uploads (scripts/release-upload.sh, whose header gives the order and
 # why), marking withdrawn any version it leaps over that never went live.
 # A run that fails before the feed is replaced changes nothing for
 # installed apps. If it uploaded none of the version's files, the same tag
@@ -163,6 +165,14 @@ jobs:
           node apps/desktop/scripts/release-feed.ts write
           apps/desktop/dist/latest-mac.yml apps/desktop/dist "${RELEASE_VERSION}"
           "${RUNNER_TEMP}/latest-mac.yml"
+
+      # The same code every installed app runs just before installing
+      # (src/main/updates/updateRules.ts) must accept each archive from
+      # this feed on its chip, before anything is uploaded.
+      - name: Judge the update archives as installed apps will
+        run: >-
+          node apps/desktop/scripts/release-feed.ts archives "${RELEASE_VERSION}"
+          "${RUNNER_TEMP}/latest-mac.yml" apps/desktop/dist
 
       - name: Upload, then replace the feed installed apps read
         env:

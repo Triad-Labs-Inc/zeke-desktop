@@ -79,17 +79,12 @@ check_app() {
 }
 
 # The app inside an update archive, unpacked as Squirrel.Mac unpacks it.
-# First its listing: macOS `unzip -Z` prints a control character in a name
-# as `^` and a letter, and DEL or a C1 control as `?`, so installed apps
-# refuse an archive with a `^`, a `?` or a backslash in any entry name, and
-# this refuses to publish one.
+# Whether installed apps accept the archive itself is judged by their own
+# code, against the feed, in a later step of the release workflow
+# (`release-feed.ts archives`), still before anything is uploaded.
 check_update_archive() {
   local archive="$1"
-  local folder names
-  names="$(/usr/bin/unzip -Z1 "$archive")" || fail "could not list the entries of $archive"
-  case "$names" in
-    *'^'* | *'?'* | *'\'*) fail "$archive has an entry name with ^, ? or a backslash: every installed app would refuse this archive" ;;
-  esac
+  local folder
   folder="$(mktemp -d)"
   echo "Unpacking $archive"
   ditto -x -k "$archive" "$folder"

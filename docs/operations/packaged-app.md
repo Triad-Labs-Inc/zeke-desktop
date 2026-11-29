@@ -238,7 +238,9 @@ A development run and a local build never do.
 - **Nothing restarts by itself.** A newer version is downloaded and
   checked in the background; then **Update ready** appears at the foot of
   the sidebar with **Restart to update**, for as long as the person
-  likes. Restarting asks the feed once more, and installs only if it still
+  likes. Restarting first reads the downloaded archive through again,
+  then asks the feed and the withdrawal marker once more, and hands it to
+  Squirrel.Mac only if the archive is unchanged and the feed still
   announces that version and file; otherwise the card, or the dialog when
   the restart was chosen from the menu, says why. If installing fails,
   Zeke says so and updates nothing more until it is quit and opened again;
