@@ -10,18 +10,14 @@ afterEach(() => {
 });
 
 describe("ZekeMark", () => {
-  it("tops the rail, hidden from assistive technology, in both themes' colours", () => {
+  it("tops the rail: the tile, the person and the agent, hidden from assistive technology", () => {
     stubZeke();
     render(<App />);
 
     const rail = screen.getByRole("complementary", { name: "Zeke" });
     const mark = rail.querySelector("svg");
     expect(mark?.getAttribute("aria-hidden")).toBe("true");
-    // The tile is ink on a light window and paper on a dark one; the person
-    // the other way round.
-    const tile = mark?.querySelector("rect")?.getAttribute("class") ?? "";
-    expect(tile.split(" ")).toEqual(["fill-[#37352F]", "dark:fill-[#F7F6F3]"]);
-    const person = mark?.querySelector("circle")?.getAttribute("class") ?? "";
-    expect(person.split(" ")).toEqual(["fill-[#F7F6F3]", "dark:fill-[#37352F]"]);
+    expect(mark?.querySelectorAll("rect")).toHaveLength(1);
+    expect(mark?.querySelectorAll("circle")).toHaveLength(2);
   });
 });

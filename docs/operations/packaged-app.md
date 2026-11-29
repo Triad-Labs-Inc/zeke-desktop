@@ -133,7 +133,7 @@ Keychain Access does the same.
 The icon's source is `apps/desktop/build/icon.svg`: the logo on Apple's
 macOS grid, an 824 tile inset 100 from a 1024 canvas. To change the icon,
 edit that file. `dist` and `dist:dir` first run `scripts/make-icon.ts`,
-which draws it with `sips`, checks the drawing and packs it with
+which draws it with `sips`, checks its size and alpha channel and packs it with
 `iconutil` into `build/icon.icns`. That file is generated on every build
 and never committed. If generating it fails, the build stops, and the
 packaged app check fails for any bundle whose icon is not that file.
