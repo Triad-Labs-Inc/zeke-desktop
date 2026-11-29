@@ -42,3 +42,8 @@ export const settingsSectionOf = (id: SettingsSection): SettingsSectionEntry =>
  * section: Updates' release notes. The list keeps the section selected.
  */
 export type SettingsSubpage = "release-notes";
+
+/** The title of each section's own page, as its page and its button say it. */
+export const settingsSubpageLabels: Record<SettingsSubpage, string> = {
+  "release-notes": "Release notes",
+};

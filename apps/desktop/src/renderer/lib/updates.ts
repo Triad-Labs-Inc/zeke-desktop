@@ -81,3 +81,8 @@ export function problemTitleOf(problem: NonNullable<UpdatesViewEncoded["problem"
 
 /** What the person can do about a problem, whichever step failed. */
 export const problemAdvice = "Check your connection and try again.";
+
+/** The version downloaded and ready to install (or restarting into), or `null` for none. */
+export function readyVersionOf(view: UpdatesViewEncoded | undefined) {
+  return view?.status === "ready" || view?.status === "restarting" ? view.newVersion : null;
+}

@@ -177,8 +177,6 @@ export {
   decodePublishedReleaseNotes,
   PublishedRelease,
   PublishedReleaseNotes,
-  PublishedReleaseNotesJson,
-  PublishedReleases,
   publishedReleasesMax,
 } from "./PublishedReleaseNotes.ts";
 export {

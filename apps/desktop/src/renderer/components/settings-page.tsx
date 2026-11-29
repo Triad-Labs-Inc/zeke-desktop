@@ -1,12 +1,17 @@
 import type { ThemeChoice } from "@zeke/shared";
 import { ChevronLeftIcon, MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
-import { type SettingsSection, settingsSectionOf } from "../lib/settingsSections.ts";
+import {
+  type SettingsSection,
+  settingsSectionOf,
+  settingsSubpageLabels,
+} from "../lib/settingsSections.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { AppearanceController } from "../lib/useAppearance.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
+import { readyVersionOf } from "../lib/updates.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import { AccountsSettings } from "./accounts.tsx";
 import { Notice } from "./notice.tsx";
@@ -18,12 +23,13 @@ import { UpdatesSettings } from "./updates-settings.tsx";
 /**
  * The main column while Settings is open: the section's title and its
  * settings, 600 pixels wide at most, scrolling when taller than the
- * window. Its top 48 pixels move the window on macOS, as the other pages'
- * headers do. The title takes the focus when Settings opens, so a screen
- * reader announces the page; moving between sections leaves the focus in
- * the list. A section's own page (Updates' release notes) shows in the
- * section's place under a back row to it, and the title takes the focus
- * whenever one opens or closes, since the button that opened it is gone.
+ * window. Its top 48 pixels move the window on macOS, as the other
+ * pages' headers do. The title takes the focus when Settings opens, so a
+ * screen reader announces the page; moving between sections leaves the
+ * focus in the list. A section's own page (Updates' release notes) shows
+ * in the section's place under a back row to it ("Back to Updates"). Its
+ * title takes the focus when it opens, since the button that opened it
+ * is gone; going back gives the focus to that button.
  */
 export function SettingsPage({
   section,
@@ -46,17 +52,21 @@ export function SettingsPage({
   const title = useRef<HTMLHeadingElement>(null);
   const { label, description } = settingsSectionOf(section);
   const subpage = settings.subpage;
+  const releaseNotesButton = useRef<HTMLButtonElement>(null);
+  const previousSubpage = useRef(subpage);
 
-  // When Settings opens, and when a section's own page opens or closes:
-  // checked after every render, done once per page.
-  const focusedPage = useRef<string | undefined>(undefined);
+  // When Settings opens, and when a section's own page opens or closes.
   useEffect(() => {
-    const page = subpage ?? "section";
-    if (focusedPage.current !== page) {
-      focusedPage.current = page;
+    const closed = previousSubpage.current === "release-notes" && subpage === undefined;
+    previousSubpage.current = subpage;
+    if (!closed) {
       title.current?.focus();
+    } else if (document.activeElement === document.body) {
+      // The back row was used, and went away with the focus on it. A
+      // click in the section list keeps its focus there.
+      (releaseNotesButton.current ?? title.current)?.focus();
     }
-  });
+  }, [subpage]);
 
   return (
     <main aria-labelledby={titleId} className="flex min-w-0 flex-1 flex-col bg-background">
@@ -67,6 +77,7 @@ export function SettingsPage({
             {subpage === undefined ? null : (
               <button
                 type="button"
+                aria-label={`Back to ${label}`}
                 onClick={() => settings.showSubpage(undefined)}
                 className="mb-2 flex h-6 max-w-full items-center gap-1 self-start rounded-sm text-[13px]/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
@@ -80,7 +91,7 @@ export function SettingsPage({
               tabIndex={-1}
               className="font-display text-[26px]/8 font-bold outline-none"
             >
-              {subpage === "release-notes" ? "Release notes" : label}
+              {subpage === undefined ? label : settingsSubpageLabels[subpage]}
             </h1>
             {description === undefined || subpage !== undefined ? null : (
               <p className="text-muted-foreground">{description}</p>
@@ -95,11 +106,15 @@ export function SettingsPage({
               updates={updates}
               releaseNotes={releaseNotes}
               hasDrafts={messages.hasDrafts}
+              releaseNotesButton={releaseNotesButton}
               onOpenReleaseNotes={() => settings.showSubpage("release-notes")}
             />
           ) : null}
           {section === "updates" && subpage === "release-notes" ? (
-            <ReleaseNotesList releaseNotes={releaseNotes} />
+            <ReleaseNotesList
+              releaseNotes={releaseNotes}
+              readyVersion={readyVersionOf(updates.view)}
+            />
           ) : null}
         </div>
       </div>

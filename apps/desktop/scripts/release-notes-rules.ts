@@ -83,13 +83,18 @@ export const checkNotesFor = (version: string, notes: ReadonlyMap<string, Releas
 export const dayOfCommitTime = (epochSeconds: number) =>
   new Date(epochSeconds * 1000).toISOString().slice(0, 10);
 
+/** The size of the published notes' text, in bytes. */
+const publishedSize = (published: PublishedReleaseNotes) =>
+  new TextEncoder().encode(publishedNotesText(published)).length;
+
 /**
  * The published notes of a release of `version`: the notes of every
- * version up to it, newest first, at most {@link publishedReleasesMax}
- * (the oldest are left out), each with the day `dayOf` gives it (`null`
- * when its tag is not found). Refuses a version without notes, and a
- * result the Schema or the size limit would refuse: every reader refuses
- * such a file.
+ * version up to it, newest first, each with the day `dayOf` gives it
+ * (`null` when its tag is not found). The oldest are left out until at
+ * most {@link publishedReleasesMax} remain and the text fits within
+ * `macReleaseNotesMaxBytes`, which every reader holds to; one release
+ * always fits. Refuses a version without notes, and a result the Schema
+ * would refuse.
  */
 export const publishedNotesOf = (
   version: string,
@@ -97,7 +102,7 @@ export const publishedNotesOf = (
   dayOf: (version: string) => string | null,
 ): PublishedReleaseNotes => {
   checkNotesFor(version, notes);
-  const releases: ReadonlyArray<PublishedRelease> = [...notes.entries()]
+  let releases: ReadonlyArray<PublishedRelease> = [...notes.entries()]
     .filter(([candidate]) => compareReleaseVersions(candidate, version) <= 0)
     .toSorted(([a], [b]) => compareReleaseVersions(b, a))
     .slice(0, publishedReleasesMax)
@@ -108,15 +113,13 @@ export const publishedNotesOf = (
       changes,
       fixed,
     }));
+  while (releases.length > 1 && publishedSize({ version: 1, releases }) > macReleaseNotesMaxBytes) {
+    releases = releases.slice(0, -1);
+  }
   const published = { version: 1 as const, releases };
   if (Option.isNone(Schema.decodeOption(PublishedReleaseNotes)(published))) {
     throw new ReleaseRefused(
       `The release notes up to ${version} would not read as ${macReleaseNotesFile}.`,
-    );
-  }
-  if (new TextEncoder().encode(publishedNotesText(published)).length > macReleaseNotesMaxBytes) {
-    throw new ReleaseRefused(
-      `The release notes up to ${version} are larger than ${macReleaseNotesMaxBytes} bytes, more than any reader takes.`,
     );
   }
   return published;

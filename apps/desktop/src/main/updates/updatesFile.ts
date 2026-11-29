@@ -9,12 +9,18 @@ import type { SelectionFile } from "../workspaces/SelectionFile.ts";
  *
  * - `automaticDownloads`: whether a version found is downloaded at once
  *   ("Download updates automatically"), on by default (`Updates.ts`);
- * - `announcedVersion`, optional: the newest version whose "Updated to"
- *   card the person has seen or was spared (`ReleaseNotes.ts`). Files
+ * - `lastWelcomedVersion`, optional: the newest version whose "Updated
+ *   to" card the person has seen or was spared (`ReleaseNotes.ts`). Files
  *   written before it existed have no such field and read as before.
  *
  * Both are written together, whole, by `UpdatesSettings`, one change at a
  * time, so a change of one never loses the other.
+ *
+ * A file that is there but cannot be read or decoded (a disk error, no
+ * permission, a newer app's layout) is never overwritten with the
+ * defaults on Zeke's own initiative: the version welcomed is not written
+ * for the rest of the run. Only the person turning automatic downloads
+ * on or off writes it, since they asked.
  */
 
 /** The file that remembers the settings; tests use an in-memory one. */
@@ -27,7 +33,7 @@ const UpdatesFileContents = Schema.fromJsonString(
   Schema.Struct({
     version: Schema.Literal(1),
     automaticDownloads: Schema.Boolean,
-    announcedVersion: Schema.optionalKey(Schema.String),
+    lastWelcomedVersion: Schema.optionalKey(Schema.String),
   }),
 );
 
@@ -37,22 +43,25 @@ const decodeContents = Schema.decodeUnknownOption(UpdatesFileContents);
 export interface UpdatesSettingsContents {
   readonly automaticDownloads: boolean;
   /** A release version, or `undefined` when none is remembered. */
-  readonly announcedVersion: string | undefined;
+  readonly lastWelcomedVersion: string | undefined;
 }
 
 /** What the file held when this run started. */
 export interface UpdatesSettingsAtStart extends UpdatesSettingsContents {
-  /**
-   * Whether a file was there: one Zeke could not read or did not
-   * understand counts, since an earlier run wrote something.
-   */
+  /** Whether a file was there, readable or not: an earlier run wrote it. */
   readonly fileExisted: boolean;
+  /**
+   * Whether the file was there but could not be read or decoded: the
+   * values above are then the defaults, not what it holds.
+   */
+  readonly unreadable: boolean;
 }
 
 /**
  * Reads the file once. A missing, unreadable or unknown file means the
- * defaults (automatic downloads on, no version announced); it never fails
- * the app. An `announcedVersion` that is not a release version is ignored.
+ * defaults (automatic downloads on, no version welcomed); it never fails
+ * the app. A `lastWelcomedVersion` that is not a release version is
+ * ignored.
  */
 const readAtStart = (file: UpdatesFile["Service"]) =>
   Effect.gen(function* () {
@@ -66,8 +75,9 @@ const readAtStart = (file: UpdatesFile["Service"]) =>
     );
     const defaults: UpdatesSettingsAtStart = {
       automaticDownloads: true,
-      announcedVersion: undefined,
+      lastWelcomedVersion: undefined,
       fileExisted: text.failed || text.read !== undefined,
+      unreadable: text.failed,
     };
     if (text.read === undefined) {
       return defaults;
@@ -75,25 +85,25 @@ const readAtStart = (file: UpdatesFile["Service"]) =>
     const contents = decodeContents(text.read);
     if (Option.isNone(contents)) {
       yield* Effect.logWarning("The remembered update setting was unreadable; it is ignored.");
-      return defaults;
+      return { ...defaults, unreadable: true };
     }
-    const { automaticDownloads, announcedVersion } = contents.value;
+    const { automaticDownloads, lastWelcomedVersion } = contents.value;
     return {
       ...defaults,
       automaticDownloads,
-      announcedVersion:
-        announcedVersion !== undefined && isReleaseVersion(announcedVersion)
-          ? announcedVersion
+      lastWelcomedVersion:
+        lastWelcomedVersion !== undefined && isReleaseVersion(lastWelcomedVersion)
+          ? lastWelcomedVersion
           : undefined,
     };
   });
 
-/** The file's text for `contents`; without a version announced, the field is left out. */
-const textOf = ({ automaticDownloads, announcedVersion }: UpdatesSettingsContents) =>
+/** The file's text for `contents`; without a version welcomed, the field is left out. */
+const textOf = ({ automaticDownloads, lastWelcomedVersion }: UpdatesSettingsContents) =>
   JSON.stringify(
-    announcedVersion === undefined
+    lastWelcomedVersion === undefined
       ? { version: 1, automaticDownloads }
-      : { version: 1, automaticDownloads, announcedVersion },
+      : { version: 1, automaticDownloads, lastWelcomedVersion },
   );
 
 const makeUpdatesSettings = Effect.gen(function* () {
@@ -101,7 +111,7 @@ const makeUpdatesSettings = Effect.gen(function* () {
   const atStart = yield* readAtStart(file);
   const current = yield* Ref.make<UpdatesSettingsContents>({
     automaticDownloads: atStart.automaticDownloads,
-    announcedVersion: atStart.announcedVersion,
+    lastWelcomedVersion: atStart.lastWelcomedVersion,
   });
   // One change at a time, so the file always ends with the last one.
   const writeLock = yield* Semaphore.make(1);
@@ -118,8 +128,11 @@ const makeUpdatesSettings = Effect.gen(function* () {
   return UpdatesSettings.of({
     atStart,
     setAutomaticDownloads: (on) => change((contents) => ({ ...contents, automaticDownloads: on })),
-    setAnnouncedVersion: (version) =>
-      change((contents) => ({ ...contents, announcedVersion: version })),
+    // Never over a file this run could not read (see the top of this file).
+    setLastWelcomedVersion: (version) =>
+      atStart.unreadable
+        ? Effect.void
+        : change((contents) => ({ ...contents, lastWelcomedVersion: version })),
   });
 });
 
@@ -131,8 +144,11 @@ export class UpdatesSettings extends Context.Service<
     readonly atStart: UpdatesSettingsAtStart;
     /** Turns automatic downloads on or off, and remembers it. */
     setAutomaticDownloads(on: boolean): Effect.Effect<void>;
-    /** Remembers `version` as the newest version announced. */
-    setAnnouncedVersion(version: string): Effect.Effect<void>;
+    /**
+     * Remembers `version` as the newest version welcomed; does nothing
+     * when the file was there but could not be read.
+     */
+    setLastWelcomedVersion(version: string): Effect.Effect<void>;
   }
 >()("@zeke/desktop/UpdatesSettings") {
   static readonly layer = Layer.effect(UpdatesSettings, makeUpdatesSettings);

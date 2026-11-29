@@ -17,6 +17,7 @@ import {
 } from "../src/main/updates/ReleaseNotes.ts";
 import { makeReleaseNotesIpcHandlers } from "../src/main/updates/releaseNotesIpc.ts";
 import { UpdatesFile, UpdatesSettings } from "../src/main/updates/updatesFile.ts";
+import { SelectionFileFailed } from "../src/main/workspaces/SelectionFile.ts";
 import { settle, startView } from "./updatesFakes.ts";
 
 const releaseOf = (version: string, date: string | null = null): PublishedRelease => ({
@@ -42,6 +43,8 @@ const publishedText = JSON.stringify({
 
 interface Fake {
   settingsFile: string | undefined;
+  /** Whether reading `updates.json` fails, as a disk error or a refused permission does. */
+  settingsReadFails: boolean;
   settingsWrites: Array<string>;
   views: Array<ReleaseNotesView>;
   fetches: number;
@@ -49,11 +52,15 @@ interface Fake {
 }
 
 const run = <A>(
-  use: (releaseNotes: ReleaseNotes["Service"], fake: Fake) => Effect.Effect<A>,
+  use: (
+    releaseNotes: ReleaseNotes["Service"],
+    fake: Fake,
+  ) => Effect.Effect<A, never, UpdatesSettings>,
   options: { setUp?: (fake: Fake) => void; earlierRun?: boolean; updatesItself?: boolean } = {},
 ) => {
   const fake: Fake = {
     settingsFile: undefined,
+    settingsReadFails: false,
     settingsWrites: [],
     views: [],
     fetches: 0,
@@ -77,7 +84,11 @@ const run = <A>(
       Layer.succeed(
         UpdatesFile,
         UpdatesFile.of({
-          read: Effect.sync(() => fake.settingsFile),
+          read: Effect.suspend(() =>
+            fake.settingsReadFails
+              ? Effect.fail(new SelectionFileFailed({ operation: "read" }))
+              : Effect.succeed(fake.settingsFile),
+          ),
           write: (contents) =>
             Effect.sync(() => {
               fake.settingsWrites.push(contents);
@@ -102,8 +113,8 @@ const updatesView = (changes: Partial<UpdatesView>): UpdatesView => ({ ...startV
 
 const versionsOf = (view: ReleaseNotesView) => view.releases.map(({ version }) => version);
 
-const settingsWith = (announcedVersion: string) =>
-  JSON.stringify({ version: 1, automaticDownloads: false, announcedVersion });
+const settingsWith = (lastWelcomedVersion: string) =>
+  JSON.stringify({ version: 1, automaticDownloads: false, lastWelcomedVersion });
 
 describe("releasesToShow", () => {
   it("shows bundled text with the published day, and nothing above the newest version", () => {
@@ -197,7 +208,6 @@ describe("ReleaseNotes", () => {
         assert.deepStrictEqual(versionsOf(view), ["0.2.0", "0.1.0"]);
         // The bundled text wins; the day comes from the published notes.
         assert.deepStrictEqual(view.releases[1], releaseOf("0.1.0", "2026-11-29"));
-        assert.isNull(view.readyVersion);
         assert.strictEqual(fake.views.at(-1)?.published, "loaded");
 
         // Progress and a ready update do not fetch again.
@@ -207,7 +217,6 @@ describe("ReleaseNotes", () => {
         yield* releaseNotes.followUpdates(updatesView({ status: "ready", newVersion: "0.2.0" }));
         yield* settle;
         assert.strictEqual(fake.fetches, 1);
-        assert.strictEqual((yield* releaseNotes.view).readyVersion, "0.2.0");
 
         // Without a version announced, only the running version's notes show.
         yield* releaseNotes.followUpdates(updatesView({ status: "idle" }));
@@ -303,7 +312,7 @@ describe("Updated to", () => {
       Effect.gen(function* () {
         assert.isFalse((yield* releaseNotes.view).justUpdated);
         assert.deepStrictEqual(fake.settingsWrites, [
-          JSON.stringify({ version: 1, automaticDownloads: true, announcedVersion: "0.1.0" }),
+          JSON.stringify({ version: 1, automaticDownloads: true, lastWelcomedVersion: "0.1.0" }),
         ]);
       }),
     ),
@@ -319,7 +328,7 @@ describe("Updated to", () => {
           assert.isFalse((yield* releaseNotes.view).justUpdated);
           assert.isFalse(fake.views.at(-1)?.justUpdated);
           assert.deepStrictEqual(fake.settingsWrites, [
-            JSON.stringify({ version: 1, automaticDownloads: true, announcedVersion: "0.1.0" }),
+            JSON.stringify({ version: 1, automaticDownloads: true, lastWelcomedVersion: "0.1.0" }),
           ]);
           // Once is enough.
           yield* releaseNotes.dismissUpdatedNotice;
@@ -351,6 +360,66 @@ describe("Updated to", () => {
       {
         setUp: (fake) => {
           fake.settingsFile = JSON.stringify({ version: 1, automaticDownloads: true });
+        },
+      },
+    ),
+  );
+
+  it.effect("after a downgrade, shows nothing and leaves the higher version remembered", () =>
+    run(
+      (releaseNotes, fake) =>
+        Effect.gen(function* () {
+          assert.isFalse((yield* releaseNotes.view).justUpdated);
+          assert.deepStrictEqual(fake.settingsWrites, []);
+          assert.strictEqual(fake.settingsFile, settingsWith("0.1.5"));
+        }),
+      {
+        earlierRun: true,
+        setUp: (fake) => {
+          fake.settingsFile = settingsWith("0.1.5");
+        },
+      },
+    ),
+  );
+
+  it.effect("never writes over a file it could not read, but the switch still does", () =>
+    run(
+      (releaseNotes, fake) =>
+        Effect.gen(function* () {
+          assert.isFalse((yield* releaseNotes.view).justUpdated);
+          yield* releaseNotes.dismissUpdatedNotice;
+          assert.deepStrictEqual(fake.settingsWrites, []);
+          // The person asked: their choice is written.
+          yield* (yield* UpdatesSettings).setAutomaticDownloads(false);
+          assert.deepStrictEqual(fake.settingsWrites, [
+            JSON.stringify({ version: 1, automaticDownloads: false }),
+          ]);
+        }),
+      {
+        earlierRun: true,
+        setUp: (fake) => {
+          fake.settingsReadFails = true;
+        },
+      },
+    ),
+  );
+
+  it.effect("never writes over a file of a newer layout", () =>
+    run(
+      (releaseNotes, fake) =>
+        Effect.gen(function* () {
+          assert.isFalse((yield* releaseNotes.view).justUpdated);
+          yield* releaseNotes.dismissUpdatedNotice;
+          assert.deepStrictEqual(fake.settingsWrites, []);
+        }),
+      {
+        earlierRun: true,
+        setUp: (fake) => {
+          fake.settingsFile = JSON.stringify({
+            version: 2,
+            automaticDownloads: false,
+            lastWelcomedVersion: "0.0.9",
+          });
         },
       },
     ),
@@ -390,7 +459,7 @@ describe("Release notes IPC handlers", () => {
           assert.strictEqual(fake.fetches, 1);
           const dismissed = yield* handlers[IpcChannel.dismissUpdatedNotice]("0.0.1");
           assert.isFalse(dismissed.justUpdated);
-          assert.include(fake.settingsFile ?? "", '"announcedVersion":"0.1.0"');
+          assert.include(fake.settingsFile ?? "", '"lastWelcomedVersion":"0.1.0"');
         }),
       { earlierRun: true },
     ),

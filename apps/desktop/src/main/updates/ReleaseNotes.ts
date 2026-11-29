@@ -28,14 +28,20 @@ import { UpdatesSettings } from "./updatesFile.ts";
  * is real: the one running, or the one the updater announces now
  * (`UpdatesView.newVersion`, which the updater accepted by its rules). A
  * release run that stopped after uploading its notes but before moving
- * the feed leaves notes of a version that never went live; they are left
- * out.
+ * the feed leaves notes of a version above that; they are left out. A
+ * lower version that never went live cannot be told apart: keeping its
+ * notes out of the files is the release process's job
+ * (`docs/operations/releases.md`).
  *
  * **"Updated to"**, once per version, per computer: `updates.json`
- * remembers the newest version announced (`announcedVersion`). At start,
- * when the running version is newer than the one remembered, the view
- * says `justUpdated` until the person dismisses it or opens the notes
- * (`dismissUpdatedNotice`), which remembers the running version. With no
+ * remembers the newest version welcomed (`lastWelcomedVersion`). At
+ * start, when the running version is newer than the one remembered, the
+ * view says `justUpdated` until the person dismisses it or opens the
+ * notes page, which calls `dismissUpdatedNotice` and so remembers the
+ * running version. A remembered version above the running one (a
+ * downgrade) stays as it is, and nothing shows. A file that is there but
+ * could not be read shows nothing and is never written for this
+ * (`updatesFile.ts`). With no
  * version remembered (the first install, or an update from a version
  * before this feature, 0.1.2 or earlier, which never wrote one), it is an
  * update only when an earlier run left a file of its own: `updates.json`
@@ -43,7 +49,8 @@ import { UpdatesSettings } from "./updatesFile.ts";
  * `appearance.json` (the theme); a first install has none of them yet,
  * and someone who never signed in nor chose a theme misses one card. It
  * shows only when this build has notes for the version it runs. Whenever
- * nothing is shown, the running version is remembered at once.
+ * nothing is shown and the running version is newer than the one
+ * remembered (or none is), it is remembered at once.
  */
 
 /** Hears about every change, to pass it on to the window. */
@@ -69,7 +76,7 @@ export interface ReleaseNotesOptions {
 }
 
 /** The newest version the window may see notes of: the announced one, if newer than the running one. */
-export const newestShownVersion = (runningVersion: string, announcedVersion: string | null) =>
+const newestShownVersion = (runningVersion: string, announcedVersion: string | null) =>
   announcedVersion !== null && compareReleaseVersions(announcedVersion, runningVersion) > 0
     ? announcedVersion
     : runningVersion;
@@ -108,14 +115,26 @@ export const releasesToShow = (
  */
 export const isJustUpdated = (
   runningVersion: string,
-  announcedVersion: string | undefined,
+  lastWelcomedVersion: string | undefined,
   earlierRun: boolean,
   bundled: ReadonlyArray<PublishedRelease>,
 ) =>
   bundled.some((release) => release.version === runningVersion) &&
-  (announcedVersion === undefined
+  (lastWelcomedVersion === undefined
     ? earlierRun
-    : compareReleaseVersions(runningVersion, announcedVersion) > 0);
+    : compareReleaseVersions(runningVersion, lastWelcomedVersion) > 0);
+
+/**
+ * Whether to remember `runningVersion` as welcomed at start, when no card
+ * shows: only when it is newer than the one remembered, or none is, so a
+ * downgrade never lowers it.
+ */
+export const shouldRememberAtStart = (
+  runningVersion: string,
+  lastWelcomedVersion: string | undefined,
+) =>
+  lastWelcomedVersion === undefined ||
+  compareReleaseVersions(runningVersion, lastWelcomedVersion) > 0;
 
 /** The update statuses in which a version was found, so its notes are worth fetching. */
 const foundStatuses: ReadonlyArray<UpdatesView["status"]> = ["available", "downloading", "ready"];
@@ -123,8 +142,6 @@ const foundStatuses: ReadonlyArray<UpdatesView["status"]> = ["available", "downl
 interface ReleaseNotesState {
   /** `UpdatesView.newVersion`. */
   readonly announcedVersion: string | null;
-  /** The version downloaded and ready (or restarting into). */
-  readonly readyVersion: string | null;
   readonly published: ReleaseNotesLoad;
   /** The last published notes read this run. */
   readonly publishedReleases: ReadonlyArray<PublishedRelease> | undefined;
@@ -145,20 +162,17 @@ const makeReleaseNotes = ({
     const settings = yield* UpdatesSettings;
     const scope = yield* Effect.scope;
 
-    const { announcedVersion, fileExisted } = settings.atStart;
-    const justUpdated = isJustUpdated(
-      runningVersion,
-      announcedVersion,
-      earlierRun || fileExisted,
-      bundled,
-    );
-    if (!justUpdated && announcedVersion !== runningVersion) {
-      yield* settings.setAnnouncedVersion(runningVersion);
+    const { lastWelcomedVersion, fileExisted, unreadable } = settings.atStart;
+    // An unreadable file says nothing about the version welcomed: show nothing.
+    const justUpdated =
+      !unreadable &&
+      isJustUpdated(runningVersion, lastWelcomedVersion, earlierRun || fileExisted, bundled);
+    if (!justUpdated && !unreadable && shouldRememberAtStart(runningVersion, lastWelcomedVersion)) {
+      yield* settings.setLastWelcomedVersion(runningVersion);
     }
 
     const state = yield* Ref.make<ReleaseNotesState>({
       announcedVersion: null,
-      readyVersion: null,
       published: "not-needed",
       publishedReleases: undefined,
       fetchedForVersion: null,
@@ -175,7 +189,6 @@ const makeReleaseNotes = ({
       ),
       runningVersion,
       announcedVersion: current.announcedVersion,
-      readyVersion: current.readyVersion,
       published: current.published,
       justUpdated: current.justUpdated,
     });
@@ -235,15 +248,12 @@ const makeReleaseNotes = ({
     });
 
     /**
-     * Follows the updater: the version it announces and the one it holds,
-     * and fetches the published notes once for a version it found whose
+     * Follows the updater: the version it announces, and fetches the published notes once for a version it found whose
      * notes the last answer lacks.
      */
     const followUpdates = (updates: UpdatesView) =>
       Effect.gen(function* () {
         const announced = updates.newVersion;
-        const ready =
-          updates.status === "ready" || updates.status === "restarting" ? updates.newVersion : null;
         const outcome = yield* Ref.modify(
           state,
           (current): readonly [{ changed: boolean; fetch: boolean }, ReleaseNotesState] => {
@@ -255,12 +265,9 @@ const makeReleaseNotes = ({
             const next = {
               ...current,
               announcedVersion: announced,
-              readyVersion: ready,
               fetchedForVersion: fetchNow ? announced : current.fetchedForVersion,
             };
-            const versionsMoved =
-              current.announcedVersion !== announced || current.readyVersion !== ready;
-            return [{ changed: versionsMoved, fetch: fetchNow }, next];
+            return [{ changed: current.announcedVersion !== announced, fetch: fetchNow }, next];
           },
         );
         if (outcome.changed) {
@@ -271,7 +278,7 @@ const makeReleaseNotes = ({
         }
       });
 
-    /** Hides "Updated to" for good: remembers the running version as announced. */
+    /** Hides "Updated to" for good: remembers the running version as welcomed. */
     const dismissUpdatedNotice = Effect.gen(function* () {
       const wasShown = yield* Ref.modify(
         state,
@@ -281,7 +288,7 @@ const makeReleaseNotes = ({
         ],
       );
       if (wasShown) {
-        yield* settings.setAnnouncedVersion(runningVersion);
+        yield* settings.setLastWelcomedVersion(runningVersion);
         yield* publish;
       }
     });
@@ -297,7 +304,7 @@ export class ReleaseNotes extends Context.Service<
     readonly refresh: Effect.Effect<void>;
     /** Hides "Updated to" for good. */
     readonly dismissUpdatedNotice: Effect.Effect<void>;
-    /** Hears every updates view, to know the version announced and the one ready. */
+    /** Hears every updates view, to know the version announced. */
     followUpdates(updates: UpdatesView): Effect.Effect<void>;
   }
 >()("@zeke/desktop/ReleaseNotes") {

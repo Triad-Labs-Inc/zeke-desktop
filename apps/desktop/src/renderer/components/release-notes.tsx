@@ -50,12 +50,20 @@ export function WhatsNew({ release }: { release: Release }) {
 }
 
 /** One release: its version, a pill for the one ready or installed, its day, its notes. */
-function ReleaseEntry({ release, view }: { release: Release; view: ReleaseNotesViewEncoded }) {
+function ReleaseEntry({
+  release,
+  runningVersion,
+  readyVersion,
+}: {
+  release: Release;
+  runningVersion: string;
+  readyVersion: string | null;
+}) {
   const titleId = useId();
   const pill =
-    release.version === view.readyVersion ? (
-      <Badge variant="clay">Ready to install</Badge>
-    ) : release.version === view.runningVersion ? (
+    release.version === readyVersion ? (
+      <Badge variant="update">Ready to install</Badge>
+    ) : release.version === runningVersion ? (
       <Badge variant="muted">Installed</Badge>
     ) : null;
   return (
@@ -94,8 +102,17 @@ function ReleaseEntry({ release, view }: { release: Release; view: ReleaseNotesV
  * copy that does not update itself ignores that). While the notes of the
  * version announced are missing it says they are loading, or that they
  * could not load, with Try again; the releases it has show either way.
+ * Showing it while "Updated to" is up dismisses that card for good,
+ * however the page was opened. `readyVersion`, the update in hand, comes
+ * from the updates view, its one source.
  */
-export function ReleaseNotesList({ releaseNotes }: { releaseNotes: ReleaseNotesController }) {
+export function ReleaseNotesList({
+  releaseNotes,
+  readyVersion,
+}: {
+  releaseNotes: ReleaseNotesController;
+  readyVersion: string | null;
+}) {
   const { view, act } = releaseNotes;
 
   // Once, when the page opens.
@@ -103,21 +120,29 @@ export function ReleaseNotesList({ releaseNotes }: { releaseNotes: ReleaseNotesC
     void act(() => window.zeke.refreshReleaseNotes());
   }, [act]);
 
+  const justUpdated = view?.justUpdated === true;
+  useEffect(() => {
+    if (justUpdated) {
+      void act(() => window.zeke.dismissUpdatedNotice());
+    }
+  }, [justUpdated, act]);
+
   if (view === undefined) {
     return null;
   }
   const announced = view.announcedVersion;
   const missing = announced !== null && releaseOf(view, announced) === undefined;
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col">
+      {/* Stays mounted, with no height while it has nothing to say. */}
       <div aria-live="polite">
         {missing && view.published === "loading" ? (
-          <p className="text-[13px]/[18px] text-muted-foreground">
+          <p className="pb-8 text-[13px]/[18px] text-muted-foreground">
             Loading the notes for Zeke {announced}…
           </p>
         ) : null}
         {missing && view.published === "failed" ? (
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 pb-8">
             <p className="min-w-0 flex-1 text-[13px]/[18px] text-muted-foreground">
               Zeke could not load the notes for Zeke {announced}. Check your connection.
             </p>
@@ -129,7 +154,12 @@ export function ReleaseNotesList({ releaseNotes }: { releaseNotes: ReleaseNotesC
       </div>
       <ol aria-label="Releases" className="flex flex-col gap-8">
         {view.releases.map((release) => (
-          <ReleaseEntry key={release.version} release={release} view={view} />
+          <ReleaseEntry
+            key={release.version}
+            release={release}
+            runningVersion={view.runningVersion}
+            readyVersion={readyVersion}
+          />
         ))}
       </ol>
     </div>

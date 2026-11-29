@@ -202,7 +202,6 @@ export const runningReleaseNotes: ReleaseNotesViewEncoded = {
   ],
   runningVersion: "0.1.0",
   announcedVersion: null,
-  readyVersion: null,
   published: "not-needed",
   justUpdated: false,
 };

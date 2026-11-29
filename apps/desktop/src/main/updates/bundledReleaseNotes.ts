@@ -25,14 +25,16 @@ const notesFiles = import.meta.glob<true, "?raw", string>("../../../../../releas
 export const releasesFromNotesFiles = (
   files: Readonly<Record<string, string>>,
   runningVersion: string,
-): ReadonlyArray<PublishedRelease> =>
-  Object.entries(files)
+): ReadonlyArray<PublishedRelease> => {
+  if (!isReleaseVersion(runningVersion)) {
+    return [];
+  }
+  return Object.entries(files)
     .flatMap(([filePath, text]): ReadonlyArray<PublishedRelease> => {
       const version = /([^/]+)\.md$/.exec(filePath)?.[1] ?? "";
       const reading = parseReleaseNotes(text);
       if (
         !isReleaseVersion(version) ||
-        !isReleaseVersion(runningVersion) ||
         compareReleaseVersions(version, runningVersion) > 0 ||
         !reading.ok
       ) {
@@ -41,6 +43,7 @@ export const releasesFromNotesFiles = (
       return [{ version, date: null, ...reading.notes }];
     })
     .toSorted((a, b) => compareReleaseVersions(b.version, a.version));
+};
 
 /** The releases bundled with this build, up to `runningVersion`, newest first. */
 export const bundledReleasesUpTo = (runningVersion: string) =>

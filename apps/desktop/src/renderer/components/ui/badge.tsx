@@ -11,9 +11,9 @@ const badgeVariants = cva(
     variants: {
       variant: {
         default: "bg-primary text-primary-foreground",
-        // The update's clay, as a tint: white or clay text on full clay
-        // would read below 4.5:1 at this size.
-        clay: "bg-clay/15 text-foreground",
+        // An update to install, in the update's clay as a tint: white or
+        // clay text on full clay would read below 4.5:1 at this size.
+        update: "bg-clay/15 text-foreground",
         muted: "bg-muted text-muted-foreground",
       },
     },

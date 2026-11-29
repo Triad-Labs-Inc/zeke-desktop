@@ -56,7 +56,6 @@ const readyNotes: ReleaseNotesViewEncoded = {
   ...runningReleaseNotes,
   releases: [newRelease, { ...firstRelease, date: "2026-11-29" }],
   announcedVersion: "0.2.0",
-  readyVersion: "0.2.0",
   published: "loaded",
 };
 
@@ -92,7 +91,7 @@ describe("What's new on the Updates card", () => {
     const zeke = stubZeke({
       view: signedIn,
       updates: available,
-      releaseNotes: { ...readyNotes, readyVersion: null },
+      releaseNotes: readyNotes,
     });
     const page = await openUpdates(zeke);
     const card = within(page).getByRole("region", { name: "Zeke 0.2.0 is available" });
@@ -183,7 +182,6 @@ describe("The release notes page", () => {
     const loading: ReleaseNotesViewEncoded = {
       ...runningReleaseNotes,
       announcedVersion: "0.2.0",
-      readyVersion: "0.2.0",
       published: "loading",
     };
     const zeke = stubZeke({ view: signedIn, updates: ready, releaseNotes: loading });
@@ -201,7 +199,6 @@ describe("The release notes page", () => {
     const failed: ReleaseNotesViewEncoded = {
       ...runningReleaseNotes,
       announcedVersion: "0.2.0",
-      readyVersion: "0.2.0",
       published: "failed",
     };
     const zeke = stubZeke({
@@ -229,8 +226,10 @@ describe("The release notes page", () => {
     expect(document.activeElement).toBe(
       within(page).getByRole("heading", { name: "Release notes" }),
     );
-    await user.click(within(page).getByRole("button", { name: "Updates" }));
+    await user.click(within(page).getByRole("button", { name: "Back to Updates" }));
     expect(await screen.findByRole("main", { name: "Updates" })).toBeTruthy();
+    // The focus goes back to the button that opened the page.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Release notes" }));
 
     await user.click(screen.getByRole("button", { name: "Release notes" }));
     expect(await screen.findByRole("main", { name: "Release notes" })).toBeTruthy();
@@ -272,6 +271,23 @@ describe("Updated to", () => {
     expect(await screen.findByRole("main", { name: "Release notes" })).toBeTruthy();
     await waitFor(() => expect(zeke.releaseNotesCalls).toContain("dismissUpdatedNotice"));
     expect(screen.queryByRole("region", { name: "Updated to Zeke 0.1.0" })).toBeNull();
+  });
+
+  it("is dismissed by opening the release notes from Settings › Updates", async () => {
+    const zeke = stubZeke({
+      view: signedIn,
+      releaseNotes: justUpdated,
+      answerReleaseNotes: { dismissUpdatedNotice: runningReleaseNotes },
+    });
+    const user = userEvent.setup();
+    const updates = await openUpdates(zeke);
+    expect(await screen.findByRole("region", { name: "Updated to Zeke 0.1.0" })).toBeTruthy();
+    await user.click(within(updates).getByRole("button", { name: "Release notes" }));
+    expect(await screen.findByRole("main", { name: "Release notes" })).toBeTruthy();
+    await waitFor(() => expect(zeke.releaseNotesCalls).toContain("dismissUpdatedNotice"));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Updated to Zeke 0.1.0" })).toBeNull(),
+    );
   });
 
   it("is not shown on a first install", async () => {

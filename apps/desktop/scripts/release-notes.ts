@@ -22,7 +22,7 @@
  * The rules are in `release-notes-rules.ts`.
  */
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   checkNotesFor,
@@ -38,6 +38,21 @@ import { checkReleaseVersion, ReleaseRefused } from "./release-rules.ts";
 /** The notes folder, at the repository root. */
 const folder = path.join(import.meta.dirname, "../../..", releaseNotesFolder);
 
+/** The text of the file `name` of the folder, refusing anything that is not a readable regular file. */
+const readNotesFile = (name: string) => {
+  const file = path.join(folder, name);
+  try {
+    if (statSync(file).isFile()) {
+      return readFileSync(file, "utf8");
+    }
+  } catch {
+    // Refused below, with the same sentence.
+  }
+  throw new ReleaseRefused(
+    `${releaseNotesFolder}/${name} is not a file that can be read: the folder holds only release notes.`,
+  );
+};
+
 const readFolder = () => {
   let names: ReadonlyArray<string>;
   try {
@@ -48,7 +63,7 @@ const readFolder = () => {
   // A hidden file is not notes: Finder writes .DS_Store into any folder it opens.
   const files: ReadonlyArray<NotesFile> = names
     .filter((name) => !name.startsWith("."))
-    .map((name) => ({ name, text: readFileSync(path.join(folder, name), "utf8") }));
+    .map((name) => ({ name, text: readNotesFile(name) }));
   return readNotesFolder(files);
 };
 

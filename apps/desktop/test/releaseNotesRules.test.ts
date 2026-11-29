@@ -1,4 +1,4 @@
-import { macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
+import { macReleaseNotesMaxBytes, macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
 import { decodePublishedReleaseNotes } from "@zeke/shared/PublishedReleaseNotes";
 import { Option } from "effect";
 import { readdirSync, readFileSync } from "node:fs";
@@ -100,6 +100,20 @@ describe("publishedNotesOf", () => {
     const published = publishedNotesOf("0.0.205", folderOf(...versions), dayOf);
     expect(published.releases).toHaveLength(200);
     expect(published.releases.at(-1)?.version).toBe("0.0.6");
+  });
+
+  it("leaves out the oldest until the text fits the size limit", () => {
+    // The largest notes the format allows: about 5 KiB each.
+    const largest = `${"h".repeat(120)}\n\n${Array.from({ length: 12 }, () => `- ${"b".repeat(200)}`).join("\n")}\n\n## Fixed\n\n${Array.from({ length: 12 }, () => `- ${"f".repeat(200)}`).join("\n")}\n`;
+    const versions = Array.from({ length: 80 }, (_, index) => `0.0.${index + 1}`);
+    const notes = readNotesFolder(versions.map((name) => ({ name: `${name}.md`, text: largest })));
+    const published = publishedNotesOf("0.0.80", notes, dayOf);
+    const size = new TextEncoder().encode(publishedNotesText(published)).length;
+    expect(size).toBeLessThanOrEqual(macReleaseNotesMaxBytes);
+    expect(published.releases.length).toBeLessThan(80);
+    expect(published.releases[0]?.version).toBe("0.0.80");
+    // Only as many left out as needed: one more release (under 6 KB) would not fit.
+    expect(size).toBeGreaterThan(macReleaseNotesMaxBytes - 6000);
   });
 
   it("refuses a version without notes", () => {

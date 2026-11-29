@@ -26,10 +26,11 @@ import { UpdatedNotice } from "./updated-notice.tsx";
  * window, and the join dialog over them, which an invite link can open at
  * any time. An update ready to install shows at the sidebar column's
  * foot, once, whichever sidebar is above it, and so does "Updated to"
- * after a restart into a new version, while no update is ready. While Settings is open, its
- * own sidebar and page show in place of the workspace's, which stay
- * mounted and `hidden`, so an open form, the message list's scroll and an
- * open thread are as they were after Back; the rail stays.
+ * after a restart into a new version, while no update is ready. While
+ * Settings is open, its own sidebar and page show in place of the
+ * workspace's, which stay mounted and `hidden`, so an open form, the
+ * message list's scroll and an open thread are as they were after Back;
+ * the rail stays.
  */
 export function AppShell() {
   const accounts = useAccounts();

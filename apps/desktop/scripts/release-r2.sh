@@ -152,7 +152,7 @@ upload_new_files() {
 
 # Saves the feed that is live now as its version's copy, from the one line
 # `release-feed.ts outgoing-feed` printed, then reads it back from the
-# public address (step 6 in the header of release-upload.sh says why a
+# public address (step 7 in the header of release-upload.sh says why a
 # copy already there must hold the same bytes). `feed` is the feed to
 # publish, which check_public_copy needs only for an update archive.
 save_outgoing_feed() {

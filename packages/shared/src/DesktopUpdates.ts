@@ -126,14 +126,13 @@ export const ReleaseNotesView = Schema.TaggedStruct("ReleaseNotesView", {
   runningVersion: Schema.String,
   /** The newer version the updater announces or holds, as `UpdatesView.newVersion`; `null` for none. */
   announcedVersion: Schema.NullOr(Schema.String),
-  /** The version downloaded and ready to install; `null` for none. */
-  readyVersion: Schema.NullOr(Schema.String),
   /** Where the published notes are. */
   published: ReleaseNotesLoad,
   /**
-   * Whether Zeke was updated to the running version since the person last
-   * saw it announced: the window shows "Updated to Zeke …" once, until
-   * the person dismisses it or opens the notes.
+   * Whether Zeke was updated to the running version since the person was
+   * last welcomed to one: the window shows "Updated to Zeke …" once, until
+   * the person dismisses it or opens the notes page. Which version is
+   * ready to install is the updates view's (`status`, `newVersion`).
    */
   justUpdated: Schema.Boolean,
 });

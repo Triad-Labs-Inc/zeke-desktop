@@ -450,10 +450,21 @@ node apps/desktop/scripts/release-notes.ts check <version>
   installed app that updates itself fetches it to show the notes of the
   version it found; the download page shows that version's headline, and
   `https://work.zeke.so/download/release-notes` lists every release.
-  Every reader shows only the versions up to the one it knows is real
-  (the feed's, or the one running), so notes of a version that never went
-  live, or was withdrawn, show nowhere it is not installed. A withdrawal
-  does not touch the file.
+  Every reader hides the versions above the one it knows is real: the
+  server, those above the feed's version; the app, those above the one
+  it runs or the one the updater announces. That hides the notes a run
+  that stopped halfway uploaded for its own version. No reader can tell
+  a lower version that never went live, so keep such notes out of the
+  folder (next point). A withdrawal does not touch the file: a version
+  withdrawn after going live keeps its notes, as it was released.
+- **A version spent without going live** (its run failed after uploading
+  its files, see "When a version is spent"): before tagging the next
+  version, move what its notes say into the next version's file and
+  delete the spent version's file, in the same pull request that raises
+  the version. Otherwise `build` publishes every file at or below the
+  version released, and the spent version would show as released in the
+  published notes, on the server's page and in the notes bundled with
+  later apps.
 - **Upload order.** The upload step replaces `release-notes.json` and
   reads it back right after the bucket check, before any file of the
   version is uploaded and long before the feed moves (step 2 in the
@@ -466,7 +477,7 @@ node apps/desktop/scripts/release-notes.ts check <version>
   bucket but before uploading any file of the version, so the version is
   not spent and installed apps notice nothing. Deploy production
   (`production-deploy.md`), then **Re-run failed jobs**. The order is:
-  deploy production, then push the tag.
+  deploy production, then push the tag (step 2 of "Cut a release").
 - **The feed does not change.** No field was added to `latest-mac.yml`,
   so installed 0.1.2 copies keep updating exactly as before; they simply
   show no notes.
@@ -477,9 +488,14 @@ node apps/desktop/scripts/release-notes.ts check <version>
    `apps/desktop/package.json`, a plain `X.Y.Z` with no suffix, higher
    than the published one (`https://work.zeke.so/download` shows it) and
    than any version withdrawn before, and `release-notes/<version>.md`
-   (see "Release notes").
+   (see "Release notes"; if the previous version was spent without going
+   live, move its notes in, as said there).
    Merge it as any pull request.
-2. **Tag the merged commit and push the tag**, from a person in the
+2. **Deploy production first when the Worker changed.** If the merged
+   commits since the last deploy change the Worker (always before the
+   first release with release notes), run **Deploy production**
+   (`production-deploy.md`) and wait for it to finish.
+3. **Tag the merged commit and push the tag**, from a person in the
    ruleset's bypass team:
 
    ```sh
@@ -489,7 +505,7 @@ node apps/desktop/scripts/release-notes.ts check <version>
    git push origin v1.2.0
    ```
 
-3. **Watch the run**: **Actions** > **Release** > the run for the tag.
+4. **Watch the run**: **Actions** > **Release** > the run for the tag.
    It takes from tens of minutes to two hours, most of it waiting for
    Apple.
 
@@ -507,12 +523,26 @@ refuses a version that is not higher than every version with a file there
 | Version … is not higher than …, the version the public feed names      | Raise the version in a new pull request.                                                                        |
 | … already exists: version … was published or partly published before   | That version is spent. Raise the version.                                                                       |
 | Version … is not higher than …, which has files in the releases bucket | The `release` job's upload step, before it uploads anything. Raise the version above the one it names.          |
-| Could not reach … / … answered …                                       | `work.zeke.so` did not answer as expected. Check `https://work.zeke.so/health`, then **Re-run all jobs**.       |
-| … answered 404: production's download routes are not deployed          | Deploy production (`production-deploy.md`), then **Re-run all jobs**.                                           |
-| release-notes/… is missing / … does not read as release notes          | Fix the notes in a pull request (the sentence names the file and line); move the tag to the merged commit.      |
+| Could not reach … / … answered …                                       | `work.zeke.so` did not answer as expected. Check `https://work.zeke.so/health`, then **Re-run failed jobs**.    |
+| … answered 404: production's download routes are not deployed          | Deploy production (`production-deploy.md`), then **Re-run failed jobs**.                                        |
+| release-notes/… is missing / … does not read as release notes          | Fix the notes in a pull request (the sentence names the file and line), then move the tag (below).              |
 
 A tag that was refused can stay; delete it only if it would confuse
-someone (bypass team only).
+someone. To release the same version from a later commit (the notes
+fixed, say), move the tag: since the `check` job refused it, nothing of
+the version was uploaded. Someone in the bypass team deletes it and tags
+the merged commit again (step 3):
+
+```sh
+git push origin :refs/tags/v1.2.0
+git tag -d v1.2.0
+git fetch origin
+git tag v1.2.0 origin/main
+git push origin v1.2.0
+```
+
+**Re-run failed jobs** runs the failed job again with the jobs after it;
+it is what every row and step here means by running again.
 
 **The `release` job** runs on a macOS runner with the environment's
 secrets. Its steps, and what a failure in each means:

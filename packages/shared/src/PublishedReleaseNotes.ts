@@ -50,7 +50,7 @@ export const PublishedRelease = Schema.Struct({
 export type PublishedRelease = typeof PublishedRelease.Type;
 
 /** Releases newest first, each version once, at most {@link publishedReleasesMax}. */
-export const PublishedReleases = Schema.Array(PublishedRelease).check(
+const PublishedReleases = Schema.Array(PublishedRelease).check(
   Schema.isMaxLength(publishedReleasesMax),
   Schema.makeFilter((releases: ReadonlyArray<PublishedRelease>) =>
     releases.every(
@@ -71,8 +71,7 @@ export const PublishedReleaseNotes = Schema.Struct({
 
 export type PublishedReleaseNotes = typeof PublishedReleaseNotes.Type;
 
-/** The file's text, as the server and the desktop app read it. */
-export const PublishedReleaseNotesJson = Schema.fromJsonString(PublishedReleaseNotes);
-
-/** Reads the file's text: the notes, or `None` for anything else. */
-export const decodePublishedReleaseNotes = Schema.decodeUnknownOption(PublishedReleaseNotesJson);
+/** Reads the file's text, as the server and the desktop app do: the notes, or `None` for anything else. */
+export const decodePublishedReleaseNotes = Schema.decodeUnknownOption(
+  Schema.fromJsonString(PublishedReleaseNotes),
+);

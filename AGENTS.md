@@ -154,7 +154,7 @@ A pnpm workspace run by Turborepo.
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
   `updater.ts`, what the steps ask of electron-updater; `updatesFile.ts`,
   `updates.json` (the automatic downloads setting and the version last
-  announced); `updatesIpc.ts`, the window's calls; `ReleaseNotes.ts`, the
+  welcomed); `updatesIpc.ts`, the window's calls; `ReleaseNotes.ts`, the
   release notes and "Updated to", from `bundledReleaseNotes.ts` and
   `publishedNotes.ts`, with `releaseNotesIpc.ts`; `electronServices.ts`,
   electron-updater and the window). See "Sign-in in the
@@ -1457,18 +1457,24 @@ The traps:
 - Release notes are untrusted text (the published file comes from the
   bucket): decode them with `PublishedReleaseNotes`, show them only as
   text (`release-notes.tsx` in the window, `escapeHtml` on the server),
-  and never log them. Every reader shows only versions up to the one it
-  knows is real (the feed's; in the app, the one running or the one the
-  updater announces), since a release run that stopped halfway leaves
-  notes of a version that never went live.
+  and never log them. Every reader hides versions above the one it knows
+  is real (the feed's; in the app, the one running or the one the
+  updater announces), which hides the notes a release run that stopped
+  halfway uploaded for its own version. No reader can tell a lower
+  version that never went live: when a version is spent without going
+  live, move its notes into the next version's file and delete its file
+  before the next tag (`docs/operations/releases.md`).
 - `release-upload.sh` replaces the notes and reads them back before it
   uploads any file of the version (step 2 of its header): a Worker that
   does not serve them stops the run while the version is not spent.
   Deploy production before the first release that relies on something
   new the Worker serves.
-- `updates.json` holds two settings; write it only through
-  `UpdatesSettings` (`updatesFile.ts`), which writes both, one change at
-  a time.
+- `updates.json` holds the automatic downloads setting and the version
+  last welcomed (`lastWelcomedVersion`, for "Updated to"); write it only
+  through `UpdatesSettings` (`updatesFile.ts`), which writes both, one
+  change at a time, and never writes the version welcomed over a file it
+  could not read. `announcedVersion` and `newVersion` are what the
+  updater announces, not this.
 - Local builds are signed ad hoc and can never install an update, so they
   get no update address (`publish: null`, no `app-update.yml`), never
   look for one (`updatesItself`), and their menu has no Check for
@@ -1611,10 +1617,13 @@ The release notes have run only in tests: the parser, the scripts'
 rules (and `release-notes.ts check` and `build` on this repository's
 notes), `ReleaseNotes` with a fake fetch, the published file's route, the
 download page's "New in …" block and `/download/release-notes` with a
-fake bucket; the Updates card's "What's new", the notes page and the
-"Updated to" card only in jsdom. The notes bundled in the packaged app,
-fetching them from `work.zeke.so`, the pages on Cloudflare and "Updated
-to" after a real update are for a maintainer to confirm on a Mac.
+fake bucket. The notes page with the bundled notes, the "Updated to"
+card and its dismissal were seen in the development app's real window on
+2026-11-30; the Updates card's "What's new" and the "Ready to install"
+pill there only with views sent from a debugger. The notes bundled in
+the packaged app, fetching them from `work.zeke.so`, the pages on
+Cloudflare and "Updated to" after a real update are for a maintainer to
+confirm on a Mac.
 
 Releases and updates have run nowhere for real: the Developer ID
 signature, notarisation and stapling, the Release and Withdraw release

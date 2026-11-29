@@ -47,8 +47,10 @@ export const macReleaseNotesFile = "release-notes.json";
 
 /**
  * The largest release notes file the server serves and the desktop app
- * reads: 200 releases of the largest notes the format allows fit well
- * within it.
+ * reads. A typical release's notes take well under 1 KiB, so 200 of them
+ * fit; the largest notes the format allows take about 5 KiB, so a release
+ * leaves out the oldest notes until the file fits
+ * (`publishedNotesOf` in `apps/desktop/scripts/release-notes-rules.ts`).
  */
 export const macReleaseNotesMaxBytes = 256 * 1024;
 

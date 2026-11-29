@@ -8,9 +8,9 @@ import { Button } from "./ui/button.tsx";
 /**
  * "Updated to Zeke 0.1.3", once, at the foot of the sidebar after Zeke
  * restarted into a new version (`justUpdated`), with the version's
- * headline. See what's new opens Settings › Updates › Release notes;
- * either that or Dismiss hides it for good on this computer
- * (`dismissUpdatedNotice`). While an update is ready, "Update ready" shows
+ * headline. See what's new opens Settings › Updates › Release notes,
+ * which, like Dismiss, hides it for good on this computer
+ * (`dismissUpdatedNotice`; the page calls it when it shows). While an update is ready, "Update ready" shows
  * in its place.
  */
 export function UpdatedNotice({
@@ -54,14 +54,7 @@ export function UpdatedNotice({
           <XIcon aria-hidden="true" />
         </Button>
       </div>
-      <Button
-        variant="outline"
-        className="w-full"
-        onClick={() => {
-          onSeeWhatsNew();
-          void dismiss();
-        }}
-      >
+      <Button variant="outline" className="w-full" onClick={onSeeWhatsNew}>
         See what's new
       </Button>
     </section>

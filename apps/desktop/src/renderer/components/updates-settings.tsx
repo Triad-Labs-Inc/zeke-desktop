@@ -1,6 +1,7 @@
 import type { UpdatesViewEncoded } from "@zeke/shared";
 import { ArrowUpIcon, CheckIcon, DownloadIcon, LoaderCircleIcon, MinusIcon } from "lucide-react";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, type RefObject, useId } from "react";
+import { settingsSubpageLabels } from "../lib/settingsSections.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import {
   buildNameOf,
@@ -40,8 +41,9 @@ const checkStartsNothing: ReadonlyArray<UpdatesViewEncoded["status"]> = [
  * Release notes, which opens the notes in this section's place. The card
  * of an update ready or available lists the first of its changes under
  * "What's new" once its notes are known. The main process decides
- * everything; this only shows its view and passes the person's clicks on. A copy of Zeke that does not update itself shows
- * a quiet line in place of the card.
+ * everything; this only shows its view and passes the person's clicks
+ * on. A copy of Zeke that does not update itself shows a quiet line in
+ * place of the card.
  *
  * The card and the lines under it sit in one live region that stays
  * mounted, so a screen reader hears "Checking for updates…" and then what
@@ -52,11 +54,14 @@ export function UpdatesSettings({
   updates,
   releaseNotes,
   hasDrafts,
+  releaseNotesButton,
   onOpenReleaseNotes,
 }: {
   updates: UpdatesController;
   releaseNotes: ReleaseNotesController;
   hasDrafts: () => boolean;
+  /** The Release notes button, which takes the focus back from the notes page. */
+  releaseNotesButton: RefObject<HTMLButtonElement | null>;
   onOpenReleaseNotes: () => void;
 }) {
   const automaticTitleId = useId();
@@ -127,8 +132,13 @@ export function UpdatesSettings({
           />
         </SettingsRow>
         <SettingsRow title="Version" description={buildNameOf(view)}>
-          <Button variant="link" className="px-0" onClick={onOpenReleaseNotes}>
-            Release notes
+          <Button
+            ref={releaseNotesButton}
+            variant="link"
+            className="px-0"
+            onClick={onOpenReleaseNotes}
+          >
+            {settingsSubpageLabels["release-notes"]}
           </Button>
         </SettingsRow>
       </SettingsGroup>

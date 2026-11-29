@@ -807,10 +807,7 @@ describe("the release notes on the download page", () => {
       const html = yield* textOf(response);
       assert.include(html, `New in ${version}`);
       assert.include(html, `What ${version} brings`);
-      assert.include(
-        html,
-        '<a class="text-link" href="/download/release-notes">All release notes</a>',
-      );
+      assert.match(html, /<a [^>]*href="\/download\/release-notes"[^>]*>All release notes<\/a>/);
       assert.notInclude(html, "Not live yet");
       assert.notInclude(html, "style=");
     }),
@@ -869,9 +866,9 @@ describe("GET /download/release-notes", () => {
         assert.notInclude(html, "Zeke 1.3.0");
         assert.notInclude(html, "Not live yet");
         assert.isBelow(html.indexOf(`Zeke ${version}`), html.indexOf("Zeke 1.2.2"));
-        assert.include(html, '<time class="muted small" datetime="2026-11-29">29 Nov 2026</time>');
+        assert.match(html, /<time [^>]*datetime="2026-11-29"[^>]*>29 Nov 2026<\/time>/);
         assert.include(html, `A change in ${version}`);
-        assert.include(html, '<h3 class="release-fixed">Fixed</h3>');
+        assert.match(html, /<h3[^>]*>Fixed<\/h3>/);
         assert.include(html, "A fix in 1.2.3");
         // No script, inline style or picker: it follows the system.
         assert.notInclude(html, "<script");
