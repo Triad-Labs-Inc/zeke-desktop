@@ -15,6 +15,7 @@ import {
   accountsChannels,
   appearanceChannels,
   channelsChannels,
+  composerChoicesChannels,
   IpcChannel,
   joinChannels,
   liveChannels,
@@ -47,6 +48,7 @@ import { nodeChannelSelectionFile } from "./channels/ChannelSelectionFile.ts";
 import { Channels } from "./channels/Channels.ts";
 import { type ChannelsIpcHandlers, makeChannelsIpcHandlers } from "./channels/channelsIpc.ts";
 import { electronChannelsListener } from "./channels/electronServices.ts";
+import { startComposerChoices } from "./composer/electronServices.ts";
 import { isAppSender } from "./appPage.ts";
 import {
   followAppWindowFocus,
@@ -415,6 +417,14 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       },
     );
     answerWindowCalls(macOptionsChannels, Promise.resolve(macOptions.handlers));
+
+    // The message box's formatting row and recent emoji, at the root of the
+    // user-data folder like the theme: they belong to the computer.
+    const composerChoices = yield* startComposerChoices(
+      appPageUrl(),
+      path.join(userData, "composer.json"),
+    );
+    answerWindowCalls(composerChoicesChannels, Promise.resolve(composerChoices));
 
     // A window that hid has not closed, so this runs only after a real
     // close. Registered before the first window opens: without a listener

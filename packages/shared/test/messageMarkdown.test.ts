@@ -1,6 +1,9 @@
 import { safeLinkUrl } from "../src/messageLinks.ts";
 import { describe, expect, it } from "vitest";
 import {
+  blocksWithSpacing,
+  formattingSpans,
+  lineMarker,
   type MessageBlock,
   type MessageInline,
   maxEmphasisDepth,
@@ -11,6 +14,7 @@ const text = (value: string): MessageInline => ({ kind: "text", text: value });
 const code = (value: string): MessageInline => ({ kind: "code", code: value });
 const bold = (...children: MessageInline[]): MessageInline => ({ kind: "bold", children });
 const italic = (...children: MessageInline[]): MessageInline => ({ kind: "italic", children });
+const strike = (...children: MessageInline[]): MessageInline => ({ kind: "strike", children });
 const link = (url: string, ...children: MessageInline[]): MessageInline => ({
   kind: "link",
   url,
@@ -20,6 +24,34 @@ const paragraph = (...children: MessageInline[]): MessageBlock => ({
   kind: "paragraph",
   children,
 });
+const quote = (...children: MessageInline[]): MessageBlock => ({ kind: "quote", children });
+const bullets = (...items: MessageInline[][]): MessageBlock => ({
+  kind: "list",
+  ordered: false,
+  start: 1,
+  items,
+});
+const numbers = (start: number, ...items: MessageInline[][]): MessageBlock => ({
+  kind: "list",
+  ordered: true,
+  start,
+  items,
+});
+
+/** The pieces of every block that holds pieces, in reading order. */
+function blockPieces(blocks: MessageBlock[]): MessageInline[] {
+  return blocks.flatMap((block) => {
+    if (block.kind === "code-block") {
+      return [];
+    }
+    return block.kind === "list" ? block.items.flat() : block.children;
+  });
+}
+
+/** Whether `piece` holds other pieces. */
+const hasChildren = (
+  piece: MessageInline,
+): piece is Extract<MessageInline, { children: MessageInline[] }> => "children" in piece;
 
 /** The pieces of a text that is one paragraph. */
 function inlines(value: string) {
@@ -36,13 +68,11 @@ function inlines(value: string) {
 function allInlines(blocks: MessageBlock[]) {
   const found: MessageInline[] = [];
   // Reversed, so popping from the end visits the pieces in reading order.
-  const pending: MessageInline[] = blocks
-    .flatMap((block) => (block.kind === "paragraph" ? block.children : []))
-    .toReversed();
+  const pending: MessageInline[] = blockPieces(blocks).toReversed();
   while (pending.length > 0) {
     const piece = pending.pop()!;
     found.push(piece);
-    if (piece.kind === "bold" || piece.kind === "italic" || piece.kind === "link") {
+    if (hasChildren(piece)) {
       pending.push(...piece.children.toReversed());
     }
   }
@@ -58,19 +88,20 @@ function visibleText(pieces: MessageInline[]) {
 
 /** `characters` without Markdown's marker characters and whitespace. */
 function withoutSyntax(characters: string) {
-  return characters.replace(/[*_`\\\s]/g, "");
+  return characters.replace(/[*_~`>\\\s-]/g, "");
 }
 
 /** How deeply the pieces nest, without recursion. */
 function depthOf(blocks: MessageBlock[]) {
   let deepest = 0;
-  const pending: { piece: MessageInline; depth: number }[] = blocks.flatMap((block) =>
-    block.kind === "paragraph" ? block.children.map((piece) => ({ piece, depth: 1 })) : [],
-  );
+  const pending: { piece: MessageInline; depth: number }[] = blockPieces(blocks).map((piece) => ({
+    piece,
+    depth: 1,
+  }));
   while (pending.length > 0) {
     const { piece, depth } = pending.pop()!;
     deepest = Math.max(deepest, depth);
-    if (piece.kind === "bold" || piece.kind === "italic" || piece.kind === "link") {
+    if (hasChildren(piece)) {
       pending.push(...piece.children.map((child) => ({ piece: child, depth: depth + 1 })));
     }
   }
@@ -103,23 +134,30 @@ describe("parseMessage", () => {
     expect(parseMessage("  \n\n \t")).toEqual([]);
   });
 
-  it("reads bold, italics and both", () => {
-    expect(inlines("**bold**")).toEqual([bold(text("bold"))]);
-    expect(inlines("*italic* and _italic_")).toEqual([
-      italic(text("italic")),
+  it("reads *bold*, **bold** and ***bold*** as bold, and _italic_ as italics", () => {
+    expect(inlines("*bold* and _italic_")).toEqual([
+      bold(text("bold")),
       text(" and "),
       italic(text("italic")),
     ]);
-    expect(inlines("***both***")).toEqual([bold(italic(text("both")))]);
-    expect(inlines("a*b*c")).toEqual([text("a"), italic(text("b")), text("c")]);
+    expect(inlines("**bold**")).toEqual([bold(text("bold"))]);
+    expect(inlines("***bold***")).toEqual([bold(text("bold"))]);
   });
 
-  it("nests bold and italics", () => {
-    expect(inlines("**bold _and italic_**")).toEqual([
+  it("reads * only at the edge of a word, as _ and ~", () => {
+    expect(inlines("2*3*4")).toEqual([text("2*3*4")]);
+    expect(inlines("a*b*c")).toEqual([text("a*b*c")]);
+    expect(inlines("un**believ**able")).toEqual([text("un**believ**able")]);
+  });
+
+  it("nests bold and italics, in either order", () => {
+    expect(inlines("*_both_*")).toEqual([bold(italic(text("both")))]);
+    expect(inlines("_*both*_")).toEqual([italic(bold(text("both")))]);
+    expect(inlines("*bold _and italic_*")).toEqual([
       bold(text("bold "), italic(text("and italic"))),
     ]);
-    expect(inlines("*a **b** c*")).toEqual([italic(text("a "), bold(text("b")), text(" c"))]);
-    expect(inlines("*a *b* c*")).toEqual([italic(text("a "), italic(text("b")), text(" c"))]);
+    expect(inlines("_a *b* c_")).toEqual([italic(text("a "), bold(text("b")), text(" c"))]);
+    expect(inlines("*a *b* c*")).toEqual([bold(text("a "), bold(text("b")), text(" c"))]);
   });
 
   it("leaves markers that do not pair, or would cross, as typed", () => {
@@ -127,7 +165,7 @@ describe("parseMessage", () => {
     expect(inlines("2 * 3 * 4")).toEqual([text("2 * 3 * 4")]);
     expect(inlines("**a*")).toEqual([text("**a*")]);
     expect(inlines("****")).toEqual([text("****")]);
-    expect(inlines("*a **b* c**")).toEqual([italic(text("a **b")), text(" c**")]);
+    expect(inlines("*a **b* c**")).toEqual([bold(text("a **b")), text(" c**")]);
   });
 
   it("reads underscores only at the edge of a word", () => {
@@ -137,7 +175,7 @@ describe("parseMessage", () => {
   });
 
   it("lets emphasis cross a line break but not a blank line", () => {
-    expect(inlines("*one\ntwo*")).toEqual([italic(text("one\ntwo"))]);
+    expect(inlines("*one\ntwo*")).toEqual([bold(text("one\ntwo"))]);
     expect(inlines("*one\n\ntwo*")).toEqual([text("*one\n\ntwo*")]);
   });
 
@@ -299,20 +337,100 @@ describe("parseMessage", () => {
     expect(inlines("C:\\path\\a")).toEqual([text("C:\\path\\a")]);
   });
 
-  it("leaves HTML, entities, headings, lists and tables as typed", () => {
+  it("leaves HTML, entities, headings, tables and almost-lists as typed", () => {
     for (const typed of [
       "<script>alert(1)</script>",
       '<img src=x onerror="alert(1)">',
       "&lt;b&gt; &amp; &#60;",
       "# heading",
-      "- item\n- item",
-      "1. first",
       "| a | b |\n|---|---|",
-      "> quote",
-      "~~strike~~",
+      "-item",
+      "  - indented",
+      "* star",
+      "1.first",
+      "1) first",
+      "1234567890. too long a number",
+      ">quote",
+      ">> nested",
+      "-> arrow",
     ]) {
       expect(inlines(typed)).toEqual([text(typed)]);
     }
+  });
+
+  it("reads strikethrough with one or two tildes, at the edge of a word", () => {
+    expect(inlines("~gone~ and ~~gone~~")).toEqual([
+      strike(text("gone")),
+      text(" and "),
+      strike(text("gone")),
+    ]);
+    expect(inlines("a~b~c")).toEqual([text("a~b~c")]);
+    expect(inlines("~5 to ~10")).toEqual([text("~5 to ~10")]);
+    expect(inlines("~~~three~~~")).toEqual([text("~~~three~~~")]);
+    expect(inlines("~a~~")).toEqual([text("~a~~")]);
+    expect(inlines("~**b** _i_~")).toEqual([strike(bold(text("b")), text(" "), italic(text("i")))]);
+    expect(inlines("https://zeke.example/~ada~")).toEqual([
+      link("https://zeke.example/~ada", text("https://zeke.example/~ada")),
+      text("~"),
+    ]);
+  });
+
+  it("reads quotes, one line at a time, and leaves out their marker", () => {
+    expect(parseMessage("> one\n> **two**\n>\n> three")).toEqual([
+      quote(text("one\n"), bold(text("two")), text("\n\nthree")),
+    ]);
+    expect(parseMessage("before\n> quoted\nafter")).toEqual([
+      paragraph(text("before")),
+      quote(text("quoted")),
+      paragraph(text("after")),
+    ]);
+    expect(parseMessage("> *one\n> two*")).toEqual([quote(text("*one\ntwo*"))]);
+    expect(parseMessage(">  two spaces")).toEqual([quote(text(" two spaces"))]);
+  });
+
+  it("reads bulleted and numbered lists, numbered from the first item", () => {
+    expect(parseMessage("- one\n- **two**\n- ")).toEqual([
+      bullets([text("one")], [bold(text("two"))], []),
+    ]);
+    expect(parseMessage("1. one\n2. two")).toEqual([numbers(1, [text("one")], [text("two")])]);
+    expect(parseMessage("3. three\n3. four")).toEqual([
+      numbers(3, [text("three")], [text("four")]),
+    ]);
+    expect(parseMessage("- a\n1. b\n> c\n- d")).toEqual([
+      bullets([text("a")]),
+      numbers(1, [text("b")]),
+      quote(text("c")),
+      bullets([text("d")]),
+    ]);
+  });
+
+  it("drops the blank lines around quotes and lists, and keeps the rest as paragraphs", () => {
+    expect(parseMessage("intro\n\n- a\n- b\n\n\noutro\n\nend")).toEqual([
+      paragraph(text("intro")),
+      bullets([text("a")], [text("b")]),
+      paragraph(text("outro\n\nend")),
+    ]);
+    expect(parseMessage("- a\n\n- b")).toEqual([bullets([text("a")]), bullets([text("b")])]);
+    expect(parseMessage("- a\n```\n- not a list\n```\n> q")).toEqual([
+      bullets([text("a")]),
+      { kind: "code-block", code: "- not a list" },
+      quote(text("q")),
+    ]);
+  });
+
+  it("leaves a line after a backslash a line of text", () => {
+    expect(parseMessage("\\- not a list\n\\> not a quote\n1\\. not a list")).toEqual([
+      paragraph(text("- not a list\n> not a quote\n1. not a list")),
+    ]);
+  });
+
+  it("reads links, code and HTML-looking text in quotes and lists as anywhere else", () => {
+    expect(parseMessage("- [x](javascript:alert(1))\n- <b>hi</b>\n- `**a**`")).toEqual([
+      bullets([text("[x](javascript:alert(1))")], [text("<b>hi</b>")], [code("**a**")]),
+    ]);
+    expect(parseMessage("> [Google](https://evil.example)")).toEqual([
+      quote(link("https://evil.example/", text("Google"))),
+    ]);
   });
 
   it(`caps nesting at ${maxEmphasisDepth} markers and leaves deeper ones as typed`, () => {
@@ -354,6 +472,12 @@ describe("parseMessage on hostile text", () => {
     ["10,000 backslashes", "\\".repeat(10_000)],
     ["10,000 (", `[a](${"(".repeat(9_990)}`],
     ["mixed", "*_`[](h\\\n".repeat(1_100)],
+    ["10,000 ~", "~".repeat(10_000)],
+    ["3,333 ~a ", "~a ".repeat(3_333)],
+    ["2,500 list lines", "- a\n".repeat(2_500)],
+    ["2,000 numbered lines", "1. a\n".repeat(2_000)],
+    ["3,333 quote lines", "> \n".repeat(3_333)],
+    ["alternating blocks", "- a\n> b\n1. c\nd\n".repeat(660)],
   ];
 
   for (const [name, value] of hostile) {
@@ -372,6 +496,11 @@ describe("parseMessage on hostile text", () => {
       "*",
       "**",
       "_",
+      "~",
+      "~~",
+      "> ",
+      "- ",
+      "1. ",
       "`",
       "``",
       "```",
@@ -420,6 +549,10 @@ describe("parseMessage on hostile text", () => {
           leaves.push(block.code);
           continue;
         }
+        // A numbered item's number is not one of the pieces.
+        if (block.kind === "list" && block.ordered) {
+          leaves.push(`${block.start}.`);
+        }
         const pieces = allInlines([block]);
         leaves.push(visibleText(pieces));
         for (const piece of pieces) {
@@ -432,7 +565,10 @@ describe("parseMessage on hostile text", () => {
       // Without "]" there are no [label](url) links, whose url is not
       // shown, and without a fence's language word nothing else is hidden:
       // every character that is not Markdown syntax must be shown, in order.
-      const hidesNothing = !value.includes("]") && !/^```[A-Za-z0-9_+#.-]+[ \t]*$/m.test(value);
+      const hidesNothing =
+        !value.includes("]") &&
+        !/^```[A-Za-z0-9_+#.-]+[ \t]*$/m.test(value) &&
+        !/^\d+\. /m.test(value);
       if (hidesNothing && withoutSyntax(leaves.join("")) !== withoutSyntax(value)) {
         problems.push(`lost characters in ${JSON.stringify(value)}`);
       }
@@ -469,5 +605,76 @@ describe("mention tokens", () => {
         mention({ kind: "person", userId: "u-ada" }),
       ),
     ]);
+  });
+});
+
+/** Each span of `value` as its kind and the text of its markers and content. */
+const spansOf = (value: string) =>
+  formattingSpans(value)
+    .map((span) => ({
+      kind: span.kind,
+      open: value.slice(span.openStart, span.contentStart),
+      content: value.slice(span.contentStart, span.contentEnd),
+      close: value.slice(span.contentEnd, span.closeEnd),
+    }))
+    .toSorted((a, b) => a.kind.localeCompare(b.kind));
+
+describe("formattingSpans", () => {
+  it("says where each inline format's markers and content are", () => {
+    expect(spansOf("**b** _i_ ~s~ `c` [l](https://zeke.example)")).toEqual([
+      { kind: "bold", open: "**", content: "b", close: "**" },
+      { kind: "code", open: "`", content: "c", close: "`" },
+      { kind: "italic", open: "_", content: "i", close: "_" },
+      { kind: "link", open: "[", content: "l", close: "](https://zeke.example)" },
+      { kind: "strike", open: "~", content: "s", close: "~" },
+    ]);
+  });
+
+  it("says where nested bold and italics are, and reads ***x*** as bold", () => {
+    expect(spansOf("*_x_*")).toEqual([
+      { kind: "bold", open: "*", content: "_x_", close: "*" },
+      { kind: "italic", open: "_", content: "x", close: "_" },
+    ]);
+    expect(spansOf("***x***")).toEqual([{ kind: "bold", open: "***", content: "x", close: "***" }]);
+  });
+
+  it("says where code blocks, quotes and lists are", () => {
+    expect(spansOf("```js\na\nb\n```\n> q\n> r\n- x\n1. y")).toEqual([
+      { kind: "bulleted-list", open: "", content: "- x", close: "" },
+      { kind: "code-block", open: "```js\n", content: "a\nb", close: "\n```" },
+      { kind: "numbered-list", open: "", content: "1. y", close: "" },
+      { kind: "quote", open: "", content: "> q\n> r", close: "" },
+    ]);
+    expect(spansOf("```\nopen")).toEqual([
+      { kind: "code-block", open: "```\n", content: "open", close: "" },
+    ]);
+  });
+
+  it("has no span for what stays plain: unpaired markers, refused links, bare URLs, deep nesting", () => {
+    expect(spansOf("**a [x](javascript:a) https://zeke.example ~5")).toEqual([]);
+    const deep = formattingSpans(nestedMarkers(50));
+    expect(deep).toHaveLength(maxEmphasisDepth);
+  });
+});
+
+describe("lineMarker", () => {
+  it("reads a line's quote or list marker as the blocks do", () => {
+    expect(lineMarker("> q")).toEqual({ kind: "quote", length: 2 });
+    expect(lineMarker(">")).toEqual({ kind: "quote", length: 1 });
+    expect(lineMarker("- a")).toEqual({ kind: "bullet", length: 2 });
+    expect(lineMarker("12. a")).toEqual({ kind: "number", length: 4, number: 12 });
+    for (const line of [">q", " - a", "1) a", "* a", "plain"]) {
+      expect(lineMarker(line)).toBeUndefined();
+    }
+  });
+});
+
+describe("blocksWithSpacing", () => {
+  it("says which blocks come after a blank line", () => {
+    expect(
+      blocksWithSpacing("one\n- a\n\n- b\n\n\n```\nx\n```\nlast").map(
+        (entry) => entry.afterBlankLine,
+      ),
+    ).toEqual([false, false, true, true, false]);
   });
 });

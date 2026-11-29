@@ -42,6 +42,10 @@
               {
                 "group": ["@ui-sdk/**"],
                 "message": "Import our components from components/ui instead. Only apps/desktop/src/renderer/components/ui may import @ui-sdk."
+              },
+              {
+                "group": ["frimousse", "frimousse/**"],
+                "message": "Use the emoji picker in components/ui/emoji-picker.tsx. Only apps/desktop/src/renderer/components/ui may import frimousse."
               }
             ]
           }

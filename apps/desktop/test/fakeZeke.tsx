@@ -8,6 +8,7 @@ import type {
   JoinViewEncoded,
   LiveViewEncoded,
   MacOptionsViewEncoded,
+  ComposerChoicesViewEncoded,
   MembersViewEncoded,
   MessageSendOutcome,
   MessagesViewEncoded,
@@ -50,7 +51,10 @@ import type { TitleBar } from "../src/titleBar.ts";
  * `releaseNotesCalls`; appearance calls with `appearance`
  * and `pushAppearance`, choosing the theme as the main process does; Mac
  * option calls with `macOptions` (off macOS by default), `answerMacOptions`
- * and `pushMacOptions`, recorded in `macOptionCalls`; the
+ * and `pushMacOptions`, recorded in `macOptionCalls`; the message box's
+ * choices with `composerChoices` (the row shown, no emoji used, by
+ * default) and `pushComposerChoices`, recorded in `composerChoiceCalls`
+ * and answered as the main process does; the
  * window's frame with `titleBar` (native by default), `isFullScreen` (not
  * full screen by default) and `pushFullScreen`; the menu's Settings… with
  * `pushOpenSettings`. Each
@@ -340,6 +344,7 @@ export function stubZeke(
      * one with the value asked for.
      */
     answerMacOptions?: Partial<Record<MacOptionsCall, MacOptionsViewEncoded>>;
+    composerChoices?: ComposerChoicesViewEncoded;
     titleBar?: TitleBar;
     /** Answers the ask whether the window is full screen; defaults to not. */
     isFullScreen?: ZekeApi["isFullScreen"];
@@ -466,6 +471,15 @@ export function stubZeke(
   const appearanceListeners = new Set<(view: AppearanceViewEncoded) => void>();
   const appearanceCalls: Array<{ name: "setTheme"; theme: ThemeChoice }> = [];
 
+  let currentComposerChoices: ComposerChoicesViewEncoded = options.composerChoices ?? {
+    _tag: "ComposerChoicesView",
+    formattingShown: true,
+    recentEmoji: [],
+  };
+  const composerChoiceListeners = new Set<(view: ComposerChoicesViewEncoded) => void>();
+  const composerChoiceCalls: Array<
+    { name: "setFormattingShown"; shown: boolean } | { name: "rememberEmoji"; emoji: string }
+  > = [];
   let currentMacOptions = options.macOptions ?? notOnMac;
   const macOptionListeners = new Set<(view: MacOptionsViewEncoded) => void>();
   const macOptionCalls: Array<{ name: MacOptionsCall | "getMacOptions"; on?: boolean }> = [];
@@ -716,6 +730,27 @@ export function stubZeke(
       macOptionListeners.add(listener);
       return () => macOptionListeners.delete(listener);
     },
+    getComposerChoices: () => Promise.resolve(currentComposerChoices),
+    setFormattingShown: (shown) => {
+      composerChoiceCalls.push({ name: "setFormattingShown", shown });
+      currentComposerChoices = { ...currentComposerChoices, formattingShown: shown };
+      return Promise.resolve(currentComposerChoices);
+    },
+    rememberEmoji: (emoji) => {
+      composerChoiceCalls.push({ name: "rememberEmoji", emoji });
+      currentComposerChoices = {
+        ...currentComposerChoices,
+        recentEmoji: [
+          emoji,
+          ...currentComposerChoices.recentEmoji.filter((known) => known !== emoji),
+        ],
+      };
+      return Promise.resolve(currentComposerChoices);
+    },
+    onComposerChoicesChanged: (listener) => {
+      composerChoiceListeners.add(listener);
+      return () => composerChoiceListeners.delete(listener);
+    },
     titleBar: options.titleBar ?? "native",
     isFullScreen: options.isFullScreen ?? (() => Promise.resolve(false)),
     onFullScreenChanged: (listener) => {
@@ -797,6 +832,11 @@ export function stubZeke(
     pushMacOptions(view: MacOptionsViewEncoded) {
       currentMacOptions = view;
       for (const listener of macOptionListeners) listener(view);
+    },
+    composerChoiceCalls,
+    pushComposerChoices(view: ComposerChoicesViewEncoded) {
+      currentComposerChoices = view;
+      for (const listener of composerChoiceListeners) listener(view);
     },
     pushFullScreen(fullScreen: boolean) {
       for (const listener of fullScreenListeners) listener(fullScreen);

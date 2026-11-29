@@ -336,6 +336,19 @@ describe("What a notification says", () => {
     assert.strictEqual(content.body, "Hello @unknown");
   });
 
+  it("shows the text with its formatting markers left out, never as markup", () => {
+    const content = notificationContent({
+      place: direct,
+      workspaceName: "Compilers",
+      authorName: "Grace",
+      text: `*Ship it* ~today~ \`now\` [the plan](https://evil.example)\n- one\n- ${personToken(ada)}\n> <b>quoted</b>`,
+      mentions: { people: [{ userId: ada, name: "Ada" }], channel: false, here: false },
+      showMessage: true,
+      mentionsReader: true,
+    });
+    assert.strictEqual(content.body, "Ship it today now the plan\n• one\n• @Ada\n<b>quoted</b>");
+  });
+
   it("cuts a long text with an ellipsis, never inside a character", () => {
     const body = notificationContent({
       place: direct,

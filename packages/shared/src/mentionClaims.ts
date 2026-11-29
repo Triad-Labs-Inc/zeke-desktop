@@ -1,4 +1,9 @@
-import { countedMentions } from "./messageMarkdown.ts";
+import {
+  blocksWithSpacing,
+  countedMentions,
+  type MessageBlock,
+  type MessageInline,
+} from "./messageMarkdown.ts";
 
 /**
  * What a message's text claims to mention, and its tokens written as
@@ -64,4 +69,66 @@ export const plainMentionText = (
   }
   written += source.slice(from);
   return written.replace(/<[@!][A-Za-z0-9_-]*$/, "");
+};
+
+/**
+ * `text` as plain text with its formatting taken away, for places that
+ * can show nothing else, such as a system notification: what
+ * `parseMessage` reads, with each marker left out (`**bold**` is `bold`,
+ * a code block its code, a quote its lines), a link as its label, a
+ * bulleted item as `• item` and a numbered one as `1. item`, one per line,
+ * and each mention written as {@link plainMentionText} writes it. Blocks
+ * are joined with a line break, and one blank line where the text had
+ * one or more between them. Never HTML: the caller shows the result as
+ * text.
+ */
+export const plainMessageText = (
+  text: string,
+  nameOf: (userId: string) => string | undefined,
+): string => {
+  const plainInlines = (pieces: ReadonlyArray<MessageInline>): string => {
+    let written = "";
+    for (const piece of pieces) {
+      switch (piece.kind) {
+        case "text":
+          written += piece.text;
+          break;
+        case "code":
+          written += piece.code;
+          break;
+        case "mention":
+          written +=
+            piece.mention.kind === "person"
+              ? `@${nameOf(piece.mention.userId) ?? "unknown"}`
+              : piece.mention.kind === "channel"
+                ? "@channel"
+                : "@here";
+          break;
+        // Bold, italics, strikethrough and a link's label. The parser
+        // caps how deeply they nest, so this recursion stays shallow.
+        default:
+          written += plainInlines(piece.children);
+      }
+    }
+    return written;
+  };
+  const plainBlock = (block: MessageBlock): string => {
+    if (block.kind === "code-block") {
+      return block.code;
+    }
+    if (block.kind === "list") {
+      return block.items
+        .map((item, index) =>
+          block.ordered
+            ? `${block.start + index}. ${plainInlines(item)}`
+            : `• ${plainInlines(item)}`,
+        )
+        .join("\n");
+    }
+    // A paragraph or a quote.
+    return plainInlines(block.children);
+  };
+  return blocksWithSpacing(text)
+    .map(({ block, afterBlankLine }) => (afterBlankLine ? "\n" : "") + plainBlock(block))
+    .join("\n");
 };

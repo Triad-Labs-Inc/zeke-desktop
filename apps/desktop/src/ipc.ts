@@ -4,6 +4,7 @@ import type {
   AddConversationPeopleHistory,
   AppearanceViewEncoded,
   ChannelNotify,
+  ComposerChoicesViewEncoded,
   ChannelsViewEncoded,
   ChannelVisibility,
   GrantableRole,
@@ -132,6 +133,11 @@ export const IpcChannel = {
   setKeepRunning: "mac-options:set-keep-running",
   /** Main to window: an option on this Mac changed. */
   macOptionsChanged: "mac-options:changed",
+  getComposerChoices: "composer-choices:get",
+  setFormattingShown: "composer-choices:set-formatting-shown",
+  rememberEmoji: "composer-choices:remember-emoji",
+  /** Main to window: the formatting row was shown or hidden, or an emoji used. */
+  composerChoicesChanged: "composer-choices:changed",
   /** Whether the sender's window is full screen; answered only for the app's page. */
   getFullScreen: "window:get-full-screen",
   /** Main to window: the window entered or left full screen. */
@@ -301,6 +307,15 @@ export const macOptionsChannels = [
 
 export type MacOptionsChannel = (typeof macOptionsChannels)[number];
 
+/** The channels the window invokes for the message box's choices on this computer. */
+export const composerChoicesChannels = [
+  IpcChannel.getComposerChoices,
+  IpcChannel.setFormattingShown,
+  IpcChannel.rememberEmoji,
+] as const;
+
+export type ComposerChoicesChannel = (typeof composerChoicesChannels)[number];
+
 /**
  * What the preload script exposes to the window as `window.zeke`. Account
  * calls answer with the whole `AccountsView`, workspace calls with the
@@ -310,8 +325,9 @@ export type MacOptionsChannel = (typeof macOptionsChannels)[number];
  * call with the whole `UnreadView`, join
  * calls with the whole `JoinView`, update calls with the whole
  * `UpdatesView`, release notes calls with the whole `ReleaseNotesView`
- * appearance calls with the whole `AppearanceView` and Mac option
- * calls with the whole `MacOptionsView`.
+ * appearance calls with the whole `AppearanceView`, Mac option
+ * calls with the whole `MacOptionsView` and the message box's choices
+ * with the whole `ComposerChoicesView`.
  * None ever
  * holds a token, and none holds an invite code except the `MembersView`'s
  * one link just created. Problems arrive in the view's `notice`.
@@ -782,6 +798,15 @@ export interface ZekeApi {
   setKeepRunning(on: boolean): Promise<MacOptionsViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onMacOptionsChanged(listener: (view: MacOptionsViewEncoded) => void): () => void;
+
+  /** The message box's choices on this computer: the formatting row, and the emoji used last. */
+  getComposerChoices(): Promise<ComposerChoicesViewEncoded>;
+  /** Shows or hides the formatting row in every message box, on this computer. */
+  setFormattingShown(shown: boolean): Promise<ComposerChoicesViewEncoded>;
+  /** Puts `emoji` first among the emoji used last. */
+  rememberEmoji(emoji: string): Promise<ComposerChoicesViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onComposerChoicesChanged(listener: (view: ComposerChoicesViewEncoded) => void): () => void;
 
   /**
    * The window's title bar, fixed for the window's life: `inset` on macOS,

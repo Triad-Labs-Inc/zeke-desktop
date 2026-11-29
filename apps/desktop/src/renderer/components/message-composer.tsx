@@ -9,10 +9,35 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from "react";
+import {
+  activeFormats,
+  applyFormat,
+  canInsertLink,
+  continuedList,
+  type Format,
+  insertText,
+  isInCodeBlock,
+  insertedPairOf,
+  type InsertedPair,
+  leftEmptyPair,
+} from "../lib/textFormatting.ts";
+import { useComposerChoicesContext } from "../lib/useComposerChoices.ts";
+import { useTextEdits } from "../lib/useTextEdits.ts";
+import { EmojiButton } from "./composer-emoji.tsx";
+import {
+  FormattingRow,
+  FormattingShortcuts,
+  FormattingToggle,
+  LinkPopover,
+  type LinkTarget,
+  linkTargetOf,
+} from "./composer-formatting.tsx";
 import {
   broadcastNeedingWarning,
   type MentionCandidate,
@@ -52,8 +77,11 @@ const showCountFrom = 9_000;
  * - One bordered box: the text on top, and under it a row of actions,
  *   with a group on the left (empty for now) and Send, a paper plane, on
  *   the right.
- * - Enter sends and Shift+Enter starts a new line. An Enter that confirms
- *   a word in an input method (Japanese, Chinese, Korean…) does not send.
+ * - Enter sends and Shift+Enter starts a new line; inside a code block
+ *   Enter is a new line and Cmd+Enter sends, and Shift+Enter in a list
+ *   starts the next item (`isInCodeBlock`, `continuedList`). An Enter
+ *   that confirms a word in an input method (Japanese, Chinese, Korean…)
+ *   does not send.
  * - Nothing is sent while the text is empty, only spaces, or longer than
  *   `messageMaxLength`, counted as the server counts it: on the text as
  *   it will be sent, picked names written as tokens. There is no
@@ -85,6 +113,14 @@ const showCountFrom = 9_000;
  *   text. The box itself still shows names, never tokens. A message that
  *   names more than `maxMentionedPeople` people is not sent, and a line
  *   says why.
+ * - Formatting (`composer-formatting.tsx`): the row above the text, its
+ *   shortcuts (which work with the row hidden too) and the link box
+ *   insert or take away Markdown markers, through `useTextEdits`, so the
+ *   browser's undo keeps them. "Aa", first in the bottom row, shows or
+ *   hides the row in every box on this computer
+ *   (`useComposerChoicesContext`); hidden, the box is the text and the
+ *   bottom row. The emoji button (`composer-emoji.tsx`) inserts an emoji
+ *   at the caret.
  * - Sending `@channel` or `@here` to a channel of six people or more asks
  *   first, in an alert dialog: "Edit message" goes back to the text, which
  *   stays, and "Send anyway" sends. Not for a plain thread reply, where
@@ -164,6 +200,9 @@ export function MessageComposer({
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   // The broadcast a send waits on, while its warning shows.
   const [warning, setWarning] = useState<"channel" | "here" | null>(null);
+  const choices = useComposerChoicesContext();
+  // What the link box acts on while it is open.
+  const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
 
   const view = messagesOf(messages, entry, channel);
   const { text } = state;
@@ -188,6 +227,62 @@ export function MessageComposer({
     messages.setDraft(draftKey, next);
     messages.setPicked(draftKey, pickedStillIn(next, messages.pickedOf(draftKey)));
   };
+
+  const edits = useTextEdits(textarea, changeText, () => composing.current);
+  // The empty pair the last format put at the caret, until the caret
+  // leaves it (then it goes) or the text changes (then it is forgotten).
+  const insertedPair = useRef<InsertedPair | undefined>(undefined);
+  const format = (chosen: Format) => {
+    const current = edits.current();
+    if (current !== undefined) {
+      const next = applyFormat(current, chosen);
+      edits.apply(next);
+      const inline =
+        chosen === "bold" || chosen === "italic" || chosen === "strike" || chosen === "code";
+      insertedPair.current = inline ? insertedPairOf(current, next) : undefined;
+    }
+  };
+  // After every render (a key, a click, an edit): take the pair away once
+  // the caret left it with nothing typed inside, as one more edit.
+  useEffect(() => {
+    const pair = insertedPair.current;
+    const current = pair === undefined ? undefined : edits.current();
+    if (pair === undefined || current === undefined) {
+      return;
+    }
+    const result = leftEmptyPair(pair, current);
+    if (result === "keep") {
+      return;
+    }
+    insertedPair.current = undefined;
+    if (result !== "forget") {
+      edits.apply(result);
+    }
+  });
+  const openLinkBox = () => {
+    const current = edits.current();
+    // Inside code a link's markers would show as typed (`canInsertLink`).
+    if (current !== undefined && !sending && canInsertLink(current)) {
+      setLinkTarget(linkTargetOf(current));
+    }
+  };
+  const insertEmoji = (emoji: string) => {
+    const current = edits.current();
+    if (current !== undefined) {
+      edits.apply(insertText(current, emoji));
+      choices.rememberEmoji(emoji);
+    }
+  };
+  // The formats on at the caret, for the row's pressed buttons.
+  const shown = shownText(state);
+  const { start: selectionStart, end: selectionEnd } = edits.selection;
+  const active = useMemo(
+    () =>
+      choices.formattingShown
+        ? activeFormats({ text: shown, selectionStart, selectionEnd })
+        : new Set<never>(),
+    [choices.formattingShown, shown, selectionStart, selectionEnd],
+  );
 
   const pick = (candidate: MentionCandidate) => {
     const picked = messages.pickedOf(draftKey);
@@ -266,7 +361,7 @@ export function MessageComposer({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey) {
+    if (event.key !== "Enter") {
       return;
     }
     // The picker's: Enter picks the highlighted person (see `trigger-menu`).
@@ -276,6 +371,22 @@ export function MessageComposer({
     // An input method confirms a word with Enter. Chromium marks that
     // keydown as composing, and older ones as key code 229.
     if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) {
+      return;
+    }
+    const current = edits.current();
+    if (event.shiftKey) {
+      // In a list, the next item (or, on an empty one, the list's end);
+      // anywhere else, the text area's own new line.
+      const next = current === undefined ? undefined : continuedList(current);
+      if (next !== undefined) {
+        event.preventDefault();
+        edits.apply(next);
+      }
+      return;
+    }
+    // In a code block Enter is a new line, as in Slack; Cmd+Enter sends.
+    const sendAnyway = event.metaKey || event.ctrlKey;
+    if (!sendAnyway && current !== undefined && isInCodeBlock(current)) {
       return;
     }
     event.preventDefault();
@@ -325,7 +436,8 @@ export function MessageComposer({
     if (event.button !== 0) {
       return;
     }
-    if (event.target instanceof Element && event.target.closest("button") !== null) {
+    // A button, or the emoji picker, which opens in place inside the row.
+    if (event.target instanceof Element && event.target.closest("button, [role=dialog]") !== null) {
       return;
     }
     event.preventDefault();
@@ -346,10 +458,18 @@ export function MessageComposer({
         <div
           ref={setBox}
           className={cn(
-            "flex flex-col rounded-lg border bg-background has-[textarea:focus]:ring-[3px] has-[textarea:focus]:ring-ring/50",
+            "group/box flex flex-col rounded-lg border bg-background has-[textarea:focus]:ring-[3px] has-[textarea:focus]:ring-ring/50",
             invalid ? "border-destructive" : "has-[textarea:focus]:border-border-strong",
           )}
         >
+          {choices.formattingShown ? (
+            <FormattingRow
+              active={active}
+              disabled={sending}
+              onFormat={format}
+              onLink={openLinkBox}
+            />
+          ) : null}
           <TriggerMenuInput
             render={
               <Textarea
@@ -373,18 +493,30 @@ export function MessageComposer({
                 }}
                 // One line is 36 pixels with the padding (10 + 22 + 4), so the
                 // empty box is 80 high with the bottom row (42) and the border
-                // (2), like the bars that stand in its place (`channel-page.tsx`).
+                // (2), like the bars that stand in its place (`channel-page.tsx`);
+                // the formatting row, when shown, adds its 38.
                 // Eight lines (190), then it scrolls.
                 className="max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent px-3.5 pt-2.5 pb-1 focus-visible:ring-0 dark:bg-transparent"
               />
             }
           />
-          {/* The bottom row: actions on the left ("@"), Send on the right. */}
+          {/* The bottom row: actions on the left ("Aa", emoji, "@"), Send on the right. */}
           <div
             className="flex h-[42px] items-center justify-between pr-[7px] pl-1.5"
             onMouseDown={focusTextFromRow}
           >
             <div className="flex items-center gap-1">
+              <FormattingToggle
+                shown={choices.formattingShown}
+                onShownChange={choices.setFormattingShown}
+              />
+              <EmojiButton
+                anchor={box}
+                textarea={textarea}
+                disabled={sending}
+                recent={choices.recentEmoji}
+                onPick={insertEmoji}
+              />
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -431,6 +563,14 @@ export function MessageComposer({
         </div>
         <MentionPickerContent mentions={mentions} anchor={box} onPick={pick} />
       </TriggerMenu>
+      <FormattingShortcuts textarea={textarea} onFormat={format} onLink={openLinkBox} />
+      <LinkPopover
+        target={linkTarget}
+        anchor={box}
+        textarea={textarea}
+        onClose={() => setLinkTarget(null)}
+        onApply={edits.apply}
+      />
       <BroadcastWarning
         broadcast={warning}
         mentions={mentions}

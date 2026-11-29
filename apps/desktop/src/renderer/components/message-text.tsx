@@ -1,12 +1,14 @@
 import { memo, type MouseEvent, type ReactNode } from "react";
-import { type MessageInline, parseMessage } from "@zeke/shared/messageMarkdown";
+import { type MessageBlock, type MessageInline, parseMessage } from "@zeke/shared/messageMarkdown";
 import { type MentionNames, mentionLook, noMentionNames } from "../lib/mentions.ts";
 import { cn } from "../lib/utils.ts";
 
 /**
- * A message's text, with the bold, italics, links, inline code and code
- * blocks that `messageMarkdown.ts` in `@zeke/shared` reads from it; everything else shows
- * as typed. The text comes from other people, so it reaches the DOM only as
+ * A message's text, with the bold, italics, strikethrough, links, inline
+ * code, code blocks, quotes and lists that `messageMarkdown.ts` in
+ * `@zeke/shared` reads from it; everything else shows as typed. A list's
+ * numbers are the browser's own (`<ol start>`), from a number the parser
+ * read, never text from the message. The text comes from other people, so it reaches the DOM only as
  * React text: no HTML string, no style or class name taken from it.
  *
  * A link is a real `<a href>`, so assistive technology knows it, but the
@@ -45,23 +47,75 @@ export const MessageText = memo(function MessageText({
   const blocks = parseMessage(text);
   return (
     <div className="flex min-w-0 flex-col gap-2 wrap-anywhere">
-      {blocks.map((block, index) =>
-        block.kind === "code-block" ? (
-          <pre
-            key={index}
-            className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs/5 wrap-normal whitespace-pre text-foreground"
-          >
-            <code>{block.code}</code>
-          </pre>
-        ) : (
-          <p key={index} className="whitespace-pre-wrap">
-            {renderInlines(block.children, onOpenLink, mentions)}
-          </p>
-        ),
-      )}
+      {blocks.map((block, index) => renderBlock(block, index, onOpenLink, mentions))}
     </div>
   );
 });
+
+/**
+ * The highest number a numbered list starts at on screen: a list typed
+ * from `123456789.` starts at 999 instead, so its numbers (four digits at
+ * most for any list a message can hold) stay inside the list's gutter.
+ * Notifications' plain text keeps the number typed.
+ */
+export const maxShownListStart = 999;
+
+/** The element for one block of the message. */
+function renderBlock(
+  block: MessageBlock,
+  key: number,
+  onOpenLink: (url: string) => void,
+  mentions: MentionNames,
+): ReactNode {
+  switch (block.kind) {
+    case "code-block":
+      return (
+        <pre
+          key={key}
+          className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs/5 wrap-normal whitespace-pre text-foreground"
+        >
+          <code>{block.code}</code>
+        </pre>
+      );
+    case "paragraph":
+      return (
+        <p key={key} className="whitespace-pre-wrap">
+          {renderInlines(block.children, onOpenLink, mentions)}
+        </p>
+      );
+    case "quote":
+      return (
+        <blockquote
+          key={key}
+          className="border-l-[3px] border-border-strong pl-3 whitespace-pre-wrap text-muted-foreground"
+        >
+          {renderInlines(block.children, onOpenLink, mentions)}
+        </blockquote>
+      );
+    case "list": {
+      const items = block.items.map((item, index) => (
+        <li key={index} className="pl-0.5 whitespace-pre-wrap">
+          {renderInlines(item, onOpenLink, mentions)}
+        </li>
+      ));
+      return block.ordered ? (
+        <ol
+          key={key}
+          start={Math.min(block.start, maxShownListStart)}
+          className="list-decimal pl-8"
+        >
+          {items}
+        </ol>
+      ) : (
+        <ul key={key} className="list-disc pl-5">
+          {items}
+        </ul>
+      );
+    }
+  }
+  // A new kind of block fails to compile here until it has a case above.
+  return block satisfies never;
+}
 
 /**
  * The elements for a list of pieces. It calls itself for nested pieces;
@@ -86,6 +140,8 @@ function renderInlines(
         return <strong key={index}>{renderInlines(piece.children, onOpenLink, mentions)}</strong>;
       case "italic":
         return <em key={index}>{renderInlines(piece.children, onOpenLink, mentions)}</em>;
+      case "strike":
+        return <s key={index}>{renderInlines(piece.children, onOpenLink, mentions)}</s>;
       case "mention": {
         const look = mentionLook(piece.mention, mentions);
         if (!look.isMention) {

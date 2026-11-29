@@ -11,12 +11,13 @@ import { safeLinkUrl } from "./messageLinks.ts";
  * ({@link countedMentions}): exactly where the window shows one, so the
  * server (`mentionClaims.ts`), the text box and the window never disagree.
  *
- * Message text is written by other people, so it is hostile. Six
- * constructs are recognised: bold, italics, links, inline code, code
- * blocks, and the mention tokens of `mentionTokens.ts` (`<@id>`,
- * `<!channel>`, `<!here>`), which become mention pieces. Everything
- * else, raw HTML, images, headings, lists, tables and entities included,
- * stays the plain characters that were typed.
+ * Message text is written by other people, so it is hostile. These
+ * constructs are recognised: bold, italics, strikethrough, links, inline
+ * code, code blocks, quotes, bulleted and numbered lists, and the mention
+ * tokens of `mentionTokens.ts` (`<@id>`, `<!channel>`, `<!here>`), which
+ * become mention pieces. Everything else, raw HTML, images, headings,
+ * tables, nested lists and entities included, stays the plain characters
+ * that were typed.
  *
  * Why our own parser and not a Markdown library: marked, markdown-it and
  * react-markdown/remark implement far more than these constructs,
@@ -42,17 +43,33 @@ import { safeLinkUrl } from "./messageLinks.ts";
  * - Inline code is text between two runs of the same number of backticks
  *   on one line, as in `` `code` `` or ``` `` a ` b `` ```. Nothing inside
  *   is read.
- * - `**bold**`, `*italic*`, `***both***` and `_italic_`. A marker matches
- *   only the same marker, `_` only at the edge of a word (so
- *   `snake_case_name` stays plain), and they may nest but not cross a
- *   blank line.
+ * - A quote is a run of lines that each start with `> ` (or are just
+ *   `>`); a bulleted list a run of lines that each start with `- `; a
+ *   numbered list a run of lines that each start with a number of at most
+ *   nine digits, `.` and a space (`1. `), numbered from the first one's
+ *   number. The marker is not shown. Each line is read on its own, so
+ *   emphasis does not cross from one line or item to the next; nothing
+ *   nests (no list in a quote, no list in a list), and a line indented by
+ *   a space or more stays plain text. A blank line, or any other line,
+ *   ends the run.
+ * - Bold is `*bold*`, as in Slack; `**bold**` and `***bold***` are bold
+ *   too (people type them by habit). Italics is `_italic_`, the only
+ *   italics marker; bold italics is the two nested, `*_both_*` or
+ *   `_*both*_`. Strikethrough is `~strike~` or `~~strike~~`. A marker
+ *   matches only the same marker, only at the edge of a word (so
+ *   `snake_case_name`, `2*3*4` and `a~b~c` stay plain), and they may
+ *   nest but not cross a blank line. (Until the first users came, `*x*`
+ *   was italics and `***x***` bold italics; that meaning was changed once,
+ *   on purpose. From now on add constructs; never change one.)
  * - `[label](url)` when the url passes `safeLinkUrl`; the label may hold
  *   bold, italics and code, but no link. A refused url leaves the whole
  *   `[label](url)` as typed. `![alt](url)` is a `!` followed by a link:
  *   there are no images.
  * - A bare `http://` or `https://` URL becomes a link, without trailing
  *   punctuation such as `.` `,` `!` `?` or an unbalanced `)`.
- * - A backslash before ASCII punctuation makes that character plain.
+ * - A backslash before ASCII punctuation makes that character plain, so
+ *   `\- not a list`, `\> not a quote` and `1\. not a list` stay lines of
+ *   text.
  * - A mention token is a mention piece, except inside code and after a
  *   backslash (`\<!here>` is plain), and in a link that is refused (it
  *   stays as typed); what it shows (a name, `@channel`) is the renderer's
@@ -70,17 +87,26 @@ export type MessageInline =
   | { kind: "code"; code: string }
   | { kind: "bold"; children: MessageInline[] }
   | { kind: "italic"; children: MessageInline[] }
+  | { kind: "strike"; children: MessageInline[] }
   /** `url` is the normalised URL from `safeLinkUrl`. */
   | { kind: "link"; url: string; children: MessageInline[] }
   /** A mention token (`mentionTokens.ts`); the renderer decides what it shows. */
   | { kind: "mention"; mention: MentionToken };
 
-/** A paragraph, or a code block whose text is shown as typed. */
+/**
+ * A paragraph; a code block, whose text is shown as typed; a quote, whose
+ * lines are joined with `\n`; or a list, whose items are one line each.
+ * A bulleted list's `start` is 1; a numbered list starts at its first
+ * item's number.
+ */
 export type MessageBlock =
-  { kind: "paragraph"; children: MessageInline[] } | { kind: "code-block"; code: string };
+  | { kind: "paragraph"; children: MessageInline[] }
+  | { kind: "code-block"; code: string }
+  | { kind: "quote"; children: MessageInline[] }
+  | { kind: "list"; ordered: boolean; start: number; items: MessageInline[][] };
 
 /**
- * How many bold and italic markers may be open inside each other. Deeper
+ * How many bold, italic and strikethrough markers may be open inside each other. Deeper
  * markers stay plain text, so hostile text cannot make rendering recurse
  * deeply.
  */
@@ -95,13 +121,19 @@ const fenceClosing = /^```[ \t]*$/;
 const escapable = new Set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~");
 
 /** Characters that may start something other than plain text. */
-const special = new Set(["\\", "`", "*", "_", "[", "h", "H", "<"]);
+const special = new Set(["\\", "`", "*", "_", "~", "[", "h", "H", "<"]);
 
 /** Characters dropped from the end of a bare URL, as GitHub does. */
 const trailingPunctuation = new Set([".", ",", ":", ";", "!", "?", "'", '"', "*", "_", "~"]);
 
 const isWhitespace = (character: string) => /\s/.test(character);
-const isWordCharacter = (character: string) => /[\p{L}\p{N}]/u.test(character);
+/**
+ * A letter or a digit: what the parser counts as part of a word, where a
+ * marker such as `_` or `*` is not read. The text box's formatting row
+ * goes by it too, so it never writes a marker inside a word.
+ */
+export const isWordCharacter = (character: string | undefined) =>
+  character !== undefined && /[\p{L}\p{N}]/u.test(character);
 /** Where a URL, bare or in `(url)`, cannot continue. */
 const endsUrl = (character: string) => /[\s\p{Cc}\p{Cf}]/u.test(character);
 /** Where a bare URL cannot continue, besides {@link endsUrl}. */
@@ -116,9 +148,72 @@ export interface CountedMention {
   readonly end: number;
 }
 
+/**
+ * Where one piece of formatting is in the text, for the text box's
+ * formatting row (`renderer/lib/textFormatting.ts`): which formats are on
+ * at the caret, and which markers to take away when one is turned off.
+ * Offsets read every line break (`\r\n`, `\r`) as `\n`; the end of each
+ * range is exclusive.
+ *
+ * - Bold, italics, strikethrough, inline code and links: the opening
+ *   marker is `[openStart, contentStart)`, the closing one
+ *   `[contentEnd, closeEnd)`; for a link that is `](url)`.
+ * - A code block: the opening fence's line, then the content, then the
+ *   closing fence's line, if there is one.
+ * - A quote or a list: its lines, from the first line's start to the last
+ *   line's end; content and markers are the whole range.
+ */
+export interface FormattingSpan {
+  readonly kind:
+    | "bold"
+    | "italic"
+    | "strike"
+    | "code"
+    | "link"
+    | "code-block"
+    | "quote"
+    | "bulleted-list"
+    | "numbered-list";
+  readonly openStart: number;
+  readonly contentStart: number;
+  readonly contentEnd: number;
+  readonly closeEnd: number;
+}
+
 /** Reads a message's text into blocks. See the top of this file. */
 export function parseMessage(text: string): MessageBlock[] {
   return parse(text).blocks;
+}
+
+/**
+ * Every piece of formatting {@link parseMessage} reads in `text`, with
+ * where it is (see {@link FormattingSpan}), in no particular order. Bare
+ * URLs have no markers, so they have no span.
+ */
+export function formattingSpans(text: string): ReadonlyArray<FormattingSpan> {
+  return parse(text).spans;
+}
+
+/**
+ * The blocks of `text`, as {@link parseMessage} reads them, each with
+ * whether one blank line or more comes before it in the text, for a
+ * place that writes the blocks out as plain text (`plainMessageText`).
+ */
+export function blocksWithSpacing(
+  text: string,
+): ReadonlyArray<{ readonly block: MessageBlock; readonly afterBlankLine: boolean }> {
+  const { blocks, blockLines, lines } = parse(text);
+  return blocks.map((block, index) => {
+    const previous = blockLines[index - 1];
+    const current = blockLines[index]!;
+    let afterBlankLine = false;
+    if (previous !== undefined) {
+      for (let line = previous.last + 1; line < current.first; line += 1) {
+        afterBlankLine ||= lines[line]!.trim() === "";
+      }
+    }
+    return { block, afterBlankLine };
+  });
 }
 
 /**
@@ -151,17 +246,138 @@ function parse(text: string) {
       index += 1;
       continue;
     }
-    addParagraph(blocks, tables, lines, lineStarts, paragraphStart, index);
+    addLines(blocks, tables, lines, lineStarts, paragraphStart, index);
     let end = index + 1;
     while (end < lines.length && !fenceClosing.test(lines[end]!)) {
       end += 1;
     }
     blocks.push({ kind: "code-block", code: lines.slice(index + 1, end).join("\n") });
+    tables.blockLines.push({ first: index, last: Math.min(end, lines.length - 1) });
+    const contentStart = Math.min(lineStarts[index]! + lines[index]!.length + 1, source.length);
+    const contentEnd =
+      end > index + 1 ? lineStarts[end - 1]! + lines[end - 1]!.length : contentStart;
+    tables.spans.push({
+      kind: "code-block",
+      openStart: lineStarts[index]!,
+      contentStart,
+      contentEnd,
+      closeEnd: end < lines.length ? lineStarts[end]! + lines[end]!.length : source.length,
+    });
     index = end + 1;
     paragraphStart = index;
   }
-  addParagraph(blocks, tables, lines, lineStarts, paragraphStart, lines.length);
-  return { blocks, mentions: tables.mentions };
+  addLines(blocks, tables, lines, lineStarts, paragraphStart, lines.length);
+  return {
+    blocks,
+    mentions: tables.mentions,
+    spans: tables.spans,
+    blockLines: tables.blockLines,
+    lines,
+  };
+}
+
+/**
+ * What a line starts, when it starts a quote's or a list's line: its
+ * kind, how many characters the marker takes, and a numbered item's
+ * number.
+ */
+export type LineMarker =
+  | { readonly kind: "quote" | "bullet"; readonly length: number }
+  | { readonly kind: "number"; readonly length: number; readonly number: number };
+
+/** A numbered list item's marker: at most nine digits, `.`, a space. */
+const numberMarker = /^(\d{1,9})\. /;
+
+/**
+ * The marker at the start of `line`, or `undefined` for any other line:
+ * `> ` or a lone `>` for a quote, `- ` for a bullet, `1. ` for a number.
+ * The text box's formatting row reads lines with it too, so it never
+ * disagrees with how a message shows.
+ */
+export function lineMarker(line: string): LineMarker | undefined {
+  if (line === ">" || line.startsWith("> ")) {
+    return { kind: "quote", length: Math.min(line.length, 2) };
+  }
+  if (line.startsWith("- ")) {
+    return { kind: "bullet", length: 2 };
+  }
+  const numbered = numberMarker.exec(line);
+  if (numbered !== null) {
+    return { kind: "number", length: numbered[0].length, number: Number(numbered[1]) };
+  }
+  return undefined;
+}
+
+/**
+ * Adds the blocks of lines `first` to `end` (exclusive), which hold no
+ * code block: each run of quote lines, or of list items of one kind,
+ * becomes its own block, and the lines between them paragraphs.
+ */
+function addLines(
+  blocks: MessageBlock[],
+  tables: Tables,
+  lines: string[],
+  lineStarts: number[],
+  first: number,
+  end: number,
+) {
+  let paragraphStart = first;
+  let line = first;
+  while (line < end) {
+    const marker = lineMarker(lines[line]!);
+    if (marker === undefined) {
+      line += 1;
+      continue;
+    }
+    addParagraph(blocks, tables, lines, lineStarts, paragraphStart, line);
+    let runEnd = line;
+    const pieces: MessageInline[][] = [];
+    while (runEnd < end) {
+      const next = lineMarker(lines[runEnd]!);
+      if (next?.kind !== marker.kind) {
+        break;
+      }
+      const from = lineStarts[runEnd]! + next.length;
+      const to = lineStarts[runEnd]! + lines[runEnd]!.length;
+      pieces.push(parseInlines(tables, from, to, true));
+      runEnd += 1;
+    }
+    const runStart = lineStarts[line]!;
+    const runEndOffset = lineStarts[runEnd - 1]! + lines[runEnd - 1]!.length;
+    tables.spans.push({
+      kind:
+        marker.kind === "quote"
+          ? "quote"
+          : marker.kind === "bullet"
+            ? "bulleted-list"
+            : "numbered-list",
+      openStart: runStart,
+      contentStart: runStart,
+      contentEnd: runEndOffset,
+      closeEnd: runEndOffset,
+    });
+    tables.blockLines.push({ first: line, last: runEnd - 1 });
+    if (marker.kind === "quote") {
+      const children: MessageInline[] = [];
+      pieces.forEach((piece, index) => {
+        if (index > 0) {
+          appendText(children, "\n");
+        }
+        appendAll(children, piece);
+      });
+      blocks.push({ kind: "quote", children });
+    } else {
+      blocks.push({
+        kind: "list",
+        ordered: marker.kind === "number",
+        start: marker.kind === "number" ? marker.number : 1,
+        items: pieces,
+      });
+    }
+    line = runEnd;
+    paragraphStart = runEnd;
+  }
+  addParagraph(blocks, tables, lines, lineStarts, paragraphStart, end);
 }
 
 /**
@@ -214,6 +430,7 @@ function addParagraph(
     line = next;
   }
   blocks.push({ kind: "paragraph", children });
+  tables.blockLines.push({ first: start, last: stop - 1 });
 }
 
 /**
@@ -243,6 +460,10 @@ type Tables = {
   backtickRuns: Map<number, { starts: number[]; searchedUpTo: number }>;
   /** Every mention piece read, in order, with where it is: {@link countedMentions}. */
   mentions: CountedMention[];
+  /** Every piece of formatting read, with where it is: {@link formattingSpans}. */
+  spans: FormattingSpan[];
+  /** The first and last line of each block, in the order of the blocks. */
+  blockLines: Array<{ first: number; last: number }>;
 };
 
 function buildTables(source: string): Tables {
@@ -258,6 +479,8 @@ function buildTables(source: string): Tables {
     nextUrlEnd: table(),
     backtickRuns: new Map(),
     mentions: [],
+    spans: [],
+    blockLines: [],
   };
   for (let index = length - 1; index >= 0; index -= 1) {
     const character = source[index]!;
@@ -300,7 +523,7 @@ function buildTables(source: string): Tables {
 type Token =
   | { kind: "text"; text: string }
   | { kind: "piece"; piece: MessageInline }
-  | { kind: "marker"; text: string; canOpen: boolean; canClose: boolean };
+  | { kind: "marker"; text: string; start: number; canOpen: boolean; canClose: boolean };
 
 /**
  * Reads `source` from `from` to `to` (exclusive) into inline pieces. Links
@@ -357,12 +580,19 @@ function parseInlines(
           kind: "piece",
           piece: { kind: "code", code: codeSpanText(source.slice(runEnd, closing)) },
         });
+        tables.spans.push({
+          kind: "code",
+          openStart: index,
+          contentStart: runEnd,
+          contentEnd: closing,
+          closeEnd: closing + runLength,
+        });
         index = closing + runLength;
       }
       continue;
     }
 
-    if (character === "*" || character === "_") {
+    if (character === "*" || character === "_" || character === "~") {
       let runEnd = index;
       while (runEnd < to && source[runEnd] === character) {
         runEnd += 1;
@@ -389,6 +619,13 @@ function parseInlines(
       } else {
         const children = parseInlines(tables, index + 1, link.labelEnd, false);
         tokens.push({ kind: "piece", piece: { kind: "link", url: link.url, children } });
+        tables.spans.push({
+          kind: "link",
+          openStart: index,
+          contentStart: index + 1,
+          contentEnd: link.labelEnd,
+          closeEnd: link.end,
+        });
         index = link.end;
       }
       continue;
@@ -427,7 +664,7 @@ function parseInlines(
     }
   }
 
-  return buildInlines(tokens);
+  return buildInlines(tokens, tables.spans);
 }
 
 /**
@@ -471,11 +708,12 @@ function codeSpanText(text: string) {
 }
 
 /**
- * The run of `*` or `_` from `start` to `end` as a marker, or `undefined`
- * when it can only be plain text. `*`, `**` and `***` are markers, and `_`;
- * a longer run is plain. A marker can open when a non-space follows it and
- * close when a non-space comes before it; `_` also needs the edge of a
- * word on its outer side, so `snake_case_name` stays plain.
+ * The run of `*`, `_` or `~` from `start` to `end` as a marker, or
+ * `undefined` when it can only be plain text. `*`, `**` and `***` are
+ * markers, `_`, and `~` and `~~`; a longer run is plain. A marker can open
+ * when a non-space follows it and close when a non-space comes before it,
+ * and each also needs the edge of a word on its outer side, so
+ * `snake_case_name`, `2*3*4` and `a~b~c` stay plain.
  */
 function readMarker(
   source: string,
@@ -485,22 +723,20 @@ function readMarker(
   to: number,
 ): Token | undefined {
   const text = source.slice(start, end);
-  const isUnderscore = text[0] === "_";
-  if (text.length > (isUnderscore ? 1 : 3)) {
+  const longest = text[0] === "*" ? 3 : text[0] === "~" ? 2 : 1;
+  if (text.length > longest) {
     return undefined;
   }
   const before = start > from ? source[start - 1]! : " ";
   const after = end < to ? source[end]! : " ";
   let canOpen = !isWhitespace(after);
   let canClose = !isWhitespace(before);
-  if (isUnderscore) {
-    canOpen = canOpen && !isWordCharacter(before);
-    canClose = canClose && !isWordCharacter(after);
-  }
+  canOpen = canOpen && !isWordCharacter(before);
+  canClose = canClose && !isWordCharacter(after);
   if (!canOpen && !canClose) {
     return undefined;
   }
-  return { kind: "marker", text, canOpen, canClose };
+  return { kind: "marker", text, start, canOpen, canClose };
 }
 
 /**
@@ -557,7 +793,7 @@ function readBareUrl(
   from: number,
   to: number,
 ): { end: number; url: string | undefined } | undefined {
-  if (start > from && isWordCharacter(source[start - 1]!)) {
+  if (start > from && isWordCharacter(source[start - 1])) {
     return undefined;
   }
   const scheme = source.slice(start, start + 8).toLowerCase();
@@ -600,7 +836,7 @@ function readBareUrl(
  * never cross. One stack per kind keeps each step short: every marker is
  * pushed and removed at most once.
  */
-function buildInlines(tokens: Token[]): MessageInline[] {
+function buildInlines(tokens: Token[], spans: FormattingSpan[]): MessageInline[] {
   const partner = new Map<number, number>();
   const openByKind = new Map<string, number[]>();
   tokens.forEach((token, index) => {
@@ -627,7 +863,7 @@ function buildInlines(tokens: Token[]): MessageInline[] {
   // Built with a stack of open markers rather than by recursion, and no
   // deeper than maxEmphasisDepth: a pair beyond it stays plain text.
   const root: MessageInline[] = [];
-  const open: { text: string; children: MessageInline[] }[] = [];
+  const open: { text: string; start: number; children: MessageInline[] }[] = [];
   const opened = new Set<number>();
   const current = () => open.at(-1)?.children ?? root;
   tokens.forEach((token, index) => {
@@ -642,10 +878,11 @@ function buildInlines(tokens: Token[]): MessageInline[] {
     const other = partner.get(index);
     if (other !== undefined && other > index && open.length < maxEmphasisDepth) {
       opened.add(index);
-      open.push({ text: token.text, children: [] });
+      open.push({ text: token.text, start: token.start, children: [] });
     } else if (other !== undefined && other < index && opened.has(other)) {
       const finished = open.pop()!;
       current().push(emphasis(finished.text, finished.children));
+      spans.push(emphasisSpan(finished.text, finished.start, token.start));
     } else {
       appendText(current(), token.text);
     }
@@ -653,14 +890,23 @@ function buildInlines(tokens: Token[]): MessageInline[] {
   return root;
 }
 
+/** What a pair of `marker` makes: a run of `*` bold, `_` italics, `~` strikethrough. */
+const emphasisKind = (marker: string) =>
+  marker.startsWith("*") ? "bold" : marker === "_" ? "italic" : "strike";
+
+/** The span of a pair of `marker` opening at `open` and closing at `close`. */
+function emphasisSpan(marker: string, open: number, close: number): FormattingSpan {
+  return {
+    kind: emphasisKind(marker),
+    openStart: open,
+    contentStart: open + marker.length,
+    contentEnd: close,
+    closeEnd: close + marker.length,
+  };
+}
+
 function emphasis(marker: string, children: MessageInline[]): MessageInline {
-  if (marker === "**") {
-    return { kind: "bold", children };
-  }
-  if (marker === "***") {
-    return { kind: "bold", children: [{ kind: "italic", children }] };
-  }
-  return { kind: "italic", children };
+  return { kind: emphasisKind(marker), children };
 }
 
 /**

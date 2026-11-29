@@ -26,6 +26,24 @@ const people = (count: number) =>
   Array.from({ length: count }, (_, index) => `<@u-${index}>`).join(" ");
 
 describe("toSentText", () => {
+  it("reads an italics _ as the edge of a picked name, but not a _ inside a word", () => {
+    const ann = { userId: "u-ann", name: "Ann" };
+    for (const typed of [
+      "_@Ann_",
+      "*_@Ann_*",
+      "_*@Ann*_",
+      "*@Ann*",
+      "~@Ann~",
+      "_@Ann_*x",
+      "say _@Ann_ now",
+    ]) {
+      assert.include(toSentText(typed, [ann], false), "<@u-ann>", typed);
+      assert.deepStrictEqual(pickedStillIn(typed, [ann]), [ann], typed);
+    }
+    assert.strictEqual(toSentText("foo_@Ann_bar", [ann], false), "foo_@Ann_bar");
+    assert.strictEqual(toSentText("x_@Ann", [ann], false), "x_@Ann");
+  });
+
   it("turns each picked name still written into its token, the longest first", () => {
     assert.strictEqual(
       toSentText("@Ada Lovelace and @Ada, hi", [ada, adaL], false),
