@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useAccounts } from "../lib/useAccounts.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
 import { useChannels } from "../lib/useChannels.ts";
@@ -6,6 +6,7 @@ import { useJoin } from "../lib/useJoin.ts";
 import { useLive } from "../lib/useLive.ts";
 import { useMembers } from "../lib/useMembers.ts";
 import { useMessages } from "../lib/useMessages.ts";
+import { useSettings } from "../lib/useSettings.ts";
 import { useUpdates } from "../lib/useUpdates.ts";
 import { useWorkspacePage } from "../lib/useWorkspacePage.ts";
 import { useWorkspaces } from "../lib/useWorkspaces.ts";
@@ -13,13 +14,19 @@ import { findSelectedEntry } from "../lib/workspaces.ts";
 import { JoinDialog } from "./join.tsx";
 import { MainArea } from "./main-area.tsx";
 import { Rail } from "./rail.tsx";
-import { Sidebar } from "./sidebar.tsx";
+import { SettingsPage } from "./settings-page.tsx";
+import { SettingsSidebar } from "./settings-sidebar.tsx";
+import { Sidebar, sidebarColumnClass } from "./sidebar.tsx";
 import { UpdateReady } from "./update-ready.tsx";
 
 /**
  * The window's frame: rail, sidebar and main area side by side, filling the
  * window, and the join dialog over them, which an invite link can open at
- * any time. An update ready to install shows at the sidebar's foot.
+ * any time. An update ready to install shows at the sidebar column's
+ * foot, once, whichever sidebar is above it. While Settings is open, its
+ * own sidebar and page show in place of the workspace's, which stay
+ * mounted and `hidden`, so an open form, the message list's scroll and an
+ * open thread are as they were after Back; the rail stays.
  */
 export function AppShell() {
   const accounts = useAccounts();
@@ -32,6 +39,11 @@ export function AppShell() {
   const updates = useUpdates();
   const appearance = useAppearance();
   const pages = useWorkspacePage(findSelectedEntry(workspaces.view));
+  const workspaceSidebar = useRef<HTMLElement>(null);
+  const settings = useSettings(workspaces.view, workspaceSidebar);
+  // Narrowed through `settingsOpen` below, so the open section has its type.
+  const settingsSection = settings.section;
+  const settingsOpen = settingsSection !== undefined;
   const [pastingInvite, setPastingInvite] = useState(false);
   const pasteInvite = () => setPastingInvite(true);
   return (
@@ -54,28 +66,49 @@ export function AppShell() {
             workspaces={workspaces}
             messages={messages}
             pages={pages}
-            appearance={appearance}
+            settings={settings}
             onJoinWithCode={pasteInvite}
           />
-          <Sidebar
-            workspaces={workspaces}
-            channels={channels}
-            pages={pages}
-            live={live}
-            footer={<UpdateReady updates={updates} hasDrafts={messages.hasDrafts} />}
-          />
+          <div className={sidebarColumnClass}>
+            <Sidebar
+              ref={workspaceSidebar}
+              hidden={settingsOpen}
+              workspaces={workspaces}
+              channels={channels}
+              pages={pages}
+              live={live}
+            />
+            {settingsOpen ? (
+              <SettingsSidebar
+                section={settingsSection}
+                settings={settings}
+                workspaces={workspaces}
+              />
+            ) : null}
+            <UpdateReady updates={updates} hasDrafts={messages.hasDrafts} />
+          </div>
         </div>
       </div>
-      <MainArea
-        accounts={accounts}
-        workspaces={workspaces}
-        members={members}
-        channels={channels}
-        messages={messages}
-        live={live}
-        pages={pages}
-        onJoinWithCode={pasteInvite}
-      />
+      <div hidden={settingsOpen} className="flex min-w-0 flex-1">
+        <MainArea
+          accounts={accounts}
+          workspaces={workspaces}
+          members={members}
+          channels={channels}
+          messages={messages}
+          live={live}
+          pages={pages}
+          onJoinWithCode={pasteInvite}
+        />
+      </div>
+      {settingsOpen ? (
+        <SettingsPage
+          section={settingsSection}
+          accounts={accounts}
+          messages={messages}
+          appearance={appearance}
+        />
+      ) : null}
       <JoinDialog
         accounts={accounts}
         workspaces={workspaces}

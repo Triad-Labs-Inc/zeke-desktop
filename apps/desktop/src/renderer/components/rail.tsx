@@ -1,6 +1,6 @@
 import type { AccountsController } from "../lib/useAccounts.ts";
-import type { AppearanceController } from "../lib/useAppearance.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
+import type { SettingsController } from "../lib/useSettings.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { AccountMenu } from "./accounts.tsx";
@@ -21,7 +21,7 @@ export function Rail({
   workspaces,
   messages,
   pages,
-  appearance,
+  settings,
   onJoinWithCode,
 }: {
   accounts: AccountsController;
@@ -29,8 +29,8 @@ export function Rail({
   messages: MessagesController;
   workspaces: WorkspacesController;
   pages: WorkspacePageController;
-  /** The theme, which the account menu chooses. */
-  appearance: AppearanceController;
+  /** Settings, which the account menu opens and picking a workspace closes. */
+  settings: SettingsController;
   onJoinWithCode: () => void;
 }) {
   return (
@@ -39,7 +39,12 @@ export function Rail({
       className="flex w-[60px] shrink-0 flex-col items-center gap-3.5 border-r border-sidebar-border bg-sidebar py-3"
     >
       <ZekeMark className="size-8 shrink-0" />
-      <WorkspaceRailList accounts={accounts} workspaces={workspaces} pages={pages} />
+      <WorkspaceRailList
+        accounts={accounts}
+        workspaces={workspaces}
+        pages={pages}
+        onPick={settings.close}
+      />
       <div className="flex flex-col items-center gap-1">
         <CreateWorkspaceButton accounts={accounts} workspaces={workspaces} />
         <JoinWithCodeRailButton accounts={accounts} onOpen={onJoinWithCode} />
@@ -49,7 +54,7 @@ export function Rail({
         accounts={accounts}
         workspaces={workspaces}
         messages={messages}
-        appearance={appearance}
+        settings={settings}
       />
       <AppStatus />
     </aside>

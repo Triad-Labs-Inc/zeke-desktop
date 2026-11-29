@@ -1,0 +1,437 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import type { WorkspacesViewEncoded } from "@zeke/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/renderer/App.tsx";
+import {
+  adaAccount,
+  emptyMessages,
+  emptyView,
+  idleUpdates,
+  installDialogShims,
+  stubZeke,
+  systemAppearance,
+} from "./fakeZeke.tsx";
+
+installDialogShims();
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const engine = { id: "w-engine", name: "Analytical Engine", role: "owner" } as const;
+const mill = { id: "w-mill", name: "The Mill", role: "member" } as const;
+
+/** Ada's two workspaces, the Analytical Engine on screen. */
+const adaWorkspaces: WorkspacesViewEncoded = {
+  _tag: "WorkspacesView",
+  accounts: [{ accountId: adaAccount.id, status: "loaded", workspaces: [engine, mill] }],
+  selected: { accountId: adaAccount.id, workspaceId: engine.id },
+  notice: null,
+};
+
+const signedIn = { ...emptyView, accounts: [adaAccount] };
+
+/** The Settings page, under its section's name. */
+const settingsPage = (section: string) => screen.findByRole("main", { name: section });
+
+/** The list of Settings sections. */
+const sectionList = () => screen.getByRole("navigation", { name: "Settings sections" });
+
+/** The row of the section `name` in that list. */
+const row = (name: string) => within(sectionList()).getByRole("button", { name });
+
+describe("Opening and closing Settings", () => {
+  it("opens at General with Ctrl+, and puts the focus on its title; pressing again keeps it open", async () => {
+    stubZeke({ view: signedIn, workspaces: adaWorkspaces });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: engine.name });
+
+    await user.keyboard("{Control>},{/Control}");
+    const page = await settingsPage("General");
+    expect(document.activeElement).toBe(within(page).getByRole("heading", { level: 1 }));
+    expect(screen.queryByRole("complementary", { name: "Workspace" })).toBeNull();
+
+    // The installed app's menu may see the same press: it never toggles.
+    await user.keyboard("{Control>},{/Control}");
+    expect(await settingsPage("General")).toBeTruthy();
+  });
+
+  it("opens with ⌘, on macOS, and not with Ctrl+, there", async () => {
+    stubZeke({ view: signedIn, workspaces: adaWorkspaces, titleBar: "inset" });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: engine.name });
+
+    await user.keyboard("{Control>},{/Control}");
+    expect(screen.queryByRole("main", { name: "General" })).toBeNull();
+    await user.keyboard("{Meta>},{/Meta}");
+    expect(await settingsPage("General")).toBeTruthy();
+  });
+
+  it("opens at the section the menu's Settings… names, and ignores a name it does not know", async () => {
+    const zeke = stubZeke({ view: signedIn, workspaces: adaWorkspaces });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: engine.name });
+
+    act(() => zeke.pushOpenSettings("nonsense"));
+    act(() => zeke.pushOpenSettings({ section: "general" }));
+    expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
+
+    act(() => zeke.pushOpenSettings("accounts"));
+    expect(await settingsPage("Accounts")).toBeTruthy();
+    act(() => zeke.pushOpenSettings("general"));
+    expect(await settingsPage("General")).toBeTruthy();
+  });
+
+  it("returns to the page that was showing with Escape and with Back", async () => {
+    stubZeke({ view: signedIn, workspaces: adaWorkspaces });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Members" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+
+    await user.keyboard("{Control>},{/Control}");
+    await settingsPage("General");
+    await user.keyboard("{Escape}");
+    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Members" }).getAttribute("aria-current")).toBe(
+      "page",
+    );
+
+    await user.keyboard("{Control>},{/Control}");
+    await settingsPage("General");
+    await user.click(screen.getByRole("button", { name: `Back to ${engine.name}` }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Members" })).toBeTruthy();
+  });
+
+  it("gives the focus back to the very element that had it", async () => {
+    stubZeke({ view: signedIn, workspaces: adaWorkspaces });
+    const user = userEvent.setup();
+    render(<App />);
+    const members = await screen.findByRole("button", { name: "Members" });
+    await user.click(members);
+    expect(document.activeElement).toBe(members);
+
+    await user.keyboard("{Control>},{/Control}");
+    await settingsPage("General");
+    await user.click(screen.getByRole("button", { name: `Back to ${engine.name}` }));
+    await waitFor(() => expect(screen.queryByRole("main", { name: "General" })).toBeNull());
+    // The workspace's sidebar stayed mounted underneath: the same button, not a new one.
+    expect(document.activeElement).toBe(members);
+  });
+
+  it("does not open over a dialog, from the key or the menu, and keeps what was typed", async () => {
+    const zeke = stubZeke({ view: signedIn, workspaces: adaWorkspaces });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Rename workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Rename workspace" });
+    const field = within(dialog).getByRole("textbox");
+    await user.clear(field);
+    await user.type(field, "Difference Engine");
+
+    await user.keyboard("{Control>},{/Control}");
+    act(() => zeke.pushOpenSettings("general"));
+    expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Rename workspace" })).toBe(dialog);
+    expect(field).toHaveProperty("value", "Difference Engine");
+
+    // Once the dialog has closed, both open Settings again.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    act(() => zeke.pushOpenSettings("accounts"));
+    expect(await settingsPage("Accounts")).toBeTruthy();
+  });
+
+  it("closes only the confirmation when Escape is pressed over Settings", async () => {
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaWorkspaces,
+      messages: {
+        ...emptyMessages,
+        unsentCounts: [
+          {
+            accountId: adaAccount.id,
+            workspaceId: engine.id,
+            channelId: "c-general",
+            waiting: 1,
+            notSent: 0,
+            gone: 0,
+          },
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => zeke.pushOpenSettings("accounts"));
+    const page = await settingsPage("Accounts");
+
+    await user.click(within(page).getByRole("button", { name: `Sign out ${adaAccount.email}` }));
+    expect(await screen.findByRole("alertdialog")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.getByRole("main", { name: "Accounts" })).toBe(page);
+    expect(zeke.calls).toEqual([]);
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("main", { name: "Accounts" })).toBeNull());
+  });
+
+  it("closes when a workspace is picked in the rail, and shows that workspace", async () => {
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaWorkspaces,
+      answerWorkspaces: {
+        selectWorkspace: {
+          ...adaWorkspaces,
+          selected: { accountId: adaAccount.id, workspaceId: mill.id },
+        },
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: engine.name });
+    act(() => zeke.pushOpenSettings("general"));
+    await settingsPage("General");
+
+    const rail = screen.getByRole("navigation", { name: "Workspaces" });
+    await user.click(within(rail).getByRole("button", { name: mill.name }));
+    expect(await screen.findByRole("heading", { level: 2, name: mill.name })).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
+    expect(zeke.workspaceCalls).toEqual([
+      { name: "selectWorkspace", arguments: [adaAccount.id, mill.id] },
+    ]);
+  });
+
+  it("closes when the selection moves without a click, as when an invite link is joined", async () => {
+    const zeke = stubZeke({ view: signedIn, workspaces: adaWorkspaces });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: engine.name });
+    act(() => zeke.pushOpenSettings("general"));
+    await settingsPage("General");
+
+    act(() =>
+      zeke.pushWorkspaces({
+        ...adaWorkspaces,
+        selected: { accountId: adaAccount.id, workspaceId: mill.id },
+      }),
+    );
+    expect(await screen.findByRole("heading", { level: 2, name: mill.name })).toBeTruthy();
+    expect(screen.queryByRole("main", { name: "General" })).toBeNull();
+
+    // Going back to the first workspace does not bring Settings back.
+    act(() => zeke.pushWorkspaces(adaWorkspaces));
+    expect(await screen.findByRole("heading", { level: 2, name: engine.name })).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
+  });
+
+  it("stays on Accounts when the selection moves, as when signing out moves it", async () => {
+    const zeke = stubZeke({ view: signedIn, workspaces: adaWorkspaces });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: engine.name });
+    act(() => zeke.pushOpenSettings("accounts"));
+    await settingsPage("Accounts");
+
+    act(() =>
+      zeke.pushWorkspaces({
+        ...adaWorkspaces,
+        selected: { accountId: adaAccount.id, workspaceId: mill.id },
+      }),
+    );
+    expect(await screen.findByRole("button", { name: `Back to ${mill.name}` })).toBeTruthy();
+    expect(screen.getByRole("main", { name: "Accounts" })).toBeTruthy();
+  });
+
+  it("gives the focus back when the selection moves while Settings has it", async () => {
+    const zeke = stubZeke({ view: signedIn, workspaces: adaWorkspaces });
+    const user = userEvent.setup();
+    render(<App />);
+    const members = await screen.findByRole("button", { name: "Members" });
+    await user.click(members);
+    await user.keyboard("{Control>},{/Control}");
+    const page = await settingsPage("General");
+    expect(document.activeElement).toBe(within(page).getByRole("heading", { level: 1 }));
+
+    act(() =>
+      zeke.pushWorkspaces({
+        ...adaWorkspaces,
+        selected: { accountId: adaAccount.id, workspaceId: mill.id },
+      }),
+    );
+    expect(await screen.findByRole("heading", { level: 2, name: mill.name })).toBeTruthy();
+    expect(document.activeElement).toBe(members);
+  });
+
+  it("stays open when the first answer with the workspaces arrives after it opened", async () => {
+    const firstAnswer = Promise.withResolvers<WorkspacesViewEncoded>();
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaWorkspaces,
+      getWorkspaces: () => firstAnswer.promise,
+    });
+    render(<App />);
+    act(() => zeke.pushOpenSettings("general"));
+    await settingsPage("General");
+
+    await act(async () => firstAnswer.resolve(adaWorkspaces));
+    expect(screen.getByRole("button", { name: `Back to ${engine.name}` })).toBeTruthy();
+    expect(screen.getByRole("main", { name: "General" })).toBeTruthy();
+  });
+});
+
+describe("The Settings sidebar", () => {
+  it("names the way back after the workspace, lists the sections and marks the one shown", async () => {
+    const zeke = stubZeke({ view: signedIn, workspaces: adaWorkspaces });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: engine.name });
+    act(() => zeke.pushOpenSettings("general"));
+    await settingsPage("General");
+
+    const sidebar = screen.getByRole("complementary", { name: "Settings" });
+    expect(within(sidebar).getByRole("button", { name: `Back to ${engine.name}` })).toBeTruthy();
+    expect(within(sidebar).getByRole("heading", { name: "Settings" })).toBeTruthy();
+    const rows = within(sectionList()).getAllByRole("button");
+    expect(rows.map((each) => each.textContent)).toEqual(["General", "Accounts"]);
+    expect(rows.map((each) => each.getAttribute("aria-current"))).toEqual(["page", null]);
+
+    await user.click(row("Accounts"));
+    const page = await settingsPage("Accounts");
+    expect(page.textContent).toContain("The Google accounts signed in to Zeke on this computer.");
+    expect(row("Accounts").getAttribute("aria-current")).toBe("page");
+    expect(row("General").getAttribute("aria-current")).toBeNull();
+    // Moving between sections leaves the focus in the list.
+    expect(document.activeElement).toBe(row("Accounts"));
+  });
+
+  it("moves between the rows with the arrow keys, Home and End", async () => {
+    const zeke = stubZeke({ view: signedIn, workspaces: adaWorkspaces });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: engine.name });
+    act(() => zeke.pushOpenSettings("general"));
+    await settingsPage("General");
+
+    row("General").focus();
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row("Accounts"));
+    // The last row stays the last, and the first the first.
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row("Accounts"));
+    await user.keyboard("{ArrowUp}{ArrowUp}");
+    expect(document.activeElement).toBe(row("General"));
+    await user.keyboard("{Home}");
+    expect(document.activeElement).toBe(row("General"));
+    await user.keyboard("{End}");
+    expect(document.activeElement).toBe(row("Accounts"));
+    await user.keyboard("{Enter}");
+    expect(await settingsPage("Accounts")).toBeTruthy();
+  });
+
+  it("keeps the one Update ready card at the column's foot", async () => {
+    const zeke = stubZeke({
+      view: signedIn,
+      workspaces: adaWorkspaces,
+      updates: { ...idleUpdates, status: "ready", newVersion: "0.2.0" },
+    });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: engine.name });
+    act(() => zeke.pushOpenSettings("general"));
+    await settingsPage("General");
+
+    expect(screen.getAllByRole("heading", { name: "Update ready" })).toHaveLength(1);
+    expect(screen.queryByRole("complementary", { name: "Workspace" })).toBeNull();
+  });
+});
+
+describe("Settings' General section", () => {
+  it("names the theme after its row and checks the chosen theme", async () => {
+    const zeke = stubZeke({ view: signedIn });
+    render(<App />);
+    act(() => zeke.pushOpenSettings("general"));
+    const page = await settingsPage("General");
+
+    expect(within(page).getByRole("region", { name: "Appearance" })).toBeTruthy();
+    const group = within(page).getByRole("radiogroup", { name: "Theme" });
+    const radios = within(group).getAllByRole("radio");
+    expect(radios.map((radio) => radio.textContent)).toEqual(["System", "Light", "Dark"]);
+    await waitFor(() =>
+      expect(
+        within(group).getByRole("radio", { name: "System" }).getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+    expect(page.textContent).toContain("On this computer only.");
+  });
+
+  it("chooses a theme with a click and with the arrow keys", async () => {
+    const zeke = stubZeke({ view: signedIn });
+    const user = userEvent.setup();
+    render(<App />);
+    act(() => zeke.pushOpenSettings("general"));
+    const page = await settingsPage("General");
+
+    const group = within(page).getByRole("radiogroup", { name: "Theme" });
+    await user.click(within(group).getByRole("radio", { name: "Dark" }));
+    expect(zeke.appearanceCalls).toEqual([{ name: "setTheme", theme: "dark" }]);
+    const dark = within(group).getByRole("radio", { name: "Dark" });
+    await waitFor(() => expect(dark.getAttribute("aria-checked")).toBe("true"));
+
+    // Arrow keys wrap, as in any radio group: from Dark to System.
+    dark.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(zeke.appearanceCalls).toEqual([
+      { name: "setTheme", theme: "dark" },
+      { name: "setTheme", theme: "system" },
+    ]);
+  });
+
+  it("moves the chosen theme when the menu bar chooses one, and shows the notice", async () => {
+    const zeke = stubZeke({ view: signedIn });
+    render(<App />);
+    act(() => zeke.pushOpenSettings("general"));
+    const page = await settingsPage("General");
+
+    act(() =>
+      zeke.pushAppearance({ ...systemAppearance, theme: "light", notice: "Could not save." }),
+    );
+    const group = within(page).getByRole("radiogroup", { name: "Theme" });
+    expect(within(group).getByRole("radio", { name: "Light" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(within(page).getByRole("alert").textContent).toBe("Could not save.");
+    expect(zeke.appearanceCalls).toEqual([]);
+  });
+});
+
+describe("Settings with nobody signed in", () => {
+  it("opens from the menu, chooses a theme, and offers Add account", async () => {
+    const zeke = stubZeke();
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("button", { name: "Sign in with Google" });
+
+    await user.click(screen.getByRole("button", { name: "Account menu" }));
+    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    const general = await settingsPage("General");
+    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
+    await user.click(within(general).getByRole("radio", { name: "Light" }));
+    expect(zeke.appearanceCalls).toEqual([{ name: "setTheme", theme: "light" }]);
+
+    await user.click(row("Accounts"));
+    const accounts = await settingsPage("Accounts");
+    expect(accounts.textContent).toContain(
+      "The Google accounts signed in to Zeke on this computer.",
+    );
+    expect(accounts.textContent).toContain("No accounts yet.");
+    await user.click(within(accounts).getByRole("button", { name: "Add account" }));
+    expect(zeke.calls).toEqual([{ name: "startSignIn" }]);
+
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("button", { name: "Sign in with Google" })).toBeTruthy();
+  });
+});

@@ -39,7 +39,12 @@ export function WorkspaceRailList({
   accounts,
   workspaces,
   pages,
-}: Controllers & { pages: WorkspacePageController }) {
+  onPick,
+}: Controllers & {
+  pages: WorkspacePageController;
+  /** Called when a workspace is clicked, before it is shown; closes Settings. */
+  onPick: () => void;
+}) {
   const entries = allWorkspaces(workspaces.view);
   const selected = findSelectedEntry(workspaces.view);
   // With several accounts, the tooltip also says which account a workspace
@@ -66,6 +71,7 @@ export function WorkspaceRailList({
               }
               workspaces={workspaces}
               pages={pages}
+              onPick={onPick}
             />
           </li>
         ))}
@@ -80,12 +86,14 @@ function WorkspaceSquare({
   email,
   workspaces,
   pages,
+  onPick,
 }: {
   entry: AccountWorkspace;
   selected: boolean;
   email: string | undefined;
   workspaces: WorkspacesController;
   pages: WorkspacePageController;
+  onPick: () => void;
 }) {
   const { accountId, workspace } = entry;
   return (
@@ -104,6 +112,7 @@ function WorkspaceSquare({
                 : "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent/70",
             )}
             onClick={() => {
+              onPick();
               // Clicking the workspace on screen goes back to its channel.
               pages.show("channel");
               return workspaces.act(() => window.zeke.selectWorkspace(accountId, workspace.id));

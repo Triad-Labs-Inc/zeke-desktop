@@ -32,9 +32,8 @@ describe("Update ready", () => {
     expect(screen.queryByRole("heading", { name: "Update ready" })).toBeNull();
 
     act(() => zeke.pushUpdates(ready));
-    const sidebar = screen.getByRole("complementary", { name: "Workspace" });
-    expect(await within(sidebar).findByRole("heading", { name: "Update ready" })).toBeTruthy();
-    expect(within(sidebar).getByText("Zeke 0.2.0 is ready to install.")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Update ready" })).toBeTruthy();
+    expect(screen.getByText("Zeke 0.2.0 is ready to install.")).toBeTruthy();
 
     act(() => zeke.pushUpdates({ ...idleUpdates, status: "downloading", newVersion: "0.3.0" }));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Update ready" })).toBeNull());

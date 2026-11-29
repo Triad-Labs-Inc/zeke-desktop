@@ -169,6 +169,9 @@ const rolesIn = (items: ReadonlyArray<MenuItemConstructorOptions>): Array<string
 /** What the menu's Check for Updates… runs, here nothing. */
 const checkForUpdates = () => {};
 
+/** What the menu's Settings… runs, here nothing. */
+const openSettings = () => {};
+
 /** The theme items' part, recording each theme a click chooses. */
 const themeMenu = (chosen: ThemeChoice) => {
   const chosenThemes: Array<ThemeChoice> = [];
@@ -188,7 +191,7 @@ const appMenuItems = (menu: ReadonlyArray<MenuItemConstructorOptions>) => {
 };
 
 describe("The installed app's menu", () => {
-  const menu = installedAppMenu(checkForUpdates, themeMenu("system"));
+  const menu = installedAppMenu(checkForUpdates, themeMenu("system"), openSettings);
   const roles = rolesIn(menu);
 
   it("has no reload or developer tools", () => {
@@ -209,6 +212,8 @@ describe("The installed app's menu", () => {
       "about",
       "Check for Updates…",
       "separator",
+      "Settings…",
+      "separator",
       "services",
       "separator",
       "hide",
@@ -220,9 +225,16 @@ describe("The installed app's menu", () => {
     expect(items[1]?.click).toBe(checkForUpdates);
   });
 
+  it("offers Settings… with ⌘, after Check for Updates…, as macOS apps do", () => {
+    const items = appMenuItems(menu);
+    expect(items[3]?.label).toBe("Settings…");
+    expect(items[3]?.accelerator).toBe("CommandOrControl+,");
+    expect(items[3]?.click).toBe(openSettings);
+  });
+
   it("starts View with the three themes, the chosen one checked", () => {
     const theme = themeMenu("dark");
-    const items = viewMenuItems(installedAppMenu(checkForUpdates, theme));
+    const items = viewMenuItems(installedAppMenu(checkForUpdates, theme, openSettings));
     expect(
       items.slice(0, 4).map(({ id, label, type, checked }) => ({ id, label, type, checked })),
     ).toEqual([
@@ -242,7 +254,7 @@ describe("The installed app's menu", () => {
 
   it("chooses the theme of the item clicked", () => {
     const theme = themeMenu("system");
-    const items = viewMenuItems(installedAppMenu(checkForUpdates, theme));
+    const items = viewMenuItems(installedAppMenu(checkForUpdates, theme, openSettings));
     const click = items[1]?.click;
     expect(click).toBeTypeOf("function");
     // Electron passes the item, the window and the event; the click needs none of them.
@@ -252,9 +264,11 @@ describe("The installed app's menu", () => {
 
   // A build signed ad hoc never updates itself: the item would do nothing.
   it("has no Check for Updates… in a build that does not update itself", () => {
-    const items = appMenuItems(installedAppMenu(undefined, themeMenu("system")));
+    const items = appMenuItems(installedAppMenu(undefined, themeMenu("system"), openSettings));
     expect(items.map((item) => item.role ?? item.label ?? item.type)).toEqual([
       "about",
+      "separator",
+      "Settings…",
       "separator",
       "services",
       "separator",

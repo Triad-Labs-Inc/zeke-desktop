@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { WorkspacesViewEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +12,6 @@ import {
   graceAccount,
   installDialogShims,
   stubZeke,
-  systemAppearance,
 } from "./fakeZeke.tsx";
 
 installDialogShims();
@@ -64,71 +63,60 @@ describe("The account menu", () => {
     expect(menu.textContent).not.toContain("Ada Lovelace");
   });
 
-  it("names the theme group and checks the chosen theme", async () => {
+  it("offers Settings with its shortcut, Accounts and Sign out, and no theme", async () => {
     stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
     const user = userEvent.setup();
     render(<App />);
 
     const menu = await openMenu(user);
-    const group = within(menu).getByRole("radiogroup", { name: "Theme" });
-    const radios = within(group).getAllByRole("radio");
-    expect(radios.map((radio) => radio.textContent)).toEqual(["System", "Light", "Dark"]);
-    await waitFor(() =>
-      expect(
-        within(group).getByRole("radio", { name: "System" }).getAttribute("aria-checked"),
-      ).toBe("true"),
-    );
+    expect(
+      within(menu)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["SettingsCtrl+,", "Accounts", "Sign out"]);
+    // The hint is for the eye; screen readers hear the shortcut from aria-keyshortcuts.
+    const settings = within(menu).getByRole("button", { name: "Settings" });
+    expect(settings.getAttribute("aria-keyshortcuts")).toBe("Control+,");
+    expect(within(menu).queryByRole("radiogroup")).toBeNull();
+    expect(menu.textContent).not.toContain("Theme");
   });
 
-  it("chooses a theme with a click and with the arrow keys", async () => {
-    const zeke = stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
+  it("shows ⌘, on macOS", async () => {
+    stubZeke({ view: { ...emptyView, accounts: [adaAccount] }, titleBar: "inset" });
     const user = userEvent.setup();
     render(<App />);
 
     const menu = await openMenu(user);
-    const group = within(menu).getByRole("radiogroup", { name: "Theme" });
-    await user.click(within(group).getByRole("radio", { name: "Dark" }));
-    expect(zeke.appearanceCalls).toEqual([{ name: "setTheme", theme: "dark" }]);
-    const dark = within(group).getByRole("radio", { name: "Dark" });
-    await waitFor(() => expect(dark.getAttribute("aria-checked")).toBe("true"));
-
-    // Arrow keys wrap, as in any radio group: from Dark to System.
-    dark.focus();
-    await user.keyboard("{ArrowRight}");
-    expect(zeke.appearanceCalls).toEqual([
-      { name: "setTheme", theme: "dark" },
-      { name: "setTheme", theme: "system" },
-    ]);
+    const settings = within(menu).getByRole("button", { name: "Settings" });
+    expect(settings.textContent).toBe("Settings⌘,");
+    expect(settings.getAttribute("aria-keyshortcuts")).toBe("Meta+,");
   });
 
-  it("moves the chosen theme when the menu bar chooses one", async () => {
-    const zeke = stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
+  it("opens Settings once the menu has closed, and Escape gives the focus back to the button", async () => {
+    stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
     const user = userEvent.setup();
     render(<App />);
 
     const menu = await openMenu(user);
-    act(() => zeke.pushAppearance({ ...systemAppearance, theme: "light" }));
-    const group = within(menu).getByRole("radiogroup", { name: "Theme" });
-    expect(within(group).getByRole("radio", { name: "Light" }).getAttribute("aria-checked")).toBe(
-      "true",
-    );
-    expect(zeke.appearanceCalls).toEqual([]);
+    await user.click(within(menu).getByRole("button", { name: "Settings" }));
+    const page = await screen.findByRole("main", { name: "General" });
+    expect(screen.queryByRole("dialog", { name: "Account menu" })).toBeNull();
+    expect(document.activeElement).toBe(within(page).getByRole("heading", { level: 1 }));
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("main", { name: "General" })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Account menu" }));
   });
 
-  it("opens the Accounts dialog once the menu has closed, and focus returns to the button", async () => {
+  it("opens Settings at Accounts from its Accounts row", async () => {
     stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
     const user = userEvent.setup();
     render(<App />);
 
     const menu = await openMenu(user);
     await user.click(within(menu).getByRole("button", { name: "Accounts" }));
-    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
-    expect(screen.queryByRole("dialog", { name: "Account menu" })).toBeNull();
-    expect(within(dialog).getByText(adaAccount.email)).toBeTruthy();
-
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Accounts" })).toBeNull());
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Account menu" }));
+    const page = await screen.findByRole("main", { name: "Accounts" });
+    expect(within(page).getByText(adaAccount.email)).toBeTruthy();
   });
 
   it("signs out the account it shows at once when nothing waits", async () => {
@@ -143,9 +131,10 @@ describe("The account menu", () => {
     await user.click(within(menu).getByRole("button", { name: "Sign out" }));
     await waitFor(() => expect(zeke.calls).toEqual([{ name: "signOut", argument: grace.id }]));
     expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("main", { name: "Accounts" })).toBeNull();
   });
 
-  it("opens the Accounts dialog with the notice when a sign-out from the menu has a problem", async () => {
+  it("opens Settings at Accounts with the notice when a sign-out from the menu has a problem", async () => {
     const accounts = [adaAccount, grace];
     stubZeke({
       view: { ...emptyView, accounts },
@@ -157,8 +146,8 @@ describe("The account menu", () => {
 
     const menu = await openMenu(user);
     await user.click(within(menu).getByRole("button", { name: "Sign out" }));
-    const dialog = await screen.findByRole("dialog", { name: "Accounts" });
-    expect(dialog.textContent).toContain("That could not be saved.");
+    const page = await screen.findByRole("main", { name: "Accounts" });
+    expect(page.textContent).toContain("That could not be saved.");
   });
 
   it("asks before signing out when messages wait, and Cancel keeps everything", async () => {
@@ -210,13 +199,13 @@ describe("The account menu", () => {
     expect(within(menu).queryByRole("button", { name: "Sign out" })).toBeNull();
   });
 
-  it("offers the theme and Accounts with nobody signed in", async () => {
+  it("offers Settings and Accounts with nobody signed in", async () => {
     stubZeke({ view: emptyView, workspaces: emptyWorkspaces });
     const user = userEvent.setup();
     render(<App />);
 
     const menu = await openMenu(user);
-    expect(within(menu).getByRole("radiogroup", { name: "Theme" })).toBeTruthy();
+    expect(within(menu).getByRole("button", { name: "Settings" })).toBeTruthy();
     expect(within(menu).getByRole("button", { name: "Accounts" })).toBeTruthy();
     expect(within(menu).queryByRole("button", { name: "Sign out" })).toBeNull();
     expect(within(menu).queryByRole("button", { name: "Remove" })).toBeNull();

@@ -1,0 +1,37 @@
+import { type LucideIcon, SettingsIcon, UsersIcon } from "lucide-react";
+
+/** What the list and the page show of one section of Settings. */
+export interface SettingsSectionEntry {
+  readonly label: string;
+  readonly icon: LucideIcon;
+  /** The line under the page title, for a section that needs one. */
+  readonly description?: string;
+}
+
+/**
+ * The sections of Settings, by id, in the order the list shows them.
+ * Adding a section is one entry here and its content in
+ * `settings-page.tsx`.
+ */
+const settingsSections = {
+  general: { label: "General", icon: SettingsIcon },
+  accounts: {
+    label: "Accounts",
+    icon: UsersIcon,
+    description: "The Google accounts signed in to Zeke on this computer.",
+  },
+} satisfies Record<string, SettingsSectionEntry>;
+
+export type SettingsSection = keyof typeof settingsSections;
+
+/** Whether `value`, such as a name the main process sent, is one of the sections. */
+export const isSettingsSection = (value: unknown): value is SettingsSection =>
+  typeof value === "string" && Object.hasOwn(settingsSections, value);
+
+/** The section ids, in the list's order. */
+export const settingsSectionIds: ReadonlyArray<SettingsSection> =
+  Object.keys(settingsSections).filter(isSettingsSection);
+
+/** The entry of the section `id`. */
+export const settingsSectionOf = (id: SettingsSection): SettingsSectionEntry =>
+  settingsSections[id];

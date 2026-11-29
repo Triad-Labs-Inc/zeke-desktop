@@ -8,7 +8,7 @@ import {
   adaAccount,
   emptyView,
   installDialogShims,
-  openAccountsDialog,
+  openAccountsSettings,
   report,
   stubZeke,
 } from "./fakeZeke.tsx";
@@ -36,8 +36,8 @@ describe("AppShell", () => {
     render(<App />);
 
     const user = userEvent.setup();
-    const dialog = await openAccountsDialog(user);
-    expect(await within(dialog).findByText("ada@test.invalid")).toBeTruthy();
+    const page = await openAccountsSettings(user);
+    expect(await within(page).findByText("ada@test.invalid")).toBeTruthy();
     await user.keyboard("{Escape}");
 
     expect(screen.getByRole("status").textContent).toBe("Loading your workspaces…");

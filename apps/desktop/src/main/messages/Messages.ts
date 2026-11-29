@@ -1324,7 +1324,7 @@ const makeMessages = Effect.gen(function* () {
    * signed out (each channel's latest sequence) is forgotten, so it does
    * not grow with every account that ever signed in this run. Every listed
    * account has its queue read (the cache reads it from the file once),
-   * signed out ones too: the Accounts dialog counts a queue kept for an
+   * signed out ones too: Settings' Accounts section counts a queue kept for an
    * account that lost its sign-in, which Remove deletes; nothing of it is
    * shown in a channel, or sent, without a `signed-in` session. A token
    * refused with a 401 that `Accounts` has since confirmed may send by

@@ -8,7 +8,7 @@ import {
   emptyView,
   graceAccount,
   installDialogShims,
-  openAccountsDialog,
+  openAccountsSettings,
   stubZeke,
 } from "./fakeZeke.tsx";
 
@@ -90,13 +90,13 @@ describe("Sign-in in the main area", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    const dialog = await openAccountsDialog(user);
-    await user.click(within(dialog).getByRole("button", { name: "Check again" }));
+    const page = await openAccountsSettings(user);
+    await user.click(within(page).getByRole("button", { name: "Check again" }));
     act(() => zeke.push({ ...emptyView, accounts: [adaAccount] }));
     await act(async () =>
       answer.resolve({ ...emptyView, accounts: [{ ...adaAccount, status: "checking" }] }),
     );
-    expect(within(dialog).getByRole("listitem").textContent).toContain("Signed in");
+    expect(within(page).getByRole("listitem").textContent).toContain("Signed in");
   });
 
   it("shows a problem as a plain sentence", async () => {
@@ -134,7 +134,7 @@ describe("Sign-in in the main area", () => {
   });
 });
 
-describe("The Accounts dialog", () => {
+describe("Settings' Accounts section", () => {
   it("lists each account with its status, and signs one out", async () => {
     const zeke = stubZeke({
       view: { ...emptyView, accounts: [adaAccount, graceAccount] },
@@ -143,8 +143,8 @@ describe("The Accounts dialog", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    const dialog = await openAccountsDialog(user);
-    const list = within(dialog).getByRole("list", { name: "Accounts" });
+    const page = await openAccountsSettings(user);
+    const list = within(page).getByRole("list", { name: "Accounts" });
     const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
     expect(rows[0]?.textContent).toContain("Ada Lovelace");
@@ -152,7 +152,7 @@ describe("The Accounts dialog", () => {
     expect(rows[0]?.textContent).toContain("Signed in");
     expect(rows[1]?.textContent).toContain("Server not reachable");
 
-    await user.click(within(dialog).getByRole("button", { name: "Sign out ada@test.invalid" }));
+    await user.click(within(page).getByRole("button", { name: "Sign out ada@test.invalid" }));
     expect(zeke.calls).toEqual([{ name: "signOut", argument: "ada-id" }]);
     expect(within(list).getAllByRole("listitem")).toHaveLength(1);
   });
@@ -165,11 +165,11 @@ describe("The Accounts dialog", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    const dialog = await openAccountsDialog(user);
-    expect(within(dialog).getByRole("button", { name: "Remove grace@test.invalid" })).toBeTruthy();
+    const page = await openAccountsSettings(user);
+    expect(within(page).getByRole("button", { name: "Remove grace@test.invalid" })).toBeTruthy();
 
-    await user.click(within(dialog).getByRole("button", { name: "Add account" }));
+    await user.click(within(page).getByRole("button", { name: "Add account" }));
     expect(zeke.calls).toEqual([{ name: "startSignIn" }]);
-    expect(within(dialog).getByRole("textbox", { name: "Paste code" })).toBeTruthy();
+    expect(within(page).getByRole("textbox", { name: "Paste code" })).toBeTruthy();
   });
 });

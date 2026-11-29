@@ -19,6 +19,35 @@ const measure = (scroller: HTMLElement): ScrollSnapshot => ({
   atBottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= nearBottomPx,
 });
 
+/**
+ * Whether `scroller` has a size. While Settings is open the list is
+ * hidden (`display: none`): it measures as nothing (everything at 0, and
+ * so "at the bottom") and setting `scrollTop` does nothing. So while it is
+ * hidden the snapshot is not measured again, and a move the rules ask for
+ * is owed (`OwedMove`) and made once the list has a size again; the
+ * browser keeps the scroll offset meanwhile.
+ */
+const isLaidOut = (scroller: HTMLElement) => scroller.clientHeight > 0;
+
+/**
+ * A move asked for while the list was hidden: to the bottom, or keeping
+ * the message that was first in view where it was, which the snapshot
+ * taken before the list was hidden still computes. The bottom wins over
+ * keeping a message: a list that stayed visible would have ended at the
+ * bottom whichever of the two came first.
+ */
+type OwedMove = "bottom" | "keep-first";
+
+/** Makes `move` on `scroller`; `was` is the snapshot from before the messages changed. */
+const makeMove = (scroller: HTMLElement, move: OwedMove, was: ScrollSnapshot) => {
+  if (move === "bottom") {
+    scrollToBottom(scroller);
+  } else {
+    // Older messages were added above: keep the same message in view.
+    scroller.scrollTop = was.scrollTop + (scroller.scrollHeight - was.scrollHeight);
+  }
+};
+
 const scrollToBottom = (scroller: HTMLElement) => {
   scroller.scrollTop = scroller.scrollHeight;
 };
@@ -75,6 +104,8 @@ export function useListScroll({
     firstId: undefined,
     lastId: undefined,
   });
+  // A move the rules asked for while the list was hidden (see `isLaidOut`).
+  const owed = useRef<OwedMove | undefined>(undefined);
   // The first message id when older messages were last asked for.
   const askedOlderBefore = useRef<string | undefined>(undefined);
   const firstId = messages[0]?.id;
@@ -86,24 +117,32 @@ export function useListScroll({
     }
     const before = shown.current;
     const was = snapshot.current;
+    let move: OwedMove | undefined;
     if (before.firstId === undefined) {
-      scrollToBottom(element);
+      move = "bottom";
     } else if (firstId !== before.firstId) {
-      if (messages.some((message) => message.id === before.firstId)) {
-        // Older messages were added above: keep the same message in view.
-        element.scrollTop = was.scrollTop + (element.scrollHeight - was.scrollHeight);
-      } else {
-        // A reload replaced the messages: there is nothing to keep in view.
-        scrollToBottom(element);
-      }
+      // Older messages added above keep the same message in view; a
+      // reload that replaced the messages has nothing to keep in view.
+      move = messages.some((message) => message.id === before.firstId) ? "keep-first" : "bottom";
     }
     if (before.lastId !== undefined && lastId !== before.lastId) {
       // The person's own new message is shown even if they had scrolled up.
       if (was.atBottom || lastIsOwn) {
-        scrollToBottom(element);
+        move = "bottom";
       }
     }
     shown.current = { firstId, lastId };
+    // With a move still owed from while the list was hidden, both count
+    // (the snapshot is still from before it was hidden).
+    const due = owed.current === "bottom" || move === "bottom" ? "bottom" : (move ?? owed.current);
+    if (!isLaidOut(element)) {
+      owed.current = due;
+      return;
+    }
+    owed.current = undefined;
+    if (due !== undefined) {
+      makeMove(element, due, was);
+    }
     snapshot.current = measure(element);
   }, [messages, firstId, lastId, lastIsOwn]);
 
@@ -114,7 +153,14 @@ export function useListScroll({
       return undefined;
     }
     const observer = new ResizeObserver(() => {
-      if (snapshot.current.atBottom) {
+      if (!isLaidOut(element)) {
+        return;
+      }
+      if (owed.current !== undefined) {
+        // Shown again: make the move asked for while hidden.
+        makeMove(element, owed.current, snapshot.current);
+        owed.current = undefined;
+      } else if (snapshot.current.atBottom) {
         scrollToBottom(element);
       }
       snapshot.current = measure(element);
@@ -126,7 +172,9 @@ export function useListScroll({
 
   const onScroll = () => {
     const element = scroller.current;
-    if (element === null) {
+    // While a move is owed, the snapshot from before the list was hidden
+    // is what that move is computed from: it is not measured again.
+    if (element === null || owed.current !== undefined) {
       return;
     }
     snapshot.current = measure(element);

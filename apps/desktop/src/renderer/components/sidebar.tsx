@@ -1,7 +1,7 @@
 import type { LiveViewEncoded } from "@zeke/shared";
 import { canBrowseChannels, canCreateChannels } from "@zeke/shared/workspacePermissions";
 import { UsersRoundIcon } from "lucide-react";
-import { type ReactNode, useId, useRef } from "react";
+import { type ReactNode, type RefObject, useId } from "react";
 import { conversationsIn, ordinaryChannels } from "../lib/conversations.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import { liveOf, presenceOf } from "../lib/useLive.ts";
@@ -16,10 +16,11 @@ import { Button } from "./ui/button.tsx";
 import { RenameWorkspaceButton } from "./workspaces.tsx";
 
 /**
- * The look of a page in the sidebar: Members, and each channel. Hover is
- * lighter than the page on screen, which keeps its own colour while hovered.
+ * The look of a page in the sidebar: Members, each channel, and the
+ * sections of Settings. Hover is lighter than the page on screen, which
+ * keeps its own colour while hovered.
  */
-const pageButtonClass = cn(
+export const pageButtonClass = cn(
   "flex h-8 w-full items-center gap-2 rounded-sm px-2 text-left text-sidebar-foreground hover:not-aria-[current=page]:bg-accent",
   "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
   "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium",
@@ -27,39 +28,53 @@ const pageButtonClass = cn(
 );
 
 /**
+ * The sidebar column (`app-shell.tsx`): the workspace's sidebar, or
+ * Settings' in its place, then what shows at its foot on every page.
+ */
+export const sidebarColumnClass =
+  "flex w-[264px] shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar px-2 py-3.5";
+
+/** The sidebar itself, the workspace's or Settings', filling the column above its foot. */
+export const sidebarBodyClass =
+  "flex min-h-0 flex-1 flex-col gap-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
+
+/**
  * The workspace's sidebar: the selected workspace's name, with Rename for
  * its owner, and its pages: Members, the channels the person is in, then
  * their direct messages.
  * At its foot, a quiet "Reconnecting…" while the workspace's live
- * connection has been down for more than a moment, then `footer`, which
- * the sidebar shows on every page, a workspace or not. When Rename's dialog
+ * connection has been down for more than a moment. When Rename's dialog
  * closes after its button has gone, the sidebar itself takes focus; see
- * `RenameWorkspaceButton` for the rest.
+ * `RenameWorkspaceButton` for the rest. `ref` is the sidebar, which also
+ * takes the focus when Settings closes and what had it is gone. While
+ * Settings is open it stays mounted, `hidden`, so nothing in it is lost.
  */
 export function Sidebar({
+  ref: sidebar,
+  hidden,
   workspaces,
   channels,
   pages,
   live,
-  footer,
 }: {
+  ref: RefObject<HTMLElement | null>;
+  hidden: boolean;
   workspaces: WorkspacesController;
   channels: ChannelsController;
   pages: WorkspacePageController;
   live: LiveViewEncoded | undefined;
-  footer: ReactNode;
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const reconnecting =
     selected !== undefined && liveOf(live, selected)?.connection === "reconnecting";
   const ownedSelection = selected?.workspace.role === "owner" ? selected : undefined;
-  const sidebar = useRef<HTMLElement>(null);
   return (
     <aside
       ref={sidebar}
+      hidden={hidden}
       aria-label="Workspace"
       tabIndex={-1}
-      className="flex w-[264px] shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar px-2 py-3.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+      className={sidebarBodyClass}
     >
       <div className="flex items-center gap-1 px-2">
         {selected === undefined ? (
@@ -97,17 +112,18 @@ export function Sidebar({
           <SidebarConversations entry={selected} channels={channels} pages={pages} live={live} />
         </nav>
       )}
-      <div className="mt-auto flex flex-col gap-3">
-        {reconnecting ? (
-          <p role="status" className="px-2 text-[13px]/4 text-muted-foreground">
-            Reconnecting…
-          </p>
-        ) : null}
-        {footer}
-      </div>
+      {reconnecting ? (
+        <p role="status" className="mt-auto px-2 text-[13px]/4 text-muted-foreground">
+          Reconnecting…
+        </p>
+      ) : null}
     </aside>
   );
 }
+
+/** The look of a sidebar section's heading, and of a Settings group's label. */
+export const sectionHeadingClass =
+  "text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase";
 
 /** The heading of a sidebar section, with its buttons. */
 function SectionHeading({
@@ -121,10 +137,7 @@ function SectionHeading({
 }) {
   return (
     <div className="flex items-center gap-0.5 px-2 pt-3 pb-1.5">
-      <h3
-        id={id}
-        className="min-w-0 flex-1 text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase"
-      >
+      <h3 id={id} className={cn("min-w-0 flex-1", sectionHeadingClass)}>
         {title}
       </h3>
       {children}

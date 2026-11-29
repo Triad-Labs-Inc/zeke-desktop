@@ -170,7 +170,13 @@ A pnpm workspace run by Turborepo.
   thread) and `message-rows.tsx`, the rows both draw;
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
   words about threads. `lib/titleBar.ts` marks `<html>` with the title
-  bar; see "The title bar on macOS" below.
+  bar; see "The title bar on macOS" below. Settings is a page of the
+  window, not a dialog: `lib/useSettings.ts` opens and closes it (its
+  rules are there), `lib/settingsSections.ts` lists its sections, and
+  `settings-sidebar.tsx`, `settings-page.tsx` and `settings-rows.tsx`
+  draw it. The workspace's sidebar and main column stay mounted,
+  `hidden`, underneath, so code in them that measures layout must cope
+  with a size of 0 (`isLaidOut` in `useListScroll.ts`).
 - `docker-compose.yml`: the local Postgres, on `127.0.0.1:54320`.
 - `apps/server`: the Cloudflare Worker. `src/Server.ts` declares it for the
   Stack; tests call its handlers without Cloudflare. `src/Auth.ts` is the
@@ -339,7 +345,7 @@ ui-sdk.dev) as the behaviour layer underneath.
   `public/appearance.js`, a classic script in `<head>`, sets it before the
   first paint; `lib/systemAppearance.ts` keeps it in step afterwards. The
   main process shows the window only once the page has painted. The
-  person's choice (System, Light or Dark, in the rail's account menu and
+  person's choice (System, Light or Dark, in Settings' General section and
   the installed Mac app's View menu) never touches the class: the main
   process sets `nativeTheme.themeSource` to it before the window opens, so
   `prefers-color-scheme` answers with it. It is remembered per computer in
@@ -1463,9 +1469,9 @@ dark and from the keyboard. A maintainer saw the layout, the dark theme and the
 fonts in the real Electron window on macOS the same day; the dialog and
 tooltip there are still for a maintainer to confirm, and so are the radio
 group, the select, the alert dialog, the checkbox, the avatar and the
-dropdown menu (`components/ui/radio-group.tsx`, `select.tsx`,
-`alert-dialog.tsx`, `checkbox.tsx`, `avatar.tsx`, `dropdown-menu.tsx`),
-which have run only in jsdom tests.
+dropdown menu and the separator (`components/ui/radio-group.tsx`,
+`select.tsx`, `alert-dialog.tsx`, `checkbox.tsx`, `avatar.tsx`,
+`dropdown-menu.tsx`, `separator.tsx`), which have run only in jsdom tests.
 
 Sign-in from the desktop app through the browser and two accounts signed in
 at once were proven on macOS on 2026-11-26 with throwaway code. A real Google
@@ -1515,11 +1521,21 @@ a Mac, and so is a real sign-in from the installed app against production
 (`docs/operations/production-deploy.md`).
 
 The theme picker (`src/main/appearance`, the View menu's theme items and
-the account menu with its popover and segmented control) has run only
-with fakes for Electron and its file, and its screens only in jsdom:
-`nativeTheme` itself, the native menu's check marks, no flash of the
-other theme at start, and the popover's position and look in both themes
-in a real window are for a maintainer to confirm on a Mac.
+the segmented control in Settings) has run only with fakes for Electron
+and its file, and its screens only in jsdom: `nativeTheme` itself, the
+native menu's check marks, no flash of the other theme at start, and the
+control's look in both themes in a real window are for a maintainer to
+confirm on a Mac.
+
+Settings was checked in the development app's real window on macOS on
+2026-11-29, in light and dark: its sidebar and page, General's theme
+control, Accounts, the account menu's Settings and Accounts rows, ⌘,
+from the window, Escape, the focus going back to the message box, and
+no opening over the Rename workspace dialog. The menu's Settings… has
+run only as a template in tests: the menu item and its shortcut in the
+installed app (and that a press opens Settings once), and dragging the
+window from the strip above the page, are for a maintainer to confirm
+on a Mac.
 
 The title bar on macOS was checked in the development app's real window
 on macOS 27 on 2026-11-29, in light and dark: the lights' place over the

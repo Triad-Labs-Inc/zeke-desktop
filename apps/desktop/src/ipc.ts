@@ -106,6 +106,8 @@ export const IpcChannel = {
   getFullScreen: "window:get-full-screen",
   /** Main to window: the window entered or left full screen. */
   fullScreenChanged: "window:full-screen-changed",
+  /** Main to window: open Settings at the section named, from the menu's Settings…. */
+  openSettings: "settings:open",
 } as const;
 
 /**
@@ -624,4 +626,10 @@ export interface ZekeApi {
   isFullScreen(): Promise<boolean>;
   /** Calls `listener` whenever the window enters or leaves full screen; returns a function that stops it. */
   onFullScreenChanged(listener: (fullScreen: boolean) => void): () => void;
+  /**
+   * Calls `listener` with the section name each time the menu's Settings…
+   * asks the window to open Settings; returns a function that stops it.
+   * The name is `unknown`: the window checks it is one of its sections.
+   */
+  onOpenSettings(listener: (section: unknown) => void): () => void;
 }

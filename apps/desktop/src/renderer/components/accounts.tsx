@@ -1,7 +1,7 @@
-import type { AccountsViewEncoded, ThemeChoice } from "@zeke/shared";
-import { MonitorIcon, MoonIcon, SunIcon, UsersIcon } from "lucide-react";
+import type { AccountsViewEncoded } from "@zeke/shared";
+import { UsersIcon } from "lucide-react";
 import { messagesCount } from "@zeke/shared/unsentMessages";
-import { useId, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { roleName } from "../lib/roles.ts";
 import {
   uncheckedUnsentWarning,
@@ -9,14 +9,21 @@ import {
   unsentWarning,
   waitingCountOf,
 } from "../lib/sendQueueLine.ts";
+import type { SettingsSection } from "../lib/settingsSections.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
-import type { AppearanceController } from "../lib/useAppearance.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
+import {
+  type SettingsController,
+  settingsShortcutKeys,
+  settingsShortcutLabel,
+} from "../lib/useSettings.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
+import { cn } from "../lib/utils.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { MessagesNotSentButton } from "./messages-not-sent.tsx";
 import { Notice } from "./notice.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
+import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { NotRememberedNote, PendingSignIn } from "./sign-in.tsx";
 import {
   AlertDialog,
@@ -30,16 +37,8 @@ import {
   AlertDialogTrigger,
 } from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "./ui/dialog.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
-import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
+import { Separator } from "./ui/separator.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 type Account = AccountsViewEncoded["accounts"][number];
@@ -53,39 +52,37 @@ const statusLabel: Record<Account["status"], string> = {
 
 /** What the menu opens once it has finished closing. */
 type AfterMenu =
-  { readonly kind: "accounts" } | { readonly kind: "sign-out"; readonly account: Account };
+  | { readonly kind: "settings"; readonly section: SettingsSection }
+  | { readonly kind: "sign-out"; readonly account: Account };
 
 /**
  * The rail's account menu: the button at its foot, with the person's
  * initial (the account of the workspace on screen, else the first one),
- * and the popover it opens. The popover shows that account, the theme
- * (System, Light or Dark, for this computer), Accounts, which opens the
- * Accounts dialog, and Sign out for that account ("Remove" once it is
- * signed out, as in the dialog).
+ * and the popover it opens. The popover shows that account, Settings
+ * (with its shortcut), Accounts, which opens Settings at its Accounts
+ * section, and Sign out for that account ("Remove" once it is signed out,
+ * as in Settings).
  *
- * Accounts and Sign out close the popover first and open their dialog
- * only once it has finished closing (`onOpenChangeComplete`), so focus has
- * gone back to the button before a dialog takes it, and returns there
- * when the dialog closes.
+ * Each row closes the popover first and acts only once it has finished
+ * closing (`onOpenChangeComplete`), so focus has gone back to the button
+ * before Settings or a confirmation takes it, and can return there after.
  */
 export function AccountMenu({
   accounts,
   workspaces,
   messages,
-  appearance,
+  settings,
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
   messages: MessagesController;
-  appearance: AppearanceController;
+  settings: SettingsController;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [accountsOpen, setAccountsOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Kept after the confirmation closes, so its text stays while it animates out.
   const [confirming, setConfirming] = useState<Account>();
   const afterMenu = useRef<AfterMenu>(undefined);
-  const themeLabelId = useId();
 
   const list = accounts.view?.accounts ?? [];
   const selected = findSelectedEntry(workspaces.view);
@@ -105,12 +102,12 @@ export function AccountMenu({
   /**
    * Signs `account` out from the menu. Nothing of the menu is on screen by
    * then, so a problem (no answer, or a notice such as "could not be
-   * saved") opens the Accounts dialog, which shows the notice.
+   * saved") opens Settings at Accounts, which shows the notice.
    */
   const signOutFromMenu = async (account: Account) => {
     const view = await accounts.act(() => window.zeke.signOut(account.id));
     if (view === undefined || view.notice !== null) {
-      setAccountsOpen(true);
+      settings.open("accounts");
     }
     return view;
   };
@@ -118,8 +115,8 @@ export function AccountMenu({
   const menuClosed = () => {
     const next = afterMenu.current;
     afterMenu.current = undefined;
-    if (next?.kind === "accounts") {
-      setAccountsOpen(true);
+    if (next?.kind === "settings") {
+      settings.open(next.section);
     } else if (next?.kind === "sign-out") {
       if (needsConfirm(next.account)) {
         setConfirming(next.account);
@@ -127,12 +124,6 @@ export function AccountMenu({
       } else {
         void signOutFromMenu(next.account);
       }
-    }
-  };
-
-  const chooseTheme = (theme: ThemeChoice | null) => {
-    if (theme !== null) {
-      void appearance.act(() => window.zeke.setTheme(theme));
     }
   };
 
@@ -194,43 +185,35 @@ export function AccountMenu({
             </div>
           )}
 
-          <div className="flex flex-col gap-1.5 border-y px-2 py-2.5">
-            <span
-              id={themeLabelId}
-              className="text-[11px]/4 font-medium tracking-[0.06em] text-muted-foreground uppercase"
-            >
-              Theme
-            </span>
-            <SegmentedControl<ThemeChoice>
-              aria-labelledby={themeLabelId}
-              value={appearance.view?.theme ?? "system"}
-              onValueChange={chooseTheme}
-            >
-              <SegmentedControlItem value="system">
-                <MonitorIcon aria-hidden="true" />
-                System
-              </SegmentedControlItem>
-              <SegmentedControlItem value="light">
-                <SunIcon aria-hidden="true" />
-                Light
-              </SegmentedControlItem>
-              <SegmentedControlItem value="dark">
-                <MoonIcon aria-hidden="true" />
-                Dark
-              </SegmentedControlItem>
-            </SegmentedControl>
-            <Notice text={appearance.notice} />
-          </div>
+          {shown === undefined ? null : <Separator />}
 
           <div className="flex flex-col">
             <Button
               variant="ghost"
               className="h-8 w-full justify-start text-sm"
-              onClick={() => closeMenuThen({ kind: "accounts" })}
+              aria-keyshortcuts={settingsShortcutKeys()}
+              onClick={() => closeMenuThen({ kind: "settings", section: "general" })}
+            >
+              Settings
+              <span
+                aria-hidden="true"
+                className="ml-auto text-xs font-normal text-muted-foreground"
+              >
+                {settingsShortcutLabel()}
+              </span>
+            </Button>
+            <Button
+              variant="ghost"
+              className="h-8 w-full justify-start text-sm"
+              onClick={() => closeMenuThen({ kind: "settings", section: "accounts" })}
             >
               Accounts
             </Button>
-            {shown === undefined ? null : (
+          </div>
+
+          {shown === undefined ? null : (
+            <>
+              <Separator />
               <Button
                 variant="ghost"
                 className="h-8 w-full justify-start text-sm"
@@ -238,14 +221,10 @@ export function AccountMenu({
               >
                 {signOutActionOf(shown)}
               </Button>
-            )}
-          </div>
+            </>
+          )}
         </PopoverContent>
       </Popover>
-
-      <Dialog open={accountsOpen} onOpenChange={setAccountsOpen}>
-        <AccountsDialogContent accounts={accounts} messages={messages} />
-      </Dialog>
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         {confirming === undefined ? null : (
@@ -262,8 +241,8 @@ export function AccountMenu({
 }
 
 /**
- * The Accounts dialog: every account on this computer with its status,
- * Add account, and Sign out for each.
+ * Settings' Accounts section: every account on this computer with its
+ * status, Sign out for each, then Check again and Add account.
  *
  * Signing out, or removing a signed-out account, deletes the messages it
  * has not sent yet (`unsentCounts`, from the messages view): then Sign out
@@ -273,7 +252,7 @@ export function AccountMenu({
  * messages wait for a new sign-in, and opens "Messages not sent" for
  * those whose channel is gone.
  */
-function AccountsDialogContent({
+export function AccountsSettings({
   accounts,
   messages,
 }: {
@@ -286,18 +265,11 @@ function AccountsDialogContent({
   const signInWaiting = view !== undefined && view.signIn !== "idle";
 
   return (
-    <DialogContent className="sm:max-w-md">
-      <DialogHeader>
-        <DialogTitle>Accounts</DialogTitle>
-        <DialogDescription>
-          The Google accounts signed in to Zeke on this computer.
-        </DialogDescription>
-      </DialogHeader>
-
+    <div className="flex flex-col gap-4">
       {list.length === 0 ? (
         <p className="text-muted-foreground">No accounts yet.</p>
       ) : (
-        <ul aria-label="Accounts" className="flex flex-col divide-y">
+        <SettingsGroup listLabel="Accounts">
           {list.map((account) => (
             <AccountRow
               key={account.id}
@@ -309,13 +281,13 @@ function AccountsDialogContent({
               waiting={waitingCountOf(unsentCounts, account.id)}
             />
           ))}
-        </ul>
+        </SettingsGroup>
       )}
 
       {signInWaiting ? <PendingSignIn accounts={accounts} /> : <Notice text={accounts.notice} />}
       <NotRememberedNote accounts={accounts} />
 
-      <DialogFooter>
+      <div className="flex gap-2">
         <Button
           variant="outline"
           pendingAnnouncement="Checking"
@@ -330,8 +302,8 @@ function AccountsDialogContent({
         >
           Add account
         </Button>
-      </DialogFooter>
-    </DialogContent>
+      </div>
+    </div>
   );
 }
 
@@ -340,7 +312,7 @@ function signOutActionOf(account: Account) {
   return account.status === "signed-out" ? "Remove" : "Sign out";
 }
 
-/** Asks before signing out deletes messages not sent, for the dialog's rows and the menu. */
+/** Asks before signing out deletes messages not sent, for the Accounts rows and the menu. */
 function SignOutConfirmContent({
   account,
   unsent,
@@ -396,29 +368,34 @@ function AccountRow({
   const action = signOutActionOf(account);
   const signOut = () => accounts.act(() => window.zeke.signOut(account.id));
   return (
-    <li className="flex items-center gap-3 py-2">
-      <div className="min-w-0 flex-1">
-        <p className="truncate font-medium">{account.name}</p>
-        <p className="truncate text-xs/[18px] text-muted-foreground">{account.email}</p>
-        {/* After the server ended the session, what was not sent stays on this computer for a new sign-in. */}
-        {signedOut && waiting > 0 ? (
-          <p className="text-xs/[18px] text-muted-foreground">
-            {messagesCount(waiting)} not sent yet. {waiting === 1 ? "It sends" : "They send"} after
-            you sign in again.
-          </p>
-        ) : null}
-        <MessagesNotSentButton
-          messages={messages}
-          accountId={account.id}
-          label="See messages not sent"
-        />
-      </div>
+    <SettingsRow
+      element="li"
+      title={account.name}
+      description={
+        <>
+          <p className="truncate">{account.email}</p>
+          {/* After the server ended the session, what was not sent stays on this computer for a new sign-in. */}
+          {signedOut && waiting > 0 ? (
+            <p>
+              {messagesCount(waiting)} not sent yet. {waiting === 1 ? "It sends" : "They send"}{" "}
+              after you sign in again.
+            </p>
+          ) : null}
+          <MessagesNotSentButton
+            messages={messages}
+            accountId={account.id}
+            label="See messages not sent"
+          />
+        </>
+      }
+    >
       <span
-        className={
+        className={cn(
+          "text-[13px]/[18px]",
           account.status === "unreachable" || signedOut
-            ? "text-xs/[18px] text-destructive"
-            : "text-xs/[18px] text-muted-foreground"
-        }
+            ? "text-destructive"
+            : "text-muted-foreground",
+        )}
       >
         {statusLabel[account.status]}
       </span>
@@ -442,6 +419,6 @@ function AccountRow({
           />
         </AlertDialog>
       )}
-    </li>
+    </SettingsRow>
   );
 }
