@@ -145,7 +145,7 @@ describe("MessageText", () => {
   it("renders bold, italics, inline code, code blocks and paragraphs", () => {
     const { container } = render(
       <MessageText
-        text={"**bold** *italic* `code`\nnext line\n```\nblock\n```"}
+        text={"*bold* _italic_ `code`\nnext line\n```\nblock\n```"}
         onOpenLink={ignoreLink}
       />,
     );

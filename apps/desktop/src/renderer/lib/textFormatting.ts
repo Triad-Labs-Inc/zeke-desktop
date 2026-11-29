@@ -21,25 +21,25 @@ import {
  * disagrees with how the message will look. Nothing here writes markers
  * the parser would not read.
  *
- * - Bold is `**text**`, italics `*text*` (`_text_` where a `*` would
- *   touch another, inside or outside the selection, and make a run the
- *   parser does not pair), strikethrough `~text~`, inline code
- *   `` `text` ``. `_` is the second choice because the parser reads it
- *   only at the edge of a word; the mention rule (`toSentText`) reads a
- *   `_` marker as the edge of a name, so a picked name keeps its mention
- *   either way. Strikethrough is read only at the edge of a word, so a
- *   selection or caret inside a word strikes the whole word.
+ * - Bold is `*text*`, italics `_text_`, strikethrough `~text~`, inline
+ *   code `` `text` ``, as in Slack. The parser reads the first three only
+ *   at the edge of a word, so for them a selection edge inside a word, or
+ *   a caret touching one, widens to the whole word (`atWordEdges`). The mention rule
+ *   (`toSentText`) reads a `_` marker as the edge of a name, so a picked
+ *   name keeps its mention in italics.
  * - Markers are written only where the parser reads them: when it would
- *   read none of a format's markers around the selection (bold around
- *   `**a** b`, strikethrough around `~a~ b`), the button does nothing.
+ *   not read a format's markers around the selection (bold around
+ *   `*a* b`, whose markers would touch), the button does nothing.
  * - Each line of a selection is wrapped on its own (a line of a list or a
  *   quote is read on its own), after its quote or list marker, with the
  *   spaces at its edges outside the markers: `** word**` is not bold.
  * - A format is turned off when the selection, without the spaces and
  *   line breaks at its edges, is inside it (or is it with its markers);
  *   on several lines, when each line's text is exactly one span of it;
- *   and an italic span right inside other markers (`***x***`) counts. So
- *   pressing a button twice gives the text back, or does nothing twice.
+ *   and a span right inside other markers counts (the italics of
+ *   `*_x_*` with all of it selected). So bold and italics nest in either
+ *   order and come off in either order, and pressing a button twice
+ *   gives the text back, or does nothing twice.
  * - Quote, bulleted and numbered list prefix each line the selection
  *   touches with `> `, `- ` or `1. `, `2. `…, replacing another of the
  *   three; blank lines in a longer selection stay blank. When every line
@@ -191,35 +191,21 @@ function withoutMarkers(selection: TextSelection, span: FormattingSpan): TextSel
 }
 
 /**
- * The markers that may wrap `inside` as `format`, between the characters
- * `before` and `after`, best first. Only italics has a second choice:
- * `*`, or `_` where a `*` would touch another (inside or outside the
- * selection) and make a run the parser does not pair. The caller keeps
- * the first the parser reads (`wrappedPart`).
+ * The markers that wrap `inside` as `format`: `*` for bold, `_` for
+ * italics, `~` for strikethrough, and for code a run of backticks longer
+ * than any inside, with a space when the text starts or ends with one,
+ * as `messageMarkdown.ts` reads them.
  */
-function markersFor(
-  format: InlineFormat,
-  inside: string,
-  before: string | undefined,
-  after: string | undefined,
-): Array<{ open: string; close: string }> {
+function markersFor(format: InlineFormat, inside: string): { open: string; close: string } {
   if (format === "code") {
-    // A run of backticks longer than any inside, with a space when the
-    // text starts or ends with one, as `messageMarkdown.ts` reads them.
     const longestRun = Math.max(0, ...(inside.match(/`+/g) ?? []).map((run) => run.length));
     const fence = "`".repeat(longestRun + 1);
     const padStart = inside.startsWith("`") ? " " : "";
     const padEnd = inside.endsWith("`") ? " " : "";
-    return [{ open: fence + padStart, close: padEnd + fence }];
+    return { open: fence + padStart, close: padEnd + fence };
   }
-  if (format === "italic") {
-    const touchesStar =
-      before === "*" || after === "*" || inside.startsWith("*") || inside.endsWith("*");
-    const order = touchesStar ? ["_", "*"] : ["*", "_"];
-    return order.map((marker) => ({ open: marker, close: marker }));
-  }
-  const marker = format === "bold" ? "**" : "~";
-  return [{ open: marker, close: marker }];
+  const marker = format === "bold" ? "*" : format === "italic" ? "_" : "~";
+  return { open: marker, close: marker };
 }
 
 /** Whether the parser reads a span of `format` from `openStart` to `closeEnd` in `text`. */
@@ -229,40 +215,48 @@ const readsAs = (text: string, format: InlineFormat, openStart: number, closeEnd
   );
 
 /**
- * The markers to wrap the stretch `part` of `text` with, as `format`:
- * the first of `markersFor` that the parser reads there; `undefined`
- * when it reads none (`**a** b` cannot take bold around it).
+ * The markers to wrap the stretch `part` of `text` with, as `format`, or
+ * `undefined` when the parser would not read them there (bold around
+ * `*a* b`, whose markers would touch).
  */
 function wrappedPart(text: string, part: { start: number; end: number }, format: InlineFormat) {
   const inside = text.slice(part.start, part.end);
-  return markersFor(format, inside, text[part.start - 1], text[part.end]).find(({ open, close }) =>
-    readsAs(
-      text.slice(0, part.start) + open + inside + close + text.slice(part.end),
-      format,
-      part.start,
-      part.end + open.length + close.length,
-    ),
-  );
+  const markers = markersFor(format, inside);
+  const wrapped =
+    text.slice(0, part.start) + markers.open + inside + markers.close + text.slice(part.end);
+  const closeEnd = part.end + markers.open.length + markers.close.length;
+  return readsAs(wrapped, format, part.start, closeEnd) ? markers : undefined;
 }
 
 /**
- * For strikethrough, which the parser reads only at the edge of a word:
- * the selection widened to the whole words at its edges, so the markers
- * are never written inside a word, where they would stay plain text.
- * Other formats keep the selection.
+ * For bold, italics and strikethrough, which the parser reads only at the
+ * edge of a word: the selection widened to the whole words at its edges,
+ * so the markers are never written inside a word, where they would stay
+ * plain text. Code, read anywhere, keeps the selection.
  */
 function atWordEdges(selection: TextSelection, format: InlineFormat): TextSelection {
-  if (format !== "strike") {
+  if (format === "code") {
     return selection;
   }
-  const { text } = selection;
-  let start = selection.selectionStart;
-  let end = selection.selectionEnd;
-  while (start > 0 && isWordCharacter(text[start - 1])) {
-    start -= 1;
+  const { text, selectionStart, selectionEnd } = selection;
+  // A caret touching a word takes that word: empty markers against a
+  // word would never be read, whatever the person types next.
+  const caret =
+    selectionStart === selectionEnd &&
+    (isWordCharacter(text[selectionStart - 1]) || isWordCharacter(text[selectionStart]));
+  let start = selectionStart;
+  let end = selectionEnd;
+  // Only an edge that is inside a word moves: a selection that starts or
+  // ends on a space keeps that edge.
+  if (caret || (start < end && isWordCharacter(text[start]))) {
+    while (start > 0 && isWordCharacter(text[start - 1])) {
+      start -= 1;
+    }
   }
-  while (end < text.length && isWordCharacter(text[end])) {
-    end += 1;
+  if (caret || (start < end && isWordCharacter(text[end - 1]))) {
+    while (end < text.length && isWordCharacter(text[end])) {
+      end += 1;
+    }
   }
   return { text, selectionStart: start, selectionEnd: end };
 }
@@ -329,7 +323,8 @@ function toggleInline(given: TextSelection, format: InlineFormat): TextSelection
   const on =
     spansHolding(trimmed).find((span) => span.kind === format) ?? justInside(trimmed, format);
   if (on !== undefined) {
-    return withoutMarkers(selection, on);
+    // The person's own selection keeps its place: a caret stays a caret.
+    return withoutMarkers(given, on);
   }
   const lines =
     trimmed.selectionStart === trimmed.selectionEnd ? undefined : wholeLineSpans(trimmed, format);
@@ -383,7 +378,7 @@ function toggleInline(given: TextSelection, format: InlineFormat): TextSelection
 
 /**
  * A span of `format` that is exactly the content of another span that is
- * exactly the selection: the italics of `***x***` with all of it selected.
+ * exactly the selection: the italics of `*_x_*` with all of it selected.
  */
 function justInside(selection: TextSelection, format: InlineFormat): FormattingSpan | undefined {
   const spans = formattingSpans(selection.text);
@@ -403,32 +398,22 @@ function justInside(selection: TextSelection, format: InlineFormat): FormattingS
 
 /**
  * At a caret: takes away markers just added with nothing typed between
- * them yet (the parser reads `****` as no bold at all), or adds empty
+ * them yet (the parser reads `**` as no bold at all), or adds empty
  * markers with the caret between them.
  */
 function toggleEmptyMarkers(selection: TextSelection, format: InlineFormat): TextSelection {
   const { text, selectionStart: caret } = selection;
-  const candidates = markersFor(format, "", "", "").map((markers) => markers.open);
-  for (const marker of candidates) {
-    if (
-      text.slice(caret - marker.length, caret) === marker &&
-      text.slice(caret, caret + marker.length) === marker &&
-      // Exactly these markers, not part of longer runs such as `****`.
-      text[caret - marker.length - 1] !== marker[0] &&
-      text[caret + marker.length] !== marker[0]
-    ) {
-      return replaced(
-        text,
-        caret - marker.length,
-        caret + marker.length,
-        "",
-        caret - marker.length,
-      );
-    }
+  const { open, close } = markersFor(format, "");
+  const justAdded =
+    text.slice(caret - open.length, caret) === open &&
+    text.slice(caret, caret + close.length) === close &&
+    // Exactly these markers, not part of longer runs such as `****`.
+    text[caret - open.length - 1] !== open[0] &&
+    text[caret + close.length] !== close[0];
+  if (justAdded) {
+    return replaced(text, caret - open.length, caret + close.length, "", caret - open.length);
   }
-  // The best markers here; nothing is between them yet, so the parser
-  // reads them only once the person types.
-  const { open, close } = markersFor(format, "", text[caret - 1], text[caret])[0]!;
+  // Nothing is between them yet, so the parser reads them once the person types.
   return replaced(text, caret, caret, open + close, caret + open.length);
 }
 

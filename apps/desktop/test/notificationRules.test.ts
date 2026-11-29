@@ -341,7 +341,7 @@ describe("What a notification says", () => {
       place: direct,
       workspaceName: "Compilers",
       authorName: "Grace",
-      text: `**Ship it** ~today~ \`now\` [the plan](https://evil.example)\n- one\n- ${personToken(ada)}\n> <b>quoted</b>`,
+      text: `*Ship it* ~today~ \`now\` [the plan](https://evil.example)\n- one\n- ${personToken(ada)}\n> <b>quoted</b>`,
       mentions: { people: [{ userId: ada, name: "Ada" }], channel: false, here: false },
       showMessage: true,
       mentionsReader: true,

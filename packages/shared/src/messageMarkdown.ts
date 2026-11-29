@@ -52,11 +52,15 @@ import { safeLinkUrl } from "./messageLinks.ts";
  *   nests (no list in a quote, no list in a list), and a line indented by
  *   a space or more stays plain text. A blank line, or any other line,
  *   ends the run.
- * - `**bold**`, `*italic*`, `***both***` and `_italic_`; `~strike~` and
- *   `~~strike~~`. A marker matches only the same marker, `_` and `~` only
- *   at the edge of a word (so `snake_case_name` and `a~b~c` stay plain),
- *   and they may nest but not cross a blank line. `*bold*` is italics, as
- *   it always was here: messages already written keep their look.
+ * - Bold is `*bold*`, as in Slack; `**bold**` and `***bold***` are bold
+ *   too (people type them by habit). Italics is `_italic_`, the only
+ *   italics marker; bold italics is the two nested, `*_both_*` or
+ *   `_*both*_`. Strikethrough is `~strike~` or `~~strike~~`. A marker
+ *   matches only the same marker, only at the edge of a word (so
+ *   `snake_case_name`, `2*3*4` and `a~b~c` stay plain), and they may
+ *   nest but not cross a blank line. (Until the first users came, `*x*`
+ *   was italics and `***x***` bold italics; that meaning was changed once,
+ *   on purpose. From now on add constructs; never change one.)
  * - `[label](url)` when the url passes `safeLinkUrl`; the label may hold
  *   bold, italics and code, but no link. A refused url leaves the whole
  *   `[label](url)` as typed. `![alt](url)` is a `!` followed by a link:
@@ -147,9 +151,7 @@ export interface CountedMention {
  *
  * - Bold, italics, strikethrough, inline code and links: the opening
  *   marker is `[openStart, contentStart)`, the closing one
- *   `[contentEnd, closeEnd)`; for a link that is `](url)`. `***both***`
- *   is a bold span whose markers are the outer `**`, and an italic one
- *   whose markers are the inner `*`.
+ *   `[contentEnd, closeEnd)`; for a link that is `](url)`.
  * - A code block: the opening fence's line, then the content, then the
  *   closing fence's line, if there is one.
  * - A quote or a list: its lines, from the first line's start to the last
@@ -703,9 +705,9 @@ function codeSpanText(text: string) {
  * The run of `*`, `_` or `~` from `start` to `end` as a marker, or
  * `undefined` when it can only be plain text. `*`, `**` and `***` are
  * markers, `_`, and `~` and `~~`; a longer run is plain. A marker can open
- * when a non-space follows it and close when a non-space comes before it;
- * `_` and `~` also need the edge of a word on their outer side, so
- * `snake_case_name` and `a~b~c` stay plain.
+ * when a non-space follows it and close when a non-space comes before it,
+ * and each also needs the edge of a word on its outer side, so
+ * `snake_case_name`, `2*3*4` and `a~b~c` stay plain.
  */
 function readMarker(
   source: string,
@@ -723,10 +725,8 @@ function readMarker(
   const after = end < to ? source[end]! : " ";
   let canOpen = !isWhitespace(after);
   let canClose = !isWhitespace(before);
-  if (text[0] !== "*") {
-    canOpen = canOpen && !isWordCharacter(before);
-    canClose = canClose && !isWordCharacter(after);
-  }
+  canOpen = canOpen && !isWordCharacter(before);
+  canClose = canClose && !isWordCharacter(after);
   if (!canOpen && !canClose) {
     return undefined;
   }
@@ -876,7 +876,7 @@ function buildInlines(tokens: Token[], spans: FormattingSpan[]): MessageInline[]
     } else if (other !== undefined && other < index && opened.has(other)) {
       const finished = open.pop()!;
       current().push(emphasis(finished.text, finished.children));
-      spans.push(...emphasisSpans(finished.text, finished.start, token.start));
+      spans.push(emphasisSpan(finished.text, finished.start, token.start));
     } else {
       appendText(current(), token.text);
     }
@@ -884,37 +884,23 @@ function buildInlines(tokens: Token[], spans: FormattingSpan[]): MessageInline[]
   return root;
 }
 
-/**
- * The spans of a pair of `marker` opening at `open` and closing at
- * `close`: one, or for `***` a bold one on the outer `**` and an italic
- * one on the inner `*`.
- */
-function emphasisSpans(marker: string, open: number, close: number): FormattingSpan[] {
-  const span = (kind: FormattingSpan["kind"], outer: number, inner: number): FormattingSpan => ({
-    kind,
-    openStart: open + outer,
-    contentStart: open + outer + inner,
-    contentEnd: close + marker.length - outer - inner,
-    closeEnd: close + marker.length - outer,
-  });
-  if (marker === "***") {
-    return [span("bold", 0, 2), span("italic", 2, 1)];
-  }
-  const kind = marker === "**" ? "bold" : marker.startsWith("~") ? "strike" : "italic";
-  return [span(kind, 0, marker.length)];
+/** What a pair of `marker` makes: a run of `*` bold, `_` italics, `~` strikethrough. */
+const emphasisKind = (marker: string) =>
+  marker.startsWith("*") ? "bold" : marker === "_" ? "italic" : "strike";
+
+/** The span of a pair of `marker` opening at `open` and closing at `close`. */
+function emphasisSpan(marker: string, open: number, close: number): FormattingSpan {
+  return {
+    kind: emphasisKind(marker),
+    openStart: open,
+    contentStart: open + marker.length,
+    contentEnd: close,
+    closeEnd: close + marker.length,
+  };
 }
 
 function emphasis(marker: string, children: MessageInline[]): MessageInline {
-  if (marker === "~" || marker === "~~") {
-    return { kind: "strike", children };
-  }
-  if (marker === "**") {
-    return { kind: "bold", children };
-  }
-  if (marker === "***") {
-    return { kind: "bold", children: [{ kind: "italic", children }] };
-  }
-  return { kind: "italic", children };
+  return { kind: emphasisKind(marker), children };
 }
 
 /**

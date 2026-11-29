@@ -236,10 +236,10 @@ describe("The formatting row", () => {
     const bold = screen.getByRole("button", { name: "Bold" });
     expect(bold.getAttribute("aria-pressed")).toBe("false");
     await userEvent.click(bold);
-    expect(box.value).toBe("say **hi**");
-    expect([box.selectionStart, box.selectionEnd]).toEqual([4, 10]);
+    expect(box.value).toBe("say *hi*");
+    expect([box.selectionStart, box.selectionEnd]).toEqual([4, 8]);
     expect(document.activeElement).toBe(box);
-    box.setSelectionRange(7, 7);
+    box.setSelectionRange(6, 6);
     fireEvent.select(box);
     await waitFor(() => expect(bold.getAttribute("aria-pressed")).toBe("true"));
     await userEvent.click(bold);
@@ -263,20 +263,20 @@ describe("The formatting shortcuts", () => {
     const box = await textBox();
     await write(box, "a b c", 0, 1);
     shortcut(box, "b");
-    expect(box.value).toBe("**a** b c");
-    box.setSelectionRange(6, 7);
+    expect(box.value).toBe("*a* b c");
+    box.setSelectionRange(4, 5);
     shortcut(box, "i");
-    expect(box.value).toBe("**a** *b* c");
-    box.setSelectionRange(10, 11);
+    expect(box.value).toBe("*a* _b_ c");
+    box.setSelectionRange(8, 9);
     shortcut(box, "x", { shiftKey: true });
-    expect(box.value).toBe("**a** *b* ~c~");
+    expect(box.value).toBe("*a* _b_ ~c~");
     box.setSelectionRange(0, 0);
     shortcut(box, "c", { shiftKey: true });
-    expect(box.value).toBe("``**a** *b* ~c~");
+    expect(box.value).toBe("``*a* _b_ ~c~");
     // Not with the focus elsewhere.
     box.blur();
     shortcut(document.body, "b");
-    expect(box.value).toBe("``**a** *b* ~c~");
+    expect(box.value).toBe("``*a* _b_ ~c~");
   });
 
   it("do nothing while an input method composes", async () => {
@@ -332,7 +332,7 @@ describe('"Aa"', () => {
     expect(aa.getAttribute("aria-pressed")).toBe("false");
     await write(box, "hi", 0, 2);
     shortcut(box, "b");
-    expect(box.value).toBe("**hi**");
+    expect(box.value).toBe("*hi*");
     // A change made in another box, or window, shows here too.
     act(() => zeke.pushComposerChoices(choices({ formattingShown: true })));
     expect(await screen.findByRole("toolbar", { name: "Formatting" })).toBeTruthy();
@@ -360,9 +360,9 @@ describe("Mentions and Enter to send", () => {
       await like.keys(box, "Enter");
       await waitFor(() => expect(box.value).toBe("Hi @Grace Hopper "));
       expect(sentTexts(zeke)).toEqual([]);
-      await like.type(box, "**now**");
+      await like.type(box, "*now*");
       await like.keys(box, "Enter");
-      await waitFor(() => expect(sentTexts(zeke)).toEqual(["Hi <@u-grace> **now**"]));
+      await waitFor(() => expect(sentTexts(zeke)).toEqual(["Hi <@u-grace> *now*"]));
     });
   }
 });

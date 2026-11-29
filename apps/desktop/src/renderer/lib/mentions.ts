@@ -158,6 +158,10 @@ const isWordCharacter = (character: string | undefined) =>
  */
 function underscoreMarkers(text: string): ReadonlySet<number> {
   const markers = new Set<number>();
+  // Most drafts hold no `_`: no need to read the text a second time.
+  if (!text.includes("_")) {
+    return markers;
+  }
   for (const span of formattingSpans(text)) {
     if (span.kind !== "italic") {
       continue;

@@ -53,6 +53,13 @@ describe("mentionClaimsOf", () => {
     }
   });
 
+  it("claims tokens inside *bold*, _italic_ and both nested, and beside markers that stay plain", () => {
+    assert.deepStrictEqual(
+      mentionClaimsOf("*<@b>* _<@i>_ *_<@n>_* _*<!here>*_ a*<@w>*b 2*<!channel>*3"),
+      { userIds: ["b", "i", "n", "w"], channel: true, here: true },
+    );
+  });
+
   it("says where each counted token is, line breaks read as \\n", () => {
     assert.deepStrictEqual(countedMentions("a\r\n<!here> `<@x>`"), [
       { token: { kind: "here" }, start: 2, end: 9 },
@@ -76,8 +83,8 @@ describe("plainMessageText", () => {
 
   it("leaves the markers out and keeps what they mark", () => {
     assert.strictEqual(
-      plain("**bold** *it* _it_ ~gone~ `code` [label](https://zeke.example)"),
-      "bold it it gone code label",
+      plain("*bold* **bold** _it_ *_both_* ~gone~ `code` [label](https://zeke.example)"),
+      "bold bold it both gone code label",
     );
     assert.strictEqual(plain("```\n**not bold**\n```"), "**not bold**");
     assert.strictEqual(plain("> one\n> two"), "one\ntwo");
@@ -100,6 +107,6 @@ describe("plainMessageText", () => {
       plain("<b>hi</b> [x](javascript:alert(1)) `<@a>`"),
       "<b>hi</b> [x](javascript:alert(1)) <@a>",
     );
-    assert.strictEqual(plain("\\*not italic\\*"), "*not italic*");
+    assert.strictEqual(plain("\\*not bold\\* 2*3*4"), "*not bold* 2*3*4");
   });
 });

@@ -134,23 +134,30 @@ describe("parseMessage", () => {
     expect(parseMessage("  \n\n \t")).toEqual([]);
   });
 
-  it("reads bold, italics and both", () => {
-    expect(inlines("**bold**")).toEqual([bold(text("bold"))]);
-    expect(inlines("*italic* and _italic_")).toEqual([
-      italic(text("italic")),
+  it("reads *bold*, **bold** and ***bold*** as bold, and _italic_ as italics", () => {
+    expect(inlines("*bold* and _italic_")).toEqual([
+      bold(text("bold")),
       text(" and "),
       italic(text("italic")),
     ]);
-    expect(inlines("***both***")).toEqual([bold(italic(text("both")))]);
-    expect(inlines("a*b*c")).toEqual([text("a"), italic(text("b")), text("c")]);
+    expect(inlines("**bold**")).toEqual([bold(text("bold"))]);
+    expect(inlines("***bold***")).toEqual([bold(text("bold"))]);
   });
 
-  it("nests bold and italics", () => {
-    expect(inlines("**bold _and italic_**")).toEqual([
+  it("reads * only at the edge of a word, as _ and ~", () => {
+    expect(inlines("2*3*4")).toEqual([text("2*3*4")]);
+    expect(inlines("a*b*c")).toEqual([text("a*b*c")]);
+    expect(inlines("un**believ**able")).toEqual([text("un**believ**able")]);
+  });
+
+  it("nests bold and italics, in either order", () => {
+    expect(inlines("*_both_*")).toEqual([bold(italic(text("both")))]);
+    expect(inlines("_*both*_")).toEqual([italic(bold(text("both")))]);
+    expect(inlines("*bold _and italic_*")).toEqual([
       bold(text("bold "), italic(text("and italic"))),
     ]);
-    expect(inlines("*a **b** c*")).toEqual([italic(text("a "), bold(text("b")), text(" c"))]);
-    expect(inlines("*a *b* c*")).toEqual([italic(text("a "), italic(text("b")), text(" c"))]);
+    expect(inlines("_a *b* c_")).toEqual([italic(text("a "), bold(text("b")), text(" c"))]);
+    expect(inlines("*a *b* c*")).toEqual([bold(text("a "), bold(text("b")), text(" c"))]);
   });
 
   it("leaves markers that do not pair, or would cross, as typed", () => {
@@ -158,7 +165,7 @@ describe("parseMessage", () => {
     expect(inlines("2 * 3 * 4")).toEqual([text("2 * 3 * 4")]);
     expect(inlines("**a*")).toEqual([text("**a*")]);
     expect(inlines("****")).toEqual([text("****")]);
-    expect(inlines("*a **b* c**")).toEqual([italic(text("a **b")), text(" c**")]);
+    expect(inlines("*a **b* c**")).toEqual([bold(text("a **b")), text(" c**")]);
   });
 
   it("reads underscores only at the edge of a word", () => {
@@ -168,7 +175,7 @@ describe("parseMessage", () => {
   });
 
   it("lets emphasis cross a line break but not a blank line", () => {
-    expect(inlines("*one\ntwo*")).toEqual([italic(text("one\ntwo"))]);
+    expect(inlines("*one\ntwo*")).toEqual([bold(text("one\ntwo"))]);
     expect(inlines("*one\n\ntwo*")).toEqual([text("*one\n\ntwo*")]);
   });
 
@@ -623,11 +630,12 @@ describe("formattingSpans", () => {
     ]);
   });
 
-  it("splits ***both*** into an outer bold and an inner italic", () => {
-    expect(spansOf("***x***")).toEqual([
-      { kind: "bold", open: "**", content: "*x*", close: "**" },
-      { kind: "italic", open: "*", content: "x", close: "*" },
+  it("says where nested bold and italics are, and reads ***x*** as bold", () => {
+    expect(spansOf("*_x_*")).toEqual([
+      { kind: "bold", open: "*", content: "_x_", close: "*" },
+      { kind: "italic", open: "_", content: "x", close: "_" },
     ]);
+    expect(spansOf("***x***")).toEqual([{ kind: "bold", open: "***", content: "x", close: "***" }]);
   });
 
   it("says where code blocks, quotes and lists are", () => {

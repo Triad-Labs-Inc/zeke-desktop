@@ -28,7 +28,15 @@ const people = (count: number) =>
 describe("toSentText", () => {
   it("reads an italics _ as the edge of a picked name, but not a _ inside a word", () => {
     const ann = { userId: "u-ann", name: "Ann" };
-    for (const typed of ["_@Ann_*x", "*_@Ann_", "_**@Ann**_", "say _@Ann_ now"]) {
+    for (const typed of [
+      "_@Ann_",
+      "*_@Ann_*",
+      "_*@Ann*_",
+      "*@Ann*",
+      "~@Ann~",
+      "_@Ann_*x",
+      "say _@Ann_ now",
+    ]) {
       assert.include(toSentText(typed, [ann], false), "<@u-ann>", typed);
       assert.deepStrictEqual(pickedStillIn(typed, [ann]), [ann], typed);
     }

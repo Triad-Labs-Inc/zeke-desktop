@@ -47,40 +47,37 @@ const formatted = (before: string, format: Format) => written(applyFormat(marked
 
 describe("inline formats", () => {
   it("wraps the selection, or puts empty markers at the caret", () => {
-    expect(formatted("say [hi] now", "bold")).toBe("say [**hi**] now");
-    expect(formatted("say [hi] now", "italic")).toBe("say [*hi*] now");
+    expect(formatted("say [hi] now", "bold")).toBe("say [*hi*] now");
+    expect(formatted("say [hi] now", "italic")).toBe("say [_hi_] now");
     expect(formatted("say [hi] now", "strike")).toBe("say [~hi~] now");
     expect(formatted("say [hi] now", "code")).toBe("say [`hi`] now");
-    expect(formatted("say |", "bold")).toBe("say **|**");
+    expect(formatted("say |", "bold")).toBe("say *|*");
     expect(formatted("say |", "code")).toBe("say `|`");
   });
 
   it("takes away empty markers it just added", () => {
-    expect(formatted("say **|**", "bold")).toBe("say |");
+    expect(formatted("say *|*", "bold")).toBe("say |");
     expect(formatted("say _|_", "italic")).toBe("say |");
     expect(formatted("say ~|~", "strike")).toBe("say |");
   });
 
   it("keeps the spaces at a selection's edges outside the markers", () => {
-    expect(formatted("say[ hi ]now", "bold")).toBe("say[ **hi** ]now");
+    expect(formatted("say[ hi ]now", "bold")).toBe("say[ *hi* ]now");
   });
 
-  it("uses * for italics, also inside a word, where _ would stay plain", () => {
-    expect(formatted("un[believ]able", "italic")).toBe("un[*believ*]able");
-    expect(parseMessage("un*believ*able")).toEqual([
-      {
-        kind: "paragraph",
-        children: [
-          { kind: "text", text: "un" },
-          { kind: "italic", children: [{ kind: "text", text: "believ" }] },
-          { kind: "text", text: "able" },
-        ],
-      },
-    ]);
+  it("widens bold, italics and strikethrough inside a word to the whole word", () => {
+    expect(formatted("un[believ]able", "bold")).toBe("[*unbelievable*]");
+    expect(formatted("un[believ]able", "italic")).toBe("[_unbelievable_]");
+    expect(formatted("wo|rd", "italic")).toBe("[_word_]");
+    // A caret touching a word takes it: markers against a word are never read.
+    expect(formatted("word| next", "bold")).toBe("[*word*] next");
+    expect(formatted("say |", "italic")).toBe("say _|_");
+    // Code is read anywhere, so it keeps the selection.
+    expect(formatted("un[believ]able", "code")).toBe("un[`believ`]able");
   });
 
   it("wraps each line of a selection that spans lines, and skips blank ones", () => {
-    expect(formatted("[one\n\ntwo]", "bold")).toBe("[**one**\n\n**two**]");
+    expect(formatted("[one\n\ntwo]", "bold")).toBe("[*one*\n\n*two*]");
   });
 
   it("uses a longer run of backticks for code that holds backticks", () => {
@@ -89,24 +86,33 @@ describe("inline formats", () => {
   });
 
   it("turns a format off when the selection is inside it, or is it with its markers", () => {
-    expect(formatted("say **h|i** now", "bold")).toBe("say h|i now");
+    expect(formatted("say *h|i* now", "bold")).toBe("say h|i now");
     expect(formatted("say **[hi]** now", "bold")).toBe("say [hi] now");
-    expect(formatted("say [**hi**] now", "bold")).toBe("say [hi] now");
-    expect(formatted("say *[hi]* now", "italic")).toBe("say [hi] now");
+    expect(formatted("say [*hi*] now", "bold")).toBe("say [hi] now");
+    expect(formatted("say _[hi]_ now", "italic")).toBe("say [hi] now");
     expect(formatted("say _hi|_ now", "italic")).toBe("say hi| now");
     expect(formatted("~~[gone]~~", "strike")).toBe("[gone]");
     expect(formatted("run `[ls]`", "code")).toBe("run [ls]");
   });
 
-  it("takes only the bold of ***both*** away, leaving the italics", () => {
-    expect(formatted("***b|oth***", "bold")).toBe("*b|oth*");
-    expect(formatted("***b|oth***", "italic")).toBe("**b|oth**");
+  it("nests bold and italics in either order, and takes them off in either order", () => {
+    // Bold, then italics on the same selection.
+    const bold = applyFormat(marked("say [hi] now"), "bold");
+    const both = applyFormat(bold, "italic");
+    expect(written(both)).toBe("say [_*hi*_] now");
+    expect(written(applyFormat(both, "italic"))).toBe("say [*hi*] now");
+    expect(written(applyFormat(both, "bold"))).toBe("say [_hi_] now");
+    // Italics, then bold.
+    const italic = applyFormat(marked("say [hi] now"), "italic");
+    const other = applyFormat(italic, "bold");
+    expect(written(other)).toBe("say [*_hi_*] now");
+    expect(written(applyFormat(other, "bold"))).toBe("say [_hi_] now");
+    expect(written(applyFormat(other, "italic"))).toBe("say [*hi*] now");
   });
 
   it("adds a format inside another one", () => {
-    expect(formatted("**bold [and] more**", "italic")).toBe("**bold [*and*] more**");
-    // Beside a `*`, another would make a run the parser does not pair.
-    expect(formatted("**[and]**", "italic")).toBe("**[_and_]**");
+    expect(formatted("*bold [and] more*", "italic")).toBe("*bold [_and_] more*");
+    expect(formatted("_it [and] more_", "bold")).toBe("_it [*and*] more_");
   });
 });
 
@@ -261,7 +267,8 @@ describe("pressing an inline format twice", () => {
     "ab|c",
     "say |",
     "x [y] z",
-    "**[bold]**",
+    "*[bold]*",
+    "_[it]_",
   ];
 
   it("gives the text back, for every format and awkward selection", () => {
@@ -275,10 +282,10 @@ describe("pressing an inline format twice", () => {
   });
 
   it("wraps list and quote lines after their marker, so the list stays a list", () => {
-    expect(formatted("[- a\n- b]", "bold")).toBe("[- **a**\n- **b**]");
+    expect(formatted("[- a\n- b]", "bold")).toBe("[- *a*\n- *b*]");
     expect(formatted("[> q]", "strike")).toBe("[> ~q~]");
-    expect(formatted("[1. one]", "italic")).toBe("[1. *one*]");
-    expect(parseMessage("- **a**\n- **b**")[0]?.kind).toBe("list");
+    expect(formatted("[1. one]", "italic")).toBe("[1. _one_]");
+    expect(parseMessage("- *a*\n- *b*")[0]?.kind).toBe("list");
   });
 
   it("strikes a whole word rather than writing markers the parser would not read", () => {
@@ -299,11 +306,14 @@ describe("formatting a picked name", () => {
       const here = applyFormat(marked("Hi [@here] now"), format);
       expect(toSentText(here.text, [], true)).toContain("<!here>");
     }
-    // Beside a `*`, italics fall back to `_`, which still keeps the mention.
-    for (const value of ["Hi [@Ann]*x", "*[@Ann] hi"]) {
-      const result = applyFormat(marked(value), "italic");
-      expect(result.text).toContain("_@Ann_");
-      expect(toSentText(result.text, [ann], true)).toContain("<@u-ann>");
+    // Nested, in either order.
+    for (const [first, second] of [
+      ["bold", "italic"],
+      ["italic", "bold"],
+    ] as const) {
+      const nested = applyFormat(applyFormat(marked("Hi [@Ann] now"), first), second);
+      expect(nested.text).toMatch(first === "bold" ? /_\*@Ann\*_/ : /\*_@Ann_\*/);
+      expect(toSentText(nested.text, [ann], true)).toContain("<@u-ann>");
     }
     const coded = applyFormat(marked("Hi [@Ann] now"), "code");
     expect(toSentText(coded.text, [ann], true)).toBe("Hi `@Ann` now");
@@ -376,25 +386,31 @@ describe("a link the link box writes", () => {
 });
 
 describe("markers the parser would not read", () => {
-  it("uses _ for italics over text that starts or ends with *, and finds it again", () => {
-    expect(formatted("[**ab** c]", "italic")).toBe("[_**ab** c_]");
-    expect(formatted("[*a* b]", "italic")).toBe("[_*a* b_]");
-    expect(formatted("[**@Ann**]", "italic")).toBe("[_**@Ann**_]");
-    for (const value of ["[**ab** c]", "[*a* b]", "[**@Ann**]"]) {
-      const once = applyFormat(marked(value), "italic");
-      expect([...activeFormats(once)]).toContain("italic");
-      expect(applyFormat(once, "italic").text).toBe(marked(value).text);
+  it("wraps text that starts or ends with other markers, and finds the format again", () => {
+    for (const [value, format] of [
+      ["[*ab* c]", "italic"],
+      ["[_a_ b]", "bold"],
+      ["[*@Ann*]", "italic"],
+      ["[_@Ann_]", "bold"],
+    ] as const) {
+      const once = applyFormat(marked(value), format);
+      expect(once.text).not.toBe(marked(value).text);
+      expect([...activeFormats(once)]).toContain(format);
+      expect(applyFormat(once, format).text).toBe(marked(value).text);
     }
   });
 
-  it("turns off italics that sit right inside bold markers", () => {
-    expect(formatted("[***x***]", "italic")).toBe("[**x**]");
+  it("turns off a format that sits right inside other markers", () => {
+    expect(formatted("[*_x_*]", "italic")).toBe("[*x*]");
+    expect(formatted("[_*x*_]", "bold")).toBe("[_x_]");
   });
 
-  it("does nothing when no marker of the format would be read around the selection", () => {
+  it("does nothing when the format's markers would not be read around the selection", () => {
     for (const [value, format] of [
+      ["[*a* b]", "bold"],
+      ["[a *b*]", "bold"],
       ["[**a** b]", "bold"],
-      ["[a **b**]", "bold"],
+      ["[_a_ b]", "italic"],
       ["[~a~ b]", "strike"],
       ["[a ~b~]", "strike"],
     ] as const) {

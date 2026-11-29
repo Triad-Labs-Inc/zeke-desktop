@@ -1828,14 +1828,15 @@ The box stays a plain text area; formatting is the Markdown subset of
 server, the window and notifications read with the one parser. The
 traps:
 
-- `*text*` is italics, as it was before the formatting row existed, so
-  messages already sent keep their look: bold is `**text**`. The row
-  writes italics as `*text*`, and `_text_` only where a `*` would touch
-  another; the mention rule (`toSentText`) reads a `_` the parser takes
-  for a marker as the edge of a name, so either keeps a mention. The row
-  writes no markers the parser would not read: a format it cannot add
-  around the selection does nothing. Never
-  change what an existing construct means; add new ones. A mention
+- The syntax is Slack's: `*text*` bold (`**text**` and `***text***` too),
+  `_text_` italics, `~text~` strikethrough, each read only at the edge of
+  a word. `*x*` meant italics until it was changed once, on purpose,
+  before there were users; from now on add constructs rather than change
+  one. The row writes `*`, `_` and `~`, widening a selection that ends
+  inside a word to the whole word, and writes no markers the parser would
+  not read: a format it cannot add around the selection does nothing. The
+  mention rule (`toSentText`) reads a `_` the parser takes for a marker
+  as the edge of a name, so a picked name keeps its mention in italics. A mention
   token counts wherever the parser shows a mention, inside quotes, lists
   and strikethrough too (the server's `mentionClaimsOf` goes by it), so
   a change to the parser is a change to who gets notified.
