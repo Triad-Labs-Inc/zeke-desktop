@@ -1829,7 +1829,9 @@ server, the window and notifications read with the one parser. The
 traps:
 
 - `*text*` is italics, as it was before the formatting row existed, so
-  messages already sent keep their look: bold is `**text**`. Never
+  messages already sent keep their look: bold is `**text**`. The row
+  writes italics as `*text*`, never `_text_` beside a mention: the
+  mention rule (`toSentText`) takes `_` for a letter. Never
   change what an existing construct means; add new ones. A mention
   token counts wherever the parser shows a mention, inside quotes, lists
   and strikethrough too (the server's `mentionClaimsOf` goes by it), so
@@ -1842,11 +1844,14 @@ traps:
   (`lib/useTextEdits.ts`), the one way a page adds a step to a text
   field's own undo; setting the value from code would empty it. jsdom
   has no `execCommand`, so tests see the fallback.
-- The emoji picker is frimousse (MIT, `components/ui/emoji-picker.tsx`)
-  with Emojibase's data bundled (`lib/emojiData.ts`, a chunk loaded when
-  a picker first opens): nothing is fetched, as the Content Security
-  Policy demands. Emoji newer than `newestEmojiVersion` are left out,
-  since the system's font draws them.
+- The emoji picker is frimousse (MIT, `components/ui/emoji-picker.tsx`;
+  a lint rule keeps it there, as with `@ui-sdk/*`) with Emojibase's data
+  bundled (`lib/emojiData.ts`, a chunk loaded when a picker first opens):
+  nothing is fetched, as the Content Security Policy demands. Emoji newer
+  than `newestEmojiVersion` are left out: the window draws emoji with the
+  system's font, and an older macOS cannot draw newer ones. Both
+  packages are pinned exactly, because the picker's parts and the data's
+  shape (`toPickerData`) depend on their internals.
 - The picker's popover opens in place inside the box's bottom row, so a
   press in it must not count as a press on the row (`focusTextFromRow`
   ignores `[role=dialog]`), or the focus leaves it and it closes.
@@ -1884,7 +1889,10 @@ Ask before breaking one of these.
   full-text.
 - Radix, Base UI, React Aria or another primitive library, components from
   the shadcn CLI or a third-party registry, or an `@ui-sdk/*` import outside
-  `components/ui`.
+  `components/ui`. The one widget library allowed besides UI SDK is the
+  emoji picker, `frimousse` with its bundled `emojibase-data`: the owner
+  asked for a small, maintained MIT picker rather than our own, since UI
+  SDK has none; it too is imported only in `components/ui`.
 - A prompt, field or store for Claude Code, Codex, Pi or OpenCode credentials.
 - Email as a sign-in method or for invites: sign-in is Google only, and
   invites are links.

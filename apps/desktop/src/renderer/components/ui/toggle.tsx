@@ -20,8 +20,8 @@ const toggleVariants = cva(
     variants: {
       size: {
         default: "h-8 rounded-sm px-2",
-        // A 28-pixel icon toggle with 6 pixels of radius, as in the message box's formatting row.
-        icon: "size-7 rounded-[6px]",
+        // A 28-pixel icon toggle, as in the message box's formatting row.
+        icon: "size-7 rounded-sm",
       },
     },
     defaultVariants: { size: "default" },

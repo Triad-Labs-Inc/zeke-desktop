@@ -122,6 +122,21 @@ export function toPickerData(
   };
 }
 
+/**
+ * Each emoji's name ("Thumbs up"), its skin tones named as it is, for
+ * the buttons drawn outside the picker's list.
+ */
+export function emojiNames(data: PickerEmojiData): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const emoji of data.emojis) {
+    names.set(emoji.emoji, emoji.label);
+    for (const toned of Object.values(emoji.skins ?? {})) {
+      names.set(toned, emoji.label);
+    }
+  }
+  return names;
+}
+
 let loaded: Promise<PickerEmojiData> | undefined;
 
 /** The picker's data, imported and converted once per run. */

@@ -1,37 +1,54 @@
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
-import { type FormattingSpan, formattingSpans } from "@zeke/shared/messageMarkdown";
+import {
+  type FormattingSpan,
+  formattingSpans,
+  lineMarker,
+  parseMessage,
+} from "@zeke/shared/messageMarkdown";
 
 /**
  * The message box's formatting, as pure functions: given the text and the
  * selection, the text and selection after a format is turned on or off, a
  * link or an emoji is inserted; and which formats are on at the caret,
- * for the formatting row's pressed buttons. `message-composer.tsx` applies
- * the result to the text area (`replacementOf` says which characters
+ * for the formatting row's pressed buttons. `lib/useTextEdits.ts` puts
+ * the result in the text area (`replacementOf` says which characters
  * changed, so the browser's undo keeps working).
  *
  * The box stays plain text: formatting is the Markdown that
- * `messageMarkdown.ts` in `@zeke/shared` reads, and "on at the caret" is
- * decided from that parser's own spans (`formattingSpans`), so the row
- * never disagrees with how the message will look.
+ * `messageMarkdown.ts` in `@zeke/shared` reads, and both "on at the
+ * caret" and a line's quote or list marker are read with that parser's
+ * own functions (`formattingSpans`, `lineMarker`), so the row never
+ * disagrees with how the message will look. Nothing here writes markers
+ * the parser would not read.
  *
- * - Bold is `**text**`, italics `_text_` (`*text*` when the selection is
- *   inside a word, where `_` would stay plain), strikethrough `~text~`,
- *   inline code `` `text` ``. On a selection that spans lines, each line
- *   is wrapped on its own, since a line of a list or a quote is read on
- *   its own. Spaces at the edges of a selection stay outside the markers:
- *   `** word**` would not be read as bold.
- * - A format that is on where the selection is (inside its markers, or
- *   with its markers selected too) is turned off by taking its markers
- *   away; whatever marker the text used (`*text*` or `_text_`).
+ * - Bold is `**text**`, italics `*text*` (`_text_` next to a `*`, where
+ *   another `*` would make a run the parser does not pair), strikethrough
+ *   `~text~`, inline code `` `text` ``. `_` is avoided otherwise: the
+ *   parser reads it only at the edge of a word, and the mention rule
+ *   (`toSentText`) takes it for a letter, so `_@Ann_` would lose its
+ *   mention. Strikethrough is read only at the edge of a word, so a
+ *   selection or caret inside a word strikes the whole word.
+ * - Each line of a selection is wrapped on its own (a line of a list or a
+ *   quote is read on its own), after its quote or list marker, with the
+ *   spaces at its edges outside the markers: `** word**` is not bold.
+ * - A format is turned off when the selection, without the spaces and
+ *   line breaks at its edges, is inside it (or is it with its markers);
+ *   on several lines, when each line's text is exactly one span of it.
+ *   So pressing a button twice gives the text back.
  * - Quote, bulleted and numbered list prefix each line the selection
  *   touches with `> `, `- ` or `1. `, `2. `…, replacing another of the
  *   three; blank lines in a longer selection stay blank. When every line
  *   already has it, it is taken away.
- * - A code block puts three backticks on a line before and after the
- *   lines; inside one, it takes those lines away.
+ * - A code block puts a line of three backticks before and after the
+ *   lines the selection touches (whole lines, so nothing else is added);
+ *   inside one, a fence line included, it takes those two lines away.
  * - A link is `[label](address)`, the selection being the label (the
- *   address when nothing is selected). A selection that cannot be a label
- *   (it holds a bracket or spans lines) stays, and the link goes after it.
+ *   address when nothing is selected). The parser reads no escape inside
+ *   a label, so a selection that cannot be one as typed (it holds a
+ *   bracket, spans lines or ends with a backslash) stays, and the link
+ *   goes after it. The address keeps the person's characters, except
+ *   brackets, and parentheses the parser would cut it at, which are
+ *   percent-encoded (the same address to a browser).
  */
 
 /** The text and its selection; a caret is a selection whose ends are equal. */
@@ -48,11 +65,7 @@ export type Format = InlineFormat | LineFormat | "code-block";
 /** What the row can show as on: a format, or a link. */
 export type ActiveFormat = Format | "link";
 
-const inlineMarkers: Record<Exclude<InlineFormat, "italic" | "code">, string> = {
-  bold: "**",
-  strike: "~",
-};
-
+/** A letter or a digit: what the parser counts as part of a word. */
 const isWordCharacter = (character: string | undefined) =>
   character !== undefined && /[\p{L}\p{N}]/u.test(character);
 
@@ -65,10 +78,28 @@ const lineEndOf = (text: string, position: number) => {
   return end === -1 ? text.length : end;
 };
 
-/** Whether the selection lies inside `span`'s content, its markers selected or not. */
+/** The selection without the spaces and line breaks at its edges; a blank one becomes a caret. */
+function trimmedSelection(selection: TextSelection): TextSelection {
+  const { text } = selection;
+  let start = selection.selectionStart;
+  let end = selection.selectionEnd;
+  while (start < end && /\s/.test(text[start]!)) {
+    start += 1;
+  }
+  while (end > start && /\s/.test(text[end - 1]!)) {
+    end -= 1;
+  }
+  return { text, selectionStart: start, selectionEnd: end };
+}
+
+/**
+ * Whether the selection lies inside `span`'s content, its markers
+ * selected or not. A code block holds its fence lines too.
+ */
 const spanHolds = (span: FormattingSpan, start: number, end: number) =>
   (span.contentStart <= start && end <= span.contentEnd) ||
-  (span.openStart === start && end === span.closeEnd);
+  (span.openStart === start && end === span.closeEnd) ||
+  (span.kind === "code-block" && span.openStart <= start && end <= span.closeEnd);
 
 /** The spans that hold the selection, innermost (shortest) first. */
 function spansHolding(selection: TextSelection) {
@@ -154,7 +185,7 @@ function withoutMarkers(selection: TextSelection, span: FormattingSpan): TextSel
   };
 }
 
-/** The markers that wrap `inside` as `format`, with what goes between them and `inside`. */
+/** The markers that wrap `inside` as `format`, between the characters `before` and `after`. */
 function markersFor(
   format: InlineFormat,
   inside: string,
@@ -171,63 +202,126 @@ function markersFor(
     return { open: fence + padStart, close: padEnd + fence };
   }
   if (format === "italic") {
-    // `_` is read only at the edge of a word.
-    const marker = isWordCharacter(before) || isWordCharacter(after) ? "*" : "_";
+    // A `*` beside another would make a run of them the parser does not pair.
+    const marker = before === "*" || after === "*" ? "_" : "*";
     return { open: marker, close: marker };
   }
-  return { open: inlineMarkers[format], close: inlineMarkers[format] };
+  const marker = format === "bold" ? "**" : "~";
+  return { open: marker, close: marker };
 }
 
-function toggleInline(selection: TextSelection, format: InlineFormat): TextSelection {
-  const on = spansHolding(selection).find((span) => span.kind === format);
+/**
+ * For strikethrough, which the parser reads only at the edge of a word:
+ * the selection widened to the whole words at its edges, so the markers
+ * are never written inside a word, where they would stay plain text.
+ * Other formats keep the selection.
+ */
+function atWordEdges(selection: TextSelection, format: InlineFormat): TextSelection {
+  if (format !== "strike") {
+    return selection;
+  }
+  const { text } = selection;
+  let start = selection.selectionStart;
+  let end = selection.selectionEnd;
+  while (start > 0 && isWordCharacter(text[start - 1])) {
+    start -= 1;
+  }
+  while (end < text.length && isWordCharacter(text[end])) {
+    end += 1;
+  }
+  return { text, selectionStart: start, selectionEnd: end };
+}
+
+/**
+ * The stretches of the selection to wrap, one per line that holds more
+ * than spaces: each from after the line's quote or list marker (when the
+ * selection holds the line's start) and its leading spaces, to before its
+ * trailing spaces.
+ */
+function lineParts(selection: TextSelection): Array<{ start: number; end: number }> {
+  const { text, selectionStart, selectionEnd } = selection;
+  const parts: Array<{ start: number; end: number }> = [];
+  let lineStart = selectionStart;
+  while (lineStart <= selectionEnd) {
+    const lineEnd = Math.min(lineEndOf(text, lineStart), selectionEnd);
+    let start = lineStart;
+    if (start === lineStartOf(text, start)) {
+      start += lineMarker(text.slice(start, lineEndOf(text, start)))?.length ?? 0;
+    }
+    while (start < lineEnd && /\s/.test(text[start]!)) {
+      start += 1;
+    }
+    let end = lineEnd;
+    while (end > start && /\s/.test(text[end - 1]!)) {
+      end -= 1;
+    }
+    if (end > start) {
+      parts.push({ start, end });
+    }
+    lineStart = lineEnd + 1;
+  }
+  return parts;
+}
+
+/**
+ * The spans of `format` that are exactly the selection's lines, when
+ * every line that holds more than spaces is one (see {@link lineParts});
+ * otherwise `undefined`.
+ */
+function wholeLineSpans(
+  selection: TextSelection,
+  format: InlineFormat,
+): FormattingSpan[] | undefined {
+  const parts = lineParts(selection);
+  const spans = formattingSpans(selection.text).filter((span) => span.kind === format);
+  const found: FormattingSpan[] = [];
+  for (const part of parts) {
+    const span = spans.find((each) => each.openStart === part.start && each.closeEnd === part.end);
+    if (span === undefined) {
+      return undefined;
+    }
+    found.push(span);
+  }
+  return found.length > 0 ? found : undefined;
+}
+
+function toggleInline(given: TextSelection, format: InlineFormat): TextSelection {
+  const selection = atWordEdges(given, format);
+  const trimmed = trimmedSelection(selection);
+
+  // Off: the trimmed selection is inside one span of the format, or each
+  // of its lines is one.
+  const on = spansHolding(trimmed).find((span) => span.kind === format);
   if (on !== undefined) {
     return withoutMarkers(selection, on);
   }
-  const { text, selectionStart, selectionEnd } = selection;
-  if (selectionStart === selectionEnd) {
-    // Markers just added, with nothing typed between them yet, are taken
-    // away again: the parser reads `****` as no bold at all.
-    for (const marker of format === "italic" ? ["_", "*"] : [markersFor(format, "", "", "").open]) {
-      const outerBefore = text[selectionStart - marker.length - 1];
-      const outerAfter = text[selectionStart + marker.length];
-      if (
-        text.slice(selectionStart - marker.length, selectionStart) === marker &&
-        text.slice(selectionStart, selectionStart + marker.length) === marker &&
-        // Exactly these markers, not part of longer runs such as `****`.
-        outerBefore !== marker[0] &&
-        outerAfter !== marker[0]
-      ) {
-        return replaced(
-          text,
-          selectionStart - marker.length,
-          selectionStart + marker.length,
-          "",
-          selectionStart - marker.length,
-        );
-      }
+  const lines =
+    trimmed.selectionStart === trimmed.selectionEnd ? undefined : wholeLineSpans(trimmed, format);
+  if (lines !== undefined) {
+    // From the last, so the offsets of the earlier ones stay true.
+    let result = selection;
+    for (const span of lines.toSorted((a, b) => b.openStart - a.openStart)) {
+      result = withoutMarkers(result, span);
     }
-    const { open, close } = markersFor(format, "", text[selectionStart - 1], text[selectionStart]);
-    const caret = selectionStart + open.length;
-    return replaced(text, selectionStart, selectionStart, open + close, caret);
+    return result;
   }
 
-  // Each line on its own, spaces at its edges outside the markers.
-  const selected = text.slice(selectionStart, selectionEnd);
-  const wrapped = selected
-    .split("\n")
-    .map((line, index, lines) => {
-      const leading = line.length - line.trimStart().length;
-      const trailing = line.length - line.trimEnd().length;
-      const inside = line.slice(leading, line.length - trailing);
-      if (inside === "") {
-        return line;
-      }
-      const before = index === 0 && leading === 0 ? text[selectionStart - 1] : " ";
-      const after = index === lines.length - 1 && trailing === 0 ? text[selectionEnd] : " ";
-      const { open, close } = markersFor(format, inside, before, after);
-      return line.slice(0, leading) + open + inside + close + line.slice(line.length - trailing);
-    })
-    .join("\n");
+  const { text, selectionStart, selectionEnd } = selection;
+  if (selectionStart === selectionEnd) {
+    return toggleEmptyMarkers(selection, format);
+  }
+
+  // On: each line on its own (see `lineParts`), the selection kept over
+  // the whole stretch, so a second press finds the spans again.
+  let wrapped = "";
+  let from = selectionStart;
+  for (const part of lineParts(selection)) {
+    const inside = text.slice(part.start, part.end);
+    const { open, close } = markersFor(format, inside, text[part.start - 1], text[part.end]);
+    wrapped += text.slice(from, part.start) + open + inside + close;
+    from = part.end;
+  }
+  wrapped += text.slice(from, selectionEnd);
   return replaced(
     text,
     selectionStart,
@@ -238,41 +332,71 @@ function toggleInline(selection: TextSelection, format: InlineFormat): TextSelec
   );
 }
 
-/** A line's quote or list prefix, if it has one. */
-const linePrefix = /^(?:> ?$|> |- |\d{1,9}\. )/;
+/**
+ * At a caret: takes away markers just added with nothing typed between
+ * them yet (the parser reads `****` as no bold at all), or adds empty
+ * markers with the caret between them.
+ */
+function toggleEmptyMarkers(selection: TextSelection, format: InlineFormat): TextSelection {
+  const { text, selectionStart: caret } = selection;
+  const candidates = format === "italic" ? ["*", "_"] : [markersFor(format, "", "", "").open];
+  for (const marker of candidates) {
+    if (
+      text.slice(caret - marker.length, caret) === marker &&
+      text.slice(caret, caret + marker.length) === marker &&
+      // Exactly these markers, not part of longer runs such as `****`.
+      text[caret - marker.length - 1] !== marker[0] &&
+      text[caret + marker.length] !== marker[0]
+    ) {
+      return replaced(
+        text,
+        caret - marker.length,
+        caret + marker.length,
+        "",
+        caret - marker.length,
+      );
+    }
+  }
+  const { open, close } = markersFor(format, "", text[caret - 1], text[caret]);
+  return replaced(text, caret, caret, open + close, caret + open.length);
+}
 
 /** The prefix `format` gives the `index`th line it numbers. */
 const prefixFor = (format: LineFormat, index: number) =>
   format === "quote" ? "> " : format === "bulleted-list" ? "- " : `${index + 1}. `;
 
-/** Whether `line` already has `format`'s kind of prefix. */
-const hasPrefix = (line: string, format: LineFormat) =>
-  format === "quote"
-    ? line === ">" || line.startsWith("> ")
-    : format === "bulleted-list"
-      ? line.startsWith("- ")
-      : /^\d{1,9}\. /.test(line);
+/** The kind of line marker `format` writes, as `lineMarker` names it. */
+const markerKindOf = (format: LineFormat) =>
+  format === "quote" ? "quote" : format === "bulleted-list" ? "bullet" : "number";
 
-function toggleLines(selection: TextSelection, format: LineFormat): TextSelection {
+/** `line` without its quote or list marker, as the parser reads it. */
+const withoutLineMarker = (line: string) => line.slice(lineMarker(line)?.length ?? 0);
+
+/** The first and last line the selection touches; one that ends at a line's start does not touch it. */
+function touchedLines(selection: TextSelection) {
   const { text, selectionStart, selectionEnd } = selection;
-  // A selection that ends at the start of a line does not touch that line.
   const lastPosition =
     selectionEnd > selectionStart && text[selectionEnd - 1] === "\n"
       ? selectionEnd - 1
       : selectionEnd;
-  const from = lineStartOf(text, selectionStart);
-  const to = lineEndOf(text, lastPosition);
+  return { from: lineStartOf(text, selectionStart), to: lineEndOf(text, lastPosition) };
+}
+
+function toggleLines(selection: TextSelection, format: LineFormat): TextSelection {
+  const { text, selectionStart, selectionEnd } = selection;
+  const { from, to } = touchedLines(selection);
   const lines = text.slice(from, to).split("\n");
   const single = lines.length === 1;
   const touched = lines.filter((line) => single || line.trim() !== "");
-  const turnOff = touched.length > 0 && touched.every((line) => hasPrefix(line, format));
+  const turnOff =
+    touched.length > 0 && touched.every((line) => lineMarker(line)?.kind === markerKindOf(format));
 
   let numbered = 0;
   const edited = lines.map((line) => {
     if (!single && line.trim() === "") {
       return line;
     }
-    const bare = line.replace(linePrefix, "");
+    const bare = withoutLineMarker(line);
     if (turnOff) {
       return bare;
     }
@@ -285,7 +409,7 @@ function toggleLines(selection: TextSelection, format: LineFormat): TextSelectio
   if (selectionStart === selectionEnd) {
     // One line: the caret keeps its place in the line's text, after the
     // new prefix (a caret inside the old prefix goes just after it).
-    const bare = lines[0]!.replace(linePrefix, "");
+    const bare = withoutLineMarker(lines[0]!);
     const oldPrefix = lines[0]!.length - bare.length;
     const newPrefix = block.length - bare.length;
     const column = Math.max(selectionStart - from - oldPrefix, 0);
@@ -298,36 +422,49 @@ function toggleCodeBlock(selection: TextSelection): TextSelection {
   const { text, selectionStart, selectionEnd } = selection;
   const on = spansHolding(selection).find((span) => span.kind === "code-block");
   if (on !== undefined) {
-    // Take away the fence lines, and the line break after the opening one
-    // and before the closing one.
-    const contentEnd = on.contentEnd;
-    const hasClosing = on.closeEnd > contentEnd;
-    const content = text.slice(on.contentStart, contentEnd);
-    const removeTo = hasClosing ? on.closeEnd : contentEnd;
-    const start = Math.max(selectionStart - (on.contentStart - on.openStart), on.openStart);
-    const end = Math.min(
-      Math.max(selectionEnd - (on.contentStart - on.openStart), on.openStart),
-      on.openStart + content.length,
-    );
-    return replaced(text, on.openStart, removeTo, content, start, end);
+    // Off: the opening fence's line with its line break, and the line
+    // break before the closing fence with that line: what on added.
+    return withoutMarkers(selection, on);
   }
-
-  // The fences go on lines of their own: a line break is added before the
-  // opening one, and after the closing one, unless the text already has one.
-  const before = selectionStart === 0 || text[selectionStart - 1] === "\n" ? "" : "\n";
-  const after = selectionEnd === text.length || text[selectionEnd] === "\n" ? "" : "\n";
-  const inside = text.slice(selectionStart, selectionEnd);
-  const opening = `${before}\`\`\`\n`;
-  const block = `${opening}${inside}\n\`\`\`${after}`;
-  const contentStart = selectionStart + opening.length;
+  // On: a fence line before the lines the selection touches and one after.
+  const { from, to } = touchedLines(selection);
+  const opening = "```\n";
+  const lines = text.slice(from, to);
   return replaced(
     text,
-    selectionStart,
-    selectionEnd,
-    block,
-    contentStart,
-    contentStart + inside.length,
+    from,
+    to,
+    `${opening}${lines}\n\`\`\``,
+    selectionStart + opening.length,
+    selectionEnd + opening.length,
   );
+}
+
+/** Whether `label` can stand between `[` and `]` as typed: the parser reads no escape there. */
+const canBeLabel = (label: string) => !/[[\]\n]/.test(label) && !label.endsWith("\\");
+
+/** Whether `[label](address)` reads back as a link to `address`, whole. */
+function readsBack(label: string, address: string) {
+  const blocks = parseMessage(`[${label}](${address})`);
+  const [block] = blocks;
+  if (blocks.length !== 1 || block?.kind !== "paragraph" || block.children.length !== 1) {
+    return false;
+  }
+  const [piece] = block.children;
+  return piece?.kind === "link" && piece.url === safeLinkUrl(address);
+}
+
+/**
+ * `address` as written in a link: brackets percent-encoded always, and
+ * parentheses too when the parser would otherwise cut the address at one
+ * (`https://x.example/a)b`). Percent-encoded, they are the same address
+ * to a browser.
+ */
+function writtenAddress(address: string) {
+  const bracketsEncoded = address.replaceAll("[", "%5B").replaceAll("]", "%5D");
+  return readsBack("x", bracketsEncoded)
+    ? bracketsEncoded
+    : bracketsEncoded.replaceAll("(", "%28").replaceAll(")", "%29");
 }
 
 /**
@@ -337,10 +474,11 @@ function toggleCodeBlock(selection: TextSelection): TextSelection {
  */
 export function insertLink(selection: TextSelection, address: string): TextSelection {
   const { text, selectionStart, selectionEnd } = selection;
+  const written = writtenAddress(address);
   const existing = spansHolding(selection).find((span) => span.kind === "link");
   if (existing !== undefined) {
     const label = text.slice(existing.contentStart, existing.contentEnd);
-    const link = `[${label}](${address})`;
+    const link = `[${label}](${written})`;
     return replaced(
       text,
       existing.openStart,
@@ -350,11 +488,11 @@ export function insertLink(selection: TextSelection, address: string): TextSelec
     );
   }
   const selected = text.slice(selectionStart, selectionEnd);
-  if (/[[\]\n]/.test(selected)) {
-    const link = ` [${address}](${address})`;
+  if (selected !== "" && !canBeLabel(selected)) {
+    const link = ` [${written}](${written})`;
     return replaced(text, selectionEnd, selectionEnd, link, selectionEnd + link.length);
   }
-  const link = `[${selected === "" ? address : selected}](${address})`;
+  const link = `[${selected === "" ? written : selected}](${written})`;
   return replaced(text, selectionStart, selectionEnd, link, selectionStart + link.length);
 }
 

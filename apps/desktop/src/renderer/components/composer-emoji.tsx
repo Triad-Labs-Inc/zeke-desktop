@@ -1,32 +1,32 @@
 import { SmileIcon } from "lucide-react";
 import { type RefObject, useEffect, useState } from "react";
-import { loadEmojiData } from "../lib/emojiData.ts";
+import { emojiNames, loadEmojiData } from "../lib/emojiData.ts";
 import { Button } from "./ui/button.tsx";
 import {
   EmojiPicker,
   EmojiPickerContent,
   EmojiPickerFooter,
+  EmojiPickerRecent,
   EmojiPickerSearch,
 } from "./ui/emoji-picker.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
-/** The emoji the picker knows, once loaded: a recently used one shows only if it is one of them. */
-function useKnownEmoji(open: boolean) {
-  const [known, setKnown] = useState<ReadonlySet<string> | null>(null);
+/**
+ * The name of every emoji the picker knows (`emojiNames`), once loaded: a
+ * recently used one shows only if it is one of them, named by it.
+ */
+function useEmojiNames(open: boolean) {
+  const [names, setNames] = useState<ReadonlyMap<string, string> | null>(null);
   useEffect(() => {
-    if (!open || known !== null) {
+    if (!open || names !== null) {
       return undefined;
     }
     let active = true;
     loadEmojiData().then(
       (data) => {
         if (active) {
-          setKnown(
-            new Set(
-              data.emojis.flatMap((emoji) => [emoji.emoji, ...Object.values(emoji.skins ?? {})]),
-            ),
-          );
+          setNames(emojiNames(data));
         }
       },
       (error: unknown) => console.error("Could not load the emoji", error),
@@ -34,8 +34,8 @@ function useKnownEmoji(open: boolean) {
     return () => {
       active = false;
     };
-  }, [open, known]);
-  return known;
+  }, [open, names]);
+  return names;
 }
 
 const resolveEmojiData = () => loadEmojiData();
@@ -63,8 +63,11 @@ export function EmojiButton({
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const known = useKnownEmoji(open);
-  const shownRecent = known === null ? [] : recent.filter((emoji) => known.has(emoji));
+  const names = useEmojiNames(open);
+  const shownRecent = recent.flatMap((emoji) => {
+    const name = names?.get(emoji);
+    return name === undefined ? [] : [{ emoji, name }];
+  });
 
   const pick = (emoji: string) => {
     setOpen(false);
@@ -108,7 +111,7 @@ export function EmojiButton({
         side="top"
         align="start"
         finalFocus={() => textarea.current}
-        className="h-[360px] w-[316px] overflow-hidden p-0"
+        className="h-90 w-79 overflow-hidden p-0"
       >
         {open ? (
           <EmojiPicker
@@ -124,24 +127,7 @@ export function EmojiButton({
               onChange={(event) => setSearch(event.target.value)}
             />
             {search === "" && shownRecent.length > 0 ? (
-              <div className="border-b px-1 pb-1">
-                <p className="px-2 pt-2.5 pb-1.5 text-xs/4 font-medium text-muted-foreground">
-                  Recently used
-                </p>
-                <div role="group" aria-label="Recently used" className="flex flex-wrap">
-                  {shownRecent.map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      aria-label={emoji}
-                      className="flex size-8 items-center justify-center rounded-[6px] text-lg hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-                      onClick={() => pick(emoji)}
-                    >
-                      {emoji}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <EmojiPickerRecent emojis={shownRecent} onPick={pick} />
             ) : null}
             <EmojiPickerContent />
             <EmojiPickerFooter />

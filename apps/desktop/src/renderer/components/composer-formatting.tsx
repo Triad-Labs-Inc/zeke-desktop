@@ -149,7 +149,7 @@ export function FormattingRow({
     <Toolbar
       aria-label="Formatting"
       disabled={disabled}
-      className="h-[38px] shrink-0 px-1.5 text-muted-foreground/60 group-focus-within/box:text-muted-foreground"
+      className="h-9.5 shrink-0 px-1.5 text-muted-foreground/60 group-focus-within/box:text-muted-foreground"
     >
       {formatGroups.map((group, index) => (
         <FormatGroup
@@ -236,6 +236,40 @@ function FormatToggle({
       <TooltipContent side="top">
         {button.label} <span className="opacity-70">{hint.text}</span>
       </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * "Aa", first in the box's bottom row: shows or hides the formatting
+ * row. One name, "Show formatting"; its pressed state says whether the
+ * row shows, drawn as underlined text rather than the pressed background.
+ * A press keeps the focus in the text.
+ */
+export function FormattingToggle({
+  shown,
+  onShownChange,
+}: {
+  shown: boolean;
+  onShownChange: (shown: boolean) => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Toggle
+            size="icon"
+            aria-label="Show formatting"
+            pressed={shown}
+            onPressedChange={onShownChange}
+            onMouseDown={(event) => event.preventDefault()}
+            className="text-[13px] font-semibold text-muted-foreground data-pressed:bg-transparent data-pressed:text-foreground data-pressed:underline data-pressed:underline-offset-4 hover:data-pressed:bg-accent"
+          />
+        }
+      >
+        <span aria-hidden="true">Aa</span>
+      </TooltipTrigger>
+      <TooltipContent side="top">Show formatting</TooltipContent>
     </Tooltip>
   );
 }

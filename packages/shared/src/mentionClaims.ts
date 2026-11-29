@@ -1,4 +1,9 @@
-import { countedMentions, type MessageInline, parseMessage } from "./messageMarkdown.ts";
+import {
+  blocksWithSpacing,
+  countedMentions,
+  type MessageBlock,
+  type MessageInline,
+} from "./messageMarkdown.ts";
 
 /**
  * What a message's text claims to mention, and its tokens written as
@@ -73,8 +78,9 @@ export const plainMentionText = (
  * a code block its code, a quote its lines), a link as its label, a
  * bulleted item as `• item` and a numbered one as `1. item`, one per line,
  * and each mention written as {@link plainMentionText} writes it. Blocks
- * are joined with a line break. Never HTML: the caller shows the result
- * as text.
+ * are joined with a line break, and one blank line where the text had
+ * one or more between them. Never HTML: the caller shows the result as
+ * text.
  */
 export const plainMessageText = (
   text: string,
@@ -106,22 +112,23 @@ export const plainMessageText = (
     }
     return written;
   };
-  return parseMessage(text)
-    .map((block) => {
-      if (block.kind === "code-block") {
-        return block.code;
-      }
-      if (block.kind === "list") {
-        return block.items
-          .map((item, index) =>
-            block.ordered
-              ? `${block.start + index}. ${plainInlines(item)}`
-              : `• ${plainInlines(item)}`,
-          )
-          .join("\n");
-      }
-      // A paragraph or a quote.
-      return plainInlines(block.children);
-    })
+  const plainBlock = (block: MessageBlock): string => {
+    if (block.kind === "code-block") {
+      return block.code;
+    }
+    if (block.kind === "list") {
+      return block.items
+        .map((item, index) =>
+          block.ordered
+            ? `${block.start + index}. ${plainInlines(item)}`
+            : `• ${plainInlines(item)}`,
+        )
+        .join("\n");
+    }
+    // A paragraph or a quote.
+    return plainInlines(block.children);
+  };
+  return blocksWithSpacing(text)
+    .map(({ block, afterBlankLine }) => (afterBlankLine ? "\n" : "") + plainBlock(block))
     .join("\n");
 };

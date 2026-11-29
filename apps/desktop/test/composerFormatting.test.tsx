@@ -266,17 +266,17 @@ describe("The formatting shortcuts", () => {
     expect(box.value).toBe("**a** b c");
     box.setSelectionRange(6, 7);
     shortcut(box, "i");
-    expect(box.value).toBe("**a** _b_ c");
+    expect(box.value).toBe("**a** *b* c");
     box.setSelectionRange(10, 11);
     shortcut(box, "x", { shiftKey: true });
-    expect(box.value).toBe("**a** _b_ ~c~");
+    expect(box.value).toBe("**a** *b* ~c~");
     box.setSelectionRange(0, 0);
     shortcut(box, "c", { shiftKey: true });
-    expect(box.value).toBe("``**a** _b_ ~c~");
+    expect(box.value).toBe("``**a** *b* ~c~");
     // Not with the focus elsewhere.
     box.blur();
     shortcut(document.body, "b");
-    expect(box.value).toBe("``**a** _b_ ~c~");
+    expect(box.value).toBe("``**a** *b* ~c~");
   });
 
   it("do nothing while an input method composes", async () => {
@@ -392,16 +392,20 @@ describe("The emoji picker", () => {
   });
 
   it("offers the recently used emoji it knows, and closes with Escape, the focus back in the text", async () => {
-    show(choices({ recentEmoji: ["🎉", "not-an-emoji"] }));
+    show(choices({ recentEmoji: ["🎉", "👍🏽", "not-an-emoji"] }));
     const box = await textBox();
     await userEvent.click(screen.getByRole("button", { name: "Add an emoji" }));
     const dialog = await screen.findByRole("dialog", { name: "Add an emoji" });
     const recent = await within(dialog).findByRole("group", { name: "Recently used" });
+    // Each named by the bundled data, a skin tone by its emoji's name.
     expect(
       within(recent)
         .getAllByRole("button")
-        .map((button) => button.textContent),
-    ).toEqual(["🎉"]);
+        .map((button) => [button.textContent, button.getAttribute("aria-label")]),
+    ).toEqual([
+      ["🎉", "Party popper"],
+      ["👍🏽", "Thumbs up"],
+    ]);
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(box);

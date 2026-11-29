@@ -86,7 +86,6 @@ describe("ComposerChoices", () => {
         "{not json",
         JSON.stringify({ version: 2, formattingShown: false, recentEmoji: [] }),
         JSON.stringify({ version: 1, formattingShown: "no", recentEmoji: [] }),
-        JSON.stringify({ version: 1, formattingShown: false, recentEmoji: ["a b"] }),
       ]) {
         const world = makeWorld(contents);
         const view = yield* viewOf.pipe(Effect.provide(world.layer));
@@ -96,6 +95,17 @@ describe("ComposerChoices", () => {
       const unreadable = makeWorld();
       unreadable.file.failRead = true;
       assert.isTrue((yield* viewOf.pipe(Effect.provide(unreadable.layer))).formattingShown);
+    }),
+  );
+
+  it.effect("drops only the recent emoji that do not read, keeping the row's choice", () =>
+    Effect.gen(function* () {
+      const world = makeWorld(
+        JSON.stringify({ version: 1, formattingShown: false, recentEmoji: ["🎉", "a b", 7, "👍"] }),
+      );
+      const view = yield* viewOf.pipe(Effect.provide(world.layer));
+      assert.isFalse(view.formattingShown);
+      assert.deepStrictEqual(view.recentEmoji, ["🎉", "👍"]);
     }),
   );
 

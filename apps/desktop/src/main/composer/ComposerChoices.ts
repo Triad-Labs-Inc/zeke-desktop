@@ -31,16 +31,21 @@ export class ComposerChoicesListener extends Context.Service<
   { changed(view: ComposerChoicesView): Effect.Effect<void> }
 >()("@zeke/desktop/ComposerChoicesListener") {}
 
-/** The file as written: version 1. */
+/**
+ * The file as written: version 1. The recent emoji are read one by one
+ * (`isRecentEmoji`): a bad entry is dropped alone, and never costs the
+ * row's choice.
+ */
 const ComposerChoicesFileContents = Schema.fromJsonString(
   Schema.Struct({
     version: Schema.Literal(1),
     formattingShown: Schema.Boolean,
-    recentEmoji: Schema.Array(RecentEmoji),
+    recentEmoji: Schema.Array(Schema.Unknown),
   }),
 );
 
 const decodeContents = Schema.decodeUnknownOption(ComposerChoicesFileContents);
+const isRecentEmoji = Schema.is(RecentEmoji);
 
 interface Choices {
   readonly formattingShown: boolean;
@@ -77,7 +82,7 @@ const readChoices = (file: ComposerChoicesFile["Service"]) =>
     }
     return {
       formattingShown: contents.value.formattingShown,
-      recentEmoji: contents.value.recentEmoji.slice(0, recentEmojiLimit),
+      recentEmoji: contents.value.recentEmoji.filter(isRecentEmoji).slice(0, recentEmojiLimit),
     };
   });
 

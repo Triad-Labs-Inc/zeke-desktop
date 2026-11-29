@@ -21,11 +21,11 @@ import { EmojiButton } from "./composer-emoji.tsx";
 import {
   FormattingRow,
   FormattingShortcuts,
+  FormattingToggle,
   LinkPopover,
   type LinkTarget,
   linkTargetOf,
 } from "./composer-formatting.tsx";
-import { Toggle } from "./ui/toggle.tsx";
 import {
   broadcastNeedingWarning,
   type MentionCandidate,
@@ -450,26 +450,10 @@ export function MessageComposer({
             onMouseDown={focusTextFromRow}
           >
             <div className="flex items-center gap-1">
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Toggle
-                      size="icon"
-                      aria-label="Show formatting"
-                      pressed={choices.formattingShown}
-                      onPressedChange={(pressed) => choices.setFormattingShown(pressed)}
-                      // Keeps the focus in the text.
-                      onMouseDown={(event) => event.preventDefault()}
-                      className="text-[13px] font-semibold text-muted-foreground data-pressed:bg-transparent data-pressed:text-foreground data-pressed:underline data-pressed:underline-offset-4 hover:data-pressed:bg-accent"
-                    />
-                  }
-                >
-                  <span aria-hidden="true">Aa</span>
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  {choices.formattingShown ? "Hide formatting" : "Show formatting"}
-                </TooltipContent>
-              </Tooltip>
+              <FormattingToggle
+                shown={choices.formattingShown}
+                onShownChange={choices.setFormattingShown}
+              />
               <EmojiButton
                 anchor={box}
                 textarea={textarea}

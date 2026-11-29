@@ -69,7 +69,7 @@ function EmojiPickerEmoji({ emoji, className, ...props }: EmojiPickerListEmojiPr
     <button
       {...props}
       className={cn(
-        "flex size-8 items-center justify-center rounded-[6px] text-lg data-active:bg-accent",
+        "flex size-8 items-center justify-center rounded-sm text-lg data-active:bg-accent",
         className,
       )}
     >
@@ -122,6 +122,46 @@ function EmojiPickerContent({ className, ...props }: EmojiPickerContentProps) {
   );
 }
 
+/**
+ * A row of emoji outside the list, such as the recently used: each a
+ * button named by the emoji's name ("Thumbs up"), drawn like the list's
+ * own emoji. `label` names the row.
+ */
+function EmojiPickerRecent({
+  label = "Recently used",
+  emojis,
+  onPick,
+}: {
+  label?: string;
+  emojis: ReadonlyArray<{ readonly emoji: string; readonly name: string }>;
+  onPick: (emoji: string) => void;
+}) {
+  return (
+    <div data-slot="emoji-picker-recent" className="border-b px-1 pb-1">
+      <p
+        aria-hidden="true"
+        className="px-2 pt-2.5 pb-1.5 text-xs/4 font-medium text-muted-foreground"
+      >
+        {label}
+      </p>
+      <div role="group" aria-label={label} className="flex flex-wrap">
+        {emojis.map(({ emoji, name }) => (
+          <button
+            key={emoji}
+            type="button"
+            aria-label={name}
+            title={name}
+            className="flex size-8 items-center justify-center rounded-sm text-lg hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+            onClick={() => onPick(emoji)}
+          >
+            {emoji}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** The active emoji's name, or a hint, under the list. */
 function EmojiPickerFooter({
   className,
@@ -152,4 +192,4 @@ function EmojiPickerFooter({
   );
 }
 
-export { EmojiPicker, EmojiPickerContent, EmojiPickerFooter, EmojiPickerSearch };
+export { EmojiPicker, EmojiPickerContent, EmojiPickerFooter, EmojiPickerRecent, EmojiPickerSearch };

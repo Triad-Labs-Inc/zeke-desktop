@@ -39,6 +39,9 @@ const onComposerChoicesChanged = (listener: (view: ComposerChoicesViewEncoded) =
 
 /** Asks the main process for the choices and follows them; for the app shell. */
 export function useComposerChoices(): ComposerChoices {
+  // The view's notice is left out: the main process never sets one (a
+  // choice it cannot write still holds for the run, and is logged), and
+  // the box has no place for one.
   const { view, act } = useMainProcessView(
     "message box's choices",
     getComposerChoices,

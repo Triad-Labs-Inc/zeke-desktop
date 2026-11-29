@@ -15,11 +15,11 @@ import {
   accountsChannels,
   appearanceChannels,
   channelsChannels,
+  composerChoicesChannels,
   IpcChannel,
   joinChannels,
   liveChannels,
   macOptionsChannels,
-  composerChoicesChannels,
   membersChannels,
   messagesChannels,
   notificationSettingsChannels,
@@ -48,6 +48,7 @@ import { nodeChannelSelectionFile } from "./channels/ChannelSelectionFile.ts";
 import { Channels } from "./channels/Channels.ts";
 import { type ChannelsIpcHandlers, makeChannelsIpcHandlers } from "./channels/channelsIpc.ts";
 import { electronChannelsListener } from "./channels/electronServices.ts";
+import { startComposerChoices } from "./composer/electronServices.ts";
 import { isAppSender } from "./appPage.ts";
 import {
   followAppWindowFocus,
@@ -61,7 +62,6 @@ import {
 } from "./appWindows.ts";
 import { makeHealthReport } from "./healthReport.ts";
 import { startMacOptions } from "./macOptions/electronServices.ts";
-import { startComposerChoices } from "./composer/electronServices.ts";
 import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
 import { Join } from "./invites/Join.ts";

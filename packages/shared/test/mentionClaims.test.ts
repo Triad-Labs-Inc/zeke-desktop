@@ -86,6 +86,14 @@ describe("plainMessageText", () => {
     assert.strictEqual(plain("intro\n- a\noutro"), "intro\n• a\noutro");
   });
 
+  it("keeps one blank line where the text had one or more between blocks", () => {
+    assert.strictEqual(
+      plain("one\n\n\n- a\n\n- b\n```\nx\n```\n\nlast"),
+      "one\n\n• a\n\n• b\nx\n\nlast",
+    );
+    assert.strictEqual(plain("para one\n\npara two"), "para one\n\npara two");
+  });
+
   it("writes mentions as words, and leaves what is not formatting as typed", () => {
     assert.strictEqual(plain("<@a> <@z> **<!channel>** <!here>"), "@Ada @unknown @channel @here");
     assert.strictEqual(

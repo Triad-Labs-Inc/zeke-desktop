@@ -1,5 +1,8 @@
 import { parseMessage } from "@zeke/shared/messageMarkdown";
+import { safeLinkUrl } from "@zeke/shared/messageLinks";
+import type { MessageInline } from "@zeke/shared/messageMarkdown";
 import { describe, expect, it } from "vitest";
+import { toSentText } from "../src/renderer/lib/mentions.ts";
 import {
   activeFormats,
   applyFormat,
@@ -45,7 +48,7 @@ const formatted = (before: string, format: Format) => written(applyFormat(marked
 describe("inline formats", () => {
   it("wraps the selection, or puts empty markers at the caret", () => {
     expect(formatted("say [hi] now", "bold")).toBe("say [**hi**] now");
-    expect(formatted("say [hi] now", "italic")).toBe("say [_hi_] now");
+    expect(formatted("say [hi] now", "italic")).toBe("say [*hi*] now");
     expect(formatted("say [hi] now", "strike")).toBe("say [~hi~] now");
     expect(formatted("say [hi] now", "code")).toBe("say [`hi`] now");
     expect(formatted("say |", "bold")).toBe("say **|**");
@@ -62,7 +65,7 @@ describe("inline formats", () => {
     expect(formatted("say[ hi ]now", "bold")).toBe("say[ **hi** ]now");
   });
 
-  it("uses * for italics inside a word, where _ would stay plain", () => {
+  it("uses * for italics, also inside a word, where _ would stay plain", () => {
     expect(formatted("un[believ]able", "italic")).toBe("un[*believ*]able");
     expect(parseMessage("un*believ*able")).toEqual([
       {
@@ -101,7 +104,9 @@ describe("inline formats", () => {
   });
 
   it("adds a format inside another one", () => {
-    expect(formatted("**bold [and] more**", "italic")).toBe("**bold [_and_] more**");
+    expect(formatted("**bold [and] more**", "italic")).toBe("**bold [*and*] more**");
+    // Beside a `*`, another would make a run the parser does not pair.
+    expect(formatted("**[and]**", "italic")).toBe("**[_and_]**");
   });
 });
 
@@ -136,13 +141,28 @@ describe("line formats", () => {
 describe("code blocks", () => {
   it("puts fences on lines of their own around the selection", () => {
     expect(formatted("[a\nb]", "code-block")).toBe("```\n[a\nb]\n```");
-    expect(formatted("see [this] here", "code-block")).toBe("see \n```\n[this]\n```\n here");
+    // Whole lines, so nothing but the two fence lines is added.
+    expect(formatted("see [this] here", "code-block")).toBe("```\nsee [this] here\n```");
+    expect(formatted("one\ntw|o", "code-block")).toBe("one\n```\ntw|o\n```");
     expect(formatted("|", "code-block")).toBe("```\n|\n```");
   });
 
   it("takes the fences away inside a code block", () => {
     expect(formatted("before\n```\nco|de\n```\nafter", "code-block")).toBe("before\nco|de\nafter");
     expect(formatted("```\nunclosed|", "code-block")).toBe("unclosed|");
+  });
+
+  it("counts a caret on a fence line as inside the block", () => {
+    expect(formatted("a\n``|`\nx\n```", "code-block")).toBe("a\n|x");
+    expect(formatted("```\nx\n``|`", "code-block")).toBe("x|");
+    expect(activeFormats(marked("```js|\nx\n```")).has("code-block")).toBe(true);
+  });
+
+  it("gives the text back when turned on and off", () => {
+    for (const value of ["see [this] here", "[a\nb]", "one\ntw|o", "|", "x\n[\n]y", "> [q]"]) {
+      const on = applyFormat(marked(value), "code-block");
+      expect(applyFormat(on, "code-block").text).toBe(marked(value).text);
+    }
   });
 });
 
@@ -223,5 +243,128 @@ describe("insertText and replacementOf", () => {
     expect(replacementOf("aaa", "aaaa")).toEqual({ start: 3, end: 3, inserted: "a" });
     expect(replacementOf("> one", "one")).toEqual({ start: 0, end: 2, inserted: "" });
     expect(replacementOf("same", "same")).toEqual({ start: 4, end: 4, inserted: "" });
+  });
+});
+
+describe("pressing an inline format twice", () => {
+  const formats = ["bold", "italic", "strike", "code"] as const;
+  const awkward = [
+    "[a\nb]",
+    "[hi\n]there",
+    "[ hi ]",
+    "say [ two words ] now",
+    "[- a\n- b]",
+    "[> quoted\n> lines]",
+    "[1. one\n\n2. two]",
+    "- [a]",
+    "un[believ]able",
+    "ab|c",
+    "say |",
+    "x [y] z",
+    "**[bold]**",
+  ];
+
+  it("gives the text back, for every format and awkward selection", () => {
+    for (const format of formats) {
+      for (const value of awkward) {
+        const once = applyFormat(marked(value), format);
+        const twice = applyFormat(once, format);
+        expect(twice.text).toBe(marked(value).text);
+      }
+    }
+  });
+
+  it("wraps list and quote lines after their marker, so the list stays a list", () => {
+    expect(formatted("[- a\n- b]", "bold")).toBe("[- **a**\n- **b**]");
+    expect(formatted("[> q]", "strike")).toBe("[> ~q~]");
+    expect(formatted("[1. one]", "italic")).toBe("[1. *one*]");
+    expect(parseMessage("- **a**\n- **b**")[0]?.kind).toBe("list");
+  });
+
+  it("strikes a whole word rather than writing markers the parser would not read", () => {
+    expect(formatted("a[b]c", "strike")).toBe("[~abc~]");
+    expect(formatted("wo|rd here", "strike")).toBe("[~word~] here");
+    const struck = applyFormat(marked("a[b]c"), "strike");
+    expect([...activeFormats(struck)]).toEqual(["strike"]);
+  });
+});
+
+describe("formatting a picked name", () => {
+  const ann = { userId: "u-ann", name: "Ann" };
+
+  it("keeps the mention through bold, italics and strikethrough, and drops it in code on purpose", () => {
+    for (const format of ["bold", "italic", "strike"] as const) {
+      const result = applyFormat(marked("Hi [@Ann] now"), format);
+      expect(toSentText(result.text, [ann], true)).toContain("<@u-ann>");
+      const here = applyFormat(marked("Hi [@here] now"), format);
+      expect(toSentText(here.text, [], true)).toContain("<!here>");
+    }
+    const coded = applyFormat(marked("Hi [@Ann] now"), "code");
+    expect(toSentText(coded.text, [ann], true)).toBe("Hi `@Ann` now");
+  });
+});
+
+/** The links `text` reads as, with their address and their label's text. */
+function linksIn(text: string) {
+  const found: Array<{ url: string; label: string }> = [];
+  const visit = (pieces: ReadonlyArray<MessageInline>) => {
+    for (const piece of pieces) {
+      if (piece.kind === "link") {
+        found.push({
+          url: piece.url,
+          label: piece.children.map((child) => (child.kind === "text" ? child.text : "")).join(""),
+        });
+      } else if ("children" in piece) {
+        visit(piece.children);
+      }
+    }
+  };
+  for (const block of parseMessage(text)) {
+    if (block.kind === "paragraph") {
+      visit(block.children);
+    }
+  }
+  return found;
+}
+
+describe("a link the link box writes", () => {
+  it("reads back as the address typed, parentheses and brackets included", () => {
+    for (const address of [
+      "https://zeke.example/docs",
+      "https://en.wikipedia.org/wiki/Foo_(bar)",
+      "https://en.wikipedia.org/wiki/A_(b)_(c)",
+      "https://x.example/a)b",
+      "https://x.example/a(b",
+      "https://x.example/[x]",
+      "mailto:ada@zeke.example",
+    ]) {
+      const result = insertLink(marked("see [docs] now"), address);
+      const links = linksIn(result.text);
+      expect(links).toHaveLength(1);
+      expect(decodeURI(links[0]!.url)).toBe(safeLinkUrl(address));
+      expect(links[0]!.label).toBe("docs");
+    }
+  });
+
+  it("keeps the address as typed when the parser reads it so", () => {
+    expect(insertLink(marked("[w]"), "https://en.wikipedia.org/wiki/Foo_(bar)").text).toBe(
+      "[w](https://en.wikipedia.org/wiki/Foo_(bar))",
+    );
+    expect(insertLink(marked("[w]"), "https://x.example/a)b").text).toBe(
+      "[w](https://x.example/a%29b)",
+    );
+  });
+
+  it("leaves a selection that cannot be a label as typed, the link after it", () => {
+    for (const label of ["ends with \\", "a]b", "a[b"]) {
+      const result = insertLink(
+        { text: label, selectionStart: 0, selectionEnd: label.length },
+        "https://z.example",
+      );
+      expect(result.text.startsWith(label)).toBe(true);
+      expect(linksIn(result.text)).toEqual([
+        { url: "https://z.example/", label: "https://z.example" },
+      ]);
+    }
   });
 });

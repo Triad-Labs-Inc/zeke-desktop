@@ -187,6 +187,28 @@ export function formattingSpans(text: string): ReadonlyArray<FormattingSpan> {
 }
 
 /**
+ * The blocks of `text`, as {@link parseMessage} reads them, each with
+ * whether one blank line or more comes before it in the text, for a
+ * place that writes the blocks out as plain text (`plainMessageText`).
+ */
+export function blocksWithSpacing(
+  text: string,
+): ReadonlyArray<{ readonly block: MessageBlock; readonly afterBlankLine: boolean }> {
+  const { blocks, blockLines, lines } = parse(text);
+  return blocks.map((block, index) => {
+    const previous = blockLines[index - 1];
+    const current = blockLines[index]!;
+    let afterBlankLine = false;
+    if (previous !== undefined) {
+      for (let line = previous.last + 1; line < current.first; line += 1) {
+        afterBlankLine ||= lines[line]!.trim() === "";
+      }
+    }
+    return { block, afterBlankLine };
+  });
+}
+
+/**
  * The mention tokens of `text` that count, in order: those {@link parseMessage}
  * reads as mention pieces, never one in code, after a backslash or in a
  * refused link. Offsets read every line break (`\r\n`, `\r`) as `\n`.
@@ -222,6 +244,7 @@ function parse(text: string) {
       end += 1;
     }
     blocks.push({ kind: "code-block", code: lines.slice(index + 1, end).join("\n") });
+    tables.blockLines.push({ first: index, last: Math.min(end, lines.length - 1) });
     const contentStart = Math.min(lineStarts[index]! + lines[index]!.length + 1, source.length);
     const contentEnd =
       end > index + 1 ? lineStarts[end - 1]! + lines[end - 1]!.length : contentStart;
@@ -236,11 +259,23 @@ function parse(text: string) {
     paragraphStart = index;
   }
   addLines(blocks, tables, lines, lineStarts, paragraphStart, lines.length);
-  return { blocks, mentions: tables.mentions, spans: tables.spans };
+  return {
+    blocks,
+    mentions: tables.mentions,
+    spans: tables.spans,
+    blockLines: tables.blockLines,
+    lines,
+  };
 }
 
-/** What a line starts, when it starts a quote's or a list's line. */
-type LineMarker = { kind: "quote" | "bullet" | "number"; length: number; number: number };
+/**
+ * What a line starts, when it starts a quote's or a list's line: its
+ * kind, how many characters the marker takes, and a numbered item's
+ * number.
+ */
+export type LineMarker =
+  | { readonly kind: "quote" | "bullet"; readonly length: number }
+  | { readonly kind: "number"; readonly length: number; readonly number: number };
 
 /** A numbered list item's marker: at most nine digits, `.`, a space. */
 const numberMarker = /^(\d{1,9})\. /;
@@ -248,13 +283,15 @@ const numberMarker = /^(\d{1,9})\. /;
 /**
  * The marker at the start of `line`, or `undefined` for any other line:
  * `> ` or a lone `>` for a quote, `- ` for a bullet, `1. ` for a number.
+ * The text box's formatting row reads lines with it too, so it never
+ * disagrees with how a message shows.
  */
-function lineMarker(line: string): LineMarker | undefined {
+export function lineMarker(line: string): LineMarker | undefined {
   if (line === ">" || line.startsWith("> ")) {
-    return { kind: "quote", length: Math.min(line.length, 2), number: 0 };
+    return { kind: "quote", length: Math.min(line.length, 2) };
   }
   if (line.startsWith("- ")) {
-    return { kind: "bullet", length: 2, number: 0 };
+    return { kind: "bullet", length: 2 };
   }
   const numbered = numberMarker.exec(line);
   if (numbered !== null) {
@@ -311,6 +348,7 @@ function addLines(
       contentEnd: runEndOffset,
       closeEnd: runEndOffset,
     });
+    tables.blockLines.push({ first: line, last: runEnd - 1 });
     if (marker.kind === "quote") {
       const children: MessageInline[] = [];
       pieces.forEach((piece, index) => {
@@ -384,6 +422,7 @@ function addParagraph(
     line = next;
   }
   blocks.push({ kind: "paragraph", children });
+  tables.blockLines.push({ first: start, last: stop - 1 });
 }
 
 /**
@@ -415,6 +454,8 @@ type Tables = {
   mentions: CountedMention[];
   /** Every piece of formatting read, with where it is: {@link formattingSpans}. */
   spans: FormattingSpan[];
+  /** The first and last line of each block, in the order of the blocks. */
+  blockLines: Array<{ first: number; last: number }>;
 };
 
 function buildTables(source: string): Tables {
@@ -431,6 +472,7 @@ function buildTables(source: string): Tables {
     backtickRuns: new Map(),
     mentions: [],
     spans: [],
+    blockLines: [],
   };
   for (let index = length - 1; index >= 0; index -= 1) {
     const character = source[index]!;

@@ -1,7 +1,9 @@
 import { safeLinkUrl } from "../src/messageLinks.ts";
 import { describe, expect, it } from "vitest";
 import {
+  blocksWithSpacing,
   formattingSpans,
+  lineMarker,
   type MessageBlock,
   type MessageInline,
   maxEmphasisDepth,
@@ -644,5 +646,27 @@ describe("formattingSpans", () => {
     expect(spansOf("**a [x](javascript:a) https://zeke.example ~5")).toEqual([]);
     const deep = formattingSpans(nestedMarkers(50));
     expect(deep).toHaveLength(maxEmphasisDepth);
+  });
+});
+
+describe("lineMarker", () => {
+  it("reads a line's quote or list marker as the blocks do", () => {
+    expect(lineMarker("> q")).toEqual({ kind: "quote", length: 2 });
+    expect(lineMarker(">")).toEqual({ kind: "quote", length: 1 });
+    expect(lineMarker("- a")).toEqual({ kind: "bullet", length: 2 });
+    expect(lineMarker("12. a")).toEqual({ kind: "number", length: 4, number: 12 });
+    for (const line of [">q", " - a", "1) a", "* a", "plain"]) {
+      expect(lineMarker(line)).toBeUndefined();
+    }
+  });
+});
+
+describe("blocksWithSpacing", () => {
+  it("says which blocks come after a blank line", () => {
+    expect(
+      blocksWithSpacing("one\n- a\n\n- b\n\n\n```\nx\n```\nlast").map(
+        (entry) => entry.afterBlankLine,
+      ),
+    ).toEqual([false, false, true, true, false]);
   });
 });
