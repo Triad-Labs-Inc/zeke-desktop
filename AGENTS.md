@@ -456,7 +456,9 @@ The traps:
   emits `before-quit-for-update` instead (`installingUpdate`). A close
   during either really closes.
 - A full-screen window leaves full screen before it hides
-  (`hideWindow`): hidden at once, it leaves a black space.
+  (`makeWindowHiding`): hidden at once, it leaves a black space. That
+  hide stays pending until `leave-full-screen`, and showing the window
+  meanwhile cancels it.
 - The hidden window is the same page, still running: the live view, the
   timers and what the person typed are kept. Do not pause it. Anything
   that brings the window forward (the Dock, a link, a second copy, the
@@ -1435,9 +1437,8 @@ The traps:
   never turn on `autoDownload` or `autoInstallOnAppQuit`: nothing downloads
   or installs unless `Updates.ts` asks, and nothing restarts unless the
   person asks.
-- An install closes the windows without `before-quit`, so a window that
-  hides on close must let `before-quit-for-update` through (see "Closing
-  the window on macOS").
+- A window that hides on close must never stop an install: see "Closing
+  the window on macOS".
 - Hand Squirrel.Mac at most one update per run: once it has staged one,
   `MacUpdater` and Electron's native updater install that one at any
   later install, so a failed install stops updating until Zeke is opened
@@ -1625,8 +1626,9 @@ confirm on a Mac.
 Settings' "On this Mac" was checked in the development app on macOS on
 2026-11-30, driven from a debugger: with the switch on, a close hid the
 window (from full screen too, after leaving it), the Dock's `activate`
-showed the same window with the text typed in its message box, and a
-quit quit; with it off, a close quit the app. Not checked: the red
+showed the same window with the text typed in its message box, a Dock
+click during the full-screen exit kept it shown, and a quit quit; with
+it off, a close quit the app. Not checked: the red
 button and ⌘W by hand, a link or a menu item showing a hidden window,
 and an update's install with the window hidden
 (`before-quit-for-update`), which only a real release can show. The

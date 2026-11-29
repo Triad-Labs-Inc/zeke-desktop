@@ -45,9 +45,10 @@ import { UpdatesSettings } from "./updatesFile.ts";
  * version remembered (the first install, or an update from a version
  * before this feature, 0.1.2 or earlier, which never wrote one), it is an
  * update only when an earlier run left a file of its own: `updates.json`
- * itself, `accounts.json` (written at the first sign-in) or
- * `appearance.json` (the theme); a first install has none of them yet,
- * and someone who never signed in nor chose a theme misses one card. It
+ * itself, `accounts.json` (written at the first sign-in),
+ * `appearance.json` (the theme) or `mac-options.json` ("keep running");
+ * a first install has none of them yet, and someone who never signed in
+ * nor changed either setting misses one card. It
  * shows only when this build has notes for the version it runs. Whenever
  * nothing is shown and the running version is newer than the one
  * remembered (or none is), it is remembered at once.

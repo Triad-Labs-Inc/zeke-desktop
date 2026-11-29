@@ -49,3 +49,45 @@ export const quitsWhenLastWindowCloses = ({
   keepRunning,
   installingUpdate,
 }: Omit<WindowClosing, "quitting">): boolean => !installingUpdate && (!onMac || !keepRunning);
+
+/** What hiding needs of a window; Electron's `BrowserWindow` has it, tests use fakes. */
+export interface HideableWindow {
+  isFullScreen(): boolean;
+  setFullScreen(fullScreen: boolean): void;
+  hide(): void;
+}
+
+/**
+ * Hides windows in place of closing them. A full-screen window cannot
+ * simply hide on macOS: hidden at once, it leaves a black space behind.
+ * So it leaves full screen first, and is hidden when `leftFullScreen`
+ * reports that done (the window's own `leave-full-screen` listener,
+ * registered once when it is built, so listeners never stack).
+ *
+ * That hide is only pending: whatever shows the window meanwhile (a Dock
+ * click during the exit animation, a link) calls `showing` first, which
+ * cancels it, so the window is not hidden again right after it was
+ * shown. One flag per window, in a `WeakSet`, so a closed window leaves
+ * nothing behind.
+ */
+export const makeWindowHiding = () => {
+  const hideAfterFullScreen = new WeakSet<HideableWindow>();
+  return {
+    hide: (window: HideableWindow) => {
+      if (window.isFullScreen()) {
+        hideAfterFullScreen.add(window);
+        window.setFullScreen(false);
+      } else {
+        window.hide();
+      }
+    },
+    leftFullScreen: (window: HideableWindow) => {
+      if (hideAfterFullScreen.delete(window)) {
+        window.hide();
+      }
+    },
+    showing: (window: HideableWindow) => {
+      hideAfterFullScreen.delete(window);
+    },
+  };
+};

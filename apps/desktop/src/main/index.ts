@@ -46,7 +46,15 @@ import { Channels } from "./channels/Channels.ts";
 import { type ChannelsIpcHandlers, makeChannelsIpcHandlers } from "./channels/channelsIpc.ts";
 import { electronChannelsListener } from "./channels/electronServices.ts";
 import { isAppSender } from "./appPage.ts";
-import { ipcSenderOf, sendToAppWindow, sendToAppWindows, showAppWindows } from "./appWindows.ts";
+import {
+  hideAfterLeavingFullScreen,
+  keepShownInFullScreen,
+  hideWindow,
+  ipcSenderOf,
+  sendToAppWindow,
+  sendToAppWindows,
+  showAppWindows,
+} from "./appWindows.ts";
 import { makeHealthReport } from "./healthReport.ts";
 import { startMacOptions } from "./macOptions/electronServices.ts";
 import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
@@ -108,24 +116,10 @@ let quitting = false;
 let installingUpdate = false;
 
 /**
- * Hides `window` in place of closing it. A full-screen window cannot
- * simply hide on macOS: it would leave an empty black space behind. It
- * leaves full screen first and hides once that is done.
- */
-const hideWindow = (window: BrowserWindow) => {
-  if (window.isFullScreen()) {
-    window.once("leave-full-screen", () => window.hide());
-    window.setFullScreen(false);
-  } else {
-    window.hide();
-  }
-};
-
-/**
- * Builds the app's window. `keepsRunning` is "Keep Zeke running when the
+ * Builds the app's window. `isKeepRunningOn` is "Keep Zeke running when the
  * window is closed", asked at each close, so the switch applies at once.
  */
-const createWindow = (keepsRunning: () => boolean) =>
+const createWindow = (isKeepRunningOn: () => boolean) =>
   Effect.sync(() => {
     // macOS hides its title bar and tells the page; elsewhere this adds nothing.
     const frame = windowFrameFor(process.platform);
@@ -154,12 +148,15 @@ const createWindow = (keepsRunning: () => boolean) =>
     // macOS hides the traffic lights in full screen, and the page then closes
     // the strip it leaves for them (`renderer/lib/titleBar.ts`). The page
     // cannot see it by itself: `display-mode: fullscreen` does not match here.
-    mainWindow.on("enter-full-screen", () =>
-      sendToAppWindow(mainWindow, appPageUrl(), IpcChannel.fullScreenChanged, true),
-    );
-    mainWindow.on("leave-full-screen", () =>
-      sendToAppWindow(mainWindow, appPageUrl(), IpcChannel.fullScreenChanged, false),
-    );
+    mainWindow.on("enter-full-screen", () => {
+      sendToAppWindow(mainWindow, appPageUrl(), IpcChannel.fullScreenChanged, true);
+      keepShownInFullScreen(mainWindow);
+    });
+    mainWindow.on("leave-full-screen", () => {
+      sendToAppWindow(mainWindow, appPageUrl(), IpcChannel.fullScreenChanged, false);
+      // A close in full screen leaves it first; see `hideWindow`.
+      hideAfterLeavingFullScreen(mainWindow);
+    });
 
     // The window shows only our own page: no pop-ups, no navigating away.
     mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -172,7 +169,7 @@ const createWindow = (keepsRunning: () => boolean) =>
     mainWindow.on("close", (event) => {
       const action = closeActionFor({
         onMac,
-        keepRunning: keepsRunning(),
+        keepRunning: isKeepRunningOn(),
         quitting,
         installingUpdate,
       });
@@ -389,7 +386,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       if (
         quitsWhenLastWindowCloses({
           onMac,
-          keepRunning: macOptions.keepsRunning(),
+          keepRunning: macOptions.isKeepRunningOn(),
           installingUpdate,
         })
       ) {
@@ -410,7 +407,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     }
 
     yield* startRunner;
-    yield* createWindow(macOptions.keepsRunning);
+    yield* createWindow(macOptions.isKeepRunningOn);
 
     // The Dock icon clicked, or the app opened again: the window hidden by
     // a close shows again as it was. A new one is built only when there is
@@ -418,7 +415,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) {
         installingUpdate = false;
-        Effect.runSync(createWindow(macOptions.keepsRunning));
+        Effect.runSync(createWindow(macOptions.isKeepRunningOn));
       } else {
         Effect.runSync(showAppWindows(appPageUrl()));
       }

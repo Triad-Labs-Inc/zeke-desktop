@@ -14,6 +14,12 @@ export interface MainProcessView<View> {
    * answer. Returns the promise, so a Button stays pending until it settles.
    */
   readonly act: (call: () => Promise<View>) => Promise<View | undefined>;
+  /**
+   * Asks for the view again, quietly, for something the person did not
+   * do (the window getting focus): an answer is shown like `act`'s, and a
+   * failure changes nothing on screen, since there is nothing to try again.
+   */
+  readonly refresh: () => Promise<void>;
 }
 
 /**
@@ -71,7 +77,11 @@ export function useMainProcessView<
       const pushesBefore = pushCount.current;
       try {
         const next = await call();
-        if (pushCount.current === pushesBefore) setView(next);
+        if (pushCount.current === pushesBefore) {
+          setView(next);
+          // An answer: whatever call failed before, the screen is current again.
+          setFailed(false);
+        }
         setFailed(false);
         return next;
       } catch (error) {
@@ -83,7 +93,21 @@ export function useMainProcessView<
     [name],
   );
 
-  return { view, notice: failed ? noAnswer : (view?.notice ?? null), act };
+  const refresh = useCallback(async () => {
+    const pushesBefore = pushCount.current;
+    try {
+      const next = await get();
+      if (pushCount.current === pushesBefore) {
+        setView(next);
+        // An answer: whatever call failed before, the screen is current again.
+        setFailed(false);
+      }
+    } catch (error) {
+      console.error(`Could not get the ${name} again`, error);
+    }
+  }, [name, get]);
+
+  return { view, notice: failed ? noAnswer : (view?.notice ?? null), act, refresh };
 }
 
 export interface MainProcessActions<View> {

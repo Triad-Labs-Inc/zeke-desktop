@@ -531,6 +531,25 @@ describe("Settings' On this Mac group", () => {
         .getAttribute("aria-checked"),
     ).toBe("true");
   });
+
+  it("shows nothing new when asking again on focus fails", async () => {
+    const zeke = stubZeke({ view: signedIn, macOptions: installedOnMac });
+    render(<App />);
+    const group = await openMacGroup(zeke);
+    const failed = vi.fn<typeof window.zeke.getMacOptions>(() =>
+      Promise.reject(new Error("main process gone")),
+    );
+    window.zeke.getMacOptions = failed;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(failed).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(within(group).getByRole("switch", { name: "Open Zeke when you log in" })).toBeTruthy();
+  });
 });
 
 describe("Settings with nobody signed in", () => {

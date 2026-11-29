@@ -61,7 +61,7 @@ const nodeMacOptionsFile = (filePath: string) =>
  * Reads the remembered options, apart from the other services, so the
  * window's close knows them from its first close and never waits for a
  * Keychain prompt. It lives as long as the scope it is started in.
- * Returns the window's handlers and `keepsRunning`, which the window's
+ * Returns the window's handlers and `isKeepRunningOn`, which the window's
  * `close` event asks synchronously.
  */
 export const startMacOptions = (appPageUrl: string, filePath: string, setup: MacOptionsSetup) =>
@@ -82,6 +82,6 @@ export const startMacOptions = (appPageUrl: string, filePath: string, setup: Mac
       handlers: yield* makeMacOptionsIpcHandlers.pipe(
         Effect.provideService(MacOptions, macOptions),
       ),
-      keepsRunning: () => Effect.runSync(macOptions.keepRunning),
+      isKeepRunningOn: () => Effect.runSync(macOptions.keepRunning),
     };
   });

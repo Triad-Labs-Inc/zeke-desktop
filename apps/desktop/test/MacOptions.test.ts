@@ -211,6 +211,29 @@ describe("MacOptions", () => {
     }),
   );
 
+  it.effect("drops the notice once macOS agrees with what was asked, as from System Settings", () =>
+    Effect.gen(function* () {
+      const world = makeMacOptionsWorld(installedOnMac);
+      world.loginItem.refuses = true;
+      const [refused, agreed, later] = yield* Effect.gen(function* () {
+        const macOptions = yield* MacOptions;
+        yield* macOptions.setOpenAtLogin(true);
+        const first = yield* macOptions.view;
+        // The person turned it on in System Settings and came back.
+        world.loginItem.openAtLogin = true;
+        const second = yield* macOptions.view;
+        // Then turned it off there: nothing was asked here since.
+        world.loginItem.openAtLogin = false;
+        return [first, second, yield* macOptions.view] as const;
+      }).pipe(Effect.provide(world.layer));
+      assert.strictEqual(refused.notice, loginItemRefusedNotice);
+      assert.isTrue(agreed.openAtLogin);
+      assert.isNull(agreed.notice);
+      assert.isFalse(later.openAtLogin);
+      assert.isNull(later.notice);
+    }),
+  );
+
   it.effect("never touches the login item in a development run", () =>
     Effect.gen(function* () {
       const world = makeMacOptionsWorld({ onMac: true, installed: false });

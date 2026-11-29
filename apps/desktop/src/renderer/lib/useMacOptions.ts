@@ -11,15 +11,16 @@ const onMacOptionsChanged = (listener: (view: MacOptionsViewEncoded) => void) =>
 /**
  * "On this Mac", from the main process (see `useMainProcessView`). The
  * login item can also change in System Settings, which tells Zeke
- * nothing, so the view is asked for again whenever the window gets focus.
+ * nothing, so the view is asked for again, quietly, whenever the window
+ * gets focus.
  */
 export function useMacOptions(): MacOptionsController {
   const macOptions = useMainProcessView("Mac options", getMacOptions, onMacOptionsChanged);
-  const { act } = macOptions;
+  const { refresh } = macOptions;
   useEffect(() => {
-    const askAgain = () => void act(getMacOptions);
+    const askAgain = () => void refresh();
     window.addEventListener("focus", askAgain);
     return () => window.removeEventListener("focus", askAgain);
-  }, [act]);
+  }, [refresh]);
   return macOptions;
 }

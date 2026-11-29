@@ -14,13 +14,13 @@ import type { SelectionFile } from "../workspaces/SelectionFile.ts";
  *   either (it would read Electron's).
  * - "Keep Zeke running when the window is closed": remembered in
  *   `mac-options.json` at the root of the user-data folder, beside
- *   `appearance.json`. On by default. `index.ts` asks `keepRunning` at
- *   each close of the window (`windowClosing.ts` holds the rules).
+ *   `appearance.json`. On by default. `index.ts` asks it at each close
+ *   of the window (`windowClosing.ts` holds the rules).
  *
  * A file that is there but cannot be read or decoded (a disk error, no
  * permission, a newer app's layout) means the default for the run and is
- * never overwritten on Zeke's own initiative, as `updatesFile.ts` does:
- * only the person changing the switch writes it.
+ * never overwritten on Zeke's own initiative, like `updates.json`
+ * (`updatesFile.ts`): only the person changing the switch writes it.
  *
  * Off macOS nothing here applies: the file is neither read nor written,
  * and the login item is never touched.
@@ -105,18 +105,28 @@ const makeMacOptions = ({ onMac, installed }: MacOptionsSetup) =>
     const keepRunning = yield* Ref.make(
       onMac ? yield* readKeepRunning(file) : keepRunningByDefault,
     );
-    const notice = yield* Ref.make<string | null>(null);
+    // What the person last asked macOS for, while macOS has not agreed:
+    // the notice shows only while the system's value differs from it, and
+    // goes once they agree (say, after the person turned it on in System
+    // Settings and came back). `undefined` when nothing is pending.
+    const askedOpenAtLogin = yield* Ref.make<boolean | undefined>(undefined);
     // One change at a time, so the file always ends with the last one.
     const changeLock = yield* Semaphore.make(1);
 
     const view: Effect.Effect<MacOptionsView> = Effect.gen(function* () {
+      const openAtLogin = canChangeOpenAtLogin ? yield* loginItem.read : false;
+      const asked = yield* Ref.get(askedOpenAtLogin);
+      const stillRefused = asked !== undefined && asked !== openAtLogin;
+      if (!stillRefused) {
+        yield* Ref.set(askedOpenAtLogin, undefined);
+      }
       return {
         _tag: "MacOptionsView" as const,
         applies: onMac,
-        openAtLogin: canChangeOpenAtLogin ? yield* loginItem.read : false,
+        openAtLogin,
         canChangeOpenAtLogin,
         keepRunning: yield* Ref.get(keepRunning),
-        notice: yield* Ref.get(notice),
+        notice: stillRefused ? loginItemRefusedNotice : null,
       };
     });
 
@@ -128,7 +138,7 @@ const makeMacOptions = ({ onMac, installed }: MacOptionsSetup) =>
       ),
     );
 
-    /** Asks macOS, then reads back what it did: macOS can refuse without failing. */
+    /** Asks macOS, then the view reads back what it did: macOS can refuse without failing. */
     const setOpenAtLogin = (open: boolean) =>
       Effect.gen(function* () {
         if (!canChangeOpenAtLogin) {
@@ -136,8 +146,8 @@ const makeMacOptions = ({ onMac, installed }: MacOptionsSetup) =>
           return;
         }
         yield* loginItem.set(open);
-        const now = yield* loginItem.read;
-        yield* Ref.set(notice, now === open ? null : loginItemRefusedNotice);
+        // The view reads macOS back and compares it with this.
+        yield* Ref.set(askedOpenAtLogin, open);
         yield* tellWindow;
       }).pipe(Semaphore.withPermit(changeLock));
 
@@ -168,7 +178,7 @@ export class MacOptions extends Context.Service<
   {
     /** The whole view, with the login item read from macOS again. */
     readonly view: Effect.Effect<MacOptionsView>;
-    /** Whether closing the window hides it; what `index.ts` asks at each close. */
+    /** Whether "keep running" is on, so a close hides the window; `index.ts` asks at each close. */
     readonly keepRunning: Effect.Effect<boolean>;
     /** Asks macOS to open Zeke at login, or not, then tells the window what macOS did. */
     setOpenAtLogin(open: boolean): Effect.Effect<void>;
