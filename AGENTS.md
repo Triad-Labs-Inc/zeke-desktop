@@ -1861,7 +1861,22 @@ traps:
   ignores `[role=dialog]`), or the focus leaves it and it closes.
 - The shortcuts (`FormattingShortcuts`) act only in the box that has the
   focus: two boxes (the channel's and a thread's) register the same keys,
-  and `when` picks the one.
+  and `when` picks the one. No edit applies during an input method's
+  composition (`useTextEdits`).
+- Keys, as in Slack, decided from the parser's own reading
+  (`isInCodeBlock`, `continuedList`): Enter sends, except inside a code
+  block (between the fences, or after a fence never closed), where it is
+  a new line and Cmd+Enter sends; Shift+Enter in a bulleted or numbered
+  list starts the next item (the next number), and on an empty item ends
+  the list. The mention picker takes Enter first, and an input method's
+  Enter is left alone.
+- A format pressed with nothing selected puts empty markers at the caret;
+  a pair left empty (`**`, `__`, `~~`, ` `` `, as a word of its own,
+  outside code) is dropped from what is sent (`withoutEmptyMarkers`). The
+  link button and its shortcuts do nothing inside code (`canInsertLink`).
+- Formatting and the mention rules run at a press or a key, so each reads
+  the draft a bounded number of times however many lines or people
+  (`test/formattingWork.test.ts` counts the parser's calls).
 
 ### Guests
 

@@ -137,18 +137,39 @@ export function emojiNames(data: PickerEmojiData): ReadonlyMap<string, string> {
   return names;
 }
 
-let loaded: Promise<PickerEmojiData> | undefined;
-
-/** The picker's data, imported and converted once per run. */
-export function loadEmojiData(): Promise<PickerEmojiData> {
-  loaded ??= Promise.all([
+/** Emojibase's English emoji and messages, as the build bundles them. */
+const importEmojibase = () =>
+  Promise.all([
     import("emojibase-data/en/data.json"),
     import("emojibase-data/en/messages.json"),
-  ]).then(([emojis, messages]) =>
-    toPickerData(
-      emojis.default as ReadonlyArray<EmojibaseEmoji>,
-      messages.default as EmojibaseMessages,
-    ),
-  );
-  return loaded;
+  ]).then(([emojis, messages]) => ({
+    emojis: emojis.default as ReadonlyArray<EmojibaseEmoji>,
+    messages: messages.default as EmojibaseMessages,
+  }));
+
+/**
+ * A loader of the picker's data from `importData`, which imports and
+ * converts it once per run. A load that fails is not kept, so the next
+ * picker opened tries again.
+ */
+export function makeEmojiDataLoader(
+  importData: () => Promise<{
+    emojis: ReadonlyArray<EmojibaseEmoji>;
+    messages: EmojibaseMessages;
+  }>,
+): () => Promise<PickerEmojiData> {
+  let loaded: Promise<PickerEmojiData> | undefined;
+  return () => {
+    loaded ??= importData().then(
+      ({ emojis, messages }) => toPickerData(emojis, messages),
+      (error: unknown) => {
+        loaded = undefined;
+        throw error;
+      },
+    );
+    return loaded;
+  };
 }
+
+/** The picker's data (see {@link makeEmojiDataLoader}). */
+export const loadEmojiData = makeEmojiDataLoader(importEmojibase);

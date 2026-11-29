@@ -63,7 +63,6 @@ describe("ComposerChoices", () => {
         _tag: "ComposerChoicesView",
         formattingShown: true,
         recentEmoji: [],
-        notice: null,
       });
       assert.strictEqual(world.file.writes, 0);
     }),

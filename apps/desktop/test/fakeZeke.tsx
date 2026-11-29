@@ -475,7 +475,6 @@ export function stubZeke(
     _tag: "ComposerChoicesView",
     formattingShown: true,
     recentEmoji: [],
-    notice: null,
   };
   const composerChoiceListeners = new Set<(view: ComposerChoicesViewEncoded) => void>();
   const composerChoiceCalls: Array<

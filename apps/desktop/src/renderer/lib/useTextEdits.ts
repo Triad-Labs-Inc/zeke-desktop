@@ -29,11 +29,13 @@ export interface TextEdits {
  * it would a paste. Where the command does nothing (jsdom, or a browser
  * that dropped it), `setText` puts the text in and undo starts afresh.
  * The new selection is set at once, and again after React's next render,
- * which can move the caret to the end when it writes the value.
+ * which can move the caret to the end when it writes the value. Nothing
+ * is applied while an input method composes (`isComposing`).
  */
 export function useTextEdits(
   textarea: RefObject<HTMLTextAreaElement | null>,
   setText: (text: string) => void,
+  isComposing: () => boolean,
 ): TextEdits {
   const [selection, setSelection] = useState({ start: 0, end: 0 });
   const pendingSelection = useRef<{ start: number; end: number } | null>(null);
@@ -100,7 +102,9 @@ export function useTextEdits(
 
   const apply = (next: TextSelection) => {
     const element = textarea.current;
-    if (element === null || element.readOnly) {
+    // During an input method's composition the text area's text is the
+    // input method's: an edit then would mix with what it confirms.
+    if (element === null || element.readOnly || isComposing()) {
       return;
     }
     const { start, end, inserted } = replacementOf(element.value, next.text);

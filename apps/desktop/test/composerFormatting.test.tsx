@@ -149,7 +149,6 @@ const choices = (extra: Partial<ComposerChoicesViewEncoded> = {}): ComposerChoic
   _tag: "ComposerChoicesView",
   formattingShown: true,
   recentEmoji: [],
-  notice: null,
   ...extra,
 });
 
@@ -410,5 +409,72 @@ describe("The emoji picker", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(box);
     expect(box.value).toBe("");
+  });
+});
+
+describe("Enter and Shift+Enter", () => {
+  it("is a new line inside a code block, and Cmd+Enter sends from there", async () => {
+    const zeke = show();
+    const box = await textBox();
+    await write(box, "```\nconst a = 1;", 17);
+    const enter = fireEvent.keyDown(box, { key: "Enter" });
+    // Not handled: the text area makes its own new line.
+    expect(enter).toBe(true);
+    expect(sentTexts(zeke)).toEqual([]);
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(sentTexts(zeke)).toEqual(["```\nconst a = 1;"]));
+  });
+
+  it("sends from a closed code block's end, as anywhere else", async () => {
+    const zeke = show();
+    const box = await textBox();
+    await write(box, "```\nx\n```", 9);
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sentTexts(zeke)).toEqual(["```\nx\n```"]));
+  });
+
+  it("continues a list on Shift+Enter, and ends it on an empty item", async () => {
+    const zeke = show();
+    const box = await textBox();
+    await write(box, "1. one", 6);
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    expect(box.value).toBe("1. one\n2. ");
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    expect(box.value).toBe("1. one\n");
+    expect(sentTexts(zeke)).toEqual([]);
+  });
+});
+
+describe("Guards", () => {
+  it("changes nothing when a button is pressed while an input method composes", async () => {
+    show();
+    const box = await textBox();
+    await write(box, "word", 0, 4);
+    fireEvent.compositionStart(box);
+    await userEvent.click(screen.getByRole("button", { name: "Bold" }));
+    expect(box.value).toBe("word");
+    fireEvent.compositionEnd(box);
+    await userEvent.click(screen.getByRole("button", { name: "Bold" }));
+    expect(box.value).toBe("*word*");
+  });
+
+  it("offers no link inside code, by button or shortcut", async () => {
+    show();
+    const box = await textBox();
+    await write(box, "see `code` here", 7);
+    const link = screen.getByRole("button", { name: "Link" });
+    await waitFor(() => expect(link.getAttribute("aria-disabled")).toBe("true"));
+    shortcut(box, "k");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("sends no empty marker pair a format left behind", async () => {
+    const zeke = show();
+    const box = await textBox();
+    await write(box, "hi ", 3);
+    shortcut(box, "b");
+    expect(box.value).toBe("hi **");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sentTexts(zeke)).toEqual(["hi "]));
   });
 });

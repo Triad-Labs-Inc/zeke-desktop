@@ -52,6 +52,14 @@ export const MessageText = memo(function MessageText({
   );
 });
 
+/**
+ * The highest number a numbered list starts at on screen: a list typed
+ * from `123456789.` starts at 999 instead, so its numbers (four digits at
+ * most for any list a message can hold) stay inside the list's gutter.
+ * Notifications' plain text keeps the number typed.
+ */
+export const maxShownListStart = 999;
+
 /** The element for one block of the message. */
 function renderBlock(
   block: MessageBlock,
@@ -91,7 +99,11 @@ function renderBlock(
         </li>
       ));
       return block.ordered ? (
-        <ol key={key} start={block.start} className="list-decimal pl-6">
+        <ol
+          key={key}
+          start={Math.min(block.start, maxShownListStart)}
+          className="list-decimal pl-8"
+        >
           {items}
         </ol>
       ) : (

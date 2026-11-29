@@ -38,8 +38,6 @@ function useEmojiNames(open: boolean) {
   return names;
 }
 
-const resolveEmojiData = () => loadEmojiData();
-
 /**
  * The message box's emoji button (`Smile`) and its picker, above the box
  * (`anchor`): the search field (focused on open), "Recently used" while
@@ -116,7 +114,7 @@ export function EmojiButton({
         {open ? (
           <EmojiPicker
             columns={9}
-            resolveEmojiData={resolveEmojiData}
+            resolveEmojiData={loadEmojiData}
             onEmojiSelect={({ emoji }) => pick(emoji)}
             className="h-full w-full"
           >

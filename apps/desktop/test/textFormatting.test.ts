@@ -6,6 +6,10 @@ import { toSentText } from "../src/renderer/lib/mentions.ts";
 import {
   activeFormats,
   applyFormat,
+  canInsertLink,
+  continuedList,
+  isInCodeBlock,
+  withoutEmptyMarkers,
   type Format,
   insertLink,
   insertText,
@@ -436,5 +440,57 @@ describe("a code block the person never closed", () => {
     expect(formatted("```js and more\nco|de", "code-block")).toBe(
       "```js and more\n```\nco|de\n```",
     );
+  });
+});
+
+describe("Enter in a code block, Shift+Enter in a list", () => {
+  it("knows a caret between a block's fences, or after an open fence, is in a code block", () => {
+    expect(isInCodeBlock(marked("```\nco|de\n```"))).toBe(true);
+    expect(isInCodeBlock(marked("```|"))).toBe(true);
+    expect(isInCodeBlock(marked("```js|\nx"))).toBe(true);
+    expect(isInCodeBlock(marked("```\nx\n```|"))).toBe(false);
+    expect(isInCodeBlock(marked("plain| `code`"))).toBe(false);
+    expect(isInCodeBlock(marked("``|`js and more"))).toBe(false);
+  });
+
+  it("continues a list with the next marker, and ends it on an empty item", () => {
+    expect(written(continuedList(marked("- one|")) ?? marked("|"))).toBe("- one\n- |");
+    expect(written(continuedList(marked("1. one\n2. two|")) ?? marked("|"))).toBe(
+      "1. one\n2. two\n3. |",
+    );
+    expect(written(continuedList(marked("- one\n- |")) ?? marked("|"))).toBe("- one\n|");
+    expect(continuedList(marked("plain|"))).toBeUndefined();
+    expect(continuedList(marked("> quoted|"))).toBeUndefined();
+    expect(continuedList(marked("```\n- not a list|\n```"))).toBeUndefined();
+    expect(continuedList(marked("- [one]"))).toBeUndefined();
+  });
+});
+
+describe("links inside code", () => {
+  it("cannot be inserted inside inline code or a code block", () => {
+    expect(canInsertLink(marked("see `co|de`"))).toBe(false);
+    expect(canInsertLink(marked("```\nco|de\n```"))).toBe(false);
+    expect(canInsertLink(marked("see co|de"))).toBe(true);
+  });
+});
+
+describe("withoutEmptyMarkers", () => {
+  it("drops the empty pairs a format leaves, as words of their own, outside code", () => {
+    expect(withoutEmptyMarkers("hi ** there __ now ~~ ``")).toBe("hi  there  now  ");
+    expect(withoutEmptyMarkers("**")).toBe("");
+    expect(withoutEmptyMarkers("__init__ a**b `**` x")).toBe("__init__ a**b `**` x");
+    expect(withoutEmptyMarkers("```\n** __\n```")).toBe("```\n** __\n```");
+  });
+});
+
+describe("formatting many lines", () => {
+  it("bolds and unbolds 1,000 lines quickly", () => {
+    const text = Array.from({ length: 1_000 }, (_, index) => `line ${index}`).join("\n");
+    const started = performance.now();
+    const on = applyFormat({ text, selectionStart: 0, selectionEnd: text.length }, "bold");
+    const off = applyFormat(on, "bold");
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(on.text.split("\n")[999]).toBe("*line 999*");
+    expect(off.text).toBe(text);
   });
 });

@@ -179,6 +179,15 @@ describe("MessageText", () => {
     expect(container.textContent).not.toContain("> ");
   });
 
+  it("starts a numbered list at 999 at most, so its numbers stay in the gutter", () => {
+    const { container } = render(
+      <MessageText text={"123456789. huge\n7. small"} onOpenLink={ignoreLink} />,
+    );
+    expect(container.querySelector("ol")?.getAttribute("start")).toBe("999");
+    const { container: small } = render(<MessageText text={"7. seven"} onOpenLink={ignoreLink} />);
+    expect(small.querySelector("ol")?.getAttribute("start")).toBe("7");
+  });
+
   it("shows a link's real address on hover in a list and a quote too", () => {
     render(
       <MessageText

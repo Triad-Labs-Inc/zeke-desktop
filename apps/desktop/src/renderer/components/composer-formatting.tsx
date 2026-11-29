@@ -190,6 +190,8 @@ function FormatGroup({
             key={button.format}
             button={button}
             pressed={active.has(button.format)}
+            // Inside code a link's markers would show as typed (`canInsertLink`).
+            disabled={button.format === "link" && (active.has("code") || active.has("code-block"))}
             onPress={() => (button.format === "link" ? onLink() : onFormat(button.format))}
           />
         ))}
@@ -202,10 +204,12 @@ function FormatGroup({
 function FormatToggle({
   button,
   pressed,
+  disabled,
   onPress,
 }: {
   button: FormatButton;
   pressed: boolean;
+  disabled: boolean;
   onPress: () => void;
 }) {
   const hint = useShortcutHint(button.keys);
@@ -219,6 +223,7 @@ function FormatToggle({
             aria-label={button.label}
             aria-keyshortcuts={hint.ariaKeyshortcuts}
             pressed={pressed}
+            disabled={disabled}
             // The text decides what is pressed: a press only asks for the
             // edit, and the row shows the text's state after it.
             onPressedChange={(_pressed, details) => {

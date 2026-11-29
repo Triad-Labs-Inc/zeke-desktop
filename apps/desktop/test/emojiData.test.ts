@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { loadEmojiData, newestEmojiVersion, toPickerData } from "../src/renderer/lib/emojiData.ts";
+import {
+  loadEmojiData,
+  makeEmojiDataLoader,
+  newestEmojiVersion,
+  toPickerData,
+} from "../src/renderer/lib/emojiData.ts";
 
 const messages = {
   groups: [
@@ -65,5 +70,19 @@ describe("toPickerData", () => {
     expect(data.emojis.every((emoji) => emoji.version <= newestEmojiVersion)).toBe(true);
     expect(data.categories.map((category) => category.label)).toContain("Food & drink");
     expect(await loadEmojiData()).toBe(data);
+  });
+
+  it("does not keep a failed load, so the next open tries again", async () => {
+    let tries = 0;
+    const load = makeEmojiDataLoader(() => {
+      tries += 1;
+      return tries === 1
+        ? Promise.reject(new Error("no data"))
+        : Promise.resolve({ emojis: [], messages });
+    });
+    await expect(load()).rejects.toThrow("no data");
+    expect((await load()).emojis).toEqual([]);
+    await load();
+    expect(tries).toBe(2);
   });
 });

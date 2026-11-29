@@ -14,7 +14,16 @@ import {
   useRef,
   useState,
 } from "react";
-import { activeFormats, applyFormat, type Format, insertText } from "../lib/textFormatting.ts";
+import {
+  activeFormats,
+  applyFormat,
+  canInsertLink,
+  continuedList,
+  type Format,
+  insertText,
+  isInCodeBlock,
+  withoutEmptyMarkers,
+} from "../lib/textFormatting.ts";
 import { useComposerChoicesContext } from "../lib/useComposerChoices.ts";
 import { useTextEdits } from "../lib/useTextEdits.ts";
 import { EmojiButton } from "./composer-emoji.tsx";
@@ -65,8 +74,11 @@ const showCountFrom = 9_000;
  * - One bordered box: the text on top, and under it a row of actions,
  *   with a group on the left (empty for now) and Send, a paper plane, on
  *   the right.
- * - Enter sends and Shift+Enter starts a new line. An Enter that confirms
- *   a word in an input method (Japanese, Chinese, Korean…) does not send.
+ * - Enter sends and Shift+Enter starts a new line; inside a code block
+ *   Enter is a new line and Cmd+Enter sends, and Shift+Enter in a list
+ *   starts the next item (`isInCodeBlock`, `continuedList`). An Enter
+ *   that confirms a word in an input method (Japanese, Chinese, Korean…)
+ *   does not send.
  * - Nothing is sent while the text is empty, only spaces, or longer than
  *   `messageMaxLength`, counted as the server counts it: on the text as
  *   it will be sent, picked names written as tokens. There is no
@@ -213,7 +225,7 @@ export function MessageComposer({
     messages.setPicked(draftKey, pickedStillIn(next, messages.pickedOf(draftKey)));
   };
 
-  const edits = useTextEdits(textarea, changeText);
+  const edits = useTextEdits(textarea, changeText, () => composing.current);
   const format = (chosen: Format) => {
     const current = edits.current();
     if (current !== undefined) {
@@ -222,7 +234,8 @@ export function MessageComposer({
   };
   const openLinkBox = () => {
     const current = edits.current();
-    if (current !== undefined && !sending) {
+    // Inside code a link's markers would show as typed (`canInsertLink`).
+    if (current !== undefined && !sending && canInsertLink(current)) {
       setLinkTarget(linkTargetOf(current));
     }
   };
@@ -257,7 +270,8 @@ export function MessageComposer({
   // What would be sent, the picked names as tokens: its length is the
   // one the server counts.
   const picked = pickedStillIn(text, messages.pickedOf(draftKey));
-  const sentText = toSentText(text, picked, mentions.inChannel);
+  // Empty marker pairs a format left with nothing typed in them are not sent.
+  const sentText = toSentText(withoutEmptyMarkers(text), picked, mentions.inChannel);
   const problem = messageTextProblem(sentText);
   const tooLongBy = sentText.length - messageMaxLength;
   const tooManyPeople = mentionsTooMany(sentText);
@@ -321,7 +335,7 @@ export function MessageComposer({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey) {
+    if (event.key !== "Enter") {
       return;
     }
     // The picker's: Enter picks the highlighted person (see `trigger-menu`).
@@ -331,6 +345,22 @@ export function MessageComposer({
     // An input method confirms a word with Enter. Chromium marks that
     // keydown as composing, and older ones as key code 229.
     if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) {
+      return;
+    }
+    const current = edits.current();
+    if (event.shiftKey) {
+      // In a list, the next item (or, on an empty one, the list's end);
+      // anywhere else, the text area's own new line.
+      const next = current === undefined ? undefined : continuedList(current);
+      if (next !== undefined) {
+        event.preventDefault();
+        edits.apply(next);
+      }
+      return;
+    }
+    // In a code block Enter is a new line, as in Slack; Cmd+Enter sends.
+    const sendAnyway = event.metaKey || event.ctrlKey;
+    if (!sendAnyway && current !== undefined && isInCodeBlock(current)) {
       return;
     }
     event.preventDefault();

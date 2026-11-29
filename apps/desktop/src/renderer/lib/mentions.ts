@@ -6,7 +6,7 @@ import {
   maxMentionedPeople,
   personToken,
 } from "@zeke/shared/mentionTokens";
-import { countedMentions, formattingSpans } from "@zeke/shared/messageMarkdown";
+import { countedMentions, formattingSpans, isWordCharacter } from "@zeke/shared/messageMarkdown";
 
 /**
  * Mentions in the window, as pure functions: how a mention token of a
@@ -147,8 +147,13 @@ export const plainExcerpt = (excerpt: string, people: ReadonlyArray<NamedPerson>
   return cut ? `${plain}…` : plain;
 };
 
-const isWordCharacter = (character: string | undefined) =>
-  character !== undefined && /[\p{L}\p{N}_]/u.test(character);
+/**
+ * What joins a name to the word around it: a letter or a digit, as the
+ * parser counts one (`isWordCharacter`), and also `_`, unlike the parser,
+ * so `foo_@Ann` is no mention (an italics `_` excepted: `underscoreMarkers`).
+ */
+const isNameCharacter = (character: string | undefined) =>
+  isWordCharacter(character) || character === "_";
 
 /**
  * Where `text` holds a `_` that the parser reads as an italics marker
@@ -204,9 +209,7 @@ export const toSentText = (
   picked: ReadonlyArray<NamedPerson>,
   inChannel: boolean,
 ): string => {
-  // `countedMentions` reads line breaks as `\n`; a text box writes no other.
-  const text = typed.replaceAll(/\r\n?/g, "\n");
-  const candidates: Array<{ readonly words: string; readonly token: string }> = [
+  const candidates: Array<Candidate> = [
     ...picked.map((person) => ({ words: `@${person.name}`, token: personToken(person.userId) })),
     ...(inChannel
       ? [
@@ -214,48 +217,81 @@ export const toSentText = (
           { words: "@here", token: hereToken },
         ]
       : []),
-  ]
+  ];
+  const { sent, made, counting } = withTokens(typed, candidates);
+  // Back to the words wherever the token would not count, from the end, so
+  // the earlier places stay where they are.
+  let result = sent;
+  for (const token of made.toReversed()) {
+    if (!counting.has(token.start)) {
+      result = result.slice(0, token.start) + token.words + result.slice(token.end);
+    }
+  }
+  return result;
+};
+
+/** Words that may become a token, and the token. */
+interface Candidate {
+  readonly words: string;
+  readonly token: string;
+}
+
+/**
+ * `typed` with each candidate written as a mention turned into its
+ * token (the longest that fits at each `@`; see {@link toSentText}),
+ * where each token is (`made`, with every candidate that fits there), and
+ * where a token counts (`counting`). It reads the text at most twice
+ * (`underscoreMarkers`, `countedMentions`), however many candidates.
+ */
+function withTokens(typed: string, candidates: ReadonlyArray<Candidate>) {
+  // `countedMentions` reads line breaks as `\n`; a text box writes no other.
+  const text = typed.replaceAll(/\r\n?/g, "\n");
+  const byLength = candidates
     .filter((candidate) => candidate.words.length > 1)
     .toSorted((first, second) => second.words.length - first.words.length);
   const markers = underscoreMarkers(text);
   /** Whether the character at `position` joins a name to a word around it. */
-  const joins = (position: number) => isWordCharacter(text[position]) && !markers.has(position);
+  const joins = (position: number) => isNameCharacter(text[position]) && !markers.has(position);
   let sent = "";
   let index = 0;
-  /** Each token made, where it is in `sent`, and the words it replaced. */
-  const made: Array<{ readonly start: number; readonly end: number; readonly words: string }> = [];
+  const made: Array<{
+    readonly start: number;
+    readonly end: number;
+    readonly words: string;
+    readonly fitting: ReadonlyArray<Candidate>;
+  }> = [];
   while (index < text.length) {
     const at = text.indexOf("@", index);
     if (at === -1) {
       break;
     }
     sent += text.slice(index, at);
-    const found = joins(at - 1)
-      ? undefined
-      : candidates.find(
+    const fitting = joins(at - 1)
+      ? []
+      : byLength.filter(
           (candidate) =>
             text.startsWith(candidate.words, at) && !joins(at + candidate.words.length),
         );
-    if (found === undefined) {
+    const longest = fitting[0];
+    if (longest === undefined) {
       sent += "@";
       index = at + 1;
     } else {
-      made.push({ start: sent.length, end: sent.length + found.token.length, words: found.words });
-      sent += found.token;
-      index = at + found.words.length;
+      made.push({
+        start: sent.length,
+        end: sent.length + longest.token.length,
+        words: longest.words,
+        fitting,
+      });
+      sent += longest.token;
+      index = at + longest.words.length;
     }
   }
   sent += text.slice(index);
-  // Back to the words wherever the token would not count, from the end, so
-  // the earlier places stay where they are.
-  const counting = new Set(countedMentions(sent).map((mention) => mention.start));
-  for (const token of made.toReversed()) {
-    if (!counting.has(token.start)) {
-      sent = sent.slice(0, token.start) + token.words + sent.slice(token.end);
-    }
-  }
-  return sent;
-};
+  const counting: ReadonlySet<number> =
+    made.length === 0 ? new Set() : new Set(countedMentions(sent).map((mention) => mention.start));
+  return { sent, made, counting };
+}
 
 /**
  * Whether `sentText` names more people than a message may mention: the
@@ -268,8 +304,26 @@ export const mentionsTooMany = (sentText: string) =>
  * The picked names still written in `text`, so a draft remembers only
  * those (see {@link toSentText} for where a name counts as written).
  */
-export const pickedStillIn = (text: string, picked: ReadonlyArray<NamedPerson>) =>
-  picked.filter((person) => toSentText(text, [person], false) !== text);
+export const pickedStillIn = (text: string, picked: ReadonlyArray<NamedPerson>) => {
+  // One reading of the text for everyone picked, as it runs at each key.
+  const tokens = new Map(picked.map((person) => [personToken(person.userId), person]));
+  const { made, counting } = withTokens(
+    text,
+    picked.map((person) => ({ words: `@${person.name}`, token: personToken(person.userId) })),
+  );
+  const still = new Set<NamedPerson>();
+  for (const place of made) {
+    if (counting.has(place.start)) {
+      for (const candidate of place.fitting) {
+        const person = tokens.get(candidate.token);
+        if (person !== undefined) {
+          still.add(person);
+        }
+      }
+    }
+  }
+  return picked.filter((person) => still.has(person));
+};
 
 /** Someone the picker offers, and whether they are in the channel on screen. */
 export interface MentionCandidate extends NamedPerson {

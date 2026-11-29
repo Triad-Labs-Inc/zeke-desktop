@@ -2,6 +2,7 @@ import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import {
   type FormattingSpan,
   formattingSpans,
+  isWordCharacter,
   lineMarker,
   parseMessage,
 } from "@zeke/shared/messageMarkdown";
@@ -29,7 +30,12 @@ import {
  *   name keeps its mention in italics.
  * - Markers are written only where the parser reads them: when it would
  *   not read a format's markers around the selection (bold around
- *   `*a* b`, whose markers would touch), the button does nothing.
+ *   `*a* b`, whose markers would touch), the button does nothing. The one
+ *   exception is a format pressed with nothing selected, which puts empty
+ *   markers at the caret for what the person types next; a pair still
+ *   empty is dropped from what is sent (`withoutEmptyMarkers`).
+ * - No link goes inside code (`canInsertLink`). Enter's and Shift+Enter's
+ *   decisions are here too: `isInCodeBlock`, `continuedList`.
  * - Each line of a selection is wrapped on its own (a line of a list or a
  *   quote is read on its own), after its quote or list marker, with the
  *   spaces at its edges outside the markers: `** word**` is not bold.
@@ -70,10 +76,6 @@ export type Format = InlineFormat | LineFormat | "code-block";
 /** What the row can show as on: a format, or a link. */
 export type ActiveFormat = Format | "link";
 
-/** A letter or a digit: what the parser counts as part of a word. */
-const isWordCharacter = (character: string | undefined) =>
-  character !== undefined && /[\p{L}\p{N}]/u.test(character);
-
 /** Where the line holding `position` starts. */
 const lineStartOf = (text: string, position: number) => text.lastIndexOf("\n", position - 1) + 1;
 
@@ -106,10 +108,16 @@ const spanHolds = (span: FormattingSpan, start: number, end: number) =>
   (span.openStart === start && end === span.closeEnd) ||
   (span.kind === "code-block" && span.openStart <= start && end <= span.closeEnd);
 
-/** The spans that hold the selection, innermost (shortest) first. */
-function spansHolding(selection: TextSelection) {
-  const { text, selectionStart, selectionEnd } = selection;
-  return formattingSpans(text)
+/**
+ * The spans that hold the selection, innermost (shortest) first, from
+ * `spans` when the caller has read them already.
+ */
+function spansHolding(
+  selection: TextSelection,
+  spans: ReadonlyArray<FormattingSpan> = formattingSpans(selection.text),
+) {
+  const { selectionStart, selectionEnd } = selection;
+  return spans
     .filter((span) => spanHolds(span, selectionStart, selectionEnd))
     .toSorted((a, b) => a.closeEnd - a.openStart - (b.closeEnd - b.openStart));
 }
@@ -208,26 +216,6 @@ function markersFor(format: InlineFormat, inside: string): { open: string; close
   return { open: marker, close: marker };
 }
 
-/** Whether the parser reads a span of `format` from `openStart` to `closeEnd` in `text`. */
-const readsAs = (text: string, format: InlineFormat, openStart: number, closeEnd: number) =>
-  formattingSpans(text).some(
-    (span) => span.kind === format && span.openStart === openStart && span.closeEnd === closeEnd,
-  );
-
-/**
- * The markers to wrap the stretch `part` of `text` with, as `format`, or
- * `undefined` when the parser would not read them there (bold around
- * `*a* b`, whose markers would touch).
- */
-function wrappedPart(text: string, part: { start: number; end: number }, format: InlineFormat) {
-  const inside = text.slice(part.start, part.end);
-  const markers = markersFor(format, inside);
-  const wrapped =
-    text.slice(0, part.start) + markers.open + inside + markers.close + text.slice(part.end);
-  const closeEnd = part.end + markers.open.length + markers.close.length;
-  return readsAs(wrapped, format, part.start, closeEnd) ? markers : undefined;
-}
-
 /**
  * For bold, italics and strikethrough, which the parser reads only at the
  * edge of a word: the selection widened to the whole words at its edges,
@@ -300,13 +288,15 @@ function lineParts(selection: TextSelection): Array<{ start: number; end: number
 function wholeLineSpans(
   selection: TextSelection,
   format: InlineFormat,
+  spans: ReadonlyArray<FormattingSpan>,
 ): FormattingSpan[] | undefined {
-  const parts = lineParts(selection);
-  const spans = formattingSpans(selection.text).filter((span) => span.kind === format);
+  const byStart = new Map(
+    spans.filter((span) => span.kind === format).map((span) => [span.openStart, span]),
+  );
   const found: FormattingSpan[] = [];
-  for (const part of parts) {
-    const span = spans.find((each) => each.openStart === part.start && each.closeEnd === part.end);
-    if (span === undefined) {
+  for (const part of lineParts(selection)) {
+    const span = byStart.get(part.start);
+    if (span?.closeEnd !== part.end) {
       return undefined;
     }
     found.push(span);
@@ -316,47 +306,70 @@ function wholeLineSpans(
 
 function toggleInline(given: TextSelection, format: InlineFormat): TextSelection {
   const selection = atWordEdges(given, format);
-  const trimmed = trimmedSelection(selection);
+  const off = turnedOff(given, selection, format);
+  if (off !== undefined) {
+    return off;
+  }
+  return selection.selectionStart === selection.selectionEnd
+    ? toggleEmptyMarkers(selection, format)
+    : turnedOn(selection, format);
+}
 
-  // Off: the trimmed selection is inside one span of the format, or each
-  // of its lines is one.
+/**
+ * The text with `format` taken away, or `undefined` when it is not on
+ * there: the trimmed selection is inside one span of it (or right inside
+ * other markers, `justInside`), or each of its lines is one. `given` is
+ * the person's own selection, which keeps its place (a caret stays a
+ * caret); `selection` is it widened to whole words. One reading of the
+ * text.
+ */
+function turnedOff(
+  given: TextSelection,
+  selection: TextSelection,
+  format: InlineFormat,
+): TextSelection | undefined {
+  const trimmed = trimmedSelection(selection);
+  const spans = formattingSpans(selection.text);
   const on =
-    spansHolding(trimmed).find((span) => span.kind === format) ?? justInside(trimmed, format);
+    spansHolding(trimmed, spans).find((span) => span.kind === format) ??
+    justInside(trimmed, format, spans);
   if (on !== undefined) {
-    // The person's own selection keeps its place: a caret stays a caret.
     return withoutMarkers(given, on);
   }
-  const lines =
-    trimmed.selectionStart === trimmed.selectionEnd ? undefined : wholeLineSpans(trimmed, format);
-  if (lines !== undefined) {
-    // From the last, so the offsets of the earlier ones stay true.
-    let result = selection;
-    for (const span of lines.toSorted((a, b) => b.openStart - a.openStart)) {
-      result = withoutMarkers(result, span);
-    }
-    return result;
+  if (trimmed.selectionStart === trimmed.selectionEnd) {
+    return undefined;
   }
+  const lines = wholeLineSpans(trimmed, format, spans);
+  if (lines === undefined) {
+    return undefined;
+  }
+  // From the last, so the offsets of the earlier ones stay true.
+  let result = selection;
+  for (const span of lines.toSorted((a, b) => b.openStart - a.openStart)) {
+    result = withoutMarkers(result, span);
+  }
+  return result;
+}
 
+/**
+ * The text with `format` put around each line of the selection (see
+ * `lineParts`), the selection kept over the whole stretch so a second
+ * press finds the spans again; or the selection unchanged when the parser
+ * would not read every one of those markers (lines can also pair across
+ * each other in a paragraph). One reading of the result, whatever the
+ * number of lines.
+ */
+function turnedOn(selection: TextSelection, format: InlineFormat): TextSelection {
   const { text, selectionStart, selectionEnd } = selection;
-  if (selectionStart === selectionEnd) {
-    return toggleEmptyMarkers(selection, format);
-  }
-
-  // On: each line on its own (see `lineParts`), the selection kept over
-  // the whole stretch, so a second press finds the spans again. When the
-  // parser would read no markers around a line, nothing changes.
   let wrapped = "";
   let from = selectionStart;
   const written: Array<{ openStart: number; closeEnd: number }> = [];
   for (const part of lineParts(selection)) {
-    const markers = wrappedPart(text, part, format);
-    if (markers === undefined) {
-      return selection;
-    }
     const inside = text.slice(part.start, part.end);
+    const { open, close } = markersFor(format, inside);
     wrapped += text.slice(from, part.start);
     const openStart = selectionStart + wrapped.length;
-    wrapped += markers.open + inside + markers.close;
+    wrapped += open + inside + close;
     written.push({ openStart, closeEnd: selectionStart + wrapped.length });
     from = part.end;
   }
@@ -369,9 +382,12 @@ function toggleInline(given: TextSelection, format: InlineFormat): TextSelection
     selectionStart,
     selectionStart + wrapped.length,
   );
-  // Lines read on their own may still pair across each other in a
-  // paragraph: write nothing unless every line reads as wrapped.
-  return written.every((span) => readsAs(result.text, format, span.openStart, span.closeEnd))
+  const read = new Set(
+    formattingSpans(result.text)
+      .filter((span) => span.kind === format)
+      .map((span) => `${span.openStart}:${span.closeEnd}`),
+  );
+  return written.every((span) => read.has(`${span.openStart}:${span.closeEnd}`))
     ? result
     : selection;
 }
@@ -380,8 +396,11 @@ function toggleInline(given: TextSelection, format: InlineFormat): TextSelection
  * A span of `format` that is exactly the content of another span that is
  * exactly the selection: the italics of `*_x_*` with all of it selected.
  */
-function justInside(selection: TextSelection, format: InlineFormat): FormattingSpan | undefined {
-  const spans = formattingSpans(selection.text);
+function justInside(
+  selection: TextSelection,
+  format: InlineFormat,
+  spans: ReadonlyArray<FormattingSpan>,
+): FormattingSpan | undefined {
   const outer = spans.find(
     (span) =>
       span.openStart === selection.selectionStart && span.closeEnd === selection.selectionEnd,
@@ -615,4 +634,90 @@ export function replacementOf(
     end: before.length - fromEnd,
     inserted: after.slice(start, after.length - fromEnd),
   };
+}
+
+/**
+ * Whether the caret is inside a code block as the parser reads it: on its
+ * opening fence's line after the fence, or between the fences (an
+ * unclosed fence runs to the end of the text). There Enter starts a new
+ * line instead of sending, as in Slack.
+ */
+export function isInCodeBlock(selection: TextSelection): boolean {
+  const { selectionStart, selectionEnd } = selection;
+  return formattingSpans(selection.text).some(
+    (span) =>
+      span.kind === "code-block" &&
+      span.openStart < selectionStart &&
+      selectionEnd <= span.contentEnd,
+  );
+}
+
+/**
+ * The selection after Shift+Enter in a list item, as the parser reads
+ * lists: a new line with the next marker (`- `, or the next number), or,
+ * on an item with nothing after its marker, the marker taken away, which
+ * ends the list. `undefined` outside a list item (the caret not in a
+ * bulleted or numbered list, or text selected), where Shift+Enter is an
+ * ordinary new line.
+ */
+export function continuedList(selection: TextSelection): TextSelection | undefined {
+  const { text, selectionStart, selectionEnd } = selection;
+  if (selectionStart !== selectionEnd) {
+    return undefined;
+  }
+  const inList = formattingSpans(text).some(
+    (span) =>
+      (span.kind === "bulleted-list" || span.kind === "numbered-list") &&
+      span.openStart <= selectionStart &&
+      selectionStart <= span.closeEnd,
+  );
+  const lineStart = lineStartOf(text, selectionStart);
+  const lineEnd = lineEndOf(text, selectionStart);
+  const marker = lineMarker(text.slice(lineStart, lineEnd));
+  if (!inList || marker === undefined || marker.kind === "quote") {
+    return undefined;
+  }
+  if (selectionStart < lineStart + marker.length) {
+    return undefined;
+  }
+  if (text.slice(lineStart + marker.length, lineEnd).trim() === "") {
+    return replaced(text, lineStart, lineEnd, "", lineStart);
+  }
+  const next = marker.kind === "number" ? `${marker.number + 1}. ` : "- ";
+  const inserted = `\n${next}`;
+  return replaced(text, selectionStart, selectionStart, inserted, selectionStart + inserted.length);
+}
+
+/**
+ * Whether a link can go at the selection: not inside inline code or a
+ * code block, where the parser would show its markers as typed. The link
+ * button and its shortcuts do nothing there.
+ */
+export function canInsertLink(selection: TextSelection): boolean {
+  return !spansHolding(selection).some(
+    (span) => span.kind === "code" || span.kind === "code-block",
+  );
+}
+
+/** Marker pairs with nothing between them: what an empty bold, italics, strikethrough or code leaves. */
+const emptyMarkerPair = /(^|\s)(\*\*|__|~~|``)(?=\s|$)/g;
+
+/**
+ * `text` without the empty marker pairs a format pressed with nothing
+ * selected leaves when nothing is typed between them (`**`, `__`, `~~`,
+ * ``` `` ```), as a word of its own; outside code, where they are text.
+ * The box sends this, so such a pair never reaches a message; `__init__`
+ * or `a**b` stay as typed.
+ */
+export function withoutEmptyMarkers(text: string): string {
+  const code = formattingSpans(text).filter(
+    (span) => span.kind === "code" || span.kind === "code-block",
+  );
+  const inCode = (position: number) =>
+    code.some((span) => span.openStart <= position && position < span.closeEnd);
+  return text.replaceAll(
+    emptyMarkerPair,
+    (match: string, before: string, _pair: string, offset: number) =>
+      inCode(offset + before.length) ? match : before,
+  );
 }

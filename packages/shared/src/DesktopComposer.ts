@@ -28,8 +28,6 @@ export const ComposerChoicesView = Schema.TaggedStruct("ComposerChoicesView", {
   formattingShown: Schema.Boolean,
   /** The emoji picked last, newest first, at most {@link recentEmojiLimit}. */
   recentEmoji: Schema.Array(RecentEmoji),
-  /** The last problem the person should hear about, as a plain sentence, or `null`. */
-  notice: Schema.NullOr(Schema.String),
 });
 
 export type ComposerChoicesView = typeof ComposerChoicesView.Type;

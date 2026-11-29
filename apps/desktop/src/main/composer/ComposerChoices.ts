@@ -99,7 +99,6 @@ const makeComposerChoices = Effect.gen(function* () {
       _tag: "ComposerChoicesView" as const,
       formattingShown: current.formattingShown,
       recentEmoji: current.recentEmoji,
-      notice: null,
     })),
   );
 

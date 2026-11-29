@@ -127,7 +127,13 @@ const special = new Set(["\\", "`", "*", "_", "~", "[", "h", "H", "<"]);
 const trailingPunctuation = new Set([".", ",", ":", ";", "!", "?", "'", '"', "*", "_", "~"]);
 
 const isWhitespace = (character: string) => /\s/.test(character);
-const isWordCharacter = (character: string) => /[\p{L}\p{N}]/u.test(character);
+/**
+ * A letter or a digit: what the parser counts as part of a word, where a
+ * marker such as `_` or `*` is not read. The text box's formatting row
+ * goes by it too, so it never writes a marker inside a word.
+ */
+export const isWordCharacter = (character: string | undefined) =>
+  character !== undefined && /[\p{L}\p{N}]/u.test(character);
 /** Where a URL, bare or in `(url)`, cannot continue. */
 const endsUrl = (character: string) => /[\s\p{Cc}\p{Cf}]/u.test(character);
 /** Where a bare URL cannot continue, besides {@link endsUrl}. */
@@ -787,7 +793,7 @@ function readBareUrl(
   from: number,
   to: number,
 ): { end: number; url: string | undefined } | undefined {
-  if (start > from && isWordCharacter(source[start - 1]!)) {
+  if (start > from && isWordCharacter(source[start - 1])) {
     return undefined;
   }
   const scheme = source.slice(start, start + 8).toLowerCase();
