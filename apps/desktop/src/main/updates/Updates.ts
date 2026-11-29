@@ -6,7 +6,6 @@ import { appId, installedAppName } from "../appIdentity.ts";
 import { Updater, UpdaterFailed } from "./updater.ts";
 import {
   type Announcement,
-  type ArchiveContents,
   type ArchiveFacts,
   isAcceptable,
   isAnnouncedArchive,
@@ -104,6 +103,8 @@ export const checkInterval = Duration.hours(4);
 
 /**
  * How long a step may take before it is interrupted and counts as failed.
+ * `check` also bounds the request for the announced version's withdrawal
+ * marker, which then counts as unanswered.
  * electron-updater's requests have no timeout under Electron (its socket
  * timeout waits for a `socket` event Electron's requests never send), and a
  * step that never ended would stop every later check.
@@ -228,13 +229,6 @@ const checking = (answer: Deferred.Deferred<CheckAnswer>): UpdatesState => ({
 const failed = (answer: Deferred.Deferred<CheckAnswer>) =>
   Deferred.succeed(answer, { kind: "failed" });
 
-/** The archive `file` of `bytes` bytes as rule 3 judges it, holding `contents`. */
-const factsOf = (file: string, bytes: number, contents: ArchiveContents): ArchiveFacts => ({
-  fileName: path.basename(file),
-  bytes,
-  contents,
-});
-
 /**
  * What a check from the menu does: start a check, re-confirm the update
  * in hand, wait for the check under way, or answer what is known already.
@@ -270,7 +264,11 @@ const makeUpdates = Effect.gen(function* () {
   const setProgress = (progress: Progress, notice: string | null = null) =>
     Ref.set(state, { progress, notice }).pipe(Effect.andThen(publish));
 
-  /** Asks the feed, and judges its answer by `updateRules.ts`. */
+  /**
+   * Asks the feed, and judges its answer by `updateRules.ts`: a version is
+   * one to get only once the server said it was not withdrawn (rule 6); a
+   * withdrawn one counts as nothing newer, and no answer as no feed.
+   */
   const askFeed: Effect.Effect<FeedAnswer> = Effect.gen(function* () {
     const checked = yield* Effect.result(updater.check.pipe(failAfter(stepTimeouts.check)));
     if (Result.isFailure(checked)) {
@@ -285,10 +283,30 @@ const makeUpdates = Effect.gen(function* () {
       yield* Effect.logWarning("The update feed announced a version or a file Zeke refuses.");
       return { kind: "none" } as const;
     }
-    return { kind: "version", announcement } as const;
+    // Rule 6, asked afresh at every check.
+    const withdrawal = yield* updater.withdrawal(announcement.version).pipe(
+      Effect.timeoutOrElse({
+        duration: stepTimeouts.check,
+        orElse: () => Effect.succeed("unknown" as const),
+      }),
+    );
+    switch (withdrawal) {
+      case "not-withdrawn":
+        return { kind: "version", announcement } as const;
+      case "withdrawn":
+        yield* Effect.logWarning("The update feed announced a version that was withdrawn.");
+        return { kind: "none" } as const;
+      case "unknown":
+        yield* Effect.logWarning("Checking whether an update was withdrawn failed.");
+        return { kind: "unreachable" } as const;
+    }
+    return withdrawal satisfies never;
   });
 
-  /** Asks the feed whether it still announces exactly the archive in hand (rule 4). */
+  /**
+   * Asks the feed whether it still announces exactly the archive in hand
+   * (rule 4), a version the server says was not withdrawn (rule 6).
+   */
   const reconfirm = (inHand: InHand): Effect.Effect<Reconfirmation> =>
     askFeed.pipe(
       Effect.map((found) =>
@@ -307,18 +325,28 @@ const makeUpdates = Effect.gen(function* () {
   };
 
   /**
-   * Rule 5: whether the file in hand is still, byte for byte, the archive
-   * the feed announced, and still the app (rule 3). False when it cannot be
-   * read.
+   * Reads what the archive `file` holds and judges it, with what `measure`
+   * found (at least its size), by `rule`. False when it cannot be read.
    */
-  const isUnchanged = ({ announcement, file }: InHand) =>
-    Effect.all([updater.measureArchive(file), updater.readArchive(file)], {
-      concurrency: "unbounded",
-    }).pipe(
-      Effect.map(([{ sha512, bytes }, contents]) =>
-        isArchiveToHandOver(announcement, factsOf(file, bytes, contents), sha512, thisApp),
+  const judgeArchive = <Measured extends { readonly size: number }>(
+    file: string,
+    measure: Effect.Effect<Measured, UpdaterFailed>,
+    rule: (archive: ArchiveFacts & Measured) => boolean,
+  ) =>
+    Effect.all([measure, updater.readArchive(file)], { concurrency: "unbounded" }).pipe(
+      Effect.map(([measured, contents]) =>
+        rule({ ...measured, fileName: path.basename(file), contents }),
       ),
       Effect.orElseSucceed(() => false),
+    );
+
+  /**
+   * Rule 5: whether the file in hand is still, byte for byte, the archive
+   * the feed announced, and still the app (rule 3).
+   */
+  const isUnchanged = ({ announcement, file }: InHand) =>
+    judgeArchive(file, updater.measureArchive(file), (archive) =>
+      isArchiveToHandOver(announcement, archive, thisApp),
     );
 
   /**
@@ -329,19 +357,16 @@ const makeUpdates = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* setProgress({ status: "downloading", announcement }, notice);
       const downloaded = yield* Effect.result(
-        updater.download.pipe(failAfter(stepTimeouts.download)),
+        updater.download(announcement).pipe(failAfter(stepTimeouts.download)),
       );
       if (Result.isFailure(downloaded)) {
         yield* Effect.logWarning("Downloading an update failed.");
         return yield* setProgress({ status: "idle" });
       }
-      const { file, bytes } = downloaded.success;
+      const { file, size } = downloaded.success;
       yield* setProgress({ status: "verifying", announcement, file }, notice);
-      const accepted = yield* updater.readArchive(file).pipe(
-        Effect.map((contents) =>
-          isAnnouncedArchive(announcement, factsOf(file, bytes, contents), thisApp),
-        ),
-        Effect.orElseSucceed(() => false),
+      const accepted = yield* judgeArchive(file, Effect.succeed({ size }), (archive) =>
+        isAnnouncedArchive(announcement, archive, thisApp),
       );
       if (!accepted) {
         yield* updater.discard(file);
@@ -417,12 +442,7 @@ const makeUpdates = Effect.gen(function* () {
             yield* Deferred.succeed(notRestarted, notices.changed);
             return yield* getVersion(inHand.announcement, notices.changed);
           }
-          // Rule 5 read the file just now, but electron-updater opens it
-          // again, by its path, only when Squirrel.Mac asks for it a moment
-          // later. A program running as the person could swap it in that
-          // moment, for nothing but another genuine Zeke not lower than this
-          // one: Squirrel.Mac checks the signature and the version.
-          // `updateRules.ts` says why that is outside what this can defend.
+          // What rule 5 cannot close is at the top of `updateRules.ts`.
           // A failure, however late, returns here.
           yield* Effect.exit(updater.install);
           yield* Effect.logWarning("Installing an update failed.");

@@ -9,17 +9,20 @@ import {
   isAcceptable,
   isAnnouncedApp,
   isAnnouncedArchive,
+  isArchiveResponseWithinSize,
   isArchiveToHandOver,
   isFeedFile,
   isFeedRequest,
   isNewerVersion,
   isSameArchive,
   machOChip,
+  maxArchiveSize,
   readAnnouncement,
   startableChips,
   updatesItself,
+  withdrawalOf,
 } from "../src/main/updates/updateRules.ts";
-import { archiveBytes, archiveOf, machOHeaders, newerRelease, releaseOf } from "./updatesFakes.ts";
+import { archiveSize, archiveOf, machOHeaders, newerRelease, releaseOf } from "./updatesFakes.ts";
 
 describe("isNewerVersion", () => {
   it("accepts only a strictly newer version", () => {
@@ -176,18 +179,69 @@ describe("hasAnnouncedSize", () => {
     expect(hasAnnouncedSize(newerRelease, "Zeke-0.3.0-arm64-mac.zip", 116_681_288)).toBe(false);
   });
 
-  it("accepts any size for a file named without one, written in any form the feed allows", () => {
+  it("finds the file however the feed writes its address", () => {
     const announcement = {
       version: "0.2.0",
-      files: [
-        {
-          url: `${macUpdateFeedUrl}/Zeke-0.2.0-arm64-mac.zip`,
-          sha512: undefined,
-          size: undefined,
-        },
-      ],
+      files: [{ url: `${macUpdateFeedUrl}/Zeke-0.2.0-arm64-mac.zip`, sha512: "x", size: 5 }],
     };
     expect(hasAnnouncedSize(announcement, "Zeke-0.2.0-arm64-mac.zip", 5)).toBe(true);
+  });
+
+  it("refuses a file named without a size, or named twice", () => {
+    const noSize = {
+      ...newerRelease,
+      files: newerRelease.files.map((file) => ({ ...file, size: undefined })),
+    };
+    expect(hasAnnouncedSize(noSize, "Zeke-0.2.0-arm64-mac.zip", archiveSize)).toBe(false);
+    const twice = { ...newerRelease, files: [...newerRelease.files, newerRelease.files[0]!] };
+    expect(hasAnnouncedSize(twice, "Zeke-0.2.0-arm64-mac.zip", archiveSize)).toBe(false);
+  });
+});
+
+/** Response headers declaring `length`. */
+const withLength = (length: string) => ({ "Content-Length": [length] });
+
+describe("isArchiveResponseWithinSize", () => {
+  const archiveUrl = `${macUpdateFeedUrl}/Zeke-0.2.0-arm64-mac.zip`;
+
+  it("receives an archive declaring a length within its announced size", () => {
+    expect(isArchiveResponseWithinSize(newerRelease, archiveUrl, withLength("116681288"))).toBe(
+      true,
+    );
+    expect(
+      isArchiveResponseWithinSize(newerRelease, archiveUrl, { "content-length": ["1000"] }),
+    ).toBe(true);
+  });
+
+  it("refuses an archive with no length, a longer one, or one that is not a byte count", () => {
+    for (const headers of [
+      {},
+      withLength("116681289"),
+      withLength("124027174"),
+      withLength("-1"),
+      withLength("1e9"),
+      withLength(""),
+      { "Content-Length": ["1000", "1000"] },
+      { "Content-Length": ["1000"], "content-length": ["1000"] },
+    ]) {
+      expect(isArchiveResponseWithinSize(newerRelease, archiveUrl, headers)).toBe(false);
+    }
+  });
+
+  it("refuses an archive the announcement names twice, or without a size", () => {
+    const twice = { ...newerRelease, files: [...newerRelease.files, newerRelease.files[0]!] };
+    expect(isArchiveResponseWithinSize(twice, archiveUrl, withLength("1000"))).toBe(false);
+    const noSize = {
+      ...newerRelease,
+      files: newerRelease.files.map((file) => ({ ...file, size: undefined })),
+    };
+    expect(isArchiveResponseWithinSize(noSize, archiveUrl, withLength("1000"))).toBe(false);
+  });
+
+  it("receives any response for a file the announcement does not name, the feed's", () => {
+    expect(
+      isArchiveResponseWithinSize(newerRelease, `${macUpdateFeedUrl}/latest-mac.yml?noCache=1`, {}),
+    ).toBe(true);
   });
 });
 
@@ -226,7 +280,7 @@ describe("isAnnouncedArchive", () => {
   const app = { appName: "Zeke", appId, startableChips: ["arm64"] as const };
   const archive = {
     fileName: "Zeke-0.2.0-arm64-mac.zip",
-    bytes: archiveBytes,
+    size: archiveSize,
     contents: archiveOf("0.2.0"),
   };
 
@@ -236,7 +290,7 @@ describe("isAnnouncedArchive", () => {
 
   it("refuses when any one part fails", () => {
     for (const [changed, run] of [
-      [{ ...archive, bytes: 1 }, app],
+      [{ ...archive, size: 1 }, app],
       [{ ...archive, fileName: "Other.zip" }, app],
       [{ ...archive, contents: archiveOf("0.2.0", ["Zeke.app/../evil"]) }, app],
       [{ ...archive, contents: archiveOf("0.1.0") }, app],
@@ -253,29 +307,35 @@ describe("isArchiveToHandOver", () => {
   const app = { appName: "Zeke", appId, startableChips: ["arm64"] as const };
   const archive = {
     fileName: "Zeke-0.2.0-arm64-mac.zip",
-    bytes: archiveBytes,
+    size: archiveSize,
     contents: archiveOf("0.2.0"),
+    sha512: "arm64-0.2.0",
   };
-  const sha512 = "arm64-0.2.0";
 
   it("accepts the archive confirmed, still with its announced SHA-512 and contents", () => {
-    expect(isArchiveToHandOver(newerRelease, archive, sha512, app)).toBe(true);
+    expect(isArchiveToHandOver(newerRelease, archive, app)).toBe(true);
   });
 
   it("refuses other bytes, another size, other contents, or an archive named twice", () => {
-    expect(isArchiveToHandOver(newerRelease, archive, "x64-0.2.0", app)).toBe(false);
-    expect(isArchiveToHandOver(newerRelease, { ...archive, bytes: 1 }, sha512, app)).toBe(false);
+    expect(isArchiveToHandOver(newerRelease, { ...archive, sha512: "x64-0.2.0" }, app)).toBe(false);
+    expect(isArchiveToHandOver(newerRelease, { ...archive, size: 1 }, app)).toBe(false);
     expect(
-      isArchiveToHandOver(newerRelease, { ...archive, contents: archiveOf("0.1.5") }, sha512, app),
+      isArchiveToHandOver(newerRelease, { ...archive, contents: archiveOf("0.1.5") }, app),
     ).toBe(false);
     const twice = { ...newerRelease, files: [...newerRelease.files, newerRelease.files[0]!] };
-    expect(isArchiveToHandOver(twice, archive, sha512, app)).toBe(false);
+    expect(isArchiveToHandOver(twice, archive, app)).toBe(false);
     const noHash = {
       ...newerRelease,
       files: newerRelease.files.map((file) => ({ ...file, sha512: undefined })),
     };
-    expect(isArchiveToHandOver(noHash, archive, sha512, app)).toBe(false);
+    expect(isArchiveToHandOver(noHash, archive, app)).toBe(false);
   });
+});
+
+/** The newer release, its x64 archive announced at `size`. */
+const withX64Size = (size: number | undefined) => ({
+  ...newerRelease,
+  files: newerRelease.files.map((file) => (file.url.includes("x64") ? { ...file, size } : file)),
 });
 
 describe("isAcceptable", () => {
@@ -302,6 +362,12 @@ describe("isAcceptable", () => {
       ),
     ).toBe(false);
     expect(isAcceptable({ ...announcement, files: [] }, "0.1.0", macUpdateFeedUrl)).toBe(false);
+  });
+
+  it("refuses a file without a size, or larger than any archive the app takes", () => {
+    expect(isAcceptable(withX64Size(maxArchiveSize), "0.1.0", macUpdateFeedUrl)).toBe(true);
+    expect(isAcceptable(withX64Size(maxArchiveSize + 1), "0.1.0", macUpdateFeedUrl)).toBe(false);
+    expect(isAcceptable(withX64Size(undefined), "0.1.0", macUpdateFeedUrl)).toBe(false);
   });
 });
 
@@ -469,5 +535,15 @@ describe("updatesItself", () => {
     expect(updatesItself({ ...release, hasUpdateAddress: false })).toBe(false);
     expect(updatesItself({ ...release, build: "development" })).toBe(false);
     expect(updatesItself({ ...release, platform: "linux" })).toBe(false);
+  });
+});
+
+describe("withdrawalOf", () => {
+  it("reads 200 as withdrawn, 404 as not, and anything else as unknown", () => {
+    expect(withdrawalOf(200)).toBe("withdrawn");
+    expect(withdrawalOf(404)).toBe("not-withdrawn");
+    for (const status of [0, 204, 301, 302, 304, 403, 410, 500, 503]) {
+      expect(withdrawalOf(status)).toBe("unknown");
+    }
   });
 });

@@ -5,13 +5,13 @@
  * is put back. The decisions are in `release-rules.ts`.
  */
 import { createHash } from "node:crypto";
+import { macFileUrlOf } from "@zeke/shared/desktopDownloads";
 import {
   checkHigherThanPublished,
   checkServedAsListed,
   type FileDigest,
   publicDownloadPageUrl,
   publicFeedUrl,
-  publicUrlOf,
   publishedFeedFrom,
   ReleaseRefused,
   type UpdateFeed,
@@ -110,9 +110,9 @@ const servedDigestOf = async (url: string): Promise<FileDigest> => {
 /** Refuses unless the public address serves every file `feed` names with the SHA-512 and size it states. */
 export const checkFeedFilesServed = async (feed: UpdateFeed) => {
   for (const file of feed.files) {
-    const url = publicUrlOf(file.url);
+    const url = macFileUrlOf(file.url);
     checkServedAsListed(file, await servedDigestOf(url), url);
-    // Standard error: `release-feed.ts withdrawal` prints only the marker keys on standard output.
+    // Standard error: `release-feed.ts withdrawal` prints only the marker uploads on standard output.
     console.error(`ok: ${url} serves the file the feed names`);
   }
 };

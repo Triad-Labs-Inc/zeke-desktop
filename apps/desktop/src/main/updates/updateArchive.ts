@@ -68,13 +68,13 @@ export const measureArchive = (file: string): Effect.Effect<ArchiveDigest, Updat
   Effect.tryPromise({
     try: async (signal) => {
       const hash = createHash("sha512");
-      let bytes = 0;
+      let size = 0;
       // A stream opened without an encoding reads Buffers.
       for await (const chunk of createReadStream(file, { signal }) as AsyncIterable<Buffer>) {
         hash.update(chunk);
-        bytes += chunk.byteLength;
+        size += chunk.byteLength;
       }
-      return { sha512: hash.digest("base64"), bytes };
+      return { sha512: hash.digest("base64"), size };
     },
     catch: () => new UpdaterFailed(),
   });

@@ -1,7 +1,8 @@
 import type { DesktopBuild } from "@zeke/shared";
-import { macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
+import { macFileUrlOf, macReleaseFiles, macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
 import { app, dialog, type MessageBoxOptions } from "electron";
 import { Context, Effect, Layer } from "effect";
+import type { ProgressInfo } from "electron-updater";
 import { existsSync } from "node:fs";
 import { rm, stat } from "node:fs/promises";
 import path from "node:path";
@@ -10,7 +11,15 @@ import { installedAppName } from "../appIdentity.ts";
 import { sendToAppWindows } from "../appWindows.ts";
 import { measureArchive, readArchive } from "./updateArchive.ts";
 import { type DownloadedArchive, Updater, UpdaterFailed } from "./updater.ts";
-import { isFeedRequest, readAnnouncement, startableChips, updatesItself } from "./updateRules.ts";
+import {
+  type Announcement,
+  isArchiveResponseWithinSize,
+  isFeedRequest,
+  readAnnouncement,
+  startableChips,
+  updatesItself,
+  withdrawalOf,
+} from "./updateRules.ts";
 import { type CheckAnswer, UpdatePrompt, Updates, UpdatesListener } from "./Updates.ts";
 import { encodeUpdatesView, makeUpdatesIpcHandlers } from "./updatesIpc.ts";
 
@@ -28,6 +37,19 @@ import { encodeUpdatesView, makeUpdatesIpcHandlers } from "./updatesIpc.ts";
  * the computer.
  */
 const anonymousStagingHeader = { "x-user-staging-id": "00000000-0000-0000-0000-000000000000" };
+
+/**
+ * The headers of the request for a withdrawal marker: the very ones
+ * electron-updater sends with each of its requests (its own `User-Agent`
+ * and `Cache-Control`, set by `configureRequestOptions` in
+ * builder-util-runtime's `httpExecutor.js`, and the staging header), so
+ * this request tells the server nothing the others do not.
+ */
+const withdrawalRequestHeaders = {
+  ...anonymousStagingHeader,
+  "User-Agent": "electron-builder",
+  "Cache-Control": "no-cache",
+};
 
 /**
  * Runs one of electron-updater's calls; any failure is an `UpdaterFailed`.
@@ -85,6 +107,17 @@ const electronUpdater = Layer.effect(
       callback({ cancel: !isFeedRequest(details.url, macUpdateFeedUrl) });
     });
 
+    /** What the download under way fetches; only one runs at a time. */
+    let downloading: Announcement | undefined;
+    // An archive's response must declare a length within its announced size,
+    // so that the `download-progress` watch below can stop it.
+    session.webRequest.onHeadersReceived((details, callback) => {
+      const receive =
+        downloading === undefined ||
+        isArchiveResponseWithinSize(downloading, details.url, details.responseHeaders ?? {});
+      callback({ cancel: !receive });
+    });
+
     /** Ends every connection of the session: a request on one fails at once. */
     const closeConnections = () => session.closeAllConnections().catch(() => {});
 
@@ -111,6 +144,28 @@ const electronUpdater = Layer.effect(
             : Effect.succeed(announcement);
         }),
       ),
+      // A `HEAD` request through electron-updater's own session, so the
+      // filter above applies to it too (the marker is a plain file under
+      // the feed address, and no download is under way, so its response is
+      // no archive's). It sends no cookie, follows no redirect (a redirect
+      // fails it, which counts as unknown), and stores nothing: the
+      // partition has no cache, and `no-store` asks for none.
+      withdrawal: (version) =>
+        Effect.tryPromise({
+          try: (signal) =>
+            session.fetch(macFileUrlOf(macReleaseFiles.withdrawnMarker(version)), {
+              method: "HEAD",
+              headers: withdrawalRequestHeaders,
+              credentials: "omit",
+              redirect: "error",
+              cache: "no-store",
+              signal,
+            }),
+          catch: () => new UpdaterFailed(),
+        }).pipe(
+          Effect.map((response) => withdrawalOf(response.status)),
+          Effect.orElseSucceed(() => "unknown" as const),
+        ),
       // `MacUpdater` hands Squirrel.Mac the same file it answers here (the
       // `downloadedFile` of its `update-downloaded` event). A later check
       // that finds the same version does not change that file.
@@ -118,36 +173,59 @@ const electronUpdater = Layer.effect(
       // Under Electron, cancelling electron-updater's token only rejects
       // its promise: its HTTP executor never aborts the request
       // (`doDownload` in builder-util-runtime's `httpExecutor.js` ignores
-      // `onCancel`), which would keep writing. So an interruption also ends
-      // the session's connections, and waits for electron-updater to let go
-      // of the download (it clears its `downloadPromise` when the promise
-      // settles, which the cancellation makes prompt), so no new download
-      // starts beside the old one; an archive that finished anyway is deleted.
-      download: Effect.callback<DownloadedArchive, UpdaterFailed>((resume) => {
-        const cancellation = new CancellationToken();
-        const downloading = (async () => {
-          const [file] = await updater.downloadUpdate(cancellation);
-          if (file === undefined) {
-            throw new Error("electron-updater named no downloaded file.");
-          }
-          return { file, bytes: (await stat(file)).size };
-        })();
-        downloading.then(
-          (downloaded) => resume(Effect.succeed(downloaded)),
-          () => resume(Effect.fail(new UpdaterFailed())),
-        );
-        return Effect.promise(async () => {
-          cancellation.cancel();
-          await closeConnections();
-          // The download may have finished as it was stopped (electron-updater
-          // no longer checks the token once the file has its name): nobody
-          // holds that archive now, so it goes.
-          const finished = await downloading.catch(() => undefined);
-          if (finished !== undefined) {
-            await rm(finished.file, { force: true }).catch(() => {});
-          }
-        });
-      }),
+      // `onCancel`), which would keep writing. So stopping also ends the
+      // session's connections. Interruption then waits for electron-updater
+      // to let go of the download (it clears its `downloadPromise` when the
+      // promise settles, which the cancellation makes prompt), so no new
+      // download starts beside the old one; an archive that finished anyway
+      // is deleted. On failure, electron-updater empties its pending folder,
+      // the partial file with it.
+      download: (announcement) =>
+        Effect.callback<DownloadedArchive, UpdaterFailed>((resume) => {
+          const cancellation = new CancellationToken();
+          const stop = () => {
+            cancellation.cancel();
+            return closeConnections();
+          };
+          // electron-updater reports progress only while someone listens,
+          // at most once a second, and only for a response that declared its
+          // length (`configurePipes` in `httpExecutor.js`), which
+          // `onHeadersReceived` above requires of an archive. `transferred`
+          // counts the bytes received; more than declared is more than
+          // announced, so the download stops there. Should it finish all the
+          // same, it still faces the SHA-512 check and rule 3's size check.
+          const watchSize = ({ transferred, total }: ProgressInfo) => {
+            if (transferred > total) {
+              void stop();
+            }
+          };
+          downloading = announcement;
+          updater.on("download-progress", watchSize);
+          const download = (async () => {
+            const [file] = await updater.downloadUpdate(cancellation);
+            if (file === undefined) {
+              throw new Error("electron-updater named no downloaded file.");
+            }
+            return { file, size: (await stat(file)).size };
+          })().finally(() => {
+            downloading = undefined;
+            updater.off("download-progress", watchSize);
+          });
+          download.then(
+            (downloaded) => resume(Effect.succeed(downloaded)),
+            () => resume(Effect.fail(new UpdaterFailed())),
+          );
+          return Effect.promise(async () => {
+            await stop();
+            // The download may have finished as it was stopped (electron-updater
+            // no longer checks the token once the file has its name): nobody
+            // holds that archive now, so it goes.
+            const finished = await download.catch(() => undefined);
+            if (finished !== undefined) {
+              await rm(finished.file, { force: true }).catch(() => {});
+            }
+          });
+        }),
       readArchive: (file) => readArchive(file, installedAppName),
       measureArchive,
       discard: (file) => attempt(() => rm(file, { force: true })).pipe(Effect.ignore),

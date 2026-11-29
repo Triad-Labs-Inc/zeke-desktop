@@ -22,6 +22,8 @@ const version = "1.2.3";
 const diskImage = macReleaseFiles.diskImage(version, "arm64");
 const updateArchive = macReleaseFiles.updateArchive(version, "x64");
 const feedCopy = macReleaseFiles.feedCopy(version);
+const withdrawnMarker = macReleaseFiles.withdrawnMarker(version);
+const markerText = "Withdrawn.\n";
 const feedText = `version: ${version}\nfiles:\n  - url: ${updateArchive}\n    version: 9.9.9\n`;
 const diskImageBytes = new TextEncoder().encode("0123456789");
 
@@ -89,6 +91,7 @@ const storedFiles = {
   [macBucketKeyOf(diskImage)]: fakeFile(diskImageBytes, '"dmg"'),
   [macBucketKeyOf(updateArchive)]: fakeFile("zip bytes", '"zip"'),
   [macBucketKeyOf(feedCopy)]: fakeFile(feedText, '"copy"'),
+  [macBucketKeyOf(withdrawnMarker)]: fakeFile(markerText, '"marker"'),
 };
 
 /** A store that fails every read. */
@@ -261,6 +264,37 @@ describe("GET /download/mac/<name>", () => {
     }),
   );
 
+  // Installed apps ask for it before installing a version, and refuse one
+  // whose marker answers 200 (macReleaseFiles.withdrawnMarker).
+  it.effect("serves a withdrawal marker as plain text that caches may keep for ever", () =>
+    Effect.gen(function* () {
+      for (const method of ["GET", "HEAD"]) {
+        const response = yield* fetchStored(macPath(withdrawnMarker), { method });
+        assert.strictEqual(response.status, 200, method);
+        assert.strictEqual(yield* textOf(response), method === "GET" ? markerText : "");
+        assert.strictEqual(response.headers.get("content-type"), "text/plain; charset=utf-8");
+        assert.strictEqual(
+          response.headers.get("cache-control"),
+          "public, max-age=31536000, immutable",
+        );
+        assert.isNull(response.headers.get("content-disposition"));
+      }
+    }),
+  );
+
+  // A cached 404 would hide a later withdrawal from installed apps.
+  it.effect("answers 404 for a version without a marker, for no cache to keep", () =>
+    Effect.gen(function* () {
+      for (const method of ["GET", "HEAD"]) {
+        const response = yield* fetchStored(macPath(macReleaseFiles.withdrawnMarker("1.2.4")), {
+          method,
+        });
+        assert.strictEqual(response.status, 404, method);
+        assert.strictEqual(response.headers.get("cache-control"), "no-store", method);
+      }
+    }),
+  );
+
   it.effect("answers HEAD as a whole GET, whatever range it names, without reading the body", () =>
     Effect.gen(function* () {
       const { downloads, bodiesRead } = makeFakeDownloads(storedFiles);
@@ -408,6 +442,11 @@ describe("GET /download/mac/<name>", () => {
         `/download/mac/${diskImage}%2F`,
         `/download/mac/${diskImage}/`,
         "/download/mac/%2e%2e/latest-mac.yml",
+        "/download/mac/Zeke-1.2-withdrawn",
+        "/download/mac/Zeke-1.2.3-beta.1-withdrawn",
+        "/download/mac/Zeke-01.2.3-withdrawn",
+        `/download/mac/${withdrawnMarker}.bak`,
+        `/download/mac/${withdrawnMarker}/`,
       ]) {
         const response = yield* fetchWith(downloads, path);
         assert.strictEqual(response.status, 404, path);

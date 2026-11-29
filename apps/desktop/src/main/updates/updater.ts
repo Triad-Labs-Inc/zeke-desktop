@@ -1,6 +1,6 @@
 import type { MacChip } from "@zeke/shared/desktopDownloads";
 import { Context, type Effect, Schema } from "effect";
-import type { Announcement, ArchiveContents } from "./updateRules.ts";
+import type { Announcement, ArchiveContents, Withdrawal } from "./updateRules.ts";
 
 /**
  * What `Updates.ts` asks of electron-updater and the archive tools. The
@@ -16,7 +16,7 @@ export class UpdaterFailed extends Schema.TaggedError<
 /** A downloaded archive: the very file Squirrel.Mac is handed at `install`, and its size. */
 export interface DownloadedArchive {
   readonly file: string;
-  readonly bytes: number;
+  readonly size: number;
 }
 
 /**
@@ -25,7 +25,7 @@ export interface DownloadedArchive {
  */
 export interface ArchiveDigest {
   readonly sha512: string;
-  readonly bytes: number;
+  readonly size: number;
 }
 
 /** electron-updater and the archive tools, behind the calls `Updates` makes. */
@@ -43,11 +43,20 @@ export class Updater extends Context.Service<
      */
     readonly check: Effect.Effect<Announcement | undefined, UpdaterFailed>;
     /**
-     * Downloads the version `check` just found. Interrupting it stops the
-     * transfer, deletes an archive that finished meanwhile, and returns once
-     * electron-updater has let go of it.
+     * Asks the server whether it holds a withdrawal marker for `version`
+     * (rule 6 of `updateRules.ts`). It never fails: no answer, or one that
+     * says nothing either way, is `unknown`. Interrupting it stops the
+     * request.
      */
-    readonly download: Effect.Effect<DownloadedArchive, UpdaterFailed>;
+    withdrawal(version: string): Effect.Effect<Withdrawal>;
+    /**
+     * Downloads the version `check` just found, `announcement`. It fails
+     * when the archive's response does not declare a length within the size
+     * announced for it, or sends more than it declared. Interrupting it
+     * stops the transfer, deletes an archive that finished meanwhile, and
+     * returns once electron-updater has let go of it.
+     */
+    download(announcement: Announcement): Effect.Effect<DownloadedArchive, UpdaterFailed>;
     /** Lists a downloaded archive and reads its app's `Info.plist` and main executable. */
     readArchive(file: string): Effect.Effect<ArchiveContents, UpdaterFailed>;
     /** Reads a downloaded archive through, a part at a time, and measures it. */

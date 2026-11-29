@@ -29,7 +29,9 @@ import { conditionsOutcomeOf } from "./preconditions.ts";
  *   `latest-mac.yml` included, for the names `macFileOf` in `@zeke/shared`
  *   accepts; no other name reaches the store.
  *   An installed app asks here for its updates (`macUpdateFeedUrl` in
- *   `@zeke/shared`).
+ *   `@zeke/shared`), and for a version's withdrawal marker before it
+ *   installs it (`macReleaseFiles.withdrawnMarker`): a missing file's 404
+ *   is never cached, so a later withdrawal is seen at once.
  *
  * `HEAD` answers as a whole `GET` without the body; any other method, any
  * other name, and every path on a server without downloads is the plain

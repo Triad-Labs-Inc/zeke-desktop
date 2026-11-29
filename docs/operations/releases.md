@@ -66,7 +66,9 @@ the ruleset, so admin rights amount to release rights.
 2. Only a version strictly newer than the one running, written plain
    `X.Y.Z`. An app never installs an older version.
 3. Only files named directly under the feed address. electron-updater's
-   session cancels every other request, a redirect's included.
+   session cancels every other request, a redirect's included. Every file
+   must state its size, at most 1 GiB; the archive's response must declare
+   a length within that size, and the download stops if more arrives.
 4. The archive's SHA-512 as the feed names it (electron-updater checks it
    after the download).
 5. An archive of the size the feed announces for it, holding exactly
@@ -83,33 +85,61 @@ the ruleset, so admin rights amount to release rights.
    again. An app attempts one install per run: after a failed one it
    updates nothing more until it is opened again, and an update
    Squirrel.Mac had already staged then installs as it quits.
-7. Last, Squirrel.Mac, which installs the update, accepts the new app only
+7. Only a version the server says was never withdrawn: after the feed
+   announces a version and before any download, and again at **Restart to
+   update** before the file is read through, the app asks for its
+   withdrawal marker and goes on only on a 404. A 200 counts as the feed
+   announcing nothing newer (an update in hand is deleted); any other
+   answer, or none, counts as a failed check (an update in hand stays,
+   uninstalled).
+8. Last, Squirrel.Mac, which installs the update, accepts the new app only
    if its signature satisfies the running app's designated requirement:
    signed by a Developer ID of the same team, with the same bundle id; and,
    with `ElectronSquirrelPreventDowngrades` in its `Info.plist`, only if
    the app it extracted is not a lower version than the running one.
 
-**Someone who can write to the bucket** (the R2 token, or anyone who
-administers the Cloudflare account) cannot:
+**Someone who can write to the bucket** (a leaked R2 upload token, or
+anyone who administers the Cloudflare account) can replace the feed,
+since every release replaces it with that same token. They cannot:
 
-- run their code on people's Macs through an update: an unsigned app, or
-  one signed by another team, fails rule 7;
+- run their own code on people's Macs through an update: an unsigned app,
+  or one signed by another team, fails rule 8;
 - serve an older genuine Zeke as a new version: rule 5 reads the real
-  version inside the archive, and rule 7 reads it again in the app
-  Squirrel.Mac extracted;
+  version inside the archive, and Squirrel.Mac's downgrade refusal (rule 8) reads it again in the app it extracted;
 - replace a published file: the bucket's lock refuses to overwrite or
   delete any `mac/Zeke-…` file, and each upload is written only if the
-  name is free.
+  name is free;
+- get a withdrawn version installed: the app refuses a version whose
+  withdrawal marker (rule 7), `https://work.zeke.so/download/mac/Zeke-<version>-withdrawn`,
+  exists (`macReleaseFiles.withdrawnMarker` in
+  `packages/shared/src/desktopDownloads.ts` explains it);
+- remove a marker: markers are under the same lock.
 
-They can replace the feed, to hide a release or offer an older one again
-(installed apps ignore an older one). They can also add a DMG under a new
-name and point the download page at it with a feed of their own, so a
-**new** person downloading from the page gets their file. What protects
-that person is Gatekeeper: a DMG that is not signed and notarised is
-refused with a warning. A DMG signed and notarised by another developer
-would still open, which is why access to the bucket and the Cloudflare
-account must stay tight. Someone with Cloudflare admin rights can also
-remove the lock rule.
+They can:
+
+- hide a release, or every update, by replacing or deleting the feed;
+- mark versions withdrawn, which only blocks them;
+- announce a genuine build whose release run stopped before replacing the
+  feed, to the Macs below it, until a later release marks it (each
+  release marks every such version it leaps over). That build passed
+  every signature and notarisation check of the release job, and
+  announcing it is what the job was about to do;
+- change what a **new** person downloads from the page, which offers the
+  DMGs of the version the feed names: point it at a genuine older
+  version, or add a DMG under a new name with a feed of their own. What
+  protects that person is Gatekeeper and notarisation: a DMG that is not
+  signed and notarised is refused with a warning, but one signed and
+  notarised by another developer would still open. That is why access to
+  the bucket and the Cloudflare account must stay tight.
+
+Someone with Cloudflare admin rights can also remove the lock rule, and
+with it every guarantee above that rests on the lock.
+
+Considered and not taken: putting the feed in a second bucket with its
+own token. It would separate nothing today, since the same release job
+needs both credentials and an R2 token cannot be limited to a key prefix.
+Signing the feed, with a key installed apps check, is the next step if
+this threat grows.
 
 **Someone who controls the network** can only block updates: the app
 talks HTTPS to a fixed host and checks everything above.
@@ -121,12 +151,12 @@ do less. It could replace the downloaded archive, which waits in a cache
 folder you can write to. Rule 6 refuses a file whose bytes changed before
 its last read, but electron-updater opens the file again by its path a
 moment later, when Squirrel.Mac asks for it, and Squirrel.Mac checks no
-digest. A file swapped in that moment still has to pass rule 7, so it can
+digest. A file swapped in that moment still has to pass rule 8, so it can
 only install another genuine Zeke signed by us, not lower than the running
 version (a withdrawn release, say), never other code.
 
 **A stolen signing certificate** lets the thief sign apps as us, and an
-app they sign would pass rule 7. Revoke it (see the last section).
+app they sign would pass rule 8. Revoke it (see the last section).
 
 **A compromised dependency in the release build** runs with the signing
 certificate and the API key in its environment during the packaging step.
@@ -397,16 +427,19 @@ secrets. Its steps, and what a failure in each means:
 - **Upload, then replace the feed installed apps read.** Uploads the
   files and replaces `latest-mac.yml` in the order the header of
   `scripts/release-upload.sh` gives, reading each back from
-  `https://work.zeke.so`. Right before it replaces the feed, it saves the
-  feed being replaced as that version's copy, the one a withdrawal can
-  put back; a live feed it cannot read stops the release there. A failure
-  before the feed is replaced leaves installed apps and the page on the
-  previous version.
+  `https://work.zeke.so`. Before it replaces the feed, it writes a
+  withdrawal marker for every version between the live one and this one
+  (the versions whose release stopped halfway, which never went live),
+  then saves the feed being replaced as that version's copy, the one a
+  withdrawal can put back; a live feed it cannot read stops the release
+  there. A failure before the feed is replaced leaves installed apps and
+  the page on the previous version.
 
 **When a version is spent.** Once any file of a version is in the bucket,
 its names can never be used again: the lock keeps the file, and the
 `check` job and the upload step refuse the version. Raise the version and
-tag again. Before the upload step nothing is in the bucket: a failure that was only passing
+tag again; that release marks the spent version withdrawn, so no
+installed app ever takes it. Before the upload step nothing is in the bucket: a failure that was only passing
 (Apple slow, a network error) can be retried with **Re-run failed jobs**
 on the same run; a failure that needs a code change needs a new commit,
 so a new version.
@@ -458,13 +491,14 @@ installed. Check it with the second.
 **Actions** > **Withdraw release** > **Run workflow**, from the branch
 `main`, **version**: the earlier published version to offer again, such
 as `1.1.0`. You can go back only to a version that was live and was
-never withdrawn or skipped over by a withdrawal. Only a version that a
-later release replaced has a copy of its feed: that release saved the
-feed it replaced. The workflow checks that `https://work.zeke.so` serves
-that version's update zips as its copy describes them, writes a
-permanent marker (`Zeke-<version>-withdrawn`) for the withdrawn version
-and every version it skips over, puts the copy back as the feed and
-reads it back (`scripts/release-withdraw.sh`).
+never marked withdrawn. Only a version that a later release replaced has
+a copy of its feed: that release saved the feed it replaced. The workflow
+checks that `https://work.zeke.so` serves that version's update zips as
+its copy describes them, writes a permanent withdrawal marker
+(`Zeke-<version>-withdrawn`) for the withdrawn version and every version
+it skips over, checks that the server serves each, puts the copy back as
+the feed and reads it back (`scripts/release-withdraw.sh`). Installed
+apps refuse a marked version whatever a feed announces.
 
 What it does, and does not do:
 
@@ -480,16 +514,15 @@ What it does, and does not do:
   for ever (anyone with the address can still download them), and its
   number is spent.
 - It goes back only to a version that a later release replaced and
-  that no withdrawal marked. So the first release cannot be withdrawn
-  (no version came before it), and once a withdrawal has withdrawn a
-  version or skipped over it, no later withdrawal can return to it. It
-  refuses a version that is not lower than the published one, one with
-  no copy, and one with a marker. Only a release moves the feed past a
-  withdrawal.
+  that has no marker. So the first release cannot be withdrawn (no
+  version came before it), and once a version is marked, no withdrawal
+  can return to it. It refuses a version that is not lower than the
+  published one, one with no copy, and one with a marker. Only a release
+  moves the feed past a withdrawal.
 - A run that stops after writing the markers and before replacing the
-  feed leaves the version still offered marked as withdrawn: the safe
-  direction, since it can only stop being a version to go back to. Run
-  the workflow again to finish the withdrawal.
+  feed leaves the version still offered marked as withdrawn: installed
+  apps already refuse it, and no withdrawal can go back to it. Run the
+  workflow again to finish the withdrawal.
 
 Then **fix forward**: fix the problem in a pull request with a version
 **higher than the withdrawn one**, not merely higher than the version
@@ -543,12 +576,12 @@ Then make a new certificate (step 1) and release a new version.
 
 **If a secret leaks**, replace it and update its GitHub secret:
 
-| Leaked                                | Do                                                                                                                                                                                     |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The `.p12` and its password           | Revoke the certificate (above), make a new one, release.                                                                                                                               |
-| The App Store Connect API key (`.p8`) | Revoke it in **Users and Access** > **Integrations** > **Team Keys**, generate a new one (step 2). Nothing installed is affected.                                                      |
-| The R2 token                          | Delete it under **R2 object storage** > **API Tokens**, create a new one (step 3). Then compare the feed with the last release: published files cannot have changed, but the feed can. |
-| GitHub admin or tag rights            | Remove them, review the ruleset, the environment and recent **Release** runs.                                                                                                          |
+| Leaked                                | Do                                                                                                                                                                                                                      |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The `.p12` and its password           | Revoke the certificate (above), make a new one, release.                                                                                                                                                                |
+| The App Store Connect API key (`.p8`) | Revoke it in **Users and Access** > **Integrations** > **Team Keys**, generate a new one (step 2). Nothing installed is affected.                                                                                       |
+| The R2 token                          | Delete it under **R2 object storage** > **API Tokens**, create a new one (step 3). Then compare the feed with the last release: published files cannot have changed, but the feed can, and markers can have been added. |
+| GitHub admin or tag rights            | Remove them, review the ruleset, the environment and recent **Release** runs.                                                                                                                                           |
 
 ## Remove the app's update leftovers
 

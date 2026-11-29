@@ -8,6 +8,7 @@ import {
   stepTimeouts,
   Updates,
 } from "../src/main/updates/Updates.ts";
+import { maxArchiveSize } from "../src/main/updates/updateRules.ts";
 import {
   archiveOf,
   digestOf,
@@ -230,6 +231,27 @@ describe("Updates", () => {
     ),
   );
 
+  it.effect("downloads nothing when the feed gives no size, or one too large to take", () =>
+    Effect.gen(function* () {
+      for (const size of [undefined, maxArchiveSize + 1]) {
+        yield* run(
+          (updates, fake) =>
+            Effect.gen(function* () {
+              yield* passFirstCheck;
+              assert.strictEqual((yield* updates.view).status, "idle");
+              assert.strictEqual(fake.downloads, 0);
+            }),
+          (fake) => {
+            fake.check = Effect.succeed({
+              ...newerRelease,
+              files: newerRelease.files.map((file) => ({ ...file, size })),
+            });
+          },
+        );
+      }
+    }),
+  );
+
   it.effect("discards an archive that is not the app it announced", () =>
     Effect.gen(function* () {
       for (const archive of [
@@ -260,9 +282,9 @@ describe("Updates", () => {
   it.effect("discards an archive that is not the size the feed announced for it", () =>
     Effect.gen(function* () {
       for (const download of [
-        { ...downloadOf("0.2.0"), bytes: 1 },
+        { ...downloadOf("0.2.0"), size: 1 },
         // A file the feed never named.
-        { file: "/caches/zeke-updater/pending/Other.zip", bytes: 116_681_288 },
+        { file: "/caches/zeke-updater/pending/Other.zip", size: 116_681_288 },
       ]) {
         yield* run(
           (updates, fake) =>
@@ -491,7 +513,7 @@ describe("Updates", () => {
     Effect.gen(function* () {
       for (const [digest, archive] of [
         [Effect.succeed({ ...digestOf("0.2.0"), sha512: "other" }), archiveOf("0.2.0")],
-        [Effect.succeed({ ...digestOf("0.2.0"), bytes: 1 }), archiveOf("0.2.0")],
+        [Effect.succeed({ ...digestOf("0.2.0"), size: 1 }), archiveOf("0.2.0")],
         // A genuine archive of another version, of the announced size and SHA-512 even.
         [Effect.succeed(digestOf("0.2.0")), archiveOf("0.1.5")],
         [updaterFailed, archiveOf("0.2.0")],
@@ -814,6 +836,145 @@ describe("Check for Updates… in the menu", () => {
         },
       );
     }),
+  );
+});
+
+// Whoever can write the feed could announce a withdrawn release's genuine archives again.
+describe("A withdrawn version", () => {
+  it.effect(
+    "is asked about after the feed announces it, and downloads only when not withdrawn",
+    () =>
+      run((updates, fake) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          assert.deepStrictEqual(fake.withdrawalsAsked, ["0.2.0"]);
+          assert.strictEqual(fake.downloads, 1);
+          assert.strictEqual((yield* updates.view).status, "ready");
+        }),
+      ),
+  );
+
+  it.effect("never downloads, and counts as nothing newer at a check", () =>
+    run(
+      (updates, fake) =>
+        Effect.gen(function* () {
+          yield* passFirstCheck;
+          assert.strictEqual(fake.downloads, 0);
+          assert.deepStrictEqual(yield* updates.view, {
+            _tag: "UpdatesView",
+            status: "idle",
+            runningVersion,
+            newVersion: null,
+            notice: null,
+          });
+          yield* updates.checkFromMenu;
+          assert.deepStrictEqual(fake.answers, [{ kind: "up-to-date", runningVersion }]);
+          assert.strictEqual(fake.downloads, 0);
+          // Asked afresh each time, never remembered.
+          assert.deepStrictEqual(fake.withdrawalsAsked, ["0.2.0", "0.2.0"]);
+        }),
+      (fake) => {
+        fake.withdrawal = Effect.succeed("withdrawn");
+      },
+    ),
+  );
+
+  it.effect("downloads nothing, and the check failed, when the server does not say", () =>
+    Effect.gen(function* () {
+      for (const withdrawal of [
+        Effect.succeed("unknown" as const),
+        // No answer within the check's time counts as none.
+        Effect.never,
+      ]) {
+        yield* run(
+          (updates, fake) =>
+            Effect.gen(function* () {
+              yield* passFirstCheck;
+              yield* TestClock.adjust(stepTimeouts.check);
+              yield* settle;
+              assert.strictEqual(fake.downloads, 0);
+              assert.strictEqual((yield* updates.view).status, "idle");
+              assert.isNull((yield* updates.view).notice);
+              fake.withdrawal = Effect.succeed("unknown");
+              yield* updates.checkFromMenu;
+              assert.deepStrictEqual(fake.answers, [{ kind: "failed" }]);
+            }),
+          (fake) => {
+            fake.withdrawal = withdrawal;
+          },
+        );
+      }
+    }),
+  );
+
+  it.effect("asks again at Restart, and installs when still not withdrawn", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        yield* updates.installUpdate;
+        yield* settle;
+        assert.deepStrictEqual(fake.withdrawalsAsked, ["0.2.0", "0.2.0"]);
+        assert.strictEqual(fake.installs, 1);
+      }),
+    ),
+  );
+
+  it.effect("is dropped, unread, when Check for Updates… finds the one ready withdrawn", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        fake.withdrawal = Effect.succeed("withdrawn");
+        fake.restartFromPrompt = true;
+        yield* updates.checkFromMenu;
+        yield* settle;
+        assert.deepStrictEqual(fake.answers, [{ kind: "up-to-date", runningVersion }]);
+        assert.strictEqual(fake.installs, 0);
+        assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+        assert.deepStrictEqual(fake.archivesMeasured, []);
+        assert.strictEqual((yield* updates.view).status, "idle");
+      }),
+    ),
+  );
+
+  it.effect("is dropped at Restart with the withdrawn notice", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        fake.withdrawal = Effect.succeed("withdrawn");
+        yield* updates.installUpdate;
+        yield* settle;
+        assert.strictEqual(fake.installs, 0);
+        assert.deepStrictEqual(fake.discarded, [downloadedFile]);
+        assert.deepStrictEqual(fake.archivesMeasured, []);
+        assert.deepStrictEqual(yield* updates.view, {
+          _tag: "UpdatesView",
+          status: "idle",
+          runningVersion,
+          newVersion: null,
+          notice: notices.withdrawn,
+        });
+      }),
+    ),
+  );
+
+  it.effect("stays ready at Restart, uninstalled, when the server does not say", () =>
+    run((updates, fake) =>
+      Effect.gen(function* () {
+        yield* passFirstCheck;
+        fake.withdrawal = Effect.succeed("unknown");
+        yield* updates.installUpdate;
+        yield* settle;
+        assert.strictEqual(fake.installs, 0);
+        assert.deepStrictEqual(fake.discarded, []);
+        assert.deepStrictEqual(yield* updates.view, {
+          _tag: "UpdatesView",
+          status: "ready",
+          runningVersion,
+          newVersion: "0.2.0",
+          notice: notices.notConfirmed,
+        });
+      }),
+    ),
   );
 });
 

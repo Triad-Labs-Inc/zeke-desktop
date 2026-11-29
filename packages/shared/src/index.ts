@@ -308,11 +308,12 @@ export {
   macFileKinds,
   type MacFileKind,
   macFileOf,
+  macFileUrlOf,
   macReleaseFiles,
   macUpdateFeedFile,
   macUpdateFeedUrl,
+  macVersionFileOf,
   macVersionFiles,
-  macVersionOfFile,
   releaseFileNamePrefix,
 } from "./desktopDownloads.ts";
 export {

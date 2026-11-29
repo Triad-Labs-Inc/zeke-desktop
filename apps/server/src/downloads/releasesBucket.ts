@@ -27,8 +27,9 @@ import { Downloads, DownloadsUnavailable, type StoredFile } from "../Downloads.t
  *   version. The feed, `mac/latest-mac.yml`, is outside the lock because
  *   each release replaces it; each version's copy of it
  *   (`Zeke-<version>-mac.yml`) is inside, so the feed can be put back, and
- *   so is each withdrawal marker (`Zeke-<version>-withdrawn`, which the
- *   Worker never serves), so a withdrawn version is never put back.
+ *   so is each withdrawal marker, so nobody can remove one
+ *   (`macReleaseFiles.withdrawnMarker` in `@zeke/shared` says why that
+ *   matters).
  */
 const declareReleasesBucket = Cloudflare.R2.Bucket("ReleasesBucket", {
   name: "zeke-desktop-releases",

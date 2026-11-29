@@ -1,4 +1,9 @@
-import { macFileOf, macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
+import {
+  macBucketKeyOf,
+  macFileOf,
+  macReleaseFiles,
+  macUpdateFeedUrl,
+} from "@zeke/shared/desktopDownloads";
 import { describe, expect, it } from "vitest";
 import {
   binaryUploads,
@@ -13,6 +18,7 @@ import {
   feedText,
   feedUpload,
   type FileDigest,
+  leaptOverMarkers,
   outgoingFeedCopyUpload,
   publishedFeedFrom,
   publishedFeedOf,
@@ -20,9 +26,9 @@ import {
   ReleaseRefused,
   releaseBinaries,
   uploadLines,
+  type Upload,
   versionOfTag,
-  withdrawalMarkerKeys,
-  withdrawnMarkerKeyOf,
+  withdrawalMarkers,
 } from "../scripts/release-rules.ts";
 
 const arm64Zip = { url: "Zeke-1.2.0-arm64-mac.zip", sha512: "YXJtNjQ=", size: 100 };
@@ -133,6 +139,16 @@ describe("publishedFeedFrom", () => {
 /** What the bucket's listing of `keys` says, as a release and a withdrawal read it. */
 const bucketOf = (...keys: ReadonlyArray<string>) => bucketVersionsOf(keys);
 
+/** The bucket's key of version `version`'s withdrawal marker. */
+const markerKeyOf = (version: string) => macBucketKeyOf(macReleaseFiles.withdrawnMarker(version));
+
+/** The keys of marker uploads, each checked to come from the marker file `marker.txt`. */
+const keysOf = (uploads: ReadonlyArray<Upload>) =>
+  uploads.map(({ key, file, contentType }) => {
+    expect([file, contentType]).toEqual(["marker.txt", "text/plain; charset=utf-8"]);
+    return key;
+  });
+
 describe("checkHigherThanBucket", () => {
   it("accepts any version when the bucket holds no version's file", () => {
     expect(() => checkHigherThanBucket("0.1.0", bucketOf())).not.toThrow();
@@ -156,15 +172,15 @@ describe("checkHigherThanBucket", () => {
     const bucket = bucketOf(
       "mac/Zeke-1.1.0-arm64-mac.zip",
       "mac/Zeke-1.2.0-arm64-mac.zip",
-      withdrawnMarkerKeyOf("1.2.0"),
+      markerKeyOf("1.2.0"),
     );
     expect(refusal(() => checkHigherThanBucket("1.1.1", bucket))).toContain(
       "not higher than 1.2.0",
     );
     expect(() => checkHigherThanBucket("1.2.1", bucket)).not.toThrow();
-    expect(
-      refusal(() => checkHigherThanBucket("1.2.0", bucketOf(withdrawnMarkerKeyOf("1.2.0")))),
-    ).toContain("not higher than 1.2.0");
+    expect(refusal(() => checkHigherThanBucket("1.2.0", bucketOf(markerKeyOf("1.2.0"))))).toContain(
+      "not higher than 1.2.0",
+    );
   });
 
   it("ignores a key that names no file of the catalogue and no marker", () => {
@@ -180,11 +196,14 @@ describe("checkHigherThanBucket", () => {
   });
 });
 
-describe("withdrawnMarkerKeyOf", () => {
-  it("is under the locked prefix, and never a file the server serves", () => {
-    const key = withdrawnMarkerKeyOf("1.2.0");
-    expect(key).toBe("mac/Zeke-1.2.0-withdrawn");
-    expect(macFileOf(key.replace(/^mac\//, ""))).toBeUndefined();
+describe("bucketVersionsOf", () => {
+  // A marker is a file of the catalogue, which the server serves to
+  // installed apps; its version counts as held and as withdrawn.
+  it("reads a marker as a held and withdrawn version, and any other file as held only", () => {
+    expect(macFileOf("Zeke-1.2.0-withdrawn")?.kind).toBe("withdrawnMarker");
+    const bucket = bucketOf(markerKeyOf("1.2.0"), "mac/Zeke-1.3.0-arm64.dmg");
+    expect([...bucket.held].toSorted()).toEqual(["1.2.0", "1.3.0"]);
+    expect([...bucket.withdrawn]).toEqual(["1.2.0"]);
   });
 });
 
@@ -407,7 +426,7 @@ describe("checkWithdrawal", () => {
     const marked = bucketOf(
       "mac/Zeke-1.1.0-mac.yml",
       "mac/Zeke-1.2.0-mac.yml",
-      withdrawnMarkerKeyOf("1.2.0"),
+      markerKeyOf("1.2.0"),
       "mac/Zeke-1.3.0-arm64-mac.zip",
       "mac/Zeke-1.4.0-arm64-mac.zip",
     );
@@ -418,7 +437,7 @@ describe("checkWithdrawal", () => {
   });
 });
 
-describe("withdrawalMarkerKeys", () => {
+describe("withdrawalMarkers", () => {
   // 1.1.0, 1.2.0 and 1.3.0 were each live; going back from 1.3.0 to 1.1.0
   // skips over 1.2.0, whose copy 1.3.0's release saved.
   it("marks the live version and every version skipped over, never the target", () => {
@@ -430,7 +449,7 @@ describe("withdrawalMarkerKeys", () => {
       "mac/Zeke-1.3.0-arm64-mac.zip",
       "mac/Zeke-1.3.0-x64.dmg",
     );
-    expect(withdrawalMarkerKeys("1.1.0", feedOf("1.3.0"), bucket)).toEqual([
+    expect(keysOf(withdrawalMarkers("1.1.0", feedOf("1.3.0"), bucket, "marker.txt"))).toEqual([
       "mac/Zeke-1.2.0-withdrawn",
       "mac/Zeke-1.3.0-withdrawn",
     ]);
@@ -439,19 +458,73 @@ describe("withdrawalMarkerKeys", () => {
   it("leaves out versions above the live one and versions already marked", () => {
     const bucket = bucketOf(
       "mac/Zeke-1.2.0-arm64-mac.zip",
-      withdrawnMarkerKeyOf("1.2.0"),
+      markerKeyOf("1.2.0"),
       "mac/Zeke-1.3.0-arm64-mac.zip",
       "mac/Zeke-1.5.0-arm64.dmg",
     );
-    expect(withdrawalMarkerKeys("1.1.0", feedOf("1.3.0"), bucket)).toEqual([
+    expect(keysOf(withdrawalMarkers("1.1.0", feedOf("1.3.0"), bucket, "marker.txt"))).toEqual([
       "mac/Zeke-1.3.0-withdrawn",
     ]);
   });
 
   it("marks the live version even when the listing lacks its files", () => {
-    expect(withdrawalMarkerKeys("1.1.0", feedOf("1.2.0"), bucketOf())).toEqual([
+    expect(keysOf(withdrawalMarkers("1.1.0", feedOf("1.2.0"), bucketOf(), "marker.txt"))).toEqual([
       "mac/Zeke-1.2.0-withdrawn",
     ]);
+  });
+
+  it("reads each marker back where installed apps ask for it", () => {
+    expect(
+      withdrawalMarkers("1.1.0", feedOf("1.2.0"), bucketOf(), "marker.txt").map(
+        ({ publicUrl }) => publicUrl,
+      ),
+    ).toEqual([`${macUpdateFeedUrl}/Zeke-1.2.0-withdrawn`]);
+  });
+});
+
+describe("leaptOverMarkers", () => {
+  // 1.2.0 is live; a 1.3.0 run uploaded its files and stopped before
+  // replacing the feed; now 1.4.0 is released.
+  it("marks a version between the live one and the release, which never went live", () => {
+    const bucket = bucketOf(
+      "mac/Zeke-1.1.0-mac.yml",
+      "mac/Zeke-1.1.0-arm64-mac.zip",
+      "mac/Zeke-1.2.0-arm64-mac.zip",
+      "mac/Zeke-1.3.0-arm64-mac.zip",
+      "mac/Zeke-1.3.0-x64.dmg",
+    );
+    expect(keysOf(leaptOverMarkers("1.4.0", feedOf("1.2.0"), bucket, "marker.txt"))).toEqual([
+      "mac/Zeke-1.3.0-withdrawn",
+    ]);
+  });
+
+  // 1.1.0 and 1.2.0 were live, then 1.2.0 was withdrawn back to 1.1.0,
+  // which marked it. A release marks neither the live version nor an
+  // earlier one: an earlier live version stays one a withdrawal can go
+  // back to.
+  it("never marks the live version, an earlier one, or one already marked", () => {
+    const bucket = bucketOf(
+      "mac/Zeke-1.0.0-arm64-mac.zip",
+      "mac/Zeke-1.0.0-mac.yml",
+      "mac/Zeke-1.1.0-arm64-mac.zip",
+      "mac/Zeke-1.1.0-mac.yml",
+      "mac/Zeke-1.2.0-arm64-mac.zip",
+      markerKeyOf("1.2.0"),
+    );
+    expect(leaptOverMarkers("1.3.0", feedOf("1.1.0"), bucket, "marker.txt")).toEqual([]);
+  });
+
+  it("marks every version below the release when no feed is published", () => {
+    const bucket = bucketOf("mac/Zeke-0.9.0-arm64.dmg", "mac/Zeke-1.0.0-x64-mac.zip");
+    expect(keysOf(leaptOverMarkers("1.1.0", undefined, bucket, "marker.txt"))).toEqual([
+      "mac/Zeke-0.9.0-withdrawn",
+      "mac/Zeke-1.0.0-withdrawn",
+    ]);
+  });
+
+  it("never marks the version being released", () => {
+    const bucket = bucketOf("mac/Zeke-1.3.0-arm64.dmg");
+    expect(leaptOverMarkers("1.3.0", feedOf("1.2.0"), bucket, "marker.txt")).toEqual([]);
   });
 });
 

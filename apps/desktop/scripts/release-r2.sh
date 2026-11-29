@@ -122,27 +122,30 @@ save_outgoing_feed() {
   check_public_copy "$public_url" "$file"
 }
 
-# Writes the withdrawal markers whose keys `release-feed.ts withdrawal`
-# printed, one per line, each only if absent. The server never serves a
-# marker, so each is confirmed in the bucket instead of at the public
-# address: a key that could not be written must already exist (a run that
-# stopped after writing it), or the withdrawal stops before the feed
+# Writes withdrawal markers (what one is: `macReleaseFiles.withdrawnMarker`
+# in packages/shared/src/desktopDownloads.ts), each only if absent, from
+# the lines `release-feed.ts withdrawal` or `leapt-over-markers` printed;
+# then asks the public address for each, as installed apps do. A marker
+# that could not be written must already be served (a run that stopped
+# after writing it), whatever its bytes, or this stops before the feed
 # changes.
-write_withdrawal_markers() {
-  local keys="$1" body key
-  body="$(mktemp)"
-  printf 'Withdrawn: no withdrawal may offer this version again.\n' >"$body"
+write_markers() {
+  local uploads="$1"
+  local key file content_type public_url
   # Read on descriptor 3, so no command in the loop can consume the list.
-  while IFS= read -r key <&3; do
+  while IFS=$'\t' read -r key file content_type public_url <&3; do
     [ -n "$key" ] || continue
-    if ! put_object new "$key" "$body" "text/plain; charset=utf-8"; then
-      if ! r2 head-object --bucket "$RELEASES_BUCKET" --key "$key" >/dev/null; then
-        echo "::error::$key could not be written and is not in the bucket, so the feed is not replaced."
-        exit 1
-      fi
-      echo "ok: $key already exists"
+    put_object new "$key" "$file" "$content_type" ||
+      echo "$key could not be written; it must already exist"
+  done 3<<<"$uploads"
+  while IFS=$'\t' read -r key file content_type public_url <&3; do
+    [ -n "$key" ] || continue
+    if ! curl --fail --silent --show-error --head --max-time 30 --output /dev/null "$public_url"; then
+      echo "::error::$public_url does not serve the marker $key, so the feed is not replaced."
+      exit 1
     fi
-  done 3<<<"$keys"
+    echo "ok: $public_url is served"
+  done 3<<<"$uploads"
 }
 
 # Replaces the feed every installed app reads, from the one line

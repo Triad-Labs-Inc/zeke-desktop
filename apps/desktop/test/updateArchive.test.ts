@@ -88,7 +88,7 @@ describe("measureArchive", () => {
         writeFileSync(file, contents);
         assert.deepStrictEqual(yield* measureArchive(file), {
           sha512: createHash("sha512").update(contents).digest("base64"),
-          bytes: contents.byteLength,
+          size: contents.byteLength,
         });
         const missing = path.join(folder, "missing.zip");
         assert.isTrue(Result.isFailure(yield* Effect.result(measureArchive(missing))));

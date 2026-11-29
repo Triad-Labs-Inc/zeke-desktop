@@ -14,12 +14,12 @@
  *     Prints the app's folder name (`Zeke.app`), as an update archive
  *     holds it.
  *   node release-feed.ts versioned-prefix
- *     Prints the prefix of the bucket's keys of every version's files and
- *     of the withdrawal markers.
+ *     Prints the prefix of the bucket's keys of every version's files,
+ *     the withdrawal markers among them.
  *   node release-feed.ts check-above-bucket <version> <key listing>
  *     Refuses unless the version is higher than every version with a file
- *     or a marker in the bucket; the listing is the JSON array of keys (or
- *     `null`) that `list_keys` in `release-r2.sh` wrote.
+ *     in the bucket; the listing is the JSON array of keys (or `null`)
+ *     that `list_keys` in `release-r2.sh` wrote.
  *   node release-feed.ts binary-uploads <version> <dist folder>
  *     Prints the DMGs and update archives a release uploads, each only if
  *     absent (see `uploadLines`).
@@ -28,19 +28,28 @@
  *     names now; then writes that feed's exact bytes to the out file and
  *     prints the upload that saves them as its version's copy, only if
  *     absent. Prints nothing when no feed is published yet.
+ *   node release-feed.ts leapt-over-markers <version> <key listing> <marker file> [<live feed>]
+ *     Writes a withdrawal marker's text to the marker file and prints the
+ *     markers the release writes, each only if absent, for the versions
+ *     it leaps over that never went live (`leaptOverMarkers`). The live
+ *     feed is the file `outgoing-feed` wrote, left out when it printed
+ *     nothing.
  *   node release-feed.ts feed-upload <version> <feed>
  *     Prints the upload that replaces the feed every installed app reads,
  *     after checking that the file is exactly that version's feed.
  *   node release-feed.ts withdrawal-sources <version>
  *     Prints, tab-separated, the bucket key of that version's copy of the
  *     feed and the public address of the feed apps read now.
- *   node release-feed.ts withdrawal <version> <copy of its feed> <current public feed> <key listing>
+ *   node release-feed.ts withdrawal <version> <copy of its feed> <current public feed> <key listing> <marker file>
  *     Refuses a withdrawal to that version unless the copy is its feed,
  *     the version is lower than the current one, the bucket holds no
  *     withdrawal marker for it, and the public address serves every
  *     archive the copy names with the SHA-512 and size it states. Then
- *     prints, one per line, the keys of the markers to write before the
- *     feed is replaced.
+ *     writes a marker's text to the marker file and prints the markers to
+ *     write, each only if absent, before the feed is replaced.
+ *
+ * What a marker is: `macReleaseFiles.withdrawnMarker` in
+ * `@zeke/shared/desktopDownloads`.
  *
  * Exits 1 with a sentence when a rule refuses, and 2 on wrong arguments.
  */
@@ -60,6 +69,7 @@ import {
   feedText,
   feedUpload,
   type FileDigest,
+  leaptOverMarkers,
   outgoingFeedCopyUpload,
   publicFeedUrl,
   publishedFeedOf,
@@ -68,7 +78,7 @@ import {
   releaseBinaries,
   uploadLines,
   versionedKeyPrefix,
-  withdrawalMarkerKeys,
+  withdrawalMarkers,
 } from "./release-rules.ts";
 
 /** A file's SHA-512 in base64, as electron-builder writes it, and its size. */
@@ -99,6 +109,11 @@ const readKeyListing = (file: string): ReadonlyArray<string> => {
 /** What the bucket's key listing in `file` says about the versions. */
 const readBucketVersions = (file: string) => bucketVersionsOf(readKeyListing(file));
 
+/** Writes the text of a withdrawal marker, for people who open one: installed apps read only whether it exists. */
+const writeMarkerFile = (file: string) => {
+  writeFileSync(file, "Withdrawn: Zeke never installs or offers this version again.\n");
+};
+
 const write = (builderFeedFile: string, distFolder: string, version: string, outFile: string) => {
   const feed = publishedFeedOf(readFeedFile(builderFeedFile), version, distFolder, measure);
   writeFileSync(outFile, feedText(feed));
@@ -107,9 +122,13 @@ const write = (builderFeedFile: string, distFolder: string, version: string, out
   );
 };
 
-/** A command: the names of its arguments, all required, and what it does with them. */
+/**
+ * A command: the names of its arguments, all required but for `optional`,
+ * one last argument it may be given, and what it does with them.
+ */
 interface Command {
   readonly parameters: ReadonlyArray<string>;
+  readonly optional?: string;
   readonly run: (args: ReadonlyArray<string>) => void | Promise<void>;
 }
 
@@ -173,6 +192,18 @@ const commands: Record<string, Command> = {
       console.log(uploadLines([upload]));
     },
   },
+  "leapt-over-markers": {
+    parameters: ["version", "key listing", "marker file"],
+    optional: "live feed",
+    run: ([version = "", listingFile = "", markerFile = "", liveFeedFile]) => {
+      checkReleaseVersion(version, "The version to publish");
+      const live = liveFeedFile === undefined ? undefined : readFeedFile(liveFeedFile);
+      writeMarkerFile(markerFile);
+      console.log(
+        uploadLines(leaptOverMarkers(version, live, readBucketVersions(listingFile), markerFile)),
+      );
+    },
+  },
   "feed-upload": {
     parameters: ["version", "feed"],
     run: ([version = "", feedFile = ""]) => {
@@ -186,25 +217,47 @@ const commands: Record<string, Command> = {
     },
   },
   withdrawal: {
-    parameters: ["version", "copy of its feed", "current public feed", "key listing"],
-    run: async ([version = "", copyFile = "", currentFeedFile = "", listingFile = ""]) => {
+    parameters: [
+      "version",
+      "copy of its feed",
+      "current public feed",
+      "key listing",
+      "marker file",
+    ],
+    run: async ([
+      version = "",
+      copyFile = "",
+      currentFeedFile = "",
+      listingFile = "",
+      markerFile = "",
+    ]) => {
       const copy = readFeedFile(copyFile);
       const current = readFeedFile(currentFeedFile);
       const bucket = readBucketVersions(listingFile);
       checkWithdrawal(version, copy, current, bucket);
       await checkFeedFilesServed(copy);
       console.error(`ok: version ${version}'s copy of the feed can be put back`);
-      console.log(withdrawalMarkerKeys(version, current, bucket).join("\n"));
+      writeMarkerFile(markerFile);
+      console.log(uploadLines(withdrawalMarkers(version, current, bucket, markerFile)));
     },
   },
 };
 
+/** Whether `command` takes `count` arguments. */
+const takes = (command: Command, count: number) =>
+  count === command.parameters.length ||
+  (command.optional !== undefined && count === command.parameters.length + 1);
+
 const [name = "", ...args] = process.argv.slice(2);
 const command = commands[name];
-if (command === undefined || args.length !== command.parameters.length || args.includes("")) {
-  const usages = Object.entries(commands).map(
-    ([commandName, { parameters }]) =>
-      `  node release-feed.ts ${[commandName, ...parameters.map((parameter) => `<${parameter}>`)].join(" ")}`,
+if (command === undefined || !takes(command, args.length) || args.includes("")) {
+  const usages = Object.entries(commands).map(([commandName, { parameters, optional }]) =>
+    [
+      "  node release-feed.ts",
+      commandName,
+      ...parameters.map((parameter) => `<${parameter}>`),
+      ...(optional === undefined ? [] : [`[<${optional}>]`]),
+    ].join(" "),
   );
   console.error(`Usage:\n${usages.join("\n")}`);
   process.exit(2);

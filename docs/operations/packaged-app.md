@@ -226,7 +226,10 @@ A development run and a local build never do.
   and when the person chooses **Zeke** > **Check for Updates…**, which
   always answers in a dialog.
 - **What a check sends**: a request for
-  `https://work.zeke.so/download/mac/latest-mac.yml`, then the zip, through
+  `https://work.zeke.so/download/mac/latest-mac.yml`; when it announces a
+  newer version, a `HEAD` request for that version's withdrawal marker,
+  `https://work.zeke.so/download/mac/Zeke-<version>-withdrawn` (asked
+  again at **Restart to update**); then the zip. All go through
   electron-updater's own Electron session (no cookie or token of the
   app's), with the fixed header
   `x-user-staging-id: 00000000-0000-0000-0000-000000000000` so no

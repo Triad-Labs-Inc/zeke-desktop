@@ -74,12 +74,43 @@ export const macReleaseFiles = {
    * (`apps/desktop/scripts/release-upload.sh` says when one exists).
    */
   feedCopy: (version: string) => `${releaseFileNamePrefix}${version}-mac.yml`,
+  /**
+   * The withdrawal marker: a file whose existence says that version
+   * `version` must never be installed or offered again. This is the one
+   * place that explains it; the scripts point here.
+   *
+   * NEVER CHANGE THIS NAME. Every installed app asks for it at
+   * {@link macFileUrlOf} before it installs a version, and refuses the
+   * version when the server answers 200: an app built with another name
+   * would install a withdrawn version.
+   *
+   * Two things write one, each only if absent and never a release of its
+   * own version:
+   *
+   * - a withdrawal, for the version it withdraws and every version it
+   *   skips over (`apps/desktop/scripts/release-withdraw.sh`);
+   * - a release, for every version it leaps over whose files were
+   *   uploaded but that never went live: a release run that stopped before
+   *   replacing the feed (`apps/desktop/scripts/release-upload.sh`).
+   *
+   * Its name starts with {@link releaseFileNamePrefix}, so the bucket's
+   * lock keeps it for ever: nobody can remove one, whoever holds the
+   * upload token. The feed is replaced with that same token, so the
+   * marker, not the feed, is what keeps a withdrawn version off the Macs:
+   * a feed someone else wrote can announce any genuine archive in the
+   * bucket, but not one with a marker. Someone who can write to the bucket
+   * can add a marker, which only blocks a version; they can already hide
+   * every release by replacing the feed. A withdrawal never goes back to a
+   * marked version, and a release must be higher than it, since its files
+   * stay too.
+   */
+  withdrawnMarker: (version: string) => `${releaseFileNamePrefix}${version}-withdrawn`,
 };
 
-/** The kinds of file the Mac downloads hold: a version's three, and the feed. */
+/** The kinds of file the Mac downloads hold: a version's four, and the feed. */
 export type MacFileKind = keyof typeof macReleaseFiles | "feed";
 
-/** How each kind of file is stored and served. */
+/** How each kind of file is written, stored and served. */
 export const macFileKinds: Record<
   MacFileKind,
   {
@@ -96,12 +127,41 @@ export const macFileKinds: Record<
      * withdrawn release.
      */
     readonly immutable: boolean;
+    /**
+     * Whether the release of its version uploads it from its build: the
+     * DMGs and the update archives. A version's copy of the feed is saved
+     * by the release after it, a withdrawal marker is written by a
+     * withdrawal or a later release, and the feed is replaced by each
+     * release.
+     */
+    readonly built: boolean;
   }
 > = {
-  diskImage: { contentType: "application/x-apple-diskimage", attachment: true, immutable: true },
-  updateArchive: { contentType: "application/zip", attachment: true, immutable: true },
-  feedCopy: { contentType: "text/yaml; charset=utf-8", attachment: false, immutable: true },
-  feed: { contentType: "text/yaml; charset=utf-8", attachment: false, immutable: false },
+  diskImage: {
+    contentType: "application/x-apple-diskimage",
+    attachment: true,
+    immutable: true,
+    built: true,
+  },
+  updateArchive: { contentType: "application/zip", attachment: true, immutable: true, built: true },
+  feedCopy: {
+    contentType: "text/yaml; charset=utf-8",
+    attachment: false,
+    immutable: true,
+    built: false,
+  },
+  withdrawnMarker: {
+    contentType: "text/plain; charset=utf-8",
+    attachment: false,
+    immutable: true,
+    built: false,
+  },
+  feed: {
+    contentType: "text/yaml; charset=utf-8",
+    attachment: false,
+    immutable: false,
+    built: false,
+  },
 };
 
 /** One file of the Mac downloads: its name and its kind. */
@@ -110,7 +170,12 @@ export interface MacFile {
   readonly kind: MacFileKind;
 }
 
-/** Every file version `version` publishes: both DMGs, both update archives, the feed's copy. */
+/**
+ * Every file version `version` can have: both DMGs, both update archives,
+ * the feed's copy and the withdrawal marker. Once any of them exists, the
+ * version's files were uploaded. Which of them the release of the version
+ * uploads is `built` in {@link macFileKinds}.
+ */
 export const macVersionFiles = (version: string): ReadonlyArray<MacFile> => [
   ...macChips.map((chip): MacFile => ({
     name: macReleaseFiles.diskImage(version, chip),
@@ -121,6 +186,7 @@ export const macVersionFiles = (version: string): ReadonlyArray<MacFile> => [
     kind: "updateArchive",
   })),
   { name: macReleaseFiles.feedCopy(version), kind: "feedCopy" },
+  { name: macReleaseFiles.withdrawnMarker(version), kind: "withdrawnMarker" },
 ];
 
 /**
@@ -130,7 +196,7 @@ export const macVersionFiles = (version: string): ReadonlyArray<MacFile> => [
  * name with `/`, `%`, `..` or anything else outside the catalogue never
  * matches.
  */
-const versionFileOf = (name: string): { version: string; file: MacFile } | undefined => {
+export const macVersionFileOf = (name: string): { version: string; file: MacFile } | undefined => {
   if (!name.startsWith(releaseFileNamePrefix)) {
     return undefined;
   }
@@ -142,15 +208,15 @@ const versionFileOf = (name: string): { version: string; file: MacFile } | undef
   return file === undefined ? undefined : { version, file };
 };
 
-/** The release version whose file `name` is ({@link versionFileOf}); `undefined` for any other name. */
-export const macVersionOfFile = (name: string): string | undefined => versionFileOf(name)?.version;
-
 /**
  * The file `name` names: the feed, or a file {@link macVersionFiles} gives
  * a release version; `undefined` for any other name.
  */
 export const macFileOf = (name: string): MacFile | undefined =>
-  name === macUpdateFeedFile ? { name, kind: "feed" } : versionFileOf(name)?.file;
+  name === macUpdateFeedFile ? { name, kind: "feed" } : macVersionFileOf(name)?.file;
+
+/** The public address of a Mac file: the server serves them all under {@link macUpdateFeedUrl}. */
+export const macFileUrlOf = (name: string) => `${macUpdateFeedUrl}/${name}`;
 
 /** The bucket's key of a Mac file: every Mac file sits under `mac/`. */
 export const macBucketKeyOf = (name: string) => `mac/${name}`;

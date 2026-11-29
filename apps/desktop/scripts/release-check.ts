@@ -27,9 +27,9 @@
  */
 import { spawnSync } from "node:child_process";
 import packageJson from "../package.json" with { type: "json" };
-import { macVersionFiles } from "@zeke/shared/desktopDownloads";
+import { macFileUrlOf, macVersionFiles } from "@zeke/shared/desktopDownloads";
 import { checkHigherThanPublic, requestPublic } from "./release-public.ts";
-import { publicUrlOf, ReleaseRefused, versionOfTag } from "./release-rules.ts";
+import { ReleaseRefused, versionOfTag } from "./release-rules.ts";
 
 const requiredEnv = (name: string) => {
   const value = process.env[name];
@@ -54,7 +54,7 @@ const checkCommitIsOnMain = (commit: string) => {
 
 const checkNothingPublishedFor = async (version: string) => {
   for (const { name } of macVersionFiles(version)) {
-    const url = publicUrlOf(name);
+    const url = macFileUrlOf(name);
     const response = await requestPublic(url, "HEAD");
     if (response.status === 200) {
       throw new ReleaseRefused(

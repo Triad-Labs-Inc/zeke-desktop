@@ -17,7 +17,10 @@ import semver from "semver";
  * 2. Every file it names must be a plain file name directly under the feed
  *    address, and electron-updater's session refuses every request
  *    elsewhere (`isFeedRequest`), redirects included: an update is only
- *    ever fetched from there.
+ *    ever fetched from there. Every file must also state its size, at most
+ *    `maxArchiveSize`; the archive's response must declare a length within
+ *    it (`isArchiveResponseWithinSize`), and the download stops once it has
+ *    received more than that: an announcement cannot fill the disk.
  * 3. After the download (whose SHA-512 electron-updater checked against
  *    the feed), the archive must be the size the feed announced for it,
  *    hold exactly the app, with no two entries that land on the same file
@@ -38,6 +41,16 @@ import semver from "semver";
  *    must still hold (`isArchiveToHandOver`). electron-updater checked the
  *    SHA-512 only while downloading, and hands Squirrel.Mac the file by its
  *    path, in a cache folder the person's own programs can write to.
+ * 6. A version is accepted only once the server has answered that it holds
+ *    no withdrawal marker for it (`macReleaseFiles.withdrawnMarker`): after
+ *    the feed announced it and before any download, and again at rule 4.
+ *    The feed is written with the same credential as the files, so whoever
+ *    holds it could announce a withdrawn release's genuine archives again;
+ *    a marker sits under the bucket's lock, where that credential cannot
+ *    remove it, so a withdrawn version never downloads or installs. Only a
+ *    404 counts as "not withdrawn" (`withdrawalOf`); any other answer, or
+ *    none, leaves the version unconfirmed, and nothing remembers a "not
+ *    withdrawn" from one check to the next.
  *
  * What rule 5 cannot close: electron-updater opens the file again only when
  * Squirrel.Mac asks its local server for it, a moment after rule 5 read it,
@@ -85,7 +98,7 @@ const FeedAnnouncement = Schema.Struct({
 
 /**
  * A file the feed names, as written there, with its SHA-512 and its size
- * in bytes when the feed gives them.
+ * in bytes when the feed gives them (rule 2 refuses a file without a size).
  */
 export interface AnnouncedFile {
   readonly url: string;
@@ -154,7 +167,14 @@ export const isFeedRequest = (requestUrl: string, feedUrl: string): boolean => {
   return isFeedFile(url.href, feedUrl);
 };
 
-/** Whether to download what the feed announced. */
+/**
+ * The largest archive the app downloads, in bytes. Today's archives are
+ * about 120 MB; this leaves room for years of growth while keeping an
+ * announcement from filling the disk.
+ */
+export const maxArchiveSize = 1024 ** 3;
+
+/** Whether to download what the feed announced: rules 1 and 2. */
 export const isAcceptable = (
   announcement: Announcement,
   runningVersion: string,
@@ -162,7 +182,10 @@ export const isAcceptable = (
 ): boolean =>
   isNewerVersion(announcement.version, runningVersion) &&
   announcement.files.length > 0 &&
-  announcement.files.every((file) => isFeedFile(file.url, feedUrl));
+  announcement.files.every(
+    (file) =>
+      isFeedFile(file.url, feedUrl) && file.size !== undefined && file.size <= maxArchiveSize,
+  );
 
 /**
  * The name electron-updater gives the archive it downloads: the last part
@@ -171,23 +194,68 @@ export const isAcceptable = (
  */
 const fileNameOf = (fileUrl: string) => fileUrl.slice(fileUrl.lastIndexOf("/") + 1);
 
-/** The files `announcement` names that electron-updater would save as `fileName`. */
-const filesNamed = (announcement: Announcement, fileName: string) =>
-  announcement.files.filter((file) => fileNameOf(file.url) === fileName);
+/**
+ * The one file `announcement` names that electron-updater would save as
+ * `fileName`; `undefined` when it names none, or several (which no rule
+ * can tell apart, so every rule refuses).
+ */
+const soleFileNamed = (announcement: Announcement, fileName: string): AnnouncedFile | undefined => {
+  const [named, ...others] = announcement.files.filter((file) => fileNameOf(file.url) === fileName);
+  return others.length === 0 ? named : undefined;
+};
 
 /**
- * Whether a downloaded archive called `fileName`, of `bytes` bytes, is a
- * file the announcement names, at the size it gives that file (when it
- * gives one). The name says which file electron-updater chose.
+ * The length a response declares in its `Content-Length` header, read from
+ * Electron's response headers (any case); `undefined` when there is none,
+ * or it is not one plain byte count.
+ */
+const declaredLength = (
+  headers: Readonly<Record<string, ReadonlyArray<string>>>,
+): number | undefined => {
+  const [value, ...others] = Object.entries(headers).flatMap(([name, values]) =>
+    name.toLowerCase() === "content-length" ? values : [],
+  );
+  return value !== undefined && others.length === 0 && /^\d+$/.test(value)
+    ? Number(value)
+    : undefined;
+};
+
+/**
+ * Rule 2, while downloading what `announcement` names: whether to receive
+ * the response to a request for `requestUrl`, whose headers are `headers`.
+ * A response for a file it names must declare its length, at most the size
+ * it announces for that file. Every other response, the feed's, is
+ * received. electron-updater reports how much it received only against a
+ * declared length (`download-progress`), so without one nothing could stop
+ * a download that never ends.
+ */
+export const isArchiveResponseWithinSize = (
+  announcement: Announcement,
+  requestUrl: string,
+  headers: Readonly<Record<string, ReadonlyArray<string>>>,
+): boolean => {
+  if (!URL.canParse(requestUrl)) {
+    return false;
+  }
+  const fileName = fileNameOf(new URL(requestUrl).pathname);
+  if (!announcement.files.some((file) => fileNameOf(file.url) === fileName)) {
+    return true;
+  }
+  const announcedSize = soleFileNamed(announcement, fileName)?.size;
+  const length = declaredLength(headers);
+  return announcedSize !== undefined && length !== undefined && length <= announcedSize;
+};
+
+/**
+ * Whether a downloaded archive called `fileName`, of `size` bytes, is the
+ * one file the announcement names so, at the size it gives that file. The
+ * name says which file electron-updater chose.
  */
 export const hasAnnouncedSize = (
   announcement: Announcement,
   fileName: string,
-  bytes: number,
-): boolean => {
-  const named = filesNamed(announcement, fileName);
-  return named.length > 0 && named.every((file) => file.size === undefined || file.size === bytes);
-};
+  size: number,
+): boolean => soleFileNamed(announcement, fileName)?.size === size;
 
 /**
  * Rule 4: whether `fresh` announces the same archive `held` did for the
@@ -199,18 +267,36 @@ export const isSameArchive = (
   fresh: Announcement,
   fileName: string,
 ): boolean => {
-  const [before, ...otherBefore] = filesNamed(held, fileName);
-  const [now, ...otherNow] = filesNamed(fresh, fileName);
+  const before = soleFileNamed(held, fileName);
+  const now = soleFileNamed(fresh, fileName);
   return (
     fresh.version === held.version &&
     before !== undefined &&
     now !== undefined &&
-    otherBefore.length === 0 &&
-    otherNow.length === 0 &&
     before.sha512 !== undefined &&
     before.sha512 === now.sha512 &&
     before.size === now.size
   );
+};
+
+/** What the server says about a version's withdrawal marker (rule 6). */
+export type Withdrawal = "withdrawn" | "not-withdrawn" | "unknown";
+
+/**
+ * Rule 6: what the HTTP status of the request for a version's withdrawal
+ * marker says. The server answers 200 when the marker exists and 404 when
+ * it does not; anything else (its 503 when it cannot read the bucket, a
+ * redirect, any other status) says nothing either way.
+ */
+export const withdrawalOf = (status: number): Withdrawal => {
+  switch (status) {
+    case 200:
+      return "withdrawn";
+    case 404:
+      return "not-withdrawn";
+    default:
+      return "unknown";
+  }
 };
 
 /** The archive entry holding the app's `Info.plist`. */
@@ -334,8 +420,14 @@ export interface ArchiveContents {
 export interface ArchiveFacts {
   /** The file's name, which says which announced file electron-updater chose. */
   readonly fileName: string;
-  readonly bytes: number;
+  readonly size: number;
   readonly contents: ArchiveContents;
+}
+
+/** A downloaded archive as rule 5 judges it: rule 3's facts, and its SHA-512 measured now. */
+export interface MeasuredArchiveFacts extends ArchiveFacts {
+  /** In base64, as the feed writes it. */
+  readonly sha512: string;
 }
 
 /** The app this run is, as rule 3 compares an archive with it. */
@@ -353,7 +445,7 @@ export const isAnnouncedArchive = (
 ): boolean => {
   const chip = machOChip(archive.contents.executable);
   return (
-    hasAnnouncedSize(announcement, archive.fileName, archive.bytes) &&
+    hasAnnouncedSize(announcement, archive.fileName, archive.size) &&
     holdsOnlyTheApp(archive.contents.entries, app.appName) &&
     isAnnouncedApp(archive.contents.infoPlist, announcement.version, app.appId) &&
     app.startableChips.some((startable) => startable === chip)
@@ -362,23 +454,16 @@ export const isAnnouncedArchive = (
 
 /**
  * Rule 5: whether the archive about to be handed to Squirrel.Mac is still
- * the one confirmed: `sha512`, measured from its bytes now, is the SHA-512
+ * the one confirmed: its SHA-512, measured from its bytes now, is the one
  * the announcement gives its file, and rule 3 holds for what it holds now.
  */
 export const isArchiveToHandOver = (
   announcement: Announcement,
-  archive: ArchiveFacts,
-  sha512: string,
+  archive: MeasuredArchiveFacts,
   app: ThisApp,
-): boolean => {
-  const [announced, ...others] = filesNamed(announcement, archive.fileName);
-  return (
-    announced !== undefined &&
-    others.length === 0 &&
-    announced.sha512 === sha512 &&
-    isAnnouncedArchive(announcement, archive, app)
-  );
-};
+): boolean =>
+  soleFileNamed(announcement, archive.fileName)?.sha512 === archive.sha512 &&
+  isAnnouncedArchive(announcement, archive, app);
 
 /**
  * The chips whose app this run can start. An x64 run under Rosetta is on

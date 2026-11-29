@@ -9,7 +9,7 @@ import {
   Updater,
   UpdaterFailed,
 } from "../src/main/updates/updater.ts";
-import type { Announcement, ArchiveContents } from "../src/main/updates/updateRules.ts";
+import type { Announcement, ArchiveContents, Withdrawal } from "../src/main/updates/updateRules.ts";
 import {
   type CheckAnswer,
   UpdatePrompt,
@@ -27,13 +27,13 @@ export const machOHeaders = {
 } satisfies Record<MacChip, Uint8Array>;
 
 /** The size the feed announces for the arm64 archive of each version. */
-export const archiveBytes = 116_681_288;
+export const archiveSize = 116_681_288;
 
 /** What a genuine feed announces for `version`. */
 export const releaseOf = (version: string): Announcement => ({
   version,
   files: [
-    { url: `Zeke-${version}-arm64-mac.zip`, sha512: `arm64-${version}`, size: archiveBytes },
+    { url: `Zeke-${version}-arm64-mac.zip`, sha512: `arm64-${version}`, size: archiveSize },
     { url: `Zeke-${version}-x64-mac.zip`, sha512: `x64-${version}`, size: 124_027_174 },
   ],
 });
@@ -44,13 +44,13 @@ export const newerRelease = releaseOf("0.2.0");
 /** The arm64 archive of `version`, as electron-updater downloads it. */
 export const downloadOf = (version: string): DownloadedArchive => ({
   file: `/caches/zeke-updater/pending/Zeke-${version}-arm64-mac.zip`,
-  bytes: archiveBytes,
+  size: archiveSize,
 });
 
 /** What reading the arm64 archive of `version` through measures, as the feed announces it. */
 export const digestOf = (version: string): ArchiveDigest => ({
   sha512: `arm64-${version}`,
-  bytes: archiveBytes,
+  size: archiveSize,
 });
 
 /** The path the fake download answers. */
@@ -82,6 +82,8 @@ export interface FakeUpdater {
   /** The chips this run can start. */
   startableChips: ReadonlyArray<MacChip>;
   check: Effect.Effect<Announcement | undefined, UpdaterFailed>;
+  /** What the server says about the announced version's withdrawal marker. */
+  withdrawal: Effect.Effect<Withdrawal>;
   download: Effect.Effect<DownloadedArchive, UpdaterFailed>;
   archive: Effect.Effect<ArchiveContents, UpdaterFailed>;
   /** What reading the archive through measures, just before the hand-over. */
@@ -93,6 +95,8 @@ export interface FakeUpdater {
   /** Whether the person chooses Restart to update in the menu's message box. */
   restartFromPrompt: boolean;
   checks: number;
+  /** The versions whose withdrawal marker was asked about, in order. */
+  withdrawalsAsked: Array<string>;
   downloads: number;
   archivesRead: Array<string>;
   archivesMeasured: Array<string>;
@@ -113,6 +117,7 @@ export const makeFakeUpdater = () => {
   const fake: FakeUpdater = {
     startableChips: ["arm64"],
     check: Effect.succeed(newerRelease),
+    withdrawal: Effect.succeed("not-withdrawn"),
     download: Effect.succeed(downloadOf("0.2.0")),
     archive: Effect.succeed(archiveOf(newerRelease.version)),
     digest: Effect.succeed(digestOf(newerRelease.version)),
@@ -120,6 +125,7 @@ export const makeFakeUpdater = () => {
     install: Effect.never,
     restartFromPrompt: false,
     checks: 0,
+    withdrawalsAsked: [],
     downloads: 0,
     archivesRead: [],
     archivesMeasured: [],
@@ -142,10 +148,16 @@ export const makeFakeUpdater = () => {
           fake.checks += 1;
           return fake.check;
         }),
-        download: Effect.suspend(() => {
-          fake.downloads += 1;
-          return fake.download;
-        }),
+        withdrawal: (version) =>
+          Effect.suspend(() => {
+            fake.withdrawalsAsked.push(version);
+            return fake.withdrawal;
+          }),
+        download: () =>
+          Effect.suspend(() => {
+            fake.downloads += 1;
+            return fake.download;
+          }),
         readArchive: (file) =>
           Effect.suspend(() => {
             fake.archivesRead.push(file);

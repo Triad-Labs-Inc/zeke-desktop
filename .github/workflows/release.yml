@@ -15,7 +15,8 @@
 # notarisation ticket and the app inside each update archive, and
 # notarises the DMGs (scripts/release-verify.sh); starts the arm64 app;
 # and uploads (scripts/release-upload.sh, whose header gives the order and
-# why). A run that fails before the feed is replaced changes nothing for
+# why), marking withdrawn any version it leaps over that never went live.
+# A run that fails before the feed is replaced changes nothing for
 # installed apps. If it uploaded none of the version's files, the same tag
 # can run again; once any was uploaded, the version number is spent and
 # the next try needs a new one.

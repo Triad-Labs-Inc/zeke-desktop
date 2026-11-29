@@ -6,9 +6,10 @@
 #
 # What it does and does not do:
 #
-# - It goes back only to a version that was live and was never withdrawn
-#   or skipped over by a withdrawal: before it replaces the feed, it marks
-#   the withdrawn version and every version it skips over, permanently.
+# - It goes back only to a version that was live and has no withdrawal
+#   marker: before it replaces the feed, it marks the withdrawn version
+#   and every version it skips over, permanently, and installed apps
+#   refuse a marked version whatever a feed announces.
 # - Apps on a version older than the withdrawn one stop being offered it,
 #   and the download page offers the earlier version again.
 # - Apps that already installed the withdrawn version stay on it: an app

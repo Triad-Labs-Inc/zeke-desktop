@@ -1293,8 +1293,12 @@ The traps:
   that address for those names; an app that asks elsewhere never updates
   again and must be reinstalled by hand.
 - An update is accepted only by the rules at the top of
-  `src/main/updates/updateRules.ts` (strictly newer plain `X.Y.Z`, files
-  and requests only under the feed address, an archive of the announced
+  `src/main/updates/updateRules.ts` (strictly newer plain `X.Y.Z` that
+  the server says was never withdrawn, asked before every download and
+  again at Restart, files
+  and requests only under the feed address, every file of a stated size
+  of at most `maxArchiveSize` and its download stopped beyond it, an
+  archive of the announced
   size holding exactly Zeke of the announced version and bundle id with no
   two entries that collide on a case-insensitive disk and a main
   executable for a chip this Mac can start, the same archive still
@@ -1321,8 +1325,11 @@ The traps:
   too) is spent. Keep the upload order in the header of
   `scripts/release-upload.sh`: it is what keeps a run that stops halfway
   offering the previous version, a re-run of an old run from moving the
-  feed back, and a withdrawal from offering a release that never went
-  live.
+  feed back, a withdrawal from offering a release that never went live,
+  and a version whose run stopped halfway marked withdrawn once a later
+  release is out. Installed apps obey the withdrawal markers, not the
+  feed, since the feed is written with the same token as the files
+  (`macReleaseFiles.withdrawnMarker`).
 - The Release workflow runs only on a `v*` tag, and its secrets live only
   in the GitHub `release` environment, each in the `env` of the one step
   that uses it; never hoist one to the job.
