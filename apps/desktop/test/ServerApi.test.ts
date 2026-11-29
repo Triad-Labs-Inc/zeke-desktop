@@ -1548,6 +1548,8 @@ describe("ServerApi live calls", () => {
         const parent = messageRoutes.messagesOf(design.id)[0];
         if (parent === undefined) throw new Error("No parent");
         messageRoutes.reply(parent, grace, "A reply");
+        // Ada follows the thread (only a follower's position is kept).
+        messageRoutes.setSeen(parent.id, ada.id, 0);
         const [moved, gone] = yield* withFetch(server.fetch, (api) =>
           Effect.all([
             api.markThreadRead(token, id, design.id, parent.id, 50),

@@ -21,6 +21,14 @@ const buttonVariants = cva(
         // cannot, no background and a pale icon, at full opacity (also
         // while pending, which is disabled too) so that colour is the one
         // shown.
+        // A row that is a button, such as the line under a message with
+        // replies: its border is always there, transparent until hover or
+        // keyboard focus show it on the surface colour, so it never
+        // changes size.
+        row: [
+          "border border-transparent text-left whitespace-normal",
+          "hover:border-border hover:bg-background focus-visible:border-border focus-visible:bg-background",
+        ],
         send: [
           "bg-primary text-primary-foreground hover:bg-primary/90",
           "data-disabled:bg-transparent data-disabled:text-border-strong data-disabled:opacity-100 data-pending:opacity-100",
@@ -31,6 +39,8 @@ const buttonVariants = cva(
         icon: "size-8",
         // An icon button in a 28-pixel row, such as the message box's.
         "icon-row": "h-7 w-8",
+        // A `row` with 4 pixels inside its border.
+        row: "rounded-md p-1",
       },
     },
     defaultVariants: {

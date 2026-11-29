@@ -75,8 +75,10 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  *
  * Threads' recent repliers and each person's seen position in a thread,
  * as the real server keeps them (`threadReads.ts` in `@zeke/db`): a reply
- * moves its author's position to it, `POST …/messages/<id>/thread-read`
- * moves the person's forward, never past the last reply, and every summary
+ * moves its author's position to it and gives the people it names a
+ * position at 0, `POST …/messages/<id>/thread-read` moves the position of
+ * someone who follows the thread forward, never past the last reply (and
+ * writes nothing for anyone else), and every summary
  * says whether its reader follows the thread (wrote its parent, or has a
  * position) and what they have seen (`seenPositions`).
  */
@@ -325,6 +327,19 @@ export const installMessageRoutes = (
     if (parent !== null && author !== null) {
       // The author has seen their own reply.
       setSeen(parent.id, author.id, sequence);
+      // Someone it names by name, in the channel, follows the thread, with
+      // the reply new to them.
+      for (const person of [ada, grace]) {
+        const key = readKey(parent.id, person.id);
+        if (
+          person.id !== author.id &&
+          text.includes(personToken(person.id)) &&
+          channel.members.has(person.id) &&
+          !seenPositions.has(key)
+        ) {
+          seenPositions.set(key, 0);
+        }
+      }
     }
     return message;
   };
@@ -590,11 +605,14 @@ export const installMessageRoutes = (
     if (parent === undefined) {
       return json(404, { _tag: "MessageNotFound", message: "No such message." });
     }
-    setSeen(
-      parent.id,
-      user.id,
-      Math.min(request.value.sequence, repliesOf(parent).at(-1)?.sequence ?? 0),
-    );
+    // Only someone who follows the thread has a seen position.
+    if (parent.author?.id === user.id || seenPositions.has(readKey(parent.id, user.id))) {
+      setSeen(
+        parent.id,
+        user.id,
+        Math.min(request.value.sequence, repliesOf(parent).at(-1)?.sequence ?? 0),
+      );
+    }
     return json(200, {
       _tag: "ThreadReadPosition",
       channelId: channel.id,

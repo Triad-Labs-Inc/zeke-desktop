@@ -172,9 +172,11 @@ export class Messages extends Context.Service<
     /**
      * Moves the person's seen position in the thread of `parentMessageId`
      * forward to `sequence`, never past the thread's last reply sequence,
-     * and answers the position stored, with the parent's id as stored.
-     * Whoever can read the channel may. 404 {@link messageNotFound} when
-     * the parent is not a message of this channel that can have a thread.
+     * and answers the position stored, with the parent's id as stored, for
+     * someone who follows the thread; for anyone else nothing is written
+     * (`following: false`). Whoever can read the channel may ask. 404
+     * {@link messageNotFound} when the parent is not a message of this
+     * channel that can have a thread.
      */
     readonly markThreadRead: (
       access: ChannelAccess,

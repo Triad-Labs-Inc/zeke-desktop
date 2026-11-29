@@ -195,9 +195,10 @@ const checkConversationPerson = (
  * parent, not counted when read, so a page of the main list needs no
  * aggregate per parent, and its `last_reply_sequence` gives clients an
  * order to compare two summaries by. The same statement keeps the
- * summary's recent repliers and moves the sender's seen position in the
- * thread to their reply (`thread_reads`), so a reply costs no statement
- * more than it did; a main-list message runs none of it.
+ * summary's recent repliers, moves the sender's seen position in the
+ * thread to their reply, and makes the people the reply names by name
+ * follow the thread (`thread_reads`), so a reply costs no statement more
+ * than it did; a main-list message runs none of it.
  *
  * The sequence is the channel's largest one plus 1, read and written while
  * this transaction holds the channel row's lock. Every send to the channel
@@ -314,7 +315,8 @@ export const sendMessage = (
           return yield* Effect.die(new Error("Saving a message returned no row."));
         }
         if (parentMessageId !== null) {
-          yield* countReply(tx, access, inserted.id);
+          // The people it names by name follow the thread from now on.
+          yield* countReply(tx, access, inserted.id, mentions?.userIds ?? []);
         }
         const mentionRows =
           mentions === null

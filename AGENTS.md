@@ -707,14 +707,18 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   `last_reply_*`) is stored and written in the reply's transaction under
   the channel lock (`countReply`); never update it outside that lock.
   Every reply read carries its parent's summary through one join. The
-  recent repliers and the replier's own `thread_reads` row are kept in
-  that same statement (`countReply`): never write either elsewhere on a
-  send.
+  recent repliers, the replier's own `thread_reads` row and a row for
+  each person the reply names by name are kept in that same statement
+  (`countReply`): never write any of them elsewhere on a send.
 - What each person has seen of a thread is `thread_reads`
   (`threadReads.ts` says the rules), read with every summary in the
   page's one statement by primary keys (`selectMessages`), never per
-  message. `markThreadRead` moves a row forward only, never past the
-  last reply, for whoever can read the channel. A migration that changes
+  message, and a thread page reads its parent's once for the page. A
+  person follows a thread they started, replied in, or were named in (by
+  name, never `@channel` or `@here`), as Slack does; opening one follows
+  nothing: `markThreadRead` moves a follower's row forward only, never
+  past the last reply, and writes nothing for anyone else (`following:
+false`, and no `ThreadRead`). A migration that changes
   either must keep the backfill's promise: nothing shows "New" because
   of a deploy.
 - A parent that is not a message of this channel (another channel's,
@@ -1261,14 +1265,21 @@ explained in the file named:
   (`Unread.watched`, followed through `Unread.followWatched`, so
   `Messages` depends on `Unread` and never the other way); the rules are
   at the top of `threadSeen.ts`, settled in every change of the state
-  (`settleThreadSeen`), and only once the thread's replies are loaded. A
+  (`settleThreadSeen`), only for a thread the person follows, and only
+  once the thread's replies are loaded and not `stale`. A
   mark shows at once as an overlay (`threadMarks`), so a failed post
   undoes itself; it waits for the next trigger (a newer reply, focus or
   the page shown again, another thread opened), never a loop. The mark's
   answer and a `ThreadRead` from another computer also move the cached
   parent (`Cache.saveThreadSeen`), on screen or not: a channel opened
   from its cached run asks only for what came after it, so a stale seen
-  position there would bring "New" back.
+  position there would bring "New" back. A `ThreadRead` lost while the
+  app slept heals through a read: after each live open and passed check,
+  the channel on screen reads its newest page again
+  (`catchUpWorkspace`), one request, which heals the threads of that
+  page (and the open thread's parent when it is among them). A channel
+  not on screen heals at the first open or passed check while it is on
+  screen.
 - From send until saved, the main process owns a message's text and
   makes its `clientMessageId`; the window never gives one. Try again,
   `retryUnsentMessage`, is the only way to send a message that was not
@@ -2094,8 +2105,12 @@ with the fake server and fake room, and the reply line in jsdom. The
 line's look on hover and keyboard focus (the border, the chevron, no
 change of height), the avatars' overlap and ring in both themes and on
 the band of an open thread, marking a thread seen when the window gets
-focus, and the "New" clearing on a second computer are for a
-maintainer to confirm in a real Electron window with two accounts.
+focus, and the "New" clearing on a second computer were seen in a real
+Electron window with two accounts on 2026-11-30. Not seen there yet:
+following a thread by being named in a reply, opening a thread one does
+not follow (no mark), the reply line as the `row` variant of `Button`,
+and a seen position changed while the app slept healing at the next
+live open (the newest page read again).
 
 `Messages` has run only with a fake server and fakes for Electron: the
 messages against a real server in a real Electron window, and links

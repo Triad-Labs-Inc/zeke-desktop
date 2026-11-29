@@ -157,7 +157,7 @@ describe("marking a thread seen", () => {
   );
 
   it.live(
-    "lets someone who only views a public channel mark its threads",
+    "writes and tells nothing for someone who does not follow the thread, a viewer of a public channel too",
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
@@ -171,12 +171,16 @@ describe("marking a thread seen", () => {
           );
           const parent = yield* send(team, team.ada, news.id, "parent");
           yield* send(team, team.ada, news.id, "reply", parent.message.id);
+          takeTold(team);
           const answer = yield* expectJson(
             yield* markSeen(team, team.linus, news.id, parent.message.id, { sequence: 2 }),
             200,
             ThreadReadPosition,
           );
-          assert.strictEqual(answer.lastSeenSequence, 2);
+          assert.strictEqual(answer.lastSeenSequence, 0);
+          assert.deepStrictEqual(takeTold(team), []);
+          const linusNow = yield* summaryOf(team, team.linus, news.id, parent.message.id);
+          assert.deepStrictEqual([linusNow?.following, linusNow?.lastSeenSequence], [false, 0]);
         }),
       ),
     timeout,

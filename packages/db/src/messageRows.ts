@@ -497,6 +497,13 @@ export const selectMessages = (
   access: ChannelAccess,
   filter: SQL | undefined,
   bound?: PageBound,
+  /**
+   * For a thread's page, whose rows all have this one parent: its
+   * repliers and the reader's seen position are read once for the page
+   * (subqueries that do not depend on the row, which Postgres runs once),
+   * not once per reply.
+   */
+  threadParentId?: string,
 ) => {
   const rows = db
     .select(ownColumns)
@@ -532,12 +539,28 @@ export const selectMessages = (
       >`case when ${page.replyCount} > 0 then ${seenSequenceOf(page.id, access.userId)} end`.mapWith(
         Number,
       ),
-      parentRecentRepliers: sql<unknown>`case when ${parents.replyCount} > 0 then ${recentRepliersOf(parents.recentReplierIds)} end`,
-      parentSeenSequence: sql<
-        number | null
-      >`case when ${parents.replyCount} > 0 then ${seenSequenceOf(parents.id, access.userId)} end`.mapWith(
-        Number,
-      ),
+      ...(threadParentId === undefined
+        ? {
+            parentRecentRepliers: sql<unknown>`case when ${parents.replyCount} > 0 then ${recentRepliersOf(parents.recentReplierIds)} end`,
+            parentSeenSequence: sql<
+              number | null
+            >`case when ${parents.replyCount} > 0 then ${seenSequenceOf(parents.id, access.userId)} end`.mapWith(
+              Number,
+            ),
+          }
+        : {
+            parentRecentRepliers: sql<unknown>`(
+              select case when thread_parent.reply_count > 0
+                then ${recentRepliersOf(sql`thread_parent.recent_replier_ids`)} end
+              from ${messages} as thread_parent
+              where thread_parent.id = ${threadParentId}::uuid
+                and thread_parent.channel_id = ${access.channelId}::uuid
+            )`,
+            parentSeenSequence: sql<number | null>`${seenSequenceOf(
+              sql`${threadParentId}::uuid`,
+              access.userId,
+            )}`.mapWith(Number),
+          }),
       mentionPeople: sql<unknown>`case when ${page.mentions} is null then null else (
         select coalesce(
           json_agg(json_build_object('userId', mentioned.id, 'name', mentioned.name)
@@ -625,8 +648,21 @@ export type PageOrder = "ascending" | "descending";
 export const pageQuery = (
   db: EffectPgDatabase | Transaction,
   access: ChannelAccess,
-  input: { readonly filter: SQL | undefined; readonly order: PageOrder; readonly limit: number },
-) => selectMessages(db, access, input.filter, { order: input.order, limit: input.limit + 1 });
+  input: {
+    readonly filter: SQL | undefined;
+    readonly order: PageOrder;
+    readonly limit: number;
+    /** For a thread's page: its parent (see {@link selectMessages}). */
+    readonly threadParentId?: string;
+  },
+) =>
+  selectMessages(
+    db,
+    access,
+    input.filter,
+    { order: input.order, limit: input.limit + 1 },
+    input.threadParentId,
+  );
 
 /**
  * The page {@link pageQuery} reads: at most `limit` messages in ascending
@@ -642,6 +678,7 @@ export const readPage = (
     readonly order: PageOrder;
     readonly limit: number;
     readonly latestSequence: number;
+    readonly threadParentId?: string;
   },
 ) =>
   Effect.gen(function* () {

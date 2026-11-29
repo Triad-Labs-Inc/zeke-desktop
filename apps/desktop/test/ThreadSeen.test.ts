@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { MessagesViewEncoded } from "@zeke/shared";
+import { personToken } from "@zeke/shared/mentionTokens";
 import { Effect, Random } from "effect";
+import { TestClock } from "effect/testing";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
 import { afterEach } from "vitest";
 import { Cache } from "../src/main/cache/Cache.ts";
@@ -465,5 +467,109 @@ describe("A thread's New", () => {
         }),
       );
     }),
+  );
+
+  it.effect("heals a seen position changed elsewhere while asleep, at the next live open", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, messageRoutes, room, engine } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          graceReplies(setup, question, "An answer");
+          yield* waitForMessages((current) => lineOf(current, question)?.hasNew === true);
+          // Seen on the laptop while this app slept: its notice never came.
+          messageRoutes.setSeen(question.id, ada.id, 3);
+          room.openSockets(engine)[0]?.close(1001);
+          yield* settleALot;
+          yield* TestClock.adjust(1_000);
+          const healed = yield* waitForMessages(
+            (current) => lineOf(current, question)?.hasNew === false,
+          );
+          assert.strictEqual(lineOf(healed, question)?.lastSeenSequence, 3);
+          assert.deepStrictEqual(threadMarksPosted(world), []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("drops a newer mark shown while an older one failed: it never reached the server", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, engine, general } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          graceReplies(setup, question, "An answer");
+          yield* waitForMessages((current) => lineOf(current, question)?.hasNew === true);
+          const held = holdRequests(
+            world,
+            `/api/workspaces/${engine}/channels/${general.id}/messages/${question.id}/thread-read`,
+            { count: 1 },
+          );
+          yield* openThread(setup, question);
+          yield* waitForMessages((current) => current.channel?.thread?.status === "loaded");
+          yield* lookAtTheChannel;
+          // Mark 1 (up to reply 3) is out.
+          yield* waitUntil("the first mark held", () => held.held() === 1);
+          // A reply arrives while Ada looks: mark 2 (up to reply 4) is shown
+          // and waits for the first post.
+          graceReplies(setup, question, "And another");
+          yield* waitForMessages(
+            (current) =>
+              lineOf(current, question)?.replyCount === 2 &&
+              lineOf(current, question)?.hasNew === false,
+          );
+          held.release("fail");
+          // Both undone: the line shows New again, as the server still says.
+          yield* waitForMessages((current) => lineOf(current, question)?.hasNew === true);
+          yield* settleALot;
+          assert.isTrue(lineOf(yield* (yield* Messages).view, question)?.hasNew);
+          // Mark 2 was never posted (the held request failed on the way).
+          assert.deepStrictEqual(threadMarksPosted(world), []);
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "opening a thread Ada does not follow marks nothing; a reply naming her follows it",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, general } = setup;
+        const hello = messageRoutes.messagesOf(general.id)[0];
+        if (hello === undefined) throw new Error("No message");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            graceReplies(setup, hello, "Talking to myself");
+            const notFollowed = yield* waitForMessages(
+              (current) => lineOf(current, hello)?.replyCount === 1,
+            );
+            assert.deepInclude(lineOf(notFollowed, hello), { following: false, hasNew: false });
+            yield* lookAtTheChannel;
+            yield* openThread(setup, hello);
+            yield* waitForMessages((current) => current.channel?.thread?.status === "loaded");
+            yield* settleALot;
+            assert.deepStrictEqual(threadMarksPosted(world), []);
+            yield* (yield* Messages).closeThread(ada.id, setup.engine, general.id);
+
+            // Grace names Ada in a reply: Ada follows the thread, and it is new.
+            graceReplies(setup, hello, `${personToken(ada.id)}, what do you think?`);
+            const named = yield* waitForMessages(
+              (current) => lineOf(current, hello)?.replyCount === 2,
+            );
+            assert.deepInclude(lineOf(named, hello), {
+              following: true,
+              lastSeenSequence: 0,
+              hasNew: true,
+            });
+          }),
+        );
+      }),
   );
 });

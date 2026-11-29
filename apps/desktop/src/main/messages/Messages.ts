@@ -57,6 +57,7 @@ import {
   type StartedMessagesLoad,
   startCatchUp,
   startCheckForNewer,
+  startNewestLoad,
   startOlderLoad,
   withoutUnreachableReveal,
 } from "./messageLists.ts";
@@ -349,8 +350,10 @@ const makeMessages = Effect.gen(function* () {
             yield* checkAccountsLater;
           }
         }
-        // Undone, and not posted again for this last reply until the next
-        // trigger; a newer mark of the same thread waits for it too.
+        // Undone, and not posted again until the next trigger. A newer mark
+        // of the same thread that waited for this post is dropped, and its
+        // shown mark with it (`withThreadMarkFailed`): it never reached the
+        // server either.
         pendingThreadPosts.delete(markKey);
         yield* updateState((current) => withThreadMarkFailed(current, mark));
         return;
@@ -581,6 +584,18 @@ const makeMessages = Effect.gen(function* () {
         // A channel the person only views is not in the answer.
         yield* checkForNewer;
         return answer.success;
+      }
+      // What a seen position changed on another computer did to the
+      // threads shown can be learnt only from a read: its `ThreadRead`
+      // notice may have been lost while this app slept, and the sequences
+      // above say nothing of threads. So the newest page is read again,
+      // quietly; every summary it carries brings the person's seen state,
+      // which only moves forward (`mergeSummaries`), to the main list, the
+      // open thread's parent and the cached run. Then the catch-up, as
+      // after any newest page (`loadNewest`).
+      const newest = yield* modifyState(startNewestLoad);
+      if (newest !== undefined) {
+        yield* loadNewest(newest);
       }
       yield* catchUp;
       const confirmed = yield* Ref.modify(state, (current) => {

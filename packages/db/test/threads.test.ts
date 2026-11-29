@@ -615,6 +615,7 @@ describe("the channel's pages", () => {
                       }),
                       order: "descending",
                       limit: 50,
+                      threadParentId: parent.message.id,
                     }),
                   ),
                 });
@@ -630,6 +631,11 @@ describe("the channel's pages", () => {
             // Not the channel's index with a filter, which walks past every
             // row the page leaves out.
             assert.notInclude(plan, `"Index Name":"messages_channel_id_sequence_key"`, name);
+            if (name.startsWith("thread")) {
+              // The parent's repliers and the reader's seen position are
+              // read once for the page (an init plan), not once per reply.
+              assert.include(plan, `"Subplan Name":"InitPlan`, name);
+            }
           }
           // The pages read what they should.
           const page = yield* team.mainList(team.member, team.generalId, undefined, 50);

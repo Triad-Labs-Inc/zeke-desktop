@@ -19,7 +19,7 @@ import {
   selectMessages,
   toChannelMessage,
 } from "./messageRows.ts";
-import { type MessageKind, messages, threadReads } from "./schema.ts";
+import { channelMembers, type MessageKind, messages, threadReads } from "./schema.ts";
 import { uuidShape } from "./workspaces.ts";
 
 /**
@@ -100,23 +100,37 @@ export const findReplyParent = (tx: Transaction, access: ChannelAccess, parentMe
   });
 
 /**
- * Counts the reply `replyId`, just inserted, on its parent, and moves its
- * author's seen position in the thread to it, in one statement: one more
- * reply, the reply's own time and sequence as the last, and its author at
- * the front of the recent repliers (moved there if already in the list,
- * which keeps at most `maxRecentRepliers` different people, newest first);
- * then the author's `thread_reads` row set to the reply's sequence, or
- * moved forward to it, so their own reply is never new to them.
+ * Counts the reply `replyId`, just inserted, on its parent, and keeps who
+ * follows the thread, in one statement:
+ *
+ * - one more reply, the reply's own time and sequence as the last, and
+ *   its author at the front of the recent repliers (moved there if
+ *   already in the list, which keeps at most `maxRecentRepliers`
+ *   different people, newest first);
+ * - the author's `thread_reads` row set to the reply's sequence, or moved
+ *   forward to it, so their own reply is never new to them;
+ * - with `namedUserIds` (the people the reply mentions by name, as the
+ *   send resolved them, at most `maxMentionedPeople`), a row at 0 for
+ *   each of them who is in the channel and has none yet, so they follow
+ *   the thread and it shows "New" for them: nothing they have seen covers
+ *   the reply that named them. `@channel` and `@here` make nobody follow.
  *
  * Call it only in the reply's transaction, after it locked the channel:
  * every send to the channel takes that lock, so replies to one parent take
  * turns and the count and the list are exact. The time is copied in
  * Postgres, not through JavaScript, whose dates would cut its
- * microseconds. The update is a data-modifying `with` part, so the insert
- * reads exactly the parent it counted, and the statement answers a row
- * only when the parent was counted.
+ * microseconds. The update is a data-modifying `with` part, so the inserts
+ * read exactly the parent it counted, and the statement answers a row only
+ * when the parent was counted. The named people's insert is a part of its
+ * own, written only when someone is named, and never touches the author's
+ * row, which the last part writes: one statement may not change a row twice.
  */
-export const countReply = (tx: Transaction, access: ChannelAccess, replyId: string) =>
+export const countReply = (
+  tx: Transaction,
+  access: ChannelAccess,
+  replyId: string,
+  namedUserIds: ReadonlyArray<string>,
+) =>
   tx
     .execute<{ readonly parent_message_id: string }>(
       sql`with counted as (
@@ -136,7 +150,7 @@ export const countReply = (tx: Transaction, access: ChannelAccess, replyId: stri
           and parent.channel_id = reply.channel_id
         returning parent.workspace_id, parent.channel_id, parent.id,
           reply.author_user_id, reply.sequence
-      )
+      )${namedUserIds.length === 0 ? sql`` : namedFollowers(namedUserIds)}
       insert into ${threadReads}
         (workspace_id, channel_id, parent_message_id, user_id, last_seen_sequence)
       select workspace_id, channel_id, id, author_user_id, sequence from counted
@@ -155,6 +169,27 @@ export const countReply = (tx: Transaction, access: ChannelAccess, replyId: stri
           : Effect.die(new Error("A reply's parent was not counted.")),
       ),
     );
+
+/**
+ * The part of {@link countReply} that makes the people a reply names
+ * follow its thread: those of `namedUserIds` in the channel
+ * (`channel_members` by its primary key), but the author, with no row yet.
+ */
+const namedFollowers = (namedUserIds: ReadonlyArray<string>) => sql`, named as (
+        insert into ${threadReads}
+          (workspace_id, channel_id, parent_message_id, user_id, last_seen_sequence)
+        select counted.workspace_id, counted.channel_id, counted.id, member.user_id, 0
+        from counted
+        join ${channelMembers} as member
+          on member.workspace_id = counted.workspace_id
+          and member.channel_id = counted.channel_id
+        where member.user_id in (${sql.join(
+          namedUserIds.map((userId) => sql`${userId}`),
+          sql`, `,
+        )})
+          and member.user_id <> counted.author_user_id
+        on conflict (parent_message_id, user_id) do nothing
+      )`;
 
 /**
  * The rows of a thread's page: the replies to `parentMessageId` at or
@@ -220,6 +255,7 @@ export const listThreadReplies = (
       order: "descending",
       limit: input.limit,
       latestSequence,
+      threadParentId: parentRow.id,
     });
     return {
       parent: yield* toChannelMessage(drizzle, access, parentRow),

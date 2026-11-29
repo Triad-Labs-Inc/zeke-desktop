@@ -518,9 +518,10 @@ const threadLineHeight = 32;
  * screen. A button that opens the thread; nothing when there is nothing
  * to say. Narrow, it wraps between parts.
  *
- * On hover or keyboard focus (CSS on the button's own named group, as the
- * rest of the row does it, so the row stays plain values for `memo`) it
- * becomes a bordered row on the surface colour, "Last reply …" gives way
+ * It is the `row` variant of our `Button`, which owns its border, hover
+ * and focus. On hover or keyboard focus (CSS on the button's own named
+ * group, as the rest of the row does it, so the row stays plain values
+ * for `memo`) it becomes a bordered row on the surface colour, "Last reply …" gives way
  * to "View thread", and a chevron shows at its right. The border and the
  * padding are always there, the border transparent until then, both texts
  * are always drawn (one hidden) and every part is 20 pixels high, so the
@@ -558,11 +559,12 @@ function ThreadLine({
     // button's 1px border and 4px padding, so the avatars line up with the
     // message's text.
     <div className="-ml-1.25 pt-0.5">
-      <button
-        type="button"
+      <Button
+        variant="row"
+        size="row"
         aria-label={threadLineName(words)}
-        onClick={() => void onOpenThread(parentMessageId)}
-        className="group/line flex w-full max-w-[480px] cursor-pointer flex-wrap items-center gap-x-2 rounded-md border border-transparent p-1 text-left outline-none hover:border-border hover:bg-background focus-visible:border-border focus-visible:bg-background focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        onClick={() => onOpenThread(parentMessageId)}
+        className="group/line flex w-full max-w-[480px] flex-wrap justify-start gap-x-2 gap-y-0"
       >
         {repliers.length === 0 ? null : (
           <AvatarGroup
@@ -612,7 +614,7 @@ function ThreadLine({
           aria-hidden="true"
           className="ml-auto size-4 shrink-0 text-muted-foreground opacity-0 group-hover/line:opacity-100 group-focus-visible/line:opacity-100"
         />
-      </button>
+      </Button>
     </div>
   );
 }

@@ -10,9 +10,11 @@ import { summarySeenTo, withThreadSeen } from "./messageViews.ts";
  * - The open thread is marked seen while the person looks at its channel
  *   (`Unread.watched`: on screen, its page shown, an app window focused,
  *   the very facts that mark the channel read), once its newest replies
- *   are loaded in the panel (never from the parent alone, which would
- *   clear "New" for replies they never saw), and its summary says a reply
- *   they have not seen, or they do not follow it yet. What is posted is
+ *   are loaded in the panel and not waiting to be asked again (`stale`;
+ *   never from the parent alone, which would clear "New" for replies they
+ *   never saw), and only a thread they follow (started, replied in, or
+ *   named in one of its replies: opening one follows nothing) whose
+ *   summary says a reply they have not seen. What is posted is
  *   the thread's last reply sequence. Replies that arrive while they look
  *   are seen at once; with the window unfocused they wait for focus,
  *   which changes `watched`. Nothing is marked without a `signed-in`
@@ -21,7 +23,8 @@ import { summarySeenTo, withThreadSeen } from "./messageViews.ts";
  *   window gets, {@link withThreadMarksShown}), so "New" goes away before
  *   the server answers. The answer moves the seen position in the state
  *   ({@link withThreadSeenOnScreen}) and takes the mark away; a failure
- *   only takes it away, so the summary shows what it said before.
+ *   takes away every mark of the thread, so the summary shows what it
+ *   said before.
  * - A failed mark, and one whose answer stops short of what it asked (the
  *   server knows an older last reply), is not posted again for the same
  *   last reply until the next trigger: a newer reply, `watched` changing
@@ -74,6 +77,7 @@ const threadToMark = (
     channel.target.token === undefined ||
     thread === undefined ||
     thread.status !== "loaded" ||
+    thread.stale ||
     thread.parent === undefined ||
     watched === undefined ||
     !isSameChannel(channel.target, watched)
@@ -85,7 +89,9 @@ const threadToMark = (
   if (summary === null) {
     return undefined;
   }
-  if (summary.following && summary.lastSeenSequence >= summary.lastReplySequence) {
+  // Only a thread the person follows has a seen position: opening one
+  // follows nothing (the server agrees, and writes nothing).
+  if (!summary.following || summary.lastSeenSequence >= summary.lastReplySequence) {
     return undefined;
   }
   const markKey = threadMarkKey(key, thread.parentMessageId);
@@ -136,9 +142,22 @@ export const withThreadMarkAnswered = (
   return lastSeenSequence < mark.sequence ? withBlocked(seen, mark) : seen;
 };
 
-/** `mark` could not be posted: taken away, so the summary shows what it said, and blocked. */
-export const withThreadMarkFailed = (state: MessagesState, mark: ThreadMark): MessagesState =>
-  withBlocked(withoutThreadMark(state, mark), mark);
+/**
+ * `mark` could not be posted: every mark of its thread is taken away, a
+ * larger one shown since too (`Messages` drops the post that waited for
+ * it), so nothing shows seen that the server does not hold, and the thread
+ * is blocked at the larger of the two.
+ */
+export const withThreadMarkFailed = (state: MessagesState, mark: ThreadMark): MessagesState => {
+  const markKey = threadMarkKey(mark.key, mark.parentMessageId);
+  const shown = state.threadMarks.get(markKey);
+  const threadMarks = new Map(state.threadMarks);
+  threadMarks.delete(markKey);
+  return withBlocked(
+    { ...state, threadMarks },
+    { ...mark, sequence: Math.max(mark.sequence, shown?.sequence ?? 0) },
+  );
+};
 
 /** The state with `mark`'s thread blocked at its last reply (see the top of this file). */
 const withBlocked = (state: MessagesState, mark: ThreadMark): MessagesState => ({

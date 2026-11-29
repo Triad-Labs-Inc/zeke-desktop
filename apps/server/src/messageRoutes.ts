@@ -56,11 +56,13 @@ import { tellChannelRead, tellMessageSent, tellThreadRead } from "./tellRooms.ts
  *   `{ "sequence": <a whole number of 0 or more> }`: moves the person's
  *   seen position in that message's thread forward to it, never past the
  *   thread's last reply sequence, and answers `ThreadReadPosition` with
- *   the position stored. Whoever can read the channel may, someone who
- *   only views a public channel too: opening a thread is a read, and the
- *   row says only what they saw. The message id is checked as for
- *   `replies`, after the body: the one 404 `MessageNotFound`. The
- *   person's own connections then hear `ThreadRead`.
+ *   the position stored. Only someone who follows the thread (wrote its
+ *   parent, replied in it, was named in a reply) has one: for anyone
+ *   else nothing is written and the answer says 0, since opening a
+ *   thread follows nothing. Whoever can read the channel may ask. The
+ *   message id is checked as for `replies`, after the body: the one 404
+ *   `MessageNotFound`. After a write, the person's own connections hear
+ *   `ThreadRead`.
  * - `POST read` with `{ "sequence": <a whole number of 0 or more> }`:
  *   moves the person's read position in the channel forward to it, never
  *   past the channel's latest sequence, and answers `ChannelReadPosition`
@@ -340,8 +342,11 @@ const markThreadRead = (rawWorkspaceId: string, rawChannelId: string, rawMessage
       sequence: body.sequence,
     });
     // The room and the answer name the parent's id as stored, never as the
-    // path wrote it (a uuid in capitals names the same message).
-    yield* tellThreadRead(access, seen);
+    // path wrote it (a uuid in capitals names the same message). Nothing
+    // was written for someone who does not follow the thread: nothing to tell.
+    if (seen.following) {
+      yield* tellThreadRead(access, seen);
+    }
     return yield* encodeThreadReadPosition(
       {
         _tag: "ThreadReadPosition",

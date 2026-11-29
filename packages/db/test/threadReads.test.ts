@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { assert, describe, it } from "@effect/vitest";
+import { channelToken, personToken } from "@zeke/shared/mentionTokens";
 import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { drizzleOf } from "../src/Database.ts";
@@ -213,7 +214,7 @@ describe("what a reader has seen of a thread", () => {
   );
 
   it.live(
-    "a mark moves forward only, never past the last reply, and makes the person follow",
+    "a mark moves forward only, never past the last reply, and follows nothing by itself",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -224,18 +225,75 @@ describe("what a reader has seen of a thread", () => {
           yield* team.send(team.owner, team.generalId, "in the channel");
           yield* team.send(team.ada, team.generalId, "two", id);
 
-          assert.strictEqual(yield* team.mark(team.grace, team.generalId, id, 2), 2);
-          const summary = yield* team.summaryFor(team.grace, team.generalId, id);
+          // The parent's author, who has no row yet, gets one.
+          assert.strictEqual(yield* team.mark(team.owner, team.generalId, id, 2), 2);
+          const summary = yield* team.summaryFor(team.owner, team.generalId, id);
           assert.deepStrictEqual([summary?.following, summary?.lastSeenSequence], [true, 2]);
           // An older mark changes nothing.
-          assert.strictEqual(yield* team.mark(team.grace, team.generalId, id, 1), 2);
+          assert.strictEqual(yield* team.mark(team.owner, team.generalId, id, 1), 2);
           // A mark past the last reply is cut down to it.
-          assert.strictEqual(yield* team.mark(team.grace, team.generalId, id, 99), 4);
-          // The owner, who has no row yet, gets one.
-          assert.strictEqual(yield* team.mark(team.owner, team.generalId, id, 4), 4);
-          // A thread with no reply yet: a row at 0.
+          assert.strictEqual(yield* team.mark(team.owner, team.generalId, id, 99), 4);
+          // Opening a thread one does not follow writes nothing.
+          assert.strictEqual(yield* team.mark(team.grace, team.generalId, id, 4), 0);
+          const grace = yield* team.summaryFor(team.grace, team.generalId, id);
+          assert.deepStrictEqual([grace?.following, grace?.lastSeenSequence], [false, 0]);
+          // A thread with no reply yet: the author's row at 0.
           const quiet = yield* team.send(team.owner, team.generalId, "quiet");
-          assert.strictEqual(yield* team.mark(team.ada, team.generalId, quiet.message.id, 7), 0);
+          assert.strictEqual(yield* team.mark(team.owner, team.generalId, quiet.message.id, 7), 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a reply that names someone makes them follow, with the thread new to them; @channel does not",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const parent = yield* team.send(team.owner, team.generalId, "parent");
+          const id = parent.message.id;
+          yield* team.send(team.linus, team.generalId, "an early reply", id);
+          const named = yield* team.send(
+            team.ada,
+            team.generalId,
+            `${personToken(team.grace)} and ${personToken(team.linus)}, look ${channelToken}`,
+            id,
+          );
+          const graceNow = yield* team.summaryFor(team.grace, team.generalId, id);
+          // Grace follows, and has seen nothing: the reply naming her is new.
+          assert.deepStrictEqual(
+            [graceNow?.following, graceNow?.lastSeenSequence, graceNow?.lastReplySequence],
+            [true, 0, named.message.sequence],
+          );
+          // Linus already followed: his row stays where his own reply put it.
+          const linusNow = yield* team.summaryFor(team.linus, team.generalId, id);
+          assert.deepStrictEqual([linusNow?.following, linusNow?.lastSeenSequence], [true, 2]);
+          // `@channel` reached the owner too, but makes nobody follow: the
+          // owner follows only as the parent's author, with no row.
+          const rows = yield* drizzleOf(yield* Database)
+            .select({ userId: threadReads.userId })
+            .from(threadReads)
+            .where(eq(threadReads.parentMessageId, id));
+          assert.deepStrictEqual(
+            new Set(rows.map((row) => row.userId)),
+            new Set([team.linus, team.ada, team.grace]),
+          );
+          // Someone named who is not in the channel gets no row.
+          const secret = yield* createChannel(yield* team.memberOf(team.owner), {
+            name: "secret",
+            visibility: "private",
+          });
+          const hidden = yield* team.send(team.owner, secret.id, "parent");
+          yield* team.send(team.owner, secret.id, `${personToken(team.grace)}?`, hidden.message.id);
+          const hiddenRows = yield* drizzleOf(yield* Database)
+            .select({ userId: threadReads.userId })
+            .from(threadReads)
+            .where(eq(threadReads.parentMessageId, hidden.message.id));
+          assert.deepStrictEqual(
+            hiddenRows.map((row) => row.userId),
+            [team.owner],
+          );
         }),
       ),
     timeout,
@@ -308,7 +366,7 @@ describe("what a reader has seen of a thread", () => {
   );
 
   it.live(
-    "someone who only views a public channel may mark its threads",
+    "someone who only views a public channel may ask, and has nothing written",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -326,8 +384,9 @@ describe("what a reader has seen of a thread", () => {
               parentMessageId: parent.message.id.toUpperCase(),
               sequence: 2,
             }),
-            // The id as stored, however the request wrote it.
-            { parentMessageId: parent.message.id, lastSeenSequence: 2 },
+            // The id as stored, however the request wrote it; nothing is
+            // written for someone who does not follow the thread.
+            { parentMessageId: parent.message.id, following: false, lastSeenSequence: 0 },
           );
         }),
       ),
