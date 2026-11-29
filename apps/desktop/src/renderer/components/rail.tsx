@@ -6,6 +6,7 @@ import { AccountsButton } from "./accounts.tsx";
 import { AppStatus } from "./app-status.tsx";
 import { JoinWithCodeRailButton } from "./join.tsx";
 import { CreateWorkspaceButton, WorkspaceRailList } from "./workspaces.tsx";
+import { ZekeMark } from "./zeke-mark.tsx";
 
 /**
  * The narrow column on the far left: the Zeke mark on top, then the
@@ -33,12 +34,7 @@ export function Rail({
       aria-label="Zeke"
       className="flex w-[60px] shrink-0 flex-col items-center gap-3.5 border-r border-sidebar-border bg-sidebar py-3"
     >
-      <div
-        aria-hidden="true"
-        className="flex size-8 shrink-0 items-center justify-center rounded-md bg-sidebar-primary font-display text-base/5 font-extrabold text-sidebar-primary-foreground"
-      >
-        Z
-      </div>
+      <ZekeMark className="size-8 shrink-0" />
       <WorkspaceRailList accounts={accounts} workspaces={workspaces} pages={pages} />
       <div className="flex flex-col items-center gap-1">
         <CreateWorkspaceButton accounts={accounts} workspaces={workspaces} />
