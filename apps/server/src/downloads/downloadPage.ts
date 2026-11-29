@@ -6,12 +6,12 @@ import {
   macReleaseFiles,
 } from "@zeke/shared";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { escapeHtml, pageFileResponse, pageStylePath } from "../pages.ts";
+import { escapeHtml, pageDocument, pageFileResponse, pageLogo } from "../pages.ts";
 
 /**
  * The page a person downloads the Mac app from, and its script. Its
- * stylesheet and security headers are the ones the server's pages share
- * (`pages.ts`). The only value in the HTML that is not written here is the
+ * stylesheet, theme script, surrounding markup and security headers are the
+ * ones the server's pages share (`pages.ts`). The only value in the HTML that is not written here is the
  * version, which `versionOfFeed` has already held to a plain `X.Y.Z`
  * release version, and which is escaped all the same.
  */
@@ -36,55 +36,45 @@ const chipOfArchitecture: Record<string, MacChip> = { arm: "arm64", x86: "x64" }
 const linkIdOf = (chip: MacChip) => `download-${chip}`;
 const suggestedIdOf = (chip: MacChip) => `suggested-${chip}`;
 
-const pageHead = `<meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
-    <title>Download Zeke for Mac</title>
-    <link rel="stylesheet" href="${escapeHtml(pageStylePath)}" />`;
+const title = "Download Zeke for Mac";
 
 const downloadLink = (version: string, chip: MacChip) => {
   const href = `${macDownloadsPath}/${macReleaseFiles.diskImage(version, chip)}`;
-  const note = `<span id="${suggestedIdOf(chip)}" class="suggested-note" hidden>(this Mac)</span>`;
-  return `<a class="download" id="${linkIdOf(chip)}" href="${escapeHtml(href)}">${escapeHtml(chipNames[chip])} ${note}</a>`;
+  const note = `<span id="${suggestedIdOf(chip)}" class="suggested-note" hidden>This Mac</span>`;
+  return `<a class="download" id="${linkIdOf(chip)}" href="${escapeHtml(href)}"><span>${escapeHtml(chipNames[chip])}</span> ${note}</a>`;
 };
 
 /** The page when the feed names a version: one disk image per chip. */
-const availablePage = (version: string) => `<!doctype html>
-<html lang="en">
-  <head>
-    ${pageHead}
-    <script type="module" src="${escapeHtml(downloadPageRoutes.script)}"></script>
-  </head>
-  <body>
-    <main>
-      <h1>Download Zeke for Mac</h1>
-      <p class="muted">Version ${escapeHtml(version)}</p>
-      <nav aria-label="Downloads">
+const availablePage = (version: string) =>
+  pageDocument({
+    title,
+    scriptPath: downloadPageRoutes.script,
+    column: "wide",
+    content: `${pageLogo("large")}
+      <div class="intro">
+        <h1>Download Zeke for Mac</h1>
+        <p class="version">Version ${escapeHtml(version)}</p>
+      </div>
+      <nav class="downloads" aria-label="Downloads">
         ${macChips.map((chip) => downloadLink(version, chip)).join("\n        ")}
       </nav>
-      <p class="muted">
+      <p class="muted small">
         Not sure which Mac you have? Open the Apple menu, then About This Mac.
         "Chip: Apple M…" is Apple silicon; "Processor: Intel" is Intel.
-      </p>
-    </main>
-  </body>
-</html>
-`;
+      </p>`,
+  });
 
 /** The page with one sentence and no script, for when there is nothing to offer. */
-const notePage = (sentence: string) => `<!doctype html>
-<html lang="en">
-  <head>
-    ${pageHead}
-  </head>
-  <body>
-    <main>
-      <h1>Download Zeke for Mac</h1>
-      <p role="status">${escapeHtml(sentence)}</p>
-    </main>
-  </body>
-</html>
-`;
+const notePage = (sentence: string) =>
+  pageDocument({
+    title,
+    column: "wide",
+    content: `${pageLogo("large")}
+      <div class="intro">
+        <h1>Download Zeke for Mac</h1>
+        <p role="status">${escapeHtml(sentence)}</p>
+      </div>`,
+  });
 
 const htmlType = "text/html; charset=utf-8";
 
@@ -112,8 +102,9 @@ export const downloadsDownPageResponse = () =>
  * The browser half of the page, served as its own file so the page's
  * Content-Security-Policy can forbid inline script. Plain JavaScript in a
  * string, with no build step, like the other pages' scripts. Where the
- * browser names its architecture, it marks that chip's link as this Mac's;
- * anywhere else both links stay as they are.
+ * browser names its architecture, it marks that chip's link as this Mac's
+ * (filled, with "This Mac" beside its name); anywhere else both links stay
+ * as they are.
  */
 const downloadScript = `"use strict";
 (() => {

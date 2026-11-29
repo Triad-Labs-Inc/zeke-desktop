@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type DatabaseStatus, HealthReport, SignInUnavailable } from "@zeke/shared";
 import { Effect, Schema } from "effect";
+import { createHash } from "node:crypto";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { Auth } from "../src/Auth.ts";
 import { Channels } from "../src/Channels.ts";
@@ -8,6 +9,8 @@ import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { Downloads } from "../src/Downloads.ts";
 import { handleRequest } from "../src/handleRequest.ts";
+import { iconStyle, iconStyleHash } from "../src/pageIcon.ts";
+import { pageFontPath } from "../src/pageFonts/pageFonts.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
 import { Messages } from "../src/Messages.ts";
@@ -140,17 +143,26 @@ describe("a server without sign-in (Auth.unavailable)", () => {
       assert.include(html, "Sign-in is not available on this server.");
       assert.notInclude(html, "Continue with Google");
       assert.notInclude(html, "<script");
+      // With no script, no picker that would do nothing: it follows the system.
+      assert.notInclude(html, "theme-picker");
     }),
   );
 });
 
+/**
+ * The pages' policy: this origin only, for scripts, the stylesheet, fetches,
+ * fonts and the favicon, and nothing inline.
+ */
+const pagePolicy =
+  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
+  "font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 const expectSecurityHeaders = (response: Response) => {
   const csp = response.headers.get("content-security-policy") ?? "";
-  assert.include(csp, "default-src 'none'");
-  assert.include(csp, "script-src 'self'");
-  assert.include(csp, "style-src 'self'");
-  assert.include(csp, "frame-ancestors 'none'");
+  assert.strictEqual(csp, pagePolicy);
   assert.notInclude(csp, "unsafe-inline");
+  assert.notInclude(csp, "data:");
+  assert.notInclude(csp, "http");
   assert.strictEqual(response.headers.get("x-content-type-options"), "nosniff");
   assert.strictEqual(response.headers.get("referrer-policy"), "no-referrer");
   assert.strictEqual(response.headers.get("cache-control"), "no-store");
@@ -171,12 +183,32 @@ describe("the sign-in page", () => {
       assert.include(html, 'aria-live="polite"');
       assert.include(html, '<script type="module" src="/sign-in/script.js"></script>');
       assert.include(html, '<link rel="stylesheet" href="/sign-in/style.css" />');
-      // The only script tag loads a file, and no element carries a style.
-      assert.strictEqual(html.split("<script").length - 1, 1);
+      assert.include(html, '<link rel="icon" href="/sign-in/icon.svg" type="image/svg+xml" />');
+      // The two script tags load files: the theme script, as a classic
+      // script before the stylesheet so it runs before the first paint, and
+      // the page's own. No element carries a style.
+      assert.strictEqual(html.split("<script").length - 1, 2);
+      const themeScript = html.indexOf('<script src="/sign-in/theme.js"></script>');
+      assert.isAbove(themeScript, -1);
+      assert.isBelow(themeScript, html.indexOf('rel="stylesheet"'));
+      assert.include(html, '<fieldset id="theme-picker" class="theme-picker" hidden>');
+      for (const choice of ["system", "light", "dark"]) {
+        assert.include(html, `name="theme" value="${choice}"`);
+      }
       assert.notInclude(html, "<style");
       assert.notInclude(html, "style=");
       // Nothing from the address is written into the page.
       assert.notInclude(html, "electron");
+      for (const words of [
+        "After you sign in, your browser opens the Zeke app.",
+        "Signed in as",
+        "Sign out",
+        "Paste this code into the app. It works once, within five minutes.",
+        "Sign-in code",
+        "This page needs JavaScript to sign in.",
+      ]) {
+        assert.include(html, words);
+      }
     }),
   );
 
@@ -199,6 +231,153 @@ describe("the sign-in page", () => {
     Effect.gen(function* () {
       const response = yield* fetchFrom(fakeAvailableAuth, "/sign-in", { method: "POST" });
       assert.strictEqual(response.status, 404);
+    }),
+  );
+});
+
+describe("the files every page shares", () => {
+  it.effect("serves the theme script with the pages' headers, also without sign-in", () =>
+    Effect.gen(function* () {
+      for (const auth of [fakeAvailableAuth, Auth.unavailable]) {
+        const script = yield* fetchFrom(auth, "/sign-in/theme.js");
+        assert.strictEqual(script.status, 200);
+        assert.match(script.headers.get("content-type") ?? "", /^text\/javascript/);
+        expectSecurityHeaders(script);
+        assert.include(yield* Effect.promise(() => script.text()), "zeke-theme");
+      }
+    }),
+  );
+
+  it.effect("serves the favicon with a policy that allows its one style block by hash", () =>
+    Effect.gen(function* () {
+      const icon = yield* fetchFrom(fakeAvailableAuth, "/sign-in/icon.svg");
+      assert.strictEqual(icon.status, 200);
+      assert.strictEqual(icon.headers.get("content-type"), "image/svg+xml");
+      assert.strictEqual(icon.headers.get("x-content-type-options"), "nosniff");
+      const hash = `sha256-${createHash("sha256").update(iconStyle).digest("base64")}`;
+      assert.strictEqual(iconStyleHash, hash);
+      assert.strictEqual(
+        icon.headers.get("content-security-policy"),
+        `default-src 'none'; style-src '${hash}'`,
+      );
+      const svg = yield* Effect.promise(() => icon.text());
+      // The block in the file is exactly the hashed text, and the only one.
+      assert.include(svg, `<style>${iconStyle}</style>`);
+      assert.strictEqual(svg.split("<style").length - 1, 1);
+      assert.notInclude(svg, "<script");
+    }),
+  );
+
+  it.effect("serves each font as woff2 under its content hash, cached for a year", () =>
+    Effect.gen(function* () {
+      for (const font of ["geist", "geistMono", "manrope"] as const) {
+        const path = pageFontPath(font);
+        const response = yield* fetchFrom(Auth.unavailable, path);
+        assert.strictEqual(response.status, 200, path);
+        assert.strictEqual(response.headers.get("content-type"), "font/woff2");
+        assert.strictEqual(
+          response.headers.get("cache-control"),
+          "public, max-age=31536000, immutable",
+        );
+        assert.strictEqual(response.headers.get("x-content-type-options"), "nosniff");
+        const bytes = new Uint8Array(yield* Effect.promise(() => response.arrayBuffer()));
+        // Every woff2 file starts with "wOF2".
+        assert.strictEqual(new TextDecoder().decode(bytes.slice(0, 4)), "wOF2");
+        const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 8);
+        assert.match(path, new RegExp(`^/sign-in/fonts/[a-z-]+-${hash}\\.woff2$`));
+      }
+    }),
+  );
+
+  it.effect("answers an unknown font name with 404", () =>
+    Effect.gen(function* () {
+      const response = yield* fetchFrom(Auth.unavailable, "/sign-in/fonts/geist-00000000.woff2");
+      assert.strictEqual(response.status, 404);
+    }),
+  );
+
+  it.effect("names every font in the stylesheet, which the policy lets the page load", () =>
+    Effect.gen(function* () {
+      const style = yield* fetchFrom(fakeAvailableAuth, "/sign-in/style.css");
+      const css = yield* Effect.promise(() => style.text());
+      for (const font of ["geist", "geistMono", "manrope"] as const) {
+        assert.include(css, `url("${pageFontPath(font)}")`);
+      }
+      // The light and dark themes: the system's, and the picker's choice.
+      assert.include(css, ':root:not([data-theme="light"])');
+      assert.include(css, ':root[data-theme="dark"]');
+    }),
+  );
+});
+
+describe("the pages and their scripts", () => {
+  // The script tests run each script against fake elements, so only this
+  // test notices a page that lost an element its script looks up at load.
+  it.effect("give every element a script looks up by id", () =>
+    Effect.gen(function* () {
+      for (const page of ["/sign-in", "/invite"]) {
+        const htmlResponse = yield* fetchFrom(fakeAvailableAuth, page);
+        const html = yield* Effect.promise(() => htmlResponse.text());
+        const scriptResponse = yield* fetchFrom(fakeAvailableAuth, `${page}/script.js`);
+        const script = yield* Effect.promise(() => scriptResponse.text());
+        const ids = [...script.matchAll(/element\("([^"]+)"\)/g)].map((match) => match[1]);
+        assert.isAbove(ids.length, 0, page);
+        for (const id of ids) {
+          assert.strictEqual(html.split(`id="${id}"`).length - 1, 1, `${page} #${id}`);
+        }
+      }
+    }),
+  );
+
+  it.effect("serve the same font bytes on a second request", () =>
+    Effect.gen(function* () {
+      const path = pageFontPath("geist");
+      const read = Effect.gen(function* () {
+        const response = yield* fetchFrom(Auth.unavailable, path);
+        return new Uint8Array(yield* Effect.promise(() => response.arrayBuffer()));
+      });
+      const first = yield* read;
+      const second = yield* read;
+      assert.isAbove(first.length, 0);
+      assert.deepStrictEqual(second, first);
+    }),
+  );
+});
+
+describe("the invite page", () => {
+  it.effect("serves its words, its script after the theme script, and the picker", () =>
+    Effect.gen(function* () {
+      const response = yield* fetchFrom(fakeAvailableAuth, "/invite");
+      assert.strictEqual(response.status, 200);
+      expectSecurityHeaders(response);
+      const html = yield* Effect.promise(() => response.text());
+      for (const words of [
+        "<title>Join a workspace on Zeke</title>",
+        "You are invited to join",
+        "Open in the Zeke app",
+        "The app did not open?",
+        'Paste this code into "Join with a code" in the app.',
+        "Invite code",
+        "This page needs JavaScript to read the invite.",
+      ]) {
+        assert.include(html, words);
+      }
+      assert.strictEqual(html.split("<script").length - 1, 2);
+      assert.include(html, '<script src="/sign-in/theme.js"></script>');
+      assert.include(html, '<script type="module" src="/invite/script.js"></script>');
+      assert.include(html, 'id="theme-picker"');
+      assert.notInclude(html, "<style");
+      assert.notInclude(html, "style=");
+    }),
+  );
+
+  it.effect("has no script and no picker on a server without invites", () =>
+    Effect.gen(function* () {
+      const response = yield* fetchFrom(Auth.unavailable, "/invite");
+      const html = yield* Effect.promise(() => response.text());
+      assert.include(html, "Invites are not available on this server.");
+      assert.notInclude(html, "<script");
+      assert.notInclude(html, "theme-picker");
     }),
   );
 });

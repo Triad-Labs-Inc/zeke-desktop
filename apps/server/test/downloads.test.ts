@@ -620,8 +620,18 @@ describe("GET /download", () => {
       assert.include(html, "Apple silicon");
       assert.include(html, "Intel");
       assert.include(html, '<script type="module" src="/download/script.js"></script>');
-      assert.strictEqual(html.split("<script").length - 1, 1);
+      // The theme script and the page's own, both files.
+      assert.include(html, '<script src="/sign-in/theme.js"></script>');
+      assert.strictEqual(html.split("<script").length - 1, 2);
+      assert.include(html, 'id="theme-picker"');
       assert.notInclude(html, "style=");
+      // Both rows start plain; the script marks this Mac's where the browser says.
+      assert.include(html, ">This Mac</span>");
+      assert.notInclude(html, "download suggested");
+      assert.include(
+        html,
+        "Not sure which Mac you have? Open the Apple menu, then About This Mac.",
+      );
     }),
   );
 
@@ -663,6 +673,7 @@ describe("GET /download", () => {
         assert.include(html, "No download is available right now.");
         assert.notInclude(html, ".dmg");
         assert.notInclude(html, "<script");
+        assert.notInclude(html, "theme-picker");
         assert.notInclude(html, "<b>");
       }
     }),
