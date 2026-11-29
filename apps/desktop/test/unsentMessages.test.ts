@@ -44,6 +44,7 @@ import {
   removeCacheFolders,
   stretchOf,
   toLayout4,
+  toLayout6,
 } from "./cacheFakes.ts";
 
 /**
@@ -819,6 +820,50 @@ describe("the queue and the account's files", () => {
       database.close();
       assert.strictEqual(version, cacheLayoutVersion);
     }),
+  );
+
+  it.effect(
+    "brings a file of layout 6 up to date: runs dropped for threads' repliers, queue kept",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(
+              key,
+              stretchOf(
+                [1, 2, 3].map((sequence) => savedCopy(unsent(10 + sequence), sequence, "someone")),
+              ),
+            );
+            yield* cache.queueUnsent(unsent(1));
+          }),
+        );
+        const filePath = path.join(folder, cacheFileName(ada));
+        toLayout6(filePath);
+        const [newest, workspaces, queue] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            return [
+              yield* cache.newestMessages(key, 10),
+              yield* cache.workspaces(ada),
+              yield* cache.unsentMessages(ada),
+            ] as const;
+          }),
+        );
+        // A summary of layout 6 cannot say its repliers: the next load
+        // brings the messages back from the server.
+        assert.isUndefined(newest);
+        assert.strictEqual(workspaces.length, 2);
+        assert.deepStrictEqual(
+          queue.map((entry) => entry.text),
+          ["Unsent 1"],
+        );
+        const database = new DatabaseSync(filePath);
+        const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
+        database.close();
+        assert.strictEqual(version, cacheLayoutVersion);
+      }),
   );
 
   it.effect(

@@ -1,7 +1,7 @@
 import type { ChannelMessagesViewEncoded, MessageViewEncoded } from "@zeke/shared";
 import { type ReactNode, useCallback, useMemo } from "react";
 import { isConversation, namesInWords, othersIn, placeName } from "../lib/conversations.ts";
-import { threadExcerpt, unsentRepliesByThread } from "../lib/threads.ts";
+import { repliersKeyOf, threadExcerpt, unsentRepliesByThread } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
 import { type MessagesController, messagesOf, useMessageActions } from "../lib/useMessages.ts";
@@ -198,6 +198,8 @@ function MessageList({
         replyExcerpt: null,
         replyCount: message.thread?.replyCount ?? 0,
         lastReplyAt: message.thread?.lastReplyAt ?? null,
+        repliersKey: repliersKeyOf(message.thread?.recentRepliers ?? []),
+        hasNew: message.thread?.hasNew ?? false,
         unsentWaiting: unsent?.waiting ?? 0,
         unsentNotSent: unsent?.notSent ?? 0,
         threadIsOpen: message.id === openThreadId,

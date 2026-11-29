@@ -1,0 +1,242 @@
+import type { MessageViewEncoded } from "@zeke/shared";
+import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
+import type { MessagesState } from "./messagesState.ts";
+import { summarySeenTo, withThreadSeen } from "./messageViews.ts";
+
+/**
+ * Marking the open thread seen: the rules, as pure functions over the
+ * messages' state. `Messages` holds the state and makes the calls.
+ *
+ * - The open thread is marked seen while the person looks at its channel
+ *   (`Unread.watched`: on screen, its page shown, an app window focused,
+ *   the very facts that mark the channel read), once its newest replies
+ *   are loaded in the panel (never from the parent alone, which would
+ *   clear "New" for replies they never saw), and its summary says a reply
+ *   they have not seen, or they do not follow it yet. What is posted is
+ *   the thread's last reply sequence. Replies that arrive while they look
+ *   are seen at once; with the window unfocused they wait for focus,
+ *   which changes `watched`. Nothing is marked without a `signed-in`
+ *   token: the change that signs the account in settles again.
+ * - A mark shows at once (`threadMarks`, laid over the summaries the
+ *   window gets, {@link withThreadMarksShown}), so "New" goes away before
+ *   the server answers. The answer moves the seen position in the state
+ *   ({@link withThreadSeenOnScreen}) and takes the mark away; a failure
+ *   only takes it away, so the summary shows what it said before.
+ * - A failed mark, and one whose answer stops short of what it asked (the
+ *   server knows an older last reply), is not posted again for the same
+ *   last reply until the next trigger: a newer reply, `watched` changing
+ *   (focus, the page shown again, {@link withWatchedChanged}), or another
+ *   thread opened. Never a loop (`blockedThreadMarks`).
+ * - Seen positions only move forward, whatever says so: a read of the
+ *   server, the mark's answer, or another computer's live notice.
+ */
+
+/** A seen position to post, or shown before its answer: the thread of `parentMessageId` up to `sequence`. */
+export interface ThreadMark {
+  readonly key: ChannelKey;
+  readonly parentMessageId: string;
+  readonly sequence: number;
+}
+
+/** A thread's name as one string, for a `Map` key or a coalesced post's name. */
+export const threadMarkKey = (key: ChannelKey, parentMessageId: string) =>
+  `${channelKeyText(key)} ${parentMessageId}`;
+
+/**
+ * The open thread's parent as the window sees it: its summary with the
+ * mark shown, if any.
+ */
+const shownParent = (
+  state: MessagesState,
+  key: ChannelKey,
+  parent: MessageViewEncoded,
+): MessageViewEncoded => {
+  const mark = state.threadMarks.get(threadMarkKey(key, parent.id));
+  if (mark === undefined || parent.thread === null) {
+    return parent;
+  }
+  const thread = summarySeenTo(parent.thread, mark.sequence, key.accountId);
+  return thread === parent.thread ? parent : { ...parent, thread };
+};
+
+/**
+ * What to post for the open thread now, if anything (see the top of this
+ * file), with `state` as it is: `watched` is the channel the person looks
+ * at.
+ */
+const threadToMark = (
+  state: MessagesState,
+  watched: ChannelKey | undefined,
+): ThreadMark | undefined => {
+  const { channel, thread } = state;
+  if (
+    channel === undefined ||
+    channel.target.token === undefined ||
+    thread === undefined ||
+    thread.status !== "loaded" ||
+    thread.parent === undefined ||
+    watched === undefined ||
+    !isSameChannel(channel.target, watched)
+  ) {
+    return undefined;
+  }
+  const key: ChannelKey = channel.target;
+  const summary = shownParent(state, key, thread.parent).thread;
+  if (summary === null) {
+    return undefined;
+  }
+  if (summary.following && summary.lastSeenSequence >= summary.lastReplySequence) {
+    return undefined;
+  }
+  const markKey = threadMarkKey(key, thread.parentMessageId);
+  if (state.blockedThreadMarks.get(markKey) === summary.lastReplySequence) {
+    return undefined;
+  }
+  return { key, parentMessageId: thread.parentMessageId, sequence: summary.lastReplySequence };
+};
+
+/**
+ * Settles the open thread: another thread opened since the last settle
+ * lets a blocked mark go again, and a mark due now is shown, and answered
+ * for `Messages` to post. The very same state when nothing changes.
+ */
+export const settleThreadSeen = (
+  state: MessagesState,
+  watched: ChannelKey | undefined,
+): { readonly state: MessagesState; readonly mark: ThreadMark | undefined } => {
+  const openThread = state.thread?.parentMessageId;
+  const current =
+    openThread === state.settledThread
+      ? state
+      : { ...state, settledThread: openThread, blockedThreadMarks: new Map() };
+  const mark = threadToMark(current, watched);
+  return { state: mark === undefined ? current : withThreadMarkShown(current, mark), mark };
+};
+
+/** The channel looked at changed (focus, the page shown): a trigger that lets every blocked mark go again. */
+export const withWatchedChanged = (state: MessagesState): MessagesState =>
+  state.blockedThreadMarks.size === 0 ? state : { ...state, blockedThreadMarks: new Map() };
+
+/**
+ * The server answered `mark`: the mark taken away, and the seen position
+ * it stored moved forward on screen. An answer short of what was asked
+ * blocks the thread as a failure does, so it is not asked again and again.
+ */
+export const withThreadMarkAnswered = (
+  state: MessagesState,
+  mark: ThreadMark,
+  lastSeenSequence: number,
+): MessagesState => {
+  const seen = withThreadSeenOnScreen(
+    withoutThreadMark(state, mark),
+    mark.key,
+    mark.parentMessageId,
+    lastSeenSequence,
+  );
+  return lastSeenSequence < mark.sequence ? withBlocked(seen, mark) : seen;
+};
+
+/** `mark` could not be posted: taken away, so the summary shows what it said, and blocked. */
+export const withThreadMarkFailed = (state: MessagesState, mark: ThreadMark): MessagesState =>
+  withBlocked(withoutThreadMark(state, mark), mark);
+
+/** The state with `mark`'s thread blocked at its last reply (see the top of this file). */
+const withBlocked = (state: MessagesState, mark: ThreadMark): MessagesState => ({
+  ...state,
+  blockedThreadMarks: new Map(state.blockedThreadMarks).set(
+    threadMarkKey(mark.key, mark.parentMessageId),
+    mark.sequence,
+  ),
+});
+
+/** The state with `mark` shown until its answer (the larger of two marks of one thread). */
+const withThreadMarkShown = (state: MessagesState, mark: ThreadMark): MessagesState => {
+  const markKey = threadMarkKey(mark.key, mark.parentMessageId);
+  const shown = state.threadMarks.get(markKey);
+  if (shown !== undefined && shown.sequence >= mark.sequence) {
+    return state;
+  }
+  return { ...state, threadMarks: new Map(state.threadMarks).set(markKey, mark) };
+};
+
+/**
+ * The state without `mark`, once its answer came: only when no larger mark
+ * of the same thread was shown since, which waits for its own answer.
+ */
+const withoutThreadMark = (state: MessagesState, mark: ThreadMark): MessagesState => {
+  const markKey = threadMarkKey(mark.key, mark.parentMessageId);
+  const shown = state.threadMarks.get(markKey);
+  if (shown === undefined || shown.sequence > mark.sequence) {
+    return state;
+  }
+  const threadMarks = new Map(state.threadMarks);
+  threadMarks.delete(markKey);
+  return { ...state, threadMarks };
+};
+
+/**
+ * The person has seen the thread of `parentMessageId` in channel `key` up
+ * to `sequence` (the mark's answer, another computer's notice): moved
+ * forward on its parent in the main list and in the open thread, while
+ * `key` is on screen. The very same state when nothing changes. The
+ * channel's cached run is moved forward apart (`Cache.saveThreadSeen`),
+ * on screen or not, so the channel opens from the cache without the
+ * thread's "New".
+ */
+export const withThreadSeenOnScreen = (
+  state: MessagesState,
+  key: ChannelKey,
+  parentMessageId: string,
+  sequence: number,
+): MessagesState => {
+  const { channel, thread } = state;
+  if (channel === undefined || !isSameChannel(channel.target, key)) {
+    return state;
+  }
+  const messages = withThreadSeen(channel.messages, parentMessageId, sequence, key.accountId);
+  const parent =
+    thread?.parentMessageId === parentMessageId &&
+    thread.parent !== undefined &&
+    thread.parent.thread !== null
+      ? { ...thread.parent, thread: summarySeenTo(thread.parent.thread, sequence, key.accountId) }
+      : thread?.parent;
+  const parentChanged = thread !== undefined && parent?.thread !== thread.parent?.thread;
+  if (messages === channel.messages && !parentChanged) {
+    return state;
+  }
+  return {
+    ...state,
+    channel: messages === channel.messages ? channel : { ...channel, messages },
+    thread: parentChanged && thread !== undefined ? { ...thread, parent } : thread,
+  };
+};
+
+/**
+ * The main list and the open thread's parent as the window gets them, with
+ * every mark of the channel on screen shown (see the top of this file).
+ * The very same values when there is no mark.
+ */
+export const withThreadMarksShown = (
+  state: MessagesState,
+  messages: ReadonlyArray<MessageViewEncoded>,
+  parent: MessageViewEncoded | undefined,
+): {
+  readonly messages: ReadonlyArray<MessageViewEncoded>;
+  readonly parent: MessageViewEncoded | undefined;
+} => {
+  const { channel } = state;
+  if (channel === undefined || state.threadMarks.size === 0) {
+    return { messages, parent };
+  }
+  const key = channel.target;
+  let shown = messages;
+  for (const mark of state.threadMarks.values()) {
+    if (isSameChannel(mark.key, key)) {
+      shown = withThreadSeen(shown, mark.parentMessageId, mark.sequence, key.accountId);
+    }
+  }
+  return {
+    messages: shown,
+    parent: parent === undefined ? undefined : shownParent(state, key, parent),
+  };
+};

@@ -70,6 +70,9 @@ const replyTo = (parent: Message, sequence: number, count: number, also = false)
       replyCount: count,
       lastReplyAt: written(sequence).createdAt,
       lastReplySequence: sequence,
+      recentRepliers: [],
+      following: false,
+      lastSeenSequence: 0,
     },
   },
 });
@@ -104,7 +107,12 @@ describe("the statements on message rows", () => {
         if (name === "threadReplies") {
           assert.include(text, "messages_thread_idx", `${name}: ${text}`);
         }
-        if (["parent", "summaryForward", "setKnownFrom", "summaryIn"].includes(name)) {
+        if (name === "seenById") {
+          assert.include(text, "messages_thread_parent_idx", `${name}: ${text}`);
+        }
+        if (
+          ["parent", "summaryForward", "seenForward", "setKnownFrom", "summaryIn"].includes(name)
+        ) {
           assert.include(
             text,
             "sqlite_autoindex_messages_1 (run_id=? AND sequence=?)",
@@ -213,6 +221,9 @@ describe("a thread in the cache", () => {
       replyCount: count,
       lastReplyAt: parent.createdAt,
       lastReplySequence: last,
+      recentRepliers: [],
+      following: false,
+      lastSeenSequence: 0,
     });
     const pageOf = (latestSequence: number, count: number, last: number) => {
       const page = {
@@ -330,6 +341,69 @@ describe("a thread in the cache", () => {
   });
 });
 
+describe("a thread's repliers and what the person has seen of it", () => {
+  it("read back as saved; the seen position moves forward on its own, also over a replaced run", () => {
+    const { database } = openFile();
+    const parent = written(2);
+    const withSummary = (last: number, seen: number, following: boolean): Message => ({
+      ...parent,
+      thread: {
+        replyCount: last - 2,
+        lastReplyAt: written(last).createdAt,
+        lastReplySequence: last,
+        recentRepliers: [
+          { userId: "grace", name: "Grace" },
+          { userId: "gone", name: null },
+        ],
+        following,
+        lastSeenSequence: seen,
+      },
+    });
+    const threadNow = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).find(
+        (entry) => entry.id === parent.id,
+      )?.thread;
+    database.saveMessages(engine, generalId, feed([written(1), withSummary(5, 0, false)], 0));
+    assert.deepInclude(threadNow(), {
+      recentRepliers: [
+        { userId: "grace", name: "Grace" },
+        { userId: "gone", name: null },
+      ],
+      following: false,
+      lastSeenSequence: 0,
+    });
+    // The same summary, now seen: the seen position moves though the
+    // summary itself does not.
+    database.saveMessages(engine, generalId, feed([withSummary(5, 5, true)], 1));
+    assert.deepInclude(threadNow(), { lastReplySequence: 5, following: true, lastSeenSequence: 5 });
+    // A newer reply read before the person saw it: the count moves, the
+    // seen position stays.
+    database.saveMessages(engine, generalId, feed([withSummary(6, 3, true)], 1));
+    assert.deepInclude(threadNow(), { lastReplySequence: 6, lastSeenSequence: 5 });
+    // A page that replaces the run, read before both, keeps them.
+    database.saveMessages(
+      engine,
+      generalId,
+      newestPageStretch({
+        _tag: "MessagePage",
+        messages: [withSummary(5, 0, false), written(10)],
+        latestSequence: 10,
+        hasMore: true,
+      }),
+    );
+    assert.deepInclude(threadNow(), {
+      lastReplySequence: 6,
+      following: true,
+      lastSeenSequence: 5,
+    });
+    // Seen by the parent's id alone (a mark's answer, a notice): forward only.
+    database.saveThreadSeen(engine, generalId, parent.id, 6);
+    database.saveThreadSeen(engine, generalId, parent.id, 2);
+    assert.deepInclude(threadNow(), { lastSeenSequence: 6 });
+    database.close();
+  });
+});
+
 describe("a run replaced", () => {
   it("keeps a parent's newer summary when the stretch replacing it was read before it", () => {
     const { database } = openFile();
@@ -340,6 +414,9 @@ describe("a run replaced", () => {
         replyCount: count,
         lastReplyAt: written(last).createdAt,
         lastReplySequence: last,
+        recentRepliers: [],
+        following: false,
+        lastSeenSequence: 0,
       },
     });
     database.saveMessages(engine, generalId, feed([written(1), withSummary(3, 9)], 0));

@@ -29,7 +29,7 @@ import {
 import type { NotificationContent } from "../src/main/notifications/notificationRules.ts";
 import { Notifications, Notifier } from "../src/main/notifications/Notifications.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
-import { Unread, UnreadListener } from "../src/main/unread/Unread.ts";
+import { UnreadListener } from "../src/main/unread/Unread.ts";
 import {
   type FakeServer,
   isActiveMember,
@@ -342,21 +342,19 @@ export const liveLayer = (
 ) => {
   const address = serverAddressOf(options.accounts);
   const server = ServerApi.layer({ serverAddress: address, scheme, fetch: world.server.fetch });
+  // `Unread` is built under `Messages`, which follows what it says the
+  // person looks at.
   const messages = messagesLayer(
     world,
     workspacesWorld,
     membersWorld,
     channelsWorld,
     messagesWorld,
-    options,
-  );
-  const unread = Unread.layer.pipe(
-    Layer.provide([server, liveWorld.unreadViews.layer]),
-    Layer.provideMerge(messages),
+    { ...options, unreadViews: liveWorld.unreadViews.layer },
   );
   const notificationSettings = NotificationSettings.layer.pipe(
     Layer.provide([server, liveWorld.settingsViews.layer]),
-    Layer.provideMerge(unread),
+    Layer.provideMerge(messages),
   );
   const notifications = Notifications.layer.pipe(
     Layer.provide([server, liveWorld.notifier.layer]),

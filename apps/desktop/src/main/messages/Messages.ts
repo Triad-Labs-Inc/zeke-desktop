@@ -26,7 +26,9 @@ import {
 import type { UnsentMessage } from "../cache/unsentMessages.ts";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
+import { makeCoalesced } from "../coalesced.ts";
 import { ServerApi } from "../ServerApi.ts";
+import { Unread } from "../unread/Unread.ts";
 import { makeLoadFailures } from "./loadFailures.ts";
 import {
   forgetChannel,
@@ -93,6 +95,15 @@ import {
 } from "./sendQueue.ts";
 import { isThreadOpen, type OpenThreadPlace, parentExcerptOf } from "./threadLists.ts";
 import { makeThreadLoads } from "./threadLoads.ts";
+import {
+  settleThreadSeen,
+  type ThreadMark,
+  threadMarkKey,
+  withThreadMarkAnswered,
+  withThreadMarkFailed,
+  withThreadSeenOnScreen,
+  withWatchedChanged,
+} from "./threadSeen.ts";
 
 /**
  * The messages of the channel on screen, as the window may know them. It
@@ -116,6 +127,12 @@ import { makeThreadLoads } from "./threadLoads.ts";
  * (see `messageLists.ts`), and the other channels are caught up when they
  * are opened. No timer looks for newer messages; the one timer here tries
  * sending again after a failure (`scheduleRetry`).
+ *
+ * The open thread is marked seen while the person looks at its channel,
+ * by the facts `Unread` keeps (`Unread.watched`, followed with
+ * `Unread.followWatched`); the rules are in `threadSeen.ts`. A mark shows
+ * at once, posts one at a time per thread (`makeCoalesced`), and a failed
+ * one is undone and waits for the next trigger, with no notice.
  *
  * When the server answers that the person is not in the workspace or the
  * channel, `Channels` takes it away and its notice says so
@@ -158,8 +175,10 @@ const makeMessages = Effect.gen(function* () {
   const server = yield* ServerApi;
   const listener = yield* MessagesListener;
   const browser = yield* SystemBrowser;
+  const unread = yield* Unread;
   // Loads started by a change of channel run in the layer's scope.
   const scope = yield* Effect.scope;
+  const coalesced = yield* makeCoalesced(scope);
 
   const state = yield* Ref.make<MessagesState>(noMessages);
   // Changes of channel run one at a time, so the last applies the newest
@@ -214,6 +233,9 @@ const makeMessages = Effect.gen(function* () {
   // How many times a message was asked to be brought into view, to number
   // the next ask (`revealMessage`).
   let revealsAsked = 0;
+  // The newest mark of each thread waiting for its post, by
+  // `threadMarkKey` (the rules of marking are in `threadSeen.ts`).
+  const pendingThreadPosts = new Map<string, ThreadMark>();
 
   // The messages in the view are stored already encoded (see
   // `messageLists.ts`), so the view is built without encoding thousands of
@@ -270,16 +292,77 @@ const makeMessages = Effect.gen(function* () {
     };
   });
 
-  const publish = Effect.gen(function* () {
-    // Every change that reaches the window passes here: a target whose
-    // message did not come with the newest messages is not waited for.
-    yield* Ref.update(state, withoutUnreachableReveal);
+  /**
+   * Settles the open thread (`settleThreadSeen`: a mark due now is shown),
+   * tells the window, and posts the mark. Every change that reaches the
+   * window passes here. `watched` is read just before the state changes: should it
+   * change in between, `Unread` runs `followWatched` after, which settles
+   * again, so a stale read only delays a mark by that one change.
+   */
+  const settleAndPublish: Effect.Effect<void> = Effect.gen(function* () {
+    const watched = yield* unread.watched;
+    const mark = yield* Ref.modify(state, (current) => {
+      // A target whose message did not come with the newest messages is not waited for.
+      const settled = settleThreadSeen(withoutUnreachableReveal(current), watched);
+      return [settled.mark, settled.state] as const;
+    });
     yield* listener.changed(yield* view);
+    if (mark !== undefined) {
+      const markKey = threadMarkKey(mark.key, mark.parentMessageId);
+      const waiting = pendingThreadPosts.get(markKey);
+      if (waiting === undefined || waiting.sequence < mark.sequence) {
+        pendingThreadPosts.set(markKey, mark);
+      }
+      yield* coalesced(`thread ${markKey}`, postThreadMark(markKey));
+    }
   });
+
+  /** Posts the newest mark waiting for `markKey`, if any (see `threadSeen.ts`). */
+  const postThreadMark = (markKey: string) =>
+    Effect.gen(function* () {
+      const mark = pendingThreadPosts.get(markKey);
+      pendingThreadPosts.delete(markKey);
+      if (mark === undefined) {
+        return;
+      }
+      const session = (yield* accounts.signedInSessions).find(
+        (candidate) => candidate.accountId === mark.key.accountId,
+      );
+      const answer =
+        session === undefined
+          ? undefined
+          : yield* server
+              .markThreadRead(
+                session.token,
+                mark.key.workspaceId,
+                mark.key.channelId,
+                mark.parentMessageId,
+                mark.sequence,
+              )
+              .pipe(Effect.result);
+      if (answer === undefined || Result.isFailure(answer)) {
+        if (answer !== undefined) {
+          yield* Effect.logWarning(
+            `Marking a thread seen failed: ${describeFailure(answer.failure)}`,
+          );
+          if (answer.failure instanceof NotSignedIn) {
+            yield* checkAccountsLater;
+          }
+        }
+        // Undone, and not posted again for this last reply until the next
+        // trigger; a newer mark of the same thread waits for it too.
+        pendingThreadPosts.delete(markKey);
+        yield* updateState((current) => withThreadMarkFailed(current, mark));
+        return;
+      }
+      const { lastSeenSequence } = answer.success;
+      yield* cache.saveThreadSeen(mark.key, mark.parentMessageId, lastSeenSequence);
+      yield* updateState((current) => withThreadMarkAnswered(current, mark, lastSeenSequence));
+    });
 
   // Every change goes through these, which tell the window.
   const modifyState = <A>(modify: (current: MessagesState) => readonly [A, MessagesState]) =>
-    Ref.modify(state, modify).pipe(Effect.tap(() => publish));
+    Ref.modify(state, modify).pipe(Effect.tap(() => settleAndPublish));
   const updateState = (update: (current: MessagesState) => MessagesState) =>
     modifyState((current) => [undefined, update(current)] as const);
   const setNotice = (notice: string | null) => updateState((current) => ({ ...current, notice }));
@@ -505,7 +588,7 @@ const makeMessages = Effect.gen(function* () {
         return [next !== current, next] as const;
       });
       if (confirmed) {
-        yield* publish;
+        yield* settleAndPublish;
       }
       return answer.success;
     });
@@ -540,7 +623,7 @@ const makeMessages = Effect.gen(function* () {
     const listChanged = listKey !== lastListKey;
     lastListKey = listKey;
     if (changed || listChanged) {
-      yield* publish;
+      yield* settleAndPublish;
     }
     if (started !== undefined) {
       yield* Effect.forkIn(runCheck(started), scope);
@@ -676,7 +759,7 @@ const makeMessages = Effect.gen(function* () {
           yield* Effect.forkIn(runCheck(step.reload), scope);
           return;
         case "left-out":
-          yield* publish;
+          yield* settleAndPublish;
           yield* runCheck(step.load);
           yield* leaveQueue;
       }
@@ -697,7 +780,7 @@ const makeMessages = Effect.gen(function* () {
       if (wasOffline) {
         failedTries.delete(accountId);
         yield* FiberMap.remove(retryTimers, accountId);
-        yield* publish;
+        yield* settleAndPublish;
       }
       return wasOffline;
     });
@@ -740,7 +823,7 @@ const makeMessages = Effect.gen(function* () {
         return [next !== current, next] as const;
       });
       if (wasDoubted || wasRefused) {
-        yield* publish;
+        yield* settleAndPublish;
         yield* flushAccount(session.accountId, false);
       }
     });
@@ -1385,9 +1468,15 @@ const makeMessages = Effect.gen(function* () {
     for (const session of sessions) {
       yield* flushAccount(session.accountId, false);
     }
-    yield* publish;
+    yield* settleAndPublish;
   });
 
+  // The channel looked at changed (focus, the page shown): a trigger, so a
+  // failed mark may go again, and the open thread may be due a mark. The
+  // settle runs in its own fiber: this runs inside `Unread`'s change.
+  yield* unread.followWatched(
+    Effect.forkIn(updateState(withWatchedChanged), scope).pipe(Effect.asVoid),
+  );
   // Follow every change of the channel on screen from now on, starting with the current one.
   yield* channels.follow(channelChanged);
   yield* channelChanged;
@@ -1422,7 +1511,7 @@ const makeMessages = Effect.gen(function* () {
 
   // Every change of a queue, whoever made it (a channel left, an account
   // forgotten, a write that failed), reaches the window.
-  yield* cache.followUnsent(forgetLeftAnswers.pipe(Effect.andThen(publish)));
+  yield* cache.followUnsent(forgetLeftAnswers.pipe(Effect.andThen(settleAndPublish)));
   // The queues saved by an earlier run, and what can be sent at once.
   yield* accountsChanged;
 
@@ -1453,6 +1542,15 @@ const makeMessages = Effect.gen(function* () {
         yield* updateState((current) => revealMessage(current, key, messageId, id));
       }),
     revealHandled: (key, id) => updateState((current) => revealHandled(current, key, id)),
+    threadRead: (key, parentMessageId, lastSeenSequence) =>
+      Effect.gen(function* () {
+        // The cached run too, on screen or not: a channel opened from it
+        // later must not show the thread "New" again.
+        yield* cache.saveThreadSeen(key, parentMessageId, lastSeenSequence);
+        yield* updateState((current) =>
+          withThreadSeenOnScreen(current, key, parentMessageId, lastSeenSequence),
+        );
+      }),
     followOpenThread: threads.follow,
     loadOlderReplies: (accountId, workspaceId, channelId, parentMessageId) =>
       Effect.gen(function* () {
@@ -1543,6 +1641,16 @@ export class Messages extends Context.Service<
     revealMessage(key: ChannelKey, messageId: string | null): Effect.Effect<void>;
     /** For the window: it acted on the target numbered `id` of `key`, which is dropped. */
     revealHandled(key: ChannelKey, id: number): Effect.Effect<void>;
+    /**
+     * For `Live`: the person has seen the thread of `parentMessageId` in
+     * channel `key` up to `lastSeenSequence`, maybe on another computer.
+     * Moves it forward on what is on screen; never back.
+     */
+    threadRead(
+      key: ChannelKey,
+      parentMessageId: string,
+      lastSeenSequence: number,
+    ): Effect.Effect<void>;
     /**
      * Runs `follower` with where the open thread is each time a thread
      * opens or closes (see `threadLoads.ts`).

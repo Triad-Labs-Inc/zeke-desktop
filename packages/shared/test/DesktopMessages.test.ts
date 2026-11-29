@@ -20,6 +20,13 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
         replyCount: 2,
         lastReplyAt: "2026-11-27T12:05:00.000Z",
         lastReplySequence: 5,
+        recentRepliers: [
+          { userId: "grace", name: "Grace" },
+          { userId: "gone", name: null },
+        ],
+        following: true,
+        lastSeenSequence: 4,
+        hasNew: true,
       },
       reply: null,
       mentions: null,

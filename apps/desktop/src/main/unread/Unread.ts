@@ -53,7 +53,9 @@ import {
  * is dropped at once). `Live` feeds it, through its narrow calls, with
  * what the server says: every `channel-sequences` answer its catch-up
  * fetches (`sequencesRead`), and the `ChannelMessage` and `ChannelRead`
- * notices. It depends on none of `Live`, `Messages` or `Members`. The
+ * notices. It depends on none of `Live`, `Messages` or `Members`;
+ * `Messages` follows it instead, through `followWatched`, to mark the open
+ * thread seen by the same facts that mark a channel read. The
  * window's real focus comes from Electron's window events, through
  * `index.ts` (`windowFocusChanged`), never from the page; the page says
  * only whether it shows the channel's page or another one, such as
@@ -111,6 +113,9 @@ const makeUnread = Effect.gen(function* () {
   const lock = yield* Semaphore.make(1);
   const lastPublished = yield* Ref.make("");
   const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
+  const watchedFollowers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
+  /** The channel being looked at when the watched followers were last told, as `channelKeyText`. */
+  let lastWatched = "";
   /** The latest sequence to post for each channel waiting for its mark, by `channelKeyText`. */
   const pendingMarks = new Map<string, { readonly key: ChannelKey; readonly sequence: number }>();
   /**
@@ -145,6 +150,19 @@ const makeUnread = Effect.gen(function* () {
     }
   });
 
+  /** Tells the watched followers, when the channel being looked at changed. */
+  const tellWatched = Effect.gen(function* () {
+    const watched = watchedChannel(yield* Ref.get(state));
+    const text = watched === undefined ? "" : channelKeyText(watched);
+    if (text === lastWatched) {
+      return;
+    }
+    lastWatched = text;
+    for (const follower of yield* Ref.get(watchedFollowers)) {
+      yield* follower;
+    }
+  });
+
   const checkAccountsLater = Effect.forkIn(accounts.checkAccounts, scope).pipe(Effect.asVoid);
 
   /** The account's `signed-in` token, if it has one. */
@@ -165,6 +183,7 @@ const makeUnread = Effect.gen(function* () {
       const answer = yield* Ref.modify(state, update);
       yield* settle;
       yield* publish;
+      yield* tellWatched;
       return answer;
     }).pipe(Semaphore.withPermit(lock));
   }
@@ -425,6 +444,7 @@ const makeUnread = Effect.gen(function* () {
     view,
     watched: Ref.get(state).pipe(Effect.map(watchedChannel)),
     follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
+    followWatched: (follower) => Ref.update(watchedFollowers, (current) => [...current, follower]),
     startSequencesRead: startSequences,
     sequencesRead,
     // An account id is the person's user id: their own messages never count.
@@ -485,6 +505,12 @@ export class Unread extends Context.Service<
      * It runs inside the change, so it must not wait; it forks its work.
      */
     follow(follower: Effect.Effect<void>): Effect.Effect<void>;
+    /**
+     * Runs `follower` whenever {@link watched} changes: for `Messages`,
+     * which marks the open thread seen by the same facts. It runs inside
+     * the change, so it must not wait; it forks its work.
+     */
+    followWatched(follower: Effect.Effect<void>): Effect.Effect<void>;
     /**
      * For `Live`: the number of a `channel-sequences` request it is about
      * to send (`startSequencesRead`), which goes with its answer to

@@ -231,8 +231,9 @@ const startRunner = Effect.sync(() =>
  * accounts, which delete an account's cache with its sign-in. The
  * workspaces follow the accounts (`Accounts.follow`), the members and
  * channels follow the selected workspace (`Workspaces.follow`), the
- * messages follow the channel on screen (`Channels.follow`), the unread
- * marks follow the workspaces and the channel on screen, the
+ * unread marks follow the workspaces and the channel on screen, the
+ * messages follow the channel on screen (`Channels.follow`) and what the
+ * unread marks say the person looks at (`Unread.followWatched`), the
  * notification settings follow the accounts, the notifications follow the
  * unread marks (the Dock's badge) and the channel list (a click's
  * channel) and read the settings, and the live connections follow the
@@ -308,7 +309,7 @@ const servicesLayer = (
         Layer.provideMerge(
           Layer.mergeAll(
             members,
-            Layer.mergeAll(messages, unread).pipe(Layer.provideMerge(channels)),
+            messages.pipe(Layer.provideMerge(unread), Layer.provideMerge(channels)),
             join,
             notificationSettings,
           ).pipe(Layer.provideMerge(workspaces.pipe(Layer.provideMerge(accounts)))),

@@ -4,6 +4,7 @@ import {
   canReadChannel,
   type ChannelNotify,
   MarkChannelReadRequest,
+  MarkThreadReadRequest,
   SetChannelNotifyRequest,
   type MessagesViewEncoded,
   refusalStatuses,
@@ -15,6 +16,7 @@ import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { Effect, Layer, Option, Schema } from "effect";
 import { Messages, MessagesListener } from "../src/main/messages/Messages.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
+import { Unread, UnreadListener } from "../src/main/unread/Unread.ts";
 import {
   ada,
   type FakeServer,
@@ -70,6 +72,13 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * keeps it on their `channel_members` row: `channel-sequences` answers it,
  * and `PUT …/channels/<id>/notification-setting` sets it, for someone in
  * the channel only (`usual` unless set).
+ *
+ * Threads' recent repliers and each person's seen position in a thread,
+ * as the real server keeps them (`threadReads.ts` in `@zeke/db`): a reply
+ * moves its author's position to it, `POST …/messages/<id>/thread-read`
+ * moves the person's forward, never past the last reply, and every summary
+ * says whether its reader follows the thread (wrote its parent, or has a
+ * position) and what they have seen (`seenPositions`).
  */
 
 /** A message on the fake server. */
@@ -99,6 +108,9 @@ const isMainList = (message: FakeMessage) => message.parent === null || message.
 const decodeSend = Schema.decodeUnknownOption(Schema.fromJsonString(SendMessageRequest));
 const decodeMarkRead = Schema.decodeUnknownOption(Schema.fromJsonString(MarkChannelReadRequest));
 const decodeSetNotify = Schema.decodeUnknownOption(Schema.fromJsonString(SetChannelNotifyRequest));
+const decodeMarkThreadRead = Schema.decodeUnknownOption(
+  Schema.fromJsonString(MarkThreadReadRequest),
+);
 
 /** The key of one person's read position in one channel. */
 const readKey = (channelId: string, userId: string) => JSON.stringify([channelId, userId]);
@@ -172,17 +184,43 @@ export const installMessageRoutes = (
   const repliesOf = (parent: FakeMessage) =>
     messages.filter((message) => message.parent?.id === parent.id);
 
-  /** A thread's summary now, as the server keeps it on its parent; `null` with no reply. */
-  const summaryOf = (parent: FakeMessage) => {
+  /** Each person's seen position in each thread, by `readKey` of the parent's id and the person. */
+  const seenPositions = new Map<string, number>();
+  /** Moves `userId`'s seen position in the thread of `parentId` forward to `sequence`. */
+  const setSeen = (parentId: string, userId: string, sequence: number) =>
+    seenPositions.set(
+      readKey(parentId, userId),
+      Math.max(seenPositions.get(readKey(parentId, userId)) ?? 0, sequence),
+    );
+
+  /**
+   * A thread's summary now, as the server keeps it on its parent, for the
+   * person `readerId`; `null` with no reply. The recent repliers are the
+   * last three different authors, newest first (an account gone is left
+   * out here).
+   */
+  const summaryOf = (parent: FakeMessage, readerId: string | undefined) => {
     const replies = repliesOf(parent);
     const last = replies.at(-1);
-    return last === undefined
-      ? null
-      : {
-          replyCount: replies.length,
-          lastReplyAt: last.createdAt,
-          lastReplySequence: last.sequence,
-        };
+    if (last === undefined) {
+      return null;
+    }
+    const repliers: Array<{ userId: string; name: string }> = [];
+    for (const reply of replies.toReversed()) {
+      if (reply.author !== null && !repliers.some((known) => known.userId === reply.author?.id)) {
+        repliers.push({ userId: reply.author.id, name: reply.author.name });
+      }
+    }
+    const seen =
+      readerId === undefined ? undefined : seenPositions.get(readKey(parent.id, readerId));
+    return {
+      replyCount: replies.length,
+      lastReplyAt: last.createdAt,
+      lastReplySequence: last.sequence,
+      recentRepliers: repliers.slice(0, 3),
+      following: readerId !== undefined && (parent.author?.id === readerId || seen !== undefined),
+      lastSeenSequence: seen ?? 0,
+    };
   };
 
   /**
@@ -245,7 +283,7 @@ export const installMessageRoutes = (
             })),
             sharedHistory: message.event.sharedHistory,
           },
-    thread: message.parent === null ? summaryOf(message) : null,
+    thread: message.parent === null ? summaryOf(message, readerId) : null,
     reply:
       message.parent === null
         ? null
@@ -255,7 +293,7 @@ export const installMessageRoutes = (
             parentExcerpt: excerptOf(message.parent.text).excerpt,
             parentExcerptCut: excerptOf(message.parent.text).cut,
             alsoInChannel: message.alsoInChannel,
-            thread: summaryOf(message.parent),
+            thread: summaryOf(message.parent, readerId),
           },
   });
 
@@ -284,6 +322,10 @@ export const installMessageRoutes = (
     };
     messages.push(message);
     postedAt.set(channel.id, routes.hooks.tick());
+    if (parent !== null && author !== null) {
+      // The author has seen their own reply.
+      setSeen(parent.id, author.id, sequence);
+    }
     return message;
   };
 
@@ -500,9 +542,83 @@ export const installMessageRoutes = (
     });
   };
 
+  /** `POST …/messages/<messageId>/thread-read`, as the real server answers it. */
+  const answerMarkThreadRead = (
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+    url: URL,
+    init: RequestInit | undefined,
+  ): Response => {
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    server.requests.push({ method, path: url.pathname, headers, body });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === workspaceId && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return notFound("WorkspaceNotFound");
+    const role = workspace.roles.get(user.id) ?? "guest";
+    const channel = routes.channels.find(
+      (candidate) => candidate.id === channelId && candidate.workspaceId === workspace.id,
+    );
+    const isInChannel = channel?.members.has(user.id) ?? false;
+    if (
+      channel === undefined ||
+      !canReadChannel({ role, visibility: channel.visibility, isInChannel })
+    ) {
+      return notFound("ChannelNotFound");
+    }
+    if (method !== "POST") return new Response("Not found", { status: 404 });
+    const request =
+      headers["content-type"] === "application/json" ? decodeMarkThreadRead(body) : Option.none();
+    if (Option.isNone(request)) {
+      return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+    }
+    const parent = messagesOf(channel.id).find(
+      (message) => message.id === messageId && message.parent === null && message.event === null,
+    );
+    if (parent === undefined) {
+      return json(404, { _tag: "MessageNotFound", message: "No such message." });
+    }
+    setSeen(
+      parent.id,
+      user.id,
+      Math.min(request.value.sequence, repliesOf(parent).at(-1)?.sequence ?? 0),
+    );
+    return json(200, {
+      _tag: "ThreadReadPosition",
+      channelId: channel.id,
+      parentMessageId: parent.id,
+      lastSeenSequence: seenPositions.get(readKey(parent.id, user.id)) ?? 0,
+    });
+  };
+
   const answering = server.answer;
   server.answer = async (input, init) => {
     const url = requestUrl(input);
+    const threadRead =
+      /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/messages\/([^/]+)\/thread-read$/.exec(
+        url.pathname,
+      );
+    if (threadRead !== null) {
+      return answerMarkThreadRead(
+        threadRead[1] ?? "",
+        decodeURIComponent(threadRead[2] ?? ""),
+        decodeURIComponent(threadRead[3] ?? ""),
+        url,
+        init,
+      );
+    }
     const notify = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/notification-setting$/.exec(
       url.pathname,
     );
@@ -700,6 +816,8 @@ export const installMessageRoutes = (
     repliesOf,
     readPositionOf,
     setReadPosition,
+    seenPositions,
+    setSeen,
     notifyOf,
     setNotify,
     hereReachesNobody,
@@ -768,10 +886,19 @@ export const makeMessagesWorld = (): MessagesWorld => ({
   messagesViews: makeMessagesListener(),
 });
 
+/** An unread listener that keeps nothing, for tests that do not look at the unread view. */
+const ignoredUnreadViews = Layer.succeed(
+  UnreadListener,
+  UnreadListener.of({ changed: () => Effect.void }),
+);
+
 /**
- * `Messages` on top of `Channels`, `Members`, `Workspaces` and `Accounts`,
- * as the app builds them; every service is provided. Links open in the
- * test world's browser (`world.browser`).
+ * `Messages` on top of `Unread`, `Channels`, `Members`, `Workspaces` and
+ * `Accounts`, as the app builds them; every service is provided. Links
+ * open in the test world's browser (`world.browser`). `Unread` starts as
+ * if no window had focus, as no Electron tells it otherwise here: a test
+ * gives focus with `Unread.windowFocusChanged`. Its views go to
+ * `options.unreadViews`, or nowhere.
  */
 export const messagesLayer = (
   world: TestWorld,
@@ -779,16 +906,23 @@ export const messagesLayer = (
   membersWorld: MembersWorld,
   channelsWorld: ChannelsWorld,
   messagesWorld: MessagesWorld,
-  options: { accounts?: AccountsOptions } = {},
+  options: {
+    accounts?: AccountsOptions;
+    unreadViews?: Layer.Layer<UnreadListener>;
+  } = {},
 ) => {
   const server = ServerApi.layer({
     serverAddress: serverAddressOf(options.accounts),
     scheme,
     fetch: world.server.fetch,
   });
+  const unread = Unread.layer.pipe(
+    Layer.provide([server, options.unreadViews ?? ignoredUnreadViews]),
+    Layer.provideMerge(channelsLayer(world, workspacesWorld, membersWorld, channelsWorld, options)),
+  );
   return Messages.layer.pipe(
     Layer.provide([server, world.browser.layer, messagesWorld.messagesViews.layer]),
-    Layer.provideMerge(channelsLayer(world, workspacesWorld, membersWorld, channelsWorld, options)),
+    Layer.provideMerge(unread),
   );
 };
 

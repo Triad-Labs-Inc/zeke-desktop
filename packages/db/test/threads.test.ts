@@ -194,13 +194,27 @@ describe("sending a reply", () => {
             parentExcerpt: "the parent",
             parentExcerptCut: false,
             alsoInChannel: false,
-            thread: { replyCount: 1, lastReplyAt: first.message.createdAt, lastReplySequence: 2 },
+            thread: {
+              replyCount: 1,
+              lastReplyAt: first.message.createdAt,
+              lastReplySequence: 2,
+              recentRepliers: [{ userId: team.owner, name: "Owner" }],
+              // The sender has seen their own reply.
+              following: true,
+              lastSeenSequence: 2,
+            },
           });
           assert.strictEqual(second.message.reply?.alsoInChannel, true);
           assert.deepStrictEqual(second.message.reply?.thread, {
             replyCount: 2,
             lastReplyAt: second.message.createdAt,
             lastReplySequence: 4,
+            recentRepliers: [
+              { userId: team.member, name: "Member" },
+              { userId: team.owner, name: "Owner" },
+            ],
+            following: true,
+            lastSeenSequence: 4,
           });
           assert.isNull(first.message.thread);
           // The time is the reply's own, to the microsecond.

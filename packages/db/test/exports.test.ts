@@ -64,6 +64,7 @@ describe("@zeke/db exports", () => {
       "makeAuthDatabase",
       "makeDatabase",
       "markChannelRead",
+      "markThreadRead",
       "removeChannelMember",
       "removeWorkspaceMember",
       "renameChannel",

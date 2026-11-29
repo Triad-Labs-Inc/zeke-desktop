@@ -4,8 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import { alsoSendLabel, messageBoxLabel } from "../src/renderer/lib/conversations.ts";
 import { shortWhen } from "../src/renderer/lib/messageGroups.ts";
 import {
+  repliersKeyOf,
+  repliersOf,
   repliesCount,
   threadExcerpt,
+  threadLineName,
   threadLineWords,
   threadTypers,
   withExcerpt,
@@ -62,26 +65,66 @@ describe("the line under a message with replies", () => {
     expect(repliesCount(2)).toBe("2 replies");
     expect(
       threadLineWords(
-        { replyCount: 1, lastReplyAt: "2026-11-25T11:14:00.000Z", waiting: 0, notSent: 0 },
+        {
+          replyCount: 1,
+          lastReplyAt: "2026-11-25T11:14:00.000Z",
+          hasNew: false,
+          waiting: 0,
+          notSent: 0,
+        },
         now,
       ),
     ).toEqual({
       replies: "1 reply",
+      newMark: null,
       lastReply: "Last reply 11:14",
       waiting: null,
       notSent: null,
     });
     expect(
-      threadLineWords({ replyCount: 0, lastReplyAt: null, waiting: 2, notSent: 1 }, now),
+      threadLineWords(
+        { replyCount: 0, lastReplyAt: null, hasNew: true, waiting: 2, notSent: 1 },
+        now,
+      ),
     ).toEqual({
       replies: null,
+      // No "New" without a saved reply.
+      newMark: null,
       lastReply: null,
       waiting: "2 replies waiting to send",
       notSent: "1 reply not sent",
     });
     expect(
-      threadLineWords({ replyCount: 0, lastReplyAt: null, waiting: 0, notSent: 0 }, now),
+      threadLineWords(
+        { replyCount: 0, lastReplyAt: null, hasNew: false, waiting: 0, notSent: 0 },
+        now,
+      ),
     ).toBeNull();
+  });
+
+  it("says New after the count, and new replies in its name, not View thread", () => {
+    const words = threadLineWords(
+      {
+        replyCount: 3,
+        lastReplyAt: "2026-11-25T11:14:00.000Z",
+        hasNew: true,
+        waiting: 0,
+        notSent: 1,
+      },
+      now,
+    );
+    expect(words?.newMark).toBe("New");
+    expect(words === null ? null : threadLineName(words)).toBe(
+      "3 replies · new replies · Last reply 11:14 · 1 reply not sent",
+    );
+  });
+
+  it("carries the repliers as one string and reads them back, a deleted account included", () => {
+    const repliers = [
+      { userId: "grace", name: "Grace" },
+      { userId: "gone", name: null },
+    ];
+    expect(repliersOf(repliersKeyOf(repliers))).toEqual(repliers);
   });
 
   it("says the day of a time on another day", () => {

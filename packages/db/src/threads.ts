@@ -1,6 +1,6 @@
 import { and, eq, lt, lte, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
-import { alias } from "drizzle-orm/pg-core";
+import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -19,7 +19,7 @@ import {
   selectMessages,
   toChannelMessage,
 } from "./messageRows.ts";
-import { type MessageKind, messages } from "./schema.ts";
+import { type MessageKind, messages, threadReads } from "./schema.ts";
 import { uuidShape } from "./workspaces.ts";
 
 /**
@@ -28,7 +28,8 @@ import { uuidShape } from "./workspaces.ts";
  * level deep (see `messages` in `schema.ts`). A reply is sent through
  * `sendMessage` in `messages.ts`, which calls {@link findReplyParent} and
  * {@link countReply} under the channel's lock; this module reads a
- * thread's pages. Whoever can read the channel can read its threads: there
+ * thread's pages. What each person has seen of a thread is in
+ * `threadReads.ts`. Whoever can read the channel can read its threads: there
  * is no second access rule.
  */
 
@@ -98,41 +99,58 @@ export const findReplyParent = (tx: Transaction, access: ChannelAccess, parentMe
     return row.id;
   });
 
-/** The reply that {@link countReply} counts, as the update reads it. */
-const countedReplies = alias(messages, "counted_replies");
-
 /**
- * Counts the reply `replyId`, just inserted, on its parent: one more
- * reply, and the reply's own time and sequence as the last. Call it only
- * in the reply's transaction, after it locked the channel: every send to
- * the channel takes that lock, so replies to one parent take turns and the
- * count is exact. The time is copied in Postgres, not through JavaScript,
- * whose dates would cut its microseconds.
+ * Counts the reply `replyId`, just inserted, on its parent, and moves its
+ * author's seen position in the thread to it, in one statement: one more
+ * reply, the reply's own time and sequence as the last, and its author at
+ * the front of the recent repliers (moved there if already in the list,
+ * which keeps at most `maxRecentRepliers` different people, newest first);
+ * then the author's `thread_reads` row set to the reply's sequence, or
+ * moved forward to it, so their own reply is never new to them.
+ *
+ * Call it only in the reply's transaction, after it locked the channel:
+ * every send to the channel takes that lock, so replies to one parent take
+ * turns and the count and the list are exact. The time is copied in
+ * Postgres, not through JavaScript, whose dates would cut its
+ * microseconds. The update is a data-modifying `with` part, so the insert
+ * reads exactly the parent it counted, and the statement answers a row
+ * only when the parent was counted.
  */
 export const countReply = (tx: Transaction, access: ChannelAccess, replyId: string) =>
   tx
-    .update(messages)
-    .set({
-      replyCount: sql`${messages.replyCount} + 1`,
-      lastReplyAt: sql`${countedReplies.createdAt}`,
-      lastReplySequence: sql`${countedReplies.sequence}`,
-    })
-    .from(countedReplies)
-    .where(
-      and(
-        eq(countedReplies.id, replyId),
-        eq(messages.workspaceId, access.workspaceId),
-        eq(messages.channelId, access.channelId),
-        eq(messages.id, countedReplies.parentMessageId),
-        eq(messages.channelId, countedReplies.channelId),
-      ),
+    .execute<{ readonly parent_message_id: string }>(
+      sql`with counted as (
+        update ${messages} as parent
+        set reply_count = parent.reply_count + 1,
+          last_reply_at = reply.created_at,
+          last_reply_sequence = reply.sequence,
+          recent_replier_ids = (array_prepend(
+            reply.author_user_id,
+            array_remove(parent.recent_replier_ids, reply.author_user_id)
+          ))[1:${sql.raw(String(maxRecentRepliers))}]
+        from ${messages} as reply
+        where reply.id = ${replyId}::uuid
+          and parent.workspace_id = ${access.workspaceId}::uuid
+          and parent.channel_id = ${access.channelId}::uuid
+          and parent.id = reply.parent_message_id
+          and parent.channel_id = reply.channel_id
+        returning parent.workspace_id, parent.channel_id, parent.id,
+          reply.author_user_id, reply.sequence
+      )
+      insert into ${threadReads}
+        (workspace_id, channel_id, parent_message_id, user_id, last_seen_sequence)
+      select workspace_id, channel_id, id, author_user_id, sequence from counted
+      on conflict (parent_message_id, user_id) do update
+        set last_seen_sequence = greatest(${threadReads.lastSeenSequence}, excluded.last_seen_sequence)
+      returning parent_message_id`,
+      "objects",
     )
-    .returning({ id: messages.id })
     .pipe(
       Effect.mapError(toDatabaseError),
-      Effect.flatMap((updated) =>
-        // The send found the parent in this channel, under the same lock.
-        updated.length === 1
+      Effect.flatMap((counted) =>
+        // The send found the parent in this channel, under the same lock,
+        // and the reply's author is the sender, never null.
+        counted.length === 1
           ? Effect.void
           : Effect.die(new Error("A reply's parent was not counted.")),
       ),
@@ -204,7 +222,7 @@ export const listThreadReplies = (
       latestSequence,
     });
     return {
-      parent: yield* toChannelMessage(drizzle, parentRow),
+      parent: yield* toChannelMessage(drizzle, access, parentRow),
       replies: page.messages,
       latestSequence,
       hasMore: page.hasMore,

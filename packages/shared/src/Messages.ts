@@ -8,6 +8,7 @@ import {
   threadExcerptLength,
 } from "./messageText.ts";
 import { maxMentionedPeople } from "./mentionTokens.ts";
+import { maxRecentRepliers } from "./threadSummaries.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
 import { unreadCountCap } from "./unreadCounts.ts";
 import { workspacePath } from "./Workspaces.ts";
@@ -188,15 +189,45 @@ export type MessageEvent = typeof MessageEvent.Type;
 export { excerptOf, threadExcerptLength };
 
 /**
+ * One of a thread's recent repliers, with the name their account has now:
+ * `null` for an account deleted since, which the window draws as an
+ * unknown person.
+ */
+export const ThreadReplier = Schema.Struct({
+  userId: Schema.String,
+  name: Schema.NullOr(Schema.String),
+});
+
+export type ThreadReplier = typeof ThreadReplier.Type;
+
+/**
  * A thread's state, stored on its parent and written in the same
- * transaction as each reply. Of two summaries of one thread, the one with
- * the larger `lastReplySequence` is the newer: keep it, so a late answer
- * never replaces what is newer.
+ * transaction as each reply, with what the person reading has seen of it.
+ *
+ * - `recentRepliers`: the last {@link maxRecentRepliers} different people
+ *   who replied, newest first.
+ * - `following`: whether the reader follows the thread: they wrote its
+ *   parent, replied in it, or opened it.
+ * - `lastSeenSequence`: the last reply sequence the reader has seen there
+ *   (0 when none): their own reply, or what they saw when they opened it
+ *   ({@link threadReadPath}). It only moves forward.
+ *
+ * Of two summaries of one thread, the one with the larger
+ * `lastReplySequence` is the newer: keep it, so a late answer never
+ * replaces what is newer. The reader's seen position moves forward on its
+ * own, from whichever answer carries the larger one. The three newer
+ * fields are missing from a server from before them (a rollback), and
+ * read as no repliers, not followed, nothing seen.
  */
 export const ThreadSummary = Schema.Struct({
   replyCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   lastReplyAt: Schema.DateTimeUtcFromString,
   lastReplySequence: MessageSequence,
+  recentRepliers: Schema.Array(ThreadReplier)
+    .check(Schema.isMaxLength(maxRecentRepliers))
+    .pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  following: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
+  lastSeenSequence: LatestSequence.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
 });
 
 export type ThreadSummary = typeof ThreadSummary.Type;
@@ -489,3 +520,34 @@ export const ChannelReadPosition = Schema.TaggedStruct("ChannelReadPosition", {
 });
 
 export type ChannelReadPosition = typeof ChannelReadPosition.Type;
+
+/**
+ * `POST` the person's seen position in the thread of message `messageId`
+ * ({@link MarkThreadReadRequest}), answered with {@link ThreadReadPosition}.
+ * Whoever can read the channel may, someone who only views a public
+ * channel too. A message that is not a thread parent of this channel is
+ * the one 404 {@link MessageNotFound}, as reading the thread answers.
+ */
+export const threadReadPath = (workspaceId: string, channelId: string, messageId: string) =>
+  `${channelMessagesPath(workspaceId, channelId)}/${encodeURIComponent(messageId)}/thread-read`;
+
+/**
+ * The JSON body of `POST …/messages/<messageId>/thread-read`: the last
+ * reply sequence the person has seen in the thread. The server keeps the
+ * larger of it and what it had, and never goes past the thread's last
+ * reply sequence. Other fields are ignored.
+ */
+export const MarkThreadReadRequest = Schema.Struct({
+  sequence: LatestSequence,
+});
+
+export type MarkThreadReadRequest = typeof MarkThreadReadRequest.Type;
+
+/** The answer to marking a thread seen: the seen position now stored. */
+export const ThreadReadPosition = Schema.TaggedStruct("ThreadReadPosition", {
+  channelId: ChannelId,
+  parentMessageId: MessageId,
+  lastSeenSequence: LatestSequence,
+});
+
+export type ThreadReadPosition = typeof ThreadReadPosition.Type;

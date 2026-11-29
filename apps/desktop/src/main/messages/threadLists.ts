@@ -182,11 +182,11 @@ const addThreadPage = (state: MessagesState, page: ThreadStretch, accountId: str
   if (channel === undefined || thread === undefined) {
     return state;
   }
-  const summaries = summariesIn([page.parent, ...page.replies]);
+  const summaries = summariesIn([page.parent, ...page.replies], accountId);
   return {
     ...state,
     thread: threadAfterPage(thread, channel.run, page, summaries, accountId),
-    channel: { ...channel, messages: withNewerSummaries(channel.messages, summaries) },
+    channel: { ...channel, messages: withNewerSummaries(channel.messages, summaries, accountId) },
   };
 };
 

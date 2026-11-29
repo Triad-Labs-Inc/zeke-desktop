@@ -8,7 +8,9 @@ import {
   listMessagesBefore,
   listThreadReplies,
   markChannelRead,
+  markThreadRead,
   type ReplyTo,
+  type ThreadSeen,
   sendMessage,
   type SentMessage,
   type ThreadPageOfChannel,
@@ -166,6 +168,18 @@ export class Messages extends Context.Service<
       access: ChannelAccess,
       sequence: number,
     ) => Effect.Effect<number, WorkspaceActionNotAllowed | WorkspacesUnavailable>;
+
+    /**
+     * Moves the person's seen position in the thread of `parentMessageId`
+     * forward to `sequence`, never past the thread's last reply sequence,
+     * and answers the position stored, with the parent's id as stored.
+     * Whoever can read the channel may. 404 {@link messageNotFound} when
+     * the parent is not a message of this channel that can have a thread.
+     */
+    readonly markThreadRead: (
+      access: ChannelAccess,
+      input: { readonly parentMessageId: string; readonly sequence: number },
+    ) => Effect.Effect<ThreadSeen, ChannelNotFound | MessageNotFound | WorkspacesUnavailable>;
   }
 >()("@zeke/server/Messages") {
   /**
@@ -180,6 +194,7 @@ export class Messages extends Context.Service<
     listThread: () => Effect.fail(workspacesUnavailable),
     listSequences: () => Effect.fail(workspacesUnavailable),
     markRead: () => Effect.fail(workspacesUnavailable),
+    markThreadRead: () => Effect.fail(workspacesUnavailable),
   });
 
   /** For a server with a database. */
@@ -225,6 +240,14 @@ export class Messages extends Context.Service<
           Effect.catchTags({
             ...databaseFailures,
             WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelToMarkRead),
+          }),
+        ),
+
+      markThreadRead: (access, input) =>
+        run(markThreadRead(access, input)).pipe(
+          Effect.catchTags({
+            ...readFailures,
+            ParentMessageNotFound: () => Effect.fail(messageNotFound),
           }),
         ),
     });

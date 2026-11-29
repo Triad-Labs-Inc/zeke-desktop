@@ -3,7 +3,7 @@ import type {
   MessageViewEncoded,
   OlderMessagesStatus,
 } from "@zeke/shared";
-import { MessageSquareIcon } from "lucide-react";
+import { ChevronRightIcon, MessageSquareIcon } from "lucide-react";
 import { memo, type ReactNode, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
 import { type DayStyle, formatTime, layoutMessages } from "../lib/messageGroups.ts";
@@ -14,11 +14,18 @@ import {
   plainExcerpt,
   unsentMentionNames,
 } from "../lib/mentions.ts";
-import { threadExcerpt, threadLineWords, withExcerpt } from "../lib/threads.ts";
+import {
+  repliersOf,
+  threadExcerpt,
+  threadLineName,
+  threadLineWords,
+  withExcerpt,
+} from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
 import { MessageText } from "./message-text.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
+import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -49,6 +56,10 @@ export interface RowThread {
   readonly replyCount: number;
   /** When the last of them was saved; `null` with none. */
   readonly lastReplyAt: string | null;
+  /** The thread's recent repliers, newest first, as `repliersKeyOf` writes them. */
+  readonly repliersKey: string;
+  /** Whether the thread has replies the person has not seen: the line says "New". */
+  readonly hasNew: boolean;
   /** The person's replies there waiting to send, and not sent. */
   readonly unsentWaiting: number;
   readonly unsentNotSent: number;
@@ -67,6 +78,8 @@ export const noThread: RowThread = {
   replyExcerpt: null,
   replyCount: 0,
   lastReplyAt: null,
+  repliersKey: "[]",
+  hasNew: false,
   unsentWaiting: 0,
   unsentNotSent: 0,
   threadIsOpen: false,
@@ -328,8 +341,11 @@ function DayHeading({ label }: { label: string }) {
  * `content-visibility: auto` lets Chromium skip the row while it is off
  * screen. Until it has been drawn once, it counts as the estimated height
  * in `contain-intrinsic-size` (one line of text, a group's first message,
- * or one with a day above it, each 30 pixels more under the "NEW" line);
- * `auto` then remembers the real height. It also clips what the row draws
+ * or one with a day above it, each 30 pixels more under the "NEW" line,
+ * and {@link threadLineHeight} more with the line under it); `auto` then
+ * remembers the real height. An estimate short of the real height makes
+ * the list grow as the rows near the bottom are first drawn, so keep each
+ * one exact for its usual case. It also clips what the row draws
  * outside itself, so nothing in it sticks out.
  */
 const MessageRow = memo(function MessageRow({
@@ -350,6 +366,8 @@ const MessageRow = memo(function MessageRow({
   replyExcerpt,
   replyCount,
   lastReplyAt,
+  repliersKey,
+  hasNew,
   unsentWaiting,
   unsentNotSent,
   threadIsOpen,
@@ -378,22 +396,18 @@ const MessageRow = memo(function MessageRow({
   const time = formatTime(sentAt);
   const name = authorName ?? "Deleted account";
   const mentions = useMemo(() => mentionNamesOf(mentionsKey, readerId), [mentionsKey, readerId]);
-  // Written out whole, so Tailwind finds each class in the source.
-  const estimatedHeight = startsNew
-    ? dayLabel !== null
-      ? "[contain-intrinsic-size:auto_132px]"
-      : "[contain-intrinsic-size:auto_94px]"
-    : dayLabel !== null
-      ? "[contain-intrinsic-size:auto_102px]"
-      : startsGroup
-        ? "[contain-intrinsic-size:auto_64px]"
-        : "[contain-intrinsic-size:auto_22px]";
+  const hasThreadLine =
+    openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
+  const estimatedHeight =
+    (startsNew ? (dayLabel !== null ? 132 : 94) : dayLabel !== null ? 102 : startsGroup ? 64 : 22) +
+    (hasThreadLine ? threadLineHeight : 0);
   return (
     <li
       data-message-id={messageId}
       // For tests: the band is the only sign on screen.
       data-thread-open={threadIsOpen ? "true" : undefined}
-      className={cn("group px-6 [content-visibility:auto]", estimatedHeight)}
+      className="group px-6 [content-visibility:auto]"
+      style={{ containIntrinsicSize: `auto ${estimatedHeight}px` }}
     >
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
       {startsNew ? <NewLine /> : null}
@@ -459,6 +473,9 @@ const MessageRow = memo(function MessageRow({
               parentMessageId={openThreadId}
               replyCount={replyCount}
               lastReplyAt={lastReplyAt}
+              repliersKey={repliersKey}
+              hasNew={hasNew}
+              onBand={threadIsOpen}
               waiting={unsentWaiting}
               notSent={unsentNotSent}
               onOpenThread={onOpenThread}
@@ -485,16 +502,37 @@ const MessageRow = memo(function MessageRow({
 });
 
 /**
- * The line under a message with replies: "3 replies", then a quieter
- * "Last reply 14:05", and the person's replies there that the server has
- * not saved yet ("1 reply not sent"), so a reply not sent is never out of
- * sight while its message is on screen. A button that opens the thread;
- * nothing when there is nothing to say. Narrow, it wraps between parts.
+ * The height of {@link ThreadLine}: 2 pixels above it, its 1px border and
+ * 4px padding on each side, and its 20-pixel parts (the avatars, and text
+ * on a 20-pixel line). A line that wraps, at a narrow window, is taller.
+ */
+const threadLineHeight = 32;
+
+/**
+ * The line under a message with replies: the avatars of its last three
+ * different repliers (newest first, a deleted account as the neutral
+ * "?"), "3 replies", "New" in clay when the thread has replies the person
+ * has not seen, then a quieter "Last reply 14:05", and the person's
+ * replies there that the server has not saved yet ("1 reply not sent"),
+ * so a reply not sent is never out of sight while its message is on
+ * screen. A button that opens the thread; nothing when there is nothing
+ * to say. Narrow, it wraps between parts.
+ *
+ * On hover or keyboard focus (CSS on the button's own named group, as the
+ * rest of the row does it, so the row stays plain values for `memo`) it
+ * becomes a bordered row on the surface colour, "Last reply …" gives way
+ * to "View thread", and a chevron shows at its right. The border and the
+ * padding are always there, the border transparent until then, both texts
+ * are always drawn (one hidden) and every part is 20 pixels high, so the
+ * line is always {@link threadLineHeight} and never changes height.
  */
 function ThreadLine({
   parentMessageId,
   replyCount,
   lastReplyAt,
+  repliersKey,
+  hasNew,
+  onBand,
   waiting,
   notSent,
   onOpenThread,
@@ -502,49 +540,79 @@ function ThreadLine({
   parentMessageId: string;
   replyCount: number;
   lastReplyAt: string | null;
+  repliersKey: string;
+  hasNew: boolean;
+  /** Whether the row sits on the band of the open thread: the avatars' ring takes its colour. */
+  onBand: boolean;
   waiting: number;
   notSent: number;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
-  const words = threadLineWords({ replyCount, lastReplyAt, waiting, notSent });
+  const repliers = useMemo(() => repliersOf(repliersKey), [repliersKey]);
+  const words = threadLineWords({ replyCount, lastReplyAt, hasNew, waiting, notSent });
   if (words === null) {
     return null;
   }
-  const parts = [
-    { key: "replies", text: words.replies, className: "text-[13px]/[18px] text-foreground" },
-    {
-      key: "last-reply",
-      text: words.lastReply,
-      className: "text-xs/[18px] font-normal text-muted-foreground",
-    },
-    {
-      key: "waiting",
-      text: words.waiting,
-      className: "text-xs/[18px] font-normal text-muted-foreground",
-    },
-    {
-      key: "not-sent",
-      text: words.notSent,
-      className: "text-xs/[18px] font-normal text-destructive",
-    },
-  ].filter((part) => part.text !== null);
   return (
-    // 6 pixels under the message's text.
-    <div className="pt-1.5">
-      <Button
-        variant="link"
-        // The parts are set apart by space on screen; the name reads them
-        // as one line.
-        aria-label={parts.map((part) => part.text).join(" · ")}
-        className="h-auto max-w-full flex-wrap items-baseline justify-start gap-0 gap-x-2 p-0 text-left whitespace-normal"
-        onClick={() => onOpenThread(parentMessageId)}
+    // 2 pixels under the message's text. The negative margin offsets the
+    // button's 1px border and 4px padding, so the avatars line up with the
+    // message's text.
+    <div className="-ml-1.25 pt-0.5">
+      <button
+        type="button"
+        aria-label={threadLineName(words)}
+        onClick={() => void onOpenThread(parentMessageId)}
+        className="group/line flex w-full max-w-[480px] cursor-pointer flex-wrap items-center gap-x-2 rounded-md border border-transparent p-1 text-left outline-none hover:border-border hover:bg-background focus-visible:border-border focus-visible:bg-background focus-visible:ring-[3px] focus-visible:ring-ring/50"
       >
-        {parts.map((part) => (
-          <span key={part.key} className={part.className}>
-            {part.text}
-          </span>
-        ))}
-      </Button>
+        {repliers.length === 0 ? null : (
+          <AvatarGroup
+            aria-hidden="true"
+            className={cn(
+              "-space-x-1.5",
+              // The ring is the surface behind the avatars: the band's
+              // tint, or the line's own background while it is active.
+              onBand &&
+                "*:data-[slot=avatar]:ring-thread-tint group-hover/line:*:data-[slot=avatar]:ring-background group-focus-visible/line:*:data-[slot=avatar]:ring-background",
+            )}
+          >
+            {repliers.map((replier) => (
+              <InitialAvatar
+                key={replier.userId}
+                // A deleted account has no name left: the neutral "?".
+                userId={replier.name === null ? null : replier.userId}
+                name={replier.name}
+                size="xs"
+              />
+            ))}
+          </AvatarGroup>
+        )}
+        {words.replies === null ? null : (
+          <span className="text-[13px]/5 font-medium text-foreground">{words.replies}</span>
+        )}
+        {words.newMark === null ? null : (
+          <span className="text-xs/5 font-semibold text-clay">{words.newMark}</span>
+        )}
+        {words.lastReply === null ? null : (
+          <>
+            <span className="text-xs/5 text-muted-foreground group-hover/line:hidden group-focus-visible/line:hidden">
+              {words.lastReply}
+            </span>
+            <span className="hidden text-xs/5 text-muted-foreground group-hover/line:inline group-focus-visible/line:inline">
+              View thread
+            </span>
+          </>
+        )}
+        {words.waiting === null ? null : (
+          <span className="text-xs/5 text-muted-foreground">{words.waiting}</span>
+        )}
+        {words.notSent === null ? null : (
+          <span className="text-xs/5 text-destructive">{words.notSent}</span>
+        )}
+        <ChevronRightIcon
+          aria-hidden="true"
+          className="ml-auto size-4 shrink-0 text-muted-foreground opacity-0 group-hover/line:opacity-100 group-focus-visible/line:opacity-100"
+        />
+      </button>
     </div>
   );
 }

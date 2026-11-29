@@ -116,6 +116,10 @@ describe("sending a reply", () => {
               replyCount: 1,
               lastReplyAt: reply.message.createdAt,
               lastReplySequence: 2,
+              recentRepliers: [{ userId: team.ada.user.id, name: team.ada.user.name }],
+              // Ada has seen her own reply.
+              following: true,
+              lastSeenSequence: 2,
             },
           });
           assert.strictEqual(alsoSent.message.reply?.alsoInChannel, true);

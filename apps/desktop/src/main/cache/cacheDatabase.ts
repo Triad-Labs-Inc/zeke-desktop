@@ -691,6 +691,24 @@ const makeCacheDatabase = (database: DatabaseSync) => {
       }),
 
     /**
+     * The person has seen the thread of `parentMessageId` in the channel up
+     * to `sequence`: moved forward on its parent in the channel's cached
+     * run, if the run holds it (see `moveSeenForward` in
+     * `cacheMessages.ts`). One small statement; the queue is not touched.
+     */
+    saveThreadSeen: (
+      workspaceId: string,
+      channelId: string,
+      parentMessageId: string,
+      sequence: number,
+    ) => {
+      const run = runOf(workspaceId, channelId);
+      if (run !== undefined) {
+        rows.moveSeenForward(run.runId, parentMessageId, sequence);
+      }
+    },
+
+    /**
      * Takes a channel's row away and drops its run: it is gone for the
      * person. Returns whether there was a row.
      */

@@ -21,18 +21,30 @@ import type { ChannelAccess } from "./channels.ts";
  * would refuse one (it is checked at the end of the statement, when every
  * parent is in). The names are not secrets: every read checks access to
  * the channel, whatever id it names, and a conversation is copied into
- * once (`md5` only mixes the two ids into one name). The thread summaries and
- * `also_in_channel` are copied as they are: the copy holds the same
- * replies. So is `mentions`, so the copied text shows its mentions, but
- * no `message_mentions` row: a copy counts as a mention for nobody.
+ * once (`md5` only mixes the two ids into one name). The thread summaries
+ * (their recent repliers too) and `also_in_channel` are copied as they
+ * are: the copy holds the same replies. So is `mentions`, so the copied
+ * text shows its mentions, but no `message_mentions` row: a copy counts as
+ * a mention for nobody.
+ *
+ * A second statement copies what each person had seen of the copied
+ * threads (`thread_reads`), onto the copied parents: everyone who had a
+ * row is one of the original's people, all of whom are in the new
+ * conversation, so a thread they had seen does not show "New" there. It
+ * reads the original's parents through its messages, then each parent's
+ * rows by `thread_reads`' primary key. A row of a parent with no reply (a
+ * thread only opened) says nothing worth copying.
  */
 export const copyHistory = (tx: Transaction, access: ChannelAccess, channelId: string) =>
+  Effect.andThen(copyEntries(tx, access, channelId), copyThreadReads(tx, access, channelId));
+
+const copyEntries = (tx: Transaction, access: ChannelAccess, channelId: string) =>
   tx
     .execute(
       sql`insert into messages (
         id, workspace_id, channel_id, sequence, author_user_id, client_message_id, text,
         created_at, kind, event, parent_message_id, also_in_channel, reply_count,
-        last_reply_at, last_reply_sequence, mentions
+        last_reply_at, last_reply_sequence, mentions, recent_replier_ids
       )
       select
         ${copyIdOf(channelId, sql`original.id`)}, original.workspace_id, ${channelId}::uuid,
@@ -40,10 +52,27 @@ export const copyHistory = (tx: Transaction, access: ChannelAccess, channelId: s
         original.created_at, original.kind, original.event,
         ${copyIdOf(channelId, sql`original.parent_message_id`)},
         original.also_in_channel, original.reply_count, original.last_reply_at,
-        original.last_reply_sequence, original.mentions
+        original.last_reply_sequence, original.mentions, original.recent_replier_ids
       from messages as original
       where original.workspace_id = ${access.workspaceId}::uuid
         and original.channel_id = ${access.channelId}::uuid`,
+    )
+    .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+const copyThreadReads = (tx: Transaction, access: ChannelAccess, channelId: string) =>
+  tx
+    .execute(
+      sql`insert into thread_reads (
+        workspace_id, channel_id, parent_message_id, user_id, last_seen_sequence
+      )
+      select
+        parent.workspace_id, ${channelId}::uuid, ${copyIdOf(channelId, sql`parent.id`)},
+        seen.user_id, seen.last_seen_sequence
+      from messages as parent
+      join thread_reads as seen on seen.parent_message_id = parent.id
+      where parent.workspace_id = ${access.workspaceId}::uuid
+        and parent.channel_id = ${access.channelId}::uuid
+        and parent.reply_count > 0`,
     )
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 

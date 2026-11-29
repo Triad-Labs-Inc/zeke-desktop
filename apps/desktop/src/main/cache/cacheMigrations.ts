@@ -189,6 +189,35 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       UPDATE channels SET run_id = lower(hex(randomblob(16))), run_first = NULL, run_last = NULL;
     `);
   },
+  (database) => {
+    // Threads' repliers and what the account's person has seen of them.
+    // `recent_repliers` holds a summary's recent repliers as the JSON of
+    // `ThreadSummary.recentRepliers`, NULL with no summary;
+    // `thread_following` (0 or 1) and `thread_seen` say whether the person
+    // follows the thread and the last reply sequence they have seen there.
+    // On a reply, like the other summary columns, they are its parent's as
+    // the reply was read.
+    //
+    // `messages_thread_parent_idx` finds a thread's parent by its id, for
+    // a seen position that names only the parent (the mark's answer,
+    // another computer's notice); only parents with replies are in it, so
+    // it stays small.
+    //
+    // A summary of layout 6 cannot say its repliers, and a newer answer
+    // brings them only with a newer reply (a summary moves forward only by
+    // its last reply), so every run is dropped as step 6 did: the next
+    // load fills each channel again from the server. The send queue is not
+    // touched.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN recent_repliers TEXT;
+      ALTER TABLE messages ADD COLUMN thread_following INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE messages ADD COLUMN thread_seen INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX messages_thread_parent_idx ON messages (run_id, message_id)
+        WHERE parent_message_id IS NULL AND reply_count > 0;
+      INSERT OR IGNORE INTO dropped_runs (run_id) SELECT run_id FROM channels;
+      UPDATE channels SET run_id = lower(hex(randomblob(16))), run_first = NULL, run_last = NULL;
+    `);
+  },
 ];
 
 /**

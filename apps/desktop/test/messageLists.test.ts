@@ -524,6 +524,9 @@ const replyAt = (sequence: number, parent: number, alsoInChannel: boolean): Mess
       replyCount: 1,
       lastReplyAt: message(sequence).createdAt,
       lastReplySequence: sequence,
+      recentRepliers: [],
+      following: false,
+      lastSeenSequence: 0,
     },
   },
 });
@@ -572,7 +575,14 @@ describe("finishSavedSend", () => {
       expect(step.load?.load).toBe(next.channel?.load);
       const parent = {
         ...message(1),
-        thread: { replyCount: 1, lastReplyAt: message(3).createdAt, lastReplySequence: 3 },
+        thread: {
+          replyCount: 1,
+          lastReplyAt: message(3).createdAt,
+          lastReplySequence: 3,
+          recentRepliers: [],
+          following: false,
+          lastSeenSequence: 0,
+        },
       };
       const loaded = stateOf(
         finishNewestLoad(next, step.load?.load ?? 0, {
@@ -650,7 +660,14 @@ describe("finishSavedSend", () => {
 /** Message `sequence` as a parent whose last reply is at `last`, with `count` replies. */
 const parentWith = (sequence: number, count: number, last: number): Message => ({
   ...message(sequence),
-  thread: { replyCount: count, lastReplyAt: message(last).createdAt, lastReplySequence: last },
+  thread: {
+    replyCount: count,
+    lastReplyAt: message(last).createdAt,
+    lastReplySequence: last,
+    recentRepliers: [],
+    following: false,
+    lastSeenSequence: 0,
+  },
 });
 
 describe("a run replaced", () => {

@@ -325,6 +325,21 @@ export const LiveChannelRead = Schema.TaggedStruct("ChannelRead", {
 export type LiveChannelRead = typeof LiveChannelRead.Type;
 
 /**
+ * The person opened a thread on one of their computers: their seen
+ * position in the thread of `parentMessageId` is now `lastSeenSequence`
+ * (see `threadReadPath`). Sent only to the person's own connections, so
+ * their other computers stop showing the thread's "New". Seen positions
+ * only move forward: one older than what the app knows changes nothing.
+ */
+export const LiveThreadRead = Schema.TaggedStruct("ThreadRead", {
+  channelId: ChannelId,
+  parentMessageId: MessageId,
+  lastSeenSequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+export type LiveThreadRead = typeof LiveThreadRead.Type;
+
+/**
  * The person saved their account's notification settings on one of their
  * computers (`notificationSettingsPath`): read them again. Sent only to
  * the person's own connections, in every workspace of theirs, so an app
@@ -356,6 +371,7 @@ export const LiveNotice = Schema.Union([
   LiveHello,
   LiveChannelMessage,
   LiveChannelRead,
+  LiveThreadRead,
   LiveChannelNotifyChanged,
   LiveNotificationSettingsChanged,
   LiveChannelsChanged,

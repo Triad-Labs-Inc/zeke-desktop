@@ -6,6 +6,7 @@ import {
   defaultNotificationSettings,
   notifyAboutValues,
 } from "@zeke/shared/notifySettings";
+import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, sql } from "drizzle-orm";
 import {
@@ -614,7 +615,13 @@ const mainListCondition = (parentMessageId: AnyPgColumn, alsoInChannel: AnyPgCol
  * summary, `reply_count`, `last_reply_at` and `last_reply_sequence`,
  * written in each reply's transaction (`sendMessage` says why it is
  * stored); the CHECKs keep it empty on every reply and whole on every
- * parent with replies.
+ * parent with replies. `recent_replier_ids` belongs to the summary too:
+ * the user ids of the last {@link maxRecentRepliers} different people who
+ * replied, newest first, kept in the same statement that counts a reply
+ * (`countReply` in `threads.ts`). It holds plain ids, with no foreign key:
+ * an account deleted since stays in it, and reads as an unknown person.
+ * A thread counted before the column existed got its list from its
+ * replies (the backfill migration), without the accounts deleted by then.
  *
  * `mentions` is what the message mentions ({@link StoredMentions}), null
  * when it mentions nobody, so a message with no mention costs nothing
@@ -640,6 +647,10 @@ export const messages = pgTable(
     lastReplyAt: timestamp("last_reply_at", { withTimezone: true }),
     lastReplySequence: bigint("last_reply_sequence", { mode: "number" }),
     mentions: jsonb("mentions").$type<StoredMentions>(),
+    recentReplierIds: text("recent_replier_ids")
+      .array()
+      .default(sql`'{}'::text[]`)
+      .notNull(),
   },
   (table) => [
     // Like `channel_members`: the channel and the row always belong to the
@@ -697,6 +708,10 @@ export const messages = pgTable(
       "messages_thread_summary_check",
       sql`(${table.replyCount} = 0) = (${table.lastReplyAt} is null) and (${table.replyCount} = 0) = (${table.lastReplySequence} is null)`,
     ),
+    check(
+      "messages_recent_repliers_check",
+      sql`cardinality(${table.recentReplierIds}) <= ${sql.raw(String(maxRecentRepliers))}`,
+    ),
   ],
 );
 
@@ -750,5 +765,50 @@ export const messageMentions = pgTable(
     // for the count.
     index("message_mentions_count_idx").on(table.userId, table.channelId, table.sequence),
     check("message_mentions_sequence_check", sql`${table.sequence} >= 1`),
+  ],
+);
+
+/**
+ * How far each person has seen each thread they opened or replied in: one
+ * row per thread and person, with the last reply sequence they have seen
+ * (`threadReads.ts` says when it moves). A person follows a thread when
+ * they wrote its parent or have a row here; a followed thread with a reply
+ * past their row, written by someone else, shows "New" for them.
+ *
+ * Written in two places: a reply's own transaction moves its author's row
+ * to the reply (in the statement that counts it, `countReply`), and
+ * opening the thread moves the person's row forward (`markThreadRead`).
+ * Never moved back. `workspace_id` and `channel_id` are the parent's,
+ * copied from the same `ChannelAccess`.
+ *
+ * The parent's foreign key cascades, so a thread's rows go with its
+ * parent, and through it with its channel and workspace; the user's
+ * cascades too. There is no key to `channels`, as for `message_mentions`:
+ * its cascade would look rows up by channel, which no index here starts
+ * with.
+ */
+export const threadReads = pgTable(
+  "thread_reads",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    parentMessageId: uuid("parent_message_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    lastSeenSequence: bigint("last_seen_sequence", { mode: "number" }).notNull(),
+  },
+  (table) => [
+    // Every read joins a page's parents to the reader's row by this key,
+    // and it serves the parent's foreign key when a message is deleted.
+    primaryKey({ columns: [table.parentMessageId, table.userId] }),
+    foreignKey({
+      name: "thread_reads_parent_fkey",
+      columns: [table.parentMessageId, table.channelId],
+      foreignColumns: [messages.id, messages.channelId],
+    }).onDelete("cascade"),
+    // The foreign key to `users` when a user is deleted.
+    index("thread_reads_user_id_idx").on(table.userId),
+    check("thread_reads_last_seen_sequence_check", sql`${table.lastSeenSequence} >= 0`),
   ],
 );

@@ -32,8 +32,21 @@ export const MessageEventView = Schema.Struct({
 export type MessageEventView = typeof MessageEventView.Type;
 
 /**
- * A message's thread, for the line under it in the main list ("3 replies
- * · Last reply 2:14 PM"), which opens the thread.
+ * One of a thread's recent repliers, for the reply line's avatars: the
+ * name their account has now, or `null` for an account deleted since,
+ * which the window draws as the unknown person's "?".
+ */
+export const ThreadReplierView = Schema.Struct({
+  userId: Schema.String,
+  name: Schema.NullOr(Schema.String),
+});
+
+export type ThreadReplierView = typeof ThreadReplierView.Type;
+
+/**
+ * A message's thread, for the line under it in the main list (the
+ * repliers' avatars, "3 replies", "New", "Last reply 2:14 PM"), which
+ * opens the thread.
  */
 export const ThreadSummaryView = Schema.Struct({
   /** How many replies the thread has: 1 or more. */
@@ -45,6 +58,22 @@ export const ThreadSummaryView = Schema.Struct({
    * summary with the larger one; the window has no use for it.
    */
   lastReplySequence: Schema.Int,
+  /** The last different people who replied, newest first, three at most. */
+  recentRepliers: Schema.Array(ThreadReplierView),
+  /**
+   * Whether the person follows the thread, and the last reply sequence
+   * they have seen in it. The window has no use for them: they are here
+   * because the main process keeps the views it sends as its state
+   * (`messageViews.ts`), and merges two summaries of a thread, and works
+   * out `hasNew` again, from these fields alone.
+   */
+  following: Schema.Boolean,
+  lastSeenSequence: Schema.Int,
+  /**
+   * Whether the thread has replies the person has not seen, which the line
+   * marks "New" (`threadHasNewReplies` in `threadSummaries.ts` decides).
+   */
+  hasNew: Schema.Boolean,
 });
 
 export type ThreadSummaryView = typeof ThreadSummaryView.Type;
