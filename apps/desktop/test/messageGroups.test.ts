@@ -80,6 +80,30 @@ describe("layoutMessages", () => {
     ]);
   });
 
+  it("repeats no day already shown by the message above the list", () => {
+    const replies = [message("2026-11-25T17:05:00.000Z"), message("2026-11-25T17:06:00.000Z")];
+    // Under a message of the same day: no day, but still a new group.
+    expect(
+      layoutMessages(replies, now, "2026-11-25T17:00:00.000Z").map((row) => [
+        row.startsGroup,
+        row.dayLabel,
+      ]),
+    ).toEqual([
+      [true, null],
+      [false, null],
+    ]);
+    // Under a message of another day: the replies' own day.
+    expect(
+      layoutMessages(replies, now, "2026-11-24T17:00:00.000Z").map((row) => [
+        row.startsGroup,
+        row.dayLabel,
+      ]),
+    ).toEqual([
+      [true, "Today"],
+      [false, null],
+    ]);
+  });
+
   it("starts a group when the author changes, and never groups deleted accounts", () => {
     expect(
       shape([

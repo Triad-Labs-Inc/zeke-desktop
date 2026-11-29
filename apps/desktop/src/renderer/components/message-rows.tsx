@@ -76,12 +76,19 @@ export const offersNoThread = (): RowThread => noThread;
  */
 export function MessageRows({
   messages,
+  shownAboveSentAt,
   viewerId,
   threadOf,
   onOpenLink,
   onOpenThread,
 }: {
   messages: ReadonlyArray<MessageViewEncoded>;
+  /**
+   * When the message drawn just above these rows was sent, for rows that
+   * continue under one (`layoutMessages`): the first row then repeats no
+   * day that message already shows.
+   */
+  shownAboveSentAt?: string;
   viewerId: string;
   threadOf: (message: MessageViewEncoded) => RowThread;
   onOpenLink: (url: string) => void;
@@ -89,7 +96,10 @@ export function MessageRows({
 }) {
   // "Today" and "Yesterday" are worked out from the clock whenever the
   // messages change, which every load and push does.
-  const layout = useMemo(() => layoutMessages(messages), [messages]);
+  const layout = useMemo(
+    () => layoutMessages(messages, undefined, shownAboveSentAt),
+    [messages, shownAboveSentAt],
+  );
   return layout.map(({ message, startsGroup, dayLabel }) =>
     message.event === null ? (
       <MessageRow

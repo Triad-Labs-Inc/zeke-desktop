@@ -317,6 +317,12 @@ function ThreadReplies({
     older: { hasOlder: thread.hasOlder, status: thread.olderStatus, load: loadOlder },
   });
   const replyCount = parent.thread?.replyCount ?? 0;
+  const loadingReplies =
+    thread.status === "loading" && thread.replies.length === 0 && replyCount > 0;
+  // The count's line is drawn, and nothing stands between it and the
+  // replies: no "Load older replies", no line about loading them.
+  const countJustAboveReplies =
+    replyCount > 0 && !thread.hasOlder && thread.olderStatus === "idle" && !loadingReplies;
 
   return (
     <section
@@ -335,7 +341,7 @@ function ThreadReplies({
           />
         </ol>
         {replyCount === 0 ? null : (
-          <p className="flex items-center gap-3 px-6 pt-4 text-xs/[18px] text-muted-foreground">
+          <p className="flex items-center gap-3 px-6 pt-3 text-xs/[18px] text-muted-foreground">
             {repliesCount(replyCount)}
             <span aria-hidden="true" className="h-px flex-1 bg-muted" />
           </p>
@@ -347,14 +353,19 @@ function ThreadReplies({
           start={null}
           onLoad={loadOlder}
         />
-        {thread.status === "loading" && thread.replies.length === 0 && replyCount > 0 ? (
+        {loadingReplies ? (
           <p role="status" className="px-6 pt-2 text-muted-foreground">
             Loading the replies…
           </p>
         ) : null}
-        <ol aria-label="Replies">
+        {/* Right under the count, pulled up 8 pixels: a group brings 20
+            above itself, and the first reply sits 12 under the count, as
+            the count does under the message. */}
+        <ol aria-label="Replies" className={countJustAboveReplies ? "-mt-2" : undefined}>
           <MessageRows
             messages={thread.replies}
+            // The message they answer is drawn just above, with its day.
+            shownAboveSentAt={parent.sentAt}
             viewerId={entry.accountId}
             threadOf={offersNoThread}
             onOpenLink={messages.openLink}

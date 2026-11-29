@@ -36,18 +36,27 @@ const dayNumber = (date: Date) =>
  * before, when either has no author (two deleted accounts may be two
  * different people), or when either is a history line ("Ada added
  * Linus…"), which the list draws apart from the messages around it.
+ *
+ * `shownAboveSentAt` is when the message drawn just above this list was
+ * sent, for a list that continues under one: a thread's replies under the
+ * message they answer. The first message then gets a day only when its
+ * day differs from that one's, so the same day is not written twice. It
+ * still starts a group.
  */
 export function layoutMessages(
   messages: ReadonlyArray<MessageViewEncoded>,
   now: Date = new Date(),
+  shownAboveSentAt?: string,
 ): MessageLayout[] {
   const layout: MessageLayout[] = [];
+  const dayShownAbove =
+    shownAboveSentAt === undefined ? undefined : dayNumber(new Date(shownAboveSentAt));
   let previous: { message: MessageViewEncoded; time: number; day: number } | undefined;
   for (const message of messages) {
     const sentAt = new Date(message.sentAt);
     const time = sentAt.getTime();
     const day = dayNumber(sentAt);
-    const newDay = previous === undefined || day !== previous.day;
+    const newDay = day !== (previous === undefined ? dayShownAbove : previous.day);
     const startsGroup =
       newDay ||
       previous === undefined ||
