@@ -330,8 +330,10 @@ ui-sdk.dev) as the behaviour layer underneath.
   in `styles.css`, where a paste does not delete them: the presence dots
   (`--online`, `--away`), the six avatar tints (`--avatar-1` to
   `--avatar-6`; `lib/avatarTint.ts` picks one from a person's user id, so
-  never pick one any other way) and the band behind the message whose
-  thread is open (`--thread-tint`).
+  never pick one any other way), the band behind the message whose
+  thread is open (`--thread-tint`) and the border a step darker than
+  `--border` (`--border-strong`: the focused message box, and Send's icon
+  while there is nothing to send).
 - **Dark mode is a `.dark` class on `<html>`** that follows the operating
   system. It is a class because theme exports put dark values under `.dark`.
   `public/appearance.js`, a classic script in `<head>`, sets it before the

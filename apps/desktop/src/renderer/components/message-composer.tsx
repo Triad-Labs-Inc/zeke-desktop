@@ -4,14 +4,22 @@ import {
   messageTextProblem,
 } from "@zeke/shared/messageText";
 import type { MessageSendOutcome, SendReplyRequest } from "@zeke/shared";
-import { LoaderCircleIcon } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
+import { LoaderCircleIcon, SendHorizontalIcon } from "lucide-react";
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { answered, handOver, shownText, startComposer, typeText } from "../lib/composerText.ts";
 import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
 import { isConversation } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { draftKeyOf, type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { cn } from "../lib/utils.ts";
 import { Button } from "./ui/button.tsx";
 import { Textarea } from "./ui/textarea.tsx";
 
@@ -19,11 +27,14 @@ import { Textarea } from "./ui/textarea.tsx";
 const showCountFrom = 9_000;
 
 /**
- * The text box at the bottom of a channel the person is in, with Send, and
- * the same box in a thread's panel, which sends replies (`reply`). The
- * page that shows it keys it by account, workspace and channel, and the
- * panel by its thread too.
+ * The text box at the bottom of a channel the person is in, and the same
+ * box in a thread's panel, which sends replies (`reply`). The page that
+ * shows it keys it by account, workspace and channel, and the panel by its
+ * thread too.
  *
+ * - One bordered box: the text on top, and under it a row of actions,
+ *   with a group on the left (empty for now) and Send, a paper plane, on
+ *   the right.
  * - Enter sends and Shift+Enter starts a new line. An Enter that confirms
  *   a word in an input method (Japanese, Chinese, Korean…) does not send.
  * - Nothing is sent while the text is empty, only spaces, or longer than
@@ -80,7 +91,7 @@ export function MessageComposer({
   typing: string | null;
   /** What the send queue has to say (`sendQueueLine`), worked out once by the page. */
   queueLine: SendQueueLine | null;
-  /** What shows between the box and its quiet line, such as a thread's "Also send to". */
+  /** What shows just under the box, above its quiet line, such as a thread's "Also send to". */
   footer?: ReactNode;
   /** Called once the main process queued a message from this box. */
   onQueued?: () => void;
@@ -221,9 +232,28 @@ export function MessageComposer({
   }
   const invalid = problem === "too-long" || problem === "not-storable";
 
+  // A press on the bottom row outside its buttons puts the caret in the
+  // text, as a press on the text area would. Calling preventDefault keeps
+  // the focus from leaving the text first.
+  const focusTextFromRow = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) {
+      return;
+    }
+    if (event.target instanceof Element && event.target.closest("button") !== null) {
+      return;
+    }
+    event.preventDefault();
+    textarea.current?.focus();
+  };
+
   return (
     <div className="flex shrink-0 flex-col gap-1.5 px-6 pb-1">
-      <div className="flex items-end gap-2.5 rounded-lg border py-[7px] pr-[7px] pl-3.5 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 has-[[aria-invalid=true]]:border-destructive">
+      <div
+        className={cn(
+          "flex flex-col rounded-lg border bg-background has-[textarea:focus]:ring-[3px] has-[textarea:focus]:ring-ring/50",
+          invalid ? "border-destructive" : "has-[textarea:focus]:border-border-strong",
+        )}
+      >
         <Textarea
           ref={textarea}
           aria-label={label}
@@ -243,21 +273,38 @@ export function MessageComposer({
           onCompositionEnd={() => {
             composing.current = false;
           }}
-          // One line is 30 pixels with the padding, so the empty box is 46 high with its
-          // padding and border, like the bars that stand in its place
-          // (`channel-page.tsx`). Eight lines, then it scrolls.
-          className="max-h-[184px] min-h-[30px] border-0 bg-transparent px-0 py-1 focus-visible:ring-0 dark:bg-transparent"
+          // One line is 36 pixels with the padding (10 + 22 + 4), so the
+          // empty box is 80 high with the bottom row (42) and the border
+          // (2), like the bars that stand in its place (`channel-page.tsx`).
+          // Eight lines (190), then it scrolls.
+          className="max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent px-3.5 pt-2.5 pb-1 focus-visible:ring-0 dark:bg-transparent"
         />
-        <Button
-          variant="ghost"
-          className="bg-muted hover:bg-accent"
-          disabled={!canSend}
-          pendingAnnouncement="Sending"
-          onClick={send}
+        {/* The bottom row: actions on the left (none yet), Send on the right. */}
+        <div
+          className="flex h-[42px] items-center justify-between pr-[7px] pl-1.5"
+          onMouseDown={focusTextFromRow}
         >
-          {sending ? <LoaderCircleIcon aria-hidden="true" className="animate-spin" /> : null}
-          Send
-        </Button>
+          <div className="flex items-center gap-1" />
+          <div className="flex items-center gap-1">
+            <Button
+              variant="send"
+              size="icon-row"
+              aria-label="Send"
+              // The spinner while a send is out is darker than the pale
+              // icon of an empty box.
+              className={cn(sending && "data-disabled:text-muted-foreground")}
+              disabled={!canSend}
+              pendingAnnouncement="Sending"
+              onClick={send}
+            >
+              {sending ? (
+                <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
+              ) : (
+                <SendHorizontalIcon aria-hidden="true" strokeWidth={2} />
+              )}
+            </Button>
+          </div>
+        </div>
       </div>
       {line}
       {footer}

@@ -151,7 +151,7 @@ export function ThreadPanel({
               queueLine={queueLine}
               onQueued={() => setAlsoInChannel(false)}
               footer={
-                <label className="flex w-fit items-center gap-2 text-[13px]/5 text-muted-foreground">
+                <label className="mt-0.5 flex w-fit items-center gap-2 text-[13px]/[18px] text-muted-foreground">
                   <Checkbox
                     checked={alsoInChannel}
                     onCheckedChange={(next) => setAlsoInChannel(next === true)}

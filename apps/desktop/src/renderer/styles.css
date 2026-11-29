@@ -86,6 +86,12 @@
   /* The band behind the message whose thread is open (message-rows.tsx). */
   --thread-tint: #fbf4e2;
   /*
+   * A step darker than --border: the message box's border while its text
+   * has the focus, and Send's icon while there is nothing to send
+   * (message-composer.tsx).
+   */
+  --border-strong: #c4c3bf;
+  /*
    * The strip over the rail and the sidebar that holds macOS's traffic
    * lights (app-shell.tsx). The main process's copy, which places the
    * lights, is `titleBarStripHeight` in src/main/windowFrame.ts; change both
@@ -106,6 +112,7 @@
   --avatar-5: #5f4f78;
   --avatar-6: #3f625f;
   --thread-tint: #3a3524;
+  --border-strong: #4a4744;
   color-scheme: dark;
 }
 
@@ -120,6 +127,7 @@
   --color-avatar-5: var(--avatar-5);
   --color-avatar-6: var(--avatar-6);
   --color-thread-tint: var(--thread-tint);
+  --color-border-strong: var(--border-strong);
 
   /*
    * A message waiting or being sent shows at full strength. Only once its
