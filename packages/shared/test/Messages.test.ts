@@ -5,9 +5,15 @@ import {
   channelReadPath,
   ChannelReadPosition,
   ChannelSequences,
+  EditMessageRequest,
   MarkChannelReadRequest,
   Message,
+  MessageChanges,
+  messageChangesMaxLimit,
+  MessageEdited,
   MessagePage,
+  messagePath,
+  messagesChangedAfterPath,
   messagePageMaxLimit,
   messagePageSize,
   messagesAfterPath,
@@ -347,6 +353,97 @@ describe("a message's mentions", () => {
   );
 });
 
+describe("an edited message", () => {
+  it("has its own path and a catch-up query of its channel's changes", () => {
+    const base = `/api/workspaces/${workspaceId}/channels/${channelId}/messages`;
+    assert.strictEqual(messagePath(workspaceId, channelId, messageId), `${base}/${messageId}`);
+    assert.strictEqual(messagePath(workspaceId, channelId, "a/b"), `${base}/a%2Fb`);
+    assert.strictEqual(
+      messagesChangedAfterPath(workspaceId, channelId, { changedAfter: 0 }),
+      `${base}?changedAfter=0`,
+    );
+    assert.strictEqual(
+      messagesChangedAfterPath(workspaceId, channelId, {
+        changedAfter: 12,
+        limit: messageChangesMaxLimit,
+      }),
+      `${base}?changedAfter=12&limit=100`,
+    );
+  });
+
+  it.effect("checks its new text as a sent one is", () =>
+    Effect.gen(function* () {
+      const decode = Schema.decodeUnknownEffect(EditMessageRequest);
+      assert.deepStrictEqual(yield* decode({ text: " new " }), { text: " new " });
+      for (const text of ["", "   ", "a".repeat(10_001), "a\u0000b"]) {
+        yield* fails(decode({ text }));
+      }
+      yield* fails(decode({}));
+    }),
+  );
+
+  it.effect(
+    "carries when it was edited and its change, and reads as never from an older server",
+    () =>
+      Effect.gen(function* () {
+        const decodeMessage = Schema.decodeUnknownEffect(Message);
+        const edited = {
+          ...encodedMessage,
+          editedAt: "2026-11-30T10:00:00.000Z",
+          change: 3,
+        } as const;
+        const decoded = yield* decodeMessage(edited);
+        assert.strictEqual(decoded.change, 3);
+        assert.deepStrictEqual(yield* Schema.encodeEffect(Message)(decoded), edited);
+        const never = { ...encodedMessage, editedAt: null, change: null } as const;
+        assert.deepStrictEqual(
+          yield* Schema.encodeEffect(Message)(yield* decodeMessage(never)),
+          never,
+        );
+        // A server from before edits sends neither, and an app from before
+        // them drops both.
+        const fromOlder = yield* decodeMessage(encodedMessage);
+        assert.isUndefined(fromOlder.editedAt);
+        assert.isUndefined(fromOlder.change);
+        yield* fails(decodeMessage({ ...edited, change: 0 }));
+        yield* fails(decodeMessage({ ...edited, editedAt: "yesterday" }));
+
+        const page = {
+          _tag: "MessagePage",
+          messages: [edited],
+          latestSequence: 1,
+          latestChange: 3,
+          hasMore: false,
+        } as const;
+        assert.deepStrictEqual(
+          yield* Schema.encodeEffect(MessagePage)(yield* Schema.decodeEffect(MessagePage)(page)),
+          page,
+        );
+        yield* fails(Schema.decodeUnknownEffect(MessagePage)({ ...page, latestChange: -1 }));
+
+        const changes = {
+          _tag: "MessageChanges",
+          messages: [edited],
+          latestChange: 3,
+          hasMore: false,
+        } as const;
+        assert.deepStrictEqual(
+          yield* Schema.encodeEffect(MessageChanges)(
+            yield* Schema.decodeEffect(MessageChanges)(changes),
+          ),
+          changes,
+        );
+        const answer = { _tag: "MessageEdited", message: edited } as const;
+        assert.deepStrictEqual(
+          yield* Schema.encodeEffect(MessageEdited)(
+            yield* Schema.decodeEffect(MessageEdited)(answer),
+          ),
+          answer,
+        );
+      }),
+  );
+});
+
 describe("ThreadPage", () => {
   it.effect("decodes the encoded form and encodes it back unchanged", () =>
     Effect.gen(function* () {
@@ -418,7 +515,10 @@ describe("read state", () => {
         });
         yield* decode({ ...answer, channels: [{ ...entry, mentionCount: 100 }] });
         yield* decode({ ...answer, channels: [{ ...entry, notifySetting: "nothing" }] });
+        yield* decode({ ...answer, channels: [{ ...entry, latestChange: 0 }] });
+        yield* decode({ ...answer, channels: [{ ...entry, latestChange: 12 }] });
         for (const wrong of [
+          { ...entry, latestChange: -1 },
           { ...entry, notifySetting: "loud" },
           { ...entry, mentionCount: 101 },
           { ...entry, mentionCount: -1 },

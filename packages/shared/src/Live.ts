@@ -238,6 +238,51 @@ export const LiveChannelMessage = Schema.TaggedStruct("ChannelMessage", {
 export type LiveChannelMessage = typeof LiveChannelMessage.Type;
 
 /**
+ * A message an edit newly made count as a mention for someone, in
+ * {@link LiveMessagesChanged}: which message, where it sits (`sequence`,
+ * to read it with `messagesAfterPath` from `sequence - 1`), who wrote it
+ * and whether it shows in the main list, as a {@link LiveChannelMessage}
+ * says of a new message, so the app can decide a notification as it does
+ * for one.
+ */
+export const LiveChangedMessage = Schema.Struct({
+  messageId: MessageId,
+  sequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  authorUserId: Schema.NullOr(Schema.String),
+  inMainList: Schema.Boolean,
+});
+
+export type LiveChangedMessage = typeof LiveChangedMessage.Type;
+
+/**
+ * Messages a channel already had changed (an edit, today): the channel's
+ * latest change is now at least `change`. If that is past the latest
+ * change the app knows, read `messagesChangedAfterPath` from there. Sent
+ * to exactly the people a {@link LiveChannelMessage} of the channel would
+ * reach. Never any text.
+ *
+ * For a change that newly made a message count as a mention for someone
+ * (a new `message_mentions` row in `@zeke/db`), `mentions` says for whom,
+ * as in {@link LiveChannelMessage}: only the rows the change added, so a
+ * person named before and after it is not in it and is not told twice;
+ * `message` says which message. Both are missing otherwise.
+ * `mentionsRemoved` is `true` when the change took a mention away from
+ * someone, so a mention count may have dropped: ask for
+ * `channel-sequences` again. A new mention of a message the person has
+ * already read past counts in no mention count either, so ask for those
+ * counts again rather than adding one.
+ */
+export const LiveMessagesChanged = Schema.TaggedStruct("MessagesChanged", {
+  channelId: ChannelId,
+  change: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  message: Schema.optionalKey(LiveChangedMessage),
+  mentions: Schema.optionalKey(LiveMentionNotice),
+  mentionsRemoved: Schema.optionalKey(Schema.Boolean),
+});
+
+export type LiveMessagesChanged = typeof LiveMessagesChanged.Type;
+
+/**
  * The person's channel list changed: they were added to or removed from a
  * channel, created or joined or left one, or one of their channels was
  * renamed. Load `workspaceChannelsPath` again.
@@ -370,6 +415,7 @@ export type LiveChannelNotifyChanged = typeof LiveChannelNotifyChanged.Type;
 export const LiveNotice = Schema.Union([
   LiveHello,
   LiveChannelMessage,
+  LiveMessagesChanged,
   LiveChannelRead,
   LiveThreadRead,
   LiveChannelNotifyChanged,

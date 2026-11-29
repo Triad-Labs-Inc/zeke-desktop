@@ -75,6 +75,35 @@ export const messagesAfterPath = (
     limit: options.limit,
   });
 
+/**
+ * `GET` the messages of a channel changed after change number
+ * `changedAfter` (0 reads every change), to catch up with the changes to
+ * messages the app already holds (an edit, today). See
+ * {@link MessageChanges}.
+ */
+export const messagesChangedAfterPath = (
+  workspaceId: string,
+  channelId: string,
+  options: { readonly changedAfter: number; readonly limit?: number },
+) =>
+  withQuery(channelMessagesPath(workspaceId, channelId), {
+    changedAfter: options.changedAfter,
+    limit: options.limit,
+  });
+
+/**
+ * The most changed messages one {@link MessageChanges} answer holds, and
+ * its `limit` when the request names none. A larger `limit` is refused.
+ */
+export const messageChangesMaxLimit = 100;
+
+/**
+ * The server path of one message: `PATCH` edits its text
+ * ({@link EditMessageRequest}), answered with {@link MessageEdited}.
+ */
+export const messagePath = (workspaceId: string, channelId: string, messageId: string) =>
+  `${channelMessagesPath(workspaceId, channelId)}/${encodeURIComponent(messageId)}`;
+
 /** A message id: a UUID the server gives each message it saves. */
 export const MessageId = Schema.String.check(Schema.isUUID());
 
@@ -99,6 +128,17 @@ const MessageSequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
 /** A channel's latest sequence: 0 when it has no message yet. */
 const LatestSequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/**
+ * A message's place in its channel's changes to existing messages: each
+ * change (an edit, today) takes the channel's latest change plus 1, so
+ * they run 1, 2, 3 per channel. A message changed twice keeps only its
+ * latest.
+ */
+const ChangeNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+
+/** A channel's latest change: 0 when none of its messages has changed yet. */
+const LatestChange = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /** What each problem of `messageText.ts` says when the server refuses a text. */
 const problemMessages = {
@@ -146,6 +186,18 @@ export const SendMessageRequest = Schema.Struct({
 );
 
 export type SendMessageRequest = typeof SendMessageRequest.Type;
+
+/**
+ * The JSON body of `PATCH …/messages/<messageId>` ({@link messagePath}):
+ * the message's new text, checked as a sent one is. Saved exactly as
+ * given; an empty text is refused (removing a message is not an edit).
+ * Other fields are ignored.
+ */
+export const EditMessageRequest = Schema.Struct({
+  text: MessageText,
+});
+
+export type EditMessageRequest = typeof EditMessageRequest.Type;
 
 /**
  * The person who wrote a message, with the name and picture their account
@@ -276,8 +328,8 @@ export const MessageMentions = Schema.Struct({
 export type MessageMentions = typeof MessageMentions.Type;
 
 /**
- * A message in a channel. Messages are only ever added: none is edited or
- * deleted. A message stays when its author leaves the channel or the
+ * A message in a channel. Its author can edit its text; nothing keeps the
+ * earlier text. A message stays when its author leaves the channel or the
  * workspace, still with their name.
  */
 export const Message = Schema.TaggedStruct("Message", {
@@ -323,6 +375,19 @@ export const Message = Schema.TaggedStruct("Message", {
    * which only the server knows; nothing reads it for that yet.
    */
   mentionsReader: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
+  /**
+   * When its text was last edited, by Postgres' clock: `null` when never.
+   * Missing from a server from before edits (a rollback), which reads as
+   * never edited. Every server since sends it.
+   */
+  editedAt: Schema.optionalKey(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  /**
+   * Its place in the channel's changes ({@link messagesChangedAfterPath}):
+   * `null` when it never changed. Of two copies of one message, the one
+   * with the larger `change` is the newer (none is older than any).
+   * Missing from a server from before edits, like `editedAt`.
+   */
+  change: Schema.optionalKey(Schema.NullOr(ChangeNumber)),
 });
 
 export type Message = typeof Message.Type;
@@ -346,10 +411,15 @@ export type Message = typeof Message.Type;
  *   `after` page: whether more messages exist after the last message of
  *   this page, so the caller asks again with `after` set to that last
  *   sequence until `hasMore` is false.
+ * - `latestChange` is the channel's latest change to an existing message
+ *   when the page was read, read before the messages: every message on
+ *   the page is at least as fresh as it. Missing from a server from before
+ *   edits.
  */
 export const MessagePage = Schema.TaggedStruct("MessagePage", {
   messages: Schema.Array(Message),
   latestSequence: LatestSequence,
+  latestChange: Schema.optionalKey(LatestChange),
   hasMore: Schema.Boolean,
 });
 
@@ -385,23 +455,71 @@ export const threadRepliesPath = (
  *   reply up to it. It is never less than the parent's sequence.
  * - `hasMore`: whether older replies exist before the first reply of this
  *   page.
+ * - `latestChange`: as in {@link MessagePage}, read before the parent and
+ *   the replies.
  */
 export const ThreadPage = Schema.TaggedStruct("ThreadPage", {
   parent: Message,
   replies: Schema.Array(Message),
   latestSequence: MessageSequence,
+  latestChange: Schema.optionalKey(LatestChange),
   hasMore: Schema.Boolean,
 });
 
 export type ThreadPage = typeof ThreadPage.Type;
 
 /**
+ * `GET …/messages?changedAfter=<n>` ({@link messagesChangedAfterPath}):
+ * the channel's messages changed after change `n`.
+ *
+ * - `messages`: in ascending order of `change`, at most the request's
+ *   `limit` ({@link messageChangesMaxLimit}), replies included. A message
+ *   changed several times since `n` is here once, as it is now.
+ * - `latestChange`: the channel's latest change, read before the
+ *   messages.
+ * - `hasMore`: whether more messages changed after the last one here, so
+ *   the caller asks again from that message's `change` until it is false;
+ *   then it holds every change up to `latestChange`.
+ *
+ * Later kinds of change will add optional fields here.
+ */
+export const MessageChanges = Schema.TaggedStruct("MessageChanges", {
+  messages: Schema.Array(Message),
+  latestChange: LatestChange,
+  hasMore: Schema.Boolean,
+});
+
+export type MessageChanges = typeof MessageChanges.Type;
+
+/**
+ * The answer to editing a message: the message as saved, with its new
+ * `editedAt` and `change`. An edit that leaves the text as it was changes
+ * nothing, and answers the message as it is.
+ */
+export const MessageEdited = Schema.TaggedStruct("MessageEdited", {
+  message: Message,
+});
+
+export type MessageEdited = typeof MessageEdited.Type;
+
+/**
+ * The person may not edit this message: someone else wrote it, or it is a
+ * history line. The server answers 403 `WorkspaceActionNotAllowed` with
+ * one of these sentences.
+ */
+export const editRefusals = {
+  notAuthor: "You can edit only messages you wrote.",
+  notText: "This entry cannot be edited.",
+} as const;
+
+/**
  * The message named as a thread's parent is not a message of this channel:
  * it does not exist, or it is in another channel or workspace. Reading a
  * thread answers the same for a parent that is a reply or a history line,
  * which have no thread (sending a reply to one is 403
- * {@link ReplyNotAllowed} instead). The server answers 404 with one
- * body in every case, so nobody learns of a message in a channel they may
+ * {@link ReplyNotAllowed} instead). Editing a message that is not a
+ * message of this channel answers the same. The server answers 404 with
+ * one body in every case, so nobody learns of a message in a channel they may
  * not see.
  */
 export class MessageNotFound extends Schema.TaggedError<
@@ -472,6 +590,12 @@ export const ChannelSequence = Schema.Struct({
    * before channel settings sends none, which reads as `usual`.
    */
   notifySetting: Schema.optionalKey(ChannelNotify),
+  /**
+   * The channel's latest change to an existing message (0 when none): past
+   * what the app knows, it reads {@link messagesChangedAfterPath}.
+   * Optional like the read state: a server from before edits sends none.
+   */
+  latestChange: Schema.optionalKey(LatestChange),
 });
 
 export type ChannelSequence = typeof ChannelSequence.Type;

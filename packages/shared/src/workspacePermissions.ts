@@ -285,6 +285,19 @@ export const canReadChannel = canSeeChannel;
 export const canPostInChannel = (input: { readonly isInChannel: boolean }) => input.isInChannel;
 
 /**
+ * Editing a message's text: only its author, at any time, and only while
+ * they may still post where it is ({@link canPostInChannel}), whatever
+ * their role. An owner or admin never edits someone else's message, and
+ * someone who left the channel joins it again first. In a one-to-one, the
+ * conversation rule ({@link canPostInConversation}) applies on top, as for
+ * a new message.
+ */
+export const canEditMessage = (input: {
+  readonly isAuthor: boolean;
+  readonly isInChannel: boolean;
+}) => input.isAuthor && canPostInChannel({ isInChannel: input.isInChannel });
+
+/**
  * Whether this role may add agents to the workspace: guests may not. It is
  * recorded ahead of use on purpose, before agents exist.
  */
