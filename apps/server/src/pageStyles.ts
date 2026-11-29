@@ -1,5 +1,5 @@
 /**
- * The stylesheet of the sign-in page and the invite page, served as its own
+ * The stylesheet of the sign-in, invite and download pages, served as its own
  * file (`pageStylePath` in `pages.ts`) so the pages' Content-Security-Policy
  * can forbid inline styles. The colours exist here and in the desktop app
  * only.
@@ -114,8 +114,32 @@ button:disabled {
   cursor: default;
 }
 
+a.download {
+  display: block;
+  margin-bottom: 0.75rem;
+  padding: 0.625rem 1rem;
+  font-weight: 500;
+  text-align: center;
+  text-decoration: none;
+  color: var(--secondary-foreground);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+}
+
+a.download.suggested {
+  color: var(--primary-foreground);
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.suggested-note {
+  font-weight: 400;
+}
+
 button:focus-visible,
-input:focus-visible {
+input:focus-visible,
+a.download:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }

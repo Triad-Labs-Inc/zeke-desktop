@@ -10,6 +10,7 @@ import type {
   MessageSendOutcome,
   MessagesViewEncoded,
   SendReplyRequest,
+  UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 import { vi } from "vitest";
@@ -25,9 +26,10 @@ import type { ZekeApi } from "../src/ipc.ts";
  * `pushChannels` (adding people to a conversation answers
  * `addPeopleOutcome` too); messages calls with `messages`, `answerMessages` and
  * `pushMessages`; join calls with `join`, `answerJoin` and `pushJoin`; live
- * calls with `live` and `pushLive`. Each call's arguments are recorded in
+ * calls with `live` and `pushLive`; update calls with `updates`,
+ * `answerUpdates` and `pushUpdates`. Each call's arguments are recorded in
  * order (`workspaceCalls`, `memberCalls`, `channelCalls`, `messageCalls`,
- * `joinCalls`, `liveCalls`), as the window passed them; an optional
+ * `joinCalls`, `liveCalls`, `updateCalls`), as the window passed them; an optional
  * argument the window left out is not recorded.
  *
  * Opening and closing a thread act as the main process does when a test
@@ -149,6 +151,16 @@ export const emptyLive: LiveViewEncoded = { _tag: "LiveView", workspace: null };
 
 type LiveCall = "refreshLive" | "reportLiveUse" | "reportTyping";
 
+export const idleUpdates: UpdatesViewEncoded = {
+  _tag: "UpdatesView",
+  status: "idle",
+  runningVersion: "0.1.0",
+  newVersion: null,
+  notice: null,
+};
+
+type UpdatesCall = "installUpdate";
+
 /** An argument a call was made with, as the window passed it. */
 type CallArgument = string | boolean | null | ReadonlyArray<string> | SendReplyRequest;
 
@@ -217,6 +229,9 @@ export function stubZeke(
     /** The join view each call answers with; defaults to the current one. */
     answerJoin?: Partial<Record<JoinCall, JoinViewEncoded>>;
     live?: LiveViewEncoded;
+    updates?: UpdatesViewEncoded;
+    /** The updates view each call answers with; defaults to the current one. */
+    answerUpdates?: Partial<Record<UpdatesCall, UpdatesViewEncoded>>;
   } = {},
 ) {
   let current = options.view ?? emptyView;
@@ -293,6 +308,15 @@ export function stubZeke(
   const respondLive = (name: LiveCall, ...args: Array<CallArgument>) => {
     liveCalls.push({ name, arguments: args });
     return Promise.resolve(currentLive);
+  };
+
+  let currentUpdates = options.updates ?? idleUpdates;
+  const updateListeners = new Set<(view: UpdatesViewEncoded) => void>();
+  const updateCalls: Array<{ name: UpdatesCall }> = [];
+  const respondUpdates = (name: UpdatesCall) => {
+    updateCalls.push({ name });
+    currentUpdates = options.answerUpdates?.[name] ?? currentUpdates;
+    return Promise.resolve(currentUpdates);
   };
 
   const respond = (name: AccountsCall, argument?: string) => {
@@ -444,6 +468,12 @@ export function stubZeke(
       liveListeners.add(listener);
       return () => liveListeners.delete(listener);
     },
+    getUpdates: () => Promise.resolve(currentUpdates),
+    installUpdate: () => respondUpdates("installUpdate"),
+    onUpdatesChanged: (listener) => {
+      updateListeners.add(listener);
+      return () => updateListeners.delete(listener);
+    },
   };
   vi.stubGlobal("zeke", zeke);
 
@@ -482,6 +512,11 @@ export function stubZeke(
     pushLive(view: LiveViewEncoded) {
       currentLive = view;
       for (const listener of liveListeners) listener(view);
+    },
+    updateCalls,
+    pushUpdates(view: UpdatesViewEncoded) {
+      currentUpdates = view;
+      for (const listener of updateListeners) listener(view);
     },
   };
 }

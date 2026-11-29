@@ -5,6 +5,7 @@ import type {
   LiveViewEncoded,
   MembersViewEncoded,
   MessagesViewEncoded,
+  UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron";
@@ -197,6 +198,15 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.liveChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.liveChanged, handler);
+    };
+  },
+  getUpdates: () => ipcRenderer.invoke(IpcChannel.getUpdates),
+  installUpdate: () => ipcRenderer.invoke(IpcChannel.installUpdate),
+  onUpdatesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: UpdatesViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.updatesChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.updatesChanged, handler);
     };
   },
 };

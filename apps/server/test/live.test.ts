@@ -32,6 +32,7 @@ import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { Downloads } from "../src/Downloads.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import {
@@ -693,6 +694,7 @@ const fetchWithRooms = (
       Effect.provideService(Messages, team.messages),
       Effect.provideService(RoutingNotes, routingNotes),
       Effect.provideService(Rooms, rooms),
+      Effect.provideService(Downloads, Downloads.none),
       Effect.provide(Logger.layer([collectLogs])),
     ),
   );

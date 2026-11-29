@@ -1,9 +1,9 @@
 # The packaged macOS app
 
-How to build Zeke as a Mac app, open it, and remove it again. The build is
-ad-hoc signed and not notarised: there is no Developer ID signature, no
-auto-update and no publishing yet. The settings are
-`apps/desktop/electron-builder.ts`.
+How to build Zeke as a Mac app, open it, and remove it again. A build on
+your own Mac is signed ad hoc and not notarised. A release is signed with
+our Developer ID, notarised and published by the Release workflow; see
+`releases.md`. The settings are `apps/desktop/electron-builder.ts`.
 
 An installed app always talks to production, `https://work.zeke.so`
 (`installedServerAddress` in `apps/desktop/src/main/accounts/serverAddress.ts`).
@@ -23,11 +23,17 @@ pnpm install
 pnpm --filter @zeke/desktop dist
 ```
 
-This builds one DMG per chip in `apps/desktop/dist/`:
-`Zeke-<version>-arm64.dmg` for Apple silicon and `Zeke-<version>-x64.dmg`
-for Intel. The apps themselves are in `dist/mac-arm64/Zeke.app` and
-`dist/mac/Zeke.app`. `pnpm --filter @zeke/desktop dist:dir` builds only the
-apps, which is quicker.
+This builds, in `apps/desktop/dist/`, one DMG per chip
+(`Zeke-<version>-arm64.dmg` for Apple silicon, `Zeke-<version>-x64.dmg`
+for Intel) and the update zip of each (`Zeke-<version>-arm64-mac.zip`,
+`Zeke-<version>-x64-mac.zip`). Only a release build, signed with a
+Developer ID, also writes the feed that names them, `latest-mac.yml`, and
+the update address inside each app (`Resources/app-update.yml`); the
+ad-hoc build here has neither (`publish` in `electron-builder.ts`). The apps themselves are in `dist/mac-arm64/Zeke.app` and
+`dist/mac/Zeke.app`. `pnpm --filter @zeke/desktop dist:dir` builds only
+the apps, which is quicker. The `.blockmap`
+files beside the zips are never published. Neither script uploads
+anything (`--publish never`).
 
 To check what was built, from `apps/desktop`:
 
@@ -36,7 +42,8 @@ node scripts/packaged-app-check.ts dist/mac-arm64/Zeke.app dist/mac/Zeke.app
 scripts/packaged-app-launch-check.sh dist/mac-arm64/Zeke.app
 ```
 
-The first reads the bundle, its archive and its fuses. The second starts
+The first reads the bundle, its archive and its fuses, and checks that an
+ad-hoc build has no update address (`Resources/app-update.yml`). The second starts
 the app, checks that it holds its single-instance lock in its own data
 folder and never creates a development run's, that macOS opens
 `zeke-desktop://` links with it, and that such a link starts no second
@@ -48,9 +55,10 @@ keeps both DMGs as an artifact for seven days. It runs only when started
 by hand (Actions, Packaged app, Run workflow), because macOS runners cost
 more.
 
-## Open an unsigned build
+## Open a local build
 
-A build made on your own Mac opens like any app.
+A build made on your own Mac opens like any app. A release, from
+`https://work.zeke.so/download`, opens without any of what follows.
 
 A build downloaded from elsewhere, such as the workflow's artifact, carries
 the quarantine mark, and macOS refuses to open it the first time. Since
@@ -81,9 +89,9 @@ Enter the Mac's password and choose Always Allow. The Keychain recognises
 a program by its code signature, and an ad-hoc signature is tied to that
 one build ([Apple, TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)),
 so every new build asks again. Denied, Zeke cannot read the saved
-sessions. Once Zeke is signed with a Developer
-ID, which stays the same from build to build, it asks at most once and the
-answer survives updates.
+sessions. A release is signed with our Developer ID, which the Keychain
+recognises across builds: it asks at most once, and the answer survives
+updates. Moving from an ad-hoc build to the first release asks once more.
 
 ## Where the data lives
 
@@ -107,14 +115,18 @@ rm -rf /Applications/Zeke.app \
   ~/Library/Application\ Support/Zeke \
   ~/Library/Caches/Zeke \
   ~/Library/Caches/so.zeke.desktop \
+  ~/Library/Caches/@zekedesktop-updater \
+  ~/Library/Caches/so.zeke.desktop.ShipIt \
   ~/Library/HTTPStorages/so.zeke.desktop \
   ~/Library/Preferences/so.zeke.desktop.plist \
   ~/Library/Saved\ Application\ State/so.zeke.desktop.savedState
 security delete-generic-password -s "Zeke Safe Storage"
 ```
 
-Not every one of these exists on every Mac. The last line removes the
-Keychain item; Keychain Access does the same.
+Not every one of these exists on every Mac. `@zekedesktop-updater` holds
+downloaded updates and `so.zeke.desktop.ShipIt` is Squirrel.Mac's work
+folder for installing one. The last line removes the Keychain item;
+Keychain Access does the same.
 
 ## Replace the icon
 
@@ -135,15 +147,35 @@ Commit the new `icon.icns` and its source together.
 
 ## Raise the version
 
-Change `version` in `apps/desktop/package.json`. It becomes the bundle's
-version, the one About Zeke shows, and part of the DMGs' names.
+Change `version` in `apps/desktop/package.json`, a plain `X.Y.Z`. It
+becomes the bundle's version, the one About Zeke shows, and part of every
+release file's name. Publishing it is `releases.md`.
 
 ## Signing
 
-The build is signed ad hoc (`identity: "-"` in `electron-builder.ts`).
-electron-builder first treats that `-` as text to look for in the names
-of the signing certificates in the keychain, and signs ad hoc only when
-none matches, so on a Mac that holds a signing certificate whose name
+Which signature a build gets depends on its environment
+(`isReleaseBuild` in `electron-builder.ts`):
+
+- **A release**: when `CSC_LINK` (a `.p12` file or its base64) or
+  `CSC_NAME` (a certificate already in the keychain) is set,
+  electron-builder signs with that Developer ID Application certificate,
+  with the hardened runtime, then notarises both apps with notarytool and
+  staples the tickets. It then needs all three of `APPLE_API_KEY` (the
+  `.p8` file's path), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`, and
+  refuses to build without them: electron-builder would otherwise skip
+  notarising with only a warning. The Release workflow sets these; see
+  `releases.md`.
+- **Any other build** is signed ad hoc (`identity: "-"`), with no hardened
+  runtime: its library validation would refuse Electron's frameworks
+  under an ad-hoc signature. A Mac with Apple silicon runs no unsigned
+  code, so the ad-hoc signature is the least a build needs. Such a build
+  can never install an update: Squirrel.Mac accepts only an update that
+  satisfies the running app's designated requirement, and an ad-hoc
+  signature's requirement names that one build.
+
+electron-builder first treats the ad-hoc `-` as text to look for in the
+names of the signing certificates in the keychain, and signs ad hoc only
+when none matches, so on a Mac that holds a signing certificate whose name
 contains a hyphen it may sign with that certificate instead. See what a
 build was signed with:
 
@@ -154,13 +186,10 @@ codesign -dv apps/desktop/dist/mac-arm64/Zeke.app
 An ad-hoc signature shows `Signature=adhoc`; a certificate shows its
 name as `Authority=`.
 
-### For the Developer ID signature
+### Entitlements
 
-Signing with a Developer ID turns on the hardened runtime
-(`hardenedRuntime` in `electron-builder.ts`, now `false` because an ad-hoc
-signature cannot have it). Under it, the app and its helpers take the
-entitlements in `apps/desktop/build/entitlements.mac.plist`, already in
-place:
+Under the hardened runtime, the app and its helpers may do only what
+`apps/desktop/build/entitlements.mac.plist` grants. It grants one thing:
 
 - `com.apple.security.cs.allow-jit`: V8 compiles JavaScript at run time.
   This is the only one Electron 45 needs.
@@ -170,10 +199,57 @@ place:
 - Not `com.apple.security.cs.disable-library-validation`, which
   electron-builder's default entitlements add: every library in the app is
   signed with the app.
+- Nothing for updating: electron-updater downloads through Electron's
+  network stack like the app's other requests, and Squirrel.Mac installs
+  through ShipIt, a helper inside Electron's frameworks, signed with the
+  app.
+- Nothing for the Keychain or SQLite: the login keychain and files in the
+  user's own folders need no entitlement outside the sandbox.
 - Nothing for the camera, the microphone, a server or Apple Events, and no
   sandbox: the app is not for the Mac App Store.
 
-The app already sets the Electron fuses, which block starting it as plain
+`packaged-app-check.ts --signed` checks a release's entitlements are
+exactly these. The ad-hoc build carries the same file, where it changes
+nothing.
+
+The app also sets the Electron fuses, which block starting it as plain
 Node, with `NODE_OPTIONS` or with a debugger, and loading anything but an
 unaltered `app.asar`; `electronFuses` in `electron-builder.ts` says why,
 and `scripts/packaged-app-check.ts` checks each one in the binary.
+
+## Updates
+
+An installed release updates itself on macOS (`apps/desktop/src/main/updates`).
+A development run and a local build never do.
+
+- **When it checks**: about 10 seconds after start, then every 4 hours,
+  and when the person chooses **Zeke** > **Check for Updates…**, which
+  always answers in a dialog.
+- **What a check sends**: a request for
+  `https://work.zeke.so/download/mac/latest-mac.yml`; when it announces a
+  newer version, a `HEAD` request for that version's withdrawal marker,
+  `https://work.zeke.so/download/mac/Zeke-<version>-withdrawn` (asked
+  again at **Restart to update**); then the zip. All go through
+  electron-updater's own Electron session (no cookie or token of the
+  app's), with the fixed header
+  `x-user-staging-id: 00000000-0000-0000-0000-000000000000` so no
+  per-install id leaves the computer (`electronServices.ts`). No account
+  data.
+- **Nothing restarts by itself.** A newer version is downloaded and
+  checked in the background; then **Update ready** appears at the foot of
+  the sidebar with **Restart to update**, for as long as the person
+  likes. Restarting first reads the downloaded archive through again,
+  then asks the feed and the withdrawal marker once more, and hands it to
+  Squirrel.Mac only if the archive is unchanged and the feed still
+  announces that version and file; otherwise the card, or the dialog when
+  the restart was chosen from the menu, says why. If installing fails,
+  Zeke says so and updates nothing more until it is quit and opened again;
+  an update Squirrel.Mac had already staged installs as it quits.
+- **What restarting loses**: text typed into a box and not sent, which
+  lives only in the window (the button asks first when there is some).
+  Messages sent or waiting to send are safe: the send queue is on disk.
+- **Where things live**: downloads in `~/Library/Caches/@zekedesktop-updater`
+  (`updaterCacheDirName` in `Resources/app-update.yml`), Squirrel.Mac's
+  work in `~/Library/Caches/so.zeke.desktop.ShipIt`.
+
+Which updates it accepts, and why, is the threat list in `releases.md`.

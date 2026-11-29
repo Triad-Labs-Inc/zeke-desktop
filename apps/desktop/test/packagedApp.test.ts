@@ -1,7 +1,12 @@
 import { desktopLinkScheme } from "@zeke/shared";
+import { macChips, macReleaseFiles, macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
+import type { Configuration, MacConfiguration, TargetConfiguration } from "electron-builder";
 import type { MenuItemConstructorOptions } from "electron";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import plist from "plist";
 import { describe, expect, it } from "vitest";
-import packagerConfig from "../electron-builder.ts";
+import packagerConfig, { packagerConfigFor } from "../electron-builder.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { installedAppName } from "../src/main/appIdentity.ts";
 import { installedAppMenu } from "../src/main/appMenu.ts";
@@ -18,7 +23,33 @@ describe("The repository's package.json", () => {
   it("has no dependencies, only devDependencies", () => {
     expect(packageJson).not.toHaveProperty("dependencies");
   });
+
+  // Nothing is ever uploaded by electron-builder; the release job uploads.
+  it("never lets electron-builder publish", () => {
+    for (const script of [packageJson.scripts.dist, packageJson.scripts["dist:dir"]]) {
+      expect(script).toContain("--publish never");
+    }
+  });
 });
+
+/** The Mac settings of `config`. */
+const macOf = (config: Configuration): MacConfiguration => config.mac ?? {};
+
+/** The file name an artifact name pattern gives one chip's file of `version`. */
+const expand = (pattern: string | null | undefined, version: string, chip: string, ext: string) =>
+  String(pattern)
+    .replaceAll("${productName}", installedAppName)
+    .replaceAll("${version}", version)
+    .replaceAll("${arch}", chip)
+    .replaceAll("${ext}", ext);
+
+/** A release's environment: a certificate and the notarisation key. */
+const releaseEnvironment = {
+  CSC_LINK: "certificate.p12",
+  APPLE_API_KEY: "AuthKey.p8",
+  APPLE_API_KEY_ID: "key-id",
+  APPLE_API_ISSUER: "issuer-id",
+};
 
 describe("The packager settings", () => {
   it("claim the installed app's link scheme, and not the development one", () => {
@@ -26,6 +57,105 @@ describe("The packager settings", () => {
     expect(protocols.flatMap((protocol) => protocol.schemes)).toEqual([
       desktopLinkScheme.installed,
     ]);
+  });
+
+  it("build a DMG and an update zip for each chip", () => {
+    const targets = [macOf(packagerConfig).target ?? []]
+      .flat()
+      .map((target: string | TargetConfiguration) =>
+        typeof target === "string" ? { target } : target,
+      );
+    expect(targets).toEqual([
+      { target: "dmg", arch: [...macChips] },
+      { target: "zip", arch: [...macChips] },
+    ]);
+  });
+
+  // The server serves these names and the release job uploads them.
+  it("name each file as @zeke/shared/desktopDownloads does", () => {
+    for (const chip of macChips) {
+      expect(expand(packagerConfig.dmg?.artifactName, "1.2.3", chip, "dmg")).toBe(
+        macReleaseFiles.diskImage("1.2.3", chip),
+      );
+      expect(expand(macOf(packagerConfig).artifactName, "1.2.3", chip, "zip")).toBe(
+        macReleaseFiles.updateArchive("1.2.3", chip),
+      );
+    }
+  });
+
+  it("write the one update address into a release, for a provider that uploads nothing", () => {
+    expect(packagerConfigFor(releaseEnvironment).publish).toEqual({
+      provider: "generic",
+      url: macUpdateFeedUrl,
+    });
+  });
+
+  // An ad-hoc build could never install an update, so it never looks for one.
+  it("write no update address into any other build", () => {
+    expect(packagerConfigFor({}).publish).toBeNull();
+  });
+
+  // See `extendInfo` in `electron-builder.ts` and the top of `updateRules.ts`.
+  it("have Squirrel.Mac refuse to install a lower version", () => {
+    expect(macOf(packagerConfig).extendInfo).toEqual({ ElectronSquirrelPreventDowngrades: true });
+  });
+
+  // See `electronFuses` in `electron-builder.ts`.
+  it("keep every Electron fuse as it is", () => {
+    expect(packagerConfig.electronFuses).toEqual({
+      runAsNode: false,
+      enableNodeOptionsEnvironmentVariable: false,
+      enableNodeCliInspectArguments: false,
+      onlyLoadAppFromAsar: true,
+      enableEmbeddedAsarIntegrityValidation: true,
+    });
+  });
+
+  it("sign ad hoc, without the hardened runtime or notarising, with no certificate", () => {
+    for (const env of [{}, { CSC_LINK: " ", CSC_NAME: "" }, { APPLE_API_KEY: "AuthKey.p8" }]) {
+      const config = packagerConfigFor(env);
+      expect(macOf(config)).toMatchObject({
+        identity: "-",
+        hardenedRuntime: false,
+        notarize: false,
+      });
+      expect(config.dmg?.sign).toBe(false);
+      expect(config.forceCodeSigning).toBe(false);
+    }
+  });
+
+  it("sign a release with the certificate electron-builder finds, hardened and notarised", () => {
+    for (const certificate of [{ CSC_LINK: "certificate.p12" }, { CSC_NAME: "Zeke" }]) {
+      const config = packagerConfigFor({ ...releaseEnvironment, CSC_LINK: "", ...certificate });
+      expect(macOf(config)).not.toHaveProperty("identity");
+      expect(macOf(config)).toMatchObject({ hardenedRuntime: true, notarize: true });
+      expect(config.dmg?.sign).toBe(true);
+      expect(config.forceCodeSigning).toBe(true);
+      // Signing changes nothing else but the update address.
+      const unsigned = packagerConfigFor({});
+      expect({ ...config, mac: {}, dmg: {}, forceCodeSigning: false, publish: null }).toEqual({
+        ...unsigned,
+        mac: {},
+        dmg: {},
+        forceCodeSigning: false,
+      });
+      const { identity: _identity, ...unsignedMac } = macOf(unsigned);
+      expect({ ...macOf(config), hardenedRuntime: false, notarize: false }).toEqual(unsignedMac);
+    }
+  });
+
+  it("refuse a signed build that could not be notarised", () => {
+    expect(() =>
+      packagerConfigFor({ ...releaseEnvironment, APPLE_API_KEY_ID: "", APPLE_API_ISSUER: " " }),
+    ).toThrow("APPLE_API_KEY_ID, APPLE_API_ISSUER are not set");
+  });
+
+  // The hardened runtime grants nothing else; see the file's comment.
+  it("give the app the one entitlement V8 needs, and nothing else", () => {
+    const file = path.join(import.meta.dirname, "..", "build", "entitlements.mac.plist");
+    expect(plist.parse(readFileSync(file, "utf8"))).toEqual({
+      "com.apple.security.cs.allow-jit": true,
+    });
   });
 });
 
@@ -36,8 +166,18 @@ const rolesIn = (items: ReadonlyArray<MenuItemConstructorOptions>): Array<string
     ...(Array.isArray(item.submenu) ? rolesIn(item.submenu) : []),
   ]);
 
+/** What the menu's Check for Updates… runs, here nothing. */
+const checkForUpdates = () => {};
+
+/** The labels, roles and separators of the app menu (the first) of `menu`. */
+const appMenuItems = (menu: ReadonlyArray<MenuItemConstructorOptions>) => {
+  const submenu = menu[0]?.submenu;
+  return Array.isArray(submenu) ? submenu : [];
+};
+
 describe("The installed app's menu", () => {
-  const roles = rolesIn(installedAppMenu);
+  const menu = installedAppMenu(checkForUpdates);
+  const roles = rolesIn(menu);
 
   it("has no reload or developer tools", () => {
     for (const role of ["viewMenu", "reload", "forceReload", "toggleDevTools"]) {
@@ -49,5 +189,38 @@ describe("The installed app's menu", () => {
     expect(roles).toEqual(
       expect.arrayContaining(["resetZoom", "zoomIn", "zoomOut", "togglefullscreen"]),
     );
+  });
+
+  it("offers Check for Updates… under About, beside the app menu's usual items", () => {
+    const items = appMenuItems(menu);
+    expect(items.map((item) => item.role ?? item.label ?? item.type)).toEqual([
+      "about",
+      "Check for Updates…",
+      "separator",
+      "services",
+      "separator",
+      "hide",
+      "hideOthers",
+      "unhide",
+      "separator",
+      "quit",
+    ]);
+    expect(items[1]?.click).toBe(checkForUpdates);
+  });
+
+  // A build signed ad hoc never updates itself: the item would do nothing.
+  it("has no Check for Updates… in a build that does not update itself", () => {
+    const items = appMenuItems(installedAppMenu(undefined));
+    expect(items.map((item) => item.role ?? item.label ?? item.type)).toEqual([
+      "about",
+      "separator",
+      "services",
+      "separator",
+      "hide",
+      "hideOthers",
+      "unhide",
+      "separator",
+      "quit",
+    ]);
   });
 });

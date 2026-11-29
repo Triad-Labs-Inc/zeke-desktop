@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  What the app and its helpers may do under the hardened runtime, which the
-  Developer ID signature will turn on. V8 compiles JavaScript at run time,
-  which needs allow-jit. Nothing else: no camera, microphone, server or
-  Apple Events entitlement, no sandbox (not the Mac App Store), and no
+  What the app and its helpers may do under the hardened runtime, which a
+  release's Developer ID signature turns on. V8 compiles JavaScript at run
+  time, which needs allow-jit. Nothing else: no camera, microphone, server
+  or Apple Events entitlement, no sandbox (not the Mac App Store), and no
   disable-library-validation, which electron-builder's own default adds.
+  Updating needs nothing more: electron-updater downloads through
+  Electron's network stack, as the app's other requests do, and installs
+  through Squirrel.Mac's ShipIt, a helper inside Electron's frameworks that
+  is signed with the app and loads only code signed with it.
   The ad-hoc build carries it too, where it changes nothing.
 -->
 <plist version="1.0">

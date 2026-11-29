@@ -4,8 +4,9 @@
  *
  * - `Info.plist` names the bundle id of `electron-builder.ts`, the version
  *   of `package.json` and the installed link scheme, not the development
- *   one, and carries the hash of `app.asar`'s header that the integrity
- *   fuse compares at start-up.
+ *   one, carries the hash of `app.asar`'s header that the integrity fuse
+ *   compares at start-up, and sets `ElectronSquirrelPreventDowngrades`, so
+ *   Squirrel.Mac refuses an update older than the running app.
  * - The `package.json` inside `app.asar` has `productName` set to the
  *   installed name (see `installedAppName`).
  * - `app.asar` holds the main process, the runner, the preload and the
@@ -13,10 +14,20 @@
  *   map, TypeScript or `.env` file in `out/`.
  * - The main process holds the production server's address.
  * - Every Electron fuse `electron-builder.ts` sets is set so in the binary.
+ * - Only a release build carries an update address: without `--signed`
+ *   there is no `Resources/app-update.yml`; with it, that file sends
+ *   electron-updater to the generic feed at `macUpdateFeedUrl`, and
+ *   nowhere else.
+ * - With `--signed`, for a release: the app is signed with a Developer ID
+ *   Application certificate, with the hardened runtime, and its
+ *   entitlements are exactly `build/entitlements.mac.plist`'s. This reads
+ *   the signature with macOS's `codesign`; verifying it, Gatekeeper and the
+ *   notarisation ticket are the release job's checks.
  *
  * Run it with one or more `.app` folders, for example
- * `node scripts/packaged-app-check.ts dist/mac-arm64/Zeke.app`. It exits
- * non-zero when any check fails. It reads the bundle with the libraries
+ * `node scripts/packaged-app-check.ts dist/mac-arm64/Zeke.app`, and
+ * `--signed` before them for a release. It exits non-zero when any check
+ * fails. Without `--signed` it reads the bundle with the libraries
  * electron-builder itself uses (`@electron/asar`, `@electron/fuses`,
  * `plist`), so it runs on macOS and Linux.
  */
@@ -24,17 +35,29 @@ import { extractFile, getRawHeader, listPackage, statFile } from "@electron/asar
 import { FuseV1Options, FuseVersion, getCurrentFuseWire } from "@electron/fuses";
 // The states `getCurrentFuseWire` reads, which the package's index leaves out.
 import { FuseState } from "@electron/fuses/dist/constants.js";
+import { macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
 import { desktopLinkScheme } from "@zeke/shared/desktopSignIn";
 import { Schema } from "effect";
 import type { Configuration } from "electron-builder";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import plist from "plist";
-import packagerConfig from "../electron-builder.ts";
+import { parse as parseYaml } from "yaml";
+import { packagerConfigFor } from "../electron-builder.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { installedServerAddress } from "../src/main/accounts/serverAddress.ts";
 import { installedAppName } from "../src/main/appIdentity.ts";
+
+/**
+ * The settings every build shares. Signing is the only part that depends
+ * on the environment, and `--signed` says which build this is.
+ */
+const packagerConfig = packagerConfigFor({});
+
+const entitlementsFile = path.join(import.meta.dirname, "..", "build", "entitlements.mac.plist");
 
 /** The files the app cannot start without. */
 const requiredFiles = [
@@ -59,7 +82,11 @@ const InfoPlist = Schema.Struct({
     Schema.String,
     Schema.Struct({ algorithm: Schema.String, hash: Schema.String }),
   ),
+  ElectronSquirrelPreventDowngrades: Schema.optional(Schema.Boolean),
 });
+
+/** The fields of `app-update.yml` this script reads; other fields are ignored. */
+const UpdateSettings = Schema.Struct({ provider: Schema.String, url: Schema.String });
 
 /** The field of the archive's `package.json` this script reads. */
 const ArchiveManifest = Schema.Struct({ productName: Schema.optional(Schema.String) });
@@ -95,8 +122,38 @@ const forbiddenReason = (file: string): string | undefined => {
   return undefined;
 };
 
+/** What `codesign` prints about the app, run without a shell. */
+const codesign = (args: Array<string>, appPath: string) => {
+  const result = spawnSync("/usr/bin/codesign", [...args, appPath], { encoding: "utf8" });
+  if (result.status !== 0) {
+    throw new Error(`codesign ${args.join(" ")} failed: ${result.stderr.trim()}`);
+  }
+  return result;
+};
+
+/** Checks the release signature of one `.app`, with `check`. */
+const checkReleaseSignature = (appPath: string, check: (ok: boolean, what: string) => void) => {
+  // `--display` writes the signature's details to standard error.
+  const details = codesign(["--display", "--verbose=2"], appPath).stderr;
+  const authority = /^Authority=(.*)$/m.exec(details)?.[1];
+  check(
+    authority?.startsWith("Developer ID Application: ") === true,
+    `signed with a Developer ID Application certificate (${String(authority)})`,
+  );
+  const flags = /^CodeDirectory .*flags=0x[0-9a-f]+\(([^)]*)\)/m.exec(details)?.[1] ?? "";
+  check(flags.split(",").includes("runtime"), `has the hardened runtime (flags: ${flags})`);
+  const entitlements: unknown = plist.parse(
+    codesign(["--display", "--entitlements", "-", "--xml"], appPath).stdout,
+  );
+  const expected: unknown = plist.parse(readFileSync(entitlementsFile, "utf8"));
+  check(
+    isDeepStrictEqual(entitlements, expected),
+    `its entitlements are exactly build/entitlements.mac.plist's (${JSON.stringify(entitlements)})`,
+  );
+};
+
 /** Checks one `.app`; returns whether every check passed. */
-const checkApp = async (appPath: string): Promise<boolean> => {
+const checkApp = async (appPath: string, signed: boolean): Promise<boolean> => {
   let passed = true;
   const check = (condition: boolean, what: string) => {
     console.log(`  ${condition ? "ok" : "FAILED"}: ${what}`);
@@ -122,6 +179,10 @@ const checkApp = async (appPath: string): Promise<boolean> => {
   check(
     !schemes.includes(desktopLinkScheme.development),
     `does not claim ${desktopLinkScheme.development}:// links`,
+  );
+  check(
+    info.ElectronSquirrelPreventDowngrades === true,
+    `Info.plist sets ElectronSquirrelPreventDowngrades (${String(info.ElectronSquirrelPreventDowngrades)})`,
   );
 
   const wire = await getCurrentFuseWire(appPath);
@@ -175,19 +236,42 @@ const checkApp = async (appPath: string): Promise<boolean> => {
     `the main process talks to ${installedServerAddress}`,
   );
   console.log(`  app.asar: ${files.length} files`);
+
+  const updateSettingsFile = path.join(appPath, "Contents", "Resources", "app-update.yml");
+  if (signed) {
+    const updateSettings = Schema.decodeUnknownSync(UpdateSettings)(
+      parseYaml(readFileSync(updateSettingsFile, "utf8")),
+    );
+    check(
+      updateSettings.provider === "generic",
+      `app-update.yml names the generic provider (${updateSettings.provider})`,
+    );
+    check(
+      updateSettings.url === macUpdateFeedUrl,
+      `app-update.yml names the feed ${macUpdateFeedUrl} (${updateSettings.url})`,
+    );
+    checkReleaseSignature(appPath, check);
+  } else {
+    check(
+      !existsSync(updateSettingsFile),
+      "has no app-update.yml: only a release build looks for updates",
+    );
+  }
   return passed;
 };
 
-const appPaths = process.argv.slice(2);
-if (appPaths.length === 0) {
-  console.error("Usage: node scripts/packaged-app-check.ts <path to Zeke.app> [...]");
+const args = process.argv.slice(2);
+const signed = args.includes("--signed");
+const appPaths = args.filter((arg) => arg !== "--signed");
+if (appPaths.length === 0 || appPaths.some((arg) => arg.startsWith("--"))) {
+  console.error("Usage: node scripts/packaged-app-check.ts [--signed] <path to Zeke.app> [...]");
   process.exit(2);
 }
 let failed = false;
 for (const appPath of appPaths) {
   console.log(`\nChecking ${appPath}:`);
   try {
-    if (!(await checkApp(appPath))) failed = true;
+    if (!(await checkApp(appPath, signed))) failed = true;
   } catch (error) {
     // A missing file or a field of the wrong shape.
     console.log(`  FAILED: could not read the app: ${String(error)}`);

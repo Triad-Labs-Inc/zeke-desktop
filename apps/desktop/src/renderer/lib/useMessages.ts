@@ -22,6 +22,8 @@ export interface MessagesController extends MainProcessView<MessagesViewEncoded>
   readonly draftOf: (key: string) => string;
   /** Keeps `text` as the box's draft; an empty text clears it. */
   readonly setDraft: (key: string, text: string) => void;
+  /** Whether any text box holds text not sent, which restarting the app would lose. */
+  readonly hasDrafts: () => boolean;
   /**
    * Puts a text the main process did not queue back into the box's
    * draft, before what was typed there since (`withPutBack`). A text box
@@ -80,6 +82,8 @@ export function useMessages(): MessagesController {
   const draftFunctions = useMemo(
     () => ({
       draftOf: (key: string) => drafts.current.get(key) ?? "",
+      // `setDraft` deletes a draft that empties, so every one kept holds text.
+      hasDrafts: () => drafts.current.size > 0,
       setDraft: (key: string, text: string) => {
         // Deleting first moves a changed draft to the end, so the Map's
         // order is oldest change first.

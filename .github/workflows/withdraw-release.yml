@@ -1,0 +1,108 @@
+# Withdraws a Mac release (scripts/release-withdraw.sh, whose header gives
+# the order and what it refuses). Started by hand only, from main, with an
+# action and a version:
+#
+# - `go-back` withdraws the newest release: it puts an earlier version's
+#   copy of the feed back as the feed every installed app reads. The
+#   version is the one to go back to.
+# - `mark` writes the permanent withdrawal marker of one version and leaves
+#   the feed as it is: for a release you stopped on purpose after its
+#   files were uploaded, so no app can ever be offered it, and for an
+#   emergency, any version the feed names that must stop at once (such as
+#   a stopped build someone with the upload token announced). Installed
+#   apps refuse a marked version whatever the feed says. It refuses only a
+#   version the bucket holds no file of. Once the marker is written, and
+#   only then, the run reads the feed and, when it names the marked
+#   version, warns that the feed must still be repaired with `go-back` or
+#   a new release.
+#
+# What `go-back` does and does not do:
+#
+# - It goes back only to a version that was live and has no withdrawal
+#   marker: before it replaces the feed, it marks the withdrawn version
+#   and every version it skips over, permanently, and installed apps
+#   refuse a marked version whatever a feed announces.
+# - Apps on a version older than the withdrawn one stop being offered it,
+#   and the download page offers the earlier version again.
+# - Apps that already installed the withdrawn version stay on it: an app
+#   never installs an older version. They move on only when a higher
+#   version is released.
+# - Nothing is deleted: the withdrawn version's files stay in the bucket
+#   for ever, so the fix must be a version higher than the withdrawn one,
+#   which the release workflow enforces.
+#
+# It uses the `release` environment for the bucket's write key. See
+# docs/operations/releases.md.
+name: Withdraw release
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: >-
+          go-back offers an earlier version again in place of the newest.
+          mark marks one version withdrawn without touching the feed: for a
+          release stopped on purpose after its files were uploaded, or a
+          version the feed names that must stop at once.
+        type: choice
+        options:
+          - go-back
+          - mark
+        default: go-back
+      version:
+        description: >-
+          For go-back: the earlier published version to offer again, such
+          as 1.2.0, lower than the version published now. For mark: the
+          version to mark, which the bucket holds files of.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# One release or withdrawal at a time (release.yml uses the same group),
+# and never cancel one halfway.
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+jobs:
+  withdraw:
+    runs-on: ubuntu-latest
+    # Downloading the earlier version's two update archives to check them
+    # is most of a go-back.
+    timeout-minutes: 30
+    environment: release
+    steps:
+      - name: Refuse any ref but main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::A release is withdrawn only from main, not ${GITHUB_REF}."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads the pnpm version from `packageManager` in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Go back to the earlier version, or mark the version
+        env:
+          # Passed through the environment, never written into the script.
+          ACTION: ${{ inputs.action }}
+          VERSION: ${{ inputs.version }}
+          # The bucket `apps/server/src/downloads/releasesBucket.ts`
+          # declares; that file is the source of truth for its name.
+          RELEASES_BUCKET: zeke-desktop-releases
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: apps/desktop/scripts/release-withdraw.sh "${ACTION}" "${VERSION}"

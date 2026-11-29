@@ -34,6 +34,7 @@ import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { Downloads } from "../src/Downloads.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
@@ -829,6 +830,7 @@ describe("the text of a message", () => {
                 Effect.provideService(Messages, messages),
                 Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
                 Effect.provideService(Rooms, rooms),
+                Effect.provideService(Downloads, Downloads.none),
                 Effect.provide(Logger.layer([collectLogs])),
               ),
             );

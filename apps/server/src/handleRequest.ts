@@ -11,6 +11,7 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth, isAuthPath } from "./Auth.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
+import { handleDownloadsRequest, isDownloadsPath } from "./downloads/downloadRoutes.ts";
 import { invitePageResponse } from "./invitePage/invitePage.ts";
 import { handleInvitesRequest, isInvitesPath } from "./inviteRoutes.ts";
 import { pageStylePath, pageStyleResponse } from "./pages.ts";
@@ -106,6 +107,10 @@ export const handleRequest = Effect.gen(function* () {
 
   if (isInvitesPath(pathname)) {
     return yield* handleInvitesRequest;
+  }
+
+  if (isDownloadsPath(pathname)) {
+    return yield* handleDownloadsRequest;
   }
 
   if (isGet) {

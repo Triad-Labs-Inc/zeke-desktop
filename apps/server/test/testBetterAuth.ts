@@ -10,6 +10,7 @@ import { authFromBetterAuth, type BetterAuthServer, makeBetterAuth } from "../sr
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { Downloads } from "../src/Downloads.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
@@ -86,6 +87,7 @@ export const makeTestHandler = (auth: Auth["Service"], services: TestServices = 
       Effect.provideService(Messages, services.messages ?? Messages.unavailable),
       Effect.provideService(RoutingNotes, services.routingNotes ?? RoutingNotes.unavailable),
       Effect.provideService(Rooms, services.rooms ?? Rooms.unavailable),
+      Effect.provideService(Downloads, Downloads.none),
     ),
   );
   return (path: string, init?: RequestInit) =>

@@ -16,26 +16,63 @@ nobody deploys `prod` from their own computer.
 > (`packages/db/test/alchemyMigrations.test.ts`), and the server's
 > read-and-write role working in the result. Expect to fix something on the
 > first deploy, and read each step's output.
+>
+> The releases bucket adds four things only a deploy can prove: that the
+> bucket's binding resolves in the running Worker as declared, that
+> Alchemy's R2 provider code stays out of the Worker's bundle, that a
+> 150 MB file streams through the Worker at `/download/mac/`, and that
+> Cloudflare passes the feed, markers and archives there uncompressed and
+> with their `content-length` (they say `no-transform`): an installed app
+> cancels any of them that arrives otherwise, and would never update. A
+> `GET` shows it (a `HEAD` cannot), asking for the encodings the app asks
+> for, since curl asks only for those its own build supports:
+> `curl -s -H 'accept-encoding: gzip, deflate, br, zstd' -D - -o /dev/null https://work.zeke.so/download/mac/latest-mac.yml`,
+> and the same for `Zeke-<version>-arm64-mac.zip`, must each show
+> `content-length`, no `content-encoding`, no `transfer-encoding: chunked`,
+> and `cache-control` with `no-transform` (`releases.md`, "Check a
+> release"). The download routes have run only
+> in tests, with a fake store.
 
 What the Stack creates for `prod` and why is in the code:
 `alchemy.run.ts`, `apps/server/src/serverDatabase.ts` (which kind of
 database a Worker gets, and the deploy's order),
-`apps/server/src/productionDatabase.ts` (PlanetScale) and
-`apps/server/src/productionDomain.ts` (the address). `alchemy dev` and every
-other stage are unchanged by it: they never create or ask for anything at
-PlanetScale.
+`apps/server/src/productionDatabase.ts` (PlanetScale),
+`apps/server/src/productionDomain.ts` (the address) and
+`apps/server/src/downloads/releasesBucket.ts` (the bucket the Mac app's
+releases live in). `alchemy dev` and every other stage are unchanged by
+it: they never create or ask for anything at PlanetScale, have no bucket,
+and answer 404 at `/download`.
+
+**The releases bucket**, `zeke-desktop-releases`, holds every published
+DMG, update zip and feed of the Mac app (`releases.md`). It is protected
+(`RemovalPolicy.protect()`, an explicit name), has no public access (no
+`r2.dev` address, no custom domain: only the Worker reads it), and carries
+an indefinite lock on the prefix `mac/Zeke-`. While that rule exists, R2
+refuses to overwrite or delete any published file, whoever asks, and the
+bucket cannot be emptied
+([Cloudflare](https://developers.cloudflare.com/r2/buckets/bucket-locks/)).
+Published files therefore stay for ever, and storage only grows.
+
+The order: deploy first (this page), then create the R2 upload token and
+the rest of `releases.md`'s setup, then the first release.
 
 ## What it costs
 
-| What                                                                             | Monthly                                                                   |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| Cloudflare Workers Paid plan (recommended, step 2.1)                             | $5                                                                        |
-| PlanetScale Postgres, PS-5, one node (step 1)                                    | $5                                                                        |
-| Cloudflare for SaaS: 100 custom hostnames included, we use 1                     | $0 (then $0.10 per hostname)                                              |
-| PlanetScale backups: the default schedule, and storage up to twice the disk size | included                                                                  |
-| A daily backup kept 7 days (step 9.2)                                            | billed by PlanetScale beyond the included storage; check the Backups page |
+| What                                                                             | Monthly                                                                         |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Cloudflare Workers Paid plan (recommended, step 2.1)                             | $5                                                                              |
+| PlanetScale Postgres, PS-5, one node (step 1)                                    | $5                                                                              |
+| Cloudflare for SaaS: 100 custom hostnames included, we use 1                     | $0 (then $0.10 per hostname)                                                    |
+| PlanetScale backups: the default schedule, and storage up to twice the disk size | included                                                                        |
+| A daily backup kept 7 days (step 9.2)                                            | billed by PlanetScale beyond the included storage; check the Backups page       |
+| R2, the releases bucket: about 0.5 GB per release, kept for ever                 | $0 for about the first 20 releases (10 GB-month free), then $0.015 per GB-month |
+
+R2's free tier also covers 1 million Class A (writes) and 10 million
+Class B (reads) operations a month, and R2 charges nothing for egress, so
+downloads cost nothing extra.
 
 Sources: [Cloudflare for SaaS plans](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/plans/),
+[R2 pricing](https://developers.cloudflare.com/r2/pricing/),
 [PlanetScale pricing](https://planetscale.com/pricing),
 [PlanetScale backups](https://planetscale.com/docs/postgres/backups).
 
@@ -119,6 +156,8 @@ CNAME across accounts to its own hostnames).
    - Account > **Secrets Store** > Edit (Alchemy's state store keeps its
      token there)
    - Account > **Account Settings** > Read
+   - Account > **Workers R2 Storage** > Edit (the releases bucket and its
+     lock)
    - Zone > **Zone** > Read
    - Zone > **Workers Routes** > Edit
    - Zone > **DNS** > Edit
@@ -134,6 +173,14 @@ CNAME across accounts to its own hostnames).
    run. If a step of the first deploy fails with an authorization error,
    the message names the API call; add the matching permission to the
    token (**Edit** on the token's row) and run the workflow again.
+
+6. **R2.** The account needs an R2 subscription before the first deploy
+   creates the bucket: **Storage & databases** > **R2** > **Overview**, and
+   complete the checkout
+   ([Cloudflare](https://developers.cloudflare.com/r2/get-started/)). It is
+   free to start, within the free tier above. Unconfirmed: whether the
+   checkout asks for a payment method on an account that already pays for
+   Workers.
 
 ## 3. Namecheap
 
@@ -244,8 +291,8 @@ A second OAuth client, in the same Google Cloud project as the local one.
 2. Read the plan: the first one creates `ProductionDatabase`,
    `ProductionServerRole`, the Hyperdrive connection `Database`, the
    Worker `Server` and its room namespace, `ProductionFallbackRecord`,
-   `ProductionFallbackOrigin`, `ProductionHostname` and `ProductionRoute`.
-   It must delete nothing. If anything looks wrong, stop here.
+   `ProductionFallbackOrigin`, `ProductionHostname`, `ProductionRoute` and
+   `ReleasesBucket`. It must delete nothing. If anything looks wrong, stop here.
 3. **Run workflow** again on `main`, **action** `deploy`, **planned_commit**
    the SHA from step 1, and tick **skip_public_check** (the first deploy
    cannot pass the final check until the Namecheap record and the
@@ -282,6 +329,8 @@ also waits for one approval.
    `installedServerAddress` in
    `apps/desktop/src/main/accounts/serverAddress.ts` is
    `productionServerOrigin`. See `packaged-app.md`.)
+4. `https://work.zeke.so/download` shows "No download is available right now."
+   until the first release (`releases.md`).
 
 ## 9. Roll back, and restore
 
