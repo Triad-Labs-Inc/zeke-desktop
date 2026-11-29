@@ -14,6 +14,7 @@ import {
   type ChannelMessage,
   checkCanRead,
   checkPageRequest,
+  readLatestChange,
   readLatestSequence,
   readPage,
   selectMessages,
@@ -56,6 +57,8 @@ export interface ThreadPageOfChannel {
   readonly replies: ReadonlyArray<ChannelMessage>;
   /** The channel's latest sequence, read before the replies. */
   readonly latestSequence: number;
+  /** The channel's latest change, read before the parent and the replies. */
+  readonly latestChange: number;
   /** Whether older replies exist before the first of this page. */
   readonly hasMore: boolean;
 }
@@ -192,6 +195,49 @@ const namedFollowers = (namedUserIds: ReadonlyArray<string>) => sql`, named as (
       )`;
 
 /**
+ * Makes the people an edited reply newly names by name (`namedUserIds`,
+ * as the edit resolved them, at most `maxMentionedPeople`) follow its
+ * thread, in one statement, exactly as {@link countReply} does for the
+ * people a new reply names: a `thread_reads` row at 0 for each of them who
+ * is in the channel now, but the reply's author, and has none yet. A row
+ * already there is left as it is (`on conflict do nothing`), so nobody's
+ * seen position moves, and someone who follows the thread already sees
+ * nothing new because of the edit. For someone who did not follow it, the
+ * thread shows "New" as it would had the reply named them when it was
+ * sent: nothing they have seen covers it. `@channel` and `@here` make
+ * nobody follow. Call it in the edit's transaction, after it locked the
+ * channel, with the reply's parent.
+ */
+export const followNamedInThread = (
+  tx: Transaction,
+  access: ChannelAccess,
+  input: {
+    readonly parentMessageId: string;
+    readonly authorUserId: string;
+    readonly namedUserIds: ReadonlyArray<string>;
+  },
+) =>
+  input.namedUserIds.length === 0
+    ? Effect.void
+    : tx
+        .execute(
+          sql`insert into ${threadReads}
+            (workspace_id, channel_id, parent_message_id, user_id, last_seen_sequence)
+          select member.workspace_id, member.channel_id, ${input.parentMessageId}::uuid,
+            member.user_id, 0
+          from ${channelMembers} as member
+          where member.workspace_id = ${access.workspaceId}::uuid
+            and member.channel_id = ${access.channelId}::uuid
+            and member.user_id in (${sql.join(
+              input.namedUserIds.map((userId) => sql`${userId}`),
+              sql`, `,
+            )})
+            and member.user_id <> ${input.authorUserId}
+          on conflict (parent_message_id, user_id) do nothing`,
+        )
+        .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+
+/**
  * The rows of a thread's page: the replies to `parentMessageId` at or
  * below the channel's `latestSequence` and, for an older page, before
  * `before`. Served by `messages_thread_idx`.
@@ -218,7 +264,8 @@ export const threadPageFilter = (input: {
  * with the one {@link ParentMessageNotFound}. `limit` must be 1 to
  * `messagePageMaxLimit`.
  *
- * The parent is read before the latest sequence, so the latest sequence is
+ * The channel's latest change is read first, before the parent. The
+ * parent is read before the latest sequence, so the latest sequence is
  * never less than the parent's; the replies are read last, up to it, so
  * the page holds every reply of the thread from its first reply up to the
  * latest sequence. The parent's summary may then be older than a reply on
@@ -241,6 +288,9 @@ export const listThreadReplies = (
     yield* checkPageRequest(input.limit, input.before);
     yield* checkCanRead(access);
     const drizzle = drizzleOf(yield* Database);
+    // Before the parent, so the parent and the replies are at least as
+    // fresh as the change the page reports.
+    const latestChange = yield* readLatestChange(drizzle, access);
     const parentRow = yield* findMessageRow(drizzle, access, input.parentMessageId);
     if (parentRow === undefined || !canHaveThread(parentRow)) {
       return yield* new ParentMessageNotFound();
@@ -255,12 +305,14 @@ export const listThreadReplies = (
       order: "descending",
       limit: input.limit,
       latestSequence,
+      latestChange,
       threadParentId: parentRow.id,
     });
     return {
       parent: yield* toChannelMessage(drizzle, access, parentRow),
       replies: page.messages,
       latestSequence,
+      latestChange,
       hasMore: page.hasMore,
     };
   }).pipe(Effect.withSpan("listThreadReplies"));

@@ -1,11 +1,15 @@
 import {
+  type ChangedMessagesPage,
   type ChannelAccess,
   type ChannelMessagePage,
   type ChannelSequenceOfMember,
   type Database,
+  type EditedMessage,
+  editMessage,
   listChannelSequences,
   listMessagesAfter,
   listMessagesBefore,
+  listMessagesChangedAfter,
   listThreadReplies,
   markChannelRead,
   markThreadRead,
@@ -19,6 +23,7 @@ import {
 import {
   type ChannelNotFound,
   ConversationPersonGone,
+  editRefusals,
   InvalidWorkspaceRequest,
   MessageNotFound,
   ReplyNotAllowed,
@@ -49,7 +54,7 @@ const personGone = new ConversationPersonGone({
 
 /**
  * The one answer for a thread's parent that is not a message of this
- * channel, when replying or reading the thread: an unknown id, an id that
+ * channel, when replying, reading the thread or editing a message: an unknown id, an id that
  * is not a uuid, another channel's or another workspace's message, and,
  * when reading, a reply or a history line. Every such answer is this
  * value, so the bodies are identical byte for byte, and nobody learns of a
@@ -74,6 +79,14 @@ const joinChannelToMarkRead = new WorkspaceActionNotAllowed({
  * that never repeats the text.
  */
 const tooManyMentions = new InvalidWorkspaceRequest({ message: tooManyMentionsMessage });
+
+/**
+ * The answers to editing a message one may not edit: someone else's
+ * (whatever one's role), or a history line. The tag every refused action
+ * uses, with a sentence of its own.
+ */
+const notYourMessage = new WorkspaceActionNotAllowed({ message: editRefusals.notAuthor });
+const notEditable = new WorkspaceActionNotAllowed({ message: editRefusals.notText });
 
 /** The answer to a reply whose parent is itself a reply, or a history line. */
 const cannotReply = new ReplyNotAllowed({
@@ -120,6 +133,37 @@ export class Messages extends Context.Service<
       | ReplyNotAllowed
       | InvalidWorkspaceRequest
     >;
+
+    /**
+     * Replaces the text of message `messageId`, for its author only. A
+     * message that is not a message of this channel gets 404
+     * {@link messageNotFound}, the same body as a reply's missing parent;
+     * someone else's message or a history line 403
+     * `WorkspaceActionNotAllowed`, owners and admins included; the author
+     * no longer in the channel 403 `WorkspaceActionNotAllowed` (join
+     * first), and in a one-to-one whose other person left 403
+     * `ConversationPersonGone`, as a send. A text that names more people
+     * than a message may mention gets 400 `InvalidWorkspaceRequest` before
+     * anything is read. `onlineUserIds` are who the room says is online,
+     * for `<!here>`.
+     */
+    readonly edit: (
+      access: ChannelAccess,
+      input: {
+        readonly messageId: string;
+        readonly text: string;
+        readonly onlineUserIds: ReadonlyArray<string>;
+      },
+    ) => Effect.Effect<
+      EditedMessage,
+      ChannelWriteFailure | ConversationPersonGone | MessageNotFound | InvalidWorkspaceRequest
+    >;
+
+    /** The messages changed after change `changedAfter`, at most `limit`. */
+    readonly listChangedAfter: (
+      access: ChannelAccess,
+      input: { readonly changedAfter: number; readonly limit: number },
+    ) => Effect.Effect<ChangedMessagesPage, ChannelNotFound | WorkspacesUnavailable>;
 
     /** The page just before sequence `before`, or the newest page. */
     readonly listBefore: (
@@ -191,6 +235,8 @@ export class Messages extends Context.Service<
    */
   static readonly unavailable = Messages.of({
     send: () => Effect.fail(workspacesUnavailable),
+    edit: () => Effect.fail(workspacesUnavailable),
+    listChangedAfter: () => Effect.fail(workspacesUnavailable),
     listBefore: () => Effect.fail(workspacesUnavailable),
     listAfter: () => Effect.fail(workspacesUnavailable),
     listThread: () => Effect.fail(workspacesUnavailable),
@@ -219,6 +265,22 @@ export class Messages extends Context.Service<
             TooManyMentions: () => Effect.fail(tooManyMentions),
           }),
         ),
+
+      edit: (access, input) =>
+        run(editMessage(access, input)).pipe(
+          Effect.catchTags({
+            ...channelFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelFirst),
+            ConversationPersonGone: () => Effect.fail(personGone),
+            EditedMessageNotFound: () => Effect.fail(messageNotFound),
+            MessageNotEditable: (refusal) =>
+              Effect.fail(refusal.reason === "not-author" ? notYourMessage : notEditable),
+            TooManyMentions: () => Effect.fail(tooManyMentions),
+          }),
+        ),
+
+      listChangedAfter: (access, input) =>
+        run(listMessagesChangedAfter(access, input)).pipe(Effect.catchTags(readFailures)),
 
       listBefore: (access, input) =>
         run(listMessagesBefore(access, input)).pipe(Effect.catchTags(readFailures)),

@@ -21,6 +21,9 @@ import { activeMember, uuidShape } from "./workspaces.ts";
  *   never shows as new to them;
  * - a reply that names someone by name gives them a row at 0, so they
  *   follow the thread and it is new to them (`countReply` too);
+ * - an edit of a reply that newly names someone by name does the same
+ *   (`followNamedInThread` in `threads.ts`), and leaves every row already
+ *   there as it is;
  * - opening the thread moves the row of someone who follows it to what
  *   they saw ({@link markThreadRead}); opening alone follows nothing.
  *

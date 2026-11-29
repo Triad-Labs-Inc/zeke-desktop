@@ -1,0 +1,244 @@
+import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
+import { canEditMessage } from "@zeke/shared/workspacePermissions";
+import { and, eq, sql } from "drizzle-orm";
+import { Effect, Schema } from "effect";
+import {
+  Database,
+  type DatabaseError,
+  drizzleOf,
+  inTransaction,
+  toDatabaseError,
+} from "./Database.ts";
+import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
+import { latestChangeOf } from "./latestSequence.ts";
+import {
+  checkMentionClaims,
+  type MentionRowsWritten,
+  resolveMentions,
+  rewriteMentionRows,
+  type TooManyMentions,
+} from "./mentions.ts";
+import {
+  type ChannelMessage,
+  selectMessages,
+  storedMentionsOf,
+  toChannelMessage,
+} from "./messageRows.ts";
+import { checkConversationPerson, type ConversationPersonGone } from "./messages.ts";
+import { messages } from "./schema.ts";
+import { followNamedInThread } from "./threads.ts";
+import {
+  type NotAWorkspaceMember,
+  peopleOfKey,
+  uuidShape,
+  WorkspaceRoleNotAllowed,
+} from "./workspaces.ts";
+
+/**
+ * Editing a message: its author replaces its text. Nothing keeps the
+ * earlier text, and nothing else about the message changes: its sequence,
+ * its place, its parent, its `clientMessageId` and its thread's summary
+ * stay as they were. A reply is edited like any message.
+ *
+ * Every edit is a change to an existing message (see `change` on
+ * `messages` in `schema.ts`): it takes the channel's next change number
+ * under the channel row's lock, as a send takes the next sequence, and
+ * stamps the row with it and with `edited_at`. Later kinds of change
+ * (deleting, reactions) take their numbers the same way.
+ *
+ * Nothing here logs, or puts in an error, the text of a message.
+ */
+
+/**
+ * The message to edit is not a message of this channel: an unknown id, an
+ * id that is not a uuid, another channel's or another workspace's message.
+ * One error for all of them, so nobody learns of a message they may not
+ * see.
+ */
+export class EditedMessageNotFound extends Schema.TaggedError<
+  EditedMessageNotFound,
+  { readonly brand: unique symbol }
+>()("EditedMessageNotFound", {}) {}
+
+/**
+ * The person may not edit this message: someone else wrote it
+ * (`not-author`, whatever the person's role), or it is a conversation's
+ * history line, which nobody writes (`not-text`).
+ */
+export class MessageNotEditable extends Schema.TaggedError<
+  MessageNotEditable,
+  { readonly brand: unique symbol }
+>()("MessageNotEditable", { reason: Schema.Literals(["not-author", "not-text"]) }) {}
+
+/** What {@link editMessage} answers. */
+export interface EditedMessage {
+  /** The message as it is now. */
+  readonly message: ChannelMessage;
+  /**
+   * Whether anything was written: `false` for a text the same as the one
+   * saved, which changes nothing and takes no change number.
+   */
+  readonly changed: boolean;
+  /**
+   * Who the edit newly made the message count as a mention for (the rows
+   * it added, see `rewriteMentionRows`): `null` when it added none.
+   */
+  readonly mentionRows: MentionRowsWritten | null;
+  /** Whether the edit took away any mention row, so a mention count dropped. */
+  readonly mentionsRemoved: boolean;
+}
+
+/**
+ * Replaces the text of message `messageId` in the channel `access` names
+ * with `text`, in one transaction, and answers the message as saved.
+ *
+ * The transaction starts with `lockChannel`, as a send does: the editor's
+ * member row, then the channel row. An editor no longer in the workspace
+ * fails with {@link NotAWorkspaceMember}, one who can no longer see the
+ * channel with {@link NoChannelAccess}. Then, in this order:
+ *
+ * 1. a message that is not a message of this channel fails with
+ *    {@link EditedMessageNotFound};
+ * 2. a history line fails with {@link MessageNotEditable} (`not-text`);
+ * 3. `canEditMessage` decides, against the role and the channel just
+ *    locked: someone else's message fails with {@link MessageNotEditable}
+ *    (`not-author`), owners and admins included, and the author's own
+ *    message while they are no longer in the channel (someone who only
+ *    views a public channel, or who left it) with
+ *    {@link WorkspaceRoleNotAllowed}, as a send does;
+ * 4. in a one-to-one whose other person left the workspace, as for a new
+ *    message, {@link ConversationPersonGone}.
+ *
+ * A text the same as the one saved writes nothing and answers the message
+ * as it is (`changed: false`), so a retry after a lost answer changes
+ * nothing twice. Otherwise the row gets the new text, exactly as given
+ * (the server checks it first, as for a send: `messageText.ts`), what it
+ * now mentions, `edited_at` now, and the channel's latest change plus 1
+ * (`latestChangeOf`), read and written while this transaction holds the
+ * channel's lock: every change takes that lock, so changes take turns and
+ * no two get the same number; the unique partial index on
+ * `(channel_id, change)` is the backstop. Two edits of one message take
+ * turns too, and the later one's text is the one kept.
+ *
+ * Mentions (`mentions.ts`): the new text's tokens are read first, with no
+ * statement (more than `maxMentionedPeople` people fails with
+ * {@link TooManyMentions} before the transaction), resolved as at a send,
+ * and saved in `mentions`, which says what it shows now. The
+ * `message_mentions` rows change only where the edit changes who is
+ * claimed (`rewriteMentionRows`). For a reply, the people it newly names
+ * by name follow its thread (`followNamedInThread`), as the people a new
+ * reply names do. `onlineUserIds` are who the room says is online, read
+ * only for a text with `<!here>`.
+ */
+export const editMessage = (
+  access: ChannelAccess,
+  input: {
+    readonly messageId: string;
+    readonly text: string;
+    /** Read only for a text with `<!here>`; none when left out. */
+    readonly onlineUserIds?: ReadonlyArray<string>;
+  },
+): Effect.Effect<
+  EditedMessage,
+  | TooManyMentions
+  | NotAWorkspaceMember
+  | NoChannelAccess
+  | EditedMessageNotFound
+  | MessageNotEditable
+  | WorkspaceRoleNotAllowed
+  | ConversationPersonGone
+  | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const claims = mentionClaimsOf(input.text);
+    yield* checkMentionClaims(claims);
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const { actor, channel } = yield* lockChannel(tx, access, []);
+        if (!uuidShape.test(input.messageId)) {
+          return yield* new EditedMessageNotFound();
+        }
+        const [row] = yield* selectMessages(tx, access, eq(messages.id, input.messageId)).pipe(
+          Effect.mapError(toDatabaseError),
+        );
+        if (row === undefined) {
+          return yield* new EditedMessageNotFound();
+        }
+        if (row.kind !== "text") {
+          return yield* new MessageNotEditable({ reason: "not-text" });
+        }
+        const isAuthor = row.authorUserId === actor.userId;
+        if (!canEditMessage({ isAuthor, isInChannel: actor.isInChannel })) {
+          return yield* isAuthor
+            ? new WorkspaceRoleNotAllowed()
+            : new MessageNotEditable({ reason: "not-author" });
+        }
+        if (channel.peopleKey !== null) {
+          yield* checkConversationPerson(tx, access, peopleOfKey(channel.peopleKey));
+        }
+        if (row.text === input.text) {
+          return {
+            message: yield* toChannelMessage(tx, access, row),
+            changed: false,
+            mentionRows: null,
+            mentionsRemoved: false,
+          };
+        }
+        const before = storedMentionsOf(row);
+        const after = yield* resolveMentions(tx, access, claims, channel.kind);
+        const updated = yield* tx
+          .update(messages)
+          .set({
+            text: input.text,
+            mentions: after,
+            editedAt: sql`now()`,
+            change: sql`${latestChangeOf(access.workspaceId, access.channelId)} + 1`,
+          })
+          .where(
+            and(
+              eq(messages.workspaceId, access.workspaceId),
+              eq(messages.channelId, access.channelId),
+              eq(messages.id, row.id),
+            ),
+          )
+          .returning({ id: messages.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        if (updated.length !== 1) {
+          // The row was read under the channel's lock, and nothing deletes messages.
+          return yield* Effect.die(new Error("An edited message vanished inside its edit."));
+        }
+        const isPlainReply = row.parentMessageId !== null && !row.alsoInChannel;
+        const rows = yield* rewriteMentionRows(tx, access, {
+          messageId: row.id,
+          sequence: row.sequence,
+          authorUserId: actor.userId,
+          before,
+          after,
+          isPlainReply,
+          onlineUserIds: input.onlineUserIds ?? [],
+        });
+        if (row.parentMessageId !== null && after !== null) {
+          const namedBefore = new Set(before?.userIds ?? []);
+          yield* followNamedInThread(tx, access, {
+            parentMessageId: row.parentMessageId,
+            authorUserId: actor.userId,
+            namedUserIds: after.userIds.filter((userId) => !namedBefore.has(userId)),
+          });
+        }
+        const [saved] = yield* selectMessages(tx, access, eq(messages.id, row.id)).pipe(
+          Effect.mapError(toDatabaseError),
+        );
+        if (saved === undefined) {
+          return yield* Effect.die(new Error("An edited message vanished inside its edit."));
+        }
+        return {
+          message: yield* toChannelMessage(tx, access, saved),
+          changed: true,
+          mentionRows: mentionsNothing(rows.added) ? null : rows.added,
+          mentionsRemoved: rows.removed,
+        };
+      }),
+    );
+  }).pipe(Effect.withSpan("editMessage"));

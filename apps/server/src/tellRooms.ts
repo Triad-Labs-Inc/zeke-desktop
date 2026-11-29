@@ -1,5 +1,6 @@
 import type {
   ChannelAccess,
+  EditedMessage,
   PeopleAddedToConversation,
   SentMessage,
   ThreadSeen,
@@ -126,6 +127,42 @@ export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
     if (sent.conversationPeopleIds !== null && sent.message.sequence === 1) {
       yield* tellFirstEntry(access, sent.latestSequence, sentMessage, sent.conversationPeopleIds);
     }
+  });
+
+/**
+ * A message was edited: the channel's latest change is now the edit's own
+ * (`change`, taken under the channel's lock, so no later change can be
+ * behind it), routed as a `ChannelMessage` of the channel is, never the
+ * text. For an edit that newly made the message count as a mention for
+ * someone (`mentionRows`), the notice says which message, its sequence,
+ * who wrote it and whether it is in the main list, so an app notifies as
+ * for a new message, and for whom; and whether the edit took a mention
+ * away (`mentionsRemoved`), so an app asks for fresh counts. An edit that
+ * changed nothing tells nothing.
+ */
+export const tellMessageEdited = (access: ChannelAccess, edited: EditedMessage) =>
+  Effect.gen(function* () {
+    const { message } = edited;
+    if (!edited.changed || message.change === null) {
+      return;
+    }
+    yield* (yield* Rooms).tell(access.workspaceId, {
+      kind: "MessagesChanged",
+      channelId: access.channelId,
+      change: message.change,
+      isPublic: access.visibility === "public",
+      mentioned:
+        edited.mentionRows === null
+          ? null
+          : {
+              messageId: message.id,
+              sequence: message.sequence,
+              authorUserId: message.author?.userId ?? null,
+              inMainList: message.reply === null || message.reply.alsoInChannel,
+              mentions: edited.mentionRows,
+            },
+      mentionsRemoved: edited.mentionsRemoved,
+    });
   });
 
 /**

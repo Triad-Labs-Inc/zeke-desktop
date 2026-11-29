@@ -110,6 +110,11 @@ export type {
  *   whom (`mentions`): the people mentioned by name, and whether everyone
  *   in the channel or everyone online in it. Everyone it reaches may know
  *   that much, since they may read the message.
+ * - `MessagesChanged` (messages the channel had changed, an edit): the
+ *   same connections as a `ChannelMessage` of the channel, by the same
+ *   test. For an edit that newly made a message count as a mention for
+ *   someone it says which message and for whom, and whether it took a
+ *   mention away: everyone it reaches may read the message.
  * - `ChannelRead`: the connections of the one person who read the channel,
  *   so their other computers follow; nobody else learns how far anyone
  *   has read.
@@ -734,6 +739,47 @@ const withNotes = (state: RoomState, notes: ReadonlyArray<RoomMember>): RoomStat
   return members === undefined ? state : { ...state, members };
 };
 
+/**
+ * Whether a channel's message notices reach `connection`: its person is in
+ * the channel, or it is public and they are not a guest and view it.
+ */
+const hearsChannel =
+  (channelId: string, isPublic: boolean) => (connection: RoomConnection, member: RoomMember) =>
+    reaches(member, channelId) ||
+    (isPublic && member.role !== "guest" && connection.viewing === channelId);
+
+/** Messages a channel had changed: to the people a `ChannelMessage` of it reaches. */
+const messagesChanged = (
+  state: RoomState,
+  command: Extract<RoomCommand, { readonly kind: "MessagesChanged" }>,
+  now: number,
+): RoomOutcome => ({
+  state,
+  deliveries: deliverTo(
+    state,
+    now,
+    {
+      _tag: "MessagesChanged",
+      channelId: command.channelId,
+      change: command.change,
+      ...(command.mentioned === null
+        ? {}
+        : {
+            message: {
+              messageId: command.mentioned.messageId,
+              sequence: command.mentioned.sequence,
+              authorUserId: command.mentioned.authorUserId,
+              inMainList: command.mentioned.inMainList,
+            },
+            mentions: command.mentioned.mentions,
+          }),
+      ...(command.mentionsRemoved ? { mentionsRemoved: true } : {}),
+    },
+    hearsChannel(command.channelId, command.isPublic),
+  ),
+  closings: [],
+});
+
 /** A message was saved in a channel. */
 const channelMessage = (
   state: RoomState,
@@ -753,9 +799,7 @@ const channelMessage = (
         : { authorUserId: command.sent.authorUserId, inMainList: command.sent.inMainList }),
       ...(command.sent?.mentions == null ? {} : { mentions: command.sent.mentions }),
     },
-    (connection, member) =>
-      reaches(member, command.channelId) ||
-      (command.isPublic && member.role !== "guest" && connection.viewing === command.channelId),
+    hearsChannel(command.channelId, command.isPublic),
   ),
   closings: [],
 });
@@ -1013,6 +1057,9 @@ const threadRead = (
 export const applyCommand = (state: RoomState, command: RoomCommand, now: number): RoomOutcome => {
   if (command.kind === "ChannelMessage") {
     return channelMessage(state, command, now);
+  }
+  if (command.kind === "MessagesChanged") {
+    return messagesChanged(state, command, now);
   }
   if (command.kind === "ChannelRead") {
     return channelRead(state, command, now);

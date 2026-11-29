@@ -161,6 +161,8 @@ describe("sendMessage", () => {
               reply: null,
               mentions: null,
               mentionsReader: false,
+              editedAt: null,
+              change: null,
             },
           );
           assert.instanceOf(first.message.createdAt, Date);
@@ -513,7 +515,12 @@ describe("listMessagesBefore and listMessagesAfter", () => {
 
           // An empty channel.
           for (const page of [yield* before(undefined, 3), yield* after(0, 3)]) {
-            assert.deepStrictEqual(page, { messages: [], latestSequence: 0, hasMore: false });
+            assert.deepStrictEqual(page, {
+              messages: [],
+              latestSequence: 0,
+              latestChange: 0,
+              hasMore: false,
+            });
           }
 
           for (let index = 1; index <= 7; index += 1) {
@@ -585,7 +592,14 @@ const byId = (
     lastReadSequence: 0,
     unreadCount: 0,
   },
-) => ({ channelId, latestSequence, ...read, mentionCount: 0, notifySetting: "usual" as const });
+) => ({
+  channelId,
+  latestSequence,
+  ...read,
+  mentionCount: 0,
+  notifySetting: "usual" as const,
+  latestChange: 0,
+});
 
 /** Sorted by channel id, as `listChannelSequences` orders them. */
 const sorted = <A extends { readonly channelId: string }>(entries: ReadonlyArray<A>) =>

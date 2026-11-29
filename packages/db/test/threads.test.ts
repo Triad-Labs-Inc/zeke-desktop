@@ -909,6 +909,7 @@ describe("threads in conversations", () => {
             unreadCount: 1,
             mentionCount: 0,
             notifySetting: "usual" as const,
+            latestChange: 0,
           });
         }),
       ),

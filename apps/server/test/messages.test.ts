@@ -10,10 +10,13 @@ import {
   channelSequencesPath,
   InvalidWorkspaceRequest,
   joinChannelPath,
+  MessageEdited,
   MessageNotFound,
   MessagePage,
   messagesAfterPath,
   messagesBeforePath,
+  messagesChangedAfterPath,
+  messagePath,
   MessageSent,
   NotSignedIn,
   ReplyNotAllowed,
@@ -151,6 +154,8 @@ describe("the message routes", () => {
               reply: null,
               mentions: null,
               mentionsReader: false,
+              editedAt: null,
+              change: null,
             },
           );
 
@@ -438,6 +443,7 @@ describe("sending a message", () => {
             _tag: "MessagePage",
             messages: [],
             latestSequence: 0,
+            latestChange: 0,
             hasMore: false,
           });
         }),
@@ -610,6 +616,15 @@ const everyRoute = (workspaceId: string, channelId: string, headers: Record<stri
     [channelSequencesPath(workspaceId), { headers }],
     [messagesAfterPath(workspaceId, channelId, { after: 0 }), { headers }],
     [threadRepliesPath(workspaceId, channelId, crypto.randomUUID()), { headers }],
+    [messagesChangedAfterPath(workspaceId, channelId, { changedAfter: 0 }), { headers }],
+    [
+      messagePath(workspaceId, channelId, crypto.randomUUID()),
+      {
+        method: "PATCH",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ text: "hi" }),
+      },
+    ],
     [
       path,
       {
@@ -655,6 +670,7 @@ describe("the channel sequences route", () => {
                 unreadCount: 0,
                 mentionCount: 0,
                 notifySetting: "usual" as const,
+                latestChange: 0,
               };
             });
 
@@ -670,6 +686,7 @@ describe("the channel sequences route", () => {
                 unreadCount: 0,
                 mentionCount: 0,
                 notifySetting: "usual" as const,
+                latestChange: 0,
               },
               {
                 channelId: secret.id,
@@ -678,6 +695,7 @@ describe("the channel sequences route", () => {
                 unreadCount: 0,
                 mentionCount: 0,
                 notifySetting: "usual" as const,
+                latestChange: 0,
               },
               yield* notesOf(team.linus),
             ]),
@@ -693,6 +711,7 @@ describe("the channel sequences route", () => {
                 unreadCount: 2,
                 mentionCount: 0,
                 notifySetting: "usual" as const,
+                latestChange: 0,
               },
               {
                 channelId: news.id,
@@ -701,6 +720,7 @@ describe("the channel sequences route", () => {
                 unreadCount: 0,
                 mentionCount: 0,
                 notifySetting: "usual" as const,
+                latestChange: 0,
               },
               yield* notesOf(team.ada),
             ]),
@@ -727,6 +747,7 @@ describe("the channel sequences route", () => {
                 unreadCount: 0,
                 mentionCount: 0,
                 notifySetting: "usual" as const,
+                latestChange: 0,
               },
               marysNotes,
             ]),
@@ -839,7 +860,7 @@ const body = (text: string) => ({ clientMessageId: crypto.randomUUID(), text });
 
 describe("the text of a message", () => {
   it.live(
-    "is never logged, when a send or a reply succeeds, is refused or fails, or a thread is read",
+    "is never logged, when a send, a reply or an edit succeeds, is refused or fails, or a thread is read",
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
@@ -952,11 +973,46 @@ describe("the text of a message", () => {
             WorkspacesUnavailable,
           );
 
+          // An edit, a refused one, an invalid one and a failed one.
+          const editPath = messagePath(team.workspaceId, generalId, parentId);
+          yield* expectJson(
+            yield* working(
+              editPath,
+              jsonRequest("PATCH", team.linus.token, { text: `${secretText} edited` }),
+            ),
+            200,
+            MessageEdited,
+          );
+          yield* expectJson(
+            yield* working(
+              editPath,
+              jsonRequest("PATCH", team.grace.token, { text: `${secretText} edited` }),
+            ),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+          yield* expectJson(
+            yield* working(
+              editPath,
+              jsonRequest("PATCH", team.linus.token, { text: secretText.repeat(1_000) }),
+            ),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          yield* expectJson(
+            yield* failing(
+              editPath,
+              jsonRequest("PATCH", team.linus.token, { text: `${secretText} edited` }),
+            ),
+            503,
+            WorkspacesUnavailable,
+          );
+
           const everything = [...logLines, ...consoleLines].join("\n");
           assert.include(everything, "A workspace query failed: connection failed");
-          // The room was told of the saved message and reply, and its failure logged,
-          // without the text on either path.
-          assert.strictEqual(recorded.told.length, 2);
+          // The room was told of the saved message, the reply and the edit,
+          // and its failure logged, without the text on either path.
+          assert.strictEqual(recorded.told.length, 3);
           assert.include(everything, "Telling a room about a change failed.");
           assert.notInclude(JSON.stringify(recorded.told), secretText);
           assert.notInclude(everything, secretText);

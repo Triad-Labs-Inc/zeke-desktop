@@ -1,7 +1,7 @@
 import { type MentionClaims, mentionsNothing } from "@zeke/shared/mentionClaims";
 import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
-import { and, type AnyColumn, eq, inArray, ne, type SQL, sql } from "drizzle-orm";
+import { and, type AnyColumn, eq, inArray, ne, notInArray, type SQL, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { type DatabaseError, type Transaction, toDatabaseError } from "./Database.ts";
 import type { ChannelAccess } from "./channels.ts";
@@ -34,6 +34,9 @@ import { activeMember } from "./workspaces.ts";
  *
  * At most `maxMentionedPeople` people a message: more is refused before
  * anything is read ({@link TooManyMentions}).
+ *
+ * An edit changes only the rows its new text adds or takes away
+ * ({@link rewriteMentionRows}), so a mention kept is never told twice.
  *
  * Cost, which the send path depends on: a message with no token adds no
  * statement at all (the parser decides, and the insert carries a null). One
@@ -107,6 +110,54 @@ export const resolveMentions = (
     return mentionsNothing(mentions) ? null : mentions;
   });
 
+/** The message whose `message_mentions` rows are written. */
+interface MentionedMessage {
+  readonly messageId: string;
+  readonly sequence: number;
+  readonly authorUserId: string;
+}
+
+/**
+ * Inserts a `message_mentions` row of `message` for each person in the
+ * channel now whom `who` picks (all of them for none), but its author, in
+ * one insert-select from `channel_members`, and answers who got one. A
+ * person who already has a row keeps it and is not in the answer
+ * (`on conflict do nothing`).
+ */
+const insertMentionRows = (
+  tx: Transaction,
+  access: ChannelAccess,
+  message: MentionedMessage,
+  who: SQL | undefined,
+) =>
+  tx
+    .insert(messageMentions)
+    .select(
+      tx
+        .select({
+          workspaceId: sql`${access.workspaceId}::uuid`.as("workspace_id"),
+          channelId: sql`${access.channelId}::uuid`.as("channel_id"),
+          messageId: sql`${message.messageId}::uuid`.as("message_id"),
+          sequence: sql`${message.sequence}::bigint`.as("sequence"),
+          userId: channelMembers.userId,
+        })
+        .from(channelMembers)
+        .where(
+          and(
+            eq(channelMembers.workspaceId, access.workspaceId),
+            eq(channelMembers.channelId, access.channelId),
+            ne(channelMembers.userId, message.authorUserId),
+            who,
+          ),
+        ),
+    )
+    .onConflictDoNothing()
+    .returning({ userId: messageMentions.userId })
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((rows) => rows.map((row) => row.userId)),
+    );
+
 /**
  * Writes the `message_mentions` rows of a message just inserted, each kind
  * in one insert-select from `channel_members`, so only people in the
@@ -121,61 +172,143 @@ export const resolveMentions = (
 export const writeMentionRows = (
   tx: Transaction,
   access: ChannelAccess,
-  input: {
-    readonly messageId: string;
-    readonly sequence: number;
-    readonly authorUserId: string;
+  input: MentionedMessage & {
     readonly mentions: StoredMentions;
     readonly isPlainReply: boolean;
     readonly onlineUserIds: ReadonlyArray<string>;
   },
 ): Effect.Effect<MentionRowsWritten, DatabaseError> =>
   Effect.gen(function* () {
-    /**
-     * Inserts a row for each person in the channel whom `who` picks (all
-     * of them for none), and answers who got one.
-     */
-    const insertFor = (who: SQL | undefined) =>
-      tx
-        .insert(messageMentions)
-        .select(
-          tx
-            .select({
-              workspaceId: sql`${access.workspaceId}::uuid`.as("workspace_id"),
-              channelId: sql`${access.channelId}::uuid`.as("channel_id"),
-              messageId: sql`${input.messageId}::uuid`.as("message_id"),
-              sequence: sql`${input.sequence}::bigint`.as("sequence"),
-              userId: channelMembers.userId,
-            })
-            .from(channelMembers)
-            .where(
-              and(
-                eq(channelMembers.workspaceId, access.workspaceId),
-                eq(channelMembers.channelId, access.channelId),
-                ne(channelMembers.userId, input.authorUserId),
-                who,
-              ),
-            ),
-        )
-        .onConflictDoNothing()
-        .returning({ userId: messageMentions.userId })
-        .pipe(
-          Effect.mapError(toDatabaseError),
-          Effect.map((rows) => rows.map((row) => row.userId)),
-        );
-
     const { mentions } = input;
     const people =
       mentions.userIds.length === 0
         ? []
-        : yield* insertFor(inArray(channelMembers.userId, [...mentions.userIds]));
+        : yield* insertMentionRows(
+            tx,
+            access,
+            input,
+            inArray(channelMembers.userId, [...mentions.userIds]),
+          );
     const broadcasts = !input.isPlainReply;
-    const channel = broadcasts && mentions.channel ? yield* insertFor(undefined) : [];
+    const channel =
+      broadcasts && mentions.channel ? yield* insertMentionRows(tx, access, input, undefined) : [];
     const here =
       broadcasts && mentions.here && !mentions.channel && input.onlineUserIds.length > 0
-        ? yield* insertFor(inArray(channelMembers.userId, [...input.onlineUserIds]))
+        ? yield* insertMentionRows(
+            tx,
+            access,
+            input,
+            inArray(channelMembers.userId, [...input.onlineUserIds]),
+          )
         : [];
     return { userIds: people, channel: channel.length > 0, here: here.length > 0 };
+  });
+
+/** What {@link rewriteMentionRows} did to a message's rows. */
+export interface MentionRowsRewritten {
+  /** Who got a new row, in the shape a send answers; nobody had it before. */
+  readonly added: MentionRowsWritten;
+  /** Whether the edit took any row away, so someone's mention count dropped. */
+  readonly removed: boolean;
+}
+
+const mentionsNone: StoredMentions = { userIds: [], channel: false, here: false };
+
+/**
+ * Brings the `message_mentions` rows of an edited message in line with
+ * its new text, inside the edit's transaction, after its locks. `before`
+ * is what the message mentioned (`messages.mentions` before the edit),
+ * `after` what the new text mentions, as {@link resolveMentions} read it.
+ *
+ * Only what the edit changes is touched, so nobody is told twice:
+ *
+ * - A row stays when its person is still claimed: named in the new text,
+ *   or reached by a broadcast it keeps. `<!channel>` kept keeps every row.
+ *   `<!here>` kept (with no `<!channel>` before) keeps every row too,
+ *   since who was online when it first counted cannot be read back, even
+ *   the row of someone whose name the edit took out (it may be the
+ *   `<!here>` that gave it). A text that now says `<!here>` where it said
+ *   `<!channel>` keeps the rows of the people online now (`onlineUserIds`).
+ *   Every other row is deleted, in one statement: its mention no longer
+ *   counts, and the person's mention count drops.
+ * - A row is added, as a send adds one (in the channel now, never the
+ *   author, at the message's own sequence), only for what the edit newly
+ *   claims and only to someone with none: a person named now and not
+ *   before, everyone for `<!channel>` new to the text, and the people
+ *   online now for `<!here>` new to the text (neither for a plain reply,
+ *   as at a send; nobody when the room could not say who is online).
+ *   `<!here>` added where `<!channel>` was adds nobody: they all kept one.
+ *
+ * Cost: a text that mentions nothing before and after runs no statement;
+ * otherwise at most one delete and one insert-select per kind of row, each
+ * skipped when it has nothing to do, however many people are named.
+ *
+ * A row's sequence is the message's, so a new mention of a message the
+ * person has already read past counts in no mention count; it still says
+ * who it reached in the answer, for the live notice.
+ */
+export const rewriteMentionRows = (
+  tx: Transaction,
+  access: ChannelAccess,
+  input: MentionedMessage & {
+    readonly before: StoredMentions | null;
+    readonly after: StoredMentions | null;
+    readonly isPlainReply: boolean;
+    readonly onlineUserIds: ReadonlyArray<string>;
+  },
+): Effect.Effect<MentionRowsRewritten, DatabaseError> =>
+  Effect.gen(function* () {
+    const before = input.before ?? mentionsNone;
+    const after = input.after ?? mentionsNone;
+    const broadcasts = !input.isPlainReply;
+    const channelBefore = broadcasts && before.channel;
+    const hereBefore = broadcasts && before.here;
+    const channelAfter = broadcasts && after.channel;
+    const hereAfter = broadcasts && after.here && !channelAfter;
+    const namedAfter = new Set(after.userIds);
+    const namedBefore = new Set(before.userIds);
+
+    const keepsEveryRow = channelAfter || (hereAfter && hereBefore && !channelBefore);
+    const mayHaveLostRows =
+      before.userIds.some((userId) => !namedAfter.has(userId)) || channelBefore || hereBefore;
+    let removed = false;
+    if (!keepsEveryRow && mayHaveLostRows) {
+      const kept = [...after.userIds, ...(hereAfter ? input.onlineUserIds : [])];
+      const deleted = yield* tx
+        .delete(messageMentions)
+        .where(
+          and(
+            eq(messageMentions.messageId, input.messageId),
+            eq(messageMentions.channelId, access.channelId),
+            eq(messageMentions.workspaceId, access.workspaceId),
+            kept.length === 0 ? undefined : notInArray(messageMentions.userId, kept),
+          ),
+        )
+        .returning({ userId: messageMentions.userId })
+        .pipe(Effect.mapError(toDatabaseError));
+      removed = deleted.length > 0;
+    }
+
+    const newlyNamed = after.userIds.filter((userId) => !namedBefore.has(userId));
+    const people =
+      newlyNamed.length === 0
+        ? []
+        : yield* insertMentionRows(tx, access, input, inArray(channelMembers.userId, newlyNamed));
+    const channel =
+      channelAfter && !channelBefore ? yield* insertMentionRows(tx, access, input, undefined) : [];
+    const here =
+      hereAfter && !hereBefore && !channelBefore && input.onlineUserIds.length > 0
+        ? yield* insertMentionRows(
+            tx,
+            access,
+            input,
+            inArray(channelMembers.userId, [...input.onlineUserIds]),
+          )
+        : [];
+    return {
+      added: { userIds: people, channel: channel.length > 0, here: here.length > 0 },
+      removed,
+    };
   });
 
 /**

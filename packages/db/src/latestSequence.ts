@@ -1,5 +1,5 @@
 import { type AnyColumn, sql } from "drizzle-orm";
-import { messages } from "./schema.ts";
+import { isChangedRow, messages } from "./schema.ts";
 
 /**
  * The latest sequence of one channel: 0 when it has no entry yet. Its
@@ -17,4 +17,19 @@ export const latestSequenceOf = (workspaceId: AnyColumn | string, channelId: Any
     select max(${messages.sequence}) from ${messages}
     where ${messages.workspaceId} = ${workspaceId}
       and ${messages.channelId} = ${channelId}
+  ), 0)`.mapWith(Number);
+
+/**
+ * The latest change to an existing message of one channel (see `change` on
+ * `messages` in `schema.ts`): 0 when none of its messages has changed yet.
+ * Called like {@link latestSequenceOf}, and read from the end of the
+ * partial `messages_channel_id_change_idx`, one row: its condition is
+ * repeated word for word (`isChangedRow`) so the index serves it.
+ */
+export const latestChangeOf = (workspaceId: AnyColumn | string, channelId: AnyColumn | string) =>
+  sql<number>`coalesce((
+    select max(${messages.change}) from ${messages}
+    where ${messages.workspaceId} = ${workspaceId}
+      and ${messages.channelId} = ${channelId}
+      and ${isChangedRow}
   ), 0)`.mapWith(Number);
