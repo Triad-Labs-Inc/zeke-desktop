@@ -1723,12 +1723,15 @@ The traps:
   known (the account's first load answered, and a `channel-sequences`
   answer for the workspace), and a channel `Unread` holds no read state
   for (only viewed, joined since) never gets "All new messages".
-- After a confirmed change of a channel's setting (the save's answer,
-  the room's notice), `Unread` asks for the workspace's answer again, so
-  the answer applied last was read after the change; not for the room's
-  echo of a change this computer saw answered (`isNotifySettled`). An
-  answer always brings the setting it read, even one older for the
-  counts, unless a change made here is still out.
+- A channel's setting is ordered by when the request that read it
+  started, not by sequences: every `channel-sequences` request is
+  numbered as it starts (`startSequencesRead`, `Unread`'s reload and
+  `Live`'s catch-up alike), each confirmed change (the save's answer, the
+  room's notice) takes the next number (`withNotifyConfirmed`), and an
+  answer started before the workspace's latest change brings no setting
+  (`withSequencesAnswer`), so a stale answer never puts an old one back.
+  A confirmed change then asks for the workspace's answer again, except
+  the room's echo of one this computer saw answered (`isNotifySettled`).
 - The account's settings are the defaults until loaded, and the window
   offers no change before (a save is the whole object, which would
   overwrite the server's with defaults). It never waits for a save: one

@@ -150,6 +150,17 @@ export interface UnreadState {
   readonly focused: boolean;
   /** Whether the window shows the channel's page (not Members, say), as the window says. */
   readonly pageShown: boolean;
+  /**
+   * The last number given to a `channel-sequences` request as it started,
+   * or to a confirmed change of a channel's setting: one counter, so the
+   * two can be ordered ({@link startSequencesRead}).
+   */
+  readonly lastOrder: number;
+  /**
+   * By {@link workspaceKey}: the number of the latest confirmed change of
+   * one of the workspace's channel settings ({@link withNotifyConfirmed}).
+   */
+  readonly notifyConfirmedAt: ReadonlyMap<string, number>;
 }
 
 export const emptyUnread: UnreadState = {
@@ -157,6 +168,40 @@ export const emptyUnread: UnreadState = {
   visit: undefined,
   focused: false,
   pageShown: false,
+  lastOrder: 0,
+  notifyConfirmedAt: new Map(),
+};
+
+/**
+ * A `channel-sequences` request is about to start, from `Unread`'s own
+ * reload or `Live`'s catch-up: answers its number, which goes with its
+ * answer to {@link withSequencesAnswer}.
+ */
+export const startSequencesRead = (state: UnreadState): readonly [number, UnreadState] => {
+  const order = state.lastOrder + 1;
+  return [order, { ...state, lastOrder: order }];
+};
+
+/**
+ * A change of a channel's setting in the workspace was confirmed (the
+ * server's answer to a save from here, or the room's notice of one): an
+ * answer whose request started before now may have read the older
+ * setting, so {@link withSequencesAnswer} takes no setting from it.
+ */
+export const withNotifyConfirmed = (
+  state: UnreadState,
+  accountId: string,
+  workspaceId: string,
+): UnreadState => {
+  const order = state.lastOrder + 1;
+  return {
+    ...state,
+    lastOrder: order,
+    notifyConfirmedAt: new Map(state.notifyConfirmedAt).set(
+      workspaceKey(accountId, workspaceId),
+      order,
+    ),
+  };
 };
 
 /** The key of one workspace through one account; no two pairs of ids share one. */
@@ -253,15 +298,25 @@ const confirmRead = (
  * server (a mark made after it was read). Then the held count stays, with
  * the answer's read position taken as the server's. An answer is a
  * trigger: a channel whose mark failed may be marked again.
+ *
+ * Channel settings are not ordered by sequences but by when the request
+ * started (`startedAt`, from {@link startSequencesRead}): an answer whose
+ * request started after the workspace's latest confirmed change
+ * ({@link withNotifyConfirmed}) brings each channel's setting; one that
+ * started before it may have read an older setting, so a channel already
+ * held keeps its own. A change of this computer's still out keeps showing
+ * either way.
  */
 export const withSequencesAnswer = (
   state: UnreadState,
   accountId: string,
   workspaceId: string,
   channels: ReadonlyArray<ChannelSequence>,
+  startedAt: number,
 ): UnreadState => {
   const key = workspaceKey(accountId, workspaceId);
   const held = state.workspaces.get(key)?.channels;
+  const settingsAreNewer = startedAt > (state.notifyConfirmedAt.get(key) ?? 0);
   const next = new Map<string, ChannelReadState>();
   for (const answer of channels) {
     if (answer.lastReadSequence === undefined || answer.unreadCount === undefined) {
@@ -269,6 +324,10 @@ export const withSequencesAnswer = (
     }
     const known = held?.get(answer.channelId);
     const markWaiting = known !== undefined && known.lastReadSequence > known.confirmedReadSequence;
+    const notify =
+      settingsAreNewer || known === undefined
+        ? (answer.notifySetting ?? defaultChannelNotify)
+        : known.notify;
     const answerIsOlder =
       known !== undefined &&
       (known.countedThrough > answer.latestSequence ||
@@ -281,14 +340,11 @@ export const withSequencesAnswer = (
         ? {
             ...confirmRead(known, answer.lastReadSequence).channel,
             markBlocked: false,
-            // The setting is not ordered by sequences: the answer's is the
-            // newest the server is known to hold (a mute made on another
-            // computer since), and a change of this computer's still out
-            // keeps showing.
-            notify: answer.notifySetting ?? defaultChannelNotify,
+            // Ordered by when its request started, not by sequences.
+            notify,
           }
         : {
-            notify: answer.notifySetting ?? defaultChannelNotify,
+            notify,
             pendingNotify: known?.pendingNotify,
             lastReadSequence: answer.lastReadSequence,
             confirmedReadSequence: answer.lastReadSequence,
@@ -429,7 +485,13 @@ export const withMarkFailed = (state: UnreadState, key: ChannelKey): UnreadState
  */
 export const onlyWorkspaces = (state: UnreadState, keep: ReadonlySet<string>): UnreadState => {
   const kept = [...state.workspaces].filter(([key]) => keep.has(key));
-  return kept.length === state.workspaces.size ? state : { ...state, workspaces: new Map(kept) };
+  return kept.length === state.workspaces.size
+    ? state
+    : {
+        ...state,
+        workspaces: new Map(kept),
+        notifyConfirmedAt: new Map([...state.notifyConfirmedAt].filter(([key]) => keep.has(key))),
+      };
 };
 
 /**

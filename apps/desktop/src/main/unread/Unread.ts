@@ -19,6 +19,7 @@ import {
   isNotifySettled,
   type HeldNotify,
   onlyWorkspaces,
+  startSequencesRead,
   settleVisit,
   type UnreadState,
   unreadForView,
@@ -30,6 +31,7 @@ import {
   withFocus,
   withMarkFailed,
   withNotifyFailed,
+  withNotifyConfirmed,
   withNotifyPending,
   withNotifySaved,
   withoutChannels,
@@ -246,6 +248,7 @@ const makeUnread = Effect.gen(function* () {
         if (token === undefined) {
           return;
         }
+        const startedAt = yield* startSequences;
         const answer = yield* server.listChannelSequences(token, workspaceId).pipe(Effect.result);
         if (Result.isFailure(answer)) {
           yield* Effect.logWarning(
@@ -256,11 +259,19 @@ const makeUnread = Effect.gen(function* () {
           }
           return;
         }
-        yield* sequencesRead(accountId, workspaceId, answer.success);
+        yield* sequencesRead(accountId, workspaceId, answer.success, startedAt);
       }),
     );
 
-  const sequencesRead = (accountId: string, workspaceId: string, answer: ChannelSequences) =>
+  /** The number of a `channel-sequences` request about to start (`startSequencesRead`). */
+  const startSequences = Ref.modify(state, startSequencesRead);
+
+  const sequencesRead = (
+    accountId: string,
+    workspaceId: string,
+    answer: ChannelSequences,
+    startedAt: number,
+  ) =>
     Effect.gen(function* () {
       // Only for a workspace still in the rail: a late answer must not
       // bring back one that left it.
@@ -273,7 +284,7 @@ const makeUnread = Effect.gen(function* () {
         return;
       }
       yield* changeState((current) =>
-        withSequencesAnswer(current, accountId, workspaceId, answer.channels),
+        withSequencesAnswer(current, accountId, workspaceId, answer.channels, startedAt),
       );
     });
 
@@ -297,19 +308,24 @@ const makeUnread = Effect.gen(function* () {
         yield* changeState((current) => withNotifyFailed(current, key, setting));
         return;
       }
-      yield* changeState((current) => withNotifySaved(current, key, setting, answer.value.setting));
+      yield* changeState((current) =>
+        withNotifyConfirmed(
+          withNotifySaved(current, key, setting, answer.value.setting),
+          key.accountId,
+          key.workspaceId,
+        ),
+      );
       yield* reloadAfterNotifyChange(key);
     });
 
   /**
    * After a change of a channel's setting the server confirmed (its answer
    * to a save, or the room's notice): asks for the workspace's answer
-   * again. A `channel-sequences` answer read before the change, still out
-   * (a catch-up, a live check), would otherwise land after it and put the
-   * old setting back until the next answer: the answer applied last must
-   * be one read after the change. Coalesced, so a reload already out runs
-   * once more after it. It also lists a channel joined since the last
-   * answer, with its setting.
+   * again, coalesced. An answer whose request started before the change
+   * (a catch-up, a live check, still out) brings no setting
+   * (`withNotifyConfirmed`, `withSequencesAnswer`), so it cannot put the
+   * old one back; this one, started after, brings the server's, and lists
+   * a channel joined since the last answer with its setting.
    */
   const reloadAfterNotifyChange = (key: ChannelKey) => reload(key.accountId, key.workspaceId);
 
@@ -392,6 +408,7 @@ const makeUnread = Effect.gen(function* () {
     view,
     watched: Ref.get(state).pipe(Effect.map(watchedChannel)),
     follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
+    startSequencesRead: startSequences,
     sequencesRead,
     // An account id is the person's user id: their own messages never count.
     channelMessage: (key, notice) =>
@@ -406,7 +423,13 @@ const makeUnread = Effect.gen(function* () {
         const echoed =
           isNotifySettled(yield* Ref.get(state), key, setting) &&
           !pendingNotifies.has(channelKeyText(key));
-        yield* changeState((current) => withChannelNotify(current, key, setting));
+        yield* changeState((current) =>
+          withNotifyConfirmed(
+            withChannelNotify(current, key, setting),
+            key.accountId,
+            key.workspaceId,
+          ),
+        );
         if (!echoed) {
           yield* reloadAfterNotifyChange(key);
         }
@@ -435,15 +458,22 @@ export class Unread extends Context.Service<
      */
     follow(follower: Effect.Effect<void>): Effect.Effect<void>;
     /**
+     * For `Live`: the number of a `channel-sequences` request it is about
+     * to send (`startSequencesRead`), which goes with its answer to
+     * `sequencesRead`.
+     */
+    readonly startSequencesRead: Effect.Effect<number>;
+    /**
      * For `Live`: a `channel-sequences` answer for `workspaceId` through
-     * `accountId`, as the catch-up fetched it. It replaces the
-     * workspace's read state, except where what is held is newer
-     * (`withSequencesAnswer`).
+     * `accountId`, as the catch-up fetched it, with the number its request
+     * started at. It replaces the workspace's read state, except where
+     * what is held is newer (`withSequencesAnswer`).
      */
     sequencesRead(
       accountId: string,
       workspaceId: string,
       answer: ChannelSequences,
+      startedAt: number,
     ): Effect.Effect<void>;
     /** For `Live`: the room said channel `key` has a new message. */
     channelMessage(key: ChannelKey, notice: LiveChannelMessage): Effect.Effect<void>;

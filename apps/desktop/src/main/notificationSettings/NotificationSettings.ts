@@ -145,9 +145,11 @@ const makeNotificationSettings = Effect.gen(function* () {
   const tryAgain = (accountId: string) =>
     Effect.gen(function* () {
       if (!(yield* Ref.get(state)).accounts.has(accountId)) {
-        // Not confirmed by the server yet (it could not be reached): the
-        // account is checked again, and its settings load once it is.
-        yield* checkAccountsLater;
+        // Not confirmed by the server yet (it could not be reached): only
+        // the accounts the server has not confirmed are checked again, so
+        // a confirmed one never blinks to `checking`; its settings load
+        // once it is confirmed (`accountsChanged`).
+        yield* Effect.forkIn(accounts.checkUnreachableAccounts, scope);
         return;
       }
       yield* reload(accountId);
@@ -242,7 +244,8 @@ export class NotificationSettings extends Context.Service<
     /**
      * For the window's Try again: loads them again, or, for an account the
      * server has not confirmed yet (it could not be reached), checks the
-     * account again first (`Accounts.checkAccounts`). Returns at once.
+     * unconfirmed accounts again first (`Accounts.checkUnreachableAccounts`).
+     * Returns at once.
      */
     tryAgain(accountId: string): Effect.Effect<void>;
     /**

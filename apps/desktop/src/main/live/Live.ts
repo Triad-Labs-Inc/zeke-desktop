@@ -313,27 +313,28 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
     const catchUpMessages = (running: RunningConnection) =>
       coalesced(
         `messages ${running.key} ${running.generation}`,
-        messages
-          .catchUpWorkspace(
+        Effect.gen(function* () {
+          // Numbered before it is sent, so `Unread` knows whether a channel
+          // setting confirmed meanwhile is newer than what it read.
+          const startedAt = yield* unread.startSequencesRead;
+          const answer = yield* messages.catchUpWorkspace(
             { accountId: running.accountId, token: running.token },
             running.workspaceId,
-          )
-          .pipe(
-            Effect.flatMap((answer) =>
-              answer === undefined
-                ? Effect.void
-                : Effect.all(
-                    [
-                      unread.sequencesRead(running.accountId, running.workspaceId, answer),
-                      reloadChannelsIfChangedBy(
-                        running,
-                        answer.channels.map((channel) => channel.channelId),
-                      ),
-                    ],
-                    { discard: true },
-                  ),
-            ),
-          ),
+          );
+          if (answer === undefined) {
+            return;
+          }
+          yield* Effect.all(
+            [
+              unread.sequencesRead(running.accountId, running.workspaceId, answer, startedAt),
+              reloadChannelsIfChangedBy(
+                running,
+                answer.channels.map((channel) => channel.channelId),
+              ),
+            ],
+            { discard: true },
+          );
+        }),
       );
 
     /**

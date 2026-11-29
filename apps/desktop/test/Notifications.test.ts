@@ -1245,4 +1245,76 @@ describe("The person's notification settings", () => {
       );
     }),
   );
+
+  it.effect(
+    "Try again checks only an account the server could not be reached for, then loads",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld } = setup;
+        // Grace is signed in here too, and the server confirms her.
+        const adaToken = [...world.server.sessions.keys()][0] ?? "";
+        const graceToken = world.server.addSession(grace);
+        world.file.contents = JSON.stringify({
+          version: 1,
+          accounts: [
+            { ...ada, encryptedToken: sealForTest(adaToken) },
+            { ...grace, encryptedToken: sealForTest(graceToken) },
+          ],
+        });
+        const meAsks = (token: string) =>
+          world.server.requests.filter(
+            (request) =>
+              request.path === "/api/me" && request.headers["authorization"] === `Bearer ${token}`,
+          ).length;
+        // The first check of Ada's account cannot reach the server.
+        const firstCheck = holdRequests(world, "/api/me", { count: 1, token: adaToken });
+        firstCheck.release("fail");
+        yield* Effect.gen(function* () {
+          yield* waitForView(
+            (view) =>
+              view.accounts.find((account) => account.id === ada.id)?.status === "unreachable" &&
+              view.accounts.find((account) => account.id === grace.id)?.status === "signed-in",
+          );
+          const settings = yield* NotificationSettings;
+          // Not confirmed: no settings of hers are known yet.
+          assert.isUndefined(
+            (yield* settings.view).accounts.find((entry) => entry.accountId === ada.id),
+          );
+          const adaAsks = meAsks(adaToken);
+          const graceAsks = meAsks(graceToken);
+          yield* settings.tryAgain(ada.id);
+          yield* waitForAdaSettings((account) => account.status === "loaded");
+          assert.strictEqual(meAsks(adaToken), adaAsks + 1, "one check of the unconfirmed one");
+          assert.strictEqual(meAsks(graceToken), graceAsks, "the confirmed one is not checked");
+
+          // Confirmed now: Try again loads the settings, and checks no account.
+          const loadsBefore = world.server.requests.filter(
+            (request) => request.path === notificationSettingsPath,
+          ).length;
+          yield* settings.tryAgain(ada.id);
+          yield* waitUntil(
+            "the settings loaded again",
+            () =>
+              world.server.requests.filter((request) => request.path === notificationSettingsPath)
+                .length > loadsBefore,
+          );
+          yield* settleALot;
+          assert.strictEqual(meAsks(adaToken), adaAsks + 1);
+          assert.strictEqual(meAsks(graceToken), graceAsks);
+        }).pipe(
+          Effect.provide(
+            liveLayer(
+              world,
+              makeWorkspacesWorld(),
+              makeMembersWorld(),
+              makeChannelsWorld(),
+              makeMessagesWorld(),
+              liveWorld,
+            ),
+          ),
+          Effect.provideService(Random.Random, middleRandom),
+        );
+      }),
+  );
 });
