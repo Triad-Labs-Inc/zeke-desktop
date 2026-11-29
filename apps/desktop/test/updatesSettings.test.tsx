@@ -53,11 +53,19 @@ const unavailable: UpdatesViewEncoded = { ...idleUpdates, status: "unavailable" 
 const checkFailed: UpdatesViewEncoded = { ...idleUpdates, problem: "check" };
 const downloadFailed: UpdatesViewEncoded = { ...idleUpdates, problem: "download" };
 
-/** Opens Settings at Updates, as the Mac menu's Check for Updates… does, and resolves to the page. */
+/**
+ * Opens Settings at Updates, as the Mac menu's Check for Updates… does, and
+ * resolves to the page once the section has drawn. The page's frame shows
+ * at once, but the section draws nothing until the window's first
+ * `getUpdates` answers, which can land after the page is found, so wait for
+ * the Check now row, which every state shows.
+ */
 async function openUpdates(zeke: ReturnType<typeof stubZeke>) {
   render(<App />);
   act(() => zeke.pushOpenSettings("updates"));
-  return screen.findByRole("main", { name: "Updates" });
+  const page = await screen.findByRole("main", { name: "Updates" });
+  await within(page).findByRole("button", { name: /^(Check now|Try again)$/ });
+  return page;
 }
 
 /** The status card, by its title. */
@@ -301,8 +309,10 @@ describe("An update seen from everywhere", () => {
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Account menu" }));
     const menu = await screen.findByRole("dialog", { name: "Account menu" });
+    // The row needs the window's first updates view, which can land after the menu opens.
+    const restart = await within(menu).findByRole("button", { name: "Restart" });
     expect(menu.textContent).toContain("Zeke 0.2.0 is ready");
-    await user.click(within(menu).getByRole("button", { name: "Restart" }));
+    await user.click(restart);
     await waitFor(() => expect(zeke.updateCalls).toEqual([{ name: "installUpdate" }]));
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });
@@ -324,7 +334,7 @@ describe("An update seen from everywhere", () => {
 
     await user.click(screen.getByRole("button", { name: "Account menu" }));
     const menu = await screen.findByRole("dialog", { name: "Account menu" });
-    await user.click(within(menu).getByRole("button", { name: "Restart" }));
+    await user.click(await within(menu).findByRole("button", { name: "Restart" }));
     const question = await screen.findByRole("alertdialog", { name: "Restart to update?" });
     expect(question.textContent).toContain("Text you have typed but not sent will be lost.");
     await user.click(within(question).getByRole("button", { name: "Not now" }));
@@ -349,8 +359,9 @@ describe("An update seen from everywhere", () => {
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Account menu" }));
     const menu = await screen.findByRole("dialog", { name: "Account menu" });
+    const view = await within(menu).findByRole("button", { name: "View" });
     expect(menu.textContent).toContain("Zeke 0.2.0 is available");
-    await user.click(within(menu).getByRole("button", { name: "View" }));
+    await user.click(view);
     expect(await screen.findByRole("main", { name: "Updates" })).toBeTruthy();
     expect(zeke.updateCalls).toEqual([]);
   });
@@ -371,7 +382,7 @@ describe("An update seen from everywhere", () => {
     render(<App />);
     await user.click(await screen.findByRole("button", { name: "Account menu" }));
     const menu = await screen.findByRole("dialog", { name: "Account menu" });
-    await user.click(within(menu).getByRole("button", { name: "Check for updates…" }));
+    await user.click(await within(menu).findByRole("button", { name: "Check for updates…" }));
     const page = await screen.findByRole("main", { name: "Updates" });
     expect(zeke.updateCalls).toEqual([{ name: "checkForUpdates" }]);
     expect(await within(page).findByRole("region", { name: "Checking for updates…" })).toBeTruthy();
