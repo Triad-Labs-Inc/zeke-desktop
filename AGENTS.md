@@ -155,8 +155,9 @@ A pnpm workspace run by Turborepo.
   `release-markers.ts` for withdrawal markers and `release-served.ts`
   for what the server must serve),
   which `.github/workflows/release.yml` and `withdraw-release.yml` run.
-  `electron-builder.ts` packages the macOS app, with `build/` (its icon
-  and entitlements); see `docs/operations/packaged-app.md`.
+  `electron-builder.ts` packages the macOS app, with `build/` (the
+  icon's SVG source and the entitlements; `scripts/make-icon.ts`
+  generates the `.icns`); see `docs/operations/packaged-app.md`.
 - `apps/desktop/src/renderer`: the window. `theme.css` holds the design
   tokens, `components/ui` our own components, `components` the layout built
   from them. See "The window's components and tokens" below. The messages

@@ -78,6 +78,10 @@ export const packagerConfigFor = (env: NodeJS.ProcessEnv): Configuration => {
     // The link the sign-in and invite pages open, claimed in `Info.plist`.
     protocols: [{ name: installedAppName, schemes: [desktopLinkScheme.installed] }],
     mac: {
+      // Generated from `build/icon.svg` by `scripts/make-icon.ts`, which the
+      // `dist` scripts run first; never committed. `packaged-app-check.ts`
+      // proves the bundle holds this very file.
+      icon: "build/icon.icns",
       // The DMG a person installs from, and the zip an installed app
       // updates itself from: electron-updater installs only from a zip.
       target: [

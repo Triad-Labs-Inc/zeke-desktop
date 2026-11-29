@@ -7,6 +7,9 @@
  *   one, carries the hash of `app.asar`'s header that the integrity fuse
  *   compares at start-up, and sets `ElectronSquirrelPreventDowngrades`, so
  *   Squirrel.Mac refuses an update older than the running app.
+ * - `Info.plist` names `icon.icns`, and `Resources/icon.icns` is byte for
+ *   byte the `build/icon.icns` that `scripts/make-icon.ts` generated, so
+ *   the bundle never ships Electron's own icon.
  * - The `package.json` inside `app.asar` has `productName` set to the
  *   installed name (see `installedAppName`).
  * - `app.asar` holds the main process, the runner, the preload and the
@@ -59,6 +62,9 @@ const packagerConfig = packagerConfigFor({});
 
 const entitlementsFile = path.join(import.meta.dirname, "..", "build", "entitlements.mac.plist");
 
+/** The icon `scripts/make-icon.ts` generated, which the bundle must hold. */
+const iconFile = path.join(import.meta.dirname, "..", "build", "icon.icns");
+
 /** The files the app cannot start without. */
 const requiredFiles = [
   "package.json",
@@ -83,6 +89,7 @@ const InfoPlist = Schema.Struct({
     Schema.Struct({ algorithm: Schema.String, hash: Schema.String }),
   ),
   ElectronSquirrelPreventDowngrades: Schema.optional(Schema.Boolean),
+  CFBundleIconFile: Schema.optional(Schema.String),
 });
 
 /** The fields of `app-update.yml` this script reads; other fields are ignored. */
@@ -183,6 +190,17 @@ const checkApp = async (appPath: string, signed: boolean): Promise<boolean> => {
   check(
     info.ElectronSquirrelPreventDowngrades === true,
     `Info.plist sets ElectronSquirrelPreventDowngrades (${String(info.ElectronSquirrelPreventDowngrades)})`,
+  );
+  check(
+    info.CFBundleIconFile === "icon.icns",
+    `Info.plist names icon.icns as the icon (${String(info.CFBundleIconFile)})`,
+  );
+  const bundledIcon = path.join(appPath, "Contents", "Resources", "icon.icns");
+  check(
+    existsSync(iconFile) &&
+      existsSync(bundledIcon) &&
+      readFileSync(bundledIcon).equals(readFileSync(iconFile)),
+    "Resources/icon.icns is the build/icon.icns that make-icon.ts generated",
   );
 
   const wire = await getCurrentFuseWire(appPath);

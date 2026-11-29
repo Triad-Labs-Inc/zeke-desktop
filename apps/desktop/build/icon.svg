@@ -1,8 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- Placeholder app icon: the letter Z on a rounded square, as the window's
-       rail draws a workspace. Apple's grid: an 824 square inset 100 from the
-       1024 canvas. Colours: the sidebar primary tokens in theme.css.
-       The letter is Manrope Bold, drawn as a path so no font is needed. -->
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="#37352f"/>
-  <path fill="#ffffff" d="M355.5 712V702.7L552.6 374.7H369.4V312H668.5V321.4L472.5 648.9H663.9V712Z"/>
+  <!-- The Zeke logo, "Two of us": a person (the solid circle) and an agent
+       (the open clay ring) on the ink tile. Apple's macOS icon grid: an 824
+       tile inset 100 from the 1024 canvas. scripts/make-icon.ts turns this
+       file into build/icon.icns, which is never committed. -->
+  <rect x="100" y="100" width="824" height="824" rx="185.4" fill="#37352F"/>
+  <circle cx="446.08" cy="569.68" r="148.32" fill="#F7F6F3"/>
+  <circle cx="619.12" cy="413.12" r="98.88" fill="none" stroke="#C2603F" stroke-width="57.68"/>
 </svg>

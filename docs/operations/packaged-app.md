@@ -42,7 +42,7 @@ node scripts/packaged-app-check.ts dist/mac-arm64/Zeke.app dist/mac/Zeke.app
 scripts/packaged-app-launch-check.sh dist/mac-arm64/Zeke.app
 ```
 
-The first reads the bundle, its archive and its fuses, and checks that an
+The first reads the bundle, its icon, its archive and its fuses, and checks that an
 ad-hoc build has no update address (`Resources/app-update.yml`). The second starts
 the app, checks that it holds its single-instance lock in its own data
 folder and never creates a development run's, that macOS opens
@@ -128,22 +128,15 @@ downloaded updates and `so.zeke.desktop.ShipIt` is Squirrel.Mac's work
 folder for installing one. The last line removes the Keychain item;
 Keychain Access does the same.
 
-## Replace the icon
+## Change the icon
 
-The icon is `apps/desktop/build/icon.icns`, made from
-`apps/desktop/build/icon.svg`, a placeholder. To replace it, export the new
-design as a 1024 by 1024 PNG, `icon-1024.png`, then on a Mac:
-
-```sh
-mkdir Zeke.iconset
-for size in 16 32 128 256 512; do
-  sips -z $size $size icon-1024.png --out Zeke.iconset/icon_${size}x${size}.png
-  sips -z $((size * 2)) $((size * 2)) icon-1024.png --out Zeke.iconset/icon_${size}x${size}@2x.png
-done
-iconutil -c icns Zeke.iconset -o apps/desktop/build/icon.icns
-```
-
-Commit the new `icon.icns` and its source together.
+The icon's source is `apps/desktop/build/icon.svg`: the logo on Apple's
+macOS grid, an 824 tile inset 100 from a 1024 canvas. To change the icon,
+edit that file. `dist` and `dist:dir` first run `scripts/make-icon.ts`,
+which draws it with `sips`, checks the drawing and packs it with
+`iconutil` into `build/icon.icns`. That file is generated on every build
+and never committed. If generating it fails, the build stops, and the
+packaged app check fails for any bundle whose icon is not that file.
 
 ## Raise the version
 

@@ -5,6 +5,8 @@ node_modules/
 out/
 dist/
 *.tsbuildinfo
+# Generated from icon.svg by apps/desktop/scripts/make-icon.ts
+apps/desktop/build/icon.icns
 
 # Alchemy and Cloudflare local state
 .alchemy/
