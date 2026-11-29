@@ -1,6 +1,7 @@
 import { Option, Schema } from "effect";
 import { ChannelId } from "./Channels.ts";
 import { MessageId } from "./Messages.ts";
+import { ChannelNotify } from "./NotificationSettings.ts";
 import { workspacePath } from "./Workspaces.ts";
 
 /**
@@ -323,11 +324,40 @@ export const LiveChannelRead = Schema.TaggedStruct("ChannelRead", {
 
 export type LiveChannelRead = typeof LiveChannelRead.Type;
 
+/**
+ * The person saved their account's notification settings on one of their
+ * computers (`notificationSettingsPath`): read them again. Sent only to
+ * the person's own connections, in every workspace of theirs, so an app
+ * connected to several hears it once per workspace. It carries nothing:
+ * the settings are read through the ordinary route.
+ */
+export const LiveNotificationSettingsChanged = Schema.TaggedStruct(
+  "NotificationSettingsChanged",
+  {},
+);
+
+export type LiveNotificationSettingsChanged = typeof LiveNotificationSettingsChanged.Type;
+
+/**
+ * The person set their own notification setting for a channel or a
+ * conversation on one of their computers (`channelNotifyPath`): it is now
+ * `setting`. Sent only to the person's own connections, so their other
+ * computers follow at once.
+ */
+export const LiveChannelNotifyChanged = Schema.TaggedStruct("ChannelNotifyChanged", {
+  channelId: ChannelId,
+  setting: ChannelNotify,
+});
+
+export type LiveChannelNotifyChanged = typeof LiveChannelNotifyChanged.Type;
+
 /** Every notice the room sends to an app, as JSON text. */
 export const LiveNotice = Schema.Union([
   LiveHello,
   LiveChannelMessage,
   LiveChannelRead,
+  LiveChannelNotifyChanged,
+  LiveNotificationSettingsChanged,
   LiveChannelsChanged,
   LiveMembersChanged,
   LivePresenceNotice,

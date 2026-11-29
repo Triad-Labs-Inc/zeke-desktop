@@ -20,6 +20,7 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
+import { routeChannelNotify } from "./channelNotifyRoutes.ts";
 import { routeChannelRead, routeChannelSequences, routeMessages } from "./messageRoutes.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
@@ -47,6 +48,8 @@ import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
  *   `GET channels/<channelId>/messages/<messageId>/replies`,
  *   `POST channels/<channelId>/read` and `GET channel-sequences`: the
  *   message routes, in `messageRoutes.ts`.
+ * - `PUT channels/<channelId>/notification-setting`: the person's own
+ *   notification setting for the channel, in `channelNotifyRoutes.ts`.
  *
  * Every route that names a channel checks in this order: sign-in,
  * `Workspaces.memberOf`, `Channels.accessTo`, then the body (or the JSON
@@ -234,6 +237,9 @@ export const routeChannels = (
   }
   if (item === "read" && rawUserId === undefined) {
     return routeChannelRead(method, workspaceId, channelId);
+  }
+  if (item === "notification-setting" && rawUserId === undefined) {
+    return routeChannelNotify(method, workspaceId, channelId);
   }
   if ((item === "join" || item === "leave") && rawUserId === undefined) {
     return method === "POST"

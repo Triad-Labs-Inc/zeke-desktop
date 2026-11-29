@@ -9,23 +9,39 @@ const rowsClass = "flex flex-col divide-y";
  * "Appearance"), which names the group for screen readers too. With
  * `listLabel`, the rows are a list of that name (such as the accounts),
  * and each row is an `li` (`<SettingsRow element="li">`).
+ *
+ * `headingLevel` makes the label an `h3`, for a group inside a part of a
+ * page that has its own `h2` (an account's notifications). With
+ * `labelId`, the caller names its one control after the label itself
+ * (`aria-labelledby`, such as a radio group): the group is then no
+ * labelled region, so the name is announced once, not twice.
  */
 export function SettingsGroup({
   label,
   listLabel,
+  headingLevel = 2,
+  labelId: givenLabelId,
   children,
 }: {
   label?: string;
   listLabel?: string;
+  headingLevel?: 2 | 3;
+  labelId?: string;
   children: ReactNode;
 }) {
-  const labelId = useId();
+  const ownLabelId = useId();
+  const labelId = givenLabelId ?? ownLabelId;
+  const Heading = headingLevel === 3 ? "h3" : "h2";
+  const Wrapper = givenLabelId === undefined ? "section" : "div";
   return (
-    <section aria-labelledby={label === undefined ? undefined : labelId} className="flex flex-col">
+    <Wrapper
+      aria-labelledby={label === undefined || givenLabelId !== undefined ? undefined : labelId}
+      className="flex flex-col"
+    >
       {label === undefined ? null : (
-        <h2 id={labelId} className={sectionHeadingClass}>
+        <Heading id={labelId} className={sectionHeadingClass}>
           {label}
-        </h2>
+        </Heading>
       )}
       {listLabel === undefined ? (
         <div className={rowsClass}>{children}</div>
@@ -34,7 +50,7 @@ export function SettingsGroup({
           {children}
         </ul>
       )}
-    </section>
+    </Wrapper>
   );
 }
 

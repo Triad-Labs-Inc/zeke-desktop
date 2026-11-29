@@ -65,13 +65,16 @@ type AfterMenu =
  * The rail's account menu: the button at its foot, with the person's
  * initial (the account of the workspace on screen, else the first one),
  * and the popover it opens. The popover shows that account, Settings
- * (with its shortcut), Accounts, which opens Settings at its Accounts
- * section, Check for updates… (only in a copy that updates itself), which
- * opens Settings at Updates and starts a check, and Sign out for that account ("Remove" once it is signed out,
- * as in Settings). While an update is ready, a row on top says so with
- * Restart (asking first about text not sent, as everywhere); while one is
- * available, the row opens Settings at Updates. Either way the button
- * carries the clay dot, and its tooltip, which describes it, says why.
+ * (with its shortcut), Notifications (while that account is not signed
+ * out), which opens Settings at its Notifications section, Accounts,
+ * which opens Settings at its Accounts section, Check for updates… (only
+ * in a copy that updates itself), which opens Settings at Updates and
+ * starts a check, and Sign out for that account ("Remove" once it is
+ * signed out, as in Settings). While an update is ready, a row on top
+ * says so with Restart (asking first about text not sent, as
+ * everywhere); while one is available, the row opens Settings at
+ * Updates. Either way the button carries the clay dot, and its tooltip,
+ * which describes it, says why.
  *
  * Each row closes the popover first and acts only once it has finished
  * closing (`onOpenChangeComplete`), so focus has gone back to the button
@@ -253,6 +256,15 @@ export function AccountMenu({
                 {settingsShortcutLabel()}
               </span>
             </Button>
+            {shown === undefined || shown.status === "signed-out" ? null : (
+              <Button
+                variant="ghost"
+                className="h-8 w-full justify-start text-sm"
+                onClick={() => closeMenuThen({ kind: "settings", section: "notifications" })}
+              >
+                Notifications
+              </Button>
+            )}
             <Button
               variant="ghost"
               className="h-8 w-full justify-start text-sm"

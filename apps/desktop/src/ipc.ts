@@ -3,6 +3,7 @@ import type {
   AddConversationPeopleAnswerEncoded,
   AddConversationPeopleHistory,
   AppearanceViewEncoded,
+  ChannelNotify,
   ChannelsViewEncoded,
   ChannelVisibility,
   GrantableRole,
@@ -13,7 +14,9 @@ import type {
   MembersViewEncoded,
   MessageSendAnswerEncoded,
   MessagesViewEncoded,
+  NotificationSettingsViewEncoded,
   ReleaseNotesViewEncoded,
+  SaveNotificationSettingsRequest,
   SendReplyRequest,
   ThemeChoice,
   UnreadViewEncoded,
@@ -100,8 +103,14 @@ export const IpcChannel = {
   liveChanged: "live:changed",
   getUnread: "unread:get",
   reportChannelPageShown: "unread:report-channel-page-shown",
+  setChannelNotify: "unread:set-channel-notify",
   /** Main to window: what is unread, or the "NEW" line of the channel on screen, changed. */
   unreadChanged: "unread:changed",
+  getNotificationSettings: "notification-settings:get",
+  saveNotificationSettings: "notification-settings:save",
+  reloadNotificationSettings: "notification-settings:reload",
+  /** Main to window: an account's notification settings, or a save of them, changed. */
+  notificationSettingsChanged: "notification-settings:changed",
   getUpdates: "updates:get",
   checkForUpdates: "updates:check",
   downloadUpdate: "updates:download",
@@ -241,9 +250,22 @@ export const liveChannels = [
 export type LiveChannel = (typeof liveChannels)[number];
 
 /** The channels the window invokes for unread marks, like `accountsChannels`. */
-export const unreadChannels = [IpcChannel.getUnread, IpcChannel.reportChannelPageShown] as const;
+export const unreadChannels = [
+  IpcChannel.getUnread,
+  IpcChannel.reportChannelPageShown,
+  IpcChannel.setChannelNotify,
+] as const;
 
 export type UnreadChannel = (typeof unreadChannels)[number];
+
+/** The channels the window invokes for the accounts' notification settings, like `accountsChannels`. */
+export const notificationSettingsChannels = [
+  IpcChannel.getNotificationSettings,
+  IpcChannel.saveNotificationSettings,
+  IpcChannel.reloadNotificationSettings,
+] as const;
+
+export type NotificationSettingsChannel = (typeof notificationSettingsChannels)[number];
 
 /** The channels the window invokes for updating the app, like `accountsChannels`. */
 export const updatesChannels = [
@@ -676,8 +698,40 @@ export interface ZekeApi {
    * which the main process learns from Electron itself. Answers nothing.
    */
   reportChannelPageShown(shown: boolean): Promise<void>;
+  /**
+   * Sets the person's own notification setting for a channel or
+   * conversation of the workspace on screen. It shows at once in the
+   * view's `notifySettings`; a refusal puts it back and shows in the
+   * channels view's notice.
+   */
+  setChannelNotify(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    setting: ChannelNotify,
+  ): Promise<UnreadViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onUnreadChanged(listener: (view: UnreadViewEncoded) => void): () => void;
+
+  /** Every signed-in account's notification settings. */
+  getNotificationSettings(): Promise<NotificationSettingsViewEncoded>;
+  /**
+   * Saves an account's notification settings, whole, on the server, for
+   * every workspace of the account on all its computers. Shown at once
+   * with `saving`; a failure puts back what the server holds, with the
+   * account's notice. Nothing is saved before the account's settings were
+   * loaded (`status`), nor while a save is out.
+   */
+  saveNotificationSettings(
+    accountId: string,
+    settings: SaveNotificationSettingsRequest,
+  ): Promise<NotificationSettingsViewEncoded>;
+  /** Try again: loads an account's notification settings again, after a load that failed. */
+  reloadNotificationSettings(accountId: string): Promise<NotificationSettingsViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onNotificationSettingsChanged(
+    listener: (view: NotificationSettingsViewEncoded) => void,
+  ): () => void;
 
   /** Where updating is, the version running and the setting. */
   getUpdates(): Promise<UpdatesViewEncoded>;

@@ -10,11 +10,13 @@ import type { AccountsController } from "../lib/useAccounts.ts";
 import type { AppearanceController } from "../lib/useAppearance.ts";
 import { useMacOptions } from "../lib/useMacOptions.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
+import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import { readyVersionOf } from "../lib/updates.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import { AccountsSettings } from "./accounts.tsx";
+import { NotificationSettingsSection } from "./notification-settings.tsx";
 import { Notice } from "./notice.tsx";
 import { ReleaseNotesList } from "./release-notes.tsx";
 import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
@@ -41,6 +43,7 @@ export function SettingsPage({
   appearance,
   updates,
   releaseNotes,
+  notificationSettings,
 }: {
   section: SettingsSection;
   settings: SettingsController;
@@ -49,6 +52,7 @@ export function SettingsPage({
   appearance: AppearanceController;
   updates: UpdatesController;
   releaseNotes: ReleaseNotesController;
+  notificationSettings: NotificationSettingsController;
 }) {
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
@@ -100,6 +104,9 @@ export function SettingsPage({
             )}
           </div>
           {section === "general" ? <GeneralSettings appearance={appearance} /> : null}
+          {section === "notifications" ? (
+            <NotificationSettingsSection accounts={accounts} settings={notificationSettings} />
+          ) : null}
           {section === "accounts" ? (
             <AccountsSettings accounts={accounts} messages={messages} />
           ) : null}

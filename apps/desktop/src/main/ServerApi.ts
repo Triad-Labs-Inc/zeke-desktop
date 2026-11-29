@@ -49,6 +49,13 @@ import {
   messagesAfterPath,
   ChannelReadPosition,
   channelReadPath,
+  channelNotifyPath,
+  ChannelNotifySaved,
+  NotificationSettings,
+  notificationSettingsPath,
+  SaveNotificationSettingsRequest,
+  SetChannelNotifyRequest,
+  type ChannelNotify,
   ChannelSequences,
   channelSequencesPath,
   MarkChannelReadRequest,
@@ -172,6 +179,10 @@ const decodeThreadPage = Schema.decodeUnknownEffect(ThreadPage);
 const decodeChannelSequences = Schema.decodeUnknownEffect(ChannelSequences);
 const decodeChannelReadPosition = Schema.decodeUnknownEffect(ChannelReadPosition);
 const encodeMarkChannelRead = Schema.encodeEffect(MarkChannelReadRequest);
+const decodeNotificationSettings = Schema.decodeUnknownEffect(NotificationSettings);
+const encodeSaveNotificationSettings = Schema.encodeEffect(SaveNotificationSettingsRequest);
+const decodeChannelNotifySaved = Schema.decodeUnknownEffect(ChannelNotifySaved);
+const encodeSetChannelNotify = Schema.encodeEffect(SetChannelNotifyRequest);
 const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
 const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
 const decodeLiveChecked = Schema.decodeUnknownEffect(LiveChecked);
@@ -229,6 +240,14 @@ export type SendMessageFailure =
  * parent that is not a message of the channel with a thread there.
  */
 export type ThreadCallFailure = ChannelsCallFailure | MessageNotFound;
+
+/**
+ * Every way a call on the account's own settings can fail: no workspace is
+ * named, so only sign-in, a refused body, the server, and a request the
+ * app could not encode.
+ */
+export type AccountSettingsCallFailure =
+  NotSignedIn | InvalidWorkspaceRequest | ServerUnreachable | RequestNotEncoded;
 
 /** Every way previewing an invite code can fail. It needs no sign-in. */
 export type InvitePreviewFailure = InviteNotFound | ServerUnreachable;
@@ -475,6 +494,37 @@ export class ServerApi extends Context.Service<
     ): Effect.Effect<ChannelReadPosition, ChannelsCallFailure>;
 
     /**
+     * Sets the token's person's own notification setting for a channel or
+     * conversation, at `PUT …/channels/<channelId>/notification-setting`,
+     * and answers the setting stored. A 403 `WorkspaceActionNotAllowed`
+     * means the person is not in the channel.
+     */
+    setChannelNotify(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      setting: ChannelNotify,
+    ): Effect.Effect<ChannelNotifySaved, ChannelsCallFailure>;
+
+    /**
+     * The token's person's notification settings, from
+     * `GET /api/me/notification-settings`: the defaults when they never
+     * saved any.
+     */
+    notificationSettings(
+      token: string,
+    ): Effect.Effect<NotificationSettings, AccountSettingsCallFailure>;
+
+    /**
+     * Saves the token's person's notification settings, whole, at
+     * `PUT /api/me/notification-settings`, and answers what was saved.
+     */
+    saveNotificationSettings(
+      token: string,
+      settings: SaveNotificationSettingsRequest,
+    ): Effect.Effect<NotificationSettings, AccountSettingsCallFailure>;
+
+    /**
      * Checks the live connection again, at `POST …/live/check`: the server
      * reads the person's channels and role again and hands them to the
      * workspace's room, which keeps the connections of this session open
@@ -560,7 +610,7 @@ export interface ServerApiOptions {
 }
 
 interface RequestOptions {
-  readonly method: "GET" | "POST" | "PATCH" | "DELETE";
+  readonly method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   readonly headers: Record<string, string>;
   readonly body?: string;
   /**
@@ -576,7 +626,7 @@ interface RequestOptions {
  * empty one, and the workspace routes refuse any other content type.
  */
 const jsonRequest = (
-  method: "POST" | "PATCH",
+  method: "POST" | "PATCH" | "PUT",
   body: string,
   headers: Record<string, string> = {},
 ): RequestOptions => ({
@@ -723,6 +773,25 @@ const makeServerApi = ({
         return yield* Effect.fail(
           withSentence(failureFor(status, body, [...notAllowedOrInvalid, ...refusals]), body),
         );
+      }
+      return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
+    });
+
+  /**
+   * Sends a request to a route under `/api/me`, which names no workspace,
+   * and decodes a 200's body with `decode`. Any other answer fails as
+   * `failureFor` says, with the one refusal these routes answer: a 400 for
+   * a body they refuse (no role decides anything there).
+   */
+  const sendAccountRequest = <A>(
+    path: string,
+    init: RequestOptions,
+    decode: (body: unknown) => Effect.Effect<A, unknown>,
+  ): Effect.Effect<A, NotSignedIn | InvalidWorkspaceRequest | ServerUnreachable> =>
+    Effect.gen(function* () {
+      const { status, body } = yield* send(path, { ...init, readRefusalBody: true });
+      if (status !== 200) {
+        return yield* failureFor(status, body, [invalidRequest]);
       }
       return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
     });
@@ -1064,6 +1133,34 @@ const makeServerApi = ({
           jsonRequest("POST", body, bearer(token)),
           [noSuchWorkspace, noSuchChannel],
           decodeChannelReadPosition,
+        );
+      }),
+
+    setChannelNotify: (token, workspaceId, channelId, setting) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeSetChannelNotify({ setting }));
+        return yield* sendReadingRefusals(
+          channelNotifyPath(workspaceId, channelId),
+          jsonRequest("PUT", body, bearer(token)),
+          [noSuchWorkspace, noSuchChannel],
+          decodeChannelNotifySaved,
+        );
+      }),
+
+    notificationSettings: (token) =>
+      sendAccountRequest(
+        notificationSettingsPath,
+        { method: "GET", headers: bearer(token) },
+        decodeNotificationSettings,
+      ),
+
+    saveNotificationSettings: (token, settings) =>
+      Effect.gen(function* () {
+        const body = yield* encodeBody(encodeSaveNotificationSettings(settings));
+        return yield* sendAccountRequest(
+          notificationSettingsPath,
+          jsonRequest("PUT", body, bearer(token)),
+          decodeNotificationSettings,
         );
       }),
 

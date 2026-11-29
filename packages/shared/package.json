@@ -15,6 +15,7 @@
     "./messageLinks": "./src/messageLinks.ts",
     "./messageMarkdown": "./src/messageMarkdown.ts",
     "./messageText": "./src/messageText.ts",
+    "./notifySettings": "./src/notifySettings.ts",
     "./PublishedReleaseNotes": "./src/PublishedReleaseNotes.ts",
     "./releaseNotes": "./src/releaseNotes.ts",
     "./serverOrigins": "./src/serverOrigins.ts",

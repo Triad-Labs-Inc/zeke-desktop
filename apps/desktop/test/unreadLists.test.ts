@@ -3,15 +3,22 @@ import type { ChannelKey } from "../src/main/channelKey.ts";
 import {
   emptyUnread,
   markTrailingAfter,
+  heldNotifyOf,
   onlyWorkspaces,
   readStateOf,
   settleVisit,
+  startSequencesRead,
   type UnreadState,
   unreadForView,
   withChannelMessage,
+  withChannelNotify,
   withChannelOnScreen,
   withFocus,
   withMarkFailed,
+  withNotifyConfirmed,
+  withNotifyFailed,
+  withNotifyPending,
+  withNotifySaved,
   withoutChannels,
   withPageShown,
   withReadPosition,
@@ -33,6 +40,18 @@ type Answer = {
   readonly lastReadSequence?: number;
   readonly unreadCount?: number;
   readonly mentionCount?: number;
+  readonly notifySetting?: "usual" | "all" | "mentions" | "nothing";
+};
+
+/** Takes an answer whose request started just now, after every change so far. */
+const answerNow = (
+  state: UnreadState,
+  accountId: string,
+  workspaceId: string,
+  channels: Parameters<typeof withSequencesAnswer>[3],
+) => {
+  const [startedAt, started] = startSequencesRead(state);
+  return withSequencesAnswer(started, accountId, workspaceId, channels, startedAt);
 };
 
 /** A state that knows general and plans of the Engine, as an answer said. */
@@ -41,7 +60,7 @@ const known = (
     { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
     { channelId: "plans", latestSequence: 0, lastReadSequence: 0, unreadCount: 0 },
   ],
-): UnreadState => withSequencesAnswer(emptyUnread, ada, engine, channels);
+): UnreadState => answerNow(emptyUnread, ada, engine, channels);
 
 /** General as a notes space: nothing unread, read up to 0, `latest` messages long. */
 const notes = (latest: number) =>
@@ -63,7 +82,7 @@ const watching = (state: UnreadState, key: ChannelKey) =>
 
 describe("a channel-sequences answer", () => {
   it("replaces what was held, and drops a channel it no longer lists", () => {
-    const state = withSequencesAnswer(known(), ada, engine, [
+    const state = answerNow(known(), ada, engine, [
       { channelId: "general", latestSequence: 7, lastReadSequence: 7, unreadCount: 0 },
     ]);
     assert.deepStrictEqual(shown(state, general), [7, 0, 7]);
@@ -78,7 +97,7 @@ describe("a channel-sequences answer", () => {
 
   it("gives way to a notice counted after it was read", () => {
     const counted = withChannelMessage(known(), general, fromGrace(6), ada).state;
-    const state = withSequencesAnswer(counted, ada, engine, [
+    const state = answerNow(counted, ada, engine, [
       { channelId: "general", latestSequence: 5, lastReadSequence: 4, unreadCount: 1 },
     ]);
     assert.deepStrictEqual(shown(state, general), [4, 3, 6]);
@@ -86,7 +105,7 @@ describe("a channel-sequences answer", () => {
 
   it("gives way to a mark made here still waiting at the same sequence", () => {
     const marked = settleVisit(watching(known(), general)).state;
-    const state = withSequencesAnswer(marked, ada, engine, [
+    const state = answerNow(marked, ada, engine, [
       { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
     ]);
     assert.strictEqual(readStateOf(state, general)?.unreadCount, 0);
@@ -212,7 +231,7 @@ describe("marking read", () => {
       withFocus(withFocus(failed, false), true),
       withPageShown(withPageShown(failed, false), true),
       withChannelMessage(failed, general, fromGrace(6), ada).state,
-      withSequencesAnswer(failed, ada, engine, [
+      answerNow(failed, ada, engine, [
         { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
       ]),
       withChannelOnScreen(withChannelOnScreen(failed, plans), general),
@@ -280,7 +299,7 @@ describe("marking read", () => {
   it("waits for the read state of a channel opened before it was known", () => {
     let state = watching(emptyUnread, general);
     assert.isUndefined(settleVisit(state).mark);
-    state = withSequencesAnswer(state, ada, engine, [
+    state = answerNow(state, ada, engine, [
       { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
     ]);
     const settled = settleVisit(state);
@@ -425,10 +444,151 @@ describe("mentions", () => {
   });
 });
 
+/** Channel `key`'s own setting as `heldNotifyOf` knows it, or what it says instead. */
+const notifyOf = (state: UnreadState, key: ChannelKey) => {
+  const held = heldNotifyOf(state, key);
+  return held.kind === "held" ? held.setting : held.kind;
+};
+
+describe("a channel's own notification setting", () => {
+  it("comes from each answer, `usual` when it says none, and from the notice", () => {
+    const state = known([
+      { channelId: "general", latestSequence: 1, lastReadSequence: 1, unreadCount: 0 },
+      {
+        channelId: "plans",
+        latestSequence: 1,
+        lastReadSequence: 1,
+        unreadCount: 0,
+        notifySetting: "nothing",
+      },
+    ]);
+    assert.strictEqual(notifyOf(state, general), "usual");
+    assert.strictEqual(notifyOf(state, plans), "nothing");
+    assert.strictEqual(notifyOf(withChannelNotify(state, plans, "all"), plans), "all");
+    // A channel the answer does not list is one the person is not known to
+    // be in, and a notice for it changes nothing; a workspace no answer
+    // came for is not known at all.
+    const other = { ...plans, channelId: "other" };
+    assert.strictEqual(notifyOf(state, other), "not-in-channel");
+    assert.strictEqual(withChannelNotify(state, other, "all"), state);
+    assert.strictEqual(
+      notifyOf(state, { ...plans, workspaceId: "compilers" }),
+      "workspace-not-known",
+    );
+  });
+
+  it("shows a change made here at once, until the server answers or refuses", () => {
+    const pending = withNotifyPending(known(), plans, "nothing");
+    assert.strictEqual(notifyOf(pending, plans), "nothing");
+    // An answer read meanwhile keeps the change on screen.
+    const answered = answerNow(pending, ada, engine, [
+      { channelId: "plans", latestSequence: 0, lastReadSequence: 0, unreadCount: 0 },
+    ]);
+    assert.strictEqual(notifyOf(answered, plans), "nothing");
+    assert.strictEqual(
+      notifyOf(withNotifySaved(pending, plans, "nothing", "nothing"), plans),
+      "nothing",
+    );
+    assert.isUndefined(
+      readStateOf(withNotifySaved(pending, plans, "nothing", "nothing"), plans)?.pendingNotify,
+    );
+    assert.strictEqual(notifyOf(withNotifyFailed(pending, plans, "nothing"), plans), "usual");
+    // A newer change made while the first was out stays.
+    const newer = withNotifyPending(pending, plans, "all");
+    assert.strictEqual(notifyOf(withNotifyFailed(newer, plans, "nothing"), plans), "all");
+    assert.strictEqual(notifyOf(withNotifySaved(newer, plans, "nothing", "nothing"), plans), "all");
+    // The room's notice of the very change ends it.
+    assert.isUndefined(readStateOf(withChannelNotify(newer, plans, "all"), plans)?.pendingNotify);
+  });
+
+  it("comes from an answer that is older for the counts, a change still out here kept", () => {
+    // A notice counted past the answer's latest: the answer is older for the counts.
+    const counted = withChannelMessage(known(), plans, fromGrace(1), ada).state;
+    const olderAnswer = [
+      { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
+      {
+        channelId: "plans",
+        latestSequence: 0,
+        lastReadSequence: 0,
+        unreadCount: 0,
+        notifySetting: "nothing" as const,
+      },
+    ];
+    const muted = answerNow(counted, ada, engine, olderAnswer);
+    assert.deepStrictEqual(shown(muted, plans), [0, 1, 1], "the count held stays");
+    assert.strictEqual(notifyOf(muted, plans), "nothing", "the mute made elsewhere is taken");
+    const pending = withNotifyPending(counted, plans, "all");
+    assert.strictEqual(
+      notifyOf(answerNow(pending, ada, engine, olderAnswer), plans),
+      "all",
+      "a change of this computer's still out keeps showing",
+    );
+  });
+
+  it("comes only from an answer whose request started after the latest confirmed change", () => {
+    const unmuted = [
+      { channelId: "general", latestSequence: 5, lastReadSequence: 3, unreadCount: 2 },
+      { channelId: "plans", latestSequence: 0, lastReadSequence: 0, unreadCount: 0 },
+    ];
+    const muted = [unmuted[0]!, { ...unmuted[1]!, notifySetting: "nothing" as const }];
+    // A catch-up starts, reading the setting before the mute...
+    const [before, catchingUp] = startSequencesRead(known());
+    // ...this computer mutes #plans, and the server's answer confirms it...
+    const saved = withNotifyConfirmed(
+      withNotifySaved(withNotifyPending(catchingUp, plans, "nothing"), plans, "nothing", "nothing"),
+      ada,
+      engine,
+    );
+    // ...then the catch-up's answer lands: its counts count, its setting does not.
+    const late = withSequencesAnswer(saved, ada, engine, unmuted, before);
+    assert.strictEqual(notifyOf(late, plans), "nothing");
+    assert.deepStrictEqual(shown(late, general), [3, 2, 5]);
+    // An answer started after the change brings the server's setting.
+    const [after, reloading] = startSequencesRead(late);
+    assert.strictEqual(
+      notifyOf(withSequencesAnswer(reloading, ada, engine, muted, after), plans),
+      "nothing",
+    );
+    assert.strictEqual(
+      notifyOf(withSequencesAnswer(reloading, ada, engine, unmuted, after), plans),
+      "usual",
+      "an unmute made since, read by a request started after",
+    );
+  });
+
+  it("orders another computer's change, by its notice, the same way", () => {
+    const [before, catchingUp] = startSequencesRead(known());
+    const noticed = withNotifyConfirmed(withChannelNotify(catchingUp, plans, "all"), ada, engine);
+    const answer = [{ channelId: "plans", latestSequence: 0, lastReadSequence: 0, unreadCount: 0 }];
+    assert.strictEqual(
+      notifyOf(withSequencesAnswer(noticed, ada, engine, answer, before), plans),
+      "all",
+    );
+    // Another workspace's change does not hold this one's answers back.
+    const elsewhere = withNotifyConfirmed(catchingUp, ada, "compilers");
+    const plansMuted = [{ ...answer[0]!, notifySetting: "nothing" as const }];
+    assert.strictEqual(
+      notifyOf(withSequencesAnswer(elsewhere, ada, engine, plansMuted, before), plans),
+      "nothing",
+    );
+  });
+
+  it("is in the view only when it is not `usual`, a muted channel counted as any other", () => {
+    let state = withNotifyPending(known(), plans, "nothing");
+    state = withChannelMessage(state, plans, fromGrace(1), ada).state;
+    const [workspace] = unreadForView(state).workspaces;
+    assert.deepStrictEqual(workspace?.notifySettings, [{ channelId: "plans", setting: "nothing" }]);
+    assert.deepStrictEqual(
+      workspace?.channels.find((channel) => channel.channelId === "plans")?.unreadCount,
+      1,
+    );
+  });
+});
+
 describe("the view", () => {
   it("lists only unread channels, drops a channel that left the list, and a workspace that left", () => {
     let state = known();
-    state = withSequencesAnswer(state, ada, "compilers", [
+    state = answerNow(state, ada, "compilers", [
       { channelId: "c-general", latestSequence: 1, lastReadSequence: 1, unreadCount: 0 },
     ]);
     assert.deepStrictEqual(unreadForView(state).workspaces, [
@@ -436,8 +596,9 @@ describe("the view", () => {
         accountId: ada,
         workspaceId: engine,
         channels: [{ channelId: "general", unreadCount: 2, mentionCount: 0 }],
+        notifySettings: [],
       },
-      { accountId: ada, workspaceId: "compilers", channels: [] },
+      { accountId: ada, workspaceId: "compilers", channels: [], notifySettings: [] },
     ]);
     const left = withoutChannels(state, ada, engine, ["general"]);
     assert.deepStrictEqual(unreadForView(left).workspaces[0]?.channels, []);

@@ -8,6 +8,7 @@ import {
   threadExcerptLength,
 } from "./messageText.ts";
 import { maxMentionedPeople } from "./mentionTokens.ts";
+import { ChannelNotify } from "./NotificationSettings.ts";
 import { unreadCountCap } from "./unreadCounts.ts";
 import { workspacePath } from "./Workspaces.ts";
 
@@ -434,6 +435,12 @@ export const ChannelSequence = Schema.Struct({
   mentionCount: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(unreadCountCap)),
   ),
+  /**
+   * The person's own notification setting for the channel
+   * (`channelNotifyPath`). Optional like the read state: a server from
+   * before channel settings sends none, which reads as `usual`.
+   */
+  notifySetting: Schema.optionalKey(ChannelNotify),
 });
 
 export type ChannelSequence = typeof ChannelSequence.Type;

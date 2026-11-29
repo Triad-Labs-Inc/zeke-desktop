@@ -15,7 +15,7 @@ import type { Presence } from "../lib/useLive.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import { HeadingIconTrigger, useMounted } from "./channels.tsx";
+import { HeadingIconTrigger, MutedMark, useMounted } from "./channels.tsx";
 import { Notice } from "./notice.tsx";
 import { InitialAvatar, PresenceDot } from "./person-avatar.tsx";
 import {
@@ -89,22 +89,52 @@ export function ConversationLabel({
   viewerId,
   presenceOf,
   unreadCount = 0,
+  mentionCount = 0,
+  muted = false,
 }: {
   conversation: ConversationEntry;
   viewerId: string;
   presenceOf: (userId: string) => Presence | undefined;
   /** Its unread messages, for the clay count at the row's right (the sidebar's list). */
   unreadCount?: number;
+  /** Its unread mentions of the person, which a muted conversation's pill counts. */
+  mentionCount?: number;
+  /**
+   * Whether the person muted it ("Nothing (mute)"), treated as a muted
+   * channel is: grey, never semibold, the bell-off mark and ", muted" in
+   * its accessible name, and a pill only for mentions of the person, not
+   * for its unread messages (the Dock counts the same, `badgeCount`).
+   */
+  muted?: boolean;
 }) {
   const title = conversationTitle(conversation.conversation.people, viewerId);
   const others = othersIn(conversation, viewerId);
-  const unread = unreadCount > 0;
-  const count = unread ? <UnreadCount count={unreadCount} /> : null;
+  const unread = muted ? mentionCount > 0 : unreadCount > 0;
+  const bold = unread && !muted;
+  const nameClass = cn(bold && "font-semibold", muted && "text-muted-foreground");
+  const count =
+    unread || muted ? (
+      <>
+        {muted ? (
+          <>
+            <span className="sr-only">, muted</span>
+            <MutedMark />
+          </>
+        ) : null}
+        {unread ? (
+          muted ? (
+            <MentionCount count={mentionCount} />
+          ) : (
+            <UnreadCount count={unreadCount} />
+          )
+        ) : null}
+      </>
+    ) : null;
   if (others.length > 1) {
     return (
       <>
         <UsersRoundIcon aria-hidden="true" />
-        <span title={title} className={cn("min-w-0 flex-1 truncate", unread && "font-semibold")}>
+        <span title={title} className={cn("min-w-0 flex-1 truncate", nameClass)}>
           {title}
         </span>
         <span aria-hidden="true" className="shrink-0 text-xs/4 text-muted-foreground">
@@ -124,11 +154,13 @@ export function ConversationLabel({
         name={other?.name ?? title}
         size="2xs"
       />
-      <span title={title} className={cn("min-w-0 truncate", unread && "font-semibold")}>
+      <span title={title} className={cn("min-w-0 truncate", nameClass)}>
         {title}
       </span>
       {other === undefined ? null : <PresenceDot presence={presenceOf(other.userId)} />}
-      {count === null ? null : <span className="ml-auto flex shrink-0 pl-1">{count}</span>}
+      {count === null ? null : (
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">{count}</span>
+      )}
     </>
   );
 }
@@ -146,6 +178,18 @@ function UnreadCount({ count }: { count: number }) {
       <span className="sr-only">
         , {unreadCountWords(count, "unread message", "unread messages")}
       </span>
+    </>
+  );
+}
+
+/** A muted conversation's count of unread mentions, read as words ("2 mentions"). */
+function MentionCount({ count }: { count: number }) {
+  return (
+    <>
+      <Badge variant="count" aria-hidden="true">
+        {unreadCountLabel(count)}
+      </Badge>
+      <span className="sr-only">, {unreadCountWords(count, "mention", "mentions")}</span>
     </>
   );
 }

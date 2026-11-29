@@ -1,4 +1,5 @@
-import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
+import type { ChannelNotify, LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
+import { channelNotifyLabels, channelNotifyValues } from "@zeke/shared/notifySettings";
 import {
   canAddPeopleToConversation,
   canBrowseChannels,
@@ -31,7 +32,7 @@ import { namesOf, typingLine } from "../lib/typing.ts";
 import { liveOf, presenceOf, type WorkspaceLive } from "../lib/useLive.ts";
 import { leaveUnsentWarning, sendQueueLine, unsentCountOf } from "../lib/sendQueueLine.ts";
 import type { MembersController } from "../lib/useMembers.ts";
-import { newLineIn } from "../lib/useUnread.ts";
+import { newLineIn, notifySettingIn, setChannelNotify } from "../lib/useUnread.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -65,13 +66,19 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 /**
  * The selected channel's page: a header with its name, its people, and a
- * "Channel actions" menu with Rename and Leave channel for those who may;
+ * "Channel actions" menu with the person's own notification setting for
+ * the channel (for everyone in it) and Rename and Leave channel for those
+ * who may;
  * then its messages
  * (`message-list.tsx`) and, for someone in the channel, the text box
  * (`message-composer.tsx`), with who is typing under it. Someone reading a
@@ -95,7 +102,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
  * A conversation (direct messages) is shown on the same page: its heading
  * is its people's names (with the other person's presence dot in a
  * one-to-one, and how many people are in a group), and Add people and
- * Hide stand in for the channel's actions; the notes have neither. In a
+ * Hide stand in for the channel's actions; the notes have neither. Its
+ * "Conversation actions" menu holds only its notification setting, never
+ * in the notes, where nobody else writes. In a
  * one-to-one whose other person left the workspace, a line saying so
  * replaces the text box.
  */
@@ -145,6 +154,14 @@ export function ChannelPage({
     channel !== undefined &&
     channel.isInChannel &&
     canLeaveChannel({ kind, isGeneral: channel.isGeneral })
+      ? channel
+      : undefined;
+  // Only someone in the channel has a setting there: not someone reading a
+  // public channel they have not joined. Nobody else writes in the notes.
+  const notifiable =
+    channel !== undefined &&
+    channel.isInChannel &&
+    (conversation === undefined || !conversation.conversation.isNotes)
       ? channel
       : undefined;
   const addable =
@@ -216,6 +233,9 @@ export function ChannelPage({
         )}
         <ChannelActions
           entry={entry}
+          kind={kind}
+          notifiable={notifiable}
+          unread={unread}
           renamable={renamable}
           leavable={leavable}
           channels={channels}
@@ -557,15 +577,23 @@ function CouldNotLoad({ channels }: { channels: ChannelsController }) {
 }
 
 /**
- * The header's "Channel actions" button and its menu: Rename and Leave
- * channel, each only when the page passes its channel (`renamable`,
- * `leavable`), and no button at all when neither applies. Each item opens
- * its dialog, which is rendered here, outside the menu, so it stays open
- * once the menu closes. Closing a dialog gives focus back to the button,
- * or to `focusWhenGone` when the button has gone meanwhile.
+ * The header's "Channel actions" button and its menu: the person's own
+ * notification setting ("Notify me about") for a channel they are in
+ * (`notifiable`), then Rename and Leave channel, each only when the page
+ * passes its channel (`renamable`, `leavable`), and no button at all when
+ * none applies. For a conversation it is "Conversation actions", with the
+ * setting alone and without "Mentions only". Choosing a setting keeps the
+ * menu open; the main process shows it at once and puts it back, with the
+ * channels notice, if the server refuses. Rename and Leave each open their
+ * dialog, which is rendered here, outside the menu, so it stays open once
+ * the menu closes. Closing a dialog gives focus back to the button, or to
+ * `focusWhenGone` when the button has gone meanwhile.
  */
 function ChannelActions({
   entry,
+  kind,
+  notifiable,
+  unread,
   renamable,
   leavable,
   channels,
@@ -573,6 +601,9 @@ function ChannelActions({
   focusWhenGone,
 }: {
   entry: AccountWorkspace;
+  kind: "channel" | "conversation";
+  notifiable: ChannelEntry | undefined;
+  unread: UnreadViewEncoded | undefined;
   renamable: ChannelEntry | undefined;
   leavable: ChannelEntry | undefined;
   channels: ChannelsController;
@@ -583,31 +614,47 @@ function ChannelActions({
   const rename = useRef<DialogOpener>(null);
   const leave = useRef<DialogOpener>(null);
   const focusAfterDialog = () => (trigger.current?.isConnected ? trigger.current : focusWhenGone());
+  const label = kind === "conversation" ? "Conversation actions" : "Channel actions";
+  const workspace = { accountId: entry.accountId, workspaceId: entry.workspace.id };
+  // A conversation has no mentions to choose apart from its messages.
+  const choices = channelNotifyValues.filter(
+    (choice) => kind === "channel" || choice !== "mentions",
+  );
 
   return (
     <>
-      {renamable === undefined && leavable === undefined ? null : (
+      {renamable === undefined && leavable === undefined && notifiable === undefined ? null : (
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger
               render={
                 <DropdownMenuTrigger
-                  render={
-                    <Button
-                      ref={trigger}
-                      variant="ghost"
-                      size="icon"
-                      aria-label="Channel actions"
-                    />
-                  }
+                  render={<Button ref={trigger} variant="ghost" size="icon" aria-label={label} />}
                 />
               }
             >
               <EllipsisIcon aria-hidden="true" />
             </TooltipTrigger>
-            <TooltipContent side="bottom">Channel actions</TooltipContent>
+            <TooltipContent side="bottom">{label}</TooltipContent>
           </Tooltip>
           <DropdownMenuContent>
+            {notifiable === undefined ? null : (
+              <DropdownMenuRadioGroup<ChannelNotify>
+                value={notifySettingIn(unread, workspace, notifiable.id)}
+                onValueChange={(setting) => setChannelNotify(workspace, notifiable.id, setting)}
+              >
+                <DropdownMenuLabel>Notify me about</DropdownMenuLabel>
+                {choices.map((choice) => (
+                  <DropdownMenuRadioItem key={choice} value={choice}>
+                    {channelNotifyLabels[choice]}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            )}
+            {notifiable === undefined ||
+            (renamable === undefined && leavable === undefined) ? null : (
+              <DropdownMenuSeparator />
+            )}
             {renamable === undefined ? null : (
               <DropdownMenuItem onSelect={() => rename.current?.open()}>Rename</DropdownMenuItem>
             )}

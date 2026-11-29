@@ -39,6 +39,7 @@ import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
 import { Messages } from "../src/Messages.ts";
+import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Workspaces } from "../src/Workspaces.ts";
@@ -653,6 +654,7 @@ describe("the channel sequences route", () => {
                 lastReadSequence: 0,
                 unreadCount: 0,
                 mentionCount: 0,
+                notifySetting: "usual" as const,
               };
             });
 
@@ -667,6 +669,7 @@ describe("the channel sequences route", () => {
                 lastReadSequence: 0,
                 unreadCount: 0,
                 mentionCount: 0,
+                notifySetting: "usual" as const,
               },
               {
                 channelId: secret.id,
@@ -674,6 +677,7 @@ describe("the channel sequences route", () => {
                 lastReadSequence: 0,
                 unreadCount: 0,
                 mentionCount: 0,
+                notifySetting: "usual" as const,
               },
               yield* notesOf(team.linus),
             ]),
@@ -688,6 +692,7 @@ describe("the channel sequences route", () => {
                 lastReadSequence: 0,
                 unreadCount: 2,
                 mentionCount: 0,
+                notifySetting: "usual" as const,
               },
               {
                 channelId: news.id,
@@ -695,6 +700,7 @@ describe("the channel sequences route", () => {
                 lastReadSequence: 0,
                 unreadCount: 0,
                 mentionCount: 0,
+                notifySetting: "usual" as const,
               },
               yield* notesOf(team.ada),
             ]),
@@ -720,6 +726,7 @@ describe("the channel sequences route", () => {
                 lastReadSequence: 1,
                 unreadCount: 0,
                 mentionCount: 0,
+                notifySetting: "usual" as const,
               },
               marysNotes,
             ]),
@@ -872,6 +879,7 @@ describe("the text of a message", () => {
                 Effect.provideService(Channels, team.channels),
                 Effect.provideService(Conversations, team.conversations),
                 Effect.provideService(Messages, messages),
+                Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
                 Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
                 Effect.provideService(Rooms, rooms),
                 Effect.provideService(Downloads, Downloads.none),

@@ -1,4 +1,5 @@
 import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
+import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { canPostInChannel, canPostInConversation } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, gt, inArray, lt, lte, or } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
@@ -429,6 +430,8 @@ export interface ChannelSequenceOfMember {
   readonly unreadCount: number;
   /** Their mentions past their read position, at most `unreadCountCap` (`mentionCountOf`). */
   readonly mentionCount: number;
+  /** Their own notification setting for it (`notificationSettings.ts`). */
+  readonly notifySetting: ChannelNotify;
 }
 
 /**
@@ -474,6 +477,7 @@ export const channelSequencesQuery = (
       lastReadSequence: channelMembers.lastReadSequence,
       unreadCount: unreadCountOf(channelMembers),
       mentionCount: mentionCountOf(channelMembers),
+      notifySetting: channelMembers.notify,
     })
     .from(channelMembers)
     .innerJoin(

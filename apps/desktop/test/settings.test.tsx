@@ -298,8 +298,18 @@ describe("The Settings sidebar", () => {
     expect(within(sidebar).getByRole("button", { name: `Back to ${engine.name}` })).toBeTruthy();
     expect(within(sidebar).getByRole("heading", { name: "Settings" })).toBeTruthy();
     const rows = within(sectionList()).getAllByRole("button");
-    expect(rows.map((each) => each.textContent)).toEqual(["General", "Accounts", "Updates"]);
-    expect(rows.map((each) => each.getAttribute("aria-current"))).toEqual(["page", null, null]);
+    expect(rows.map((each) => each.textContent)).toEqual([
+      "General",
+      "Notifications",
+      "Accounts",
+      "Updates",
+    ]);
+    expect(rows.map((each) => each.getAttribute("aria-current"))).toEqual([
+      "page",
+      null,
+      null,
+      null,
+    ]);
 
     await user.click(row("Accounts"));
     const page = await settingsPage("Accounts");
@@ -320,13 +330,15 @@ describe("The Settings sidebar", () => {
 
     row("General").focus();
     await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row("Notifications"));
+    await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Accounts"));
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Updates"));
     // The last row stays the last, and the first the first.
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row("Updates"));
-    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}");
     expect(document.activeElement).toBe(row("General"));
     await user.keyboard("{Home}");
     expect(document.activeElement).toBe(row("General"));

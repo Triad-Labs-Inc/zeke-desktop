@@ -1,10 +1,11 @@
 import {
+  type ChannelNotify,
   type ChannelSequences,
   type LiveChannelMessage,
   NotSignedIn,
   type UnreadView,
 } from "@zeke/shared";
-import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
+import { Context, Effect, Layer, Option, Ref, Result, Semaphore } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { type ChannelKey, channelKeyText } from "../channelKey.ts";
@@ -14,16 +15,25 @@ import { ServerApi } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
   emptyUnread,
+  heldNotifyOf,
+  isNotifySettled,
+  type HeldNotify,
   onlyWorkspaces,
+  startSequencesRead,
   settleVisit,
   type UnreadState,
   unreadForView,
   type WithReload,
   watchedChannel,
   withChannelMessage,
+  withChannelNotify,
   withChannelOnScreen,
   withFocus,
   withMarkFailed,
+  withNotifyFailed,
+  withNotifyConfirmed,
+  withNotifyPending,
+  withNotifySaved,
   withoutChannels,
   withPageShown,
   withReadPosition,
@@ -58,6 +68,15 @@ import {
  * one waits for the next notice or live check. Neither shows a notice. A
  * 401 asks `Accounts` to check the account, the one place that drops a
  * token.
+ *
+ * It also keeps the person's own notification setting of each channel
+ * (`heldNotifyOf`), from the same answers and the `ChannelNotifyChanged`
+ * notice, and changes it for the window (`setChannelNotify`): shown at
+ * once, sent through `Channels.runChannelAction`, so it follows the channel
+ * actions' rules (the workspace on screen only, a `signed-in` token, a
+ * refusal shown in the channels' notice and what it says is gone taken
+ * away), and put back if refused. One change per channel is out at a
+ * time; a newer one waits and goes after it (`makeCoalesced`).
  *
  * Nothing here logs a token, an id or a notice: every log line is a fixed
  * sentence, with at most a failure's name.
@@ -94,6 +113,21 @@ const makeUnread = Effect.gen(function* () {
   const followers = yield* Ref.make<ReadonlyArray<Effect.Effect<void>>>([]);
   /** The latest sequence to post for each channel waiting for its mark, by `channelKeyText`. */
   const pendingMarks = new Map<string, { readonly key: ChannelKey; readonly sequence: number }>();
+  /**
+   * The setting being sent for each channel, by `channelKeyText`, and
+   * whether the room's echo of it, arriving before the answer, asked for
+   * the workspace's answer already: a change of this computer's reloads
+   * once, whichever of the echo and the answer comes first.
+   */
+  const notifiesOut = new Map<
+    string,
+    { readonly setting: ChannelNotify; readonly reloaded: boolean }
+  >();
+  /** The latest notification setting to send for each channel, by `channelKeyText`. */
+  const pendingNotifies = new Map<
+    string,
+    { readonly key: ChannelKey; readonly setting: ChannelNotify }
+  >();
   let listSeen: ListSeen | undefined;
 
   const view = Ref.get(state).pipe(Effect.map(unreadForView));
@@ -224,6 +258,7 @@ const makeUnread = Effect.gen(function* () {
         if (token === undefined) {
           return;
         }
+        const startedAt = yield* startSequences;
         const answer = yield* server.listChannelSequences(token, workspaceId).pipe(Effect.result);
         if (Result.isFailure(answer)) {
           yield* Effect.logWarning(
@@ -234,11 +269,19 @@ const makeUnread = Effect.gen(function* () {
           }
           return;
         }
-        yield* sequencesRead(accountId, workspaceId, answer.success);
+        yield* sequencesRead(accountId, workspaceId, answer.success, startedAt);
       }),
     );
 
-  const sequencesRead = (accountId: string, workspaceId: string, answer: ChannelSequences) =>
+  /** The number of a `channel-sequences` request about to start (`startSequencesRead`). */
+  const startSequences = Ref.modify(state, startSequencesRead);
+
+  const sequencesRead = (
+    accountId: string,
+    workspaceId: string,
+    answer: ChannelSequences,
+    startedAt: number,
+  ) =>
     Effect.gen(function* () {
       // Only for a workspace still in the rail: a late answer must not
       // bring back one that left it.
@@ -251,8 +294,80 @@ const makeUnread = Effect.gen(function* () {
         return;
       }
       yield* changeState((current) =>
-        withSequencesAnswer(current, accountId, workspaceId, answer.channels),
+        withSequencesAnswer(current, accountId, workspaceId, answer.channels, startedAt),
       );
+    });
+
+  /** Sends the newest notification setting waiting for `notifyKey`, if any. */
+  const postNotify = (notifyKey: string) =>
+    Effect.gen(function* () {
+      const pending = pendingNotifies.get(notifyKey);
+      pendingNotifies.delete(notifyKey);
+      if (pending === undefined) {
+        return;
+      }
+      const { key, setting } = pending;
+      notifiesOut.set(notifyKey, { setting, reloaded: false });
+      const answer = yield* channels.runChannelAction(
+        key.accountId,
+        key.workspaceId,
+        key.channelId,
+        (token) => server.setChannelNotify(token, key.workspaceId, key.channelId, setting),
+      );
+      const out = notifiesOut.get(notifyKey);
+      notifiesOut.delete(notifyKey);
+      if (Option.isNone(answer)) {
+        // `Channels` showed why and logged it.
+        yield* changeState((current) => withNotifyFailed(current, key, setting));
+        return;
+      }
+      yield* changeState((current) =>
+        withNotifyConfirmed(
+          withNotifySaved(current, key, setting, answer.value.setting),
+          key.accountId,
+          key.workspaceId,
+        ),
+      );
+      // The room's echo of this very change may have come first and asked
+      // for the workspace's answer already: one reload per change.
+      if (out?.reloaded !== true) {
+        yield* reloadAfterNotifyChange(key);
+      }
+    });
+
+  /**
+   * After a change of a channel's setting the server confirmed (its answer
+   * to a save, or the room's notice): asks for the workspace's answer
+   * again, coalesced. An answer whose request started before the change
+   * (a catch-up, a live check, still out) brings no setting
+   * (`withNotifyConfirmed`, `withSequencesAnswer`), so it cannot put the
+   * old one back; this one, started after, brings the server's, and lists
+   * a channel joined since the last answer with its setting.
+   */
+  const reloadAfterNotifyChange = (key: ChannelKey) => reload(key.accountId, key.workspaceId);
+
+  /**
+   * The window chose `setting` for channel `key`: shown at once, then sent,
+   * only while `key` is in the list on screen (a late click does nothing).
+   */
+  const setChannelNotify = (key: ChannelKey, setting: ChannelNotify) =>
+    Effect.gen(function* () {
+      const list = yield* channels.listOnScreen;
+      if (
+        list === undefined ||
+        list.accountId !== key.accountId ||
+        list.workspaceId !== key.workspaceId ||
+        !list.channelIds.includes(key.channelId)
+      ) {
+        yield* Effect.logWarning(
+          "The window set notifications for a channel that is not on screen; nothing was done.",
+        );
+        return;
+      }
+      yield* changeState((current) => withNotifyPending(current, key, setting));
+      const notifyKey = channelKeyText(key);
+      pendingNotifies.set(notifyKey, { key, setting });
+      yield* coalesced(`notify ${notifyKey}`, postNotify(notifyKey));
     });
 
   /** Drops the read state of every workspace no longer in the rail. */
@@ -310,12 +425,45 @@ const makeUnread = Effect.gen(function* () {
     view,
     watched: Ref.get(state).pipe(Effect.map(watchedChannel)),
     follow: (follower) => Ref.update(followers, (current) => [...current, follower]),
+    startSequencesRead: startSequences,
     sequencesRead,
     // An account id is the person's user id: their own messages never count.
     channelMessage: (key, notice) =>
       changeAndReload(key, (current) => withChannelMessage(current, key, notice, key.accountId)),
     channelRead: (key, lastReadSequence) =>
       changeAndReload(key, (current) => withReadPosition(current, key, lastReadSequence)),
+    channelNotifyChanged: (key, setting) =>
+      Effect.gen(function* () {
+        const notifyKey = channelKeyText(key);
+        const out = notifiesOut.get(notifyKey);
+        // The room's echo of a change this computer is sending, before its
+        // answer: this asks for the workspace's answer, and the answer
+        // then does not (`postNotify`).
+        const echoOfOneOut = out !== undefined && out.setting === setting;
+        if (echoOfOneOut) {
+          notifiesOut.set(notifyKey, { setting, reloaded: true });
+        }
+        // The room's echo of a change this computer made and saw answered
+        // (the save's answer reloaded already): the setting held matches
+        // and nothing is pending, so it asks for no second answer.
+        const echoed =
+          (echoOfOneOut && out.reloaded) ||
+          (!echoOfOneOut &&
+            isNotifySettled(yield* Ref.get(state), key, setting) &&
+            !pendingNotifies.has(notifyKey));
+        yield* changeState((current) =>
+          withNotifyConfirmed(
+            withChannelNotify(current, key, setting),
+            key.accountId,
+            key.workspaceId,
+          ),
+        );
+        if (!echoed) {
+          yield* reloadAfterNotifyChange(key);
+        }
+      }),
+    notifyOf: (key) => Ref.get(state).pipe(Effect.map((current) => heldNotifyOf(current, key))),
+    setChannelNotify,
     windowFocusChanged: (focused) => changeState((current) => withFocus(current, focused)),
     channelPageShown: (shown) => changeState((current) => withPageShown(current, shown)),
   });
@@ -338,20 +486,40 @@ export class Unread extends Context.Service<
      */
     follow(follower: Effect.Effect<void>): Effect.Effect<void>;
     /**
+     * For `Live`: the number of a `channel-sequences` request it is about
+     * to send (`startSequencesRead`), which goes with its answer to
+     * `sequencesRead`.
+     */
+    readonly startSequencesRead: Effect.Effect<number>;
+    /**
      * For `Live`: a `channel-sequences` answer for `workspaceId` through
-     * `accountId`, as the catch-up fetched it. It replaces the
-     * workspace's read state, except where what is held is newer
-     * (`withSequencesAnswer`).
+     * `accountId`, as the catch-up fetched it, with the number its request
+     * started at. It replaces the workspace's read state, except where
+     * what is held is newer (`withSequencesAnswer`).
      */
     sequencesRead(
       accountId: string,
       workspaceId: string,
       answer: ChannelSequences,
+      startedAt: number,
     ): Effect.Effect<void>;
     /** For `Live`: the room said channel `key` has a new message. */
     channelMessage(key: ChannelKey, notice: LiveChannelMessage): Effect.Effect<void>;
     /** For `Live`: the person read channel `key` up to `lastReadSequence`, maybe elsewhere. */
     channelRead(key: ChannelKey, lastReadSequence: number): Effect.Effect<void>;
+    /** For `Live`: the person's own setting for channel `key` is now `setting`, maybe set elsewhere. */
+    channelNotifyChanged(key: ChannelKey, setting: ChannelNotify): Effect.Effect<void>;
+    /**
+     * For `Notifications`: what is known of the person's own setting for
+     * channel `key`, a change not yet answered included (`HeldNotify`).
+     */
+    notifyOf(key: ChannelKey): Effect.Effect<HeldNotify>;
+    /**
+     * For the window: sets the person's own setting for channel `key` of
+     * the list on screen, shown at once and put back if the server refuses
+     * (the channels' notice then says why).
+     */
+    setChannelNotify(key: ChannelKey, setting: ChannelNotify): Effect.Effect<void>;
     /**
      * For `index.ts`: whether one of the app's windows has focus, from
      * Electron's own window events. With focus, and the channel's page

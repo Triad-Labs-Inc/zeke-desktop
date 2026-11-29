@@ -1,4 +1,5 @@
 import { WorkspaceRole } from "@zeke/shared";
+import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { Effect, Schema } from "effect";
 
 /**
@@ -182,6 +183,11 @@ export interface RoomSentMessage {
  *   it (see {@link RoomSentMessage}).
  * - `ChannelRead`: the person `userId` moved their read position in a
  *   channel: tell their own connections, and nobody else's.
+ * - `ChannelNotifyChanged`: the person `userId` set their own notification
+ *   setting for a channel: tell their own connections, and nobody else's.
+ * - `NotificationSettingsChanged`: the person `userId` saved their
+ *   account's notification settings: tell their own connections to read
+ *   them again, and nobody else's.
  * - `ChannelsChanged`: tell `userIds`, and everyone in `inChannel` (a
  *   renamed channel), that their channel list changed; when it is public,
  *   also the non-guests viewing it.
@@ -216,6 +222,13 @@ export type RoomCommand =
       readonly channelId: string;
       readonly lastReadSequence: number;
     }
+  | {
+      readonly kind: "ChannelNotifyChanged";
+      readonly userId: string;
+      readonly channelId: string;
+      readonly setting: ChannelNotify;
+    }
+  | { readonly kind: "NotificationSettingsChanged"; readonly userId: string }
   | {
       readonly kind: "ChannelsChanged";
       readonly userIds: ReadonlyArray<string>;

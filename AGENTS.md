@@ -141,7 +141,10 @@ A pnpm workspace run by Turborepo.
   `Unread.ts`, the state and the calls), `src/main/notifications` the
   desktop notifications and the Dock's badge (`notificationRules.ts`,
   the rules; `Notifications.ts`, the facts and the calls;
-  `electronServices.ts`, Electron's `Notification` and the Dock).
+  `electronServices.ts`, Electron's `Notification` and the Dock),
+  `src/main/notificationSettings` each account's notification settings
+  (`settingsLists.ts`, the rules; `NotificationSettings.ts`, the state and
+  the calls).
   What they share sits directly in `src/main`: `ServerApi.ts`, the server
   calls, and `serverRefusals.ts`, what it reads of our server's refusals;
   `channelKey.ts`, the key of a channel through an account;
@@ -197,7 +200,9 @@ A pnpm workspace run by Turborepo.
   window, not a dialog: `lib/useSettings.ts` opens and closes it (its
   rules are there), `lib/settingsSections.ts` lists its sections, and
   `settings-sidebar.tsx`, `settings-page.tsx` and `settings-rows.tsx`
-  draw it; `updates-settings.tsx` is its Updates section, and
+  draw it; `updates-settings.tsx` is its Updates section,
+  `notification-settings.tsx` its Notifications section (one part per
+  account not signed out, since those settings are the account's), and
   `restart-to-update.tsx` the one Restart to update (the Updates card,
   the sidebar's `update-ready.tsx` and the account menu use it). The
   workspace's sidebar and main column stay mounted, `hidden`,
@@ -238,10 +243,11 @@ A pnpm workspace run by Turborepo.
   `messageMarkdown.ts` (how the window reads a message's text, and so the
   one rule of where a token counts, `countedMentions`),
   `mentionClaims.ts` (what a text claims to mention, through that rule,
-  for the server and the window), `unsentMessages.ts` and
-  `releaseNotes.ts` (the release notes' format and parser), are for the
-  window to use without bundling Effect. `desktopDownloads.ts` holds the
-  feed's address
+  for the server and the window), `notifySettings.ts` (the notification
+  settings' values, defaults and words, for the database's checks, the
+  Schemas and the window), `unsentMessages.ts` and `releaseNotes.ts`
+  (the release notes' format and parser), are for the window to use
+  without bundling Effect. `desktopDownloads.ts` holds the feed's address
   and every release file's name, which the server, the packager, the app
   and the release scripts all read. `PublishedReleaseNotes.ts` is the
   strict Schema of the published `release-notes.json`.
@@ -321,7 +327,11 @@ Run from the repository root with Node 24.11 or newer and the pnpm version in
    on one channel's data takes the `ChannelAccess` that only
    `findChannelAccess` builds, never a bare channel id. Resolve the
    workspace, the member and the role from our rows and the session, whatever
-   a WebSocket event or model output claims.
+   a WebSocket event or model output claims. The one exception is the
+   account's notification settings (`notification_settings`): they belong
+   to the account, not to a workspace, so their row is keyed by the user
+   alone, and only the session's user id reaches it
+   (`packages/db/src/notificationSettings.ts`).
 2. **Postgres is the single source of truth.** A room keeps only short-lived
    state such as who is typing. A room can be evicted from memory at any time
    while its WebSockets stay open, so it rebuilds what it needs when it wakes.
@@ -655,6 +665,16 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   their channel rows. A guest whose end date passed keeps them and gets them
   back when the date is extended; a new invite after that starts afresh and
   deletes them.
+- `channel_members.notify` is the person's own notification setting of
+  the channel or conversation (`usual` until set, kept like the read
+  position), set by `PUT …/notification-setting` (`channelNotifyRoutes.ts`,
+  `setChannelNotify` in `packages/db/src/notificationSettings.ts`) only by
+  someone in the channel, and answered in `channel-sequences` in its one
+  query. The account's settings are the `notification_settings` row of
+  the user (none means the defaults), behind `GET` and
+  `PUT /api/me/notification-settings` (`accountRoutes.ts`, matched by its
+  exact path in `handleRequest.ts`); the `PUT` is one upsert. Neither adds
+  anything to sending a message.
 - `channel_members.last_read_sequence` is the person's read position
   (`packages/db/src/readPositions.ts` says the rules). Every insert into
   `channel_members` sets where it starts on purpose: a join, an add or
@@ -885,7 +905,10 @@ touching either side.
   whether `<!channel>` or `<!here>` gave anyone one), never any text.
   `ChannelRead` goes to the reader's own
   connections only (`channelRead` in `roomRouting.ts`): nobody learns how
-  far someone else has read.
+  far someone else has read. So do `ChannelNotifyChanged` (a channel's own
+  notification setting) and `NotificationSettingsChanged` (the account's,
+  told to the room of every workspace of the person, read from our rows
+  in the background, as sign-out does: `tellNotificationSettingsChanged`).
 - The room answers who is online (`onlineUsers`, `onlineUserIds` in
   `roomRouting.ts`) for a message's `<!here>`: the people with a live
   connection whose presence is `online`. It changes nothing in the room.
@@ -1030,8 +1053,9 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`,
   `members`, `appearance`, `macOptions`, `updates` and `notifications`
   (which brings the window forward through `appWindows.ts`); those of
-  `workspaces`, `channels`, `messages`, `live`, `unread` and `invites`
-  reach it through `appWindows.ts`; `appMenu.ts` imports only its
+  `workspaces`, `channels`, `messages`, `live`, `unread`,
+  `notificationSettings` and `invites` reach it through `appWindows.ts`;
+  `appMenu.ts` imports only its
   types. The rest of the main process code runs in tests with fakes, so
   keep Electron calls there.
 
@@ -1607,8 +1631,11 @@ The traps:
 
 `Unread` (`src/main/unread`) keeps, per account and workspace in the
 rail, per channel the person is in, the read position, the unread count
-and how far that count goes. The rules and their reasons are at the top
-of `unreadLists.ts`. The traps:
+and how far that count goes, and the person's own notification setting
+of the channel (its view's `notifySettings`: a muted channel or
+conversation, `nothing`, is greyed in the sidebar with a badge only for
+its mentions, and puts the dot on the rail only for those, `hasUnreadIn`).
+The rules and their reasons are at the top of `unreadLists.ts`. The traps:
 
 - It is memory only, never the local cache: the first `channel-sequences`
   answer after a start brings the server's read state back.
@@ -1676,9 +1703,45 @@ The traps:
   (from Members too), brings the message into view, and says so
   (`revealHandled`), and only then does the main process drop it. A
   message not among the newest is not waited for.
-- The badge counts each conversation's unread count and each channel's
-  mention count, what the sidebar badges (`badgeCount`); `Unread`
-  itself never learns a channel's kind.
+- The badge counts what the sidebar badges (`badgeCount`): each
+  conversation's unread count and each channel's mention count; a muted
+  conversation, like a muted channel, only its mentions. `Unread` itself
+  never learns a channel's kind. The rail's dot agrees: a muted channel
+  or conversation lights it only for a mention of the person
+  (`hasUnreadIn`), as Slack does, so the Dock's number always points at
+  a dot; its plain unread messages show nowhere.
+- Which messages notify is the account's "Notify me about"
+  (`NotificationSettings`, per account, loaded once the account is
+  confirmed, after each live open and passed check, on the room's
+  `NotificationSettingsChanged`, and after a save) and the channel's own
+  setting (`Unread.notifyOf`, from `channel-sequences` and the
+  `ChannelNotifyChanged` notice), the table at the top of
+  `notificationRules.ts`: the channel's wins both ways, and a plain reply
+  notifies only as a mention under every setting. "Show the message" and
+  "Play a sound" go to the content and the notifier. Both settings are in
+  memory: deciding costs no request. Nothing notifies until both are
+  known (the account's first load answered, and a `channel-sequences`
+  answer for the workspace), and a channel `Unread` holds no read state
+  for (only viewed, joined since) never gets "All new messages".
+- A channel's setting is ordered by when the request that read it
+  started, not by sequences: every `channel-sequences` request is
+  numbered as it starts (`startSequencesRead`, `Unread`'s reload and
+  `Live`'s catch-up alike), each confirmed change (the save's answer, the
+  room's notice) takes the next number (`withNotifyConfirmed`), and an
+  answer started before the workspace's latest change brings no setting
+  (`withSequencesAnswer`), so a stale answer never puts an old one back.
+  A confirmed change then asks for the workspace's answer again, once
+  per change of this computer's, whichever of the save's answer and the
+  room's echo comes first (`notifiesOut`, `isNotifySettled` in `Unread.ts`).
+- The account's settings are the defaults until loaded, and the window
+  offers no change before (a save is the whole object, which would
+  overwrite the server's with defaults). It never waits for a save: one
+  is out at a time, the newest choice waits behind it and shows at once
+  (`startSave` in `settingsLists.ts`), as a channel's does, so the arrow
+  keys can walk the radio group. A channel's setting chosen in the
+  window goes through `Channels.runChannelAction`, so it follows the
+  channel actions' rules and notices, and shows at once until the server
+  answers (`pendingNotify` in `unreadLists.ts`).
 - Never log what a notification says, a name or an id;
   `test/Notifications.test.ts` checks the captured logs.
 
@@ -1938,6 +2001,16 @@ itself (title, subtitle, sound, the permission prompt, a refused
 permission), its click bringing the window forward and landing on the
 message, and the scroll in a long history are for a maintainer to
 confirm in a signed build on a Mac.
+
+Notification settings (the account's and each channel's) have run only
+in tests: the routes, the upsert and the channel setting against the
+local Postgres, the room's rules directly, the main process with the fake
+server and room, and Settings' Notifications section, the "…" menu's
+group and the muted sidebar row only in jsdom. The section in a real
+window, the menu's radio items and their check marks, the muted grey in
+both themes, a second computer following a change at once against
+`pnpm alchemy dev`, and a silent or text-less notification in a signed
+build are for a maintainer to confirm on a Mac.
 
 Mentions have run only in tests: resolution, the rows, the count and its
 plan against the local Postgres; the routes, the room's online answer

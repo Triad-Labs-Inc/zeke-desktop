@@ -888,6 +888,7 @@ describe("threads in conversations", () => {
             lastReadSequence: 0,
             unreadCount: 1,
             mentionCount: 0,
+            notifySetting: "usual" as const,
           });
         }),
       ),

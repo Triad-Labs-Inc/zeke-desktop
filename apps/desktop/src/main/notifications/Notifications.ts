@@ -7,7 +7,9 @@ import { type ChannelKey, isSameChannel } from "../channelKey.ts";
 import { fromChannelList } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
+import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
 import { Messages } from "../messages/Messages.ts";
+import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
@@ -15,7 +17,6 @@ import {
   badgeCount,
   badgeText,
   channelsToAsk,
-  defaultNotifyRule,
   isNoted,
   type NotificationContent,
   type NotificationTarget,
@@ -24,6 +25,7 @@ import {
   type NotifyFacts,
   notifyDecision,
   type NotifyPlace,
+  type NotifyRule,
   noPlacesLoads,
   type PlacesLoads,
   placeOfChannel,
@@ -37,7 +39,10 @@ import {
  * facts and makes the calls.
  *
  * `Live` hands it each live `ChannelMessage` notice (`channelMessage`); it
- * depends on neither `Live` nor the room. What a catch-up finds never
+ * depends on neither `Live` nor the room. The person's settings decide
+ * which notify, and how: the account's from `NotificationSettings`, and
+ * the channel's own from `Unread` (`Unread.notifyOf`), both already in
+ * memory, so they cost no request. What a catch-up finds never
  * comes here. The person's focus on a channel comes from `Unread`
  * (`Unread.watched`), the same facts that mark a channel read.
  *
@@ -81,11 +86,16 @@ export class Notifier extends Context.Service<
   Notifier,
   {
     /**
-     * Shows a notification with the system's default sound, and runs
-     * `onClick` when the person clicks it. Never fails: a system that
-     * cannot show one, or that the person refused, shows nothing.
+     * Shows a notification, with the system's default sound unless
+     * `silent`, and runs `onClick` when the person clicks it. Never fails:
+     * a system that cannot show one, or that the person refused, shows
+     * nothing.
      */
-    show(content: NotificationContent, onClick: Effect.Effect<void>): Effect.Effect<void>;
+    show(
+      content: NotificationContent,
+      options: { readonly silent: boolean },
+      onClick: Effect.Effect<void>,
+    ): Effect.Effect<void>;
     /** Sets the Dock's badge on macOS (`""` clears it); nothing elsewhere. */
     setBadge(text: string): Effect.Effect<void>;
     /** Brings the app's window forward: restored if minimised, shown and focused. */
@@ -127,6 +137,7 @@ const makeNotifications = Effect.gen(function* () {
   const channels = yield* Channels;
   const messages = yield* Messages;
   const unread = yield* Unread;
+  const settings = yield* NotificationSettings;
   const cache = yield* Cache;
   const server = yield* ServerApi;
   const notifier = yield* Notifier;
@@ -342,8 +353,13 @@ const makeNotifications = Effect.gen(function* () {
       yield* Effect.forkIn(Effect.sleep(openWaitMillis).pipe(Effect.andThen(dropOpen(id))), scope);
     });
 
-  /** Shows the notification of `message`, read for the notice of `key`. */
-  const show = (key: ChannelKey, place: NotifyPlace, message: Message) =>
+  /** Shows the notification of `message`, read for the notice of `key`, as `settings` say. */
+  const show = (
+    key: ChannelKey,
+    place: NotifyPlace,
+    message: Message,
+    { showMessage, playSound }: NotificationSettingsValues,
+  ) =>
     Effect.gen(function* () {
       const workspaceName =
         (yield* workspaces.view).accounts
@@ -364,7 +380,10 @@ const makeNotifications = Effect.gen(function* () {
           authorName: message.author?.name ?? null,
           text: message.text,
           mentions: message.mentions,
+          showMessage,
+          mentionsReader: message.mentionsReader,
         }),
+        { silent: !playSound },
         Effect.forkIn(open(target), scope).pipe(Effect.asVoid),
       );
     });
@@ -372,17 +391,30 @@ const makeNotifications = Effect.gen(function* () {
   const channelMessage = (key: ChannelKey, notice: LiveChannelMessage) =>
     Effect.gen(function* () {
       const { sequence } = notice;
+      // Both settings are in memory: the account's, and the channel's own.
+      // Until both are known nothing notifies, as a muted channel would look
+      // like any other (see the top of `notificationRules.ts`).
+      const accountSettings = yield* settings.settingsOf(key.accountId);
+      const held = yield* unread.notifyOf(key);
+      if (accountSettings === undefined || held.kind === "workspace-not-known") {
+        return;
+      }
+      const rule: NotifyRule = {
+        notifyAbout: accountSettings.notifyAbout,
+        channel: held.kind === "held" ? held.setting : "not-in-channel",
+      };
       let facts: NotifyFacts = {
         // An account id is the person's user id.
         ownUserId: key.accountId,
         authorUserId: notice.authorUserId,
         mentions: notice.mentions,
+        inMainList: notice.inMainList,
         watched: yield* isWatched(key),
       };
       let read: Message | undefined;
       // Each answer names what to do next, until `no` or `notify`.
       for (;;) {
-        const answer = notifyDecision(defaultNotifyRule, facts);
+        const answer = notifyDecision(rule, facts);
         switch (answer) {
           case "no":
             return;
@@ -416,7 +448,7 @@ const makeNotifications = Effect.gen(function* () {
           }
           case "notify":
             if (read !== undefined && facts.place !== undefined) {
-              yield* show(key, facts.place, read);
+              yield* show(key, facts.place, read, accountSettings);
             }
             return;
         }

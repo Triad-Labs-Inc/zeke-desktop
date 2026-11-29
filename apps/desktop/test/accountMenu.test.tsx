@@ -63,7 +63,7 @@ describe("The account menu", () => {
     expect(menu.textContent).not.toContain("Ada Lovelace");
   });
 
-  it("offers Settings with its shortcut, Accounts, Check for updates… and Sign out, and no theme", async () => {
+  it("offers Settings with its shortcut, Notifications, Accounts, Check for updates… and Sign out, and no theme", async () => {
     stubZeke({ view: { ...emptyView, accounts: [adaAccount] } });
     const user = userEvent.setup();
     render(<App />);
@@ -73,7 +73,7 @@ describe("The account menu", () => {
       within(menu)
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["SettingsCtrl+,", "Accounts", "Check for updates…", "Sign out"]);
+    ).toEqual(["SettingsCtrl+,", "Notifications", "Accounts", "Check for updates…", "Sign out"]);
     // The hint is for the eye; screen readers hear the shortcut from aria-keyshortcuts.
     const settings = within(menu).getByRole("button", { name: "Settings" });
     expect(settings.getAttribute("aria-keyshortcuts")).toBe("Control+,");

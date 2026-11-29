@@ -1,0 +1,47 @@
+import type {
+  NotificationSettingsAccountView,
+  NotificationSettingsViewEncoded,
+  SaveNotificationSettingsRequest,
+} from "@zeke/shared";
+import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
+
+/**
+ * Each signed-in account's notification settings, as the main process
+ * keeps them: loaded from the server, saved there whole, and followed
+ * from the account's other computers. The window only shows them and asks
+ * for a save; each account carries its own notice.
+ */
+
+const getSettings = () => window.zeke.getNotificationSettings();
+const onSettingsChanged = (listener: (view: NotificationSettingsViewEncoded) => void) =>
+  window.zeke.onNotificationSettingsChanged(listener);
+
+/** The view has no notice of its own: each account carries one. */
+export type NotificationSettingsController = MainProcessView<NotificationSettingsViewEncoded>;
+
+/** The latest notification settings; `view` is `undefined` until the main process first answers. */
+export function useNotificationSettings(): NotificationSettingsController {
+  return useMainProcessView("notification settings", getSettings, onSettingsChanged);
+}
+
+/** `accountId`'s settings, if the main process knows the account. */
+export function settingsOf(
+  controller: NotificationSettingsController,
+  accountId: string,
+): NotificationSettingsAccountView | undefined {
+  return controller.view?.accounts.find((account) => account.accountId === accountId);
+}
+
+/** Saves `settings` whole for `accountId`. */
+export function saveSettings(
+  controller: NotificationSettingsController,
+  accountId: string,
+  settings: SaveNotificationSettingsRequest,
+) {
+  return controller.act(() => window.zeke.saveNotificationSettings(accountId, settings));
+}
+
+/** Try again: loads `accountId`'s settings again, after a load that failed. */
+export function reloadSettings(controller: NotificationSettingsController, accountId: string) {
+  return controller.act(() => window.zeke.reloadNotificationSettings(accountId));
+}

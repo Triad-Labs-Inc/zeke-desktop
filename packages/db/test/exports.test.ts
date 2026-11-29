@@ -37,6 +37,7 @@ describe("@zeke/db exports", () => {
       "findChannelAccess",
       "findConversation",
       "findInviteByCodeHash",
+      "findNotificationSettings",
       "findRoutingNote",
       "findWorkspaceMember",
       "hideConversation",
@@ -68,7 +69,9 @@ describe("@zeke/db exports", () => {
       "renameChannel",
       "renameWorkspace",
       "revokeWorkspaceInvite",
+      "saveNotificationSettings",
       "sendMessage",
+      "setChannelNotify",
       "setGuestAccessEnd",
       "startConversation",
     ]);

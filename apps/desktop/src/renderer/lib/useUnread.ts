@@ -1,4 +1,5 @@
-import type { UnreadViewEncoded } from "@zeke/shared";
+import type { ChannelNotify, UnreadViewEncoded } from "@zeke/shared";
+import { defaultChannelNotify, isMutedSetting } from "@zeke/shared/notifySettings";
 import { useEffect } from "react";
 import { useMainProcessView } from "./useMainProcessView.ts";
 
@@ -61,9 +62,59 @@ export function mentionCountIn(
   );
 }
 
-/** Whether anything in the workspace is unread: the rail's dot. */
+/**
+ * The person's own notification setting for `channelId`: `usual` (the
+ * account's) unless the view lists another.
+ */
+export function notifySettingIn(
+  view: UnreadViewEncoded | undefined,
+  workspace: WorkspaceOf,
+  channelId: string,
+): ChannelNotify {
+  return (
+    workspaceIn(view, workspace)?.notifySettings.find((entry) => entry.channelId === channelId)
+      ?.setting ?? defaultChannelNotify
+  );
+}
+
+/** Whether `channelId` is muted: its own setting is "Nothing (mute)". */
+export function isMutedIn(
+  view: UnreadViewEncoded | undefined,
+  workspace: WorkspaceOf,
+  channelId: string,
+): boolean {
+  return isMutedSetting(notifySettingIn(view, workspace, channelId));
+}
+
+/**
+ * Whether anything in the workspace is unread: the rail's dot. A muted
+ * channel or conversation counts only for a mention of the person, as its
+ * row's badge and the Dock's do, so a number on the Dock always points at
+ * a dot; its plain unread messages show nowhere.
+ */
 export function hasUnreadIn(view: UnreadViewEncoded | undefined, workspace: WorkspaceOf): boolean {
-  return (workspaceIn(view, workspace)?.channels.length ?? 0) > 0;
+  const shown = workspaceIn(view, workspace);
+  return (
+    shown?.channels.some(
+      (channel) => channel.mentionCount > 0 || !isMutedIn(view, workspace, channel.channelId),
+    ) ?? false
+  );
+}
+
+/**
+ * Sets the person's own notification setting for a channel or
+ * conversation. The main process shows it at once in the unread view it
+ * pushes, and puts it back, with the channels notice, if the server
+ * refuses; so nothing waits on the answer here.
+ */
+export function setChannelNotify(
+  workspace: WorkspaceOf,
+  channelId: string,
+  setting: ChannelNotify,
+) {
+  window.zeke
+    .setChannelNotify(workspace.accountId, workspace.workspaceId, channelId, setting)
+    .catch((error: unknown) => console.error("Could not set the channel's notifications", error));
 }
 
 /**

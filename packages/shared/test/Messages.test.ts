@@ -389,7 +389,9 @@ describe("read state", () => {
           channels: [older],
         });
         yield* decode({ ...answer, channels: [{ ...entry, mentionCount: 100 }] });
+        yield* decode({ ...answer, channels: [{ ...entry, notifySetting: "nothing" }] });
         for (const wrong of [
+          { ...entry, notifySetting: "loud" },
           { ...entry, mentionCount: 101 },
           { ...entry, mentionCount: -1 },
           { ...entry, unreadCount: 101 },

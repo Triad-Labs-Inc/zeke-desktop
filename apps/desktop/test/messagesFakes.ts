@@ -2,7 +2,9 @@ import {
   canPostInChannel,
   canPostInConversation,
   canReadChannel,
+  type ChannelNotify,
   MarkChannelReadRequest,
+  SetChannelNotifyRequest,
   type MessagesViewEncoded,
   refusalStatuses,
   SendMessageRequest,
@@ -63,6 +65,11 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * capped), and `POST …/channels/<id>/read` moves it forward, never past
  * the channel's latest sequence, for someone in the channel only. Every
  * position starts at 0 here unless a test sets one (`readPositions`).
+ *
+ * Each person's own notification setting of a channel, as the real server
+ * keeps it on their `channel_members` row: `channel-sequences` answers it,
+ * and `PUT …/channels/<id>/notification-setting` sets it, for someone in
+ * the channel only (`usual` unless set).
  */
 
 /** A message on the fake server. */
@@ -91,6 +98,7 @@ const isMainList = (message: FakeMessage) => message.parent === null || message.
 
 const decodeSend = Schema.decodeUnknownOption(Schema.fromJsonString(SendMessageRequest));
 const decodeMarkRead = Schema.decodeUnknownOption(Schema.fromJsonString(MarkChannelReadRequest));
+const decodeSetNotify = Schema.decodeUnknownOption(Schema.fromJsonString(SetChannelNotifyRequest));
 
 /** The key of one person's read position in one channel. */
 const readKey = (channelId: string, userId: string) => JSON.stringify([channelId, userId]);
@@ -110,6 +118,13 @@ export const installMessageRoutes = (
   const messages: Array<FakeMessage> = [];
   /** When each channel's newest message was saved, on the channel routes' clock. */
   const postedAt = new Map<string, number>();
+  /** Each person's own notification setting, by `readKey`; `usual` when missing. */
+  const notifySettings = new Map<string, ChannelNotify>();
+  const notifyOf = (channelId: string, userId: string): ChannelNotify =>
+    notifySettings.get(readKey(channelId, userId)) ?? "usual";
+  /** Sets `userId`'s own setting of `channelId`, as a change from another computer would. */
+  const setNotify = (channelId: string, userId: string, setting: ChannelNotify) =>
+    notifySettings.set(readKey(channelId, userId), setting);
   /** Each person's read position, by `readKey`; 0 when missing. */
   const readPositions = new Map<string, number>();
   const readPositionOf = (channelId: string, userId: string) =>
@@ -371,6 +386,7 @@ export const installMessageRoutes = (
         lastReadSequence: readPositionOf(channel.id, user.id),
         unreadCount: unreadCountOf(channel.id, user.id),
         mentionCount: mentionCountOf(channel.id, user.id),
+        notifySetting: notifyOf(channel.id, user.id),
       })),
       unlistedConversationIds: routes.unlistedFor(workspace, user.id),
     });
@@ -432,9 +448,67 @@ export const installMessageRoutes = (
     });
   };
 
+  /** `PUT …/channels/<channelId>/notification-setting`, as the real server answers it. */
+  const answerSetNotify = (
+    workspaceId: string,
+    channelId: string,
+    url: URL,
+    init: RequestInit | undefined,
+  ): Response => {
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    server.requests.push({ method, path: url.pathname, headers, body });
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === workspaceId && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return notFound("WorkspaceNotFound");
+    const role = workspace.roles.get(user.id) ?? "guest";
+    const channel = routes.channels.find(
+      (candidate) => candidate.id === channelId && candidate.workspaceId === workspace.id,
+    );
+    const isInChannel = channel?.members.has(user.id) ?? false;
+    if (
+      channel === undefined ||
+      !canReadChannel({ role, visibility: channel.visibility, isInChannel })
+    ) {
+      return notFound("ChannelNotFound");
+    }
+    if (method !== "PUT") return new Response("Not found", { status: 404 });
+    const request =
+      headers["content-type"] === "application/json" ? decodeSetNotify(body) : Option.none();
+    if (Option.isNone(request)) {
+      return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+    }
+    if (!isInChannel) {
+      return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Join first." });
+    }
+    setNotify(channel.id, user.id, request.value.setting);
+    return json(200, {
+      _tag: "ChannelNotifySaved",
+      channelId: channel.id,
+      setting: request.value.setting,
+    });
+  };
+
   const answering = server.answer;
   server.answer = async (input, init) => {
     const url = requestUrl(input);
+    const notify = /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/notification-setting$/.exec(
+      url.pathname,
+    );
+    if (notify !== null) {
+      return answerSetNotify(notify[1] ?? "", decodeURIComponent(notify[2] ?? ""), url, init);
+    }
     const sequences = /^\/api\/workspaces\/([^/]+)\/channel-sequences$/.exec(url.pathname);
     if (sequences !== null) {
       return answerSequences(sequences[1] ?? "", url, init);
@@ -626,6 +700,8 @@ export const installMessageRoutes = (
     repliesOf,
     readPositionOf,
     setReadPosition,
+    notifyOf,
+    setNotify,
     hereReachesNobody,
   };
 };

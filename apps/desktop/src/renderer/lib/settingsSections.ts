@@ -1,4 +1,10 @@
-import { CircleArrowUpIcon, type LucideIcon, SettingsIcon, UsersIcon } from "lucide-react";
+import {
+  BellIcon,
+  CircleArrowUpIcon,
+  type LucideIcon,
+  SettingsIcon,
+  UsersIcon,
+} from "lucide-react";
 
 /** What the list and the page show of one section of Settings. */
 export interface SettingsSectionEntry {
@@ -15,6 +21,7 @@ export interface SettingsSectionEntry {
  */
 const settingsSections = {
   general: { label: "General", icon: SettingsIcon },
+  notifications: { label: "Notifications", icon: BellIcon },
   accounts: {
     label: "Accounts",
     icon: UsersIcon,

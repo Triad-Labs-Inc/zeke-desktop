@@ -585,7 +585,7 @@ const byId = (
     lastReadSequence: 0,
     unreadCount: 0,
   },
-) => ({ channelId, latestSequence, ...read, mentionCount: 0 });
+) => ({ channelId, latestSequence, ...read, mentionCount: 0, notifySetting: "usual" as const });
 
 /** Sorted by channel id, as `listChannelSequences` orders them. */
 const sorted = <A extends { readonly channelId: string }>(entries: ReadonlyArray<A>) =>

@@ -453,6 +453,66 @@ describe("a channel read", () => {
   });
 });
 
+/** The full room with a second connection of Ada's. */
+const withSecondAda = () =>
+  connect(
+    fullRoom(),
+    { connection: connectionOf("ada", { connectionId: "ada-2" }), member: reread("ada") },
+    now,
+  ).state;
+
+describe("notification settings", () => {
+  it("a channel's own setting reaches only that person's connections", () => {
+    const state = withSecondAda();
+    const outcome = applyCommand(
+      state,
+      { kind: "ChannelNotifyChanged", userId: "ada", channelId: general, setting: "nothing" },
+      now,
+    );
+    assert.strictEqual(outcome.state, state);
+    assert.deepStrictEqual(outcome.closings, []);
+    const notice = {
+      _tag: "ChannelNotifyChanged",
+      channelId: general,
+      setting: "nothing",
+    } as const;
+    assert.deepStrictEqual(outcome.deliveries, [
+      { connectionId: "ada-1", notice },
+      { connectionId: "ada-2", notice },
+    ]);
+  });
+
+  it("the account's settings reach only that person's connections", () => {
+    const state = withSecondAda();
+    const outcome = applyCommand(
+      state,
+      { kind: "NotificationSettingsChanged", userId: "ada" },
+      now,
+    );
+    assert.strictEqual(outcome.state, state);
+    assert.deepStrictEqual(outcome.closings, []);
+    assert.deepStrictEqual(outcome.deliveries, [
+      { connectionId: "ada-1", notice: { _tag: "NotificationSettingsChanged" } },
+      { connectionId: "ada-2", notice: { _tag: "NotificationSettingsChanged" } },
+    ]);
+  });
+
+  it("reaches nobody without a live connection of that person", () => {
+    for (const command of [
+      { kind: "ChannelNotifyChanged", userId: "eve", channelId: general, setting: "all" },
+      { kind: "NotificationSettingsChanged", userId: "eve" },
+    ] as const) {
+      assert.deepStrictEqual(applyCommand(fullRoom(), command, now).deliveries, []);
+    }
+    for (const command of [
+      { kind: "ChannelNotifyChanged", userId: "ada", channelId: general, setting: "all" },
+      { kind: "NotificationSettingsChanged", userId: "ada" },
+    ] as const) {
+      assert.deepStrictEqual(applyCommand(fullRoom(), command, now + day * 2).deliveries, []);
+    }
+  });
+});
+
 describe("typing", () => {
   it("reaches the other people in the channel, and not a viewer who is not in it", () => {
     let state = fullRoom();
