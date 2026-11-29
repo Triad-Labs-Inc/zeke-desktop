@@ -1,5 +1,13 @@
 import type { DesktopBuild } from "@zeke/shared";
-import { isReleaseVersion, type MacChip } from "@zeke/shared/desktopDownloads";
+import {
+  isReleaseVersion,
+  type MacChip,
+  type MacFile,
+  type MacFileKind,
+  macFileOf,
+  macUpdateFeedUrl,
+  macVersionFileOf,
+} from "@zeke/shared/desktopDownloads";
 import { Option, Schema } from "effect";
 import plist from "plist";
 import semver from "semver";
@@ -14,13 +22,16 @@ import semver from "semver";
  *
  * 1. The announced version must be strictly newer than the running one,
  *    by semantic versioning, whatever electron-updater decided.
- * 2. Every file it names must be a plain file name directly under the feed
- *    address, and electron-updater's session refuses every request
- *    elsewhere (`isFeedRequest`), redirects included: an update is only
- *    ever fetched from there. Every file must also state its size, at most
- *    `maxArchiveSize`; the archive's response must declare a length within
- *    it (`isArchiveResponseWithinSize`), and the download stops once it has
- *    received more than that: an announcement cannot fill the disk.
+ * 2. Every file it names must be named exactly as the catalogue names an
+ *    update archive of the announced version (`macVersionFileOf`), which
+ *    electron-updater fetches from the feed address; its session refuses
+ *    every request but the feed's, an update archive's and a withdrawal
+ *    marker's there (`isFeedRequest`), redirects included. Every file must
+ *    also state its size, at most `maxArchiveSize`. While an archive
+ *    downloads, every response but an announced archive's declaring a
+ *    length within its announced size is cancelled
+ *    (`archiveResponseLimit`), and the download stops once it has received
+ *    more than that size: an announcement cannot fill the disk.
  * 3. After the download (whose SHA-512 electron-updater checked against
  *    the feed), the archive must be the size the feed announced for it,
  *    hold exactly the app, with no two entries that land on the same file
@@ -138,33 +149,56 @@ export const isNewerVersion = (candidate: string, running: string): boolean =>
 const plainFileName = /^[\w.-]+$/;
 
 /**
- * Whether `fileUrl`, resolved against the feed address as electron-updater
- * resolves it, is a plain file directly in the feed's folder. The folder
- * is `https:`, so so is the file. `..` and `.` are resolved before the
- * comparison; an escaped character, a query or a fragment is refused.
+ * Whether `name` is, character for character, the catalogue's name of an
+ * update archive of `version` (`macReleaseFiles.updateArchive`).
+ * electron-updater resolves a name against the feed address as a URL,
+ * which trims, resolves `.` and escapes; a catalogue name has nothing to
+ * change, so it is fetched exactly as written, and every rule below that
+ * matches a response or a downloaded file by the name sees the same text.
  */
-export const isFeedFile = (fileUrl: string, feedUrl: string): boolean => {
-  const folder = `${feedUrl}/`;
-  if (!URL.canParse(fileUrl, folder)) {
-    return false;
-  }
-  const { href } = new URL(fileUrl, folder);
-  return href.startsWith(folder) && plainFileName.test(href.slice(folder.length));
+const isUpdateArchiveOf = (name: string, version: string): boolean => {
+  const named = macVersionFileOf(name);
+  return named?.version === version && named.file.kind === "updateArchive";
 };
 
+/** The folder every Mac file is served from (`macFileUrlOf`). */
+const macFilesFolder = `${macUpdateFeedUrl}/`;
+
 /**
- * Whether electron-updater's session may make a request to `requestUrl`:
- * only to a file directly in the feed's folder, the feed itself included.
- * Its query is ignored: electron-updater adds `?noCache=…` to the feed's
- * address. Every other request, a redirect's included, is cancelled.
+ * The catalogue's file (`macFileOf`) that a request to `requestUrl` asks
+ * for, its query ignored: electron-updater adds `?noCache=…` to the feed's
+ * address. `undefined` for any other address: another host, scheme or
+ * folder, a sub-folder, an escape, a fragment.
  */
-export const isFeedRequest = (requestUrl: string, feedUrl: string): boolean => {
+const requestedFileOf = (requestUrl: string): MacFile | undefined => {
   if (!URL.canParse(requestUrl)) {
-    return false;
+    return undefined;
   }
   const url = new URL(requestUrl);
   url.search = "";
-  return isFeedFile(url.href, feedUrl);
+  return url.href.startsWith(macFilesFolder)
+    ? macFileOf(url.href.slice(macFilesFolder.length))
+    : undefined;
+};
+
+/**
+ * What electron-updater's session asks for: the feed, an update archive,
+ * and a withdrawal marker (`Updater.withdrawal`).
+ */
+const requestedKinds: ReadonlySet<MacFileKind> = new Set([
+  "feed",
+  "updateArchive",
+  "withdrawnMarker",
+]);
+
+/**
+ * Whether electron-updater's session may make a request to `requestUrl`:
+ * only for the feed, an update archive or a withdrawal marker, under the
+ * feed address. Every other request, a redirect's included, is cancelled.
+ */
+export const isFeedRequest = (requestUrl: string): boolean => {
+  const requested = requestedFileOf(requestUrl);
+  return requested !== undefined && requestedKinds.has(requested.kind);
 };
 
 /**
@@ -175,32 +209,25 @@ export const isFeedRequest = (requestUrl: string, feedUrl: string): boolean => {
 export const maxArchiveSize = 1024 ** 3;
 
 /** Whether to download what the feed announced: rules 1 and 2. */
-export const isAcceptable = (
-  announcement: Announcement,
-  runningVersion: string,
-  feedUrl: string,
-): boolean =>
+export const isAcceptable = (announcement: Announcement, runningVersion: string): boolean =>
   isNewerVersion(announcement.version, runningVersion) &&
   announcement.files.length > 0 &&
   announcement.files.every(
     (file) =>
-      isFeedFile(file.url, feedUrl) && file.size !== undefined && file.size <= maxArchiveSize,
+      isUpdateArchiveOf(file.url, announcement.version) &&
+      file.size !== undefined &&
+      file.size <= maxArchiveSize,
   );
 
 /**
- * The name electron-updater gives the archive it downloads: the last part
- * of the chosen file's address (`executeDownload` in its `AppUpdater.js`).
- * Every address `isFeedFile` accepts ends with a plain file name.
- */
-const fileNameOf = (fileUrl: string) => fileUrl.slice(fileUrl.lastIndexOf("/") + 1);
-
-/**
- * The one file `announcement` names that electron-updater would save as
- * `fileName`; `undefined` when it names none, or several (which no rule
- * can tell apart, so every rule refuses).
+ * The one file `announcement` names `fileName`; `undefined` when it names
+ * none, or several (which no rule can tell apart, so every rule refuses).
+ * electron-updater saves the archive under the name the feed gives it
+ * (`executeDownload` in its `AppUpdater.js`), which rule 2 holds to the
+ * catalogue's, so a downloaded file's name is the announced one.
  */
 const soleFileNamed = (announcement: Announcement, fileName: string): AnnouncedFile | undefined => {
-  const [named, ...others] = announcement.files.filter((file) => fileNameOf(file.url) === fileName);
+  const [named, ...others] = announcement.files.filter((file) => file.url === fileName);
   return others.length === 0 ? named : undefined;
 };
 
@@ -221,29 +248,29 @@ const declaredLength = (
 };
 
 /**
- * Rule 2, while downloading what `announcement` names: whether to receive
- * the response to a request for `requestUrl`, whose headers are `headers`.
- * A response for a file it names must declare its length, at most the size
- * it announces for that file. Every other response, the feed's, is
- * received. electron-updater reports how much it received only against a
- * declared length (`download-progress`), so without one nothing could stop
- * a download that never ends.
+ * Rule 2, while an archive of `announcement` downloads: the most a
+ * response to `requestUrl`, whose headers are `headers`, may bring. It is
+ * the size announced for the file it brings, when that is a file the
+ * announcement names and the response declares a length within that size;
+ * `undefined` for any other response, which is cancelled. No request for
+ * the feed or a marker runs while an archive downloads (`Updates.ts` runs
+ * one step at a time), so any other response is a stray. electron-updater
+ * reports how much it received only against a declared length
+ * (`download-progress`), so without one nothing could stop a download that
+ * never ends.
  */
-export const isArchiveResponseWithinSize = (
+export const archiveResponseLimit = (
   announcement: Announcement,
   requestUrl: string,
   headers: Readonly<Record<string, ReadonlyArray<string>>>,
-): boolean => {
-  if (!URL.canParse(requestUrl)) {
-    return false;
-  }
-  const fileName = fileNameOf(new URL(requestUrl).pathname);
-  if (!announcement.files.some((file) => fileNameOf(file.url) === fileName)) {
-    return true;
-  }
-  const announcedSize = soleFileNamed(announcement, fileName)?.size;
+): number | undefined => {
+  const requested = requestedFileOf(requestUrl);
+  const announcedSize =
+    requested === undefined ? undefined : soleFileNamed(announcement, requested.name)?.size;
   const length = declaredLength(headers);
-  return announcedSize !== undefined && length !== undefined && length <= announcedSize;
+  return announcedSize !== undefined && length !== undefined && length <= announcedSize
+    ? announcedSize
+    : undefined;
 };
 
 /**

@@ -1,5 +1,4 @@
 import type { UpdatesView, UpdateStatus } from "@zeke/shared";
-import { macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
 import { Context, Deferred, Duration, Effect, Layer, Ref, Result } from "effect";
 import path from "node:path";
 import { appId, installedAppName } from "../appIdentity.ts";
@@ -89,6 +88,7 @@ export const notices = {
   notConfirmed: "Zeke could not confirm the update. Check your connection and try again.",
   withdrawn: "That update is no longer available. Zeke will look for a newer one.",
   changed: "Zeke could not install the update. Zeke is downloading it again.",
+  changedLater: "Zeke could not install the update. Zeke will download it again later.",
   newer: (version: string) =>
     `A newer version, Zeke ${version}, is available. Zeke is downloading it.`,
   replaced: (version: string) =>
@@ -115,9 +115,15 @@ export const stepTimeouts = {
   download: Duration.hours(1),
 };
 
+/** Interrupts a step once `duration` has passed, and takes `unanswered` as its answer. */
+const answerAfter =
+  <B, E2>(duration: Duration.Duration, unanswered: Effect.Effect<B, E2>) =>
+  <A, E, R>(step: Effect.Effect<A, E, R>) =>
+    step.pipe(Effect.timeoutOrElse({ duration, orElse: () => unanswered }));
+
 /** Interrupts a step and fails it with `UpdaterFailed` once `duration` has passed. */
 const failAfter = (duration: Duration.Duration) =>
-  Effect.timeoutOrElse({ duration, orElse: () => Effect.fail(new UpdaterFailed()) });
+  answerAfter(duration, Effect.fail(new UpdaterFailed()));
 
 /** A downloaded update, and what the feed announced for it. */
 interface InHand {
@@ -279,17 +285,14 @@ const makeUpdates = Effect.gen(function* () {
     if (announcement === undefined) {
       return { kind: "none" } as const;
     }
-    if (!isAcceptable(announcement, updater.runningVersion, macUpdateFeedUrl)) {
+    if (!isAcceptable(announcement, updater.runningVersion)) {
       yield* Effect.logWarning("The update feed announced a version or a file Zeke refuses.");
       return { kind: "none" } as const;
     }
-    // Rule 6, asked afresh at every check.
-    const withdrawal = yield* updater.withdrawal(announcement.version).pipe(
-      Effect.timeoutOrElse({
-        duration: stepTimeouts.check,
-        orElse: () => Effect.succeed("unknown" as const),
-      }),
-    );
+    // Rule 6, asked afresh at every check; no answer in time says nothing either way.
+    const withdrawal = yield* updater
+      .withdrawal(announcement.version)
+      .pipe(answerAfter(stepTimeouts.check, Effect.succeed("unknown" as const)));
     switch (withdrawal) {
       case "not-withdrawn":
         return { kind: "version", announcement } as const;
@@ -437,8 +440,14 @@ const makeUpdates = Effect.gen(function* () {
           if (!(yield* isUnchanged(inHand))) {
             // Squirrel.Mac was handed nothing, so the feed's archive is
             // downloaded again (the check just made is the one to follow).
-            yield* updater.discard(inHand.file);
+            // A file that could not be deleted waits for the next periodic
+            // check instead: electron-updater would hand it straight back.
+            const deleted = yield* updater.discard(inHand.file);
             yield* Effect.logWarning("The update in hand changed after it was checked.");
+            if (!deleted) {
+              yield* setProgress({ status: "idle" }, notices.changedLater);
+              return yield* Deferred.succeed(notRestarted, notices.changedLater);
+            }
             yield* Deferred.succeed(notRestarted, notices.changed);
             return yield* getVersion(inHand.announcement, notices.changed);
           }
@@ -465,8 +474,9 @@ const makeUpdates = Effect.gen(function* () {
 
   /**
    * After a flow died: deletes the archive the state holds, if any, and
-   * goes back to `idle`; or to `stopped` once the install may have reached
-   * Squirrel.Mac (`restarting`), since nothing can tell whether it did.
+   * goes back to `idle`; or, from `restarting`, to `stopped`: nothing tells
+   * whether it died before the hand-over to Squirrel.Mac (while reading the
+   * archive through, say) or after it, so it stops for the run.
    * A flow is never in `stopped` when it dies: entering it is its last step,
    * and `publish` cannot die.
    */

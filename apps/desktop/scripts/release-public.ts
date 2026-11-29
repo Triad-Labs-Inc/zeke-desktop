@@ -1,8 +1,8 @@
 /**
  * Reading the public server, for the release scripts: `release-check.ts`
  * before a release, `release-feed.ts outgoing-feed` right before the feed
- * is replaced, and `release-feed.ts withdrawal` before a copy of the feed
- * is put back. The decisions are in `release-rules.ts`.
+ * is replaced, `release-feed.ts withdrawal` before a copy of the feed is
+ * put back, and `release-feed.ts live-feed` before one version is marked. The decisions are in `release-rules.ts`.
  */
 import { createHash } from "node:crypto";
 import { macFileUrlOf } from "@zeke/shared/desktopDownloads";
@@ -49,7 +49,7 @@ export interface PublishedFeed {
 }
 
 /** The feed the public address serves now, or `undefined` when nothing is published yet. */
-const publishedFeed = async (): Promise<PublishedFeed | undefined> => {
+export const publishedFeed = async (): Promise<PublishedFeed | undefined> => {
   const response = await requestPublic(publicFeedUrl, "GET");
   let bytes = new Uint8Array();
   if (response.status === 200) {

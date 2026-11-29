@@ -1292,21 +1292,11 @@ The traps:
   (`packages/shared/src/desktopDownloads.ts`). Every installed app asks
   that address for those names; an app that asks elsewhere never updates
   again and must be reinstalled by hand.
-- An update is accepted only by the rules at the top of
-  `src/main/updates/updateRules.ts` (strictly newer plain `X.Y.Z` that
-  the server says was never withdrawn, asked before every download and
-  again at Restart, files
-  and requests only under the feed address, every file of a stated size
-  of at most `maxArchiveSize` and its download stopped beyond it, an
-  archive of the announced
-  size holding exactly Zeke of the announced version and bundle id with no
-  two entries that collide on a case-insensitive disk and a main
-  executable for a chip this Mac can start, the same archive still
-  announced at Restart, and the downloaded file still that archive when
-  read through again just before the hand-over), and
-  then by Squirrel.Mac's signature and downgrade checks
-  (`ElectronSquirrelPreventDowngrades` in `electron-builder.ts`). Keep
-  every one: the bucket is not trusted.
+- An update is accepted only by the six rules at the top of
+  `src/main/updates/updateRules.ts`, and then by Squirrel.Mac's signature
+  and downgrade checks (`ElectronSquirrelPreventDowngrades` in
+  `electron-builder.ts`). Keep every one: the bucket is not trusted, and
+  each rule answers something a person who can write to it could try.
 - Never set the updater's `channel` (it turns on `allowDowngrade`), and
   never turn on `autoDownload` or `autoInstallOnAppQuit`: nothing downloads
   or installs unless `Updates.ts` asks, and nothing restarts unless the
@@ -1327,7 +1317,8 @@ The traps:
   offering the previous version, a re-run of an old run from moving the
   feed back, a withdrawal from offering a release that never went live,
   and a version whose run stopped halfway marked withdrawn once a later
-  release is out. Installed apps obey the withdrawal markers, not the
+  release is out (a run stopped on purpose is marked at once, with the
+  Withdraw release workflow's `mark`). Installed apps obey the withdrawal markers, not the
   feed, since the feed is written with the same token as the files
   (`macReleaseFiles.withdrawnMarker`).
 - The Release workflow runs only on a `v*` tag, and its secrets live only

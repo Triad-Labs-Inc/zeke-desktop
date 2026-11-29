@@ -1,6 +1,7 @@
 import type { UpdatesView } from "@zeke/shared";
 import type { MacChip } from "@zeke/shared/desktopDownloads";
 import { Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import plist from "plist";
 import { appId } from "../src/main/appIdentity.ts";
 import {
@@ -12,6 +13,8 @@ import {
 import type { Announcement, ArchiveContents, Withdrawal } from "../src/main/updates/updateRules.ts";
 import {
   type CheckAnswer,
+  checkInterval,
+  firstCheckDelay,
   UpdatePrompt,
   Updates,
   UpdatesListener,
@@ -88,6 +91,8 @@ export interface FakeUpdater {
   archive: Effect.Effect<ArchiveContents, UpdaterFailed>;
   /** What reading the archive through measures, just before the hand-over. */
   digest: Effect.Effect<ArchiveDigest, UpdaterFailed>;
+  /** Whether deleting an archive works; a locked file stays. */
+  discardDeletes: boolean;
   /** Whether telling the window about a change dies, as a frame going away can. */
   listenerDies: boolean;
   /** Squirrel.Mac taking the update: by default the app quits, so it never returns. */
@@ -121,6 +126,7 @@ export const makeFakeUpdater = () => {
     download: Effect.succeed(downloadOf("0.2.0")),
     archive: Effect.succeed(archiveOf(newerRelease.version)),
     digest: Effect.succeed(digestOf(newerRelease.version)),
+    discardDeletes: true,
     listenerDies: false,
     install: Effect.never,
     restartFromPrompt: false,
@@ -168,7 +174,11 @@ export const makeFakeUpdater = () => {
             fake.archivesMeasured.push(file);
             return fake.digest;
           }),
-        discard: (file) => Effect.sync(() => void fake.discarded.push(file)),
+        discard: (file) =>
+          Effect.sync(() => {
+            fake.discarded.push(file);
+            return fake.discardDeletes;
+          }),
         install: Effect.suspend(() => {
           fake.installs += 1;
           return fake.install;
@@ -209,3 +219,21 @@ export const settle = Effect.gen(function* () {
     yield* Effect.yieldNow;
   }
 });
+
+/** Runs `use` with the working updates over a fake updater that `setUp` prepares. */
+export const run = <A>(
+  use: (updates: Updates["Service"], fake: FakeUpdater) => Effect.Effect<A>,
+  setUp: (fake: FakeUpdater) => void = () => {},
+) => {
+  const { fake, layer } = makeFakeUpdater();
+  setUp(fake);
+  return Effect.gen(function* () {
+    return yield* use(yield* Updates, fake);
+  }).pipe(Effect.provide(layer));
+};
+
+/** Moves the clock past the first check, and lets it run. */
+export const passFirstCheck = TestClock.adjust(firstCheckDelay).pipe(Effect.andThen(settle));
+
+/** Moves the clock to the next periodic check, and lets it run. */
+export const passInterval = TestClock.adjust(checkInterval).pipe(Effect.andThen(settle));

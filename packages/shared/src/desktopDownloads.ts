@@ -84,11 +84,14 @@ export const macReleaseFiles = {
    * version when the server answers 200: an app built with another name
    * would install a withdrawn version.
    *
-   * Two things write one, each only if absent and never a release of its
-   * own version:
+   * Three things write one, each only if absent and never a release of
+   * its own version:
    *
-   * - a withdrawal, for the version it withdraws and every version it
-   *   skips over (`apps/desktop/scripts/release-withdraw.sh`);
+   * - a withdrawal going back, for the version it withdraws and every
+   *   version it skips over (`apps/desktop/scripts/release-withdraw.sh`);
+   * - a withdrawal marking one version that is not live, such as a
+   *   release a maintainer stopped on purpose after its files were
+   *   uploaded (the same script's `mark`);
    * - a release, for every version it leaps over whose files were
    *   uploaded but that never went live: a release run that stopped before
    *   replacing the feed (`apps/desktop/scripts/release-upload.sh`).

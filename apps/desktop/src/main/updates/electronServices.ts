@@ -1,5 +1,5 @@
 import type { DesktopBuild } from "@zeke/shared";
-import { macFileUrlOf, macReleaseFiles, macUpdateFeedUrl } from "@zeke/shared/desktopDownloads";
+import { macFileUrlOf, macReleaseFiles } from "@zeke/shared/desktopDownloads";
 import { app, dialog, type MessageBoxOptions } from "electron";
 import { Context, Effect, Layer } from "effect";
 import type { ProgressInfo } from "electron-updater";
@@ -13,7 +13,7 @@ import { measureArchive, readArchive } from "./updateArchive.ts";
 import { type DownloadedArchive, Updater, UpdaterFailed } from "./updater.ts";
 import {
   type Announcement,
-  isArchiveResponseWithinSize,
+  archiveResponseLimit,
   isFeedRequest,
   readAnnouncement,
   startableChips,
@@ -99,23 +99,38 @@ const electronUpdater = Layer.effect(
 
     // Every request electron-updater makes goes through this session, a
     // redirect's too: it follows one itself, as a new request. Anything
-    // outside the feed's folder is cancelled, so it fails instead of
-    // leaving. Squirrel.Mac fetches the archive from electron-updater's
-    // local server with its own HTTP client, outside this session.
+    // but the feed, an update archive or a withdrawal marker is cancelled,
+    // so it fails instead of leaving. Squirrel.Mac fetches the archive from
+    // electron-updater's local server with its own HTTP client, outside
+    // this session.
     const session = updater.netSession;
     session.webRequest.onBeforeRequest((details, callback) => {
-      callback({ cancel: !isFeedRequest(details.url, macUpdateFeedUrl) });
+      callback({ cancel: !isFeedRequest(details.url) });
     });
 
-    /** What the download under way fetches; only one runs at a time. */
-    let downloading: Announcement | undefined;
-    // An archive's response must declare a length within its announced size,
-    // so that the `download-progress` watch below can stop it.
+    /**
+     * The download under way: what it fetches and, once its archive's
+     * response was let through, the most it may receive. Only one runs at a
+     * time, and no other request of the session runs beside it.
+     */
+    let downloading: { readonly announcement: Announcement; limit: number } | undefined;
+    // While an archive downloads, every response is cancelled but an
+    // announced archive's declaring a length within its announced size,
+    // whose size the `download-progress` watch below then holds it to.
     session.webRequest.onHeadersReceived((details, callback) => {
-      const receive =
-        downloading === undefined ||
-        isArchiveResponseWithinSize(downloading, details.url, details.responseHeaders ?? {});
-      callback({ cancel: !receive });
+      if (downloading === undefined) {
+        callback({ cancel: false });
+        return;
+      }
+      const limit = archiveResponseLimit(
+        downloading.announcement,
+        details.url,
+        details.responseHeaders ?? {},
+      );
+      if (limit !== undefined) {
+        downloading.limit = limit;
+      }
+      callback({ cancel: limit === undefined });
     });
 
     /** Ends every connection of the session: a request on one fails at once. */
@@ -145,11 +160,10 @@ const electronUpdater = Layer.effect(
         }),
       ),
       // A `HEAD` request through electron-updater's own session, so the
-      // filter above applies to it too (the marker is a plain file under
-      // the feed address, and no download is under way, so its response is
-      // no archive's). It sends no cookie, follows no redirect (a redirect
-      // fails it, which counts as unknown), and stores nothing: the
-      // partition has no cache, and `no-store` asks for none.
+      // filter above applies to it too (no download is under way, so its
+      // response is let through). It sends no cookie, follows no redirect
+      // (a redirect fails it, which counts as unknown), and stores nothing:
+      // the partition has no cache, and `no-store` asks for none.
       withdrawal: (version) =>
         Effect.tryPromise({
           try: (signal) =>
@@ -191,15 +205,17 @@ const electronUpdater = Layer.effect(
           // at most once a second, and only for a response that declared its
           // length (`configurePipes` in `httpExecutor.js`), which
           // `onHeadersReceived` above requires of an archive. `transferred`
-          // counts the bytes received; more than declared is more than
-          // announced, so the download stops there. Should it finish all the
-          // same, it still faces the SHA-512 check and rule 3's size check.
-          const watchSize = ({ transferred, total }: ProgressInfo) => {
-            if (transferred > total) {
+          // counts the bytes received; more than the size announced for the
+          // archive let through stops the download (before any is, the limit
+          // is 0). Should it finish all the same, it still faces the SHA-512
+          // check and rule 3's size check.
+          const current = { announcement, limit: 0 };
+          const watchSize = ({ transferred }: ProgressInfo) => {
+            if (transferred > current.limit) {
               void stop();
             }
           };
-          downloading = announcement;
+          downloading = current;
           updater.on("download-progress", watchSize);
           const download = (async () => {
             const [file] = await updater.downloadUpdate(cancellation);
@@ -228,7 +244,11 @@ const electronUpdater = Layer.effect(
         }),
       readArchive: (file) => readArchive(file, installedAppName),
       measureArchive,
-      discard: (file) => attempt(() => rm(file, { force: true })).pipe(Effect.ignore),
+      discard: (file) =>
+        attempt(() => rm(file, { force: true })).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        ),
       // Squirrel.Mac's refusal (a signature that does not satisfy the
       // running app's requirement, or a lower version) arrives as the
       // updater's `error`. Once Squirrel.Mac has staged an update, neither

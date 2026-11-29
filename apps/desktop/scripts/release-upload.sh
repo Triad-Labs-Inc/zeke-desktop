@@ -20,7 +20,10 @@
 #    went live, and once this release is out it must never be installed
 #    (what a marker is: `macReleaseFiles.withdrawnMarker` in
 #    packages/shared/src/desktopDownloads.ts; the rule: `leaptOverMarkers`
-#    in release-rules.ts);
+#    in release-rules.ts); with no feed published it marks nothing, since
+#    a missing feed may be a pause, not a first release, and every version
+#    the bucket holds is below this one, so no app that runs this release
+#    or a later one is ever offered one of them;
 # 6. saves the live feed's exact bytes, read in step 4, as the outgoing
 #    version's copy of the feed (`Zeke-<that version>-mac.yml`), only if
 #    absent, and reads it back; a copy already there is fine when it holds
@@ -40,8 +43,10 @@
 # previous version. Once a file of its version is uploaded, that version
 # can never be released again (its files stay, and step 1 and
 # release-check.ts refuse it), so the next try needs a new version, and
-# the release of that one marks it in step 5. The release workflow runs
-# it:
+# the release of that one marks it in step 5. A run stopped on purpose
+# (a defect found) is marked at once instead, by the Withdraw release
+# workflow's `mark` action (release-withdraw.sh). The release workflow
+# runs it:
 #
 #   apps/desktop/scripts/release-upload.sh <version> <dist folder> <published feed>
 #

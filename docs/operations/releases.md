@@ -59,58 +59,68 @@ repository:
 Anyone with admin rights on the repository can change the environment and
 the ruleset, so admin rights amount to release rights.
 
-**What an installed app trusts** (`apps/desktop/src/main/updates/updateRules.ts`):
+**What an installed app trusts.** The numbered rules are the ones at the
+top of `apps/desktop/src/main/updates/updateRules.ts`, with the same
+numbers and the function that holds each; the others are named for what
+they are. In the order an update meets them:
 
-1. The feed address built into the signed app, over HTTPS to
-   `work.zeke.so`. Nothing at run time can change it.
-2. Only a version strictly newer than the one running, written plain
-   `X.Y.Z`. An app never installs an older version.
-3. Only files named directly under the feed address. electron-updater's
-   session cancels every other request, a redirect's included. Every file
-   must state its size, at most 1 GiB; the archive's response must declare
-   a length within that size, and the download stops if more arrives.
-4. The archive's SHA-512 as the feed names it (electron-updater checks it
-   after the download).
-5. An archive of the size the feed announces for it, holding exactly
-   `Zeke.app`, with no two entries that would land on the same file of a
-   case-insensitive disk, whose `Info.plist` names the announced version
-   and our bundle id, `so.zeke.desktop`, and whose main executable is built
-   for a chip the Mac can start (electron-updater picks the archive by its
-   name alone).
-6. At **Restart to update**, the feed must still announce that archive:
-   the same version, and the downloaded file with the same SHA-512 and
-   size. Then, as the last step before the hand-over, the app reads the
-   downloaded file through again: its SHA-512 must still be the announced
-   one and rule 5 must still hold, or the app deletes it and downloads it
-   again. An app attempts one install per run: after a failed one it
-   updates nothing more until it is opened again, and an update
-   Squirrel.Mac had already staged then installs as it quits.
-7. Only a version the server says was never withdrawn: after the feed
-   announces a version and before any download, and again at **Restart to
-   update** before the file is read through, the app asks for its
-   withdrawal marker and goes on only on a 404. A 200 counts as the feed
-   announcing nothing newer (an update in hand is deleted); any other
-   answer, or none, counts as a failed check (an update in hand stays,
-   uninstalled).
-8. Last, Squirrel.Mac, which installs the update, accepts the new app only
-   if its signature satisfies the running app's designated requirement:
-   signed by a Developer ID of the same team, with the same bundle id; and,
-   with `ElectronSquirrelPreventDowngrades` in its `Info.plist`, only if
-   the app it extracted is not a lower version than the running one.
+- **The fixed feed address** built into the signed app, over HTTPS to
+  `work.zeke.so`. Nothing at run time can change it.
+- **Rule 1:** only a version strictly newer than the one running, written
+  plain `X.Y.Z`. An app never installs an older version.
+- **Rule 2** (`isFeedRequest`, `archiveResponseLimit`): only the
+  announced version's update archives, by their catalogue names, under
+  the feed address. electron-updater's session cancels every request but
+  the feed's, an update archive's and a withdrawal marker's there, a
+  redirect's included. Every file must state its size, at most 1 GiB; the
+  archive's response must declare a length within that size, and the
+  download stops if more arrives.
+- **Rule 6** (`withdrawalOf`): only a version the server says was never
+  withdrawn. After the feed announces a version and before any download,
+  and again at **Restart to update** before the file is read through, the
+  app asks for its withdrawal marker and goes on only on a 404. A 200
+  counts as the feed announcing nothing newer (an update in hand is
+  deleted); any other answer, or none, counts as a failed check (an
+  update in hand stays, uninstalled).
+- **electron-updater's SHA-512 check:** after the download, the archive's
+  SHA-512 must be the one the feed names.
+- **Rule 3** (`isAnnouncedArchive`): an archive of the size the feed
+  announces for it, holding exactly `Zeke.app`, with no two entries that
+  would land on the same file of a case-insensitive disk, whose
+  `Info.plist` names the announced version and our bundle id,
+  `so.zeke.desktop`, and whose main executable is built for a chip the Mac
+  can start (electron-updater picks the archive by its name alone).
+- **Rule 4** (`isSameArchive`): at **Restart to update**, the feed must
+  still announce that archive: the same version, and the downloaded file
+  with the same SHA-512 and size.
+- **Rule 5** (`isArchiveToHandOver`): as the last step before the
+  hand-over, the app reads the downloaded file through again: its SHA-512
+  must still be the announced one and rule 3 must still hold, or the app
+  deletes it and downloads it again. An app attempts one install per run:
+  after a failed one it updates nothing more until it is opened again,
+  and an update Squirrel.Mac had already staged then installs as it
+  quits.
+- **Squirrel.Mac's own check**, last: Squirrel.Mac, which installs the
+  update, accepts the new app only if its signature satisfies the running
+  app's designated requirement: signed by a Developer ID of the same
+  team, with the same bundle id; and, with
+  `ElectronSquirrelPreventDowngrades` in its `Info.plist`, only if the
+  app it extracted is not a lower version than the running one.
 
 **Someone who can write to the bucket** (a leaked R2 upload token, or
 anyone who administers the Cloudflare account) can replace the feed,
 since every release replaces it with that same token. They cannot:
 
 - run their own code on people's Macs through an update: an unsigned app,
-  or one signed by another team, fails rule 8;
-- serve an older genuine Zeke as a new version: rule 5 reads the real
-  version inside the archive, and Squirrel.Mac's downgrade refusal (rule 8) reads it again in the app it extracted;
+  or one signed by another team, fails Squirrel.Mac's signature check;
+- serve an older genuine Zeke as a new version: rule 3 reads the real
+  version inside the archive, and Squirrel.Mac's downgrade refusal reads
+  it again in the app it extracted;
 - replace a published file: the bucket's lock refuses to overwrite or
   delete any `mac/Zeke-…` file, and each upload is written only if the
   name is free;
 - get a withdrawn version installed: the app refuses a version whose
-  withdrawal marker (rule 7), `https://work.zeke.so/download/mac/Zeke-<version>-withdrawn`,
+  withdrawal marker (rule 6), `https://work.zeke.so/download/mac/Zeke-<version>-withdrawn`,
   exists (`macReleaseFiles.withdrawnMarker` in
   `packages/shared/src/desktopDownloads.ts` explains it);
 - remove a marker: markers are under the same lock.
@@ -120,10 +130,11 @@ They can:
 - hide a release, or every update, by replacing or deleting the feed;
 - mark versions withdrawn, which only blocks them;
 - announce a genuine build whose release run stopped before replacing the
-  feed, to the Macs below it, until a later release marks it (each
-  release marks every such version it leaps over). That build passed
-  every signature and notarisation check of the release job, and
-  announcing it is what the job was about to do;
+  feed, to the Macs below it, only until a maintainer marks it (the
+  Withdraw release workflow's `mark`) or a later release leaps over it
+  (a release marks every such version between the live one and its
+  own). That build passed every signature and notarisation check of the
+  release job, and announcing it is what the job was about to do;
 - change what a **new** person downloads from the page, which offers the
   DMGs of the version the feed names: point it at a genuine older
   version, or add a DMG under a new name with a feed of their own. What
@@ -148,15 +159,17 @@ talks HTTPS to a fixed host and checks everything above.
 updater can defend: it can already replace `/Applications/Zeke.app`, read
 Zeke's local files and do anything else you can. Through an update it can
 do less. It could replace the downloaded archive, which waits in a cache
-folder you can write to. Rule 6 refuses a file whose bytes changed before
+folder you can write to. Rule 5 refuses a file whose bytes changed before
 its last read, but electron-updater opens the file again by its path a
 moment later, when Squirrel.Mac asks for it, and Squirrel.Mac checks no
-digest. A file swapped in that moment still has to pass rule 8, so it can
-only install another genuine Zeke signed by us, not lower than the running
-version (a withdrawn release, say), never other code.
+digest. A file swapped in that moment still has to pass Squirrel.Mac's
+check, so it can only install another genuine Zeke signed by us, not
+lower than the running version (a withdrawn release, say), never other
+code.
 
 **A stolen signing certificate** lets the thief sign apps as us, and an
-app they sign would pass rule 8. Revoke it (see the last section).
+app they sign would pass Squirrel.Mac's signature check. Revoke it (see
+the last section).
 
 **A compromised dependency in the release build** runs with the signing
 certificate and the API key in its environment during the packaging step.
@@ -429,18 +442,23 @@ secrets. Its steps, and what a failure in each means:
   `scripts/release-upload.sh` gives, reading each back from
   `https://work.zeke.so`. Before it replaces the feed, it writes a
   withdrawal marker for every version between the live one and this one
-  (the versions whose release stopped halfway, which never went live),
-  then saves the feed being replaced as that version's copy, the one a
-  withdrawal can put back; a live feed it cannot read stops the release
-  there. A failure before the feed is replaced leaves installed apps and
+  (the versions whose release stopped halfway, which never went live;
+  with no feed published it marks none, since a missing feed may be a
+  pause and every such version is below this one), then saves the feed
+  being replaced as that version's copy, the one a withdrawal can put
+  back; a live feed it cannot read stops the release there. A failure before the feed is replaced leaves installed apps and
   the page on the previous version.
 
 **When a version is spent.** Once any file of a version is in the bucket,
 its names can never be used again: the lock keeps the file, and the
 `check` job and the upload step refuse the version. Raise the version and
-tag again; that release marks the spent version withdrawn, so no
-installed app ever takes it. Before the upload step nothing is in the bucket: a failure that was only passing
-(Apple slow, a network error) can be retried with **Re-run failed jobs**
+tag again; while a feed is live, that release marks the spent version
+withdrawn, so no installed app ever takes it. If you stopped a release on
+purpose after its files were uploaded (you found a defect, say), do not
+wait for the next release: mark that version so no app can ever be
+offered it (**Withdraw release** with **action** `mark`, see "Pull a bad
+release back"). Before the upload step nothing is in the bucket: a
+failure that was only passing (Apple slow, a network error) can be retried with **Re-run failed jobs**
 on the same run; a failure that needs a code change needs a new commit,
 so a new version.
 
@@ -489,9 +507,9 @@ installed. Check it with the second.
 ## Pull a bad release back
 
 **Actions** > **Withdraw release** > **Run workflow**, from the branch
-`main`, **version**: the earlier published version to offer again, such
-as `1.1.0`. You can go back only to a version that was live and was
-never marked withdrawn. Only a version that a later release replaced has
+`main`, **action**: `go-back`, **version**: the earlier published
+version to offer again, such as `1.1.0`. You can go back only to a
+version that was live and was never marked withdrawn. Only a version that a later release replaced has
 a copy of its feed: that release saved the feed it replaced. The workflow
 checks that `https://work.zeke.so` serves that version's update zips as
 its copy describes them, writes a permanent withdrawal marker
@@ -523,6 +541,16 @@ What it does, and does not do:
   feed leaves the version still offered marked as withdrawn: installed
   apps already refuse it, and no withdrawal can go back to it. Run the
   workflow again to finish the withdrawal.
+
+**Mark one version.** When you stopped a release on purpose after its
+files were uploaded: mark that version so no app can ever be offered it.
+Run the same workflow with **action**: `mark` and **version**: the
+stopped release's version. It writes that version's permanent withdrawal
+marker, checks that the server serves it, and leaves the feed alone. It
+refuses the version the feed names now (go back from it with `go-back`
+instead) and a version the bucket holds no file of; a version marked
+already is left as it is, and the run succeeds. A marked version is spent
+like any other: the next release must be higher.
 
 Then **fix forward**: fix the problem in a pull request with a version
 **higher than the withdrawn one**, not merely higher than the version

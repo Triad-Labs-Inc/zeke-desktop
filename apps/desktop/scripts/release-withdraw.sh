@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Withdraws the newest release by putting an earlier version's copy of the
-# feed (`Zeke-<version>-mac.yml`, which exists only for a version a later
-# release replaced: the header of release-upload.sh) back as the feed every
-# installed app reads. You can go back only to a version that was live and
-# has no withdrawal marker (what one is: `macReleaseFiles.withdrawnMarker`
-# in packages/shared/src/desktopDownloads.ts). In this order, it:
+# Withdraws a version, in one of two ways (what a withdrawal marker is:
+# `macReleaseFiles.withdrawnMarker` in packages/shared/src/desktopDownloads.ts).
+#
+# `go-back <version>` withdraws the newest release by putting an earlier
+# version's copy of the feed (`Zeke-<version>-mac.yml`, which exists only
+# for a version a later release replaced: the header of release-upload.sh)
+# back as the feed every installed app reads. You can go back only to a
+# version that was live and has no withdrawal marker. In this order, it:
 #
 # 1. lists the bucket's keys of every version's files, markers included;
 # 2. refuses unless the copy is exactly that version's feed, the version is
@@ -20,31 +22,62 @@
 # A run that stops after step 3 leaves the version still live marked as
 # withdrawn while the feed still offers it: installed apps already refuse
 # it, and a withdrawal never goes back to it. Run the withdrawal again to
-# finish it. The Withdraw release workflow runs it:
+# finish it.
 #
-#   apps/desktop/scripts/release-withdraw.sh <version to go back to>
+# `mark <version>` writes the marker of one version and never touches the
+# feed: for a release stopped on purpose after its files were uploaded,
+# which no release marks until a later one leaps over it. It lists the
+# bucket's keys, reads the public feed, refuses a version the bucket holds
+# no file of and the version the feed names now (go back from that one
+# instead), writes the marker only if absent, and checks that the public
+# address serves it. A version marked already is left as it is.
+#
+# The Withdraw release workflow runs it:
+#
+#   apps/desktop/scripts/release-withdraw.sh go-back|mark <version>
 #
 # The environment is release-r2.sh's.
 set -euo pipefail
 
-version="${1:?Usage: release-withdraw.sh <version to go back to>}"
+usage="Usage: release-withdraw.sh go-back|mark <version>"
+action="${1:?$usage}"
+version="${2:?$usage}"
 scripts="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=release-r2.sh
 . "$scripts/release-r2.sh"
 
 work="$(mktemp -d)"
 listing="$work/versioned-keys.json"
-copy="$work/copy.yml"
-current="$work/current.yml"
 marker="$work/marker.txt"
 
 list_keys "$(node "$scripts/release-feed.ts" versioned-prefix)" "$listing"
-sources="$(node "$scripts/release-feed.ts" withdrawal-sources "$version")"
-IFS=$'\t' read -r copy_key feed_url <<<"$sources"
-get_object "$copy_key" "$copy"
-curl --fail --silent --show-error --max-time 30 --output "$current" "$feed_url"
-markers="$(node "$scripts/release-feed.ts" withdrawal "$version" "$copy" "$current" "$listing" "$marker")"
-feed_upload="$(node "$scripts/release-feed.ts" feed-upload "$version" "$copy")"
-write_markers "$markers"
-replace_feed "$feed_upload"
-echo "The feed offers version $version again."
+case "$action" in
+  go-back)
+    copy="$work/copy.yml"
+    current="$work/current.yml"
+    sources="$(node "$scripts/release-feed.ts" withdrawal-sources "$version")"
+    IFS=$'\t' read -r copy_key feed_url <<<"$sources"
+    get_object "$copy_key" "$copy"
+    curl --fail --silent --show-error --max-time 30 --output "$current" "$feed_url"
+    markers="$(node "$scripts/release-feed.ts" withdrawal "$version" "$copy" "$current" "$listing" "$marker")"
+    feed_upload="$(node "$scripts/release-feed.ts" feed-upload "$version" "$copy")"
+    write_markers "$markers"
+    replace_feed "$feed_upload"
+    echo "The feed offers version $version again."
+    ;;
+  mark)
+    # live-feed prints the file it wrote only when a feed is published.
+    live="$(node "$scripts/release-feed.ts" live-feed "$work/live.yml")"
+    if [ -n "$live" ]; then
+      markers="$(node "$scripts/release-feed.ts" mark "$version" "$listing" "$marker" "$live")"
+    else
+      markers="$(node "$scripts/release-feed.ts" mark "$version" "$listing" "$marker")"
+    fi
+    write_markers "$markers"
+    echo "Version $version is marked withdrawn: no installed app takes it."
+    ;;
+  *)
+    echo "::error::Unknown action '$action'. $usage"
+    exit 2
+    ;;
+esac

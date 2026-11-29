@@ -124,11 +124,11 @@ save_outgoing_feed() {
 
 # Writes withdrawal markers (what one is: `macReleaseFiles.withdrawnMarker`
 # in packages/shared/src/desktopDownloads.ts), each only if absent, from
-# the lines `release-feed.ts withdrawal` or `leapt-over-markers` printed;
-# then asks the public address for each, as installed apps do. A marker
-# that could not be written must already be served (a run that stopped
-# after writing it), whatever its bytes, or this stops before the feed
-# changes.
+# the lines `release-feed.ts withdrawal`, `leapt-over-markers` or `mark`
+# printed; then asks the public address for each, as installed apps do. A
+# marker that could not be written must already be served (a run that
+# stopped after writing it), whatever its bytes, or this stops before the
+# feed changes.
 write_markers() {
   local uploads="$1"
   local key file content_type public_url
@@ -141,7 +141,7 @@ write_markers() {
   while IFS=$'\t' read -r key file content_type public_url <&3; do
     [ -n "$key" ] || continue
     if ! curl --fail --silent --show-error --head --max-time 30 --output /dev/null "$public_url"; then
-      echo "::error::$public_url does not serve the marker $key, so the feed is not replaced."
+      echo "::error::$public_url does not serve the marker $key, so the run stops here, before any change to the feed."
       exit 1
     fi
     echo "ok: $public_url is served"

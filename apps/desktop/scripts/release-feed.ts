@@ -47,6 +47,17 @@
  *     archive the copy names with the SHA-512 and size it states. Then
  *     writes a marker's text to the marker file and prints the markers to
  *     write, each only if absent, before the feed is replaced.
+ *   node release-feed.ts live-feed <out file>
+ *     Writes the exact bytes of the feed the public address serves now to
+ *     the out file and prints its name, or prints nothing when no feed is
+ *     published.
+ *   node release-feed.ts mark <version> <key listing> <marker file> [<live feed>]
+ *     Refuses unless the bucket holds a file of that version and it is not
+ *     the version the live feed names (`markerOfOneVersion`). Prints
+ *     nothing when the version is marked already; otherwise writes a
+ *     marker's text to the marker file and prints that version's marker,
+ *     to be written only if absent. The live feed is the file `live-feed`
+ *     wrote, left out when it printed nothing.
  *
  * What a marker is: `macReleaseFiles.withdrawnMarker` in
  * `@zeke/shared/desktopDownloads`.
@@ -56,7 +67,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { Option, Schema } from "effect";
-import { checkFeedFilesServed, checkHigherThanPublic } from "./release-public.ts";
+import { checkFeedFilesServed, checkHigherThanPublic, publishedFeed } from "./release-public.ts";
 import {
   appBundleName,
   binaryUploads,
@@ -70,6 +81,7 @@ import {
   feedUpload,
   type FileDigest,
   leaptOverMarkers,
+  markerOfOneVersion,
   outgoingFeedCopyUpload,
   publicFeedUrl,
   publishedFeedOf,
@@ -239,6 +251,38 @@ const commands: Record<string, Command> = {
       console.error(`ok: version ${version}'s copy of the feed can be put back`);
       writeMarkerFile(markerFile);
       console.log(uploadLines(withdrawalMarkers(version, current, bucket, markerFile)));
+    },
+  },
+  "live-feed": {
+    parameters: ["out file"],
+    run: async ([outFile = ""]) => {
+      const live = await publishedFeed();
+      if (live === undefined) {
+        console.error("ok: no feed is published");
+        return;
+      }
+      writeFileSync(outFile, live.bytes);
+      console.error(`ok: the public feed names version ${live.feed.version}`);
+      console.log(outFile);
+    },
+  },
+  mark: {
+    parameters: ["version", "key listing", "marker file"],
+    optional: "live feed",
+    run: ([version = "", listingFile = "", markerFile = "", liveFeedFile]) => {
+      const live = liveFeedFile === undefined ? undefined : readFeedFile(liveFeedFile);
+      const uploads = markerOfOneVersion(
+        version,
+        live,
+        readBucketVersions(listingFile),
+        markerFile,
+      );
+      if (uploads.length === 0) {
+        console.error(`ok: version ${version} is marked withdrawn already`);
+        return;
+      }
+      writeMarkerFile(markerFile);
+      console.log(uploadLines(uploads));
     },
   },
 };

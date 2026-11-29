@@ -3,15 +3,14 @@ import plist from "plist";
 import { describe, expect, it } from "vitest";
 import { appId } from "../src/main/appIdentity.ts";
 import {
+  archiveResponseLimit,
   executableEntry,
   hasAnnouncedSize,
   holdsOnlyTheApp,
   isAcceptable,
   isAnnouncedApp,
   isAnnouncedArchive,
-  isArchiveResponseWithinSize,
   isArchiveToHandOver,
-  isFeedFile,
   isFeedRequest,
   isNewerVersion,
   isSameArchive,
@@ -58,58 +57,11 @@ describe("isNewerVersion", () => {
   });
 });
 
-describe("isFeedFile", () => {
-  it("accepts a plain file name in the feed's folder, written either way", () => {
-    expect(isFeedFile("Zeke-0.2.0-arm64-mac.zip", macUpdateFeedUrl)).toBe(true);
-    expect(isFeedFile(`${macUpdateFeedUrl}/Zeke-0.2.0-x64-mac.zip`, macUpdateFeedUrl)).toBe(true);
-    // `.` resolves before the comparison.
-    expect(isFeedFile("./Zeke-0.2.0-x64-mac.zip", macUpdateFeedUrl)).toBe(true);
-  });
-
-  it("refuses another host, scheme or folder", () => {
-    const accepted = [
-      "https://evil.example/download/mac/Zeke-0.2.0-arm64-mac.zip",
-      "http://work.zeke.so/download/mac/Zeke-0.2.0-arm64-mac.zip",
-      "//evil.example/Zeke.zip",
-      "https://work.zeke.so.evil.example/download/mac/Zeke.zip",
-      "https://user@work.zeke.so/download/mac/Zeke.zip",
-      "https://work.zeke.so:8443/download/mac/Zeke.zip",
-      "https://work.zeke.so/download/macintosh/Zeke.zip",
-      "/download/Zeke.zip",
-      "/Zeke.zip",
-      "file:///Applications/Zeke.zip",
-      "javascript:alert(1)",
-    ].filter((url) => isFeedFile(url, macUpdateFeedUrl));
-    expect(accepted).toEqual([]);
-  });
-
-  it("refuses climbing out, escapes, sub-folders, queries and fragments", () => {
-    const accepted = [
-      "../Zeke.zip",
-      "../../Zeke.zip",
-      "%2e%2e/Zeke.zip",
-      "sub/../../Zeke.zip",
-      "..%2FZeke.zip",
-      "Zeke%2F..%2F..%2Fx.zip",
-      "Zeke%20App.zip",
-      "older/Zeke.zip",
-      "Zeke.zip?download=1",
-      "Zeke.zip#part",
-      "",
-      ".",
-    ].filter((url) => isFeedFile(url, macUpdateFeedUrl));
-    expect(accepted).toEqual([]);
-  });
-});
-
 describe("isFeedRequest", () => {
-  it("lets electron-updater fetch the feed and the files beside it", () => {
-    expect(
-      isFeedRequest(`${macUpdateFeedUrl}/latest-mac.yml?noCache=1jf0s2`, macUpdateFeedUrl),
-    ).toBe(true);
-    expect(isFeedRequest(`${macUpdateFeedUrl}/Zeke-0.2.0-arm64-mac.zip`, macUpdateFeedUrl)).toBe(
-      true,
-    );
+  it("lets electron-updater fetch the feed, an update archive and a withdrawal marker", () => {
+    expect(isFeedRequest(`${macUpdateFeedUrl}/latest-mac.yml?noCache=1jf0s2`)).toBe(true);
+    expect(isFeedRequest(`${macUpdateFeedUrl}/Zeke-0.2.0-arm64-mac.zip`)).toBe(true);
+    expect(isFeedRequest(`${macUpdateFeedUrl}/Zeke-0.2.0-withdrawn`)).toBe(true);
   });
 
   // A redirect is a new request, and meets the same refusal.
@@ -119,13 +71,19 @@ describe("isFeedRequest", () => {
       "http://work.zeke.so/download/mac/Zeke-0.2.0-arm64-mac.zip",
       "https://work.zeke.so/download/Zeke-0.2.0-arm64-mac.zip",
       "https://work.zeke.so/download/mac/older/Zeke.zip",
+      "https://work.zeke.so/download/mac/older/Zeke-0.2.0-arm64-mac.zip",
       "https://work.zeke.so/download/mac/",
+      "https://work.zeke.so/download/mac/Zeke-0.2.0-arm64.dmg",
+      "https://work.zeke.so/download/mac/Zeke-0.2.0-mac.yml",
+      "https://work.zeke.so/download/mac/Zeke-0.2.0%2Darm64-mac.zip",
+      "https://work.zeke.so/download/mac/zeke-0.2.0-arm64-mac.zip",
+      "https://work.zeke.so/download/mac/Zeke-0.2.0-arm64-mac.zip#part",
       "https://work.zeke.so/api/me",
       "http://127.0.0.1:52000/update.zip",
       "file:///Applications/Zeke.app",
       "Zeke-0.2.0-arm64-mac.zip",
       "",
-    ].filter((url) => isFeedRequest(url, macUpdateFeedUrl));
+    ].filter((url) => isFeedRequest(url));
     expect(allowed).toEqual([]);
   });
 });
@@ -179,12 +137,12 @@ describe("hasAnnouncedSize", () => {
     expect(hasAnnouncedSize(newerRelease, "Zeke-0.3.0-arm64-mac.zip", 116_681_288)).toBe(false);
   });
 
-  it("finds the file however the feed writes its address", () => {
+  it("finds the file only by the very name the feed gives it", () => {
     const announcement = {
       version: "0.2.0",
-      files: [{ url: `${macUpdateFeedUrl}/Zeke-0.2.0-arm64-mac.zip`, sha512: "x", size: 5 }],
+      files: [{ url: "./Zeke-0.2.0-arm64-mac.zip", sha512: "x", size: 5 }],
     };
-    expect(hasAnnouncedSize(announcement, "Zeke-0.2.0-arm64-mac.zip", 5)).toBe(true);
+    expect(hasAnnouncedSize(announcement, "Zeke-0.2.0-arm64-mac.zip", 5)).toBe(false);
   });
 
   it("refuses a file named without a size, or named twice", () => {
@@ -201,16 +159,20 @@ describe("hasAnnouncedSize", () => {
 /** Response headers declaring `length`. */
 const withLength = (length: string) => ({ "Content-Length": [length] });
 
-describe("isArchiveResponseWithinSize", () => {
+describe("archiveResponseLimit", () => {
   const archiveUrl = `${macUpdateFeedUrl}/Zeke-0.2.0-arm64-mac.zip`;
 
-  it("receives an archive declaring a length within its announced size", () => {
-    expect(isArchiveResponseWithinSize(newerRelease, archiveUrl, withLength("116681288"))).toBe(
-      true,
-    );
+  it("receives an archive declaring a length within its announced size, up to that size", () => {
+    for (const headers of [withLength("116681288"), { "content-length": ["1000"] }]) {
+      expect(archiveResponseLimit(newerRelease, archiveUrl, headers)).toBe(archiveSize);
+    }
     expect(
-      isArchiveResponseWithinSize(newerRelease, archiveUrl, { "content-length": ["1000"] }),
-    ).toBe(true);
+      archiveResponseLimit(
+        newerRelease,
+        `${macUpdateFeedUrl}/Zeke-0.2.0-x64-mac.zip`,
+        withLength("1000"),
+      ),
+    ).toBe(124_027_174);
   });
 
   it("refuses an archive with no length, a longer one, or one that is not a byte count", () => {
@@ -224,24 +186,41 @@ describe("isArchiveResponseWithinSize", () => {
       { "Content-Length": ["1000", "1000"] },
       { "Content-Length": ["1000"], "content-length": ["1000"] },
     ]) {
-      expect(isArchiveResponseWithinSize(newerRelease, archiveUrl, headers)).toBe(false);
+      expect(archiveResponseLimit(newerRelease, archiveUrl, headers)).toBeUndefined();
     }
   });
 
   it("refuses an archive the announcement names twice, or without a size", () => {
     const twice = { ...newerRelease, files: [...newerRelease.files, newerRelease.files[0]!] };
-    expect(isArchiveResponseWithinSize(twice, archiveUrl, withLength("1000"))).toBe(false);
+    expect(archiveResponseLimit(twice, archiveUrl, withLength("1000"))).toBeUndefined();
     const noSize = {
       ...newerRelease,
       files: newerRelease.files.map((file) => ({ ...file, size: undefined })),
     };
-    expect(isArchiveResponseWithinSize(noSize, archiveUrl, withLength("1000"))).toBe(false);
+    expect(archiveResponseLimit(noSize, archiveUrl, withLength("1000"))).toBeUndefined();
   });
 
-  it("receives any response for a file the announcement does not name, the feed's", () => {
-    expect(
-      isArchiveResponseWithinSize(newerRelease, `${macUpdateFeedUrl}/latest-mac.yml?noCache=1`, {}),
-    ).toBe(true);
+  // Nothing else of the session runs during a download, so anything else is a stray.
+  it("refuses every response for a file the announcement does not name", () => {
+    for (const url of [
+      `${macUpdateFeedUrl}/latest-mac.yml?noCache=1`,
+      `${macUpdateFeedUrl}/Zeke-0.2.0-withdrawn`,
+      `${macUpdateFeedUrl}/Zeke-0.3.0-arm64-mac.zip`,
+      `${macUpdateFeedUrl}/zeke-0.2.0-arm64-mac.zip`,
+      "https://evil.example/download/mac/Zeke-0.2.0-arm64-mac.zip",
+      "not a url",
+    ]) {
+      expect(archiveResponseLimit(newerRelease, url, withLength("1000"))).toBeUndefined();
+    }
+  });
+
+  // electron-updater would fetch the name trimmed, and nothing would match it.
+  it("refuses the response for a file whose announced name the address normalised", () => {
+    const untrimmed = {
+      ...newerRelease,
+      files: [{ url: "Zeke-0.2.0-arm64-mac.zip ", sha512: "x", size: archiveSize }],
+    };
+    expect(archiveResponseLimit(untrimmed, archiveUrl, withLength("5000000000"))).toBeUndefined();
   });
 });
 
@@ -341,13 +320,13 @@ const withX64Size = (size: number | undefined) => ({
 describe("isAcceptable", () => {
   const announcement = newerRelease;
 
-  it("accepts a newer version whose every file is in the feed's folder", () => {
-    expect(isAcceptable(announcement, "0.1.0", macUpdateFeedUrl)).toBe(true);
+  it("accepts a newer version whose every file is one of its update archives", () => {
+    expect(isAcceptable(announcement, "0.1.0")).toBe(true);
   });
 
   it("refuses an older or equal version, a foreign file, or no file", () => {
-    expect(isAcceptable(announcement, "0.2.0", macUpdateFeedUrl)).toBe(false);
-    expect(isAcceptable(announcement, "0.3.0", macUpdateFeedUrl)).toBe(false);
+    expect(isAcceptable(announcement, "0.2.0")).toBe(false);
+    expect(isAcceptable(announcement, "0.3.0")).toBe(false);
     expect(
       isAcceptable(
         {
@@ -358,16 +337,56 @@ describe("isAcceptable", () => {
           ],
         },
         "0.1.0",
-        macUpdateFeedUrl,
       ),
     ).toBe(false);
-    expect(isAcceptable({ ...announcement, files: [] }, "0.1.0", macUpdateFeedUrl)).toBe(false);
+    expect(isAcceptable({ ...announcement, files: [] }, "0.1.0")).toBe(false);
   });
 
   it("refuses a file without a size, or larger than any archive the app takes", () => {
-    expect(isAcceptable(withX64Size(maxArchiveSize), "0.1.0", macUpdateFeedUrl)).toBe(true);
-    expect(isAcceptable(withX64Size(maxArchiveSize + 1), "0.1.0", macUpdateFeedUrl)).toBe(false);
-    expect(isAcceptable(withX64Size(undefined), "0.1.0", macUpdateFeedUrl)).toBe(false);
+    expect(isAcceptable(withX64Size(maxArchiveSize), "0.1.0")).toBe(true);
+    expect(isAcceptable(withX64Size(maxArchiveSize + 1), "0.1.0")).toBe(false);
+    expect(isAcceptable(withX64Size(undefined), "0.1.0")).toBe(false);
+  });
+
+  // electron-updater fetches a name as a URL resolves it, so a name in any
+  // other form would download under a name no size rule matches.
+  it("refuses a file named in any form but the catalogue's name of its archive", () => {
+    const accepted = [
+      "Zeke-0.2.0-arm64-mac.zip ",
+      " Zeke-0.2.0-arm64-mac.zip",
+      "Zeke-0.2.0-arm64-mac.zip\t",
+      "Zeke-0.2.0-arm64-mac.zip\n",
+      "./Zeke-0.2.0-arm64-mac.zip",
+      "../mac/Zeke-0.2.0-arm64-mac.zip",
+      `${macUpdateFeedUrl}/Zeke-0.2.0-arm64-mac.zip`,
+      "Zeke-0.2.0-arm64%2Dmac.zip",
+      "Zeke%2D0.2.0-arm64-mac.zip",
+      "Zeke-0.2.0-arm64-mac.zip%20",
+      "zeke-0.2.0-arm64-mac.zip",
+      "Zeke-0.2.0-ARM64-mac.zip",
+      "Zeke-0.2.0-arm64-mac.ZIP",
+      "Zeke-0.2.0-arm64-mac.zip?download=1",
+      "Zeke-0.2.0-arm64-mac.zip#part",
+      // Another version's archive, another kind of file, or no catalogue name at all.
+      "Zeke-0.3.0-arm64-mac.zip",
+      "Zeke-0.2.0-arm64.dmg",
+      "Zeke-0.2.0-mac.yml",
+      "Zeke-0.2.0-withdrawn",
+      "latest-mac.yml",
+      "Zeke-App.zip",
+      "",
+    ].filter((name) =>
+      isAcceptable(
+        {
+          ...announcement,
+          files: announcement.files.map((file) =>
+            file.url.includes("arm64") ? { ...file, url: name } : file,
+          ),
+        },
+        "0.1.0",
+      ),
+    );
+    expect(accepted).toEqual([]);
   });
 });
 

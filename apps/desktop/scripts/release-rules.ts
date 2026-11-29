@@ -485,9 +485,19 @@ export const withdrawalMarkers = (
  * below `version`. Such a version's files were uploaded by a release run
  * that stopped before replacing the feed, so it never went live: the feed
  * moves forward only to a release, and back only by a withdrawal, which
- * marks every version above the one it goes back to. With no feed, no
- * version is live. Without its marker, someone who can write the feed
- * could announce it to every Mac still on an older version.
+ * marks every version above the one it goes back to. Without its marker,
+ * someone who can write the feed could announce it to every Mac still on
+ * an older version.
+ *
+ * With no feed published, it marks nothing. A missing feed need not mean
+ * a first release: an operator may have removed the feed to pause
+ * updates, and marking every held version then would leave no version a
+ * withdrawal could go back to. Nothing is lost by leaving them: the
+ * release is higher than every version the bucket holds
+ * ({@link checkHigherThanBucket}), and an app takes only a version higher
+ * than its own, so no app that runs this release or a later one can ever
+ * be offered them. A version whose release a maintainer stopped on
+ * purpose is marked at once instead ({@link markerOfOneVersion}).
  */
 export const leaptOverMarkers = (
   version: string,
@@ -495,13 +505,44 @@ export const leaptOverMarkers = (
   bucket: BucketVersions,
   markerFile: string,
 ): ReadonlyArray<Upload> =>
-  markerUploads(
-    bucket.held,
-    (candidate) =>
-      (live === undefined || semver.gt(candidate, live.version)) && semver.lt(candidate, version),
-    bucket,
-    markerFile,
-  );
+  live === undefined
+    ? []
+    : markerUploads(
+        bucket.held,
+        (candidate) => semver.gt(candidate, live.version) && semver.lt(candidate, version),
+        bucket,
+        markerFile,
+      );
+
+/**
+ * The marker that withdraws version `version` on its own, without
+ * touching the feed: for a release a maintainer stopped on purpose after
+ * its files were uploaded, which would otherwise wait unmarked until a
+ * later release leaps over it ({@link leaptOverMarkers}). Refuses a
+ * version the bucket holds no file of, and the version `live` names
+ * (`undefined` when no feed is published): installed apps are offered
+ * that one now, and only a withdrawal, which marks it and puts an earlier
+ * feed back, may take it away. Empty when the version is marked already.
+ */
+export const markerOfOneVersion = (
+  version: string,
+  live: UpdateFeed | undefined,
+  bucket: BucketVersions,
+  markerFile: string,
+): ReadonlyArray<Upload> => {
+  checkReleaseVersion(version, "The version to mark");
+  if (!bucket.held.has(version)) {
+    throw new ReleaseRefused(
+      `The releases bucket holds no file of version ${version}, so there is nothing to mark.`,
+    );
+  }
+  if (live?.version === version) {
+    throw new ReleaseRefused(
+      `Version ${version} is the version the public feed names now. Go back from it with the go-back action instead, which marks it and offers an earlier version again.`,
+    );
+  }
+  return markerUploads([version], () => true, bucket, markerFile);
+};
 
 /**
  * Refuses unless `served`, what `url` served, is the file `listed` names:

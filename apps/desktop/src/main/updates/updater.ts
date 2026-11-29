@@ -52,7 +52,7 @@ export class Updater extends Context.Service<
     /**
      * Downloads the version `check` just found, `announcement`. It fails
      * when the archive's response does not declare a length within the size
-     * announced for it, or sends more than it declared. Interrupting it
+     * announced for it, or sends more than that size. Interrupting it
      * stops the transfer, deletes an archive that finished meanwhile, and
      * returns once electron-updater has let go of it.
      */
@@ -61,8 +61,11 @@ export class Updater extends Context.Service<
     readArchive(file: string): Effect.Effect<ArchiveContents, UpdaterFailed>;
     /** Reads a downloaded archive through, a part at a time, and measures it. */
     measureArchive(file: string): Effect.Effect<ArchiveDigest, UpdaterFailed>;
-    /** Deletes a downloaded archive that was refused or let go of. */
-    discard(file: string): Effect.Effect<void>;
+    /**
+     * Deletes a downloaded archive that was refused or let go of. It never
+     * fails: it answers whether the file is gone.
+     */
+    discard(file: string): Effect.Effect<boolean>;
     /**
      * Hands the archive downloaded last to Squirrel.Mac and quits to install
      * it. It never succeeds: on success the app quits; it fails when
