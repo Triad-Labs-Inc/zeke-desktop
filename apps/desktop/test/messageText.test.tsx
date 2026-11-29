@@ -3,12 +3,12 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MessageText } from "../src/renderer/components/message-text.tsx";
-import { parseMessage } from "../src/renderer/lib/messageMarkdown.ts";
+import { parseMessage } from "@zeke/shared/messageMarkdown";
 
 // The real parser, watched, so a test can count how often a message renders:
 // the component parses its text once each time it renders.
-vi.mock("../src/renderer/lib/messageMarkdown.ts", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../src/renderer/lib/messageMarkdown.ts")>();
+vi.mock("@zeke/shared/messageMarkdown", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@zeke/shared/messageMarkdown")>();
   return { ...original, parseMessage: vi.fn<typeof original.parseMessage>(original.parseMessage) };
 });
 

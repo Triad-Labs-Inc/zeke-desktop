@@ -7,6 +7,13 @@ import { MessageSquareIcon } from "lucide-react";
 import { memo, type ReactNode, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
 import { type DayStyle, formatTime, layoutMessages } from "../lib/messageGroups.ts";
+import { useMentionPeople } from "../lib/mentionPeople.ts";
+import {
+  mentionNamesOf,
+  mentionsKeyOf,
+  plainExcerpt,
+  unsentMentionNames,
+} from "../lib/mentions.ts";
 import { threadExcerpt, threadLineWords, withExcerpt } from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import { cn } from "../lib/utils.ts";
@@ -106,6 +113,8 @@ export function MessageRows({
       <MessageRow
         key={message.id}
         text={message.text}
+        mentionsKey={mentionsKeyOf(message.mentions)}
+        readerId={viewerId}
         authorId={message.author?.userId ?? null}
         authorName={message.author?.name ?? null}
         sentAt={message.sentAt}
@@ -324,6 +333,8 @@ function DayHeading({ label }: { label: string }) {
  */
 const MessageRow = memo(function MessageRow({
   text,
+  mentionsKey,
+  readerId,
   authorId,
   authorName,
   sentAt,
@@ -342,6 +353,10 @@ const MessageRow = memo(function MessageRow({
   threadIsOpen,
 }: RowThread & {
   text: string;
+  /** What the message mentions, as `mentionsKeyOf` writes it; `null` for none. */
+  mentionsKey: string | null;
+  /** The person looking: their mention is highlighted. */
+  readerId: string;
   /** `null`, as the name, for an account that no longer exists. */
   authorId: string | null;
   /** `null` for an account that no longer exists. */
@@ -358,6 +373,7 @@ const MessageRow = memo(function MessageRow({
 }) {
   const time = formatTime(sentAt);
   const name = authorName ?? "Deleted account";
+  const mentions = useMemo(() => mentionNamesOf(mentionsKey, readerId), [mentionsKey, readerId]);
   // Written out whole, so Tailwind finds each class in the source.
   const estimatedHeight = startsNew
     ? dayLabel !== null
@@ -432,7 +448,7 @@ const MessageRow = memo(function MessageRow({
               onOpenThread={onOpenThread}
             />
           ) : null}
-          <MessageText text={text} onOpenLink={onOpenLink} />
+          <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} />
           {openThreadId === null ? null : (
             <ThreadLine
               parentMessageId={openThreadId}
@@ -543,7 +559,8 @@ function ReplyMark({
   excerpt: string;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
-  const words = withExcerpt("replied to a thread", excerpt);
+  const { people } = useMentionPeople();
+  const words = withExcerpt("replied to a thread", plainExcerpt(excerpt, people));
   return (
     <Button
       variant="link"
@@ -668,6 +685,11 @@ const UnsentRow = memo(function UnsentRow({
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
   const label = unsentStatusLabels[status];
+  const { people, inChannel } = useMentionPeople();
+  const mentions = useMemo(
+    () => unsentMentionNames(people, inChannel, authorId),
+    [people, inChannel, authorId],
+  );
   const textId = useId();
   const reasonId = useId();
   return (
@@ -695,7 +717,7 @@ const UnsentRow = memo(function UnsentRow({
             />
           )}
           <div id={textId} className={textLook[status]}>
-            <MessageText text={text} onOpenLink={onOpenLink} />
+            <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} />
           </div>
           {status === "not-sent" ? (
             <div className="flex flex-wrap items-center gap-2 pt-0.5">

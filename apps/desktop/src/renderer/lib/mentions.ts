@@ -1,0 +1,314 @@
+import { mentionClaimsOf, plainMentionText } from "@zeke/shared/mentionClaims";
+import {
+  channelToken,
+  hereToken,
+  type MentionToken,
+  maxMentionedPeople,
+  personToken,
+} from "@zeke/shared/mentionTokens";
+import { countedMentions } from "@zeke/shared/messageMarkdown";
+
+/**
+ * Mentions in the window, as pure functions: how a mention token of a
+ * message's text shows (`message-text.tsx`), how the text box turns the
+ * names the person picked into tokens when it sends, and who the picker
+ * offers. The tokens themselves are `mentionTokens.ts` in `@zeke/shared`.
+ */
+
+/** A person as the window can name them. */
+export interface NamedPerson {
+  readonly userId: string;
+  readonly name: string;
+}
+
+/**
+ * What the mentions of one text show by: the people's names by user id,
+ * whether `<!channel>` and `<!here>` are mentions there, and who is looking
+ * (their mention is highlighted).
+ */
+export interface MentionNames {
+  readonly names: ReadonlyMap<string, string>;
+  readonly channel: boolean;
+  readonly here: boolean;
+  readonly readerId: string;
+}
+
+/** No mention at all: every token shows as an unknown person or plain words. */
+export const noMentionNames = (readerId: string): MentionNames => ({
+  names: new Map(),
+  channel: false,
+  here: false,
+  readerId,
+});
+
+/** What one token shows: its words, whether it is a mention, and whether it is highlighted. */
+export interface MentionLook {
+  readonly text: string;
+  readonly isMention: boolean;
+  readonly highlighted: boolean;
+}
+
+/**
+ * How `token` shows by `names`. A person shows `@` and their current name,
+ * highlighted when it is the person looking; one `names` does not know (an
+ * account deleted since, or an id that was never a member) shows as a
+ * neutral `@unknown` mention. `<!channel>` and `<!here>` show as
+ * highlighted mentions where they count, and as their plain words where
+ * they do not (a conversation).
+ */
+export const mentionLook = (token: MentionToken, names: MentionNames): MentionLook => {
+  if (token.kind === "person") {
+    const name = names.names.get(token.userId);
+    return name === undefined
+      ? { text: "@unknown", isMention: true, highlighted: false }
+      : { text: `@${name}`, isMention: true, highlighted: token.userId === names.readerId };
+  }
+  const counts = token.kind === "channel" ? names.channel : names.here;
+  return {
+    text: token.kind === "channel" ? "@channel" : "@here",
+    isMention: counts,
+    highlighted: counts,
+  };
+};
+
+/** What a saved message mentions, as the main process sends it. */
+interface MessageMentions {
+  readonly people: ReadonlyArray<NamedPerson>;
+  readonly channel: boolean;
+  readonly here: boolean;
+}
+
+/**
+ * A message's mentions as one plain string, so a memoised row can take it
+ * as a prop and compare it by value (`MessageRow` in `message-rows.tsx`);
+ * `null` for none. It is the JSON of a list of strings: whether
+ * `<!channel>` and `<!here>` counted ("1" or "0"), then each person's id
+ * and name. {@link mentionNamesOf} reads it back.
+ */
+export const mentionsKeyOf = (mentions: MessageMentions | null): string | null =>
+  mentions === null
+    ? null
+    : JSON.stringify([
+        mentions.channel ? "1" : "0",
+        mentions.here ? "1" : "0",
+        ...mentions.people.flatMap((person) => [person.userId, person.name]),
+      ]);
+
+/** {@link mentionsKeyOf}'s list of strings read back; empty when it does not read. */
+const partsOf = (key: string): ReadonlyArray<string> => {
+  const value: unknown = JSON.parse(key);
+  return Array.isArray(value) && value.every((part): part is string => typeof part === "string")
+    ? value
+    : [];
+};
+
+/** The names a saved message shows its mentions by, from {@link mentionsKeyOf}'s string. */
+export const mentionNamesOf = (key: string | null, readerId: string): MentionNames => {
+  if (key === null) {
+    return noMentionNames(readerId);
+  }
+  const [channel, here, ...people] = partsOf(key);
+  const names = new Map<string, string>();
+  for (let index = 0; index + 1 < people.length; index += 2) {
+    names.set(people[index] ?? "", people[index + 1] ?? "");
+  }
+  return { names, channel: channel === "1", here: here === "1", readerId };
+};
+
+/**
+ * The names an unsent message shows its mentions by, from the people the
+ * window has at hand: the server has not said yet what it mentions, so
+ * `<!channel>` and `<!here>` count in a channel, never in a conversation,
+ * as the server will decide.
+ */
+export const unsentMentionNames = (
+  people: ReadonlyArray<NamedPerson>,
+  inChannel: boolean,
+  readerId: string,
+): MentionNames => ({
+  names: new Map(people.map((person) => [person.userId, person.name])),
+  channel: inChannel,
+  here: inChannel,
+  readerId,
+});
+
+/**
+ * A reply's excerpt of its parent (as `threadExcerpt` gives it, maybe
+ * ending in "…") as plain text, its tokens as `@Name` from the people at
+ * hand (`@unknown` for anyone else), a token the excerpt cut in half
+ * dropped.
+ */
+export const plainExcerpt = (excerpt: string, people: ReadonlyArray<NamedPerson>) => {
+  const names = new Map(people.map((person) => [person.userId, person.name]));
+  const cut = excerpt.endsWith("…");
+  const plain = plainMentionText(cut ? excerpt.slice(0, -1) : excerpt, (userId) =>
+    names.get(userId),
+  ).trimEnd();
+  return cut ? `${plain}…` : plain;
+};
+
+const isWordCharacter = (character: string | undefined) =>
+  character !== undefined && /[\p{L}\p{N}_]/u.test(character);
+
+/**
+ * How a person's name is written in the text box when it is picked: each
+ * backslash, `<` and `@` in it after a backslash, so no name, whatever it
+ * holds (`<!channel>`, `<@id>`, `@here`), can put a token that counts in
+ * the text, even once the person edits it and it no longer turns into the
+ * person's token. A Markdown escape, so a message that keeps it shows the
+ * name as it is.
+ */
+export const writtenName = (name: string) => name.replaceAll(/[\\<@]/g, (found) => `\\${found}`);
+
+/**
+ * The text the window sends for what the person typed: each name they
+ * picked from the picker (`picked`, as {@link writtenName} wrote it) that
+ * is still written as `@Name` becomes that person's token, the longest
+ * names first, so a name that starts another ("Ada" and "Ada Lovelace") is
+ * never mistaken; and, in a channel (`inChannel`), the words `@channel`
+ * and `@here` become their tokens, picked or typed. A mention starts where
+ * no letter or digit comes before the `@` (so an email address stays as
+ * it is) and ends where none follows. A name typed by hand, without the
+ * picker, stays plain text. Words in code or after a backslash stay as
+ * they are: a token there would not count (`countedMentions`, the one
+ * rule the server and the window share), so none is made.
+ */
+export const toSentText = (
+  typed: string,
+  picked: ReadonlyArray<NamedPerson>,
+  inChannel: boolean,
+): string => {
+  // `countedMentions` reads line breaks as `\n`; a text box writes no other.
+  const text = typed.replaceAll(/\r\n?/g, "\n");
+  const candidates: Array<{ readonly words: string; readonly token: string }> = [
+    ...picked.map((person) => ({ words: `@${person.name}`, token: personToken(person.userId) })),
+    ...(inChannel
+      ? [
+          { words: "@channel", token: channelToken },
+          { words: "@here", token: hereToken },
+        ]
+      : []),
+  ]
+    .filter((candidate) => candidate.words.length > 1)
+    .toSorted((first, second) => second.words.length - first.words.length);
+  let sent = "";
+  let index = 0;
+  /** Each token made, where it is in `sent`, and the words it replaced. */
+  const made: Array<{ readonly start: number; readonly end: number; readonly words: string }> = [];
+  while (index < text.length) {
+    const at = text.indexOf("@", index);
+    if (at === -1) {
+      break;
+    }
+    sent += text.slice(index, at);
+    const found = isWordCharacter(text[at - 1])
+      ? undefined
+      : candidates.find(
+          (candidate) =>
+            text.startsWith(candidate.words, at) &&
+            !isWordCharacter(text[at + candidate.words.length]),
+        );
+    if (found === undefined) {
+      sent += "@";
+      index = at + 1;
+    } else {
+      made.push({ start: sent.length, end: sent.length + found.token.length, words: found.words });
+      sent += found.token;
+      index = at + found.words.length;
+    }
+  }
+  sent += text.slice(index);
+  // Back to the words wherever the token would not count, from the end, so
+  // the earlier places stay where they are.
+  const counting = new Set(countedMentions(sent).map((mention) => mention.start));
+  for (const token of made.toReversed()) {
+    if (!counting.has(token.start)) {
+      sent = sent.slice(0, token.start) + token.words + sent.slice(token.end);
+    }
+  }
+  return sent;
+};
+
+/**
+ * Whether `sentText` names more people than a message may mention: the
+ * server refuses it, so the text box does not send it.
+ */
+export const mentionsTooMany = (sentText: string) =>
+  mentionClaimsOf(sentText).userIds.length > maxMentionedPeople;
+
+/**
+ * The picked names still written in `text`, so a draft remembers only
+ * those (see {@link toSentText} for where a name counts as written).
+ */
+export const pickedStillIn = (text: string, picked: ReadonlyArray<NamedPerson>) =>
+  picked.filter((person) => toSentText(text, [person], false) !== text);
+
+/** Someone the picker offers, and whether they are in the channel on screen. */
+export interface MentionCandidate extends NamedPerson {
+  /** `false` lists them after the channel's people, "Not in this channel". */
+  readonly inChannel: boolean;
+}
+
+/**
+ * Who the picker offers, from what the window has at hand, the person
+ * looking left out: the channel's (or conversation's) people first, by
+ * name, then everyone else it may name, by name, marked as not in the
+ * channel. `channelPeople` is `undefined` while not loaded: then nobody is
+ * marked. A guest is offered only people they already see (the channel's
+ * people and `messageable`, the people they may message), never the whole
+ * workspace (`workspaceMembers`).
+ */
+export const mentionCandidates = (input: {
+  readonly readerId: string;
+  readonly isGuest: boolean;
+  readonly workspaceMembers: ReadonlyArray<NamedPerson>;
+  readonly messageable: ReadonlyArray<NamedPerson>;
+  readonly channelPeople: ReadonlyArray<NamedPerson> | undefined;
+}): ReadonlyArray<MentionCandidate> => {
+  const inChannel = new Map((input.channelPeople ?? []).map((person) => [person.userId, person]));
+  const others = new Map<string, NamedPerson>();
+  for (const person of input.isGuest ? input.messageable : input.workspaceMembers) {
+    if (!inChannel.has(person.userId)) {
+      others.set(person.userId, person);
+    }
+  }
+  const byName = (first: NamedPerson, second: NamedPerson) => first.name.localeCompare(second.name);
+  const notMe = (person: NamedPerson) => person.userId !== input.readerId;
+  return [
+    ...[...inChannel.values()]
+      .filter(notMe)
+      .toSorted(byName)
+      .map((person) => ({ userId: person.userId, name: person.name, inChannel: true })),
+    ...[...others.values()]
+      .filter(notMe)
+      .toSorted(byName)
+      .map((person) => ({
+        userId: person.userId,
+        name: person.name,
+        inChannel: input.channelPeople === undefined,
+      })),
+  ];
+};
+
+/** How many people a channel holds before `@channel` and `@here` ask first. */
+export const broadcastWarningFrom = 6;
+
+/**
+ * Which broadcast a text about to be sent holds (`<!channel>` before
+ * `<!here>`), when it needs the warning first: in a channel of
+ * {@link broadcastWarningFrom} people or more, and not as a plain thread
+ * reply, where neither notifies anyone. `undefined` for no warning.
+ */
+export const broadcastNeedingWarning = (input: {
+  readonly sentText: string;
+  readonly peopleInChannel: number;
+  readonly isPlainReply: boolean;
+}): "channel" | "here" | undefined => {
+  if (input.isPlainReply || input.peopleInChannel < broadcastWarningFrom) {
+    return undefined;
+  }
+  if (input.sentText.includes(channelToken)) {
+    return "channel";
+  }
+  return input.sentText.includes(hereToken) ? "here" : undefined;
+};

@@ -8,6 +8,7 @@ import {
   SendMessageRequest,
   excerptOf,
 } from "@zeke/shared";
+import { channelToken, hereToken, personToken } from "@zeke/shared/mentionTokens";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { Effect, Layer, Option, Schema } from "effect";
 import { Messages, MessagesListener } from "../src/main/messages/Messages.ts";
@@ -123,6 +124,25 @@ export const installMessageRoutes = (
           message.event === null &&
           message.sequence > readPositionOf(channelId, userId) &&
           message.author?.id !== userId,
+      ).length,
+      unreadCountCap,
+    );
+
+  /**
+   * The mention count, roughly as the real server keeps it
+   * (`mentionCountOf` in `@zeke/db`): messages past the position that name
+   * the person, or say `<!channel>` or `<!here>` outside a plain reply
+   * (everyone here counts as online), by someone else.
+   */
+  const mentionCountOf = (channelId: string, userId: string) =>
+    Math.min(
+      messagesOf(channelId).filter(
+        (message) =>
+          message.sequence > readPositionOf(channelId, userId) &&
+          message.author?.id !== userId &&
+          (message.text.includes(personToken(userId)) ||
+            (isMainList(message) &&
+              (message.text.includes(channelToken) || message.text.includes(hereToken)))),
       ).length,
       unreadCountCap,
     );
@@ -311,6 +331,7 @@ export const installMessageRoutes = (
         latestSequence: latestOf(channel.id),
         lastReadSequence: readPositionOf(channel.id, user.id),
         unreadCount: unreadCountOf(channel.id, user.id),
+        mentionCount: mentionCountOf(channel.id, user.id),
       })),
       unlistedConversationIds: routes.unlistedFor(workspace, user.id),
     });

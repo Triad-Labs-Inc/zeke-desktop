@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { ChannelId, channelPath } from "./Channels.ts";
 import {
   excerptOf,
@@ -7,6 +7,7 @@ import {
   messageTextProblem,
   threadExcerptLength,
 } from "./messageText.ts";
+import { maxMentionedPeople } from "./mentionTokens.ts";
 import { unreadCountCap } from "./unreadCounts.ts";
 import { workspacePath } from "./Workspaces.ts";
 
@@ -116,6 +117,13 @@ export const MessageText = Schema.String.check(
 );
 
 /**
+ * The refusal of a message that mentions more than {@link maxMentionedPeople}
+ * people, with the routes' usual invalid-request answer. It never repeats
+ * the text.
+ */
+export const tooManyMentionsMessage = `A message mentions at most ${maxMentionedPeople} people.`;
+
+/**
  * The JSON body of `POST /api/workspaces/<id>/channels/<channelId>/messages`.
  * With `parentMessageId` the message is a reply in that message's thread;
  * with `alsoInChannel: true` as well, the reply also shows in the main
@@ -211,6 +219,30 @@ export const MessageReply = Schema.Struct({
 
 export type MessageReply = typeof MessageReply.Type;
 
+/** A person a message mentions, with the name their account has now. */
+export const MessageMentionPerson = Schema.Struct({
+  userId: Schema.String,
+  name: Schema.String,
+});
+
+export type MessageMentionPerson = typeof MessageMentionPerson.Type;
+
+/**
+ * What a message mentions, as the server decided from its own rows when it
+ * was sent (see `mentionTokens.ts` for the tokens in its text): the people
+ * who were active members of the workspace then, with the names their
+ * accounts have now (an account deleted since is left out, and its token
+ * shows as an unknown person), and whether `<!channel>` and `<!here>`
+ * counted, which they do only in a channel, never in a conversation.
+ */
+export const MessageMentions = Schema.Struct({
+  people: Schema.Array(MessageMentionPerson),
+  channel: Schema.Boolean,
+  here: Schema.Boolean,
+});
+
+export type MessageMentions = typeof MessageMentions.Type;
+
 /**
  * A message in a channel. Messages are only ever added: none is edited or
  * deleted. A message stays when its author leaves the channel or the
@@ -242,6 +274,23 @@ export const Message = Schema.TaggedStruct("Message", {
   thread: Schema.NullOr(ThreadSummary),
   /** `null` unless the message is a reply in a thread. */
   reply: Schema.NullOr(MessageReply),
+  /**
+   * `null` when the message mentions nobody, else what it mentions
+   * ({@link MessageMentions}). Missing in the answer of a server from
+   * before mentions (a rollback), which reads as `null`.
+   */
+  mentions: Schema.NullOr(MessageMentions).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
+  /**
+   * Whether the message counts as a mention for the person reading it: they
+   * were mentioned by name, or by `<!channel>` or `<!here>` (only those
+   * online then), while they were in the channel, and they did not write
+   * it. `false` from a server from before mentions. The desktop app's
+   * notifications decide with it whether an `@here` reached the person,
+   * which only the server knows; nothing reads it for that yet.
+   */
+  mentionsReader: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
 });
 
 export type Message = typeof Message.Type;
@@ -375,6 +424,14 @@ export const ChannelSequence = Schema.Struct({
   latestSequence: LatestSequence,
   lastReadSequence: Schema.optionalKey(LatestSequence),
   unreadCount: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(unreadCountCap)),
+  ),
+  /**
+   * How many mentions of the person are past their read position, a plain
+   * reply's included, counted up to {@link unreadCountCap}. Optional like
+   * the read state: a server from before mentions sends none.
+   */
+  mentionCount: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(unreadCountCap)),
   ),
 });

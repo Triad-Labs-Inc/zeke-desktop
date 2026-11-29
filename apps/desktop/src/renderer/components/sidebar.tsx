@@ -5,7 +5,7 @@ import { type ReactNode, type RefObject, useId } from "react";
 import { conversationsIn, ordinaryChannels } from "../lib/conversations.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
 import { liveOf, presenceOf } from "../lib/useLive.ts";
-import { unreadCountIn } from "../lib/useUnread.ts";
+import { mentionCountIn, unreadCountIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
@@ -42,8 +42,9 @@ export const sidebarBodyClass =
 /**
  * The workspace's sidebar: the selected workspace's name, with Rename for
  * its owner, and its pages: Members, the channels the person is in, then
- * their direct messages. An unread channel's name is semibold; a direct
- * message with unread messages also shows how many.
+ * their direct messages. An unread channel's name is semibold, and one
+ * with unread mentions of the person shows how many; a direct message
+ * with unread messages also shows how many.
  * At its foot, a quiet "Reconnecting…" while the workspace's live
  * connection has been down for more than a moment. When Rename's dialog
  * closes after its button has gone, the sidebar itself takes focus; see
@@ -220,6 +221,11 @@ function SidebarChannels({
                         channel.id,
                       ) > 0
                     }
+                    mentionCount={mentionCountIn(
+                      unread,
+                      { accountId: entry.accountId, workspaceId: entry.workspace.id },
+                      channel.id,
+                    )}
                   />
                 </button>
               </li>

@@ -100,6 +100,8 @@ const messageOf = (channelId: string, sequence: number): Message => ({
   event: null,
   thread: null,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
 });
 
 const pageOf = (channelId: string, first: number, count: number) =>

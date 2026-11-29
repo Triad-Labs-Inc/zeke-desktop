@@ -18,7 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect } from "vitest";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { readUnsentFrom } from "../src/main/cache/cacheDatabase.ts";
-import { cacheLayoutVersion } from "../src/main/cache/cacheMigrations.ts";
+import { cacheLayoutVersion, migrations } from "../src/main/cache/cacheMigrations.ts";
 import {
   cacheFileName,
   keptCacheFiles,
@@ -109,6 +109,8 @@ const savedCopy = (entry: UnsentMessage, sequence: number, author = entry.accoun
   event: null,
   thread: null,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
 });
 
 const textsOf = (queue: ReadonlyArray<UnsentMessage>) => queue.map((entry) => entry.text);
@@ -820,7 +822,7 @@ describe("the queue and the account's files", () => {
   );
 
   it.effect(
-    "brings a file of layout 4 up to date: spans from its runs, its queue kept, replies then kept too",
+    "brings a file of layout 4 up to date: spans from its runs, then runs dropped for mentions, its queue kept, replies then kept too",
     () =>
       Effect.gen(function* () {
         const folder = makeCacheFolder();
@@ -848,6 +850,19 @@ describe("the queue and the account's files", () => {
             ["Unsent 2", null],
           ],
         );
+        // Step 5 gives each run its first and last message as its span.
+        const raw = new DatabaseSync(filePath);
+        migrations[4]?.(raw);
+        raw.exec("PRAGMA user_version = 5");
+        assert.deepStrictEqual(
+          {
+            ...raw
+              .prepare("SELECT run_first, run_last FROM channels WHERE channel_id = ?")
+              .get(generalId),
+          },
+          { run_first: 1, run_last: 3 },
+        );
+        raw.close();
         const reply = {
           ...unsent(3),
           reply: {
@@ -867,17 +882,10 @@ describe("the queue and the account's files", () => {
             return [...read, yield* cache.unsentMessages(ada)] as const;
           }),
         );
-        // The run's span is its first and last message.
-        assert.deepStrictEqual(newest?.span, { first: 1, last: 3 });
-        assert.deepStrictEqual(
-          cachedMessages(newest).map((entry) => [entry.sequence, entry.thread, entry.reply]),
-          [
-            [1, null, null],
-            [2, null, null],
-            [3, null, null],
-          ],
-        );
-        assert.deepStrictEqual(before?.span, { first: 1, last: 2 });
+        // Step 6 dropped every run: rows of layout 5 cannot say what they
+        // mention, so the next load brings them back from the server.
+        assert.isUndefined(newest);
+        assert.isUndefined(before);
         assert.deepStrictEqual(
           queue.map((entry) => [entry.text, entry.reply]),
           [
@@ -899,7 +907,7 @@ describe("the queue and the account's files", () => {
   );
 
   it.effect(
-    "brings a file of layout 3 up to date, keeping its queue, its channels and its messages",
+    "brings a file of layout 3 up to date, keeping its queue and its channels, its runs dropped",
     () =>
       Effect.gen(function* () {
         const folder = makeCacheFolder();
@@ -947,13 +955,8 @@ describe("the queue and the account's files", () => {
             ["design", null],
           ],
         );
-        assert.deepStrictEqual(
-          cachedMessages(messages).map((entry) => [entry.sequence, entry.event]),
-          [
-            [1, null],
-            [2, null],
-          ],
-        );
+        // Dropped by step 6, as every run of an older layout.
+        assert.deepStrictEqual(cachedMessages(messages), []);
         assert.deepStrictEqual(
           queue.map((entry) => [entry.text, entry.channelId, entry.status]),
           [

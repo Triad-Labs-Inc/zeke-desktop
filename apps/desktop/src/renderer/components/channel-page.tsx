@@ -10,7 +10,7 @@ import {
   canRenameChannel,
 } from "@zeke/shared/workspacePermissions";
 import { EllipsisIcon } from "lucide-react";
-import { type ReactNode, type Ref, useImperativeHandle, useRef, useState } from "react";
+import { type ReactNode, type Ref, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
   type ChannelEntry,
   type ChannelsController,
@@ -24,6 +24,8 @@ import {
   messageBoxLabel,
   otherOfOneToOne,
 } from "../lib/conversations.ts";
+import { type MentionPeople, MentionPeopleContext } from "../lib/mentionPeople.ts";
+import { mentionCandidates, type NamedPerson } from "../lib/mentions.ts";
 import { threadTypers } from "../lib/threads.ts";
 import { namesOf, typingLine } from "../lib/typing.ts";
 import { liveOf, presenceOf, type WorkspaceLive } from "../lib/useLive.ts";
@@ -38,11 +40,14 @@ import { BrowseChannelsButton } from "./channel-browse.tsx";
 import { ChannelLabel, type DialogOpener, RenameChannelDialog } from "./channels.tsx";
 import {
   AddConversationPeopleButton,
+  candidatesOf,
   ConversationHeading,
   ConversationPeopleCount,
   HideConversationButton,
+  loadCandidates,
 } from "./conversations.tsx";
 import { MessageComposer } from "./message-composer.tsx";
+import type { ComposerMentions } from "./mention-picker.tsx";
 import { MessagePane } from "./message-list.tsx";
 import { ThreadPanel } from "./thread-panel.tsx";
 import {
@@ -122,6 +127,11 @@ export function ChannelPage({
   const conversation = channel !== undefined && isConversation(channel) ? channel : undefined;
   const kind = conversation === undefined ? "channel" : "conversation";
   const shownLive = liveOf(live, entry);
+  const { composerMentions, mentionPeople } = useMentionSources(entry, channel, {
+    channels,
+    members,
+    live: shownLive,
+  });
   const actor = {
     role: entry.workspace.role,
     isInChannel: channel?.isInChannel ?? false,
@@ -231,61 +241,68 @@ export function ChannelPage({
           <NoChannel entry={entry} shown={shown} channels={channels} pages={pages} />
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1">
-          {/* At least 360 wide, so an open thread's panel shrinks before the
+        <MentionPeopleContext value={mentionPeople}>
+          <div className="flex min-h-0 flex-1">
+            {/* At least 360 wide, so an open thread's panel shrinks before the
               list does when the window is narrower than its minimum
               (`createWindow`; macOS split view can ignore it). */}
-          <div className="flex min-w-[360px] flex-1 flex-col">
-            {/* A list that could not load still shows its channels, and says so
+            <div className="flex min-w-[360px] flex-1 flex-col">
+              {/* A list that could not load still shows its channels, and says so
                 in the sidebar; the messages say for themselves if they may be
                 out of date, so nothing here stands in front of them. */}
-            <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>
-            <MessagePane
-              key={`messages ${channelKey(entry, channel)}`}
-              entry={entry}
-              channel={channel}
-              messages={messages}
-              canPost={canPost}
-              offlineLineShown={queueLine?.kind === "offline"}
-              newAfterSequence={newLineIn(
-                unread,
-                { accountId: entry.accountId, workspaceId: entry.workspace.id },
-                channel.id,
-              )}
-            />
-            {postingBar ?? (
-              <MessageComposer
-                key={`text box ${channelKey(entry, channel)}`}
+              <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>
+              <MessagePane
+                key={`messages ${channelKey(entry, channel)}`}
                 entry={entry}
                 channel={channel}
                 messages={messages}
-                label={messageBoxLabel(channel, entry.accountId)}
+                canPost={canPost}
+                offlineLineShown={queueLine?.kind === "offline"}
+                newAfterSequence={newLineIn(
+                  unread,
+                  { accountId: entry.accountId, workspaceId: entry.workspace.id },
+                  channel.id,
+                )}
+              />
+              {postingBar ?? (
+                <MessageComposer
+                  key={`text box ${channelKey(entry, channel)}`}
+                  entry={entry}
+                  channel={channel}
+                  messages={messages}
+                  label={messageBoxLabel(channel, entry.accountId)}
+                  typing={whoIsTyping(
+                    entry,
+                    channel,
+                    { channels, members, messages, live },
+                    (typing) => typing.userIds,
+                  )}
+                  queueLine={queueLine}
+                  mentions={composerMentions}
+                />
+              )}
+            </div>
+            {thread === null ? null : (
+              <ThreadPanel
+                key={`thread ${channelKey(entry, channel)} ${thread.parentMessageId}`}
+                entry={entry}
+                channel={channel}
+                messages={messages}
+                thread={thread}
+                postingBar={postingBar}
+                queueLine={queueLine}
                 typing={whoIsTyping(
                   entry,
                   channel,
                   { channels, members, messages, live },
-                  (typing) => typing.userIds,
+                  (typing) => threadTypers(typing, thread.parentMessageId),
                 )}
-                queueLine={queueLine}
+                focusWhenClosed={focusHeading}
+                mentions={composerMentions}
               />
             )}
           </div>
-          {thread === null ? null : (
-            <ThreadPanel
-              key={`thread ${channelKey(entry, channel)} ${thread.parentMessageId}`}
-              entry={entry}
-              channel={channel}
-              messages={messages}
-              thread={thread}
-              postingBar={postingBar}
-              queueLine={queueLine}
-              typing={whoIsTyping(entry, channel, { channels, members, messages, live }, (typing) =>
-                threadTypers(typing, thread.parentMessageId),
-              )}
-              focusWhenClosed={focusHeading}
-            />
-          )}
-        </div>
+        </MentionPeopleContext>
       )}
     </main>
   );
@@ -331,6 +348,82 @@ function whoIsTyping(
 }
 
 type LiveTyping = NonNullable<WorkspaceLive["typing"]>;
+
+/**
+ * What mentions need on this page, from what the window already has: the
+ * picker's people (`mentionCandidates`: the channel's people, from its
+ * loaded people or a conversation's, then the workspace's members, or for
+ * a guest only the people they may message), the words and the count for
+ * the warning, presence, and the people at hand for what the server has
+ * not named yet (`MentionPeople`). Built once per change of its sources,
+ * so the rows that read the people at hand do not render again for
+ * nothing.
+ */
+function useMentionSources(
+  entry: AccountWorkspace,
+  channel: ChannelEntry | undefined,
+  sources: {
+    channels: ChannelsController;
+    members: MembersController;
+    live: WorkspaceLive | undefined;
+  },
+): { composerMentions: ComposerMentions; mentionPeople: MentionPeople } {
+  const { channels, members, live } = sources;
+  const membersView = members.view?.workspace;
+  const workspaceMembers =
+    membersView?.accountId === entry.accountId && membersView.workspaceId === entry.workspace.id
+      ? membersView.members
+      : undefined;
+  const peopleView = channelsOf(channels, entry)?.people;
+  const conversationPeople = channel?.conversation?.people;
+  const loadedPeople =
+    channel !== undefined &&
+    peopleView?.channelId === channel.id &&
+    (peopleView.status === "loaded" || peopleView.people.length > 0)
+      ? peopleView.people
+      : undefined;
+  const messageable = candidatesOf(channels, entry)?.people;
+  const isGuest = entry.workspace.role === "guest";
+  const inChannel = channel !== undefined && channel.conversation === null;
+  const readerId = entry.accountId;
+
+  const candidates = useMemo(
+    () =>
+      mentionCandidates({
+        readerId,
+        isGuest,
+        workspaceMembers: (workspaceMembers ?? []).filter((member) => !member.accessEnded),
+        messageable: messageable ?? [],
+        channelPeople: conversationPeople?.filter((person) => person.isInWorkspace) ?? loadedPeople,
+      }),
+    [readerId, isGuest, workspaceMembers, messageable, conversationPeople, loadedPeople],
+  );
+
+  const mentionPeople = useMemo((): MentionPeople => {
+    const people = new Map<string, NamedPerson>();
+    for (const list of [workspaceMembers, messageable, loadedPeople, conversationPeople]) {
+      for (const person of list ?? []) {
+        people.set(person.userId, person);
+      }
+    }
+    return { people: [...people.values()], inChannel };
+  }, [workspaceMembers, messageable, loadedPeople, conversationPeople, inChannel]);
+
+  const composerMentions: ComposerMentions = {
+    candidates,
+    inChannel,
+    channelName: channel?.name ?? "",
+    peopleInChannel: channel?.memberCount ?? 0,
+    presenceOf: (userId) => presenceOf(live, userId),
+    onPickerOpen: () => {
+      // A guest's picker lists the people they may message, loaded once.
+      if (isGuest && messageable === undefined) {
+        void loadCandidates(channels, entry);
+      }
+    },
+  };
+  return { composerMentions, mentionPeople };
+}
 
 /**
  * The key for the parts of the page that hold state about one channel.

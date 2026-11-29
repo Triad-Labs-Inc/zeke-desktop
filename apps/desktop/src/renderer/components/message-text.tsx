@@ -1,9 +1,11 @@
 import { memo, type MouseEvent, type ReactNode } from "react";
-import { type MessageInline, parseMessage } from "../lib/messageMarkdown.ts";
+import { type MessageInline, parseMessage } from "@zeke/shared/messageMarkdown";
+import { type MentionNames, mentionLook, noMentionNames } from "../lib/mentions.ts";
+import { cn } from "../lib/utils.ts";
 
 /**
  * A message's text, with the bold, italics, links, inline code and code
- * blocks that `lib/messageMarkdown.ts` reads from it; everything else shows
+ * blocks that `messageMarkdown.ts` in `@zeke/shared` reads from it; everything else shows
  * as typed. The text comes from other people, so it reaches the DOM only as
  * React text: no HTML string, no style or class name taken from it.
  *
@@ -16,17 +18,29 @@ import { type MessageInline, parseMessage } from "../lib/messageMarkdown.ts";
  * (`safeLinkUrl`) has already accepted, and the main process decides
  * whether to open it in the system browser.
  *
+ * A mention token shows as `mentions` says (`mentionLook` in
+ * `lib/mentions.ts`): `@` and the person's current name, `@unknown`,
+ * `@channel` or `@here`, as text in the mention colour, on the highlight
+ * for a mention of the person looking and for `@channel` and `@here`.
+ * Only the name is taken from data, as React text.
+ *
  * Memoised, so a long list parses and renders again only the messages
- * whose text changed. Pass an `onOpenLink` that keeps its identity between
- * renders (a `useCallback`, or a function defined outside the component),
- * or every message parses and renders again.
+ * whose text changed. Pass an `onOpenLink` and `mentions` that keep their
+ * identity between renders (a `useCallback` or `useMemo`, or a value
+ * defined outside the component), or every message parses and renders
+ * again.
  */
+const noMentions = noMentionNames("");
+
 export const MessageText = memo(function MessageText({
   text,
   onOpenLink,
+  mentions = noMentions,
 }: {
   text: string;
   onOpenLink: (url: string) => void;
+  /** What the text's mention tokens show by; none mentioned when left out. */
+  mentions?: MentionNames;
 }) {
   const blocks = parseMessage(text);
   return (
@@ -41,7 +55,7 @@ export const MessageText = memo(function MessageText({
           </pre>
         ) : (
           <p key={index} className="whitespace-pre-wrap">
-            {renderInlines(block.children, onOpenLink)}
+            {renderInlines(block.children, onOpenLink, mentions)}
           </p>
         ),
       )}
@@ -53,7 +67,11 @@ export const MessageText = memo(function MessageText({
  * The elements for a list of pieces. It calls itself for nested pieces;
  * the parser caps how deeply they nest, so this stays shallow.
  */
-function renderInlines(pieces: MessageInline[], onOpenLink: (url: string) => void): ReactNode[] {
+function renderInlines(
+  pieces: MessageInline[],
+  onOpenLink: (url: string) => void,
+  mentions: MentionNames,
+): ReactNode[] {
   return pieces.map((piece, index) => {
     switch (piece.kind) {
       case "text":
@@ -65,13 +83,31 @@ function renderInlines(pieces: MessageInline[], onOpenLink: (url: string) => voi
           </code>
         );
       case "bold":
-        return <strong key={index}>{renderInlines(piece.children, onOpenLink)}</strong>;
+        return <strong key={index}>{renderInlines(piece.children, onOpenLink, mentions)}</strong>;
       case "italic":
-        return <em key={index}>{renderInlines(piece.children, onOpenLink)}</em>;
+        return <em key={index}>{renderInlines(piece.children, onOpenLink, mentions)}</em>;
+      case "mention": {
+        const look = mentionLook(piece.mention, mentions);
+        if (!look.isMention) {
+          return <span key={index}>{look.text}</span>;
+        }
+        return (
+          <span
+            key={index}
+            data-mention={look.highlighted ? "highlighted" : "plain"}
+            className={cn(
+              "font-medium text-mention",
+              look.highlighted && "rounded-[4px] bg-mention-highlight px-[3px]",
+            )}
+          >
+            {look.text}
+          </span>
+        );
+      }
       case "link":
         return (
           <MessageLink key={index} url={piece.url} onOpenLink={onOpenLink}>
-            {renderInlines(piece.children, onOpenLink)}
+            {renderInlines(piece.children, onOpenLink, mentions)}
           </MessageLink>
         );
     }

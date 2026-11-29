@@ -22,6 +22,7 @@ describe("@zeke/db exports", () => {
       "NotAWorkspaceMember",
       "ParentMessageNotFound",
       "ReplyNotAllowed",
+      "TooManyMentions",
       "WorkspaceInviteNotFound",
       "WorkspaceMemberNotFound",
       "WorkspaceRoleNotAllowed",

@@ -1,3 +1,4 @@
+import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
 import { canPostInChannel, canPostInConversation } from "@zeke/shared/workspacePermissions";
 import { and, asc, eq, gt, inArray, lt, lte, or } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
@@ -13,6 +14,14 @@ import {
 import { type ChannelAccess, lockChannel, type NoChannelAccess } from "./channels.ts";
 import { isListedFor } from "./conversationLists.ts";
 import { latestSequenceOf } from "./latestSequence.ts";
+import {
+  checkMentionClaims,
+  mentionCountOf,
+  type MentionRowsWritten,
+  resolveMentions,
+  type TooManyMentions,
+  writeMentionRows,
+} from "./mentions.ts";
 import {
   type ChannelMessage,
   type ChannelMessagePage,
@@ -96,6 +105,12 @@ export interface SentMessage {
    * when their routing notes cannot be read. `null` for a channel.
    */
   readonly conversationPeopleIds: ReadonlyArray<string> | null;
+  /**
+   * Who the message counts as a mention for, from the rows this send
+   * wrote (`writeMentionRows`): `null` when it wrote none, and for a retry
+   * answered with the message saved before, which writes nothing.
+   */
+  readonly mentionRows: MentionRowsWritten | null;
 }
 
 /** The thread a message is sent to as a reply (see `threads.ts`). */
@@ -195,6 +210,15 @@ const checkConversationPerson = (
  * The text is saved as given. The server checks it first
  * (`messageText.ts`); the `clientMessageId` must be a uuid, which the
  * server also checks, so another shape is a defect here.
+ *
+ * Mentions (`mentions.ts`): the text's tokens are read first, with no
+ * statement, and a text that names more than `maxMentionedPeople` people
+ * fails with {@link TooManyMentions} before the transaction. A text with
+ * tokens is resolved after the checks above and saved in the message's
+ * `mentions`, and its `message_mentions` rows are written after the insert,
+ * in this transaction. `onlineUserIds` are the people the workspace's room
+ * says are online, read only for a text with `<!here>` (empty otherwise, or
+ * when the room could not say).
  */
 export const sendMessage = (
   access: ChannelAccess,
@@ -202,9 +226,12 @@ export const sendMessage = (
     readonly clientMessageId: string;
     readonly text: string;
     readonly reply: ReplyTo | null;
+    /** Read only for a text with `<!here>`; none when left out. */
+    readonly onlineUserIds?: ReadonlyArray<string>;
   },
 ): Effect.Effect<
   SentMessage,
+  | TooManyMentions
   | NotAWorkspaceMember
   | NoChannelAccess
   | WorkspaceRoleNotAllowed
@@ -218,6 +245,8 @@ export const sendMessage = (
     if (!uuidShape.test(input.clientMessageId)) {
       return yield* Effect.die(new Error("A clientMessageId must be a uuid."));
     }
+    const claims = mentionClaimsOf(input.text);
+    yield* checkMentionClaims(claims);
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
@@ -248,6 +277,7 @@ export const sendMessage = (
             message: yield* toChannelMessage(tx, saved),
             latestSequence,
             conversationPeopleIds,
+            mentionRows: null,
           };
         }
         if (conversationPeopleIds !== null) {
@@ -257,6 +287,7 @@ export const sendMessage = (
           input.reply === null
             ? null
             : yield* findReplyParent(tx, access, input.reply.parentMessageId);
+        const mentions = yield* resolveMentions(tx, access, claims, channel.kind);
         const sequence = latestSequence + 1;
         const [inserted] = yield* tx
           .insert(messages)
@@ -270,6 +301,7 @@ export const sendMessage = (
             kind: "text",
             parentMessageId,
             alsoInChannel: input.reply?.alsoInChannel ?? false,
+            mentions,
           })
           .returning({ id: messages.id })
           .pipe(Effect.mapError(toDatabaseError));
@@ -280,6 +312,17 @@ export const sendMessage = (
         if (parentMessageId !== null) {
           yield* countReply(tx, access, inserted.id);
         }
+        const mentionRows =
+          mentions === null
+            ? null
+            : yield* writeMentionRows(tx, access, {
+                messageId: inserted.id,
+                sequence,
+                authorUserId: actor.userId,
+                mentions,
+                isPlainReply: input.reply !== null && !input.reply.alsoInChannel,
+                onlineUserIds: input.onlineUserIds ?? [],
+              });
         // Read after the count, so a reply carries its parent's new summary.
         const [row] = yield* selectMessages(tx, access, eq(messages.id, inserted.id)).pipe(
           Effect.mapError(toDatabaseError),
@@ -291,6 +334,7 @@ export const sendMessage = (
           message: yield* toChannelMessage(tx, row),
           latestSequence: sequence,
           conversationPeopleIds,
+          mentionRows: mentionRows === null || mentionsNothing(mentionRows) ? null : mentionRows,
         };
       }),
     );
@@ -383,6 +427,8 @@ export interface ChannelSequenceOfMember {
   readonly lastReadSequence: number;
   /** The messages unread for them, at most `unreadCountCap` (`unreadCountOf`). */
   readonly unreadCount: number;
+  /** Their mentions past their read position, at most `unreadCountCap` (`mentionCountOf`). */
+  readonly mentionCount: number;
 }
 
 /**
@@ -399,9 +445,11 @@ export interface ChannelSequenceOfMember {
  * as `listChannelsOf` is. Each latest sequence is read from the
  * `(channel_id, sequence)` unique index, scoped by the workspace.
  *
- * Each channel also carries the member's read position and its unread
- * count, worked out here in the same query (`unreadCountOf`, served by
- * `messages_main_list_idx` and capped), so no send ever writes read state.
+ * Each channel also carries the member's read position, its unread
+ * count and its mention count, worked out here in the same query
+ * (`unreadCountOf`, served by `messages_main_list_idx`, and
+ * `mentionCountOf`, served by `message_mentions_count_idx`, both capped),
+ * so no send ever writes read state.
  */
 export const listChannelSequences = (
   member: WorkspaceMember,
@@ -425,6 +473,7 @@ export const channelSequencesQuery = (
       latestSequence: latestSequenceOf(channelMembers.workspaceId, channelMembers.channelId),
       lastReadSequence: channelMembers.lastReadSequence,
       unreadCount: unreadCountOf(channelMembers),
+      mentionCount: mentionCountOf(channelMembers),
     })
     .from(channelMembers)
     .innerJoin(

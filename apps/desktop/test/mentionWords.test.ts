@@ -1,0 +1,172 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  broadcastNeedingWarning,
+  mentionCandidates,
+  mentionLook,
+  mentionNamesOf,
+  mentionsKeyOf,
+  mentionsTooMany,
+  pickedStillIn,
+  plainExcerpt,
+  toSentText,
+  unsentMentionNames,
+  writtenName,
+} from "../src/renderer/lib/mentions.ts";
+import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
+
+/** The window's rules of mentions (`lib/mentions.ts`), run directly. */
+
+const ada = { userId: "u-ada", name: "Ada" };
+const adaL = { userId: "u-adal", name: "Ada Lovelace" };
+const grace = { userId: "u-grace", name: "Grace Hopper" };
+const mary = { userId: "u-mary", name: "Mary Shelley" };
+
+/** `count` people's tokens. */
+const people = (count: number) =>
+  Array.from({ length: count }, (_, index) => `<@u-${index}>`).join(" ");
+
+describe("toSentText", () => {
+  it("turns each picked name still written into its token, the longest first", () => {
+    assert.strictEqual(
+      toSentText("@Ada Lovelace and @Ada, hi", [ada, adaL], false),
+      "<@u-adal> and <@u-ada>, hi",
+    );
+    // Not when a letter follows, or comes before the @ (an address).
+    assert.strictEqual(toSentText("@Adams ada@Ada x", [ada], false), "@Adams ada@Ada x");
+    // A name typed by hand stays plain.
+    assert.strictEqual(toSentText("@Grace Hopper", [ada], false), "@Grace Hopper");
+  });
+
+  it("turns @channel and @here into tokens in a channel only", () => {
+    assert.strictEqual(toSentText("@channel and @here!", [], true), "<!channel> and <!here>!");
+    assert.strictEqual(toSentText("@channel and @here!", [], false), "@channel and @here!");
+    assert.strictEqual(toSentText("@channels @hereby", [], true), "@channels @hereby");
+  });
+
+  it("makes no token in code or after a backslash, where it would not count", () => {
+    assert.strictEqual(toSentText("`@here` and @here", [], true), "`@here` and <!here>");
+    assert.strictEqual(
+      toSentText("```\n@channel @Ada\n```", [ada], true),
+      "```\n@channel @Ada\n```",
+    );
+    assert.strictEqual(toSentText("\\@channel \\@Ada", [ada], true), "\\@channel \\@Ada");
+    assert.strictEqual(toSentText("``a @Ada b`` @Ada", [ada], true), "``a @Ada b`` <@u-ada>");
+  });
+
+  it("never lets a name put a token that counts in the text, picked or edited", () => {
+    const eve = { userId: "u-eve", name: "Eve <!channel> <@u-grace> @here" };
+    const written = writtenName(eve.name);
+    assert.strictEqual(written, "Eve \\<!channel> \\<\\@u-grace> \\@here");
+    const picked = [{ userId: eve.userId, name: written }];
+    assert.strictEqual(toSentText(`Hi @${written} `, picked, true), "Hi <@u-eve> ");
+    // Edited so it no longer is the picked name: nothing in it counts.
+    const edited = toSentText(`Hi @${written.slice(0, -1)} `, picked, true);
+    assert.isTrue(mentionsNothing(mentionClaimsOf(edited)), edited);
+  });
+
+  it("says when a text names more people than a message may mention", () => {
+    assert.isFalse(mentionsTooMany(people(50)));
+    assert.isTrue(mentionsTooMany(people(51)));
+    // The same person twice counts once.
+    assert.isFalse(mentionsTooMany(`${people(50)} <@u-0>`));
+  });
+
+  it("keeps only the picked names still written", () => {
+    assert.deepStrictEqual(pickedStillIn("hi @Ada Lovelace", [ada, adaL, grace]), [ada, adaL]);
+    assert.deepStrictEqual(pickedStillIn("hi", [ada]), []);
+  });
+});
+
+describe("mentionLook", () => {
+  const names = mentionNamesOf(
+    mentionsKeyOf({ people: [ada, grace], channel: true, here: false }),
+    ada.userId,
+  );
+
+  it("shows a person by name, highlighted when it is the reader, and @unknown otherwise", () => {
+    assert.deepStrictEqual(mentionLook({ kind: "person", userId: ada.userId }, names), {
+      text: "@Ada",
+      isMention: true,
+      highlighted: true,
+    });
+    assert.deepStrictEqual(mentionLook({ kind: "person", userId: grace.userId }, names), {
+      text: "@Grace Hopper",
+      isMention: true,
+      highlighted: false,
+    });
+    assert.deepStrictEqual(mentionLook({ kind: "person", userId: "u-gone" }, names), {
+      text: "@unknown",
+      isMention: true,
+      highlighted: false,
+    });
+  });
+
+  it("shows the broadcasts highlighted where they counted, as words where they did not", () => {
+    assert.deepStrictEqual(mentionLook({ kind: "channel" }, names), {
+      text: "@channel",
+      isMention: true,
+      highlighted: true,
+    });
+    assert.deepStrictEqual(mentionLook({ kind: "here" }, names), {
+      text: "@here",
+      isMention: false,
+      highlighted: false,
+    });
+    assert.isNull(mentionsKeyOf(null));
+    // An unsent message counts them in a channel, as the server will.
+    const unsent = unsentMentionNames([grace], true, ada.userId);
+    assert.isTrue(mentionLook({ kind: "here" }, unsent).isMention);
+    assert.isFalse(mentionLook({ kind: "here" }, unsentMentionNames([], false, "x")).isMention);
+  });
+});
+
+describe("plainExcerpt", () => {
+  it("writes tokens as names at hand, and drops a token cut by the excerpt", () => {
+    assert.strictEqual(
+      plainExcerpt("Hi <@u-grace> and <@u-x> <!here>", [grace]),
+      "Hi @Grace Hopper and @unknown @here",
+    );
+    assert.strictEqual(plainExcerpt("Ask <@u-gr…", [grace]), "Ask…");
+  });
+});
+
+describe("mentionCandidates", () => {
+  const input = {
+    readerId: ada.userId,
+    isGuest: false,
+    workspaceMembers: [ada, grace, mary, adaL],
+    messageable: [grace],
+    channelPeople: [grace, ada],
+  };
+
+  it("lists the channel's people first, then the others, by name, without the reader", () => {
+    assert.deepStrictEqual(mentionCandidates(input), [
+      { ...grace, inChannel: true },
+      { ...adaL, inChannel: false },
+      { ...mary, inChannel: false },
+    ]);
+  });
+
+  it("marks nobody while the channel's people are not loaded", () => {
+    assert.isTrue(
+      mentionCandidates({ ...input, channelPeople: undefined }).every((person) => person.inChannel),
+    );
+  });
+
+  it("offers a guest only the people they already see", () => {
+    assert.deepStrictEqual(mentionCandidates({ ...input, isGuest: true, channelPeople: [ada] }), [
+      { ...grace, inChannel: false },
+    ]);
+  });
+});
+
+describe("broadcastNeedingWarning", () => {
+  it("asks for a broadcast in a channel of six or more, never for a plain reply", () => {
+    const base = { sentText: "<!channel> hi", peopleInChannel: 6, isPlainReply: false };
+    assert.strictEqual(broadcastNeedingWarning(base), "channel");
+    assert.strictEqual(broadcastNeedingWarning({ ...base, sentText: "<!here>" }), "here");
+    assert.isUndefined(broadcastNeedingWarning({ ...base, peopleInChannel: 5 }));
+    assert.isUndefined(broadcastNeedingWarning({ ...base, isPlainReply: true }));
+    assert.isUndefined(broadcastNeedingWarning({ ...base, sentText: "@channel" }));
+  });
+});

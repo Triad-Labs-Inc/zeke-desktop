@@ -168,6 +168,27 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE unsent_messages ADD COLUMN also_in_channel INTEGER NOT NULL DEFAULT 0;
     `);
   },
+  (database) => {
+    // Mentions. `mentions` holds what a message mentions as the JSON of
+    // `MessageMentions`, NULL when it mentions nobody, and
+    // `mentions_reader` whether it counts as a mention of the account's
+    // person (0 or 1).
+    //
+    // A row of layout 5 cannot say what it mentions: the server may have
+    // sent mentions the app of that layout dropped, and a message never
+    // changes once saved, so no later load would put them right. So every
+    // run is dropped, the way any replaced run is: its id goes to
+    // `dropped_runs` (`Cache.ts` deletes its rows a chunk at a time after
+    // start-up), and each channel starts a new, empty run that the next
+    // load fills from the server. Until then a channel opened offline
+    // shows no cached messages. The send queue is not touched.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN mentions TEXT;
+      ALTER TABLE messages ADD COLUMN mentions_reader INTEGER NOT NULL DEFAULT 0;
+      INSERT OR IGNORE INTO dropped_runs (run_id) SELECT run_id FROM channels;
+      UPDATE channels SET run_id = lower(hex(randomblob(16))), run_first = NULL, run_last = NULL;
+    `);
+  },
 ];
 
 /**

@@ -192,6 +192,19 @@ export const LiveHello = Schema.TaggedStruct("Hello", {
 export type LiveHello = typeof LiveHello.Type;
 
 /**
+ * Who a message counts as a mention for, in {@link LiveChannelMessage}:
+ * the people mentioned by name, and whether everyone in the channel, or
+ * everyone online in it, was.
+ */
+export const LiveMentionNotice = Schema.Struct({
+  userIds: Schema.Array(Schema.String),
+  channel: Schema.Boolean,
+  here: Schema.Boolean,
+});
+
+export type LiveMentionNotice = typeof LiveMentionNotice.Type;
+
+/**
  * A channel has a new message: its latest sequence is now at least
  * `sequence`. If that is past the last message the app holds, read
  * `messagesAfterPath` from there. Sent to the people in the channel, and,
@@ -204,12 +217,21 @@ export type LiveHello = typeof LiveHello.Type;
  * it as unread in a channel it does not have on screen without asking for
  * it. A notice without them, as for a history line, never counts as
  * unread. Apps from before these fields ignore them.
+ *
+ * `mentions`, for a message that counts as a mention for someone (a
+ * `message_mentions` row in `@zeke/db`), says for whom: the people
+ * mentioned by name who got one (`userIds`), whether everyone in the
+ * channel did (`channel`, for `<!channel>`), and whether the people online
+ * did (`here`, for `<!here>`): an app cannot know whether its person was
+ * online then, so it asks for `channel-sequences` again. Missing when the
+ * message mentions nobody. Never any text.
  */
 export const LiveChannelMessage = Schema.TaggedStruct("ChannelMessage", {
   channelId: ChannelId,
   sequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   authorUserId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   inMainList: Schema.optionalKey(Schema.Boolean),
+  mentions: Schema.optionalKey(LiveMentionNotice),
 });
 
 export type LiveChannelMessage = typeof LiveChannelMessage.Type;

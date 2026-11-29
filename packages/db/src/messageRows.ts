@@ -16,7 +16,13 @@ import { alias } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
 import { type Transaction, toDatabaseError } from "./Database.ts";
 import { type ChannelAccess, NoChannelAccess } from "./channels.ts";
-import { type MessageKind, messages, type PeopleAddedEvent, users } from "./schema.ts";
+import {
+  type MessageKind,
+  messageMentions,
+  messages,
+  type PeopleAddedEvent,
+  users,
+} from "./schema.ts";
 
 /**
  * Reading `messages` rows as messages: the columns every read selects, the
@@ -66,6 +72,16 @@ export interface MessageReplyDetails {
   readonly thread: ThreadSummaryDetails;
 }
 
+/**
+ * What a message mentions (`messages.mentions`), with the people's current
+ * names: an account deleted since is left out.
+ */
+export interface ChannelMessageMentions {
+  readonly people: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
+  readonly channel: boolean;
+  readonly here: boolean;
+}
+
 /** A message as the channel's history shows it. */
 export interface ChannelMessage {
   readonly id: string;
@@ -85,6 +101,10 @@ export interface ChannelMessage {
   readonly thread: ThreadSummaryDetails | null;
   /** `null` unless the message is a reply. */
   readonly reply: MessageReplyDetails | null;
+  /** `null` when it mentions nobody. */
+  readonly mentions: ChannelMessageMentions | null;
+  /** Whether it counts as a mention for the person reading (a `message_mentions` row). */
+  readonly mentionsReader: boolean;
 }
 
 /**
@@ -117,6 +137,7 @@ const ownColumns = {
   lastReplySequence: messages.lastReplySequence,
   parentMessageId: messages.parentMessageId,
   alsoInChannel: messages.alsoInChannel,
+  mentions: messages.mentions,
 };
 
 /** The excerpt's length as SQL: a constant, so it is written into the statement. */
@@ -146,6 +167,11 @@ interface MessageRow {
   readonly parentReplyCount: number | null;
   readonly parentLastReplyAt: Date | null;
   readonly parentLastReplySequence: number | null;
+  /** Unchecked here: {@link decodeMentions} reads it. */
+  readonly mentions: unknown;
+  /** The mentioned people with their names now, unchecked; `null` with no mention. */
+  readonly mentionPeople: unknown;
+  readonly mentionsReader: boolean;
 }
 
 /**
@@ -159,6 +185,36 @@ const PeopleAddedEventRow = Schema.Struct({
 });
 
 const decodePeopleAddedEvent = Schema.decodeUnknownSync(PeopleAddedEventRow);
+
+/**
+ * What a row mentions, from `mentions` and the people read with it, checked
+ * as an event is: a row that does not match is a defect.
+ */
+const StoredMentionsRow = Schema.Struct({
+  userIds: Schema.Array(Schema.String),
+  channel: Schema.Boolean,
+  here: Schema.Boolean,
+});
+
+const MentionPeopleRow = Schema.Array(
+  Schema.Struct({ userId: Schema.String, name: Schema.String }),
+);
+
+const decodeStoredMentions = Schema.decodeUnknownSync(StoredMentionsRow);
+const decodeMentionPeople = Schema.decodeUnknownSync(MentionPeopleRow);
+
+/** The mentions of `row`, with the names read with it; `null` with none. */
+const decodeMentions = (row: MessageRow): ChannelMessageMentions | null => {
+  if (row.mentions === null) {
+    return null;
+  }
+  const stored = decodeStoredMentions(row.mentions);
+  return {
+    people: decodeMentionPeople(row.mentionPeople ?? []),
+    channel: stored.channel,
+    here: stored.here,
+  };
+};
 
 /** What a row says besides its text: `null` for a written message, by its `kind`. */
 type DecodedEvent = PeopleAddedEvent | null;
@@ -290,6 +346,8 @@ export const toChannelMessages = (
               },
         thread: toSummary(row.replyCount, row.lastReplyAt, row.lastReplySequence),
         reply: toReply(row),
+        mentions: decodeMentions(row),
+        mentionsReader: row.mentionsReader,
       };
     });
   });
@@ -325,6 +383,13 @@ const bySequence = (order: PageOrder, sequence: SQLWrapper) =>
  * guesses about the joins. Left joins, so a message whose author's account
  * was deleted is still read, with no author. `left()` and `char_length()`
  * count characters, so the excerpt never ends in half of one.
+ *
+ * Mentions are read in the same statement, for the page's rows only: the
+ * people a row mentions with their current names (`users` by its primary
+ * key, in the order they were mentioned; a deleted account drops out), and
+ * whether the row counts as a mention for the person reading, `access`'s
+ * (`message_mentions` by its primary key). No extra round trip per page,
+ * and no query per message.
  */
 export const selectMessages = (
   db: EffectPgDatabase | Transaction,
@@ -359,6 +424,20 @@ export const selectMessages = (
       parentReplyCount: parents.replyCount,
       parentLastReplyAt: parents.lastReplyAt,
       parentLastReplySequence: parents.lastReplySequence,
+      mentionPeople: sql<unknown>`case when ${page.mentions} is null then null else (
+        select coalesce(
+          json_agg(json_build_object('userId', mentioned.id, 'name', mentioned.name)
+            order by named.position),
+          '[]'::json)
+        from jsonb_array_elements_text(${page.mentions} -> 'userIds')
+          with ordinality as named(user_id, position)
+        join ${users} as mentioned on mentioned.id = named.user_id
+      ) end`,
+      mentionsReader: sql<boolean>`exists (
+        select 1 from ${messageMentions}
+        where ${messageMentions.messageId} = ${page.id}
+          and ${messageMentions.userId} = ${access.userId}
+      )`,
     })
     .from(page)
     .leftJoin(users, eq(users.id, page.authorUserId))

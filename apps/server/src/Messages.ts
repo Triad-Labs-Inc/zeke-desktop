@@ -17,8 +17,10 @@ import {
 import {
   type ChannelNotFound,
   ConversationPersonGone,
+  InvalidWorkspaceRequest,
   MessageNotFound,
   ReplyNotAllowed,
+  tooManyMentionsMessage,
   WorkspaceActionNotAllowed,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
@@ -64,6 +66,13 @@ const joinChannelToMarkRead = new WorkspaceActionNotAllowed({
   message: "Join this channel before you mark it read.",
 });
 
+/**
+ * The answer to a message that names more people than a message may
+ * mention: the routes' usual invalid-request refusal, with a fixed message
+ * that never repeats the text.
+ */
+const tooManyMentions = new InvalidWorkspaceRequest({ message: tooManyMentionsMessage });
+
 /** The answer to a reply whose parent is itself a reply, or a history line. */
 const cannotReply = new ReplyNotAllowed({
   message: "You cannot reply to this message.",
@@ -88,7 +97,10 @@ export class Messages extends Context.Service<
      * other person left the workspace 403 `ConversationPersonGone`. A reply
      * whose parent is not a message of this channel gets 404
      * {@link messageNotFound}, and one whose parent is a reply or a history
-     * line 403 `ReplyNotAllowed`, both after the "join first" check.
+     * line 403 `ReplyNotAllowed`, both after the "join first" check. A text
+     * that names more people than a message may mention gets 400
+     * `InvalidWorkspaceRequest` before anything is read. `onlineUserIds`
+     * are who the room says is online, for `<!here>`.
      */
     readonly send: (
       access: ChannelAccess,
@@ -96,10 +108,15 @@ export class Messages extends Context.Service<
         readonly clientMessageId: string;
         readonly text: string;
         readonly reply: ReplyTo | null;
+        readonly onlineUserIds: ReadonlyArray<string>;
       },
     ) => Effect.Effect<
       SentMessage,
-      ChannelWriteFailure | ConversationPersonGone | MessageNotFound | ReplyNotAllowed
+      | ChannelWriteFailure
+      | ConversationPersonGone
+      | MessageNotFound
+      | ReplyNotAllowed
+      | InvalidWorkspaceRequest
     >;
 
     /** The page just before sequence `before`, or the newest page. */
@@ -182,6 +199,7 @@ export class Messages extends Context.Service<
             ConversationPersonGone: () => Effect.fail(personGone),
             ParentMessageNotFound: () => Effect.fail(messageNotFound),
             ReplyNotAllowed: () => Effect.fail(cannotReply),
+            TooManyMentions: () => Effect.fail(tooManyMentions),
           }),
         ),
 

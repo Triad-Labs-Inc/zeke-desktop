@@ -23,7 +23,8 @@ import type { ChannelAccess } from "./channels.ts";
  * the channel, whatever id it names, and a conversation is copied into
  * once (`md5` only mixes the two ids into one name). The thread summaries and
  * `also_in_channel` are copied as they are: the copy holds the same
- * replies.
+ * replies. So is `mentions`, so the copied text shows its mentions, but
+ * no `message_mentions` row: a copy counts as a mention for nobody.
  */
 export const copyHistory = (tx: Transaction, access: ChannelAccess, channelId: string) =>
   tx
@@ -31,7 +32,7 @@ export const copyHistory = (tx: Transaction, access: ChannelAccess, channelId: s
       sql`insert into messages (
         id, workspace_id, channel_id, sequence, author_user_id, client_message_id, text,
         created_at, kind, event, parent_message_id, also_in_channel, reply_count,
-        last_reply_at, last_reply_sequence
+        last_reply_at, last_reply_sequence, mentions
       )
       select
         ${copyIdOf(channelId, sql`original.id`)}, original.workspace_id, ${channelId}::uuid,
@@ -39,7 +40,7 @@ export const copyHistory = (tx: Transaction, access: ChannelAccess, channelId: s
         original.created_at, original.kind, original.event,
         ${copyIdOf(channelId, sql`original.parent_message_id`)},
         original.also_in_channel, original.reply_count, original.last_reply_at,
-        original.last_reply_sequence
+        original.last_reply_sequence, original.mentions
       from messages as original
       where original.workspace_id = ${access.workspaceId}::uuid
         and original.channel_id = ${access.channelId}::uuid`,

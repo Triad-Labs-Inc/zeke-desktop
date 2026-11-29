@@ -32,6 +32,7 @@ type Answer = {
   readonly latestSequence: number;
   readonly lastReadSequence?: number;
   readonly unreadCount?: number;
+  readonly mentionCount?: number;
 };
 
 /** A state that knows general and plans of the Engine, as an answer said. */
@@ -295,6 +296,135 @@ describe("marking read", () => {
   });
 });
 
+const mentionsOf = (state: UnreadState, key: ChannelKey) => readStateOf(state, key)?.mentionCount;
+
+/** Grace's message `sequence`, mentioning as `mentions` says. */
+const mentioning = (
+  sequence: number,
+  mentions: { userIds?: ReadonlyArray<string>; channel?: boolean; here?: boolean },
+  extra: { authorUserId?: string; inMainList?: boolean } = {},
+) => ({
+  ...fromGrace(sequence),
+  ...extra,
+  mentions: { userIds: [], channel: false, here: false, ...mentions },
+});
+
+describe("mentions", () => {
+  it("take the answer's count, none from a server that sends none", () => {
+    const state = known([
+      {
+        channelId: "general",
+        latestSequence: 5,
+        lastReadSequence: 3,
+        unreadCount: 2,
+        mentionCount: 1,
+      },
+      { channelId: "plans", latestSequence: 2, lastReadSequence: 0, unreadCount: 2 },
+    ]);
+    assert.strictEqual(mentionsOf(state, general), 1);
+    assert.strictEqual(mentionsOf(state, plans), 0);
+  });
+
+  it("count one for the person named or <!channel>, never for their own message, and ask for <!here>", () => {
+    let state = known();
+    let next = withChannelMessage(state, general, mentioning(6, { userIds: [ada] }), ada);
+    assert.isFalse(next.needsReload);
+    state = next.state;
+    next = withChannelMessage(state, general, mentioning(7, { channel: true }), ada);
+    state = next.state;
+    // Someone else named, or her own message: no count.
+    state = withChannelMessage(state, general, mentioning(8, { userIds: [grace] }), ada).state;
+    state = withChannelMessage(
+      state,
+      general,
+      mentioning(9, { channel: true }, { authorUserId: ada }),
+      ada,
+    ).state;
+    assert.strictEqual(mentionsOf(state, general), 2);
+    // A plain reply mentioning her counts as a mention, not as unread.
+    state = withChannelMessage(
+      state,
+      general,
+      mentioning(10, { userIds: [ada] }, { inMainList: false }),
+      ada,
+    ).state;
+    assert.deepStrictEqual(shown(state, general), [3, 5, 10]);
+    assert.strictEqual(mentionsOf(state, general), 3);
+    // <!here>: only the server knows whether she was online.
+    const here = withChannelMessage(state, general, mentioning(11, { here: true }), ada);
+    assert.isTrue(here.needsReload);
+    assert.strictEqual(mentionsOf(here.state, general), 3);
+    // ... unless she was named too, which counts already.
+    const both = withChannelMessage(
+      state,
+      general,
+      mentioning(11, { here: true, userIds: [ada] }),
+      ada,
+    );
+    assert.isFalse(both.needsReload);
+    // A channel not known asks when it would count a mention.
+    const elsewhere = { ...general, channelId: "elsewhere" };
+    assert.isTrue(
+      withChannelMessage(
+        state,
+        elsewhere,
+        mentioning(1, { userIds: [ada] }, { inMainList: false }),
+        ada,
+      ).needsReload,
+    );
+  });
+
+  it("are cleared by a mark, which the channel on screen gets for a mention alone, and come back when it fails", () => {
+    const state = known([
+      {
+        channelId: "general",
+        latestSequence: 5,
+        lastReadSequence: 5,
+        unreadCount: 0,
+        mentionCount: 1,
+      },
+    ]);
+    const settled = settleVisit(watching(state, general));
+    assert.deepStrictEqual(settled.mark, { key: general, sequence: 5 });
+    assert.strictEqual(mentionsOf(settled.state, general), 0);
+    // No "NEW" line for a mention in a reply.
+    assert.isNull(settled.state.visit?.newAfterSequence);
+    const failed = withMarkFailed(settled.state, general);
+    assert.strictEqual(mentionsOf(failed, general), 1);
+    // A read position past what was counted clears them; one short of it asks.
+    assert.strictEqual(mentionsOf(withReadPosition(state, general, 5).state, general), 0);
+    const counted = withChannelMessage(
+      state,
+      general,
+      mentioning(6, { userIds: [ada] }),
+      ada,
+    ).state;
+    const short = withReadPosition(
+      withChannelMessage(counted, general, mentioning(7, { userIds: [ada] }), ada).state,
+      general,
+      6,
+    );
+    assert.isTrue(short.needsReload);
+  });
+
+  it("show in the view beside the unread count, a channel with only mentions included", () => {
+    const state = known([
+      {
+        channelId: "general",
+        latestSequence: 5,
+        lastReadSequence: 5,
+        unreadCount: 0,
+        mentionCount: 2,
+      },
+      { channelId: "plans", latestSequence: 2, lastReadSequence: 0, unreadCount: 2 },
+    ]);
+    assert.deepStrictEqual(unreadForView(state).workspaces[0]?.channels, [
+      { channelId: "general", unreadCount: 0, mentionCount: 2 },
+      { channelId: "plans", unreadCount: 2, mentionCount: 0 },
+    ]);
+  });
+});
+
 describe("the view", () => {
   it("lists only unread channels, drops a channel that left the list, and a workspace that left", () => {
     let state = known();
@@ -302,7 +432,11 @@ describe("the view", () => {
       { channelId: "c-general", latestSequence: 1, lastReadSequence: 1, unreadCount: 0 },
     ]);
     assert.deepStrictEqual(unreadForView(state).workspaces, [
-      { accountId: ada, workspaceId: engine, channels: [{ channelId: "general", unreadCount: 2 }] },
+      {
+        accountId: ada,
+        workspaceId: engine,
+        channels: [{ channelId: "general", unreadCount: 2, mentionCount: 0 }],
+      },
       { accountId: ada, workspaceId: "compilers", channels: [] },
     ]);
     const left = withoutChannels(state, ada, engine, ["general"]);

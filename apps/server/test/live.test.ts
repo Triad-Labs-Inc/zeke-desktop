@@ -395,7 +395,7 @@ describe("every write tells the workspace's room", () => {
           yield* expectJson(yield* send(generalId), 200, MessageSent);
           yield* expectJson(yield* send(generalId), 200, MessageSent);
           yield* expectJson(yield* send(secret.id), 200, MessageSent);
-          const sent = { authorUserId: team.ada.user.id, inMainList: true };
+          const sent = { authorUserId: team.ada.user.id, inMainList: true, mentions: null };
           assert.deepStrictEqual(takeTold(team), [
             { kind: "ChannelMessage", channelId: generalId, sequence: 1, isPublic: true, sent },
             { kind: "ChannelMessage", channelId: generalId, sequence: 2, isPublic: true, sent },
@@ -755,6 +755,50 @@ describe("a room that fails or hangs", () => {
           assert.include(everything, "Telling a room about a change failed: it timed out.");
           assert.notInclude(everything, team.workspaceId);
           assert.notInclude(everything, generalId);
+          assert.notInclude(everything, "exploded");
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("a room that cannot say who is online", () => {
+  it.live(
+    "still sends a message with <!here>, which then counts for nobody, logged without ids",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const logLines: Array<string> = [];
+          const sendHere = (rooms: Rooms["Service"]) =>
+            Effect.gen(function* () {
+              const started = Date.now();
+              const response = yield* fetchWithRooms(
+                team,
+                rooms,
+                logLines,
+              )(
+                channelMessagesPath(team.workspaceId, generalId),
+                jsonRequest("POST", team.ada.token, {
+                  clientMessageId: crypto.randomUUID(),
+                  text: "<!here> lunch",
+                }),
+              );
+              const sent = yield* expectJson(response, 200, MessageSent);
+              return { sent, milliseconds: Date.now() - started };
+            });
+          const failing = makeRecordingRooms({
+            online: () => Effect.die(new Error(`room ${team.workspaceId} exploded`)),
+          }).rooms;
+          const failed = yield* sendHere(failing);
+          assert.isTrue(failed.sent.message.mentions?.here);
+          const hanging = makeRecordingRooms({ online: () => Effect.never }).rooms;
+          const hung = yield* sendHere(hanging);
+          assert.isBelow(hung.milliseconds, 3_500);
+          const everything = logLines.join("\n");
+          assert.include(everything, "Asking a room who is online failed.");
+          assert.include(everything, "Asking a room who is online failed: it timed out.");
+          assert.notInclude(everything, team.workspaceId);
           assert.notInclude(everything, "exploded");
         }),
       ),

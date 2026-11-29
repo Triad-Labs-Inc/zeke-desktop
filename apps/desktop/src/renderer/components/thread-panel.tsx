@@ -9,6 +9,7 @@ import { useListScroll } from "../lib/useListScroll.ts";
 import { type MessagesController, useMessageActions } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { MessageComposer } from "./message-composer.tsx";
+import { type ComposerMentions, noComposerMentions } from "./mention-picker.tsx";
 import {
   CouldNotLoadMessages,
   MessageRows,
@@ -47,6 +48,7 @@ export function ThreadPanel({
   queueLine,
   typing,
   focusWhenClosed,
+  mentions = noComposerMentions,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -62,6 +64,8 @@ export function ThreadPanel({
   /** "Ada is typing…" in this thread, or `null`. */
   typing: string | null;
   focusWhenClosed: () => HTMLElement | null;
+  /** Who its text box's picker offers (see `ComposerMentions`). */
+  mentions?: ComposerMentions;
 }) {
   const titleId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -94,8 +98,17 @@ export function ThreadPanel({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    // Escape while an input method composes a word cancels the word only.
-    if (event.key !== "Escape" || event.nativeEvent.isComposing) {
+    // Escape while an input method composes a word cancels the word only,
+    // and Escape in the text box while its mention picker is open closes
+    // the picker only. UI SDK marks the picker's text box as a list's
+    // owner (`aria-haspopup="listbox"`), with `data-open` while the list is
+    // open; the box keeps the Textarea's own `data-slot`.
+    if (
+      event.key !== "Escape" ||
+      event.nativeEvent.isComposing ||
+      (event.target instanceof Element &&
+        event.target.matches('textarea[aria-haspopup="listbox"][data-open]'))
+    ) {
       return;
     }
     event.preventDefault();
@@ -143,6 +156,7 @@ export function ThreadPanel({
               entry={entry}
               channel={channel}
               messages={messages}
+              mentions={mentions}
               label="Reply in thread"
               placeholder="Reply…"
               reply={{ parentMessageId: thread.parentMessageId, alsoInChannel }}

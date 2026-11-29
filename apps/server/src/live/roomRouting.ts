@@ -106,6 +106,10 @@ export type {
  *   channel also connections of non-guests viewing it. For a message
  *   someone sent, it says who wrote it and whether it is in the main list,
  *   which everyone it reaches may read anyway.
+ *   For a message that counts as a mention for someone, it also says for
+ *   whom (`mentions`): the people mentioned by name, and whether everyone
+ *   in the channel or everyone online in it. Everyone it reaches may know
+ *   that much, since they may read the message.
  * - `ChannelRead`: the connections of the one person who read the channel,
  *   so their other computers follow; nobody else learns how far anyone
  *   has read.
@@ -741,6 +745,7 @@ const channelMessage = (
       ...(command.sent === null
         ? {}
         : { authorUserId: command.sent.authorUserId, inMainList: command.sent.inMainList }),
+      ...(command.sent?.mentions == null ? {} : { mentions: command.sent.mentions }),
     },
     (connection, member) =>
       reaches(member, command.channelId) ||
@@ -925,6 +930,25 @@ const channelRead = (
   ),
   closings: [],
 });
+
+/**
+ * Who is online now, for a message's `<!here>`: the people with a live
+ * connection (see {@link closingDue}) whose app says it is in use
+ * (`online`, not `away`). The Worker asks before it saves such a message,
+ * and the database keeps only those of them in the channel. Like every
+ * answer of the room it is a hint, not an authority: at worst `<!here>`
+ * counts for someone who just went away, or misses someone who just came
+ * back.
+ */
+export const onlineUserIds = (state: RoomState, now: number): ReadonlyArray<string> => {
+  const online = new Set<string>();
+  for (const { connection } of liveConnections(state, now)) {
+    if (connection.presence === "online") {
+      online.add(connection.userId);
+    }
+  }
+  return [...online];
+};
 
 /** What the room does with a command from the Worker. */
 export const applyCommand = (state: RoomState, command: RoomCommand, now: number): RoomOutcome => {

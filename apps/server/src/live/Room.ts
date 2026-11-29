@@ -22,6 +22,7 @@ import {
   disconnect,
   expire,
   nextAlarmAt,
+  onlineUserIds,
   policyClosing,
   rebuildRoom,
   receive,
@@ -56,8 +57,8 @@ import {
  * does `sweptAt`, the time of the last sweep for silent connections: each
  * wake sweeps first.
  *
- * Only the Worker reaches a room: the upgrade it forwards, and the `tell`
- * and `check` RPC methods. Nothing here logs a message's text, an id or a
+ * Only the Worker reaches a room: the upgrade it forwards, and the `tell`,
+ * `check` and `onlineUsers` RPC methods. Nothing here logs a message's text, an id or a
  * notice.
  */
 
@@ -271,6 +272,12 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
         tell: (command: RoomCommand) =>
           Effect.gen(function* () {
             yield* applyOutcome(applyCommand(state, command, yield* Clock.currentTimeMillis));
+          }),
+
+        /** Who is online now, for a message's `<!here>`; it changes nothing. */
+        onlineUsers: () =>
+          Effect.gen(function* () {
+            return onlineUserIds(state, yield* Clock.currentTimeMillis);
           }),
 
         /** The check route's fresh note for one person and session. */

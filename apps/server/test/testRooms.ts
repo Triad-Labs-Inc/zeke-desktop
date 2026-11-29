@@ -17,6 +17,10 @@ export interface RecordedRooms {
   readonly checks: Array<{ readonly workspaceId: string; readonly input: RoomCheck }>;
   /** The headers of every upgrade request forwarded to a room. */
   readonly connects: Array<{ readonly workspaceId: string; readonly headers: Headers.Headers }>;
+  /** The workspace of every time a route asked a room who is online. */
+  readonly onlineAsks: Array<string>;
+  /** Who the rooms answer is online; empty unless a test sets it. */
+  readonly online: Array<string>;
 }
 
 /**
@@ -30,6 +34,8 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
   const told: RecordedRooms["told"] = [];
   const checks: RecordedRooms["checks"] = [];
   const connects: RecordedRooms["connects"] = [];
+  const onlineAsks: Array<string> = [];
+  const online: Array<string> = [];
   const rooms = Rooms.make({
     forward: (workspaceId, request) =>
       Effect.sync(() => {
@@ -38,8 +44,13 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
       }),
     check: (workspaceId, input) => Effect.sync(() => void checks.push({ workspaceId, input })),
     tell: (workspaceId, command) => Effect.sync(() => void told.push({ workspaceId, command })),
+    online: (workspaceId) =>
+      Effect.sync(() => {
+        onlineAsks.push(workspaceId);
+        return [...online];
+      }),
     inBackground: (effect) => effect,
     ...transport,
   });
-  return { rooms, told, checks, connects };
+  return { rooms, told, checks, connects, onlineAsks, online };
 };

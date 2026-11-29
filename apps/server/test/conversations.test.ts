@@ -614,7 +614,7 @@ describe("the first entry of a conversation", () => {
             );
           yield* expectJson(yield* first(), 200, MessageSent);
           const firstTold = takeTold(team);
-          const sentByAda = { authorUserId: team.ada.user.id, inMainList: true };
+          const sentByAda = { authorUserId: team.ada.user.id, inMainList: true, mentions: null };
           assert.deepStrictEqual(firstTold[0], {
             kind: "ChannelMessage",
             channelId: pair,
@@ -661,7 +661,7 @@ describe("the first entry of a conversation", () => {
               channelId: pair,
               sequence: 2,
               isPublic: false,
-              sent: { authorUserId: team.grace.user.id, inMainList: true },
+              sent: { authorUserId: team.grace.user.id, inMainList: true, mentions: null },
             },
           ]);
           // Nor does a channel's first message.
@@ -724,7 +724,7 @@ describe("the first entry of a conversation, when the notes cannot be read", () 
             channelId: trio,
             sequence: 1,
             isPublic: false,
-            sent: { authorUserId: team.ada.user.id, inMainList: true },
+            sent: { authorUserId: team.ada.user.id, inMainList: true, mentions: null },
           });
           assert.strictEqual(told.length, 2);
           const reload = told[1];
@@ -741,7 +741,7 @@ describe("the first entry of a conversation, when the notes cannot be read", () 
               channelId: trio,
               sequence: 1,
               isPublic: false,
-              sent: { authorUserId: team.ada.user.id, inMainList: true },
+              sent: { authorUserId: team.ada.user.id, inMainList: true, mentions: null },
             });
           }
         }),

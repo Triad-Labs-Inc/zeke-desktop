@@ -1,0 +1,329 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "4b29f9cd-58ef-40c4-9fb7-e61c5d0e3e03",
+  "prevIds": [
+    "05e55384-1bfa-4108-9850-9cc66f27bbbc"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_mentions"
+      ],
+      "writes": [
+        "s|tbl|public.message_mentions",
+        "n|tbl|public.message_mentions",
+        "e|tbl|public.message_mentions",
+        "n|rel|public.message_mentions",
+        "n|type|public.message_mentions",
+        "n|rel|public.message_mentions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "messages",
+        "mentions"
+      ],
+      "writes": [
+        "s|col|public.messages.mentions",
+        "n|col|public.messages.mentions",
+        "e|col|public.messages.mentions"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "message_mentions",
+        "message_mentions_count_idx"
+      ],
+      "writes": [
+        "s|idx|public.message_mentions_count_idx",
+        "n|idx|public.message_mentions_count_idx",
+        "e|idx|public.message_mentions_count_idx",
+        "n|rel|public.message_mentions_count_idx"
+      ],
+      "reads": [
+        "n|tbl|public.message_mentions",
+        "n|sch|public",
+        "n|col|public.message_mentions.user_id",
+        "n|col|public.message_mentions.channel_id",
+        "n|col|public.message_mentions.sequence"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_mentions"
+      ],
+      "writes": [
+        "s|fk|public.message_mentions.message_mentions_user_id_users_id_fkey",
+        "n|fk|public.message_mentions.message_mentions_user_id_users_id_fkey",
+        "e|fk|public.message_mentions.message_mentions_user_id_users_id_fkey",
+        "n|con|public.message_mentions.message_mentions_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.message_mentions",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.message_mentions.user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_mentions"
+      ],
+      "writes": [
+        "s|fk|public.message_mentions.message_mentions_message_fkey",
+        "n|fk|public.message_mentions.message_mentions_message_fkey",
+        "e|fk|public.message_mentions.message_mentions_message_fkey",
+        "n|con|public.message_mentions.message_mentions_message_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.message_mentions",
+        "n|sch|public",
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.message_mentions.message_id",
+        "n|col|public.message_mentions.channel_id",
+        "n|col|public.messages.id",
+        "n|col|public.messages.channel_id",
+        "e|uniqueness|public.messages.channel_id.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "message_mentions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_mentions",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_mentions",
+        "name": "channel_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_mentions",
+        "name": "message_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_mentions",
+        "name": "sequence",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_mentions",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "mentions",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_mentions",
+        "name": "message_mentions_count_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "channel_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "sequence",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_mentions",
+        "name": "message_mentions_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_mentions",
+        "name": "message_mentions_message_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "message_id",
+          "channel_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "messages",
+        "columnsTo": [
+          "id",
+          "channel_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_mentions",
+        "name": "message_mentions_pkey",
+        "columns": [
+          "message_id",
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_mentions",
+        "name": "message_mentions_sequence_check",
+        "value": "\"sequence\" >= 1",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

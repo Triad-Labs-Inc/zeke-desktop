@@ -887,6 +887,7 @@ describe("threads in conversations", () => {
             latestSequence: 2,
             lastReadSequence: 0,
             unreadCount: 1,
+            mentionCount: 0,
           });
         }),
       ),

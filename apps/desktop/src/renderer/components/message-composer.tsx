@@ -4,7 +4,7 @@ import {
   messageTextProblem,
 } from "@zeke/shared/messageText";
 import type { MessageSendOutcome, SendReplyRequest } from "@zeke/shared";
-import { LoaderCircleIcon, SendHorizontalIcon } from "lucide-react";
+import { AtSignIcon, LoaderCircleIcon, SendHorizontalIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -13,6 +13,15 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  broadcastNeedingWarning,
+  type MentionCandidate,
+  mentionsTooMany,
+  pickedStillIn,
+  toSentText,
+  writtenName,
+} from "../lib/mentions.ts";
+import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import { answered, handOver, shownText, startComposer, typeText } from "../lib/composerText.ts";
 import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
 import { isConversation } from "../lib/conversations.ts";
@@ -20,8 +29,16 @@ import type { ChannelEntry } from "../lib/useChannels.ts";
 import { draftKeyOf, type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { cn } from "../lib/utils.ts";
+import {
+  BroadcastWarning,
+  type ComposerMentions,
+  MentionPickerContent,
+  noComposerMentions,
+} from "./mention-picker.tsx";
 import { Button } from "./ui/button.tsx";
 import { Textarea } from "./ui/textarea.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
+import { createTriggerMenuController, TriggerMenu, TriggerMenuInput } from "./ui/trigger-menu.tsx";
 
 /** From this many characters on, the text box shows how many there are. */
 const showCountFrom = 9_000;
@@ -38,7 +55,8 @@ const showCountFrom = 9_000;
  * - Enter sends and Shift+Enter starts a new line. An Enter that confirms
  *   a word in an input method (Japanese, Chinese, Korean…) does not send.
  * - Nothing is sent while the text is empty, only spaces, or longer than
- *   `messageMaxLength`, counted as the server counts it. There is no
+ *   `messageMaxLength`, counted as the server counts it: on the text as
+ *   it will be sent, picked names written as tokens. There is no
  *   `maxLength` on the element, so a long paste is never cut silently.
  * - Send hands the text to the main process, which queues it on this
  *   computer and shows it in the list as waiting; it goes by itself when
@@ -54,6 +72,23 @@ const showCountFrom = 9_000;
  * - It tells the main process while the person types (`reportTyping`), and
  *   when the box empties or the message is sent, naming the thread for a
  *   thread's box; the main process decides how often the room hears it.
+ * - Mentions (`lib/mentions.ts`): typing "@", or the "@" button on the
+ *   left of the bottom row, opens the picker above the box (`trigger-menu`
+ *   in `components/ui`, which keeps the focus in the text, and
+ *   `mention-picker.tsx`): the channel's people, then anyone else it may
+ *   name ("Not in this channel"), then in a channel `@channel` and
+ *   `@here`. Picking inserts `@Full Name ` (`writtenName`) and the
+ *   box remembers, beside the draft, who was picked; on send each picked
+ *   name still written becomes the person's token, and in a channel the
+ *   words `@channel` and `@here` become theirs (`toSentText`). While the
+ *   picker is open, Enter and Tab pick and Escape closes it, keeping the
+ *   text. The box itself still shows names, never tokens. A message that
+ *   names more than `maxMentionedPeople` people is not sent, and a line
+ *   says why.
+ * - Sending `@channel` or `@here` to a channel of six people or more asks
+ *   first, in an alert dialog: "Edit message" goes back to the text, which
+ *   stays, and "Send anyway" sends. Not for a plain thread reply, where
+ *   neither notifies anyone.
  * - Under the box, one quiet line, whose height is always kept so the page
  *   never moves: what the send queue has to say (`queueLine`: offline, the
  *   sign-in being checked, or messages not saved on this computer), with
@@ -72,6 +107,7 @@ export function MessageComposer({
   queueLine,
   footer = null,
   onQueued,
+  mentions = noComposerMentions,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -95,6 +131,8 @@ export function MessageComposer({
   footer?: ReactNode;
   /** Called once the main process queued a message from this box. */
   onQueued?: () => void;
+  /** Who the picker offers and what the warning says (see {@link ComposerMentions}). */
+  mentions?: ComposerMentions;
 }) {
   const draftKey = draftKeyOf(entry, channel, reply?.parentMessageId);
   const [state, setState] = useState(() => startComposer(messages.draftOf(draftKey)));
@@ -120,6 +158,12 @@ export function MessageComposer({
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const problemId = useId();
+  const [picker] = useState(createTriggerMenuController);
+  // The bordered box, which the picker opens above; state, as the picker
+  // reads it while rendering.
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  // The broadcast a send waits on, while its warning shows.
+  const [warning, setWarning] = useState<"channel" | "here" | null>(null);
 
   const view = messagesOf(messages, entry, channel);
   const { text } = state;
@@ -142,17 +186,48 @@ export function MessageComposer({
     setState((current) => typeText(current, next));
     reportTyping(next !== "");
     messages.setDraft(draftKey, next);
+    messages.setPicked(draftKey, pickedStillIn(next, messages.pickedOf(draftKey)));
   };
 
-  const problem = messageTextProblem(text);
-  const tooLongBy = text.length - messageMaxLength;
-  const canSend = !sending && problem === undefined && cap === null;
+  const pick = (candidate: MentionCandidate) => {
+    const picked = messages.pickedOf(draftKey);
+    if (!picked.some((person) => person.userId === candidate.userId)) {
+      messages.setPicked(draftKey, [
+        ...picked,
+        { userId: candidate.userId, name: writtenName(candidate.name) },
+      ]);
+    }
+  };
 
-  const send = () => {
+  // What would be sent, the picked names as tokens: its length is the
+  // one the server counts.
+  const picked = pickedStillIn(text, messages.pickedOf(draftKey));
+  const sentText = toSentText(text, picked, mentions.inChannel);
+  const problem = messageTextProblem(sentText);
+  const tooLongBy = sentText.length - messageMaxLength;
+  const tooManyPeople = mentionsTooMany(sentText);
+  const canSend = !sending && problem === undefined && !tooManyPeople && cap === null;
+
+  /**
+   * Sends what the box holds, after the broadcast warning when it needs
+   * one (`confirmed` once the person chose "Send anyway").
+   */
+  const send = (confirmed = false) => {
     if (!canSend) {
       return undefined;
     }
     const sent = text;
+    const broadcast = confirmed
+      ? undefined
+      : broadcastNeedingWarning({
+          sentText,
+          peopleInChannel: mentions.peopleInChannel,
+          isPlainReply: reply !== undefined && !reply.alsoInChannel,
+        });
+    if (broadcast !== undefined) {
+      setWarning(broadcast);
+      return undefined;
+    }
     setState((current) => handOver(current, sent));
     // No longer a draft from here on: switching away and back while the
     // call is out must not show it again. Put back below if not queued.
@@ -170,7 +245,7 @@ export function MessageComposer({
           entry.accountId,
           entry.workspace.id,
           channel.id,
-          sent,
+          sentText,
           reply,
         );
         outcome = answer.outcome;
@@ -185,13 +260,17 @@ export function MessageComposer({
           // Not queued: the text is this box's draft again, before
           // anything the person wrote there meanwhile, after switching
           // back. A box of the same draft on screen shows it (see above).
-          messages.putBack(draftKey, sent);
+          messages.putBack(draftKey, sent, picked);
         }
       });
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "Enter" || event.shiftKey) {
+      return;
+    }
+    // The picker's: Enter picks the highlighted person (see `trigger-menu`).
+    if (picker.isOpen()) {
       return;
     }
     // An input method confirms a word with Enter. Chromium marks that
@@ -217,20 +296,27 @@ export function MessageComposer({
         This message has a character Zeke cannot send.
       </p>
     );
+  } else if (tooManyPeople) {
+    line = (
+      <p id={problemId} role="alert" className="text-destructive">
+        A message can mention at most {maxMentionedPeople} people.
+      </p>
+    );
   } else if (cap !== null) {
     line = (
       <p id={problemId} role="status" className="text-muted-foreground">
         {queueFullLine(cap, isConversation(channel))}
       </p>
     );
-  } else if (text.length >= showCountFrom) {
+  } else if (sentText.length >= showCountFrom) {
     line = (
       <p className="text-xs/[18px] text-muted-foreground">
-        {formatCharacterCount(text.length)} of {formatCharacterCount(messageMaxLength)} characters
+        {formatCharacterCount(sentText.length)} of {formatCharacterCount(messageMaxLength)}{" "}
+        characters
       </p>
     );
   }
-  const invalid = problem === "too-long" || problem === "not-storable";
+  const invalid = problem === "too-long" || problem === "not-storable" || tooManyPeople;
 
   // A press on the bottom row outside its buttons puts the caret in the
   // text, as a press on the text area would. Calling preventDefault keeps
@@ -248,64 +334,115 @@ export function MessageComposer({
 
   return (
     <div className="flex shrink-0 flex-col gap-1.5 px-6 pb-1">
-      <div
-        className={cn(
-          "flex flex-col rounded-lg border bg-background has-[textarea:focus]:ring-[3px] has-[textarea:focus]:ring-ring/50",
-          invalid ? "border-destructive" : "has-[textarea:focus]:border-border-strong",
-        )}
+      <TriggerMenu
+        controller={picker}
+        triggers={[{ char: "@", spaces: 3, maxLength: 64 }]}
+        onOpenChange={(open) => {
+          if (open) {
+            mentions.onPickerOpen?.();
+          }
+        }}
       >
-        <Textarea
-          ref={textarea}
-          aria-label={label}
-          placeholder={placeholder}
-          autoFocus={autoFocus}
-          rows={1}
-          autoResize
-          value={shownText(state)}
-          onValueChange={changeText}
-          readOnly={sending}
-          aria-invalid={invalid}
-          aria-describedby={invalid || cap !== null ? problemId : undefined}
-          onKeyDown={onKeyDown}
-          onCompositionStart={() => {
-            composing.current = true;
-          }}
-          onCompositionEnd={() => {
-            composing.current = false;
-          }}
-          // One line is 36 pixels with the padding (10 + 22 + 4), so the
-          // empty box is 80 high with the bottom row (42) and the border
-          // (2), like the bars that stand in its place (`channel-page.tsx`).
-          // Eight lines (190), then it scrolls.
-          className="max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent px-3.5 pt-2.5 pb-1 focus-visible:ring-0 dark:bg-transparent"
-        />
-        {/* The bottom row: actions on the left (none yet), Send on the right. */}
         <div
-          className="flex h-[42px] items-center justify-between pr-[7px] pl-1.5"
-          onMouseDown={focusTextFromRow}
+          ref={setBox}
+          className={cn(
+            "flex flex-col rounded-lg border bg-background has-[textarea:focus]:ring-[3px] has-[textarea:focus]:ring-ring/50",
+            invalid ? "border-destructive" : "has-[textarea:focus]:border-border-strong",
+          )}
         >
-          <div className="flex items-center gap-1" />
-          <div className="flex items-center gap-1">
-            <Button
-              variant="send"
-              size="icon-row"
-              aria-label="Send"
-              // The spinner while a send is out is darker than the pale
-              // icon of an empty box.
-              className={cn(sending && "data-disabled:text-muted-foreground")}
-              disabled={!canSend}
-              pendingAnnouncement="Sending"
-              onClick={send}
-            >
-              {sending ? (
-                <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
-              ) : (
-                <SendHorizontalIcon aria-hidden="true" strokeWidth={2} />
-              )}
-            </Button>
+          <TriggerMenuInput
+            render={
+              <Textarea
+                ref={textarea}
+                aria-label={label}
+                placeholder={placeholder}
+                autoFocus={autoFocus}
+                rows={1}
+                autoResize
+                value={shownText(state)}
+                onValueChange={changeText}
+                readOnly={sending}
+                aria-invalid={invalid}
+                aria-describedby={invalid || cap !== null ? problemId : undefined}
+                onKeyDown={onKeyDown}
+                onCompositionStart={() => {
+                  composing.current = true;
+                }}
+                onCompositionEnd={() => {
+                  composing.current = false;
+                }}
+                // One line is 36 pixels with the padding (10 + 22 + 4), so the
+                // empty box is 80 high with the bottom row (42) and the border
+                // (2), like the bars that stand in its place (`channel-page.tsx`).
+                // Eight lines (190), then it scrolls.
+                className="max-h-[190px] min-h-[36px] rounded-none border-0 bg-transparent px-3.5 pt-2.5 pb-1 focus-visible:ring-0 dark:bg-transparent"
+              />
+            }
+          />
+          {/* The bottom row: actions on the left ("@"), Send on the right. */}
+          <div
+            className="flex h-[42px] items-center justify-between pr-[7px] pl-1.5"
+            onMouseDown={focusTextFromRow}
+          >
+            <div className="flex items-center gap-1">
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-row"
+                      className="w-7 text-muted-foreground"
+                      aria-label="Mention someone"
+                      disabled={sending}
+                      // Keeps the caret in the text, where "@" goes.
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        textarea.current?.focus();
+                        void picker.open({ trigger: "@" });
+                      }}
+                    />
+                  }
+                >
+                  <AtSignIcon aria-hidden="true" />
+                </TooltipTrigger>
+                <TooltipContent side="top">Mention someone</TooltipContent>
+              </Tooltip>
+            </div>
+            <div className="flex items-center gap-1">
+              <Button
+                variant="send"
+                size="icon-row"
+                aria-label="Send"
+                // The spinner while a send is out is darker than the pale
+                // icon of an empty box.
+                className={cn(sending && "data-disabled:text-muted-foreground")}
+                disabled={!canSend}
+                pendingAnnouncement="Sending"
+                onClick={() => send()}
+              >
+                {sending ? (
+                  <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
+                ) : (
+                  <SendHorizontalIcon aria-hidden="true" strokeWidth={2} />
+                )}
+              </Button>
+            </div>
           </div>
         </div>
-      </div>
+        <MentionPickerContent mentions={mentions} anchor={box} onPick={pick} />
+      </TriggerMenu>
+      <BroadcastWarning
+        broadcast={warning}
+        mentions={mentions}
+        onEdit={() => {
+          setWarning(null);
+          textarea.current?.focus();
+        }}
+        onSend={() => {
+          setWarning(null);
+          return send(true);
+        }}
+      />
       {line}
       {footer}
       {/* Its height is kept when empty, so the page does not move when it changes. */}

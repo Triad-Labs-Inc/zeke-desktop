@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { UnreadView } from "@zeke/shared";
+import { hereToken, personToken } from "@zeke/shared/mentionTokens";
 import { Effect, Random } from "effect";
 import { TestClock } from "effect/testing";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
@@ -265,6 +266,48 @@ describe("Unread marks", () => {
             2,
             "the catch-up's, and one for the history line",
           );
+        }),
+      );
+    }),
+  );
+
+  it.effect("count mentions of Ada from notices, and ask the server about <!here>", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, engine, plans, messageRoutes, room } = setup;
+      const mentionsIn = (view: UnreadView) =>
+        view.workspaces
+          .find((workspace) => workspace.workspaceId === engine)
+          ?.channels.find((channel) => channel.channelId === plans.id)?.mentionCount ?? 0;
+      const notify = (sequence: number, mentions: { userIds: Array<string>; here: boolean }) => {
+        for (const socket of room.openSockets(engine)) {
+          socket.notify({
+            _tag: "ChannelMessage",
+            channelId: plans.id,
+            sequence,
+            authorUserId: grace.id,
+            inMainList: true,
+            mentions: { channel: false, ...mentions },
+          });
+        }
+      };
+      const sequencesAsked = () =>
+        world.server.requests.filter((request) =>
+          request.path.endsWith(`/${engine}/channel-sequences`),
+        ).length;
+      yield* run(world, liveWorld, () =>
+        Effect.gen(function* () {
+          yield* waitForUnread((current) => current.workspaces.length === 2);
+          const asked = sequencesAsked();
+          const named = messageRoutes.post(plans, grace, `Look ${personToken(ada.id)}`);
+          notify(named.sequence, { userIds: [ada.id], here: false });
+          yield* waitForUnread((current) => mentionsIn(current) === 1);
+          assert.strictEqual(sequencesAsked(), asked);
+          const here = messageRoutes.post(plans, grace, `${hereToken} lunch`);
+          notify(here.sequence, { userIds: [], here: true });
+          // The server says whether she was online; this one counts her.
+          yield* waitForUnread((current) => mentionsIn(current) === 2);
+          assert.strictEqual(sequencesAsked(), asked + 1);
         }),
       );
     }),

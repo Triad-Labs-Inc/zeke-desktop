@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { button as buttonPrimitive } from "@ui-sdk/core/button";
+import { mount } from "@ui-sdk/core/testing";
 import type {
   ChannelsViewEncoded,
   LiveViewEncoded,
@@ -146,6 +148,8 @@ const message = (
   event: null,
   thread: null,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
   ...extra,
 });
 
@@ -675,6 +679,38 @@ describe("The thread's text box", () => {
       [...at, "Plain", { parentMessageId: shipIt.id, alsoInChannel: false }],
       [...at, "Also here", { parentMessageId: shipIt.id, alsoInChannel: true }],
     ]);
+  });
+
+  it("opens the mention picker, whose Escape closes the picker and not the panel", async () => {
+    const zeke = renderThreads({ messages: withThread() });
+    await findPanel();
+    // UI SDK opens the picker only for input it trusts; its testing
+    // helpers send such events (see `mentions.test.tsx`).
+    const typer = mount(buttonPrimitive, {}, "<root></root>");
+    panelBox().focus();
+    await act(() => typer.type("@ch"));
+    const list = await screen.findByRole("listbox");
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["@channelEveryone in # general"]);
+    await act(() => typer.keys("Escape"));
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(queryPanel()).not.toBeNull();
+    expect(panelBox().value).toBe("@ch");
+    // Typing on in a dismissed match keeps it closed. A plain reply sends
+    // @channel as a token, and never asks first.
+    await act(() => typer.type("annel"));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await act(() => typer.keys("Enter"));
+    typer.unmount();
+    await waitFor(() =>
+      expect(callsNamed(zeke, "sendMessage")).toEqual([
+        [...at, "<!channel>", { parentMessageId: shipIt.id, alsoInChannel: false }],
+      ]),
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
   it("starts unchecked for each thread opened", async () => {

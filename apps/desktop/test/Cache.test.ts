@@ -96,6 +96,8 @@ const message = (
   event: null,
   thread: null,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
 });
 
 const range = (channelId: string, from: number, to: number) =>

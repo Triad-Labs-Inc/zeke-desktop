@@ -127,6 +127,8 @@ const message = (
   event: null,
   thread: null,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
 });
 
 /** `count` messages from Grace, a minute apart, ending an hour ago. */

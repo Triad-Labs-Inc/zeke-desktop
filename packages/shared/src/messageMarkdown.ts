@@ -1,17 +1,25 @@
-import { safeLinkUrl } from "@zeke/shared/messageLinks";
+import { type MentionToken, tokenAt } from "./mentionTokens.ts";
+import { safeLinkUrl } from "./messageLinks.ts";
 
 /**
  * Reads a message's text, which is Markdown stored exactly as typed, into a
- * small tree of plain objects that `components/message-text.tsx` turns into
- * React elements.
+ * small tree of plain objects that the desktop window's
+ * `components/message-text.tsx` turns into React elements. It imports no
+ * Effect, so the window bundles it as it is.
  *
- * Message text is written by other people, so it is hostile. Only five
- * constructs are recognised: bold, italics, links, inline code and code
- * blocks. Everything else, raw HTML, images, headings, lists, tables and
- * entities included, stays the plain characters that were typed.
+ * It is also the one rule of where a mention token counts
+ * ({@link countedMentions}): exactly where the window shows one, so the
+ * server (`mentionClaims.ts`), the text box and the window never disagree.
+ *
+ * Message text is written by other people, so it is hostile. Six
+ * constructs are recognised: bold, italics, links, inline code, code
+ * blocks, and the mention tokens of `mentionTokens.ts` (`<@id>`,
+ * `<!channel>`, `<!here>`), which become mention pieces. Everything
+ * else, raw HTML, images, headings, lists, tables and entities included,
+ * stays the plain characters that were typed.
  *
  * Why our own parser and not a Markdown library: marked, markdown-it and
- * react-markdown/remark implement far more than these five constructs,
+ * react-markdown/remark implement far more than these constructs,
  * raw HTML and images among them. We would have to switch those off, keep
  * them switched off across every upgrade, and add an HTML sanitizer behind
  * them. This parser never builds an HTML string: it returns plain objects,
@@ -45,6 +53,11 @@ import { safeLinkUrl } from "@zeke/shared/messageLinks";
  * - A bare `http://` or `https://` URL becomes a link, without trailing
  *   punctuation such as `.` `,` `!` `?` or an unbalanced `)`.
  * - A backslash before ASCII punctuation makes that character plain.
+ * - A mention token is a mention piece, except inside code and after a
+ *   backslash (`\<!here>` is plain), and in a link that is refused (it
+ *   stays as typed); what it shows (a name, `@channel`) is the renderer's
+ *   to decide from what the message mentions. A `<` that starts no token
+ *   is plain.
  *
  * Lines are kept: a single line break and the blank lines between
  * paragraphs stay in the text, except blank lines at the start or end of a
@@ -58,7 +71,9 @@ export type MessageInline =
   | { kind: "bold"; children: MessageInline[] }
   | { kind: "italic"; children: MessageInline[] }
   /** `url` is the normalised URL from `safeLinkUrl`. */
-  | { kind: "link"; url: string; children: MessageInline[] };
+  | { kind: "link"; url: string; children: MessageInline[] }
+  /** A mention token (`mentionTokens.ts`); the renderer decides what it shows. */
+  | { kind: "mention"; mention: MentionToken };
 
 /** A paragraph, or a code block whose text is shown as typed. */
 export type MessageBlock =
@@ -80,7 +95,7 @@ const fenceClosing = /^```[ \t]*$/;
 const escapable = new Set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~");
 
 /** Characters that may start something other than plain text. */
-const special = new Set(["\\", "`", "*", "_", "[", "h", "H"]);
+const special = new Set(["\\", "`", "*", "_", "[", "h", "H", "<"]);
 
 /** Characters dropped from the end of a bare URL, as GitHub does. */
 const trailingPunctuation = new Set([".", ",", ":", ";", "!", "?", "'", '"', "*", "_", "~"]);
@@ -93,8 +108,29 @@ const endsUrl = (character: string) => /[\s\p{Cc}\p{Cf}]/u.test(character);
 const endsBareUrl = (character: string) =>
   endsUrl(character) || character === "<" || character === ">" || character === "`";
 
+/** A mention token that counts, and where it is in the text. */
+export interface CountedMention {
+  readonly token: MentionToken;
+  /** Where the token starts and ends (exclusive), with line breaks read as `\n`. */
+  readonly start: number;
+  readonly end: number;
+}
+
 /** Reads a message's text into blocks. See the top of this file. */
 export function parseMessage(text: string): MessageBlock[] {
+  return parse(text).blocks;
+}
+
+/**
+ * The mention tokens of `text` that count, in order: those {@link parseMessage}
+ * reads as mention pieces, never one in code, after a backslash or in a
+ * refused link. Offsets read every line break (`\r\n`, `\r`) as `\n`.
+ */
+export function countedMentions(text: string): ReadonlyArray<CountedMention> {
+  return parse(text).mentions;
+}
+
+function parse(text: string) {
   const source = text.replace(/\r\n?/g, "\n");
   const tables = buildTables(source);
   const lines = source.split("\n");
@@ -125,7 +161,7 @@ export function parseMessage(text: string): MessageBlock[] {
     paragraphStart = index;
   }
   addParagraph(blocks, tables, lines, lineStarts, paragraphStart, lines.length);
-  return blocks;
+  return { blocks, mentions: tables.mentions };
 }
 
 /**
@@ -205,6 +241,8 @@ type Tables = {
    * searches so far have moved past.
    */
   backtickRuns: Map<number, { starts: number[]; searchedUpTo: number }>;
+  /** Every mention piece read, in order, with where it is: {@link countedMentions}. */
+  mentions: CountedMention[];
 };
 
 function buildTables(source: string): Tables {
@@ -219,6 +257,7 @@ function buildTables(source: string): Tables {
     nextCloseParenthesis: table(),
     nextUrlEnd: table(),
     backtickRuns: new Map(),
+    mentions: [],
   };
   for (let index = length - 1; index >= 0; index -= 1) {
     const character = source[index]!;
@@ -351,6 +390,20 @@ function parseInlines(
         const children = parseInlines(tables, index + 1, link.labelEnd, false);
         tokens.push({ kind: "piece", piece: { kind: "link", url: link.url, children } });
         index = link.end;
+      }
+      continue;
+    }
+
+    if (character === "<") {
+      // `tokenAt` looks a bounded number of characters ahead.
+      const found = tokenAt(source, index);
+      if (found === undefined || found.end > to) {
+        appendText(tokens, "<");
+        index += 1;
+      } else {
+        tokens.push({ kind: "piece", piece: { kind: "mention", mention: found.token } });
+        tables.mentions.push({ token: found.token, start: index, end: found.end });
+        index = found.end;
       }
       continue;
     }

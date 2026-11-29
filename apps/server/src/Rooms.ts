@@ -20,6 +20,12 @@ const tellTimeout = Duration.seconds(2);
 /** How long a check may wait for the room: the app is waiting for its answer. */
 const checkTimeout = Duration.seconds(2);
 
+/**
+ * How long a send waits for the room to say who is online, for `<!here>`:
+ * past it the message is sent all the same, and `<!here>` counts for nobody.
+ */
+const onlineTimeout = Duration.seconds(2);
+
 /** How long the room may take to accept a WebSocket. */
 const connectTimeout = Duration.seconds(10);
 
@@ -44,6 +50,8 @@ export interface RoomTransport {
   ) => Effect.Effect<HttpServerResponse.HttpServerResponse, unknown>;
   readonly check: (workspaceId: string, input: RoomCheck) => Effect.Effect<void, unknown>;
   readonly tell: (workspaceId: string, command: RoomCommand) => Effect.Effect<void, unknown>;
+  /** The user ids the room says are online now (`onlineUserIds` in `roomRouting.ts`). */
+  readonly online: (workspaceId: string) => Effect.Effect<ReadonlyArray<string>, unknown>;
   /**
    * Runs `effect` after the current request without delaying its response,
    * and keeps the request alive until it ends (a Worker's `waitUntil`).
@@ -119,6 +127,14 @@ export class Rooms extends Context.Service<
     readonly tell: (workspaceId: string, command: RoomCommand) => Effect.Effect<void>;
 
     /**
+     * Who the room says is online now, for a message's `<!here>`, asked
+     * before the send. It never fails: when the room cannot be asked, or
+     * takes more than two seconds, it answers nobody (logged as a fixed
+     * sentence), and the message is sent all the same.
+     */
+    readonly onlineUsers: (workspaceId: string) => Effect.Effect<ReadonlyArray<string>>;
+
+    /**
      * Runs `work` after the current request, without delaying its answer:
      * what a write does for the rooms once it is saved (`tellRooms.ts`).
      * It returns at once and never fails; `work` has ten seconds, and
@@ -138,6 +154,7 @@ export class Rooms extends Context.Service<
     connect: () => Effect.fail(liveUnavailable),
     check: () => Effect.fail(liveUnavailable),
     tell: () => Effect.void,
+    onlineUsers: () => Effect.succeed([]),
     inBackground: () => Effect.void,
   });
 
@@ -185,6 +202,23 @@ export class Rooms extends Context.Service<
                 : Effect.void,
             ),
             Effect.catchCause(() => Effect.logWarning("Telling a room about a change failed.")),
+          ),
+        ),
+
+      onlineUsers: (workspaceId) =>
+        transport.online(workspaceId).pipe(
+          Effect.timeoutOption(onlineTimeout),
+          Effect.flatMap((answer) =>
+            Option.isNone(answer)
+              ? Effect.logWarning("Asking a room who is online failed: it timed out.").pipe(
+                  Effect.as<ReadonlyArray<string>>([]),
+                )
+              : Effect.succeed(answer.value),
+          ),
+          Effect.catchCause(() =>
+            Effect.logWarning("Asking a room who is online failed.").pipe(
+              Effect.as<ReadonlyArray<string>>([]),
+            ),
           ),
         ),
 

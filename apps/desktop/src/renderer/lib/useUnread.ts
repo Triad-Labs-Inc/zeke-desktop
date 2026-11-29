@@ -49,6 +49,18 @@ export function unreadCountIn(
   );
 }
 
+/** How many mentions of the person in `channelId` are unread; 0 when none or not known. */
+export function mentionCountIn(
+  view: UnreadViewEncoded | undefined,
+  workspace: WorkspaceOf,
+  channelId: string,
+): number {
+  return (
+    workspaceIn(view, workspace)?.channels.find((channel) => channel.channelId === channelId)
+      ?.mentionCount ?? 0
+  );
+}
+
 /** Whether anything in the workspace is unread: the rail's dot. */
 export function hasUnreadIn(view: UnreadViewEncoded | undefined, workspace: WorkspaceOf): boolean {
   return (workspaceIn(view, workspace)?.channels.length ?? 0) > 0;

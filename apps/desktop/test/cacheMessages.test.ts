@@ -53,6 +53,8 @@ const written = (sequence: number): Message => ({
   event: null,
   thread: null,
   reply: null,
+  mentions: null,
+  mentionsReader: false,
 });
 
 /** Reply `sequence` to `parent`, the thread's `count`-th, also in the channel when `also`. */
@@ -379,6 +381,45 @@ describe("a run replaced", () => {
       cachedMessages(database.newestMessages(engine, generalId, 50))[0]?.thread?.replyCount,
       4,
     );
+    database.close();
+  });
+});
+
+describe("mentions on message rows", () => {
+  it("read back as written, and a value that does not read back makes the file unusable", () => {
+    const { filePath, database } = openFile();
+    const mentioning: Message = {
+      ...written(1),
+      text: "<@ada> and <!here>",
+      mentions: { people: [{ userId: "ada", name: "Ada" }], channel: false, here: true },
+      mentionsReader: true,
+    };
+    database.saveMessages(engine, generalId, feed([mentioning, written(2)], 0));
+    const read = cachedMessages(database.newestMessages(engine, generalId, 10));
+    assert.deepStrictEqual(
+      read.map((entry) => [entry.mentions, entry.mentionsReader]),
+      [
+        [mentioning.mentions, true],
+        [null, false],
+      ],
+    );
+    // Saved again, a message's mentions follow the newest read: a renamed
+    // person shows their new name, and nothing else of the row changes.
+    const renamed: Message = {
+      ...mentioning,
+      text: "a text the server never changes",
+      mentions: { people: [{ userId: "ada", name: "Ada Lovelace" }], channel: false, here: true },
+      mentionsReader: false,
+    };
+    database.saveMessages(engine, generalId, feed([renamed], 0));
+    const again = cachedMessages(database.newestMessages(engine, generalId, 10))[0];
+    assert.deepStrictEqual(again?.mentions, renamed.mentions);
+    assert.isFalse(again?.mentionsReader);
+    assert.strictEqual(again?.text, mentioning.text);
+    const raw = new DatabaseSync(filePath);
+    raw.prepare("UPDATE messages SET mentions = '{\"people\": 3}' WHERE sequence = 1").run();
+    raw.close();
+    assert.throws(() => database.newestMessages(engine, generalId, 10));
     database.close();
   });
 });
