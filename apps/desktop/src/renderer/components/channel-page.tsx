@@ -24,6 +24,7 @@ import {
   isConversation,
   messageBoxLabel,
   otherOfOneToOne,
+  placeName,
 } from "../lib/conversations.ts";
 import { type MentionPeople, MentionPeopleContext } from "../lib/mentionPeople.ts";
 import { editBlockedReason, editLastOf } from "../lib/messageEdits.ts";
@@ -52,6 +53,8 @@ import {
 import { MessageComposer } from "./message-composer.tsx";
 import type { ComposerMentions } from "./mention-picker.tsx";
 import { MessagePane } from "./message-list.tsx";
+import { FileDropOverlay, useFileDrop } from "./file-drop.tsx";
+import { draftPlaceOf } from "../lib/useAttachments.ts";
 import { ThreadPanel } from "./thread-panel.tsx";
 import {
   AlertDialog,
@@ -207,6 +210,10 @@ export function ChannelPage({
   const queueLine = canPost ? sendQueueLine(shownMessages, messages.view?.unsentCounts) : null;
   // In place of the text boxes, the channel's and the thread's, for
   // someone who cannot post here.
+  // Files dropped on the list go to its text box, where there is one.
+  const fileDrop = useFileDrop(
+    channel !== undefined && canPost ? draftPlaceOf(entry, channel, undefined) : null,
+  );
   const postingBar =
     channel === undefined || canPost ? null : conversation !== undefined ? (
       <LeftWorkspaceBar entry={entry} conversation={conversation} />
@@ -289,27 +296,40 @@ export function ChannelPage({
               list does when the window is narrower than its minimum
               (`createWindow`; macOS split view can ignore it). */}
             {/* A list of messages and its text box (`listTextBox`). */}
-            <div data-message-column="" className="flex min-w-[360px] flex-1 flex-col">
+            {/* Files dropped anywhere on it go to its text box (`useFileDrop`). */}
+            <div
+              data-message-column=""
+              className="flex min-w-[360px] flex-1 flex-col"
+              {...fileDrop}
+            >
               {/* A list that could not load still shows its channels, and says so
                 in the sidebar; the messages say for themselves if they may be
                 out of date, so nothing here stands in front of them. */}
               <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>
-              <MessagePane
-                key={`messages ${channelKey(entry, channel)}`}
-                entry={entry}
-                channel={channel}
-                messages={messages}
-                canPost={canPost}
-                offlineLineShown={queueLine?.kind === "offline"}
-                newAfterSequence={newLineIn(
-                  unread,
-                  { accountId: entry.accountId, workspaceId: entry.workspace.id },
-                  channel.id,
-                )}
-                editing={mainEditing}
-                editBlocked={editBlocked}
-                mentions={composerMentions}
-              />
+              {/* While files are dragged over the window, the drop area covers the list. */}
+              <div className="relative flex min-h-0 flex-1 flex-col">
+                {canPost ? (
+                  <FileDropOverlay
+                    title={`Drop to add to ${placeName(channel, entry.accountId)}`}
+                  />
+                ) : null}
+                <MessagePane
+                  key={`messages ${channelKey(entry, channel)}`}
+                  entry={entry}
+                  channel={channel}
+                  messages={messages}
+                  canPost={canPost}
+                  offlineLineShown={queueLine?.kind === "offline"}
+                  newAfterSequence={newLineIn(
+                    unread,
+                    { accountId: entry.accountId, workspaceId: entry.workspace.id },
+                    channel.id,
+                  )}
+                  editing={mainEditing}
+                  editBlocked={editBlocked}
+                  mentions={composerMentions}
+                />
+              </div>
               {postingBar ?? (
                 <MessageComposer
                   key={`text box ${channelKey(entry, channel)}`}

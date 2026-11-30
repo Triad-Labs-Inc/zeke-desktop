@@ -4,6 +4,7 @@ import { goneDeleteBatch, messagesCount } from "@zeke/shared/unsentMessages";
 import { useId, useState } from "react";
 import { threadExcerpt, withExcerpt } from "../lib/threads.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
+import { FileTileList } from "./composer-files.tsx";
 import { MessageText } from "./message-text.tsx";
 import {
   AlertDialog,
@@ -246,7 +247,8 @@ function NotSentRow({
           </p>
         )}
         <div id={textId} className="select-text">
-          <MessageText text={row.text} onOpenLink={onOpenLink} />
+          {row.text === "" ? null : <MessageText text={row.text} onOpenLink={onOpenLink} />}
+          <FileTileList files={row.files ?? []} />
         </div>
         {row.problem === null ? null : (
           <p className="text-xs/[18px] text-muted-foreground">{row.problem}</p>

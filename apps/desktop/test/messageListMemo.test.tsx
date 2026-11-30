@@ -180,6 +180,39 @@ function renderList(messages: MessageEncoded[], moderates = false) {
   return zeke;
 }
 
+/** The channel's box holding one file on its way, `sent` bytes of 1000 sent. */
+const progress = (sent: number) => ({
+  _tag: "AttachmentsView" as const,
+  drafts: [
+    {
+      draft: {
+        accountId: adaAccount.id,
+        workspaceId: engineId,
+        channelId: generalId,
+        parentMessageId: null,
+      },
+      attachments: [
+        {
+          id: "a-1",
+          name: "report.pdf",
+          size: 1000,
+          kind: null,
+          status: "uploading" as const,
+          sent,
+          problem: null,
+          wantsPreview: false,
+        },
+      ],
+      notice: null,
+      notAdded: 0,
+      offline: false,
+      canSend: true,
+      sending: null,
+      lastSend: null,
+    },
+  ],
+});
+
 describe("Adding a message to the list", () => {
   it("renders only the new row when a push adds one message", async () => {
     const zeke = renderList(manyMessages(loaded));
@@ -226,6 +259,24 @@ describe("Adding a message to the list", () => {
     });
     expect(screen.getByRole("textbox", { name: "Edit message" })).toBeTruthy();
     expect(renders).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders no row when an upload in the message box moves on", async () => {
+    const zeke = renderList(manyMessages(loaded));
+    await screen.findByRole("region", { name: "Messages in #general" });
+    act(() => zeke.pushAttachments(progress(100)));
+    expect(screen.getByRole("progressbar", { name: "Uploading report.pdf" })).toBeTruthy();
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    act(() => zeke.pushAttachments(progress(400)));
+    act(() => zeke.pushAttachments(progress(700)));
+    expect(
+      screen
+        .getByRole("progressbar", { name: "Uploading report.pdf" })
+        .getAttribute("aria-valuenow"),
+    ).toBe("70");
+    // Only the message box drew the progress; no row rendered.
+    expect(renders).not.toHaveBeenCalled();
   });
 
   it("renders no row when the delete confirmation opens", async () => {

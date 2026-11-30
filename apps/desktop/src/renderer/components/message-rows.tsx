@@ -65,6 +65,8 @@ import {
   ReactionPills,
 } from "./message-reactions.tsx";
 import { MessageText } from "./message-text.tsx";
+import { FileTileList } from "./composer-files.tsx";
+import { filesKeyOf, filesOfKey } from "../lib/messageFiles.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
@@ -306,6 +308,7 @@ export function UnsentRows({
       authorName={row.authorName}
       status={row.status}
       problem={row.problem}
+      filesKey={filesKeyOf(row.files)}
       canDelete={row.canDelete}
       startsGroup={index === 0}
       replyParentId={marksReplies ? (row.reply?.parentMessageId ?? null) : null}
@@ -1302,6 +1305,7 @@ const UnsentRow = memo(function UnsentRow({
   authorName,
   status,
   problem,
+  filesKey,
   canDelete,
   startsGroup,
   replyParentId,
@@ -1317,6 +1321,8 @@ const UnsentRow = memo(function UnsentRow({
   authorName: string;
   status: UnsentMessageEncoded["status"];
   problem: string | null;
+  /** Its files as one string (`filesKeyOf`), `null` for none. */
+  filesKey: string | null;
   canDelete: boolean;
   startsGroup: boolean;
   replyParentId: string | null;
@@ -1332,6 +1338,7 @@ const UnsentRow = memo(function UnsentRow({
     () => unsentMentionNames(people, inChannel, authorId),
     [people, inChannel, authorId],
   );
+  const files = useMemo(() => filesOfKey(filesKey), [filesKey]);
   const textId = useId();
   const reasonId = useId();
   return (
@@ -1359,7 +1366,10 @@ const UnsentRow = memo(function UnsentRow({
             />
           )}
           <div id={textId} className={textLook[status]}>
-            <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} />
+            {text === "" ? null : (
+              <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} />
+            )}
+            <FileTileList files={files} />
           </div>
           {status === "not-sent" ? (
             <div className="flex flex-wrap items-center gap-2 pt-0.5">

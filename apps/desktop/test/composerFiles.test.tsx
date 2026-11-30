@@ -1,0 +1,759 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import type {
+  AttachmentsViewEncoded,
+  ChannelsViewEncoded,
+  MessagesViewEncoded,
+  WorkspacesViewEncoded,
+} from "@zeke/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/renderer/App.tsx";
+import { imageWork } from "../src/renderer/lib/imagePreviews.ts";
+import {
+  adaAccount,
+  emptyChannels,
+  emptyMessages,
+  emptyView,
+  emptyWorkspaces,
+  installDialogShims,
+  stubZeke,
+} from "./fakeZeke.tsx";
+
+/**
+ * Files in the message box, in jsdom: "+", dropping on the list and on a
+ * thread, pasting, the tray and its problems, the lines under the box,
+ * sending with files and waiting for them, the image previews (with a
+ * fake of the browser's image work, which jsdom does not have), and an
+ * unsent message's files. jsdom does no real drag, no system chooser and
+ * no image decoding: those are for a real window.
+ */
+
+installDialogShims();
+
+let objectUrls = 0;
+// jsdom has no object URLs: these stand in, numbered, and record the revoked.
+const revokeObjectURL = vi.fn<(url: string) => void>();
+beforeEach(() => {
+  objectUrls = 0;
+  revokeObjectURL.mockClear();
+  Object.defineProperty(URL, "createObjectURL", {
+    value: vi.fn<(image: Blob) => string>(() => `blob:picture-${(objectUrls += 1)}`),
+    configurable: true,
+  });
+  Object.defineProperty(URL, "revokeObjectURL", { value: revokeObjectURL, configurable: true });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const engineId = "w-engine";
+const megabyte = 1024 * 1024;
+
+const workspaces: WorkspacesViewEncoded = {
+  ...emptyWorkspaces,
+  accounts: [
+    {
+      accountId: adaAccount.id,
+      status: "loaded",
+      workspaces: [{ id: engineId, name: "Analytical Engine", role: "member" }],
+    },
+  ],
+  selected: { accountId: adaAccount.id, workspaceId: engineId },
+};
+
+const general = {
+  id: "c-general",
+  name: "general",
+  visibility: "public" as const,
+  isGeneral: true,
+  isInChannel: true,
+  isCreator: false,
+  memberCount: 2,
+  conversation: null,
+};
+
+const channelsWith = (channel = general): ChannelsViewEncoded => ({
+  ...emptyChannels,
+  workspace: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    status: "loaded",
+    channels: [channel],
+    selectedChannelId: channel.id,
+    viewedChannel: null,
+    people: null,
+    browse: null,
+    candidates: null,
+  },
+});
+
+type ChannelMessages = NonNullable<MessagesViewEncoded["channel"]>;
+type MessageEncoded = ChannelMessages["messages"][number];
+type UnsentEncoded = ChannelMessages["unsent"][number];
+
+const shipIt: MessageEncoded = {
+  id: "m-1",
+  sequence: 1,
+  author: { userId: adaAccount.id, name: "Ada Lovelace" },
+  isOwn: true,
+  text: "Shall we ship it?",
+  sentAt: "2026-11-25T11:00:00.000Z",
+  event: null,
+  thread: null,
+  reply: null,
+  mentions: null,
+  mentionsReader: false,
+  editedAt: null,
+  change: 0,
+  canEdit: true,
+  deleted: false,
+  reactions: [],
+};
+
+const messagesView = (extra: Partial<ChannelMessages> = {}): MessagesViewEncoded => ({
+  ...emptyMessages,
+  channel: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    channelId: general.id,
+    status: "loaded",
+    messages: [shipIt],
+    hasOlder: false,
+    olderStatus: "idle",
+    unsent: [],
+    unsentReplies: [],
+    thread: null,
+    sendQueueStatus: "idle",
+    queueFull: null,
+    savedOnComputer: true,
+    edits: [],
+    deletes: [],
+    editAvailability: "available",
+    moderates: false,
+    reactionFailures: [],
+    ...extra,
+  },
+});
+
+const withThread = messagesView({
+  thread: {
+    parentMessageId: shipIt.id,
+    parent: shipIt,
+    replies: [],
+    status: "loaded",
+    hasOlder: false,
+    olderStatus: "idle",
+    unsent: [],
+  },
+});
+
+const channelBox = {
+  accountId: adaAccount.id,
+  workspaceId: engineId,
+  channelId: general.id,
+  parentMessageId: null,
+};
+const replyBox = { ...channelBox, parentMessageId: shipIt.id };
+
+type DraftEncoded = AttachmentsViewEncoded["drafts"][number];
+type AttachmentEncoded = DraftEncoded["attachments"][number];
+
+const attachment = (
+  id: string,
+  name: string,
+  extra: Partial<AttachmentEncoded> = {},
+): AttachmentEncoded => ({
+  id,
+  name,
+  size: 2.4 * megabyte,
+  kind: null,
+  status: "ready",
+  sent: 2.4 * megabyte,
+  problem: null,
+  wantsPreview: false,
+  ...extra,
+});
+
+/** The attachments view with one draft, the channel's box by default. */
+const draftWith = (
+  attachments: ReadonlyArray<AttachmentEncoded>,
+  extra: Partial<DraftEncoded> = {},
+): AttachmentsViewEncoded => ({
+  _tag: "AttachmentsView",
+  drafts: [
+    {
+      draft: channelBox,
+      attachments,
+      notice: null,
+      notAdded: 0,
+      offline: false,
+      canSend: true,
+      sending: null,
+      lastSend: null,
+      ...extra,
+    },
+  ],
+});
+
+const show = (options: Parameters<typeof stubZeke>[0] = {}) => {
+  const zeke = stubZeke({
+    view: { ...emptyView, accounts: [adaAccount] },
+    workspaces,
+    channels: channelsWith(),
+    messages: messagesView(),
+    ...options,
+  });
+  render(<App />);
+  return zeke;
+};
+
+const textBox = () =>
+  screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Message #general" });
+const callsOf = (zeke: ReturnType<typeof stubZeke>, name: string) =>
+  zeke.attachmentCalls.filter((call) => call.name === name);
+
+/** A drag event's `dataTransfer` carrying `files`, as a drag from the Finder has. */
+const filesDrag = (files: ReadonlyArray<File>) => ({
+  dataTransfer: { types: ["Files"], files, dropEffect: "none" },
+});
+
+const pdf = () => new File(["%PDF"], "Northwind renewal.pdf", { type: "application/pdf" });
+
+describe("The + button", () => {
+  it("is first in the bottom row and opens the system's chooser for the box", async () => {
+    const zeke = show();
+    await textBox();
+    const add = screen.getByRole("button", { name: "Add files" });
+    const row = add.parentElement!;
+    expect(within(row).getAllByRole("button")[0]).toBe(add);
+    await userEvent.setup().click(add);
+    expect(callsOf(zeke, "chooseFiles")).toEqual([
+      { name: "chooseFiles", draft: channelBox, args: [] },
+    ]);
+  });
+});
+
+describe("Dropping files", () => {
+  it("covers the list while files are over the window, and a drop adds them to the box", async () => {
+    const zeke = show();
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const file = pdf();
+    fireEvent.dragEnter(list, filesDrag([file]));
+    expect(screen.getByText("Drop to add to #general")).toBeTruthy();
+    expect(screen.getByText("Up to 10 files, 100 MB each")).toBeTruthy();
+
+    const over = filesDrag([file]);
+    fireEvent.dragOver(screen.getByText("Drop to add to #general"), over);
+    expect(over.dataTransfer.dropEffect).toBe("copy");
+    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([file]));
+    await waitFor(() =>
+      expect(callsOf(zeke, "addDroppedFiles")).toEqual([
+        { name: "addDroppedFiles", draft: channelBox, args: [["Northwind renewal.pdf"]] },
+      ]),
+    );
+    expect(screen.queryByText("Drop to add to #general")).toBeNull();
+  });
+
+  it("adds to the reply box when dropped on an open thread", async () => {
+    const zeke = show({ messages: withThread });
+    await screen.findByRole("textbox", { name: "Reply in thread" });
+    fireEvent.dragEnter(document.body, filesDrag([pdf()]));
+    const replyArea = screen.getByText("Drop to add to the reply");
+    // The list keeps its own, for the channel's box.
+    expect(screen.getByText("Drop to add to #general")).toBeTruthy();
+    fireEvent.drop(replyArea, filesDrag([pdf()]));
+    await waitFor(() => expect(callsOf(zeke, "addDroppedFiles")).toHaveLength(1));
+    expect(callsOf(zeke, "addDroppedFiles")[0]!.draft).toEqual(replyBox);
+  });
+
+  it("shows nothing for a drag of text", async () => {
+    show();
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    fireEvent.dragEnter(list, { dataTransfer: { types: ["text/plain"], files: [] } });
+    expect(screen.queryByText("Drop to add to #general")).toBeNull();
+  });
+
+  it("does not flicker as the pointer crosses the list's children, and hides on leaving or Escape", async () => {
+    show();
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const row = within(list).getAllByRole("listitem")[0]!;
+    fireEvent.dragEnter(list, filesDrag([pdf()]));
+    fireEvent.dragEnter(row, filesDrag([pdf()]));
+    fireEvent.dragLeave(list, filesDrag([pdf()]));
+    expect(screen.getByText("Drop to add to #general")).toBeTruthy();
+    fireEvent.dragLeave(row, filesDrag([pdf()]));
+    expect(screen.queryByText("Drop to add to #general")).toBeNull();
+
+    fireEvent.dragEnter(list, filesDrag([pdf()]));
+    expect(screen.getByText("Drop to add to #general")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByText("Drop to add to #general")).toBeNull();
+  });
+
+  it("does nothing outside a drop area, and keeps the browser from opening the file", async () => {
+    const zeke = show();
+    await textBox();
+    const header = screen.getByRole("banner");
+    fireEvent.dragEnter(header, filesDrag([pdf()]));
+    const over = filesDrag([pdf()]);
+    const overEvent = fireEvent.dragOver(header, over);
+    expect(overEvent).toBe(false);
+    expect(over.dataTransfer.dropEffect).toBe("none");
+    expect(fireEvent.drop(header, filesDrag([pdf()]))).toBe(false);
+    expect(callsOf(zeke, "addDroppedFiles")).toEqual([]);
+  });
+
+  it("has no drop area where the person cannot post", async () => {
+    show({ channels: channelsWith({ ...general, isInChannel: false }) });
+    await screen.findByRole("button", { name: "Join to post" });
+    fireEvent.dragEnter(document.body, filesDrag([pdf()]));
+    expect(screen.queryByText(/Drop to add/)).toBeNull();
+  });
+});
+
+describe("Pasting", () => {
+  it("adds pasted files and pastes no text; a picture with no useful name gets one", async () => {
+    const zeke = show();
+    const box = await textBox();
+    const shot = new File(["png"], "image.png", { type: "image/png" });
+    const pasted = fireEvent.paste(box, {
+      clipboardData: { files: [shot, pdf()], types: ["Files"] },
+    });
+    expect(pasted).toBe(false);
+    await waitFor(() => expect(callsOf(zeke, "addDroppedFiles")).toHaveLength(1));
+    const [names] = callsOf(zeke, "addDroppedFiles")[0]!.args;
+    if (!Array.isArray(names)) {
+      throw new Error("The files were not named.");
+    }
+    expect(names[0]).toMatch(/^Pasted image \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.png$/);
+    expect(names[1]).toBe("Northwind renewal.pdf");
+  });
+
+  it("leaves a paste of text to the text box", async () => {
+    const zeke = show();
+    const box = await textBox();
+    const pasted = fireEvent.paste(box, { clipboardData: { files: [], types: ["text/plain"] } });
+    expect(pasted).toBe(true);
+    expect(callsOf(zeke, "addDroppedFiles")).toEqual([]);
+  });
+});
+
+describe("The tray", () => {
+  it("shows a file as a tile with its name cut in the middle, its type and its size", async () => {
+    show({ attachments: draftWith([attachment("a-1", "Northwind renewal final v3.pdf")]) });
+    const tray = await screen.findByRole("list", { name: "Files to send" });
+    const name = within(tray).getByText("Northwind ren…l v3.pdf");
+    expect(name.getAttribute("title")).toBe("Northwind renewal final v3.pdf");
+    expect(within(tray).getByText("PDF · 2.4 MB")).toBeTruthy();
+  });
+
+  it("shows an image as its picture, from the bytes the main process reads for a chosen file", async () => {
+    const zeke = show({
+      attachments: draftWith([attachment("a-1", "site.png", { kind: "png" })]),
+      attachmentImage: new Uint8Array([1, 2, 3]),
+    });
+    // An image icon until the bytes arrive, then the picture.
+    expect(await screen.findByRole("img", { name: "site.png" })).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "site.png" }).getAttribute("src")).toBe(
+        "blob:picture-1",
+      ),
+    );
+    expect(callsOf(zeke, "readAttachmentImage")).toEqual([
+      { name: "readAttachmentImage", draft: channelBox, args: ["a-1"] },
+    ]);
+    // Taken out: its picture goes.
+    act(() => zeke.pushAttachments({ _tag: "AttachmentsView", drafts: [] }));
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:picture-1");
+  });
+
+  it("dims an uploading file with its named progress, and shows none while it waits", async () => {
+    const zeke = show({
+      attachments: draftWith([
+        attachment("a-1", "report.pdf", { status: "uploading", sent: 0.96 * megabyte }),
+      ]),
+    });
+    const bar = await screen.findByRole("progressbar", { name: "Uploading report.pdf" });
+    expect(bar.getAttribute("aria-valuenow")).toBe("40");
+    act(() =>
+      zeke.pushAttachments(
+        draftWith([attachment("a-1", "report.pdf", { status: "waiting", sent: 0 })]),
+      ),
+    );
+    expect(screen.queryByRole("progressbar")).toBeNull();
+  });
+
+  it("shows a file too large with its problem, and Send is off", async () => {
+    show({
+      attachments: draftWith(
+        [
+          attachment("a-1", "all-hands-recording.mov", {
+            size: 312 * megabyte,
+            status: "too-large",
+            problem: "312 MB. The most is 100 MB.",
+          }),
+        ],
+        { canSend: false },
+      ),
+    });
+    expect(await screen.findByText("312 MB. The most is 100 MB.")).toBeTruthy();
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send.hasAttribute("data-disabled")).toBe(true);
+  });
+
+  it("offers Try again on a failed upload", async () => {
+    const zeke = show({
+      attachments: draftWith(
+        [
+          attachment("a-1", "site-plan.png", {
+            kind: "png",
+            status: "failed",
+            problem: "Upload failed.",
+          }),
+        ],
+        { canSend: false },
+      ),
+    });
+    expect(await screen.findByText(/Upload failed\./)).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Try again: site-plan.png" }));
+    expect(callsOf(zeke, "retryAttachment")).toEqual([
+      { name: "retryAttachment", draft: channelBox, args: ["a-1"] },
+    ]);
+  });
+
+  it("takes a file out with its remove button", async () => {
+    const zeke = show({ attachments: draftWith([attachment("a-1", "report.pdf")]) });
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Remove report.pdf" }));
+    expect(callsOf(zeke, "removeAttachment")).toEqual([
+      { name: "removeAttachment", draft: channelBox, args: ["a-1"] },
+    ]);
+    expect(document.activeElement).toBe(await textBox());
+  });
+});
+
+describe("The lines under the box", () => {
+  it("say what the last add left out until dismissed", async () => {
+    const zeke = show({
+      attachments: draftWith([attachment("a-1", "report.pdf")], {
+        notice: "A message holds up to 10 files. 2 were not added.",
+        notAdded: 2,
+      }),
+    });
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "A message holds up to 10 files. 2 were not added.",
+    );
+    await userEvent.setup().click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(callsOf(zeke, "dismissAttachmentNotice")).toEqual([
+      { name: "dismissAttachmentNotice", draft: channelBox, args: [] },
+    ]);
+  });
+
+  it("say uploads wait while offline", async () => {
+    show({
+      attachments: draftWith([attachment("a-1", "report.pdf", { status: "waiting", sent: 0 })], {
+        offline: true,
+      }),
+    });
+    expect(
+      await screen.findByText(
+        "You are offline. Files are added once you are back; text still sends later.",
+      ),
+    ).toBeTruthy();
+  });
+});
+
+/** A draft whose file is still uploading, with a send waiting for it or ended. */
+const waitingView = (lastSend: DraftEncoded["lastSend"], sending: DraftEncoded["sending"]) =>
+  draftWith([attachment("a-1", "report.pdf", { status: "uploading", sent: 10 })], {
+    sending,
+    lastSend,
+    canSend: sending === null,
+  });
+
+describe("Sending with files", () => {
+  it("is on with only files, and sends the text and the ids the tray shows", async () => {
+    const zeke = show({
+      attachments: draftWith([
+        attachment("a-1", "report.pdf"),
+        attachment("a-2", "notes.txt", { status: "uploading", sent: 10 }),
+      ]),
+    });
+    const box = await textBox();
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send.hasAttribute("data-disabled")).toBe(false);
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(callsOf(zeke, "sendWithAttachments")).toHaveLength(1));
+    expect(callsOf(zeke, "sendWithAttachments")[0]).toEqual({
+      name: "sendWithAttachments",
+      draft: channelBox,
+      args: ["", ["a-1", "a-2"], false],
+    });
+    expect(zeke.messageCalls.filter((call) => call.name === "sendMessage")).toEqual([]);
+  });
+
+  it("sends with the text typed, and empties the box once queued", async () => {
+    const zeke = show({ attachments: draftWith([attachment("a-1", "report.pdf")]) });
+    const box = await textBox();
+    await userEvent.setup().type(box, "Signed copy");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(box.value).toBe(""));
+    expect(callsOf(zeke, "sendWithAttachments")[0]!.args[0]).toBe("Signed copy");
+  });
+
+  it("is off while a file has a problem", async () => {
+    show({
+      attachments: draftWith(
+        [attachment("a-1", "x.png", { kind: "png", status: "failed", problem: "Upload failed." })],
+        { canSend: false },
+      ),
+    });
+    await textBox();
+    expect(screen.getByRole("button", { name: "Send" }).hasAttribute("data-disabled")).toBe(true);
+  });
+
+  it("waits for files still uploading with the text locked, and empties once queued", async () => {
+    const zeke = show({
+      attachments: waitingView(null, null),
+      attachmentsSend: { outcome: "waiting-for-files", clientMessageId: "client-1" },
+      answerAttachments: {
+        sendWithAttachments: waitingView(null, { clientMessageId: "client-1", text: "Signed" }),
+      },
+    });
+    const box = await textBox();
+    const user = userEvent.setup();
+    await user.type(box, "Signed");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("Sending when the files are ready…")).toBeTruthy();
+    expect(box.value).toBe("Signed");
+    expect(box.readOnly).toBe(true);
+
+    act(() =>
+      zeke.pushAttachments({
+        _tag: "AttachmentsView",
+        drafts: [
+          {
+            ...waitingView({ clientMessageId: "client-1", queued: true }, null).drafts[0]!,
+            attachments: [],
+          },
+        ],
+      }),
+    );
+    await waitFor(() => expect(box.readOnly).toBe(false));
+    expect(box.value).toBe("");
+    expect(screen.queryByText("Sending when the files are ready…")).toBeNull();
+  });
+
+  it("gives the text back to edit when the waiting send was not queued", async () => {
+    const zeke = show({
+      attachments: waitingView(null, null),
+      attachmentsSend: { outcome: "waiting-for-files", clientMessageId: "client-1" },
+      answerAttachments: {
+        sendWithAttachments: waitingView(null, { clientMessageId: "client-1", text: "Signed" }),
+      },
+    });
+    const box = await textBox();
+    const user = userEvent.setup();
+    await user.type(box, "Signed");
+    await user.keyboard("{Enter}");
+    await screen.findByText("Sending when the files are ready…");
+    act(() =>
+      zeke.pushAttachments(waitingView({ clientMessageId: "client-1", queued: false }, null)),
+    );
+    await waitFor(() => expect(box.readOnly).toBe(false));
+    expect(box.value).toBe("Signed");
+  });
+
+  it("sends a box with no file as before", async () => {
+    const zeke = show();
+    const box = await textBox();
+    await userEvent.setup().type(box, "Hello{Enter}");
+    await waitFor(() =>
+      expect(zeke.messageCalls.filter((call) => call.name === "sendMessage")).toHaveLength(1),
+    );
+    expect(callsOf(zeke, "sendWithAttachments")).toEqual([]);
+  });
+});
+
+describe("Image previews", () => {
+  it("are made from a dropped image's own file and handed over with its size", async () => {
+    const made = { bytes: new ArrayBuffer(8), width: 640, height: 480 };
+    const makePreview = vi.spyOn(imageWork, "makePreview").mockResolvedValue(made);
+    const photo = new File(["photo"], "site.png", { type: "image/png" });
+    const zeke = show({
+      answerAttachments: {
+        addDroppedFiles: draftWith([
+          attachment("a-1", "site.png", {
+            kind: "png",
+            size: photo.size,
+            status: "waiting",
+            sent: 0,
+            wantsPreview: true,
+          }),
+        ]),
+      },
+    });
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    fireEvent.dragEnter(list, filesDrag([photo]));
+    fireEvent.drop(screen.getByText("Drop to add to #general"), filesDrag([photo]));
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
+    expect(makePreview).toHaveBeenCalledWith(photo);
+    expect(callsOf(zeke, "setAttachmentPreview")[0]).toEqual({
+      name: "setAttachmentPreview",
+      draft: channelBox,
+      args: ["a-1", made.bytes, 640, 480],
+    });
+    // Its own file, never read again from the main process.
+    expect(callsOf(zeke, "readAttachmentImage")).toEqual([]);
+    expect(screen.getByRole("img", { name: "site.png" }).getAttribute("src")).toMatch(/^blob:/);
+  });
+
+  it("are made from the bytes the main process reads for a chosen image", async () => {
+    const made = { bytes: new ArrayBuffer(8), width: 100, height: 50 };
+    const makePreview = vi.spyOn(imageWork, "makePreview").mockResolvedValue(made);
+    const zeke = show({
+      attachments: draftWith([
+        attachment("a-1", "chosen.jpg", { kind: "jpeg", status: "waiting", wantsPreview: true }),
+      ]),
+      attachmentImage: new Uint8Array([9, 9]),
+    });
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
+    const image = makePreview.mock.calls[0]![0];
+    expect(image.type).toBe("image/jpeg");
+    expect(image.size).toBe(2);
+    expect(callsOf(zeke, "setAttachmentPreview")[0]!.args).toEqual(["a-1", made.bytes, 100, 50]);
+  });
+
+  it("are handed over as none when one cannot be made", async () => {
+    vi.spyOn(imageWork, "makePreview").mockResolvedValue(null);
+    const zeke = show({
+      attachments: draftWith([
+        attachment("a-1", "odd.webp", { kind: "webp", status: "waiting", wantsPreview: true }),
+      ]),
+      attachmentImage: new Uint8Array([1]),
+    });
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
+    expect(callsOf(zeke, "setAttachmentPreview")[0]!.args).toEqual(["a-1", null, null, null]);
+  });
+
+  it("are handed over as none when the main process has no bytes", async () => {
+    const makePreview = vi.spyOn(imageWork, "makePreview");
+    const zeke = show({
+      attachments: draftWith([
+        attachment("a-1", "huge.png", { kind: "png", status: "waiting", wantsPreview: true }),
+      ]),
+      attachmentImage: null,
+    });
+    await waitFor(() => expect(callsOf(zeke, "setAttachmentPreview")).toHaveLength(1));
+    expect(callsOf(zeke, "setAttachmentPreview")[0]!.args).toEqual(["a-1", null, null, null]);
+    expect(makePreview).not.toHaveBeenCalled();
+  });
+});
+
+describe("The edit box", () => {
+  it("has no files: no +, no tray, and a paste of files adds nothing", async () => {
+    const zeke = show({ attachments: draftWith([attachment("a-1", "report.pdf")]) });
+    const box = await textBox();
+    fireEvent.keyDown(box, { key: "ArrowUp" });
+    const editBox = await screen.findByRole("textbox", { name: "Edit message" });
+    const editor = editBox.closest<HTMLElement>("[data-message-edit]");
+    if (editor === null) {
+      throw new Error("The edit box is not marked.");
+    }
+    expect(within(editor).queryByRole("button", { name: "Add files" })).toBeNull();
+    expect(within(editor).queryByRole("list", { name: "Files to send" })).toBeNull();
+    const pasted = fireEvent.paste(editBox, {
+      clipboardData: { files: [pdf()], types: ["Files"] },
+    });
+    expect(pasted).toBe(true);
+    expect(callsOf(zeke, "addDroppedFiles")).toEqual([]);
+  });
+});
+
+/** An unsent message with one file, being sent. */
+const unsent = (extra: Partial<UnsentEncoded>): UnsentEncoded => ({
+  clientMessageId: "q-1",
+  text: "",
+  status: "sending",
+  problem: null,
+  canDelete: false,
+  authorName: "Ada Lovelace",
+  reply: null,
+  files: [
+    {
+      id: "f-1",
+      name: "Northwind renewal.pdf",
+      size: 2.4 * megabyte,
+      kind: null,
+      width: null,
+      height: null,
+      hasPreview: false,
+    },
+  ],
+  ...extra,
+});
+
+describe("An unsent message's files", () => {
+  it("show by name, type and size while sending", async () => {
+    show({ messages: messagesView({ unsent: [unsent({})] }) });
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const files = within(list).getByRole("list", { name: "Files" });
+    expect(within(files).getByText("Northwind renewal.pdf")).toBeTruthy();
+    expect(within(files).getByText("PDF · 2.4 MB")).toBeTruthy();
+  });
+
+  it("say when its files are gone from the server", async () => {
+    show({
+      messages: messagesView({
+        unsent: [
+          unsent({
+            status: "not-sent",
+            canDelete: true,
+            problem: "Its files are no longer on the server. Add them again in a new message.",
+          }),
+        ],
+      }),
+    });
+    expect(
+      await screen.findByText(
+        "Not sent. Its files are no longer on the server. Add them again in a new message.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("show in Messages not sent, with the reason its files are gone", async () => {
+    const files = unsent({}).files;
+    show({
+      messages: {
+        ...messagesView(),
+        goneUnsent: [
+          {
+            accountId: adaAccount.id,
+            workspaceId: engineId,
+            workspaceName: "Analytical Engine",
+            channelId: "c-hidden",
+            channelName: "plans",
+            clientMessageId: "g-1",
+            text: "",
+            problem: "Its files are no longer on the server. Add them again in a new message.",
+            canTryAgain: false,
+            reply: null,
+            ...(files === undefined ? {} : { files }),
+          },
+        ],
+      },
+    });
+    await textBox();
+    await userEvent.setup().click(screen.getByRole("button", { name: "See messages not sent" }));
+    const dialog = await screen.findByRole("dialog", { name: "Messages not sent" });
+    expect(within(dialog).getByText("Northwind renewal.pdf")).toBeTruthy();
+    expect(within(dialog).getByText("PDF · 2.4 MB")).toBeTruthy();
+    expect(dialog.textContent).toContain(
+      "Its files are no longer on the server. Add them again in a new message.",
+    );
+  });
+});

@@ -1,5 +1,8 @@
 import type {
   AccountsViewEncoded,
+  AttachmentsSendOutcome,
+  AttachmentsViewEncoded,
+  DraftPlace,
   AddConversationPeopleHistory,
   AddConversationPeopleOutcome,
   AppearanceViewEncoded,
@@ -54,7 +57,9 @@ import type { TitleBar } from "../src/titleBar.ts";
  * and `pushMacOptions`, recorded in `macOptionCalls`; the message box's
  * choices with `composerChoices` (the row shown, no emoji used, by
  * default) and `pushComposerChoices`, recorded in `composerChoiceCalls`
- * and answered as the main process does; the
+ * and answered as the main process does; the message boxes' files with
+ * `attachments`, `answerAttachments`, `attachmentsSend`, `attachmentImage`
+ * and `pushAttachments`, recorded in `attachmentCalls`; the
  * window's frame with `titleBar` (native by default), `isFullScreen` (not
  * full screen by default) and `pushFullScreen`; the menu's Settings… with
  * `pushOpenSettings`. Each
@@ -290,7 +295,25 @@ const withThreadOpened = (view: MessagesViewEncoded, parentMessageId: string) =>
       };
 
 /** No draft holds an attachment. */
-const noAttachmentsView = { _tag: "AttachmentsView", drafts: [] } as const;
+export const noAttachmentsView: AttachmentsViewEncoded = { _tag: "AttachmentsView", drafts: [] };
+
+type AttachmentsCall =
+  | "chooseFiles"
+  | "addDroppedFiles"
+  | "addPastedFile"
+  | "setAttachmentPreview"
+  | "readAttachmentImage"
+  | "removeAttachment"
+  | "retryAttachment"
+  | "dismissAttachmentNotice"
+  | "sendWithAttachments";
+
+/** One attachments call, as the window made it: the draft, then its other arguments. */
+export interface AttachmentsCallRecord {
+  readonly name: AttachmentsCall;
+  readonly draft: DraftPlace;
+  readonly args: ReadonlyArray<unknown>;
+}
 
 export function stubZeke(
   options: {
@@ -357,6 +380,13 @@ export function stubZeke(
      */
     answerMacOptions?: Partial<Record<MacOptionsCall, MacOptionsViewEncoded>>;
     composerChoices?: ComposerChoicesViewEncoded;
+    attachments?: AttachmentsViewEncoded;
+    /** The attachments view each call answers with; defaults to the current one. */
+    answerAttachments?: Partial<Record<AttachmentsCall, AttachmentsViewEncoded>>;
+    /** What became of a send with files, and its id; `queued` with "client-1" by default. */
+    attachmentsSend?: { outcome: AttachmentsSendOutcome; clientMessageId: string | null };
+    /** What `readAttachmentImage` answers; `null` by default. */
+    attachmentImage?: Uint8Array | null;
     titleBar?: TitleBar;
     /** Answers the ask whether the window is full screen; defaults to not. */
     isFullScreen?: ZekeApi["isFullScreen"];
@@ -504,6 +534,19 @@ export function stubZeke(
         : { ...currentMacOptions, keepRunning: on };
     currentMacOptions = options.answerMacOptions?.[name] ?? asked;
     return Promise.resolve(currentMacOptions);
+  };
+
+  let currentAttachments = options.attachments ?? noAttachmentsView;
+  const attachmentListeners = new Set<(view: AttachmentsViewEncoded) => void>();
+  const attachmentCalls: Array<AttachmentsCallRecord> = [];
+  const respondAttachments = (
+    name: AttachmentsCall,
+    draft: DraftPlace,
+    ...args: ReadonlyArray<unknown>
+  ) => {
+    attachmentCalls.push({ name, draft, args });
+    currentAttachments = options.answerAttachments?.[name] ?? currentAttachments;
+    return Promise.resolve(currentAttachments);
   };
 
   const fullScreenListeners = new Set<(fullScreen: boolean) => void>();
@@ -821,19 +864,41 @@ export function stubZeke(
       composerChoiceListeners.add(listener);
       return () => composerChoiceListeners.delete(listener);
     },
-    // No window code calls these yet: each answers with no attachments.
-    getAttachments: () => Promise.resolve(noAttachmentsView),
-    chooseFiles: () => Promise.resolve(noAttachmentsView),
-    addDroppedFiles: () => Promise.resolve(noAttachmentsView),
-    addPastedFile: () => Promise.resolve(noAttachmentsView),
-    setAttachmentPreview: () => Promise.resolve(noAttachmentsView),
-    readAttachmentImage: () => Promise.resolve(null),
-    removeAttachment: () => Promise.resolve(noAttachmentsView),
-    retryAttachment: () => Promise.resolve(noAttachmentsView),
-    dismissAttachmentNotice: () => Promise.resolve(noAttachmentsView),
-    sendWithAttachments: () =>
-      Promise.resolve({ outcome: "not-on-screen", clientMessageId: null, view: noAttachmentsView }),
-    onAttachmentsChanged: () => () => undefined,
+    getAttachments: () => Promise.resolve(currentAttachments),
+    chooseFiles: (draft) => respondAttachments("chooseFiles", draft),
+    addDroppedFiles: (draft, files) =>
+      respondAttachments(
+        "addDroppedFiles",
+        draft,
+        files.map((file) => file.name),
+      ),
+    addPastedFile: (draft, name, bytes) => respondAttachments("addPastedFile", draft, name, bytes),
+    setAttachmentPreview: (draft, attachmentId, preview, width, height) =>
+      respondAttachments("setAttachmentPreview", draft, attachmentId, preview, width, height),
+    readAttachmentImage: (draft, attachmentId) => {
+      attachmentCalls.push({ name: "readAttachmentImage", draft, args: [attachmentId] });
+      return Promise.resolve(options.attachmentImage ?? null);
+    },
+    removeAttachment: (draft, attachmentId) =>
+      respondAttachments("removeAttachment", draft, attachmentId),
+    retryAttachment: (draft, attachmentId) =>
+      respondAttachments("retryAttachment", draft, attachmentId),
+    dismissAttachmentNotice: (draft) => respondAttachments("dismissAttachmentNotice", draft),
+    sendWithAttachments: (draft, text, attachmentIds, alsoInChannel) =>
+      respondAttachments("sendWithAttachments", draft, text, attachmentIds, alsoInChannel).then(
+        (view) => ({
+          outcome: options.attachmentsSend?.outcome ?? "queued",
+          clientMessageId:
+            options.attachmentsSend === undefined
+              ? "client-1"
+              : options.attachmentsSend.clientMessageId,
+          view,
+        }),
+      ),
+    onAttachmentsChanged: (listener) => {
+      attachmentListeners.add(listener);
+      return () => attachmentListeners.delete(listener);
+    },
     titleBar: options.titleBar ?? "native",
     isFullScreen: options.isFullScreen ?? (() => Promise.resolve(false)),
     onFullScreenChanged: (listener) => {
@@ -920,6 +985,11 @@ export function stubZeke(
     pushComposerChoices(view: ComposerChoicesViewEncoded) {
       currentComposerChoices = view;
       for (const listener of composerChoiceListeners) listener(view);
+    },
+    attachmentCalls,
+    pushAttachments(view: AttachmentsViewEncoded) {
+      currentAttachments = view;
+      for (const listener of attachmentListeners) listener(view);
     },
     pushFullScreen(fullScreen: boolean) {
       for (const listener of fullScreenListeners) listener(fullScreen);

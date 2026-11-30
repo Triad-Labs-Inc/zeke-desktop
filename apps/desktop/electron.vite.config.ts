@@ -5,9 +5,11 @@ import { resolve } from "node:path";
 import type { Plugin } from "vite";
 
 // ui-sdk adds a small <style> element at runtime, hence 'unsafe-inline' for
-// styles only. Scripts stay 'self'.
+// styles only. Scripts stay 'self'. Images may be `blob:`: the message box
+// draws an attached image from an object URL of its own bytes
+// (`attachments-provider.tsx`), never a remote address.
 const contentSecurityPolicy =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:";
 
 /**
  * Adds the Content Security Policy to the built window only. In development,
