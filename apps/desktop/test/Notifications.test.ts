@@ -1775,6 +1775,46 @@ describe("Reactions to Ada's messages", () => {
       }),
   );
 
+  it.effect("read the message once for many reactions within a minute, and again after it", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, plans, messageRoutes } = setup;
+      const mine = messageRoutes.post(plans, ada, "Popular");
+      const fans = Array.from({ length: 20 }, (_, index): TestUser => ({
+        id: `fan-${String(index)}`,
+        name: `Fan ${String(index)}`,
+        email: "fan@test.invalid",
+      }));
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          reacts(setup, engine, mine, grace, "🎉");
+          yield* waitUntil("the first", () => notifier.shown.length === 1);
+          // Twenty more at once, within the minute.
+          for (const fan of fans) {
+            reacts(setup, engine, mine, fan, "👍");
+          }
+          yield* waitUntil("all", () => notifier.shown.length === 1 + fans.length);
+          assert.lengthOf(messageReads(world, plans), 1, "one read for the whole minute");
+          assert.deepStrictEqual(said(notifier.shown.at(-1)), {
+            title: "Grace and 20 others reacted in # plans",
+            subtitle: "Analytical Engine",
+            body: "🎉 👍 To your message: Popular",
+            silent: true,
+          });
+
+          // After the minute: the group is forgotten, and the next reaction reads again.
+          yield* TestClock.adjust(reactionGroupMillis);
+          reacts(setup, engine, mine, linus, "🚀");
+          yield* waitUntil("a new one", () => notifier.shown.length === 2 + fans.length);
+          assert.lengthOf(messageReads(world, plans), 2);
+          assert.strictEqual(notifier.shown.at(-1)?.title, "Linus reacted 🚀 in # plans");
+        }),
+      );
+    }),
+  );
+
   it.effect(
     "notify once for a repeated notice, and never for a reaction taken back or a message deleted before it is read",
     () =>
@@ -1815,7 +1855,9 @@ describe("Reactions to Ada's messages", () => {
             assert.lengthOf(notifier.shown, 1);
             assert.lengthOf(messageReads(world, direct), 3);
 
+            // Past the minute of the first, the next reaction reads again.
             // The read fails: nothing shown, and logged as a fixed sentence.
+            yield* TestClock.adjust(reactionGroupMillis);
             world.server.mode = "unavailable";
             reacts(setup, engine, once, linus, "🚀");
             yield* settleALot;

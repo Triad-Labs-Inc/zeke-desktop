@@ -36,12 +36,16 @@ import {
   noPlacesLoads,
   type PlacesLoads,
   placeOfChannel,
+  openReactionGroup,
+  type ReactedMessage,
   reactionContent,
   type ReactionGroups,
   reactionGroupKey,
+  reactionGroupMillis,
   reactorNameIn,
   stillReacted,
   withNoted,
+  withoutReactionGroup,
   withReaction,
 } from "./notificationRules.ts";
 
@@ -457,22 +461,29 @@ const makeNotifications = Effect.gen(function* () {
     });
 
   /**
-   * Shows, or replaces, the notification of reactions to `message`, the
-   * person's own, read for a reaction's notice of `key`: one per message
-   * per minute (`withReaction`). A replacement is silent: the first one
-   * already sounded.
+   * Shows, or replaces, the notification of reactions to the person's
+   * message `messageId` in `key`: one per message per minute
+   * (`withReaction`). `message` is what a new group keeps (the read, or
+   * an open group's own when no read was made); `reactorName` the
+   * reactor's name, when known. A replacement is silent: the first one
+   * already sounded. A new group is forgotten after its minute, so the
+   * text it kept lives no longer.
    */
   const showReaction = (
     key: ChannelKey,
     place: NotifyPlace,
-    message: Message,
-    reaction: { readonly reactorUserId: string; readonly emoji: string },
+    messageId: string,
+    message: ReactedMessage,
+    reaction: {
+      readonly reactorUserId: string;
+      readonly reactorName: string | null;
+      readonly emoji: string;
+    },
     { showMessage, playSound }: NotificationSettingsValues,
   ) =>
     Effect.gen(function* () {
-      const reactorName = reactorNameIn(message.reactions ?? [], reaction.reactorUserId) ?? null;
       const workspaceName = yield* workspaceNameOf(key);
-      const target = targetOf(key, message);
+      const groupKey = reactionGroupKey(key, messageId);
       // Taken in and shown under one lock, so two reactions decided at
       // once show in the order they were taken in: the last shown is the
       // whole group.
@@ -480,26 +491,25 @@ const makeNotifications = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const newId = yield* Effect.sync(() => crypto.randomUUID());
         const { group, replaces } = yield* Ref.modify(reactionGroups, (current) => {
-          const outcome = withReaction(
-            current,
-            reactionGroupKey(key, message.id),
-            { reactorUserId: reaction.reactorUserId, reactorName, emoji: reaction.emoji },
-            now,
-            newId,
-          );
+          const outcome = withReaction(current, groupKey, reaction, now, newId, message);
           return [outcome, outcome.groups] as const;
         });
+        if (!replaces) {
+          yield* Effect.forkIn(
+            Effect.sleep(reactionGroupMillis).pipe(
+              Effect.andThen(
+                Ref.update(reactionGroups, (current) =>
+                  withoutReactionGroup(current, groupKey, group.id),
+                ),
+              ),
+            ),
+            scope,
+          );
+        }
         yield* notifier.show(
-          reactionContent({
-            showMessage,
-            place,
-            workspaceName,
-            group,
-            text: message.text,
-            mentions: message.mentions,
-          }),
+          reactionContent({ showMessage, place, workspaceName, group }),
           { silent: !playSound || replaces, id: group.id },
-          Effect.forkIn(open(target), scope).pipe(Effect.asVoid),
+          Effect.forkIn(open(group.message.target), scope).pipe(Effect.asVoid),
         );
       }).pipe(Semaphore.withPermit(reactionLock));
     });
@@ -520,7 +530,7 @@ const makeNotifications = Effect.gen(function* () {
       readonly mentions: LiveChannelMessage["mentions"];
       readonly inMainList: boolean | undefined;
       readonly editChange: number | undefined;
-      readonly reaction?: { readonly reactorUserId: string; readonly emoji: string } | undefined;
+      readonly reaction: { readonly reactorUserId: string; readonly emoji: string } | undefined;
     },
     notedIn: Ref.Ref<Noted>,
     noteAs: number,
@@ -576,12 +586,32 @@ const makeNotifications = Effect.gen(function* () {
             break;
           }
           case "read-it": {
-            const message = yield* readMessage(key, sequence, notice.messageId);
+            const { reaction, messageId } = notice;
+            if (reaction !== undefined && messageId !== undefined && facts.place !== undefined) {
+              // A group of this message still open: shown from what its
+              // read kept, with no read (the trade is at `openReactionGroup`).
+              const openGroup = openReactionGroup(
+                yield* Ref.get(reactionGroups),
+                reactionGroupKey(key, messageId),
+                yield* Clock.currentTimeMillis,
+              );
+              if (openGroup !== undefined) {
+                yield* showReaction(
+                  key,
+                  facts.place,
+                  messageId,
+                  openGroup.message,
+                  { ...reaction, reactorName: null },
+                  accountSettings,
+                );
+                return;
+              }
+            }
+            const message = yield* readMessage(key, sequence, messageId);
             if (message === undefined) {
               return;
             }
             read = message;
-            const { reaction } = notice;
             // The person may have opened the channel meanwhile.
             facts = {
               ...facts,
@@ -605,7 +635,18 @@ const makeNotifications = Effect.gen(function* () {
             if (read !== undefined && facts.place !== undefined) {
               yield* notice.reaction === undefined
                 ? show(key, facts.place, read, accountSettings)
-                : showReaction(key, facts.place, read, notice.reaction, accountSettings);
+                : showReaction(
+                    key,
+                    facts.place,
+                    read.id,
+                    { text: read.text, mentions: read.mentions, target: targetOf(key, read) },
+                    {
+                      ...notice.reaction,
+                      reactorName:
+                        reactorNameIn(read.reactions ?? [], notice.reaction.reactorUserId) ?? null,
+                    },
+                    accountSettings,
+                  );
             }
             return;
         }
@@ -622,6 +663,7 @@ const makeNotifications = Effect.gen(function* () {
         mentions: notice.mentions,
         inMainList: notice.inMainList,
         editChange: undefined,
+        reaction: undefined,
       },
       noted,
       notice.sequence,
@@ -646,6 +688,7 @@ const makeNotifications = Effect.gen(function* () {
             mentions: notice.mentions,
             inMainList: notice.message.inMainList,
             editChange: notice.change,
+            reaction: undefined,
           },
           notedChanges,
           notice.change,

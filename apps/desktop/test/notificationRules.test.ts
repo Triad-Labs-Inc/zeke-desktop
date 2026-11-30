@@ -21,7 +21,10 @@ import {
   plainName,
   reactionContent,
   maxReactionEmojiShown,
+  type ReactedMessage,
   type ReactionGroup,
+  openReactionGroup,
+  withoutReactionGroup,
   type ReadMessageFacts,
   reactionGroupKey,
   reactionGroupMillis,
@@ -674,6 +677,17 @@ describe("Whether a reaction is still on the message", () => {
 /** Priya's reaction with `emoji`. */
 const priya = (emoji = "🎉") => ({ reactorUserId: "priya", reactorName: "Priya", emoji });
 
+/** Ada's message reacted to, as a group keeps it. */
+const reacted: ReactedMessage = {
+  text: "Ship it **today**",
+  mentions: null,
+  target: {
+    key: { accountId: ada, workspaceId: "w", channelId: "c" },
+    messageId: "m1",
+    threadParentId: null,
+  },
+};
+
 /** Priya's one reaction 🎉, changed by `overrides`. */
 const group = (overrides: Partial<ReactionGroup> = {}): ReactionGroup => ({
   id: "id",
@@ -681,6 +695,7 @@ const group = (overrides: Partial<ReactionGroup> = {}): ReactionGroup => ({
   reactors: ["priya"],
   firstReactorName: "Priya",
   emoji: ["🎉"],
+  message: reacted,
   ...overrides,
 });
 
@@ -689,7 +704,7 @@ describe("Reactions to one message within a minute", () => {
   const groupKey = reactionGroupKey(key, "m1");
 
   it("make one notification: shown at the first, replaced by the rest, new after the minute", () => {
-    const first = withReaction(new Map(), groupKey, priya(), 1_000, "id-1");
+    const first = withReaction(new Map(), groupKey, priya(), 1_000, "id-1", reacted);
     assert.isFalse(first.replaces);
     assert.deepStrictEqual(first.group, {
       id: "id-1",
@@ -697,6 +712,7 @@ describe("Reactions to one message within a minute", () => {
       reactors: ["priya"],
       firstReactorName: "Priya",
       emoji: ["🎉"],
+      message: reacted,
     });
     // Another emoji from Priya, then three more people, two with an emoji already there.
     let groups = first.groups;
@@ -707,7 +723,7 @@ describe("Reactions to one message within a minute", () => {
       [{ reactorUserId: "mary", reactorName: null, emoji: "🚀" }, 4_000],
       [{ reactorUserId: "quinn", reactorName: "Quinn", emoji: "👍" }, 60_999],
     ] as const) {
-      last = withReaction(groups, groupKey, reaction, at, "unused");
+      last = withReaction(groups, groupKey, reaction, at, "unused", reacted);
       groups = last.groups;
       assert.isTrue(last.replaces);
       assert.strictEqual(last.group.id, "id-1");
@@ -716,15 +732,43 @@ describe("Reactions to one message within a minute", () => {
     assert.deepStrictEqual(last.group.emoji, ["🎉", "👍", "🚀"]);
     assert.strictEqual(last.group.firstReactorName, "Priya");
     // A minute after the first: a new notification, the old group forgotten.
-    const later = withReaction(groups, groupKey, priya(), 1_000 + reactionGroupMillis, "id-2");
+    const later = withReaction(
+      groups,
+      groupKey,
+      priya(),
+      1_000 + reactionGroupMillis,
+      "id-2",
+      reacted,
+    );
     assert.isFalse(later.replaces);
     assert.strictEqual(later.group.id, "id-2");
     assert.strictEqual(later.groups.size, 1);
   });
 
+  it("keep the first read's message, open for the minute, and forget it after", () => {
+    const first = withReaction(new Map(), groupKey, priya(), 1_000, "id-1", reacted);
+    const edited = { ...reacted, text: "Changed" };
+    const second = withReaction(first.groups, groupKey, priya("👍"), 2_000, "unused", edited);
+    // A group keeps what its first read gave.
+    assert.strictEqual(second.group.message, reacted);
+    assert.strictEqual(openReactionGroup(second.groups, groupKey, 60_999), second.group);
+    assert.isUndefined(openReactionGroup(second.groups, groupKey, 61_000));
+    assert.isUndefined(openReactionGroup(second.groups, reactionGroupKey(key, "m2"), 2_000));
+    // Its timer forgets it, unless a newer group took its place.
+    assert.strictEqual(withoutReactionGroup(second.groups, groupKey, "id-1").size, 0);
+    assert.strictEqual(withoutReactionGroup(second.groups, groupKey, "id-0"), second.groups);
+  });
+
   it("keep each message, and each account, apart", () => {
-    const one = withReaction(new Map(), groupKey, priya(), 0, "id-1");
-    const other = withReaction(one.groups, reactionGroupKey(key, "m2"), priya(), 10, "id-2");
+    const one = withReaction(new Map(), groupKey, priya(), 0, "id-1", reacted);
+    const other = withReaction(
+      one.groups,
+      reactionGroupKey(key, "m2"),
+      priya(),
+      10,
+      "id-2",
+      reacted,
+    );
     assert.isFalse(other.replaces);
     const elsewhere = withReaction(
       other.groups,
@@ -732,6 +776,7 @@ describe("Reactions to one message within a minute", () => {
       priya(),
       20,
       "id-3",
+      reacted,
     );
     assert.isFalse(elsewhere.replaces);
     assert.strictEqual(elsewhere.groups.size, 3);
@@ -746,8 +791,6 @@ describe("What a reaction's notification says", () => {
       place: general,
       workspaceName: "Analytical Engine",
       group: group(),
-      text: "Ship it **today**",
-      mentions: null,
       ...overrides,
     });
 
@@ -808,11 +851,16 @@ describe("What a reaction's notification says", () => {
 
   it("writes mentions as people read them, and cuts a long text", () => {
     const mentioned = content({
-      text: `Thanks ${personToken(grace)}`,
-      mentions: { people: [{ userId: grace, name: "Grace" }], channel: false, here: false },
+      group: group({
+        message: {
+          ...reacted,
+          text: `Thanks ${personToken(grace)}`,
+          mentions: { people: [{ userId: grace, name: "Grace" }], channel: false, here: false },
+        },
+      }),
     });
     assert.strictEqual(mentioned.body, "To your message: Thanks @Grace");
-    const long = content({ text: "a".repeat(500) }).body;
+    const long = content({ group: group({ message: { ...reacted, text: "a".repeat(500) } }) }).body;
     assert.strictEqual(Array.from(long).length, bodyMaxLength);
     assert.isTrue(long.endsWith("…"));
   });

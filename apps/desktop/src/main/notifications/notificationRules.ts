@@ -534,6 +534,16 @@ export const reactionGroupMillis = 60_000;
 export const maxReactionEmojiShown = 5;
 
 /**
+ * What a reaction's notification shows of the person's message, and where
+ * its click goes: kept in its group from the group's one read.
+ */
+export interface ReactedMessage {
+  readonly text: string;
+  readonly mentions: MessageMentions | null;
+  readonly target: NotificationTarget;
+}
+
+/**
  * The reactions to one message within {@link reactionGroupMillis} of the
  * first, which make one notification: shown at the first, and replaced in
  * place (the same `id`) by each one after it.
@@ -549,6 +559,12 @@ export interface ReactionGroup {
   readonly firstReactorName: string | null;
   /** The emoji, each once, in the order they came. */
   readonly emoji: ReadonlyArray<string>;
+  /**
+   * The message as the first reaction's read gave it: the reactions after
+   * it within the minute are shown from this, unread (see
+   * {@link openReactionGroup}).
+   */
+  readonly message: ReactedMessage;
 }
 
 /** The groups by {@link reactionGroupKey}. */
@@ -558,12 +574,44 @@ export type ReactionGroups = ReadonlyMap<string, ReactionGroup>;
 export const reactionGroupKey = (key: ChannelKey, messageId: string) =>
   JSON.stringify([channelKeyText(key), messageId]);
 
+/** Whether `group` still takes reactions at `now`: younger than {@link reactionGroupMillis}. */
+const isOpen = (group: ReactionGroup, now: number) => now - group.startedAt < reactionGroupMillis;
+
+/**
+ * The group of the message of `groupKey` while it still takes reactions
+ * at `now`, else `undefined`. While it is open, a reaction to that message
+ * is shown from what the group kept, without reading the message again:
+ * fifty people reacting within the minute cost one read, not fifty. The
+ * trade: a reaction taken back within the minute still counts in the
+ * combined notification, and the text shown is the text as first read
+ * (an edit or a delete within the minute is not seen; the app hears no
+ * delete with an id, so the kept text lives no longer than the minute).
+ */
+export const openReactionGroup = (groups: ReactionGroups, groupKey: string, now: number) => {
+  const group = groups.get(groupKey);
+  return group !== undefined && isOpen(group, now) ? group : undefined;
+};
+
+/** `groups` without the group of `groupKey`, if it is still the one under `id`. */
+export const withoutReactionGroup = (
+  groups: ReactionGroups,
+  groupKey: string,
+  id: string,
+): ReactionGroups => {
+  if (groups.get(groupKey)?.id !== id) {
+    return groups;
+  }
+  const next = new Map(groups);
+  next.delete(groupKey);
+  return next;
+};
+
 /**
  * `groups` with a reaction to the message of `groupKey` taken in, at
  * `now`: added to its group while that is younger than
  * {@link reactionGroupMillis} (`replaces`: the notification shown is
- * replaced), else a new group under `newId`. Groups past the minute are
- * forgotten. This is the whole rule: the first reaction shows at once,
+ * replaced), else a new group under `newId`, keeping `message`. Groups
+ * past the minute are forgotten. This is the whole rule: the first reaction shows at once,
  * and the ones after it within the minute replace it with combined words,
  * so a message gets one notification per minute however many react.
  */
@@ -577,14 +625,13 @@ export const withReaction = (
   },
   now: number,
   newId: string,
+  message: ReactedMessage,
 ): {
   readonly group: ReactionGroup;
   readonly replaces: boolean;
   readonly groups: ReactionGroups;
 } => {
-  const next = new Map(
-    [...groups].filter(([, group]) => now - group.startedAt < reactionGroupMillis),
-  );
+  const next = new Map([...groups].filter(([, group]) => isOpen(group, now)));
   const known = next.get(groupKey);
   const group: ReactionGroup =
     known === undefined
@@ -594,6 +641,7 @@ export const withReaction = (
           reactors: [reaction.reactorUserId],
           firstReactorName: reaction.reactorName,
           emoji: [reaction.emoji],
+          message,
         }
       : {
           ...known,
@@ -614,10 +662,8 @@ export interface ReactionContentFacts {
   readonly showMessage: boolean;
   readonly place: NotifyPlace;
   readonly workspaceName: string;
+  /** The group, with the person's message reacted to (`group.message`). */
   readonly group: ReactionGroup;
-  /** The person's message, reacted to. */
-  readonly text: string;
-  readonly mentions: MessageMentions | null;
 }
 
 /**
@@ -643,7 +689,7 @@ export const reactionContent = (facts: ReactionContentFacts): NotificationConten
   const verb = single ? `reacted ${group.emoji[0] ?? ""}` : "reacted";
   const title = titleIn(`${who} ${verb}`, facts.place);
   const text = facts.showMessage
-    ? `To your message: ${plainTextOf(facts.text, facts.mentions)}`
+    ? `To your message: ${plainTextOf(group.message.text, group.message.mentions)}`
     : "";
   const emoji = `${group.emoji.slice(0, maxReactionEmojiShown).join(" ")}${
     group.emoji.length > maxReactionEmojiShown ? " …" : ""
