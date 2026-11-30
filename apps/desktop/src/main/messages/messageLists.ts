@@ -41,13 +41,9 @@ import {
   withoutMessages,
   withNewerSummary,
   withSummariesKeptFrom,
+  withDropped,
 } from "./messageViews.ts";
-import {
-  threadAfterStretch,
-  threadForView,
-  withoutReplies,
-  withParentDeleted,
-} from "./openThread.ts";
+import { threadAfterStretch, threadForView, threadWithout } from "./openThread.ts";
 import { showsInMainList, unsentRepliesCountsOf } from "./sendQueue.ts";
 import { type StartedThreadLoad, startStaleThreadLoad } from "./threadLists.ts";
 import { withThreadMarksShown } from "./threadSeen.ts";
@@ -641,13 +637,7 @@ export const addMessages = (
   }
   const spanned = messagesInSpan(stretch, key.channelId);
   const droppedNow = spanned.filter(isDroppedMessage);
-  const dropped =
-    droppedNow.length === 0
-      ? channel.dropped
-      : new Map([
-          ...channel.dropped,
-          ...droppedNow.map((message) => [message.sequence, message.id] as const),
-        ]);
+  const dropped = withDropped(channel.dropped, droppedNow);
   const inSpan =
     dropped.size === 0
       ? spanned
@@ -677,12 +667,7 @@ export const addMessages = (
     { stretch, messages: inSpan, change, run, summaries, dropped },
     key.accountId,
   );
-  const thread =
-    followed === undefined || droppedIds.size === 0
-      ? followed
-      : droppedIds.has(followed.parentMessageId)
-        ? withParentDeleted(followed)
-        : withoutReplies(followed, droppedIds);
+  const thread = threadWithout(followed, droppedIds);
   if (
     messages === channel.messages &&
     run === channel.run &&

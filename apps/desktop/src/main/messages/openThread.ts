@@ -140,10 +140,25 @@ export const withParentDeleted = (thread: OpenThread): OpenThread =>
       };
 
 /** `thread` without the replies `ids` names (deleted); the very same thread when it holds none. */
-export const withoutReplies = (thread: OpenThread, ids: ReadonlySet<string>): OpenThread => {
+const withoutReplies = (thread: OpenThread, ids: ReadonlySet<string>): OpenThread => {
   const replies = withoutMessages(thread.replies, ids);
   return replies === thread.replies ? thread : { ...thread, replies };
 };
+
+/**
+ * `thread` without the messages `ids` names (dropped): `deleted` when its
+ * parent is one ({@link withParentDeleted}), else without those replies;
+ * the very same thread when it holds none.
+ */
+export const threadWithout = (
+  thread: OpenThread | undefined,
+  ids: ReadonlySet<string>,
+): OpenThread | undefined =>
+  thread === undefined || ids.size === 0
+    ? thread
+    : ids.has(thread.parentMessageId)
+      ? withParentDeleted(thread)
+      : withoutReplies(thread, ids);
 
 /**
  * What a stretch that entered the main list (see `addMessages`) does to

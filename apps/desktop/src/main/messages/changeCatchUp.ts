@@ -3,6 +3,7 @@ import {
   type Message,
   type MessageChanges,
   messageChangesMaxLimit,
+  type MessageViewEncoded,
 } from "@zeke/shared";
 import { changesKnownAfterFeed } from "../cache/messageRuns.ts";
 import type { ChannelKey } from "../channelKey.ts";
@@ -13,12 +14,14 @@ import { hasEditOut } from "./messageEdits.ts";
 import { type StartedMessagesLoad, startNewestLoad, withSummariesFrom } from "./messageLists.ts";
 import type { MessagesState } from "./messagesState.ts";
 import {
+  type DroppedMessages,
   newerMessage,
   toMessageView,
   withChangedMessages,
+  withDropped,
   withoutMessages,
 } from "./messageViews.ts";
-import { withoutReplies, withParentDeleted } from "./openThread.ts";
+import { type OpenThread, threadWithout } from "./openThread.ts";
 
 /**
  * The catch-up of changes to messages the app holds (edits and deletes;
@@ -234,13 +237,7 @@ const withChangedCopies = (
   }
   const droppedNow = messages.filter(isDroppedMessage);
   const droppedIds = new Set(droppedNow.map((message) => message.id));
-  const dropped =
-    droppedNow.length === 0
-      ? channel.dropped
-      : new Map([
-          ...channel.dropped,
-          ...droppedNow.map((message) => [message.sequence, message.id] as const),
-        ]);
+  const dropped = withDropped(channel.dropped, droppedNow);
   const changed = new Map(
     messages
       .filter((message) => !droppedIds.has(message.id))
@@ -254,26 +251,10 @@ const withChangedCopies = (
     covered === undefined || channel.changesKnown === undefined
       ? channel.changesKnown
       : changesKnownAfterFeed(channel.changesKnown, covered.from, covered.reached);
-  const nextThread =
-    thread === undefined
-      ? undefined
-      : droppedIds.has(thread.parentMessageId)
-        ? withParentDeleted(thread)
-        : (() => {
-            const parentCopy =
-              thread.parent === undefined ? undefined : changed.get(thread.parent.id);
-            const parent =
-              thread.parent === undefined || parentCopy === undefined
-                ? thread.parent
-                : newerMessage(thread.parent, parentCopy, key.accountId, dropped);
-            const replies = withoutMessages(
-              withChangedMessages(thread.replies, changed, key.accountId, dropped),
-              droppedIds,
-            );
-            return parent === thread.parent && replies === thread.replies
-              ? thread
-              : { ...thread, parent, replies };
-          })();
+  const nextThread = threadWithout(
+    thread === undefined ? undefined : threadWithCopies(thread, changed, key.accountId, dropped),
+    droppedIds,
+  );
   const gone = withoutMessagesGone(heard, key, droppedIds);
   if (
     listed === channel.messages &&
@@ -292,6 +273,28 @@ const withChangedCopies = (
     channel: { ...channel, messages: listed, changesKnown, dropped },
     thread: nextThread,
   };
+};
+
+/**
+ * The open thread with the newer copies `changed` holds (by id), its
+ * parent's and its replies', each by `newerMessage`; the very same thread
+ * when none is newer.
+ */
+const threadWithCopies = (
+  thread: OpenThread,
+  changed: ReadonlyMap<string, MessageViewEncoded>,
+  accountId: string,
+  dropped: DroppedMessages,
+): OpenThread => {
+  const parentCopy = thread.parent === undefined ? undefined : changed.get(thread.parent.id);
+  const parent =
+    thread.parent === undefined || parentCopy === undefined
+      ? thread.parent
+      : newerMessage(thread.parent, parentCopy, accountId, dropped);
+  const replies = withChangedMessages(thread.replies, changed, accountId, dropped);
+  return parent === thread.parent && replies === thread.replies
+    ? thread
+    : { ...thread, parent, replies };
 };
 
 /**
@@ -330,14 +333,9 @@ export const withMessageGone = (
     channel: {
       ...channel,
       messages: withoutMessages(channel.messages, ids),
-      dropped: new Map([...channel.dropped, [held.sequence, messageId]]),
+      dropped: withDropped(channel.dropped, [held]),
     },
-    thread:
-      thread === undefined
-        ? undefined
-        : thread.parentMessageId === messageId
-          ? withParentDeleted(thread)
-          : withoutReplies(thread, ids),
+    thread: threadWithout(thread, ids),
   };
 };
 

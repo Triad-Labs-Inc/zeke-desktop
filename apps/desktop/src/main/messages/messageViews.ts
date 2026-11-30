@@ -113,6 +113,18 @@ export const mergeSummaries = (
 export type DroppedMessages = ReadonlyMap<number, string>;
 
 /**
+ * `dropped` with `messages` (deleted, and dropped from the lists) added,
+ * by sequence; `dropped` itself when there are none.
+ */
+export const withDropped = (
+  dropped: DroppedMessages,
+  messages: ReadonlyArray<{ readonly sequence: number; readonly id: string }>,
+): DroppedMessages =>
+  messages.length === 0
+    ? dropped
+    : new Map([...dropped, ...messages.map((message) => [message.sequence, message.id] as const)]);
+
+/**
  * `incoming`, the summary of a copy that brings it whole (see the top of
  * this file), with the person's seen position and following moved forward
  * from `known` all the same.
