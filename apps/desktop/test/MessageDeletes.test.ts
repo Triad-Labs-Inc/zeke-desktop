@@ -869,6 +869,64 @@ describe("Changes in a saved channel not on screen", () => {
       }),
   );
 
+  it.effect(
+    "go on to the next channel after one answers what the app did not expect, but stop with no connection",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, plans, engine, token, routes } = setup;
+        const design = routes.addChannel(engine, "design", "private", [ada, grace], grace);
+        const plan = messageRoutes.post(plans, grace, "zq-plan-draft");
+        const sketch = messageRoutes.post(design, grace, "zq-sketch-draft");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* showChannel(setup, plans.id);
+            yield* showChannel(setup, design.id);
+            yield* showChannel(setup, setup.general.id);
+            const drafts = ["zq-plan-draft", "zq-sketch-draft"];
+            const held = () => drafts.filter((text) => cacheFileHolds(setup, text).inRows);
+            // The first read of changes of a pass answers `status`, whichever
+            // channel comes first; every read of changes is counted.
+            const answering = world.server.answer;
+            let reads = 0;
+            const failFirstWith = (status: number) => {
+              reads = 0;
+              world.server.answer = async (input, init) => {
+                if (!requestUrl(input).search.includes("changedAfter=")) {
+                  return answering(input, init);
+                }
+                reads += 1;
+                return reads === 1 ? new Response("Oops", { status }) : answering(input, init);
+              };
+            };
+            const pass = Effect.gen(function* () {
+              yield* (yield* Messages).catchUpWorkspace({ accountId: ada.id, token }, engine);
+              yield* settleALot;
+            });
+            // An answer the app did not expect: the other channel is caught up.
+            messageRoutes.edit(plan, "Plan, second");
+            messageRoutes.edit(sketch, "Sketch, second");
+            failFirstWith(500);
+            yield* pass;
+            assert.strictEqual(reads, 2);
+            assert.lengthOf(held(), 1);
+            // A server that asks to come back later: the pass stops there.
+            messageRoutes.edit(plan, "Plan, third");
+            messageRoutes.edit(sketch, "Sketch, third");
+            failFirstWith(503);
+            yield* pass;
+            assert.strictEqual(reads, 1);
+            // The next pass catches both up.
+            world.server.answer = answering;
+            yield* pass;
+            assert.deepStrictEqual(held(), []);
+          }),
+        );
+      }),
+  );
+
   it.effect("ask nothing when nothing changed, and one read for a storm of notices", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

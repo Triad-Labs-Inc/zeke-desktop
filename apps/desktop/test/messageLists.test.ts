@@ -1,10 +1,18 @@
-import type { Message, MessagePage } from "@zeke/shared";
+import {
+  ChannelNotFound,
+  type Message,
+  type MessagePage,
+  NotSignedIn,
+  WorkspaceNotFound,
+} from "@zeke/shared";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import type { MessageStretch } from "../src/main/cache/messageRuns.ts";
+import { ServerUnreachable } from "../src/main/ServerApi.ts";
 import {
   cachedChangeStep,
   cachedChannelsBehind,
+  endsCachedPass,
   maxCachedChannelsPerPass,
   maxChangeCatchUpDistance,
   withChangedMessagesIn,
@@ -871,5 +879,15 @@ describe("the cached channels not on screen", () => {
     expect(cachedChangeStep(4, 4)).toBeUndefined();
     expect(cachedChangeStep(1, 4)).toEqual({ kind: "changes", from: 1 });
     expect(cachedChangeStep(0, maxChangeCatchUpDistance + 1)).toEqual({ kind: "drop" });
+  });
+
+  it("end their pass only on a failure the other channels would meet too", () => {
+    for (const reason of ["no-server", "network", "timeout", "unavailable"] as const) {
+      expect(endsCachedPass(new ServerUnreachable({ reason }))).toBe(true);
+    }
+    expect(endsCachedPass(new NotSignedIn({ message: "No." }))).toBe(true);
+    expect(endsCachedPass(new WorkspaceNotFound({ message: "No." }))).toBe(true);
+    expect(endsCachedPass(new ServerUnreachable({ reason: "unexpected-answer" }))).toBe(false);
+    expect(endsCachedPass(new ChannelNotFound({ message: "No." }))).toBe(false);
   });
 });

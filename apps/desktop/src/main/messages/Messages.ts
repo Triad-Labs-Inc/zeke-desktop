@@ -39,6 +39,7 @@ import {
   cachedChangeStep,
   cachedChannelsBehind,
   type ChangeCatchUpStep,
+  endsCachedPass,
   finishChangeCatchUp,
   reachedBy,
   type StartedChangeLoad,
@@ -782,7 +783,8 @@ const makeMessages = Effect.gen(function* () {
    * into the cache alone (`cachedChangeStep`). It stops once the channel
    * comes on screen (its own catch-up takes over), without a session it
    * may use, after a failure, or after a page that took it no further.
-   * Returns whether the pass may go on to the next channel (no failure).
+   * Returns whether the pass may go on to the next channel: not without a
+   * session, nor after a failure that `endsCachedPass`.
    */
   const catchUpCachedChannel = (key: ChannelKey, known: number): Effect.Effect<boolean> =>
     Effect.gen(function* () {
@@ -826,7 +828,7 @@ const makeMessages = Effect.gen(function* () {
           if (answer.failure instanceof NotSignedIn) {
             yield* repairAfter(key, session.token, answer.failure);
           }
-          return false;
+          return !endsCachedPass(answer.failure);
         }
         const reached = reachedBy(answer.success);
         yield* cache.saveChanges(key, answer.success.messages, { from, reached }, deleted);

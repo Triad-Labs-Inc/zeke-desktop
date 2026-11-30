@@ -4,6 +4,8 @@ import {
   type MessageChanges,
   messageChangesMaxLimit,
   type MessageViewEncoded,
+  NotSignedIn,
+  WorkspaceNotFound,
 } from "@zeke/shared";
 import { changesKnownAfterFeed } from "../cache/messageRuns.ts";
 import type { ChannelKey } from "../channelKey.ts";
@@ -22,6 +24,7 @@ import {
   withoutMessages,
 } from "./messageViews.ts";
 import { type OpenThread, threadWithout } from "./openThread.ts";
+import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
 
 /**
  * The catch-up of changes to messages the app holds (edits and deletes;
@@ -128,6 +131,20 @@ export const cachedChangeStep = (
     : heard - known > maxChangeCatchUpDistance
       ? { kind: "drop" }
       : { kind: "changes", from: known };
+
+/**
+ * Whether a failed page of changes of a cached channel not on screen ends
+ * the whole pass, rather than moving on to the next channel: no
+ * connection, a server that asks to come back later, a refused token (the
+ * other channels would ask with it too, and `Accounts` checks it again),
+ * or the workspace gone. Anything else is the channel's own (an answer the
+ * app did not expect, the channel gone), so the pass goes on with the
+ * others, and the next pass tries it again.
+ */
+export const endsCachedPass = (failure: ChannelsCallFailure): boolean =>
+  (failure instanceof ServerUnreachable && failure.reason !== "unexpected-answer") ||
+  failure instanceof NotSignedIn ||
+  failure instanceof WorkspaceNotFound;
 
 /** A catch-up of changes: the changes after `from`, to run with `token`. */
 export interface StartedChangeLoad extends StartedMessagesLoad {
