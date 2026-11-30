@@ -15,7 +15,11 @@ import { chmodSync, mkdirSync, rmSync, symlinkSync, truncateSync, writeFileSync 
 import path from "node:path";
 import { afterEach } from "vitest";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
-import { previewWaitMillis, tooManyUploadsPause } from "../src/main/attachments/attachmentLists.ts";
+import {
+  previewWaitMillis,
+  tooManyUploadsPause,
+  uploadFailedSentence,
+} from "../src/main/attachments/attachmentLists.ts";
 import { Attachments } from "../src/main/attachments/Attachments.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
 import type { Channels } from "../src/main/channels/Channels.ts";
@@ -421,7 +425,7 @@ describe("attaching a file", () => {
           gate.open();
           const failed = yield* waitForAll(world.draft, "failed", 1);
           const [attachment] = draftIn(failed, world.draft)?.attachments ?? [];
-          assert.strictEqual(attachment?.problem, "Upload failed. Try again");
+          assert.strictEqual(attachment?.problem, uploadFailedSentence);
           // Back on the disk, with other contents: a new upload of what it holds now.
           const now = patternBytes(500, 3);
           writeTestFile(world.folder, "draft.bin", now);
@@ -518,7 +522,7 @@ describe("an attachment's upload", () => {
           yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
           const failed = draftIn(yield* waitForAll(world.draft, "failed", 1), world.draft);
           assert.deepInclude(failed?.attachments[0], {
-            problem: "Upload failed. Try again",
+            problem: uploadFailedSentence,
             sent: filePieceSize,
           });
           assert.isFalse(failed?.canSend);
@@ -650,7 +654,7 @@ describe("an attachment's upload", () => {
         const failed = yield* waitForAll(world.draft, "failed", 1);
         assert.strictEqual(
           draftIn(failed, world.draft)?.attachments[0]?.problem,
-          "Upload failed. Try again",
+          uploadFailedSentence,
         );
         yield* settleALot;
         assert.strictEqual(fileRequests(world, "PUT", "").length, 0);

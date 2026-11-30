@@ -197,7 +197,7 @@ export function AttachmentTray({
                 detail={
                   attachment.status === "failed" ? (
                     <>
-                      {attachment.problem ?? "Upload failed."}{" "}
+                      {attachment.problem}{" "}
                       <Button
                         variant="inline"
                         size="inline"

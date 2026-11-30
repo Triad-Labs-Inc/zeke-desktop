@@ -419,6 +419,8 @@ describe("The tray", () => {
       ),
     });
     expect(await screen.findByText(/Upload failed\./)).toBeTruthy();
+    // The main process's sentence says what failed; the tile alone offers Try again.
+    expect(screen.getAllByText(/Try again/)).toHaveLength(1);
     await userEvent.setup().click(screen.getByRole("button", { name: "Try again: site-plan.png" }));
     expect(callsOf(zeke, "retryAttachment")).toEqual([
       { name: "retryAttachment", draft: channelBox, args: ["a-1"] },
@@ -508,7 +510,13 @@ describe("Sending with files", () => {
   it("is off while a file has a problem", async () => {
     show({
       attachments: draftWith(
-        [attachment("a-1", "x.png", { kind: "png", status: "failed", problem: "Upload failed." })],
+        [
+          attachment("a-1", "x.png", {
+            kind: "png",
+            status: "failed",
+            problem: "Upload failed.",
+          }),
+        ],
         { canSend: false },
       ),
     });

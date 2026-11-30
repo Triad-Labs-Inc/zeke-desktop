@@ -119,6 +119,10 @@ describe("adding files", () => {
     expect(result.toUpload).toEqual(["attachment-2"]);
     if (large === undefined) throw new Error("No attachment");
     expect(problemSentence(large)).toBe("100 MB. The most is 100 MB.");
+    // The window's tile adds Try again after it (`composerFiles.test.tsx` draws this sentence).
+    expect(problemSentence({ ...large, status: "failed", problem: "upload-failed" })).toBe(
+      "Upload failed.",
+    );
     expect(problemSentence({ ...large, size: 312 * 1024 * 1024 })).toBe(
       "312 MB. The most is 100 MB.",
     );

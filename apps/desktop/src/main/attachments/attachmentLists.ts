@@ -53,7 +53,7 @@ import { type FileCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   holding the upload (`FileNotFound`, `FileNotReady`: removed, swept, or
  *   completed by an answer that was lost) starts it again from nothing,
  *   once; a channel or workspace gone takes the draft away; anything else
- *   is `failed`, "Upload failed. Try again" (or "You can't add files
+ *   is `failed`, "Upload failed." (or "You can't add files
  *   here." for a 403), and Try again goes on from the first piece the
  *   server does not hold. A file that changed or went away on the disk
  *   during its upload is `failed` too, and Try again reads it again.
@@ -401,13 +401,16 @@ export const sentBytesOf = (attachment: Attachment) => {
   return Math.min(sent, attachment.size);
 };
 
+/** A failed upload's problem; the window's tile adds its Try again button. */
+export const uploadFailedSentence = "Upload failed.";
+
 /** Why an attachment is `too-large` or `failed`, for people. */
 export const problemSentence = (attachment: Attachment): string | null => {
   if (attachment.problem === "too-large") {
     return `${formatFileSize(attachment.size)}. The most is ${formatFileSize(maxFileSize)}.`;
   }
   if (attachment.problem === "upload-failed") {
-    return "Upload failed. Try again";
+    return uploadFailedSentence;
   }
   if (attachment.problem === "not-allowed") {
     return "You can't add files here.";
