@@ -118,7 +118,7 @@ export const lastEditable = <Message extends { readonly id: string; readonly can
 /**
  * The hint under the edit box. Only the person's own messages are edited,
  * which they may always delete, so saving one empty asks to delete it;
- * one whose text may be empty (`savesEmptyText`: it has files) saves the
+ * one whose text may be empty (`savesEmptyText`: it has files, or files not carried over) saves the
  * empty text instead, and its hint says nothing of deleting.
  */
 export const editHintOf = (savesEmpty: boolean) =>

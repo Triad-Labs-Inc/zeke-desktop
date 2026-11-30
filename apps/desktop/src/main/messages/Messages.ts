@@ -2590,7 +2590,8 @@ const makeMessages = Effect.gen(function* () {
           message === undefined ||
           (!editing && message.text === text) ||
           // Empty only for a message that stays one without text (it has
-          // files): any other is deleted, never edited to nothing.
+          // files, or files not carried over): any other is deleted, never
+          // edited to nothing.
           (text.trim().length === 0 && !savesEmptyText(message)) ||
           // Once a delete is asked, no edit of the message starts.
           isDeleteAsked(current.deletes, key, messageId)
@@ -3075,7 +3076,7 @@ export class Messages extends Context.Service<
      * connection it fails, for Try again. Does nothing for a channel not on
      * screen, a message not held there or not the person's, the text it
      * already has, or an empty text (only spaces too) for a message that
-     * may not be empty (`savesEmptyText`: one with files may).
+     * may not be empty (`savesEmptyText`: one with files, or files not carried over, may).
      */
     editMessage(
       accountId: string,

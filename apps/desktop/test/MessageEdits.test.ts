@@ -389,6 +389,26 @@ describe("Editing a message", () => {
     }),
   );
 
+  it.effect("saves an empty text for a copy whose files were not carried over", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, messageRoutes, general } = setup;
+      const copy = messageRoutes.post(general, ada, "The plan, copied");
+      copy.filesNotCopied = 2;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* editMessage(setup, copy, "");
+          const saved = yield* waitForMessages((view) => view.channel?.edits.length === 0);
+          assert.deepStrictEqual(editsSent(world), [""]);
+          assert.strictEqual(textOf(saved, copy), "");
+          assert.strictEqual(rowOf(saved, copy)?.filesNotCopied, 2);
+        }),
+      );
+    }),
+  );
+
   it.effect("ends an edit of a message gone, says so, and reads the channel again", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

@@ -2581,7 +2581,8 @@ traps:
   drawn in the row in place of the text, never a second box to keep in
   step, with the same keys, except that Enter saves (empty or blank, it
   asks to delete the message, which the hint says, except a message with
-  files, which saves its empty text: `savesEmptyText`, the main process's
+  files, or whose files were not carried over (`filesNotCopied`), which
+  saves its empty text: `savesEmptyText`, the main process's
   and the server's rule too), Escape cancels once the
   picker and the popovers had it, and Up arrow in an empty message box
   edits the person's last message (`onEditLast`). `@channel` or `@here`

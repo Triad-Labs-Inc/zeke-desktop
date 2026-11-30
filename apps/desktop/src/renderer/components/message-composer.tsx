@@ -97,7 +97,7 @@ export interface ComposerEdit {
   readonly isPlainReply: boolean;
   /**
    * Whether the message may be saved with no text (`savesEmptyText`: it
-   * has files): Save then saves the empty text in place of asking to
+   * has files, or files not carried over): Save then saves the empty text in place of asking to
    * delete it.
    */
   readonly savesEmpty: boolean;

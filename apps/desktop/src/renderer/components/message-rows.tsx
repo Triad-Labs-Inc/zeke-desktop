@@ -608,7 +608,7 @@ const MessageRow = memo(function MessageRow({
   draftNotSaved: boolean;
   /** A reply shown only in its thread, for the edit box's broadcast warning. */
   isPlainReply: boolean;
-  /** Whether its text may be saved empty (`savesEmptyText`: it has files). */
+  /** Whether its text may be saved empty (`savesEmptyText`: it has files, or files not carried over). */
   savesEmpty: boolean;
   onEdit: (messageId: string) => void;
   onRetryEdit: (messageId: string) => Promise<unknown>;
