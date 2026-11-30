@@ -3,13 +3,16 @@ import { XIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { alsoSendLabel, isConversation, placeName } from "../lib/conversations.ts";
 import type { SendQueueLine } from "../lib/sendQueueLine.ts";
+import { lastEditable } from "../lib/messageEdits.ts";
 import { repliesCount } from "../lib/threads.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
+import { type MessageEditing, useMessageEditing } from "../lib/useMessageEditing.ts";
 import { type MessagesController, useMessageActions } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { MessageComposer } from "./message-composer.tsx";
 import { type ComposerMentions, noComposerMentions } from "./mention-picker.tsx";
+import { EditBoxContext, useListEditing } from "./message-edit.tsx";
 import {
   CouldNotLoadMessages,
   MessageRows,
@@ -38,6 +41,11 @@ type OpenThread = NonNullable<ChannelMessagesViewEncoded["thread"]>;
  * none) and Escape closes it, giving the focus back to whatever opened it,
  * or `focusWhenClosed` when that is gone. When the channel changes, the
  * main process closes the thread and the page shows none.
+ *
+ * The person's own messages in it (the parent and their replies) can be
+ * edited in place, with an edit box of the panel's own
+ * (`useMessageEditing`); Up arrow in its empty text box edits their last
+ * reply. Escape inside an edit box cancels the edit, never the panel.
  */
 export function ThreadPanel({
   entry,
@@ -49,6 +57,7 @@ export function ThreadPanel({
   typing,
   focusWhenClosed,
   mentions = noComposerMentions,
+  editBlocked,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -66,7 +75,19 @@ export function ThreadPanel({
   focusWhenClosed: () => HTMLElement | null;
   /** Who its text box's picker offers (see `ComposerMentions`). */
   mentions?: ComposerMentions;
+  /** Why editing is off now, or `null` (`editBlockedReason`). */
+  editBlocked: string | null;
 }) {
+  // The page keys the panel by its thread: its edit box starts afresh too.
+  const editing = useMessageEditing(thread.parentMessageId);
+  const editLast = () => {
+    const last = lastEditable(thread.replies);
+    if (editBlocked !== null || last === undefined) {
+      return false;
+    }
+    editing.start(last.id);
+    return true;
+  };
   const titleId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   // What had the focus when the panel opened: the button that opened it.
@@ -102,12 +123,14 @@ export function ThreadPanel({
     // and Escape in the text box while its mention picker is open closes
     // the picker only. UI SDK marks the picker's text box as a list's
     // owner (`aria-haspopup="listbox"`), with `data-open` while the list is
-    // open; the box keeps the Textarea's own `data-slot`.
+    // open; the box keeps the Textarea's own `data-slot`. An Escape from
+    // inside an edit box (its text, its popovers) is the edit's.
     if (
       event.key !== "Escape" ||
       event.nativeEvent.isComposing ||
       (event.target instanceof Element &&
-        event.target.matches('textarea[aria-haspopup="listbox"][data-open]'))
+        (event.target.matches('textarea[aria-haspopup="listbox"][data-open]') ||
+          event.target.closest("[data-message-edit]") !== null))
     ) {
       return;
     }
@@ -148,6 +171,9 @@ export function ThreadPanel({
         thread={thread}
         queueLine={queueLine}
         onClose={close}
+        editing={editing}
+        editBlocked={editBlocked}
+        mentions={mentions}
       />
       {!canReply
         ? null
@@ -164,6 +190,7 @@ export function ThreadPanel({
               typing={typing}
               queueLine={queueLine}
               onQueued={() => setAlsoInChannel(false)}
+              onEditLast={editLast}
               footer={
                 <label className="mt-0.5 flex w-fit items-center gap-2 text-[13px]/[18px] text-muted-foreground">
                   <Checkbox
@@ -192,6 +219,9 @@ function ThreadBody({
   thread,
   queueLine,
   onClose,
+  editing,
+  editBlocked,
+  mentions,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -199,6 +229,9 @@ function ThreadBody({
   thread: OpenThread;
   queueLine: SendQueueLine | null;
   onClose: () => Promise<unknown>;
+  editing: MessageEditing;
+  editBlocked: string | null;
+  mentions: ComposerMentions;
 }) {
   const unsent = { entry, channel, messages, rows: thread.unsent };
   if (thread.status === "not-found") {
@@ -247,6 +280,9 @@ function ThreadBody({
       thread={thread}
       parent={thread.parent}
       offlineLineShown={queueLine?.kind === "offline"}
+      editing={editing}
+      editBlocked={editBlocked}
+      mentions={mentions}
     />
   );
 }
@@ -303,6 +339,9 @@ function ThreadReplies({
   thread,
   parent,
   offlineLineShown,
+  editing,
+  editBlocked,
+  mentions,
 }: {
   entry: AccountWorkspace;
   channel: ChannelEntry;
@@ -311,6 +350,9 @@ function ThreadReplies({
   parent: NonNullable<OpenThread["parent"]>;
   /** The text box's line says the app is offline: it stands in for the "may be missing" line. */
   offlineLineShown: boolean;
+  editing: MessageEditing;
+  editBlocked: string | null;
+  mentions: ComposerMentions;
 }) {
   const actions = useMessageActions(messages, entry, channel);
   const loadOlder = () =>
@@ -330,6 +372,18 @@ function ThreadReplies({
     lastIsOwn: lastUnsent !== undefined || (last?.isOwn ?? false),
     older: { hasOlder: thread.hasOlder, status: thread.olderStatus, load: loadOlder },
   });
+  const edits = messages.view?.channel?.edits ?? noEdits;
+  const { listEditing, place, pointer } = useListEditing({
+    entry,
+    channel,
+    messages,
+    mentions,
+    editing,
+    blocked: editBlocked,
+    edits,
+    actions,
+    content,
+  });
   const replyCount = parent.thread?.replyCount ?? 0;
   const loadingReplies =
     thread.status === "loading" && thread.replies.length === 0 && replyCount > 0;
@@ -344,66 +398,73 @@ function ThreadReplies({
       onScroll={onScroll}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto [overflow-anchor:none]"
     >
-      <div ref={content} className="pb-4">
-        <ol>
-          <MessageRows
-            messages={[parent]}
-            // The panel draws no day lines: each time says its day.
-            days="in-times"
-            viewerId={entry.accountId}
-            threadOf={offersNoThread}
-            onOpenLink={messages.openLink}
-            onOpenThread={actions.openThread}
+      <div ref={content} className="pb-4" {...pointer}>
+        <EditBoxContext value={place}>
+          <ol>
+            <MessageRows
+              messages={[parent]}
+              // The panel draws no day lines: each time says its day.
+              days="in-times"
+              viewerId={entry.accountId}
+              threadOf={offersNoThread}
+              editing={listEditing}
+              onOpenLink={messages.openLink}
+              onOpenThread={actions.openThread}
+            />
+          </ol>
+          {replyCount === 0 ? null : (
+            <p className="flex items-center gap-3 px-6 pt-3 text-xs/[18px] text-muted-foreground">
+              {repliesCount(replyCount)}
+              <span aria-hidden="true" className="h-px flex-1 bg-muted" />
+            </p>
+          )}
+          <OlderMessages
+            hasOlder={thread.hasOlder}
+            olderStatus={thread.olderStatus}
+            noun="replies"
+            start={null}
+            onLoad={loadOlder}
           />
-        </ol>
-        {replyCount === 0 ? null : (
-          <p className="flex items-center gap-3 px-6 pt-3 text-xs/[18px] text-muted-foreground">
-            {repliesCount(replyCount)}
-            <span aria-hidden="true" className="h-px flex-1 bg-muted" />
-          </p>
-        )}
-        <OlderMessages
-          hasOlder={thread.hasOlder}
-          olderStatus={thread.olderStatus}
-          noun="replies"
-          start={null}
-          onLoad={loadOlder}
-        />
-        {loadingReplies ? (
-          <p role="status" className="px-6 pt-2 text-muted-foreground">
-            Loading the replies…
-          </p>
-        ) : null}
-        {/* Right under the count, pulled up 8 pixels: a group brings 20
+          {loadingReplies ? (
+            <p role="status" className="px-6 pt-2 text-muted-foreground">
+              Loading the replies…
+            </p>
+          ) : null}
+          {/* Right under the count, pulled up 8 pixels: a group brings 20
             above itself, and the first reply sits 12 under the count, as
             the count does under the message. */}
-        <ol aria-label="Replies" className={countJustAboveReplies ? "-mt-2" : undefined}>
-          <MessageRows
-            messages={thread.replies}
-            days="in-times"
-            viewerId={entry.accountId}
-            threadOf={offersNoThread}
-            onOpenLink={messages.openLink}
-            onOpenThread={actions.openThread}
-          />
-          <UnsentRows
-            viewerId={entry.accountId}
-            rows={thread.unsent}
-            marksReplies={false}
-            onRetry={actions.retryUnsent}
-            onDelete={actions.deleteUnsent}
-            onOpenLink={messages.openLink}
-            onOpenThread={actions.openThread}
-          />
-        </ol>
-        {thread.status === "unreachable" && !offlineLineShown ? (
-          <CouldNotLoadMessages
-            messages={messages}
-            inConversation={isConversation(channel)}
-            quiet
-          />
-        ) : null}
+          <ol aria-label="Replies" className={countJustAboveReplies ? "-mt-2" : undefined}>
+            <MessageRows
+              messages={thread.replies}
+              days="in-times"
+              viewerId={entry.accountId}
+              threadOf={offersNoThread}
+              editing={listEditing}
+              onOpenLink={messages.openLink}
+              onOpenThread={actions.openThread}
+            />
+            <UnsentRows
+              viewerId={entry.accountId}
+              rows={thread.unsent}
+              marksReplies={false}
+              onRetry={actions.retryUnsent}
+              onDelete={actions.deleteUnsent}
+              onOpenLink={messages.openLink}
+              onOpenThread={actions.openThread}
+            />
+          </ol>
+          {thread.status === "unreachable" && !offlineLineShown ? (
+            <CouldNotLoadMessages
+              messages={messages}
+              inConversation={isConversation(channel)}
+              quiet
+            />
+          ) : null}
+        </EditBoxContext>
       </div>
     </section>
   );
 }
+
+/** No edits, for a view that holds none. */
+const noEdits: ChannelMessagesViewEncoded["edits"] = [];

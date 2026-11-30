@@ -1,0 +1,385 @@
+import type { ChannelMessagesViewEncoded } from "@zeke/shared";
+import {
+  createContext,
+  type PointerEvent,
+  type RefObject,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useMentionPeople } from "../lib/mentionPeople.ts";
+import { editProblemLine } from "../lib/messageEdits.ts";
+import { dayAndTime } from "../lib/messageGroups.ts";
+import { mentionNamesOf, toTypedText, unsentMentionNames } from "../lib/mentions.ts";
+import type { ChannelEntry } from "../lib/useChannels.ts";
+import type { MessageEditing } from "../lib/useMessageEditing.ts";
+import type { MessageActions, MessagesController } from "../lib/useMessages.ts";
+import type { AccountWorkspace } from "../lib/workspaces.ts";
+import type { ComposerMentions } from "./mention-picker.tsx";
+import { MessageComposer } from "./message-composer.tsx";
+import { MessageText } from "./message-text.tsx";
+import { Button } from "./ui/button.tsx";
+import { useShortcut } from "./ui/shortcuts.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
+
+/**
+ * Editing a message where it is shown: the edit box in place of its text,
+ * the text being saved, the "(edited)" mark, and the line under an edit
+ * that was not saved. The rows (`message-rows.tsx`) draw them; the rules
+ * are in `lib/messageEdits.ts` and `lib/useMessageEditing.ts`.
+ */
+
+type MessageEditViewEncoded = ChannelMessagesViewEncoded["edits"][number];
+
+/**
+ * What a list of messages gives its rows for editing, as plain values and
+ * calls that keep their identity, so the memoised rows render again only
+ * when their own values change.
+ */
+export interface ListEditing {
+  /** The message whose edit box is open in this list, or `null`. */
+  readonly editingId: string | null;
+  /** Why Edit is off now ("You are offline"), or `null` when it is on (`editBlockedReason`). */
+  readonly blocked: string | null;
+  /** The person's edits not saved yet (`ChannelMessagesView.edits`). */
+  readonly edits: ReadonlyArray<MessageEditViewEncoded>;
+  readonly onEdit: (messageId: string) => void;
+  readonly onRetry: (messageId: string) => Promise<unknown>;
+  readonly onCancel: (messageId: string) => Promise<unknown>;
+}
+
+/**
+ * What the one edit box of a list needs besides its message, provided by
+ * the list (`message-list.tsx`, `thread-panel.tsx`) and read only by
+ * {@link MessageEditBox}, so a change of it renders no other row.
+ */
+export interface EditBoxPlace {
+  readonly entry: AccountWorkspace;
+  readonly channel: ChannelEntry;
+  readonly messages: MessagesController;
+  readonly mentions: ComposerMentions;
+  readonly editing: MessageEditing;
+  /** Saves `sentText` as the new text of `messageId`, and closes the box. */
+  readonly save: (messageId: string, sentText: string) => void;
+}
+
+export const EditBoxContext = createContext<EditBoxPlace | null>(null);
+
+/**
+ * The message box (`MessageComposer` with `edit`) in place of a message's
+ * text, opened on the text the person is editing: `pendingText`, an edit
+ * not saved yet, when there is one, else the saved text. Its tokens show
+ * as names from the message's own mentions, then the people at hand
+ * (`toTypedText`). When it closes and nothing else took the focus, the
+ * focus goes back to what had it when the edit started, else to the row's
+ * More button.
+ */
+export function MessageEditBox({
+  messageId,
+  savedText,
+  pendingText,
+  mentionsKey,
+  readerId,
+  isPlainReply,
+}: {
+  messageId: string;
+  savedText: string;
+  pendingText: string | null;
+  mentionsKey: string | null;
+  readerId: string;
+  isPlainReply: boolean;
+}) {
+  const place = useContext(EditBoxContext);
+  const { people } = useMentionPeople();
+  const inChannel = place?.mentions.inChannel ?? false;
+  // Decided once, when the box opens.
+  const [texts] = useState(() => {
+    const names = new Map(people.map((person) => [person.userId, person.name]));
+    for (const [userId, name] of mentionNamesOf(mentionsKey, readerId).names) {
+      names.set(userId, name);
+    }
+    const saved = toTypedText(savedText, names, inChannel);
+    return {
+      saved,
+      start: pendingText === null ? saved : toTypedText(pendingText, names, inChannel),
+    };
+  });
+  const [opener] = useState(() => place?.editing.opener() ?? null);
+  const wrapper = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const row = wrapper.current?.closest("li");
+    return () => {
+      // After the box has gone and whatever comes next has taken the focus.
+      queueMicrotask(() => {
+        const active = document.activeElement;
+        if (active !== null && active !== document.body && active.isConnected) {
+          return;
+        }
+        const back =
+          opener instanceof HTMLElement && opener.isConnected
+            ? opener
+            : row?.querySelector<HTMLElement>('button[aria-label="More"]');
+        back?.focus();
+      });
+    };
+  }, [opener]);
+  if (place === null) {
+    return null;
+  }
+  return (
+    <div ref={wrapper} className="flex min-w-0 flex-1">
+      <MessageComposer
+        entry={place.entry}
+        channel={place.channel}
+        messages={place.messages}
+        mentions={place.mentions}
+        label="Edit message"
+        typing={null}
+        queueLine={null}
+        edit={{
+          messageId,
+          savedText,
+          savedTypedText: texts.saved.text,
+          start: texts.start,
+          isPlainReply,
+          drafts: place.editing.drafts,
+          onSave: (sentText) => place.save(messageId, sentText),
+          onCancel: place.editing.close,
+        }}
+      />
+    </div>
+  );
+}
+
+/**
+ * The text of an edit not saved yet, drawn in place of the saved text:
+ * the main process shows it from the save on (`edits`). Its tokens show by
+ * the message's own mentions, then the people at hand, since the server
+ * has not said yet what it mentions. While it is on its way, a quiet
+ * "Saving…" follows it where "(edited)" goes.
+ */
+export function PendingEditText({
+  text,
+  saving,
+  mentionsKey,
+  readerId,
+  onOpenLink,
+}: {
+  text: string;
+  saving: boolean;
+  mentionsKey: string | null;
+  readerId: string;
+  onOpenLink: (url: string) => void;
+}) {
+  const { people, inChannel } = useMentionPeople();
+  const mentions = useMemo(() => {
+    const atHand = unsentMentionNames(people, inChannel, readerId);
+    const own = mentionNamesOf(mentionsKey, readerId);
+    return { ...atHand, names: new Map([...atHand.names, ...own.names]) };
+  }, [people, inChannel, mentionsKey, readerId]);
+  const after = useMemo(
+    () => (saving ? <span className="text-xs text-muted-foreground">Saving…</span> : null),
+    [saving],
+  );
+  return <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} after={after} />;
+}
+
+/** "Today at 10:31" as the middle of a sentence: "today at 10:31", "23 Nov at 10:31". */
+const editedWhen = (editedAt: string) => {
+  const words = dayAndTime(editedAt, new Date());
+  return words.startsWith("Today") || words.startsWith("Yesterday")
+    ? words.charAt(0).toLowerCase() + words.slice(1)
+    : words;
+};
+
+/**
+ * "(edited)" after an edited message's text, in the secondary colour:
+ * pointing at it shows when ("Edited today at 10:31"), and a screen reader
+ * reads it with the time ("edited today at 10:31").
+ */
+export function EditedMark({ editedAt }: { editedAt: string }) {
+  const when = editedWhen(editedAt);
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span />} className="text-xs text-muted-foreground">
+        <span aria-hidden="true">(edited)</span>
+        <span className="sr-only">(edited {when})</span>
+      </TooltipTrigger>
+      <TooltipContent side="top" render={<span />}>
+        Edited {when}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * Under a message whose edit was not saved, where an unsent message says
+ * why it was not sent: the reason, Try again (sends the same text again),
+ * Edit (back into the box with the text not saved, so nothing typed is
+ * lost) and Cancel (back to the saved text). The buttons are described by
+ * the reason.
+ */
+export function FailedEditLine({
+  messageId,
+  problem,
+  onRetry,
+  onEdit,
+  onCancel,
+}: {
+  messageId: string;
+  problem: MessageEditViewEncoded["problem"];
+  onRetry: (messageId: string) => Promise<unknown>;
+  onEdit: (messageId: string) => void;
+  onCancel: (messageId: string) => Promise<unknown>;
+}) {
+  const reasonId = useId();
+  return (
+    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+      <p id={reasonId} className="text-xs/[18px] text-destructive">
+        {editProblemLine(problem)}
+      </p>
+      <Button
+        variant="outline"
+        className="px-2 py-0.5"
+        aria-describedby={reasonId}
+        pendingAnnouncement="Saving"
+        onClick={() => onRetry(messageId)}
+      >
+        Try again
+      </Button>
+      <Button
+        variant="ghost"
+        className="px-2 py-0.5"
+        aria-describedby={reasonId}
+        onClick={() => onEdit(messageId)}
+      >
+        Edit
+      </Button>
+      <Button
+        variant="ghost"
+        className="px-2 py-0.5"
+        aria-describedby={reasonId}
+        pendingAnnouncement="Cancelling"
+        onClick={() => onCancel(messageId)}
+      >
+        Cancel
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * Whether the E key may start an edit now: no menu or dialog open, and
+ * the focus not inside one (a text field is UI SDK's own check: a key
+ * typed there is text).
+ */
+const nothingOnTop = () => {
+  const active = document.activeElement;
+  return (
+    active?.closest('[role="menu"], [role="dialog"], [role="alertdialog"], dialog') == null &&
+    document.querySelector('[role="menu"]') === null
+  );
+};
+
+/**
+ * What a list of messages (`content`, the element holding its rows) needs
+ * for editing: the rows' {@link ListEditing}, its edit box's
+ * {@link EditBoxPlace} for {@link EditBoxContext}, and the pointer
+ * handlers to put on `content` for the E key.
+ *
+ * E starts editing the person's own message whose row has the focus (the
+ * row, its bar or anything in it), else the row under the pointer, in this
+ * list only; never while a text field has the focus (UI SDK's shortcuts
+ * leave a plain key typed there alone), during an input method's
+ * composition, with a menu or dialog open, while the list is hidden
+ * (Settings), or while editing is off (`blocked`). Which row is under the
+ * pointer is kept in a ref, so moving the pointer renders nothing.
+ */
+export function useListEditing({
+  entry,
+  channel,
+  messages,
+  mentions,
+  editing,
+  blocked,
+  edits,
+  actions,
+  content,
+}: {
+  entry: AccountWorkspace;
+  channel: ChannelEntry;
+  messages: MessagesController;
+  mentions: ComposerMentions;
+  editing: MessageEditing;
+  blocked: string | null;
+  edits: ReadonlyArray<MessageEditViewEncoded>;
+  actions: Pick<MessageActions, "saveEdit" | "retryEdit" | "cancelEdit">;
+  content: RefObject<HTMLElement | null>;
+}) {
+  const { start, close, editingId } = editing;
+  const { saveEdit, retryEdit, cancelEdit } = actions;
+  const listEditing = useMemo<ListEditing>(
+    () => ({ editingId, blocked, edits, onEdit: start, onRetry: retryEdit, onCancel: cancelEdit }),
+    [editingId, blocked, edits, start, retryEdit, cancelEdit],
+  );
+  const place = useMemo<EditBoxPlace>(
+    () => ({
+      entry,
+      channel,
+      messages,
+      mentions,
+      editing,
+      save: (messageId, sentText) => {
+        close();
+        void saveEdit(messageId, sentText);
+      },
+    }),
+    [entry, channel, messages, mentions, editing, close, saveEdit],
+  );
+
+  const hovered = useRef<Element | null>(null);
+  const rowToEdit = () => {
+    const inner = content.current;
+    if (
+      blocked !== null ||
+      inner === null ||
+      inner.closest("[hidden]") !== null ||
+      !nothingOnTop()
+    ) {
+      return undefined;
+    }
+    const focused = document.activeElement?.closest("[data-message-id]");
+    const row = focused ?? hovered.current;
+    if (
+      !(row instanceof HTMLElement) ||
+      !inner.contains(row) ||
+      row.dataset["canEdit"] !== "true"
+    ) {
+      return undefined;
+    }
+    return row.dataset["messageId"];
+  };
+  useShortcut(
+    "e",
+    () => {
+      const messageId = rowToEdit();
+      if (messageId !== undefined) {
+        start(messageId);
+      }
+    },
+    { when: () => rowToEdit() !== undefined },
+  );
+  const pointer = {
+    onPointerOver: (event: PointerEvent<HTMLElement>) => {
+      hovered.current =
+        event.target instanceof Element ? event.target.closest("[data-message-id]") : null;
+    },
+    onPointerLeave: () => {
+      hovered.current = null;
+    },
+  };
+  return { listEditing, place, pointer };
+}

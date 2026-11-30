@@ -181,6 +181,12 @@ export interface MessageActions {
   readonly retryUnsent: (clientMessageId: string) => Promise<unknown>;
   /** Delete on an unsent message, of the channel or of the open thread. */
   readonly deleteUnsent: (clientMessageId: string) => Promise<unknown>;
+  /** Save in an edit box: `text` as the new text of the person's message `messageId`. */
+  readonly saveEdit: (messageId: string, text: string) => Promise<unknown>;
+  /** Try again on an edit that was not saved. */
+  readonly retryEdit: (messageId: string) => Promise<unknown>;
+  /** Cancel on an edit that was not saved: the message keeps its saved text. */
+  readonly cancelEdit: (messageId: string) => Promise<unknown>;
 }
 
 /**
@@ -210,6 +216,12 @@ export function useMessageActions(
         act(() =>
           window.zeke.deleteUnsentMessage(accountId, workspaceId, channelId, clientMessageId),
         ),
+      saveEdit: (messageId: string, text: string) =>
+        act(() => window.zeke.editMessage(accountId, workspaceId, channelId, messageId, text)),
+      retryEdit: (messageId: string) =>
+        act(() => window.zeke.retryMessageEdit(accountId, workspaceId, channelId, messageId)),
+      cancelEdit: (messageId: string) =>
+        act(() => window.zeke.cancelMessageEdit(accountId, workspaceId, channelId, messageId)),
     }),
     [act, accountId, workspaceId, channelId],
   );

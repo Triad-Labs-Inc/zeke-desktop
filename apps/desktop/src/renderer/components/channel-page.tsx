@@ -26,12 +26,14 @@ import {
   otherOfOneToOne,
 } from "../lib/conversations.ts";
 import { type MentionPeople, MentionPeopleContext } from "../lib/mentionPeople.ts";
+import { editBlockedReason, lastEditable } from "../lib/messageEdits.ts";
 import { mentionCandidates, type NamedPerson } from "../lib/mentions.ts";
 import { threadTypers } from "../lib/threads.ts";
 import { namesOf, typingLine } from "../lib/typing.ts";
 import { liveOf, presenceOf, type WorkspaceLive } from "../lib/useLive.ts";
 import { leaveUnsentWarning, sendQueueLine, unsentCountOf } from "../lib/sendQueueLine.ts";
 import type { MembersController } from "../lib/useMembers.ts";
+import { useMessageEditing } from "../lib/useMessageEditing.ts";
 import { newLineIn, notifySettingIn, setChannelNotify } from "../lib/useUnread.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
@@ -86,6 +88,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
  * text box. Everything on the
  * page that holds state about one channel is keyed with `channelKey`, so
  * each channel starts afresh.
+ *
+ * The main list's edit box (`useMessageEditing`, for the channel on
+ * screen) is shared by the list and the text box, whose Up arrow edits the
+ * person's last message; editing is off while the main process or the
+ * live connection says the server cannot be reached (`editBlockedReason`).
  *
  * The thread open in the messages view (`channel.thread`) shows in a
  * panel on the right (`thread-panel.tsx`), keyed by its thread too, with
@@ -180,6 +187,19 @@ export function ChannelPage({
     (conversation === undefined || canPostInConversation(conversation.conversation));
   const shownMessages = channel === undefined ? undefined : messagesOf(messages, entry, channel);
   const thread = shownMessages?.thread ?? null;
+  const mainEditing = useMessageEditing(channel === undefined ? "" : channelKey(entry, channel));
+  const editBlocked = editBlockedReason(
+    shownMessages?.editAvailability,
+    shownLive?.connection === "reconnecting",
+  );
+  const editLast = () => {
+    const last = lastEditable(shownMessages?.messages ?? []);
+    if (editBlocked !== null || last === undefined) {
+      return false;
+    }
+    mainEditing.start(last.id);
+    return true;
+  };
   // Worked out once: the text boxes show it, and while it says the app is
   // offline the lists leave out their own "some may be missing" line.
   const queueLine = canPost ? sendQueueLine(shownMessages, messages.view?.unsentCounts) : null;
@@ -283,6 +303,9 @@ export function ChannelPage({
                   { accountId: entry.accountId, workspaceId: entry.workspace.id },
                   channel.id,
                 )}
+                editing={mainEditing}
+                editBlocked={editBlocked}
+                mentions={composerMentions}
               />
               {postingBar ?? (
                 <MessageComposer
@@ -299,6 +322,7 @@ export function ChannelPage({
                   )}
                   queueLine={queueLine}
                   mentions={composerMentions}
+                  onEditLast={editLast}
                 />
               )}
             </div>
@@ -319,6 +343,7 @@ export function ChannelPage({
                 )}
                 focusWhenClosed={focusHeading}
                 mentions={composerMentions}
+                editBlocked={editBlocked}
               />
             )}
           </div>
