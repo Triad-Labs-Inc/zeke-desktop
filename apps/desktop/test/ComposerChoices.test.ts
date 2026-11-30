@@ -6,6 +6,9 @@ import {
   ComposerChoices,
   ComposerChoicesFile,
   ComposerChoicesListener,
+  quickReactionsOf,
+  reactionUsesLimit,
+  withReactionUse,
   withRecentEmoji,
 } from "../src/main/composer/ComposerChoices.ts";
 import { makeComposerChoicesIpcHandlers } from "../src/main/composer/composerChoicesIpc.ts";
@@ -63,6 +66,7 @@ describe("ComposerChoices", () => {
         _tag: "ComposerChoicesView",
         formattingShown: true,
         recentEmoji: [],
+        quickReactions: ["👍", "✅", "🎉"],
       });
       assert.strictEqual(world.file.writes, 0);
     }),
@@ -123,7 +127,12 @@ describe("ComposerChoices", () => {
       assert.deepStrictEqual(view.recentEmoji, ["👍", "🎉"]);
       assert.strictEqual(
         world.file.contents,
-        JSON.stringify({ version: 1, formattingShown: false, recentEmoji: ["👍", "🎉"] }),
+        JSON.stringify({
+          version: 1,
+          formattingShown: false,
+          recentEmoji: ["👍", "🎉"],
+          reactionUses: [],
+        }),
       );
       assert.strictEqual(world.views.length, 4);
     }),
@@ -155,6 +164,65 @@ describe("withRecentEmoji", () => {
   });
 });
 
+describe("quick reactions", () => {
+  it("start as 👍 ✅ 🎉, and take the most used, ties by the one used last", () => {
+    assert.deepStrictEqual(quickReactionsOf([]), ["👍", "✅", "🎉"]);
+    let uses = withReactionUse([], "🙏");
+    // One use fills the first place; the defaults not used follow.
+    assert.deepStrictEqual(quickReactionsOf(uses), ["🙏", "👍", "✅"]);
+    uses = withReactionUse(uses, "🎉");
+    assert.deepStrictEqual(quickReactionsOf(uses), ["🎉", "🙏", "👍"]);
+    uses = withReactionUse(uses, "🙏");
+    uses = withReactionUse(uses, "👀");
+    uses = withReactionUse(uses, "😂");
+    // 🙏 twice; 😂, 👀 and 🎉 once each: the one used last first.
+    assert.deepStrictEqual(quickReactionsOf(uses), ["🙏", "😂", "👀"]);
+  });
+
+  it("keep at most a bounded number of emoji, the least used going first", () => {
+    let uses = withReactionUse(withReactionUse([], "👍"), "👍");
+    for (let index = 0; index < reactionUsesLimit + 5; index += 1) {
+      uses = withReactionUse(uses, String.fromCodePoint(0x1f600 + index));
+    }
+    assert.lengthOf(uses, reactionUsesLimit);
+    assert.strictEqual(uses[0]?.emoji, "👍");
+    assert.strictEqual(uses[0]?.count, 2);
+    // The oldest of those used once went.
+    assert.isFalse(uses.some((use) => use.emoji === String.fromCodePoint(0x1f600)));
+  });
+
+  it.effect("are remembered in the file, and read back strictly", () =>
+    Effect.gen(function* () {
+      const world = makeWorld();
+      const view = yield* Effect.gen(function* () {
+        const choices = yield* ComposerChoices;
+        yield* choices.rememberReaction("🙏");
+        yield* choices.rememberReaction("🙏");
+        yield* choices.rememberReaction("🚀");
+        return yield* choices.view;
+      }).pipe(Effect.provide(world.layer));
+      assert.deepStrictEqual(view.quickReactions, ["🙏", "🚀", "👍"]);
+      assert.strictEqual(world.views.length, 3);
+      // Read back by a new run; a bad entry is dropped alone.
+      const written = (world.file.contents ?? "").replace(
+        '"reactionUses":[',
+        '"reactionUses":[{"emoji":"not an emoji","count":9,"last":9},{"emoji":"🎉","count":-1,"last":1},',
+      );
+      const again = makeWorld(written);
+      const reread = yield* viewOf.pipe(Effect.provide(again.layer));
+      assert.deepStrictEqual(reread.quickReactions, ["🙏", "🚀", "👍"]);
+      assert.isTrue(reread.formattingShown);
+      // A file from before reactions has none, and keeps its other choices.
+      const older = makeWorld(
+        JSON.stringify({ version: 1, formattingShown: false, recentEmoji: ["😀"] }),
+      );
+      const fromOlder = yield* viewOf.pipe(Effect.provide(older.layer));
+      assert.deepStrictEqual(fromOlder.quickReactions, ["👍", "✅", "🎉"]);
+      assert.isFalse(fromOlder.formattingShown);
+    }),
+  );
+});
+
 describe("ComposerChoices IPC handlers", () => {
   it.effect("answer the view, and change only for values that decode, never logging them", () =>
     Effect.gen(function* () {
@@ -171,6 +239,13 @@ describe("ComposerChoices IPC handlers", () => {
         assert.isFalse(hidden.formattingShown);
         const used = yield* handlers[IpcChannel.rememberEmoji]({ emoji: "🎉" });
         assert.deepStrictEqual(used.recentEmoji, ["🎉"]);
+        const reacted = yield* handlers[IpcChannel.rememberReaction]({ emoji: "🚀" });
+        assert.deepStrictEqual(reacted.quickReactions, ["🚀", "👍", "✅"]);
+        // Not canonical, or not one emoji: refused, never logged.
+        for (const input of [{ emoji: "❤" }, { emoji: "two-secret" }, { emoji: "🚀🚀" }]) {
+          const view = yield* handlers[IpcChannel.rememberReaction](input);
+          assert.deepStrictEqual(view.quickReactions, ["🚀", "👍", "✅"]);
+        }
 
         for (const input of [undefined, { shown: "yes-secret" }, true]) {
           yield* handlers[IpcChannel.setFormattingShown](input);
@@ -186,7 +261,7 @@ describe("ComposerChoices IPC handlers", () => {
           assert.deepStrictEqual(view.recentEmoji, ["🎉"]);
         }
       }).pipe(Effect.provide([world.layer, Logger.layer([collectLogs])]));
-      assert.strictEqual(logs.length, 8);
+      assert.strictEqual(logs.length, 11);
       assert.isFalse(logs.some((line) => line.includes("secret")));
     }),
   );

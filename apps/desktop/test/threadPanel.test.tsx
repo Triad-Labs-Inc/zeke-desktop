@@ -154,6 +154,7 @@ const message = (
   change: 0,
   canEdit: false,
   deleted: false,
+  reactions: [],
   ...extra,
 });
 
@@ -216,6 +217,7 @@ const messagesView = (
     deletes: [],
     editAvailability: "available",
     moderates: false,
+    reactionFailures: [],
     ...extra,
   },
 });

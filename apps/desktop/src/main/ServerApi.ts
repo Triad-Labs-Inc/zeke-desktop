@@ -47,6 +47,9 @@ import {
   MemberNotFound,
   MessageChanges,
   MessageDeleted,
+  MessageReactionChanged,
+  messageReactionPath,
+  type TooManyReactions,
   MessageEdited,
   MessageNotFound,
   messagePath,
@@ -111,6 +114,7 @@ import {
   notAllowedOrInvalid,
   personGone,
   refusalTagOf,
+  tooManyReactions,
   withSentence,
 } from "./serverRefusals.ts";
 
@@ -197,6 +201,7 @@ const encodeSetChannelNotify = Schema.encodeEffect(SetChannelNotifyRequest);
 const decodeMessageSent = Schema.decodeUnknownEffect(MessageSent);
 const decodeMessageEdited = Schema.decodeUnknownEffect(MessageEdited);
 const decodeMessageDeleted = Schema.decodeUnknownEffect(MessageDeleted);
+const decodeMessageReactionChanged = Schema.decodeUnknownEffect(MessageReactionChanged);
 const encodeEditMessage = Schema.encodeEffect(EditMessageRequest);
 const decodeMessageChanges = Schema.decodeUnknownEffect(MessageChanges);
 const encodeSendMessage = Schema.encodeEffect(SendMessageRequest);
@@ -264,6 +269,16 @@ export type EditMessageFailure = ChannelsCallFailure | ConversationPersonGone | 
  * deleted answers the same).
  */
 export type DeleteMessageFailure = ChannelsCallFailure | MessageNotFound;
+
+/**
+ * Every way adding or taking back a reaction can fail: a channel call's
+ * failures (a 403 `WorkspaceActionNotAllowed` for someone who may not post
+ * there, or a history line), a one-to-one whose other person left, a
+ * message that is not a message of the channel (any more), and a new emoji
+ * past the message's most.
+ */
+export type SetReactionFailure =
+  ChannelsCallFailure | ConversationPersonGone | MessageNotFound | TooManyReactions;
 
 /**
  * Every way reading a thread can fail: a channel call's failures, and a
@@ -491,6 +506,22 @@ export class ServerApi extends Context.Service<
       channelId: string,
       messageId: string,
     ): Effect.Effect<MessageDeleted, DeleteMessageFailure>;
+
+    /**
+     * Adds (`on`) or takes back the person's reaction `emoji` on message
+     * `messageId`, with `PUT` or `DELETE …/messages/<id>/reactions/<emoji>`
+     * and no body, answered with the message as the server has it now
+     * (`MessageReactionChanged`). Idempotent on the server: asking for what
+     * is already so answers the message as it is.
+     */
+    setReaction(
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+      emoji: string,
+      on: boolean,
+    ): Effect.Effect<MessageReactionChanged, SetReactionFailure>;
 
     /**
      * The messages of a channel changed after change `changedAfter`, from
@@ -728,7 +759,7 @@ const jsonRequest = (
  * body-less `DELETE` and leave routes included: it is its CSRF rule.
  */
 const bodylessJsonRequest = (
-  method: "POST" | "DELETE",
+  method: "POST" | "PUT" | "DELETE",
   headers: Record<string, string>,
 ): RequestOptions => ({
   method,
@@ -1197,6 +1228,14 @@ const makeServerApi = ({
         bodylessJsonRequest("DELETE", bearer(token)),
         [noSuchWorkspace, noSuchChannel, noSuchMessage],
         decodeMessageDeleted,
+      ),
+
+    setReaction: (token, workspaceId, channelId, messageId, emoji, on) =>
+      sendReadingRefusals(
+        messageReactionPath(workspaceId, channelId, messageId, emoji),
+        bodylessJsonRequest(on ? "PUT" : "DELETE", bearer(token)),
+        [noSuchWorkspace, noSuchChannel, personGone, noSuchMessage, tooManyReactions],
+        decodeMessageReactionChanged,
       ),
 
     listMessagesChangedAfter: (token, workspaceId, channelId, options) =>

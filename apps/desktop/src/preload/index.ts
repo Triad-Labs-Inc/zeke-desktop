@@ -216,6 +216,31 @@ const api: ZekeApi = {
       channelId,
       messageId,
     }),
+  setReaction: (accountId, workspaceId, channelId, messageId, emoji, on) =>
+    ipcRenderer.invoke(IpcChannel.setReaction, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+      emoji,
+      on,
+    }),
+  retryReaction: (accountId, workspaceId, channelId, messageId, emoji) =>
+    ipcRenderer.invoke(IpcChannel.retryReaction, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+      emoji,
+    }),
+  dismissReactionFailure: (accountId, workspaceId, channelId, messageId, emoji) =>
+    ipcRenderer.invoke(IpcChannel.dismissReactionFailure, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+      emoji,
+    }),
   cancelMessageDelete: (accountId, workspaceId, channelId, messageId) =>
     ipcRenderer.invoke(IpcChannel.cancelMessageDelete, {
       accountId,
@@ -323,6 +348,7 @@ const api: ZekeApi = {
   getComposerChoices: () => ipcRenderer.invoke(IpcChannel.getComposerChoices),
   setFormattingShown: (shown) => ipcRenderer.invoke(IpcChannel.setFormattingShown, { shown }),
   rememberEmoji: (emoji) => ipcRenderer.invoke(IpcChannel.rememberEmoji, { emoji }),
+  rememberReaction: (emoji) => ipcRenderer.invoke(IpcChannel.rememberReaction, { emoji }),
   onComposerChoicesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: ComposerChoicesViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.composerChoicesChanged, handler);

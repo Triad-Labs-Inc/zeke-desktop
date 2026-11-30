@@ -13,6 +13,7 @@ import { isSameChannel } from "../channelKey.ts";
 import { latestChangeOf, raiseLatestChange } from "./latestKnown.ts";
 import { hasDeleteOut, withoutMessagesGone } from "./messageDeletes.ts";
 import { hasEditOut } from "./messageEdits.ts";
+import { hasReactionOut, withoutFailuresOf } from "./messageReactions.ts";
 import { type StartedMessagesLoad, startNewestLoad, withSummariesFrom } from "./messageLists.ts";
 import { heldMessage, type MessagesState } from "./messagesState.ts";
 import {
@@ -27,8 +28,8 @@ import { type OpenThread, threadWithout } from "./openThread.ts";
 import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
 
 /**
- * The catch-up of changes to messages the app holds (edits and deletes;
- * reactions will use the same numbers), as pure functions over the
+ * The catch-up of changes to messages the app holds (edits, deletes and
+ * reactions), as pure functions over the
  * messages' state. A live notice can be lost, so whatever one could change
  * is caught up too, without a request per message:
  *
@@ -72,11 +73,12 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   or a long sleep), one newest page replaces the run instead (`fresh`),
  *   as `maxCatchUpDistance` does for messages: older messages then load on
  *   scrolling up, as fresh as that page says.
- * - Nothing starts while one of the person's edits or deletes is out in
- *   the channel: its answer moves the number with no request when nothing
- *   else changed between (`changesKnownAfterFeed`), and `Messages` catches
- *   up after it otherwise. So the notice of the person's own edit or
- *   delete, before or after its answer, costs nothing.
+ * - Nothing starts while one of the person's edits, deletes or reactions
+ *   is out in the channel: its answer moves the number with no request
+ *   when nothing else changed between (`changesKnownAfterFeed`), and
+ *   `Messages` catches up after it otherwise. So the notice of the
+ *   person's own edit, delete or reaction, before or after its answer,
+ *   costs nothing.
  * - A deleted message the app drops (`isDroppedMessage`) leaves the main
  *   list, the open thread and the edits and deletes with nothing out, and
  *   is remembered for the channel's stay on screen (`dropped`), so a page
@@ -238,7 +240,8 @@ export const startChangeCatchUp = (
     channel.run === undefined ||
     channel.changesKnown === undefined ||
     hasEditOut(state.edits, channel.target) ||
-    hasDeleteOut(state.deletes, channel.target)
+    hasDeleteOut(state.deletes, channel.target) ||
+    hasReactionOut(state.reactionWishes, channel.target)
   ) {
     return [undefined, state];
   }
@@ -330,13 +333,15 @@ const withChangedCopies = (
     droppedIds,
   );
   const gone = withoutMessagesGone(heard, key, droppedIds);
+  const reactionFailures = withoutFailuresOf(heard.reactionFailures, key, droppedIds);
   if (
     listed === channel.messages &&
     changesKnown === channel.changesKnown &&
     dropped === channel.dropped &&
     nextThread === thread &&
     gone.edits === heard.edits &&
-    gone.deletes === heard.deletes
+    gone.deletes === heard.deletes &&
+    reactionFailures === heard.reactionFailures
   ) {
     return heard;
   }
@@ -344,6 +349,7 @@ const withChangedCopies = (
     ...heard,
     edits: gone.edits,
     deletes: gone.deletes,
+    reactionFailures,
     channel: { ...channel, messages: listed, changesKnown, dropped },
     thread: nextThread,
   };
@@ -401,6 +407,7 @@ export const withMessageGone = (
     ...heard,
     edits: gone.edits,
     deletes: gone.deletes,
+    reactionFailures: withoutFailuresOf(heard.reactionFailures, key, ids),
     channel: {
       ...channel,
       messages: withoutMessages(channel.messages, ids),

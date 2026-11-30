@@ -197,6 +197,8 @@ export {
   type ComposerChoicesViewEncoded,
   RecentEmoji,
   recentEmojiLimit,
+  defaultQuickReactions,
+  quickReactionCount,
 } from "./DesktopComposer.ts";
 export {
   type DesktopBuild,
@@ -266,6 +268,9 @@ export {
   type MessageSendAnswerEncoded,
   MessageEventView,
   MessageMentionsView,
+  MessageReactionView,
+  ReactionFailureView,
+  ReactionProblem,
   MessageSendOutcome,
   MessagesView,
   MessagesStatus,

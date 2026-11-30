@@ -111,6 +111,7 @@ const message = (
     change: 0,
     canEdit: own,
     deleted: false,
+    reactions: [],
     ...extra,
   };
 };
@@ -159,6 +160,7 @@ const messagesView = (extra: Partial<ChannelMessages> = {}): MessagesViewEncoded
     deletes: [],
     editAvailability: "available",
     moderates: true,
+    reactionFailures: [],
     ...extra,
   },
 });

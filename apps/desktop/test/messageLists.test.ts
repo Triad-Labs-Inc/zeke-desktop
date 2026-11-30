@@ -460,6 +460,7 @@ describe("addMessages", () => {
         change: 0,
         canEdit: true,
         deleted: false,
+        reactions: [],
       },
       {
         id: uuid(2),
@@ -477,6 +478,7 @@ describe("addMessages", () => {
         change: 0,
         canEdit: false,
         deleted: false,
+        reactions: [],
       },
     ]);
   });
@@ -741,6 +743,7 @@ const idleSending = {
   savedOnComputer: true,
   editAvailability: "available",
   moderates: false,
+  reactionFailures: [],
 } as const;
 
 describe("messagesForView", () => {

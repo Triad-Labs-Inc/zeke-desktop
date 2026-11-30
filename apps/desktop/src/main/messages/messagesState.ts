@@ -10,6 +10,12 @@ import type { SequenceSpan } from "../cache/messageRuns.ts";
 import type { LatestKnown } from "./latestKnown.ts";
 import { type MessageDeletes, noDeletes } from "./messageDeletes.ts";
 import { type MessageEdits, noEdits } from "./messageEdits.ts";
+import {
+  noReactionFailures,
+  noReactionWishes,
+  type ReactionFailures,
+  type ReactionWishes,
+} from "./messageReactions.ts";
 import type { OpenThread } from "./openThread.ts";
 import type { ThreadMark } from "./threadSeen.ts";
 
@@ -102,6 +108,13 @@ export interface MessagesState {
   /** The person's deletes not done yet, in any channel (`messageDeletes.ts`). */
   readonly deletes: MessageDeletes;
   /**
+   * The person's presses of reactions whose request is out, in any channel,
+   * shown at once over the server's reactions (`messageReactions.ts`).
+   */
+  readonly reactionWishes: ReactionWishes;
+  /** The person's presses of reactions that did not take, in any channel. */
+  readonly reactionFailures: ReactionFailures;
+  /**
    * The tokens the server answered 401 for, which `followChannel` does not
    * load with and `Messages` does not send with by itself, each until the
    * server answers it again or `Accounts` confirms it (`confirmToken`).
@@ -133,6 +146,8 @@ export const noMessages: MessagesState = {
   latestChanges: new Map(),
   edits: noEdits,
   deletes: noDeletes,
+  reactionWishes: noReactionWishes,
+  reactionFailures: noReactionFailures,
   refusedTokens: new Set(),
   threadMarks: new Map(),
   blockedThreadMarks: new Map(),

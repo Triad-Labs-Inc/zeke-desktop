@@ -65,10 +65,27 @@ export const stretchOf = (messages: ReadonlyArray<Message>): MessageStretch => {
 export const cachedMessages = (stretch: MessageStretch | undefined) => stretch?.messages ?? [];
 
 /**
+ * Takes the cache file at `filePath` back to layout 10, as an app before
+ * reactions left it: no `reactions` on the messages.
+ */
+export const toLayout10 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      ALTER TABLE messages DROP COLUMN reactions;
+      PRAGMA user_version = 10;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 9, as an app before
  * deletes left it: no `deleted_at` on the messages.
  */
 export const toLayout9 = (filePath: string) => {
+  toLayout10(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

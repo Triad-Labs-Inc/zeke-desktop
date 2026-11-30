@@ -8,6 +8,7 @@ import {
   MessageNotFound,
   refusalStatuses,
   ReplyNotAllowed,
+  TooManyReactions,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
@@ -90,6 +91,11 @@ export const noSuchMessage = new MessageNotFound({ message: "No such message." }
 
 /** Only a reply's send answers it: the message it replies to cannot have a thread. */
 export const cannotReply = new ReplyNotAllowed({ message: "This message cannot be replied to." });
+
+/** Only a reaction answers it: the message carries the most different emoji already. */
+export const tooManyReactions = new TooManyReactions({
+  message: "This message has the most different reactions it can carry.",
+});
 
 /** Only creating and renaming a channel answer it: another channel has the name. */
 export const nameTaken = new ChannelNameTaken({ message: "Another channel has this name." });

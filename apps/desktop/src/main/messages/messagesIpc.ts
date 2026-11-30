@@ -11,6 +11,7 @@ import {
 } from "@zeke/shared";
 import { goneDeleteBatch } from "@zeke/shared/unsentMessages";
 import { linkUrlMaxLength } from "@zeke/shared/messageLinks";
+import { reactionEmojiOf } from "@zeke/shared/reactionEmoji";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type MessagesChannel } from "../../ipc.ts";
 import { Messages } from "./Messages.ts";
@@ -52,6 +53,30 @@ const decodeEdit = Schema.decodeUnknownOption(
  */
 const decodeEdited = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, messageId: MessageId }),
+);
+/**
+ * One emoji as a reaction, by the server's own rule (`reactionEmojiOf`);
+ * the handlers take its canonical form ({@link canonicalEmoji}), so "❤"
+ * and "❤️" are one reaction.
+ */
+const ReactionEmojiRequest = Schema.String.check(
+  Schema.makeFilter((value: string) => reactionEmojiOf(value) !== null || "a reaction's emoji"),
+);
+
+/** A decoded {@link ReactionEmojiRequest} in its canonical form. */
+const canonicalEmoji = (emoji: string) => reactionEmojiOf(emoji) ?? emoji;
+/** A press of a reaction on a message of the channel on screen; `Messages` checks it may take one. */
+const decodeSetReaction = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...onChannel,
+    messageId: MessageId,
+    emoji: ReactionEmojiRequest,
+    on: Schema.Boolean,
+  }),
+);
+/** A failed press of a reaction of the channel on screen, by message and emoji. */
+const decodeReaction = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onChannel, messageId: MessageId, emoji: ReactionEmojiRequest }),
 );
 /** A one-shot target of the channel on screen the window acted on, by its number. */
 const decodeRevealHandled = Schema.decodeUnknownOption(
@@ -240,6 +265,37 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
         request.channelId,
         request.messageId,
       ),
+    ),
+    [IpcChannel.setReaction]: withRequest(decodeSetReaction, "a reaction", (request) =>
+      messages.setReaction(
+        request.accountId,
+        request.workspaceId,
+        request.channelId,
+        request.messageId,
+        canonicalEmoji(request.emoji),
+        request.on,
+      ),
+    ),
+    [IpcChannel.retryReaction]: withRequest(decodeReaction, "a reaction to try again", (request) =>
+      messages.retryReaction(
+        request.accountId,
+        request.workspaceId,
+        request.channelId,
+        request.messageId,
+        canonicalEmoji(request.emoji),
+      ),
+    ),
+    [IpcChannel.dismissReactionFailure]: withRequest(
+      decodeReaction,
+      "a reaction failure to dismiss",
+      (request) =>
+        messages.dismissReactionFailure(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.messageId,
+          canonicalEmoji(request.emoji),
+        ),
     ),
     [IpcChannel.openMessageLink]: withRequest(decodeLinkUrl, "a link to open", (url) =>
       messages.openLink(url),

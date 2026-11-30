@@ -24,6 +24,7 @@ import {
 import { latestKnownOf, raiseLatestChange, raiseLatestKnown } from "./latestKnown.ts";
 import { deletesForView } from "./messageDeletes.ts";
 import { editsForView } from "./messageEdits.ts";
+import { reactionFailuresForView, withReactionWishesShown } from "./messageReactions.ts";
 import {
   confirmToken,
   isOnScreen,
@@ -862,7 +863,12 @@ export const messagesForView = (
     return null;
   }
   const { rows, moderates, ...queue } = sending;
-  const shown = withThreadMarksShown(state, channel.messages, thread?.parent);
+  const marked = withThreadMarksShown(state, channel.messages, thread?.parent);
+  // The person's reactions not answered yet show at once (`messageReactions.ts`).
+  const shown = withReactionWishesShown(state.reactionWishes, channel.target, {
+    ...marked,
+    replies: thread?.replies ?? [],
+  });
   return {
     accountId: channel.target.accountId,
     workspaceId: channel.target.workspaceId,
@@ -877,7 +883,7 @@ export const messagesForView = (
       thread === undefined
         ? null
         : threadForView(
-            { ...thread, parent: shown.parent },
+            { ...thread, parent: shown.parent, replies: shown.replies },
             rows.filter((row) => row.reply?.parentMessageId === thread.parentMessageId),
           ),
     ...queue,
@@ -886,5 +892,6 @@ export const messagesForView = (
     deletes: deletesForView(state.deletes, channel.target),
     ...(channel.dropped.size === 0 ? {} : { droppedIds: [...channel.dropped.values()] }),
     moderates,
+    reactionFailures: reactionFailuresForView(state.reactionFailures, channel.target),
   };
 };
