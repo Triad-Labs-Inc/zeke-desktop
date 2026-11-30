@@ -642,6 +642,15 @@ export const ChannelMessagesView = Schema.Struct({
    * the open thread's) not done yet, each once, by `messageId`.
    */
   deletes: Schema.Array(MessageDeleteView),
+  /**
+   * The ids of the messages of this channel (the main list's and the open
+   * thread's) found deleted and dropped from the lists while it is on
+   * screen; missing when there are none. A row can also be missing for a
+   * moment (a page that replaced the run, a thread loading again), so the
+   * window closes an edit box or a delete confirmation whose row left
+   * only when its id is here.
+   */
+  droppedIds: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Whether editing and deleting can work now (see {@link EditAvailability}). */
   editAvailability: EditAvailability,
   /**

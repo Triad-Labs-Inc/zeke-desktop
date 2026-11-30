@@ -691,7 +691,9 @@ describe("Changes from elsewhere while the confirmation is open", () => {
     const user = userEvent.setup();
     await deleteFromMenu(user, rowOf(list, "Staging"));
     // Grace deleted it herself meanwhile.
-    act(() => zeke.pushMessages(messagesView({ messages: [fromGrace, mine] })));
+    act(() =>
+      zeke.pushMessages(messagesView({ messages: [fromGrace, mine], droppedIds: [moderated.id] })),
+    );
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(callsNamed(zeke, "deleteMessage")).toEqual([]);
     await waitFor(() => expect(document.activeElement).toBe(mainBox()));
@@ -711,10 +713,35 @@ describe("Changes from elsewhere while the confirmation is open", () => {
       await Promise.resolve();
     });
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    // Nor when the row leaves the list and comes back.
+    // Nor when it was deleted and a view shows its row again.
     await deleteFromMenu(user, rowOf(list, "Staging"));
+    act(() =>
+      zeke.pushMessages(messagesView({ messages: [fromGrace, mine], droppedIds: [moderated.id] })),
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    act(() => zeke.pushMessages(messagesView()));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(callsNamed(zeke, "deleteMessage")).toEqual([]);
+  });
+
+  it("only hides while its row is missing for a moment, not deleted, and comes back with it", async () => {
+    const zeke = renderDeletes();
+    const list = await mainList();
+    const user = userEvent.setup();
+    await deleteFromMenu(user, rowOf(list, "Staging"));
+    // A fresh page replaced the run: the row is not in it for a moment.
     act(() => zeke.pushMessages(messagesView({ messages: [fromGrace, mine] })));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    act(() => zeke.pushMessages(messagesView()));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("Staging password");
+    // Closed by the person, it never comes back by itself.
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    act(() => zeke.pushMessages(messagesView({ messages: [fromGrace, mine] })));
     act(() => zeke.pushMessages(messagesView()));
     await act(async () => {
       await Promise.resolve();
@@ -786,7 +813,9 @@ describe("An edit box and deleting", () => {
     await user.keyboard("e");
     expect(within(list).getByRole("textbox", { name: "Edit message" })).toBeTruthy();
     // Deleted on Ada's other computer.
-    act(() => zeke.pushMessages(messagesView({ messages: [fromGrace, moderated] })));
+    act(() =>
+      zeke.pushMessages(messagesView({ messages: [fromGrace, moderated], droppedIds: [mine.id] })),
+    );
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull());
     // Its row is gone: the focus goes to the message box, never the page,
     // so a Backspace meant for the text asks to delete nothing.

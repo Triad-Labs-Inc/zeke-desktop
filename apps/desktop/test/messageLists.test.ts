@@ -751,6 +751,14 @@ describe("messagesForView", () => {
     expect(view?.sendQueueStatus).toBe("idle");
     expect(messagesForView(noMessages, idleSending)).toBeNull();
   });
+
+  it("names the messages found deleted and dropped while the channel is on screen, if any", () => {
+    const loaded = loadedWith(page(range(1, 2), 2, false));
+    expect(messagesForView(loaded, idleSending)).not.toHaveProperty("droppedIds");
+    const channel = loaded.channel!;
+    const dropped = { ...loaded, channel: { ...channel, dropped: new Map([[2, "m-gone"]]) } };
+    expect(messagesForView(dropped, idleSending)?.droppedIds).toEqual(["m-gone"]);
+  });
 });
 
 describe("keepLatestKnownOf", () => {

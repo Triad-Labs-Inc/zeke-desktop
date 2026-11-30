@@ -884,6 +884,7 @@ export const messagesForView = (
     ...(channel.reveal === undefined ? {} : { reveal: channel.reveal }),
     edits: editsForView(state.edits, channel.target),
     deletes: deletesForView(state.deletes, channel.target),
+    ...(channel.dropped.size === 0 ? {} : { droppedIds: [...channel.dropped.values()] }),
     moderates,
   };
 };

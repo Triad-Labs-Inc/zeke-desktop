@@ -450,8 +450,10 @@ export function DraftNotSavedLine({
  * list's bar store (`bar`, `lib/messageBar.ts`), whose handlers the list
  * puts on `content`.
  *
- * The box closes by itself once its message is gone from the list,
- * deleted (here or elsewhere) or being deleted.
+ * The box closes by itself once its message is known deleted (here or
+ * elsewhere: a deleted row, or among `droppedIds`) or being deleted. A row
+ * merely missing for a moment (a page that replaced the run) keeps it:
+ * the box comes back with its row, its text kept.
  *
  * E starts editing the person's own message whose row has the focus (the
  * row, its bar or anything in it), else the row under the pointer, in this
@@ -472,6 +474,7 @@ export function useListEditing({
   edits,
   rows,
   deletes,
+  droppedIds,
   actions,
   content,
   bar,
@@ -491,6 +494,8 @@ export function useListEditing({
   rows: ReadonlyArray<{ readonly id: string; readonly text: string; readonly deleted: boolean }>;
   /** The person's deletes not done yet (`ChannelMessagesView.deletes`). */
   deletes: ReadonlyArray<{ readonly messageId: string; readonly status: string }>;
+  /** The messages known deleted and dropped from the lists (`ChannelMessagesView.droppedIds`). */
+  droppedIds: ReadonlyArray<string> | undefined;
   actions: Pick<MessageActions, "saveEdit" | "retryEdit" | "cancelEdit">;
   content: RefObject<HTMLElement | null>;
   bar: MessageBarStore;
@@ -502,13 +507,14 @@ export function useListEditing({
   useEffect(() => {
     viewArrived((saved) => isShownByView(saved, rows, edits));
   }, [viewArrived, rows, edits]);
-  // The box closes once its message is not there to edit: gone from the
-  // list, deleted (elsewhere too), or being deleted (a delete confirmed).
+  // The box closes once its message is not there to edit: deleted
+  // (elsewhere too: a deleted row, or dropped from the lists), or being
+  // deleted (a delete confirmed). A row merely missing keeps it.
   const edited = editingId === null ? undefined : rows.find((row) => row.id === editingId);
   const editedGone =
     editingId !== null &&
-    (edited === undefined ||
-      edited.deleted ||
+    (droppedIds?.includes(editingId) === true ||
+      edited?.deleted === true ||
       deletes.some((pending) => pending.messageId === editingId && pending.status === "deleting"));
   useEffect(() => {
     if (editedGone) {

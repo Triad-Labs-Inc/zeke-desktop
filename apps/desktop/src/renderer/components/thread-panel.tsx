@@ -500,6 +500,7 @@ function ThreadReplies({
   const rows = useMemo(() => [parent, ...thread.replies], [parent, thread.replies]);
   const bar = useMessageBarStore();
   const moderates = messages.view?.channel?.moderates ?? false;
+  const droppedIds = messages.view?.channel?.droppedIds;
   const { listDeleting, ask, dialogRef } = useListDeleting({
     blocked: editBlocked,
     moderates,
@@ -518,6 +519,7 @@ function ThreadReplies({
     edits,
     rows,
     deletes,
+    droppedIds,
     actions,
     content,
     bar,
@@ -615,6 +617,7 @@ function ThreadReplies({
         ref={dialogRef}
         rows={rows}
         moderates={moderates}
+        droppedIds={droppedIds}
         edits={edits}
         viewerId={entry.accountId}
         content={content}

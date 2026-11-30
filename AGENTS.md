@@ -1441,8 +1441,10 @@ explained in the file named:
   Backspace and Delete, which open the delete confirmation, and only
   with the focus in that list or nowhere (`rowUnderKey` in
   `lib/rowKeys.ts`, the guards of all three: never the row being edited).
-  A box closes once its message is gone, deleted or being deleted, and
-  with its row gone the focus goes to the list's text box or the list,
+  A box closes once its message is known deleted (a deleted row, or in
+  the view's `droppedIds`) or being deleted, never for a row merely
+  missing a moment (a page replacing the run), and with its row gone
+  the focus goes to the list's text box or the list,
   never the page, where a Backspace would ask to delete. A failed line
   is announced (`role="alert"`) only when it appears on a row already
   drawn (`useAnnouncedLine`), so opening a channel announces none.
@@ -1450,7 +1452,8 @@ explained in the file named:
   (`DeleteMessageDialog`, opened through its ref by `useListDeleting`):
   a row only asks for it, so opening it renders the dialog and no row.
   It shows the message as the list's view does now, closes for good if
-  it is deleted elsewhere or stops being the person's to delete, and
+  it is deleted elsewhere (`droppedIds` too) or stops being the person's
+  to delete, only hides while its row is merely missing, and
   stays open saying so when the main process does
   not take the delete (`deleteNotTaken`). It closes when the main process
   answers (at once), and the focus then

@@ -1091,6 +1091,49 @@ describe("In the thread panel", () => {
     expect(callsNamed(zeke, "editMessage")).toEqual([[...at, parent.id, "Plan for today!"]]);
   });
 
+  it("keeps the box and its text while a page replaces the run, closing only for a delete", async () => {
+    const zeke = renderEdits({ messages: withThread });
+    const shown = await panel();
+    const user = userEvent.setup();
+    const box = await editFromMenu(user, rowOf(shown, "On it"));
+    await user.type(box, " now", { skipClick: true });
+    // A fresh newest page replaced the run: the thread loads its replies
+    // again, so the reply is missing for a moment.
+    const thread = withThread.channel!.thread!;
+    act(() =>
+      zeke.pushMessages(
+        messagesView({
+          messages: [parent],
+          thread: { ...thread, replies: [], status: "loading" },
+        }),
+      ),
+    );
+    await waitFor(() => expect(queryEditBox()).toBeNull());
+    act(() => zeke.pushMessages(withThread));
+    const back = await within(rowOf(await panel(), "On it")).findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "Edit message" },
+    );
+    expect(back.value).toBe("On it now");
+    // Deleted on Ada's other computer: the box closes for good.
+    act(() =>
+      zeke.pushMessages(
+        messagesView({
+          messages: [fromGrace, parent],
+          thread: { ...thread, replies: [] },
+          droppedIds: [myReply.id],
+        }),
+      ),
+    );
+    await waitFor(() => expect(queryEditBox()).toBeNull());
+    act(() => zeke.pushMessages(withThread));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(queryEditBox()).toBeNull();
+    expect(callsNamed(zeke, "editMessage")).toEqual([]);
+  });
+
   it("cancels with Escape without closing the panel", async () => {
     const zeke = renderEdits({ messages: withThread });
     const shown = await panel();

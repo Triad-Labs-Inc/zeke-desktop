@@ -258,8 +258,10 @@ interface Asked {
  * nobody confirms deleting text they have not seen): its author, time and
  * text, drawn by `MessageText` as text only, links included; a long one
  * scrolls inside the panel (at most 7 lines high), so the person can read
- * all of what they delete. A message deleted elsewhere, or no longer
- * theirs to delete, while it is open closes it for good. The focus starts on
+ * all of what they delete. A message deleted elsewhere (a deleted row, or
+ * among `droppedIds`), or no longer theirs to delete, while it is open
+ * closes it for good; a row merely missing for a moment (a page that
+ * replaced the run) only hides it until the row is back. The focus starts on
  * Cancel, the safe choice; Escape or Cancel close it and the focus goes
  * back ({@link DeleteRequest.returnFocus}). Delete hands the delete to the
  * main process and the dialog closes when that call answers, which is at
@@ -277,6 +279,7 @@ export function DeleteMessageDialog({
   ref,
   rows,
   moderates,
+  droppedIds,
   edits,
   viewerId,
   content,
@@ -287,6 +290,8 @@ export function DeleteMessageDialog({
   rows: ReadonlyArray<MessageViewEncoded>;
   /** Whether the person may delete others' messages here (`ChannelMessagesView.moderates`). */
   moderates: boolean;
+  /** The messages known deleted and dropped from the lists (`ChannelMessagesView.droppedIds`). */
+  droppedIds: ReadonlyArray<string> | undefined;
   /** The edits not saved yet, whose text the rows show. */
   edits: ReadonlyArray<MessageEditViewEncoded>;
   viewerId: string;
@@ -309,10 +314,16 @@ export function DeleteMessageDialog({
   const live =
     asked === null ? undefined : shownOf(asked.request.messageId, rows, edits, moderates);
   const shown = live ?? asked?.atOpen ?? null;
+  // Its row merely missing for a moment (not known deleted): hidden until
+  // the row is back.
+  const absent =
+    asked !== null &&
+    !rows.some((row) => row.id === asked.request.messageId) &&
+    droppedIds?.includes(asked.request.messageId) !== true;
   // Deleted elsewhere (or no longer the person's to delete) while open:
   // nothing is left to confirm, so it closes, in this very render.
-  const lost = open && live === undefined && !confirming;
-  const shownOpen = open && !lost;
+  const lost = open && live === undefined && !confirming && !absent;
+  const shownOpen = open && !lost && !(absent && !confirming);
   // And closes for good, set during this render (React's way to adjust
   // state from what it renders): left open underneath, it would come back
   // by itself if the message became the person's to delete again (a role

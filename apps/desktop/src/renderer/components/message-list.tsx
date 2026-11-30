@@ -223,6 +223,7 @@ function MessageList({
     edits: view.edits,
     rows: view.messages,
     deletes: view.deletes,
+    droppedIds: view.droppedIds,
     actions,
     content,
     bar,
@@ -319,6 +320,7 @@ function MessageList({
         ref={dialogRef}
         rows={view.messages}
         moderates={view.moderates}
+        droppedIds={view.droppedIds}
         edits={view.edits}
         viewerId={entry.accountId}
         content={content}
