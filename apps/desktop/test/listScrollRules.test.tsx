@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isRemoval,
   keptAfterRemoved,
+  olderAddedAbove,
   removalOf,
   scrollAfterRemoval,
 } from "../src/renderer/lib/useListScroll.ts";
@@ -48,6 +49,12 @@ describe("A removal", () => {
     // Reordered.
     expect(removalOf(["a", "b", "c"], ["c", "a", "x"])).toBeUndefined();
     expect(removalOf([], ["x"])).toBeUndefined();
+  });
+
+  it("is never lists with no row in common: a fresh newest page is a reload", () => {
+    expect(removalOf(["a", "b", "c"], ["x", "y", "z"])).toBeUndefined();
+    expect(removalOf(["a", "b", "c"], ["x"])).toBeUndefined();
+    expect(removalOf(["a"], [])).toBeUndefined();
   });
 
   it("names the row that now stands where the first row that left stood", () => {
@@ -107,5 +114,22 @@ describe("The scroll position after a removal", () => {
     expect(scrollAfterRemoval({ ...reading, removedTop: 500, removedHeight: 50 })).toBe(500);
     expect(scrollAfterRemoval({ ...reading, removedTop: 700, removedHeight: 50 })).toBe(500);
     expect(scrollAfterRemoval({ ...reading, removedTop: undefined, removedHeight: 50 })).toBe(500);
+  });
+});
+
+describe("Older rows added above", () => {
+  it("are new rows before the first row kept, also when the first row left in the same view", () => {
+    expect(olderAddedAbove(["a", "b", "c"], ["x", "y", "a", "b", "c"])).toBe(true);
+    // The first row deleted as an older page arrived: still an older page.
+    expect(olderAddedAbove(["a", "b", "c"], ["x", "y", "b", "c"])).toBe(true);
+    expect(removalOf(["a", "b", "c"], ["x", "y", "b", "c"])).toBeUndefined();
+  });
+
+  it("are never a reload, a removal or a new message", () => {
+    // A fresh newest page that kept the last rows.
+    expect(olderAddedAbove(["a", "b", "c"], ["b", "c", "x"])).toBe(false);
+    expect(olderAddedAbove(["a", "b", "c"], ["x", "y", "z"])).toBe(false);
+    expect(olderAddedAbove(["a", "b", "c"], ["b", "c"])).toBe(false);
+    expect(olderAddedAbove(["a", "b"], ["a", "b", "x"])).toBe(false);
   });
 });

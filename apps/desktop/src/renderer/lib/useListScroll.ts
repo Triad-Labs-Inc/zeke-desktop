@@ -141,7 +141,8 @@ export const isRemoval = (before: ReadonlyArray<string>, after: ReadonlyArray<st
  * `before`'s order, as a removal ({@link isRemoval}), and every row after
  * them is new. `kept` is those rows, `appended` whether new rows follow.
  * `undefined` for anything else (a reload, an older page, a new message
- * alone, no change).
+ * alone, no change), and when no row stays: lists with nothing in common
+ * are a reload (a fresh newest page that replaced the run).
  */
 export const removalOf = (
   before: ReadonlyArray<string>,
@@ -150,10 +151,28 @@ export const removalOf = (
   const held = new Set(before);
   const firstNew = after.findIndex((id) => !held.has(id));
   const kept = firstNew === -1 ? after : after.slice(0, firstNew);
-  if (!after.slice(kept.length).every((id) => !held.has(id)) || !isRemoval(before, kept)) {
+  if (
+    kept.length === 0 ||
+    !after.slice(kept.length).every((id) => !held.has(id)) ||
+    !isRemoval(before, kept)
+  ) {
     return undefined;
   }
   return { kept, appended: kept.length < after.length };
+};
+
+/**
+ * Whether older rows were added above: the first row of `after` that
+ * `before` holds has new rows before it. Rows that left meanwhile (the
+ * first one deleted in the same view) do not change it; a reload whose
+ * first row was already held, or that holds nothing of `before`, is not.
+ */
+export const olderAddedAbove = (
+  before: ReadonlyArray<string>,
+  after: ReadonlyArray<string>,
+): boolean => {
+  const held = new Set(before);
+  return after.findIndex((id) => held.has(id)) > 0;
 };
 
 /**
@@ -295,9 +314,11 @@ const revealIfDue = (
  *   person is looking at moves: at the bottom it stays there; above, the
  *   scroll position moves up by the height that left above the view, and
  *   not at all for rows that left within or below it
- *   (`scrollAfterRemoval`). A removal is never taken for a reload or an
- *   older page, even when the first or last row is the one that left;
- *   the rows added at the end then count as any new message does.
+ *   (`scrollAfterRemoval`), even when the first or last row is the one
+ *   that left; the rows added at the end then count as any new message
+ *   does. Lists with no row in common are a reload, not a removal, and
+ *   older rows added above keep their rule when a row left in the same
+ *   view (`olderAddedAbove`).
  * - A message to bring into view (`reveal`, a notification's click) is
  *   scrolled to the middle once its row is drawn, once per `reveal.id`,
  *   after everything above, so it wins over staying at the bottom; then
@@ -368,9 +389,10 @@ export function useListScroll({
     } else if (removed) {
       // Rows left: handled below, once laid out, from where they stood.
     } else if (firstId !== before.firstId) {
-      // Older messages added above keep the same message in view; a
-      // reload that replaced the messages has nothing to keep in view.
-      move = messages.some((message) => message.id === before.firstId) ? "keep-first" : "bottom";
+      // Older messages added above keep the same message in view, also
+      // when the first one left in the same view; a reload that replaced
+      // the messages has nothing to keep in view.
+      move = olderAddedAbove(beforeIds, afterIds) ? "keep-first" : "bottom";
     }
     // Rows that left with new ones added at the end: the new ones count
     // as any new message does.
