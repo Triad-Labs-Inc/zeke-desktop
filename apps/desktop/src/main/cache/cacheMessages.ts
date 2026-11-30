@@ -296,23 +296,48 @@ export const makeMessageRows = (database: DatabaseSync) => {
   };
 
   /**
+   * Writes an edited copy's columns over the row of message `messageId`
+   * at `sequence` in the run `runId`, if `change` is larger than the
+   * row's own.
+   */
+  const writeChange = (
+    runId: string,
+    sequence: number,
+    messageId: string,
+    columns: {
+      readonly text: string;
+      readonly editedAt: string | null;
+      readonly mentions: string | null;
+      readonly mentionsReader: number;
+      readonly change: number;
+    },
+  ) =>
+    statements.applyChange.run(
+      columns.text,
+      columns.editedAt,
+      columns.mentions,
+      columns.mentionsReader,
+      columns.change,
+      runId,
+      sequence,
+      messageId,
+      columns.change,
+    );
+
+  /**
    * A copy of `message` read after a change: its row in the run `runId`
    * takes it if its `change` is larger; and, for a message that can be a
    * thread's parent, its replies' excerpt follows its text.
    */
   const applyChange = (runId: string, message: Message) => {
     const change = message.change ?? 0;
-    statements.applyChange.run(
-      message.text,
-      editedAtOf(message),
-      message.mentions === null ? null : JSON.stringify(encodeMentions(message.mentions)),
-      message.mentionsReader ? 1 : 0,
+    writeChange(runId, message.sequence, message.id, {
+      text: message.text,
+      editedAt: editedAtOf(message),
+      mentions: message.mentions === null ? null : JSON.stringify(encodeMentions(message.mentions)),
+      mentionsReader: message.mentionsReader ? 1 : 0,
       change,
-      runId,
-      message.sequence,
-      message.id,
-      change,
-    );
+    });
     // The row held, if newer still (a race), keeps its text for the excerpt.
     const held = statements.editedIn.get(runId, message.sequence, message.id);
     const heldIsNewer = held !== undefined && numberOf(held["change"]) > change;
@@ -400,18 +425,13 @@ export const makeMessageRows = (database: DatabaseSync) => {
       for (const message of messages) {
         const edited = statements.editedIn.get(oldRunId, message.sequence, message.id);
         if (edited !== undefined) {
-          const change = numberOf(edited["change"]);
-          statements.applyChange.run(
-            textOf(edited["text"]),
-            edited["edited_at"] === null ? null : textOf(edited["edited_at"]),
-            edited["mentions"] === null ? null : textOf(edited["mentions"]),
-            numberOf(edited["mentions_reader"]),
-            change,
-            newRunId,
-            message.sequence,
-            message.id,
-            change,
-          );
+          writeChange(newRunId, message.sequence, message.id, {
+            text: textOf(edited["text"]),
+            editedAt: edited["edited_at"] === null ? null : textOf(edited["edited_at"]),
+            mentions: edited["mentions"] === null ? null : textOf(edited["mentions"]),
+            mentionsReader: numberOf(edited["mentions_reader"]),
+            change: numberOf(edited["change"]),
+          });
         }
         const row = statements.summaryIn.get(oldRunId, message.sequence, message.id);
         if (row !== undefined) {
@@ -581,7 +601,6 @@ export const makeMessageRows = (database: DatabaseSync) => {
      * that was edited since (`insert`).
      */
     writeThreadPage: (runId: string, run: SequenceSpan, page: ThreadStretch) => {
-      // A parent already there takes the page's copy only if it is newer.
       insert(runId, page.parent);
       const row = parentRow(runId, page.parent);
       if (row === undefined) {

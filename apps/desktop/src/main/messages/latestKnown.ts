@@ -54,6 +54,16 @@ const without = (map: LatestKnown, drop: (key: string) => boolean): LatestKnown 
   return kept.length === map.size ? map : new Map(kept);
 };
 
+/** `map` without the one key `key`, or `map` itself when it does not hold it. */
+const withoutKey = (map: LatestKnown, key: string): LatestKnown => {
+  if (!map.has(key)) {
+    return map;
+  }
+  const next = new Map(map);
+  next.delete(key);
+  return next;
+};
+
 /** `state` with both maps in place, or `state` itself when both are the same maps. */
 const withMaps = <S extends HoldsLatestKnown>(
   state: S,
@@ -121,8 +131,8 @@ export const forgetChannel = <S extends HoldsLatestKnown>(state: S, key: Channel
   const text = keyOf(key);
   return withMaps(
     state,
-    without(state.latestKnown, (candidate) => candidate === text),
-    without(state.latestChanges, (candidate) => candidate === text),
+    withoutKey(state.latestKnown, text),
+    withoutKey(state.latestChanges, text),
   );
 };
 

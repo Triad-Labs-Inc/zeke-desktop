@@ -1571,18 +1571,6 @@ const makeMessages = Effect.gen(function* () {
     });
 
   /**
-   * Sends the edit `request`, and each newer text that waited behind it,
-   * one at a time (`finishEdit`), and records each answer. It runs apart
-   * from the window's call, which answers at once with the edit `saving`.
-   * Its answers apply wherever the window is meanwhile: the cache takes
-   * the message as saved, and so does the state while its channel is on
-   * screen (`withChangedMessagesIn`); what the edit's channel knows of its
-   * changes moves with no request when nothing else changed between. A
-   * refusal that says a channel or workspace is gone counts only while
-   * its token is still the account's (`repairAfter`). Then the changes are
-   * caught up: none were while the edit was out (`startChangeCatchUp`).
-   */
-  /**
    * Records the answer to the edit `sent` (`finishEdit`), with the message
    * as saved when there is one, and returns the newer text to send next.
    */
@@ -1596,6 +1584,18 @@ const makeMessages = Effect.gen(function* () {
       return [again, { ...shown, edits }] as const;
     });
 
+  /**
+   * Sends the edit `request`, and each newer text that waited behind it,
+   * one at a time (`finishEdit`), and records each answer. It runs apart
+   * from the window's call, which answers at once with the edit `saving`.
+   * Its answers apply wherever the window is meanwhile: the cache takes
+   * the message as saved, and so does the state while its channel is on
+   * screen (`withChangedMessagesIn`); what the edit's channel knows of its
+   * changes moves with no request when nothing else changed between. A
+   * refusal that says a channel or workspace is gone counts only while
+   * its token is still the account's (`repairAfter`). Then the changes are
+   * caught up: none were while the edit was out (`startChangeCatchUp`).
+   */
   const runEdit = (request: EditRequest): Effect.Effect<void> =>
     Effect.gen(function* () {
       let next: EditRequest | undefined = request;

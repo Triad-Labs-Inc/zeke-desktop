@@ -15,6 +15,7 @@ import { makeCoalesced } from "../coalesced.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
+  changeTouchesMentionCount,
   emptyUnread,
   heldNotifyOf,
   isNotifySettled,
@@ -451,16 +452,10 @@ const makeUnread = Effect.gen(function* () {
     // An account id is the person's user id: their own messages never count.
     channelMessage: (key, notice) =>
       changeAndReload(key, (current) => withChannelMessage(current, key, notice, key.accountId)),
-    // A change that added or took away a mention may change a mention
-    // count, which only the server can count again (a new mention row of a
-    // message already read past counts in none): the workspace's answer is
-    // asked again, coalesced. Never one added here.
+    // The workspace's answer is asked again, coalesced, when the change
+    // may have changed a mention count (`changeTouchesMentionCount`).
     messagesChanged: (key, notice) =>
-      (notice.mentions !== undefined &&
-        (notice.mentions.userIds.includes(key.accountId) ||
-          notice.mentions.channel ||
-          notice.mentions.here)) ||
-      notice.mentionsRemoved === true
+      changeTouchesMentionCount(notice, key.accountId)
         ? reload(key.accountId, key.workspaceId)
         : Effect.void,
     channelRead: (key, lastReadSequence) =>
