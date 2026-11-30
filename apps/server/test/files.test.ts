@@ -947,6 +947,55 @@ describe("nothing is orphaned", () => {
   );
 
   it.live(
+    "a preview whose upload is removed while its body arrives is never stored",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const image = yield* expectJson(
+            yield* start(team, team.linus, generalId, { name: "a.png", size: pngBytes.length }),
+            200,
+            FileUploadStarted,
+          );
+          yield* putPiece(team, team.linus, generalId, image.fileId, 1, pngBytes);
+          const removeUpload = team.fetch(
+            channelFilePath(team.workspaceId, generalId, image.fileId),
+            { method: "DELETE", headers: jsonHeaders(team.linus.token) },
+          );
+          // The body's first bytes arrive, then the uploader removes the
+          // upload, then the body ends.
+          let sent = false;
+          const body = new ReadableStream<Uint8Array>({
+            pull: async (controller) => {
+              if (!sent) {
+                sent = true;
+                controller.enqueue(webpBytes);
+                return;
+              }
+              const removed = await Effect.runPromise(removeUpload);
+              assert.strictEqual(removed.status, 200);
+              controller.close();
+            },
+          });
+          const answer = yield* team.fetch(
+            filePreviewPath(team.workspaceId, generalId, image.fileId),
+            {
+              method: "PUT",
+              headers: octetHeaders(team.linus.token),
+              body,
+              duplex: "half",
+            } as RequestInit,
+          );
+          yield* expectJson(answer, 404, FileNotFound);
+          assert.isFalse(
+            team.memoryFiles.objects.has(fileKeys(team.workspaceId, image.fileId).preview),
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "a message a Worker from before files deleted after a rollback loses its files at the next sweep",
     () =>
       withTeam((team) =>

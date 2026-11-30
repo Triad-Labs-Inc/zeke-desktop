@@ -296,14 +296,20 @@ const storePreview = (rawWorkspaceId: string, rawChannelId: string, rawFileId: s
     if (!isPreviewKind(kind)) {
       return yield* invalidPreview;
     }
+    // Reading the body takes as long as the app takes to send it: the row
+    // is checked again before anything is written, so a preview is not
+    // stored for an upload removed or completed meanwhile.
+    const current = yield* files.findOwnUpload(access, upload.fileId);
+    if (current.status !== "uploading" || current.kind === null) {
+      return yield* previewNotTaken;
+    }
     const key = fileKeys(access.workspaceId, upload.fileId).preview;
     yield* store.put(key, bytes.value).pipe(Effect.catchTags(storeFailure));
+    // And after the write, in the statement that records it: should the
+    // row have moved on meanwhile, the preview is not left behind.
     yield* files
       .recordPreview(access, { fileId: upload.fileId, size: bytes.value.length, kind })
-      .pipe(
-        // Completed or removed meanwhile: the preview is not left behind.
-        Effect.tapError(() => store.remove([key]).pipe(Effect.ignore)),
-      );
+      .pipe(Effect.tapError(() => store.remove([key]).pipe(Effect.ignore)));
     return yield* encodePreviewStored(
       { _tag: "FilePreviewStored", fileId: upload.fileId },
       privateResponse,
