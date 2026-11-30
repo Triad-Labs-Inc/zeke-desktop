@@ -422,7 +422,11 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
     const withFile = <A>(
       accountId: string,
       options: { readonly create: boolean; readonly fallback: A },
-      work: (database: CacheDatabase) => A,
+      work: (
+        database: CacheDatabase,
+        /** Whether a pending removal done before `work` took rows away. */
+        applied: { readonly removed: boolean },
+      ) => A,
     ): Effect.Effect<A> =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
@@ -455,10 +459,10 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           });
           let done: Attempt<A>;
           if (applied.ok) {
-            done = attempt(() => work(database));
+            done = attempt(() => work(database, outcome));
           } else if (classifyCacheFailure(applied.error) === "passing") {
             problems.passing = applied.error;
-            done = attempt(() => work(database));
+            done = attempt(() => work(database, outcome));
           } else {
             done = applied;
           }
@@ -612,22 +616,53 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
      * when nothing waits to be deleted after it, the write-ahead log is
      * truncated at once, so what it removed (a workspace's or a channel's
      * name) leaves the files; otherwise the deletion job does that when it
-     * ends. The same for a write that put a newer text over an older one
-     * (`takeTextOverwritten`): an edit's earlier text leaves the files.
+     * ends.
+     *
+     * A write that put a newer text over an older one
+     * (`takeTextOverwritten`: an edit, an edited parent's excerpt) only
+     * marks the truncation due, for the retry timer (`retryPending`, its
+     * first pause about half a second): a truncation syncs the whole file
+     * with `checkpoint_fullfsync`, about 8 milliseconds on a Mac's disk, on
+     * the main process, and a burst of edits by others would pay that once
+     * per edit. The timer truncates once for the burst, and quitting
+     * truncates whatever is still due (`truncateDueLogs`).
      */
     const write = (
       accountId: string,
       create: boolean,
       work: (database: CacheDatabase) => boolean,
     ) =>
-      withFile(accountId, { create, fallback: undefined }, (database) => {
+      withFile(accountId, { create, fallback: undefined }, (database, applied) => {
         const removed = work(database);
-        // A text written over (an edit) leaves the log the same way.
-        if (database.takeTextOverwritten() || removed) {
+        if (database.takeTextOverwritten()) {
           pending.markCheckpointDue(accountId);
         }
-        checkpointIfDue(accountId, database);
+        if (removed || applied.removed) {
+          pending.markCheckpointDue(accountId);
+          checkpointIfDue(accountId, database);
+        }
       }).pipe(Effect.andThen(startDeletingIfDropped(accountId)));
+
+    /**
+     * Truncates now every open file's write-ahead log that a truncation
+     * waits for, so no text written over or removed is left in a `-wal`
+     * file when the app quits before the timer comes. Also while rows of
+     * dropped runs wait to be deleted: their deletion does not finish
+     * after a quit, and what was written over still leaves the log.
+     */
+    const truncateDueLogs = Effect.sync(() => {
+      for (const [accountId, connection] of connections) {
+        if (connection.kind !== "open" || !pending.checkpointDue(accountId)) {
+          continue;
+        }
+        const truncated = attempt(() => connection.database.checkpoint());
+        if (truncated.ok && truncated.value) {
+          pending.checkpointDone(accountId);
+        }
+      }
+    });
+    // Closing the cache (its layer's scope) truncates too.
+    yield* Effect.addFinalizer(() => truncateDueLogs);
 
     /**
      * A removal: remembered as pending first (`note`), then done by the
@@ -1246,6 +1281,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
         }),
       startDeletingDropped: (accountIds) =>
         Effect.forEach(accountIds, startDeletingIfDropped, { discard: true }),
+      truncateDueLogs,
     });
   });
 
@@ -1482,6 +1518,12 @@ export class Cache extends Context.Service<
      * and did not delete before it quit. For start-up.
      */
     startDeletingDropped(accountIds: ReadonlyArray<string>): Effect.Effect<void>;
+    /**
+     * For quitting, synchronous: truncates now each write-ahead log a
+     * truncation waits for (a text written over waits up to the retry
+     * timer's pause), so no earlier text is left in a `-wal` file.
+     */
+    readonly truncateDueLogs: Effect.Effect<void>;
   }
 >()("@zeke/desktop/Cache") {
   /** The cache in `settings.folder`. */
@@ -1560,6 +1602,7 @@ export class Cache extends Context.Service<
         allowAccount: () => Effect.void,
         keepOnlyAccounts: () => Effect.void,
         startDeletingDropped: () => Effect.void,
+        truncateDueLogs: Effect.void,
       });
     }),
   );

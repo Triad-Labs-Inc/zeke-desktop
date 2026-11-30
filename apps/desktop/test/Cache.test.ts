@@ -937,6 +937,30 @@ describe("what layout 9 leaves on the disk", () => {
   );
 });
 
+/** The size of the account's `-wal` file: 0 right after a truncation. */
+const walSize = (folder: string) => {
+  const wal = path.join(folder, `${cacheFileName(ada)}-wal`);
+  return existsSync(wal) ? statSync(wal).size : 0;
+};
+
+/**
+ * Saves `count` edits of message 2 one after the other, each over the
+ * last's text; the `-wal` file's size after each.
+ */
+const editsInABurst = (folder: string, cache: Cache["Service"], marker: string, count: number) =>
+  Effect.gen(function* () {
+    const sizes: Array<number> = [];
+    for (let change = 1; change <= count; change += 1) {
+      yield* cache.saveChanges(
+        keyOf(generalId),
+        [{ ...message(generalId, 2), text: `${marker}-${change}`, change }],
+        { from: change - 1, reached: change },
+      );
+      sizes.push(walSize(folder));
+    }
+    return sizes;
+  });
+
 describe("what an edit leaves on the disk", () => {
   it.live(
     "leaves no earlier text of an edited message, nor of its parent's excerpt, in any file",
@@ -978,18 +1002,25 @@ describe("what an edit leaves on the disk", () => {
             raw.close();
             assert.isTrue(markerOnDisk(folder, earlier));
             // An edit's answer, or the catch-up of changes: the text and the
-            // reply's excerpt are written over, and the log is truncated.
+            // reply's excerpt are written over, and the log is truncated
+            // shortly after, by the retry timer.
             yield* cache.saveChanges(keyOf(generalId), [{ ...parent, text: "Fixed", change: 1 }], {
               from: 0,
               reached: 1,
             });
-            assert.isFalse(markerOnDisk(folder, earlier));
+            yield* waitUntil(
+              () => !markerOnDisk(folder, earlier),
+              "The edited message's earlier text stayed on the disk.",
+            );
             // A page that brings a newer copy writes over the text the same way.
             yield* cache.saveMessages(
               keyOf(generalId),
               stretchOf([{ ...other, text: "Also fixed", change: 2 }]),
             );
-            assert.isFalse(markerOnDisk(folder, reread));
+            yield* waitUntil(
+              () => !markerOnDisk(folder, reread),
+              "The re-read message's earlier text stayed on the disk.",
+            );
             const newest = cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50));
             assert.deepStrictEqual(newest.map((entry) => entry.text).slice(1, 3), [
               "Fixed",
@@ -1001,6 +1032,74 @@ describe("what an edit leaves on the disk", () => {
         assert.isFalse(markerOnDisk(folder, earlier));
         assert.isFalse(markerOnDisk(folder, reread));
       }),
+  );
+
+  it.effect("truncates the log once for a burst of edits, a moment after it", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const marker = "zq-burst-edit-30117";
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 3)));
+          const raw = rawFile(folder);
+          raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+          raw.close();
+          const sizes = yield* editsInABurst(folder, cache, marker, 5);
+          // No truncation during the burst: the log only grows, and holds
+          // each text written over.
+          for (const [index, size] of sizes.entries()) {
+            assert.isAbove(size, 0);
+            assert.isAtLeast(size, sizes[index - 1] ?? 0);
+          }
+          assert.isTrue(markerOnDisk(folder, `${marker}-1`));
+          // The timer's pause: one truncation, and the earlier texts are gone.
+          yield* TestClock.adjust("1 second");
+          assert.strictEqual(walSize(folder), 0);
+          for (const change of [1, 2, 3, 4]) {
+            assert.isFalse(markerOnDisk(folder, `${marker}-${change}`));
+          }
+          const newest = cachedMessages(yield* cache.newestMessages(keyOf(generalId), 50));
+          assert.strictEqual(newest[1]?.text, `${marker}-5`);
+        }),
+      );
+    }),
+  );
+
+  it.effect("truncates the log a truncation waits for when the cache closes", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const marker = "zq-closing-edit-30118";
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 3)));
+          yield* editsInABurst(folder, cache, marker, 2);
+          // Closed before the timer's pause.
+          assert.isTrue(markerOnDisk(folder, `${marker}-1`));
+        }),
+      );
+      assert.strictEqual(walSize(folder), 0);
+      assert.isFalse(markerOnDisk(folder, `${marker}-1`));
+    }),
+  );
+
+  it.effect("truncates the log a truncation waits for when the app quits (truncateDueLogs)", () =>
+    Effect.gen(function* () {
+      const folder = makeCacheFolder();
+      const marker = "zq-quitting-edit-30119";
+      yield* withCache(folder, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveMessages(keyOf(generalId), stretchOf(range(generalId, 1, 3)));
+          yield* editsInABurst(folder, cache, marker, 2);
+          assert.isTrue(markerOnDisk(folder, `${marker}-1`));
+          yield* cache.truncateDueLogs;
+          assert.strictEqual(walSize(folder), 0);
+          assert.isFalse(markerOnDisk(folder, `${marker}-1`));
+        }),
+      );
+    }),
   );
 
   it.effect(

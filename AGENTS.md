@@ -1661,7 +1661,10 @@ Each file's header has the details; the traps:
   does not throw when it could not truncate. Text written over (an
   edit, an edited parent's excerpt, a layout step) leaves the same way:
   a write that does it says so (`takeTextOverwritten`), and `Cache.ts`
-  truncates after it.
+  truncates a moment later, once for a burst, on the retry timer (a
+  truncation is a full sync, about 8 ms on a Mac), and at `will-quit`
+  (`truncateDueLogs`) what is still due: the app's scope never closes
+  at a quit.
 - Failures are classified (`classifyCacheFailure`): a damaged file, not a
   database, or a layout it cannot bring up to date is kept aside and
   built again through one seam, `keepUnusableCacheFile` (if that fails
