@@ -298,6 +298,10 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     // the JSON of `Message.files` (NULL for none), and on a queued
     // message's row the files it carries, already on the server, the same
     // way (NULL for none): a retry sends the same files.
+    // `files_not_copied`, on a message's row, is how many files a message
+    // copied into a conversation's history did not carry over
+    // (`Message.filesNotCopied`, 0 for none and for a deleted one), moving
+    // with `change` like `files`.
     //
     // Runs are kept, as steps 10 and 11 kept them: no released server sent
     // files before this layout, so NULL is right for every row of layout 11,
@@ -306,6 +310,7 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     // queue's rows are kept, each with no file.
     database.exec(`
       ALTER TABLE messages ADD COLUMN files TEXT;
+      ALTER TABLE messages ADD COLUMN files_not_copied INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE unsent_messages ADD COLUMN files TEXT;
     `);
   },

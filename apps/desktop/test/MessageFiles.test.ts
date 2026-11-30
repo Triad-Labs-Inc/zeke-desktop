@@ -837,6 +837,57 @@ describe("Previews on the disk", () => {
     }),
   );
 
+  it.effect(
+    "carry how many files a copied message did not carry over, kept in the cache, and none once it is deleted",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const copied = setup.messageRoutes.post(setup.general, grace, "");
+        copied.filesNotCopied = 3;
+        const key = { accountId: ada.id, workspaceId: setup.engine, channelId: setup.general.id };
+        const columnOf = () => {
+          const raw = new DatabaseSync(path.join(setup.cacheFolder, cacheFileName(ada.id)));
+          try {
+            return raw
+              .prepare("SELECT files_not_copied FROM messages WHERE message_id = ?")
+              .get(copied.id)?.["files_not_copied"];
+          } finally {
+            raw.close();
+          }
+        };
+        yield* run(setup, () =>
+          Effect.gen(function* () {
+            const shown = yield* waitForMessages(
+              (view) => view.channel?.messages.some((one) => one.id === copied.id) === true,
+            );
+            const message = shown.channel?.messages.find((one) => one.id === copied.id);
+            assert.strictEqual(message?.filesNotCopied, 3);
+            assert.strictEqual(message?.text, "");
+            // Every other message has none, and says nothing of it.
+            assert.isFalse(
+              shown.channel?.messages.some(
+                (one) => one.id !== copied.id && one.filesNotCopied !== undefined,
+              ),
+            );
+            // Kept in the cache, so the line shows offline too.
+            const cached = yield* (yield* Cache).newestMessages(key, 50);
+            assert.strictEqual(
+              cached?.messages.find((one) => one.id === copied.id)?.filesNotCopied,
+              3,
+            );
+            assert.strictEqual(columnOf(), 3);
+            // Deleted: its tombstone keeps none.
+            const [deleted] = setup.messageRoutes.remove(copied);
+            yield* (yield* Messages).messagesChanged(key, deleted?.change ?? 0);
+            yield* waitForMessages(
+              (view) => view.channel?.messages.every((one) => one.id !== copied.id) === true,
+            );
+            yield* waitUntil(() => columnOf() === 0, "the tombstone keeps no count");
+          }),
+        );
+      }),
+  );
+
   it.effect("leave the disk when their message is deleted", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

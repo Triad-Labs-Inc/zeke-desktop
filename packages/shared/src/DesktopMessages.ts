@@ -253,8 +253,8 @@ export const MessageView = Schema.Struct({
   /**
    * For a message copied into a conversation's shared history, how many
    * of its files did not come along (a copy carries none); missing for
-   * none. The window says so under the message. The main process does not
-   * carry it from the server yet.
+   * none, and for a deleted message. The window says so under the
+   * message.
    */
   filesNotCopied: Schema.optionalKey(Schema.Int),
 });

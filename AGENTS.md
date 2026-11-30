@@ -2168,9 +2168,11 @@ Each file's header has the details; the traps:
   read filters it (`shownRow` after the index). Layout 11 adds
   `reactions` (JSON, NULL for none, moving with `change`), keeping every
   run: no released server had reactions, so old rows truly have none.
-  Layout 12 adds `files` to the messages and the send queue, keeping
-  every run: a message's files never change once saved, and a delete's
-  larger `change` takes them away with its text. Layout 13 adds
+  Layout 12 adds `files` to the messages and the send queue, and
+  `files_not_copied` to the messages (a copied history's "not carried
+  over" count, 0 for none), keeping every run: a message's files never
+  change once saved, and a delete's larger `change` takes them away with
+  its text. Layout 13 adds
   `open_uploads`, keeping every run and the queue; it goes with the
   server copies when a file is reduced to its queue, which leaves those
   uploads to the server's sweep.
@@ -3078,9 +3080,7 @@ lights, the arrows and keys, a whole picture loading over its preview),
 cancelling a whole image by closing the view, `app.getPath("downloads")`
 and Finder, the cards' hover in both themes, and the quarantine mark on
 a download (in a development and a packaged build) are for a maintainer
-to confirm on a Mac. The main process does not carry a message's
-`filesNotCopied` to the window yet: its line under a copied message has
-run only with views made in tests.
+to confirm on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
