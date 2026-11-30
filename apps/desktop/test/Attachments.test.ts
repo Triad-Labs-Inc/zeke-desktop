@@ -54,7 +54,8 @@ import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
  * log line names a file, a path or an id.
  */
 
-type Services = Attachments | Messages | Unread | Channels | Members | Workspaces | Accounts;
+type Services =
+  Attachments | Messages | Unread | Channels | Members | Workspaces | Accounts | Cache;
 
 const noneLoading = (view: WorkspacesView) =>
   view.accounts.every((account) => account.status !== "loading");
@@ -938,6 +939,10 @@ describe("sending with files", () => {
               ),
           );
           assert.strictEqual(waiting.channel?.sendQueueStatus, "offline");
+          // Queued under its channel's three fields alone, nothing of the draft's place.
+          const [queued] = yield* (yield* Cache).unsentMessages(ada.id);
+          assert.isFalse(queued !== undefined && "parentMessageId" in queued);
+          assert.strictEqual(queued?.files?.length, 1);
           // Text alone still queues offline, as always.
           assert.strictEqual(
             yield* messages.send(ada.id, world.engine, world.general.id, "Text alone", null),

@@ -1891,7 +1891,9 @@ const makeMessages = Effect.gen(function* () {
       }
       const names = yield* channels.namesOf(key);
       return {
-        key,
+        // The three fields alone: a caller's place may carry more (a
+        // draft's `parentMessageId`), which must not reach the queue.
+        key: { accountId: key.accountId, workspaceId: key.workspaceId, channelId: key.channelId },
         workspaceName: names?.workspaceName ?? "",
         channelName: names?.channelName ?? "",
         reply: reply === null ? null : { ...reply, ...parentExcerptOf(current) },
