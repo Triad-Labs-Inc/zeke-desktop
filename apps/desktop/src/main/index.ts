@@ -42,6 +42,7 @@ import { type ServerChoice, serverAddressFor } from "./accounts/serverAddress.ts
 import { appId } from "./appIdentity.ts";
 import { startAppearance } from "./appearance/electronServices.ts";
 import { Attachments } from "./attachments/Attachments.ts";
+import { Installation } from "./attachments/installation.ts";
 import {
   type AttachmentsIpcHandlers,
   makeAttachmentsIpcHandlers,
@@ -306,7 +307,13 @@ const servicesLayer = (
     Layer.provide([server, electronSystemBrowser, electronMessagesListener(appPageUrl())]),
   );
   const attachments = Attachments.layer.pipe(
-    Layer.provide([server, electronAttachmentsListener(appPageUrl()), electronFileChooser]),
+    Layer.provide([
+      server,
+      electronAttachmentsListener(appPageUrl()),
+      electronFileChooser,
+      // At the root of the user-data folder: it belongs to the installation.
+      Installation.layerFromFile(path.join(app.getPath("userData"), "installation.json")),
+    ]),
   );
   const join = Join.layer.pipe(Layer.provide([server, electronJoinListener(appPageUrl())]));
   const unread = Unread.layer.pipe(Layer.provide([server, electronUnreadListener(appPageUrl())]));

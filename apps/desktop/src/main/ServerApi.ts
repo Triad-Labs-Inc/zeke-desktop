@@ -835,13 +835,15 @@ export class ServerApi extends Context.Service<
     ): Effect.Effect<FileUploadRemoved, FileCallFailure>;
 
     /**
-     * Removes the token's person's own uploads not sent, in every
-     * workspace, except the files of `keep` (at most `maxKeptUploads`), at
+     * Removes the token's person's own uploads not sent that the
+     * installation `installationId` started, in every workspace, except
+     * the files of `keep` (at most `maxKeptUploads`), at
      * `POST /api/me/unsent-uploads/remove`; answers how many it removed and
      * how many remain (call again while some do).
      */
     removeUnsentUploads(
       token: string,
+      installationId: string,
       keep: ReadonlyArray<string>,
     ): Effect.Effect<UnsentUploadsRemoved, AccountSettingsCallFailure>;
 
@@ -1442,9 +1444,9 @@ const makeServerApi = ({
         decodeFileUploadRemoved,
       ),
 
-    removeUnsentUploads: (token, keep) =>
+    removeUnsentUploads: (token, installationId, keep) =>
       Effect.gen(function* () {
-        const body = yield* encodeBody(encodeRemoveUnsentUploads({ keep }));
+        const body = yield* encodeBody(encodeRemoveUnsentUploads({ installationId, keep }));
         return yield* sendAccountRequest(
           unsentUploadsRemovePath,
           jsonRequest("POST", body, bearer(token)),

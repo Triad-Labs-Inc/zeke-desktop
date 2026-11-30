@@ -22,6 +22,7 @@ import {
   AttachmentsListener,
   FileChooser,
 } from "../src/main/attachments/Attachments.ts";
+import { Installation } from "../src/main/attachments/installation.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import type { AttachmentsView } from "@zeke/shared";
 import {
@@ -61,8 +62,8 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * uploads of the channel, in order, or refuses (`FileNotReady` for one
  * still uploading, `FileNotFound` for any other), through
  * `installMessageRoutes`' hook. `POST /api/me/unsent-uploads/remove`
- * removes the person's uploads not sent, in every workspace, but those it
- * is told to keep, at most `settings.unsentRemovalsPerCall` a call.
+ * removes the person's uploads not sent that the calling installation
+ * started, in every workspace, but those it is told to keep, at most `settings.unsentRemovalsPerCall` a call.
  */
 
 /** An upload on the fake server. */
@@ -84,7 +85,12 @@ export interface FakeUpload {
   preview: Uint8Array | null;
   /** The message it was sent with, once sent. */
   messageId: string | null;
+  /** The installation that started it, as its start named it; missing for none. */
+  readonly installationId?: string;
 }
+
+/** The installation id of the app in the tests (`Installation`). */
+export const testInstallationId = "7e57a11a-0000-4000-8000-000000000001";
 
 const decodeStart = Schema.decodeUnknownOption(Schema.fromJsonString(StartFileUploadRequest));
 const decodeRemoveUnsent = Schema.decodeUnknownOption(
@@ -264,6 +270,9 @@ export const installFileRoutes = (
         kind: null,
         preview: null,
         messageId: null,
+        ...(request.value.installationId === undefined
+          ? {}
+          : { installationId: request.value.installationId }),
       };
       uploads.push(upload);
       return json(200, {
@@ -388,6 +397,7 @@ export const installFileRoutes = (
     const unsent = uploads.filter(
       (upload) =>
         upload.uploaderId === user.id &&
+        upload.installationId === request.value.installationId &&
         upload.messageId === null &&
         upload.status !== "removing" &&
         !keep.has(upload.id),
@@ -491,7 +501,12 @@ export const attachmentsLayer = (
     fetch: world.server.fetch,
   });
   return Attachments.layer.pipe(
-    Layer.provide([server, attachmentsViews.layer, chooser.layer]),
+    Layer.provide([
+      server,
+      attachmentsViews.layer,
+      chooser.layer,
+      Layer.succeed(Installation, Installation.of({ id: testInstallationId })),
+    ]),
     Layer.provideMerge(
       messagesLayer(world, workspacesWorld, membersWorld, channelsWorld, messagesWorld, options),
     ),

@@ -48,6 +48,7 @@ import {
   patternBytes,
   pngBytes,
   removeFileFolders,
+  testInstallationId,
   waitForAttachments,
   writeTestFile,
 } from "./attachmentsFakes.ts";
@@ -607,9 +608,8 @@ describe("an attachment's upload", () => {
     "fails with its own sentence when too many uploads are open, and Try again goes once one is gone",
     () => {
       const world = adaWorld();
-      // Not removed at start-up by the person's unsent uploads' removal.
-      world.files.settings.unsentRemoval = "missing";
-      // Twenty uploads not sent yet, from another computer of Ada's.
+      // Twenty uploads not sent yet, from another computer of Ada's: the
+      // removal of this installation's unsent uploads leaves them.
       for (let index = 0; index < 20; index += 1) {
         world.files.uploads.push({
           id: crypto.randomUUID(),
@@ -1302,7 +1302,12 @@ describe("uploads nothing will send", () => {
               .filter((request) => request.path === unsentUploadsRemovePath);
             assert.deepStrictEqual(
               calls.map((call): unknown => JSON.parse(call.body ?? "{}")),
-              [{ keep: [uploadNamed(world, "queued.txt")?.id] }],
+              [
+                {
+                  installationId: testInstallationId,
+                  keep: [uploadNamed(world, "queued.txt")?.id],
+                },
+              ],
             );
             assert.strictEqual(uploadNamed(world, "queued.txt")?.status, "ready");
             assert.strictEqual(fileRequests(world, "DELETE", "").length, 0);
@@ -1327,6 +1332,7 @@ describe("uploads nothing will send", () => {
         channelId: world.general.id,
         uploaderId: ada.id,
         name: `crashed-${index}.txt`,
+        installationId: testInstallationId,
         size: 1,
         width: null,
         height: null,

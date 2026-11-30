@@ -179,9 +179,9 @@ A pnpm workspace run by Turborepo.
   attached and sent with the message (`attachmentLists.ts`, the rules;
   `Attachments.ts`, the state, the uploads and the send;
   `attachmentSources.ts`, reading a file from the disk or pasted bytes;
-  `attachmentsIpc.ts`, the window's calls; `electronServices.ts`, the
-  file chooser and the window); see "Attaching files in the desktop
-  app" below. `src/main/updates` updates the installed app
+  `attachmentsIpc.ts`, the window's calls; `installation.ts`, this
+  installation's id; `electronServices.ts`, the file chooser and the
+  window); see "Attaching files in the desktop app" below. `src/main/updates` updates the installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
   `updater.ts`, what the steps ask of electron-updater; `updatesFile.ts`,
   `updates.json` (the automatic downloads setting and the version last
@@ -1272,9 +1272,9 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
   with no server sends no token anywhere. `appearance.json`, the theme,
   `updates.json`, whether updates download automatically, and
   `mac-options.json`, whether Zeke keeps running with its window closed,
-  and `composer.json`, the message box's formatting row, recent emoji and
-  reaction counts,
-  hold nothing of an account's, so they sit at the root of the user-data
+  `composer.json`, the message box's formatting row, recent emoji and
+  reaction counts, and `installation.json`, the installation's id its
+  uploads carry, hold nothing of an account's, so they sit at the root of the user-data
   folder for every server.
 - Never put `productName` in `apps/desktop/package.json`: it names the
   data folder and Keychain item, so a development run would share the
@@ -1796,10 +1796,11 @@ values of the window's `draftKeyOf`. The traps:
   message deleted, a sign-out). Never while the queue is unread (the app
   would not know what to keep), never with more than `maxKeptUploads` to
   keep, and never while an upload starts (`startsLock`: a start whose id
-  is not in the state yet would be removed). The server removes the
-  person's unsent uploads from every computer: another computer's
-  upload then starts again, and its queued message whose files went is
-  "Not sent" (`files-gone`).
+  is not in the state yet would be removed). Both the starts and that
+  call name this installation's id (`Installation`, a random UUID kept
+  in `installation.json`, never logged), so the server removes only what
+  this installation started, never the same person's uploads on another
+  computer.
 - A send with files is queued once every file is ready; until then the
   box keeps its text and takes no other send (`DraftAttachmentsView.sending`,
   then `sendEnded`), so a channel's messages keep their order. It goes

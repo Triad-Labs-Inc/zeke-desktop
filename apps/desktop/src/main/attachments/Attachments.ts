@@ -28,6 +28,7 @@ import {
   tokenWorked,
 } from "../tokenDoubts.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
+import { Installation } from "./installation.ts";
 import {
   type Attachment,
   attachmentIn,
@@ -175,6 +176,7 @@ const makeAttachments = Effect.gen(function* () {
   const listener = yield* AttachmentsListener;
   const chooser = yield* FileChooser;
   const cache = yield* Cache;
+  const installation = yield* Installation;
   const scope = yield* Effect.scope;
   // One sweep per account at a time, and one more after it when asked meanwhile.
   const coalesced = yield* makeCoalesced(scope);
@@ -484,8 +486,8 @@ const makeAttachments = Effect.gen(function* () {
     ).pipe(Effect.asVoid);
 
   /**
-   * Asks the server to remove every unsent upload of `session`'s person, in
-   * every workspace, but those the account's drafts and queued messages
+   * Asks the server to remove every unsent upload this installation started
+   * for `session`'s person (`Installation`), in every workspace, but those the account's drafts and queued messages
    * still need (`neededUploads`), once after start-up, the account's
    * sign-in or its confirmation: it frees what the record of open uploads
    * cannot know (a crash before an upload was recorded, a start whose
@@ -517,7 +519,9 @@ const makeAttachments = Effect.gen(function* () {
       }
       const keep = [...needed];
       for (let call = 1; call <= unsentRemovalMaxCalls; call += 1) {
-        const answer = yield* server.removeUnsentUploads(session.token, keep).pipe(Effect.result);
+        const answer = yield* server
+          .removeUnsentUploads(session.token, installation.id, keep)
+          .pipe(Effect.result);
         if (Result.isFailure(answer)) {
           const failure = answer.failure;
           if (failure instanceof NotSignedIn) {
@@ -690,6 +694,7 @@ const makeAttachments = Effect.gen(function* () {
               const started = yield* server.startFileUpload(token, workspaceId, channelId, {
                 name,
                 size,
+                installationId: installation.id,
                 ...(width !== null && height !== null ? { width, height } : {}),
               });
               if (!isUsableStart(size, started)) {

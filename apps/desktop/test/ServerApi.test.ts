@@ -1207,7 +1207,9 @@ describe("ServerApi file calls", () => {
         status: 200,
         body: { _tag: "UnsentUploadsRemoved", removed: 2, remaining: 1 },
       }));
-      const answer = yield* withFetch(fetch, (api) => api.removeUnsentUploads("token", [fileId]));
+      const answer = yield* withFetch(fetch, (api) =>
+        api.removeUnsentUploads("token", fileId, [fileId]),
+      );
       assert.deepInclude(answer, { removed: 2, remaining: 1 });
       const [request] = requests;
       assert.strictEqual(request?.url.pathname, "/api/me/unsent-uploads/remove");
@@ -1217,11 +1219,12 @@ describe("ServerApi file calls", () => {
       assert.strictEqual(headers.get("authorization"), "Bearer token");
       const body = request?.init?.body;
       assert.deepStrictEqual(JSON.parse(typeof body === "string" ? body : "{}"), {
+        installationId: fileId,
         keep: [fileId],
       });
       // A server without the route (a 404 with no tag) is an unexpected answer.
       const failure = yield* withFetch(answeringPage(404), (api) =>
-        api.removeUnsentUploads("token", []).pipe(Effect.flip),
+        api.removeUnsentUploads("token", fileId, []).pipe(Effect.flip),
       );
       assert.deepInclude(failure, { _tag: "ServerUnreachable", reason: "unexpected-answer" });
     }),
