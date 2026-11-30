@@ -260,7 +260,8 @@ const sameDownload = (
     right !== undefined &&
     left.status === right.status &&
     left.received === right.received &&
-    left.size === right.size);
+    left.size === right.size &&
+    left.savedName === right.savedName);
 
 /** Whether two states of one file say the same. */
 export const sameFileState = (left: FileState, right: FileState): boolean =>

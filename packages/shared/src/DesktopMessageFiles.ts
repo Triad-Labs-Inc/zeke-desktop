@@ -64,6 +64,12 @@ export const FileDownloadView = Schema.Struct({
   /** The bytes written so far: 0 to `size`. */
   received: Schema.Int,
   size: Schema.Int,
+  /**
+   * For `done`: the name the latest copy was saved under in the Downloads
+   * folder ("report (1).pdf" when "report.pdf" was taken), the one Show in
+   * Finder shows. A name only, never a path.
+   */
+  savedName: Schema.optionalKey(Schema.String),
 });
 
 export type FileDownloadView = typeof FileDownloadView.Type;

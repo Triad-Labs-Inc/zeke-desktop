@@ -74,6 +74,8 @@ export interface Download {
   readonly status: FileDownloadStatus;
   readonly received: number;
   readonly size: number;
+  /** For `done`: the latest copy's name in the Downloads folder, the one Show in Finder shows. */
+  readonly savedName?: string;
 }
 
 /** A picture of a file refused for what its own header says, for one rendition. */

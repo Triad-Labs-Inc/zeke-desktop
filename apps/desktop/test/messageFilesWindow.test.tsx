@@ -549,6 +549,27 @@ describe("file cards", () => {
       zeke.messageFileCalls.filter((call) => call.name === "downloadMessageFile"),
     ).toHaveLength(1);
 
+    // Saved again as "report (1).pdf": Show in Finder names that copy, the one it shows.
+    act(() =>
+      zeke.pushMessageFiles(
+        filesView({
+          downloads: [
+            {
+              accountId: adaAccount.id,
+              fileId: report.id,
+              status: "done",
+              received: 1000,
+              size: 1000,
+              savedName: "report (1).pdf",
+            },
+          ],
+        }),
+      ),
+    );
+    expect(
+      within(list).getByRole("button", { name: "Show in Finder: report (1).pdf" }),
+    ).toBeTruthy();
+
     act(() => zeke.pushMessageFiles(download("failed")));
     expect(within(list).getByText("Download failed. Try again")).toBeTruthy();
     await user.click(within(list).getByRole("button", { name: "Try again: download report.pdf" }));

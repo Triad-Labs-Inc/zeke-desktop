@@ -26,6 +26,7 @@ import {
   Semaphore,
 } from "effect";
 import { imageHeaderBytes, type ImageSize, imageSizeOf } from "@zeke/shared/imageSizes";
+import path from "node:path";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -796,8 +797,16 @@ const makeMessageFiles = Effect.gen(function* () {
         yield* Effect.logWarning(`A file could not be downloaded (${outcome.problem}).`);
         return yield* setStatus("failed", 0);
       }
+      // The latest copy: what Show in Finder shows, and what it is named for.
       savedPaths.set(fileKeyOf(place.accountId, place.fileId), outcome.path);
-      yield* setStatus("done", size);
+      yield* update((current) =>
+        withDownload(current, {
+          ...base,
+          status: "done",
+          received: size,
+          savedName: path.basename(outcome.path),
+        }),
+      );
       return yield* downloadsFolder.showInFolder(outcome.path);
     });
 

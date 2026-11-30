@@ -262,7 +262,9 @@ function MessageFileCard({
             size="md"
             // Above the card's own button, which lies under the card's content.
             className="relative shrink-0"
-            aria-label={`Show in Finder: ${file.name}`}
+            // Names the copy it shows: the latest saved, "report (1).pdf"
+            // once "report.pdf" was taken.
+            aria-label={`Show in Finder: ${download.savedName ?? file.name}`}
             onClick={() => actions.showInFinder(place.accountId, file.id)}
           >
             Show in Finder

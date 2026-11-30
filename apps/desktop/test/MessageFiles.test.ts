@@ -1145,6 +1145,7 @@ describe("Downloads", () => {
           status: "done",
           received: setup.reportBytes.length,
           size: setup.reportBytes.length,
+          savedName: "report.pdf",
         },
       ]);
       assert.isTrue(readFileSync(saved).equals(Buffer.from(setup.reportBytes)));
@@ -1164,9 +1165,18 @@ describe("Downloads", () => {
       yield* run(setup, (files) =>
         Effect.gen(function* () {
           yield* files.downloadFile(setup.reportPlace);
-          yield* waitForFiles((view) => view.downloads[0]?.status === "done");
+          const first = yield* waitForFiles((view) => view.downloads[0]?.status === "done");
+          assert.strictEqual(first.downloads[0]?.savedName, "report (1).pdf");
           yield* files.downloadFile(setup.reportPlace);
           yield* waitUntil(() => setup.downloads.shown.length === 2, "the second copy was saved");
+          // Show in Finder shows the latest copy, the one the view names.
+          const second = yield* files.view;
+          assert.strictEqual(second.downloads[0]?.savedName, "report (2).pdf");
+          yield* files.showDownloadedFile(ada.id, setup.report.id);
+          assert.strictEqual(
+            setup.downloads.shown[2],
+            path.join(setup.downloads.folder, "report (2).pdf"),
+          );
         }),
       );
       assert.sameMembers(readdirSync(setup.downloads.folder), [
