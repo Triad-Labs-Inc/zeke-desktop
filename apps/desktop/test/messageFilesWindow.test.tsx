@@ -451,8 +451,10 @@ describe("file cards", () => {
       }),
     ]);
     const list = await mainList();
-    const name = within(list).getByTitle("accounts-export-november-final-final-v3.csv");
-    expect(name.textContent).toMatch(/^accounts-export-.+….+-v3\.csv$/);
+    // The whole name shows on hover over the card's button, which takes the pointer.
+    const card = within(list).getByTitle("accounts-export-november-final-final-v3.csv");
+    expect(card.tagName).toBe("BUTTON");
+    expect(within(list).getByText(/^accounts-export-.+….+-v3\.csv$/)).toBeTruthy();
   });
 
   it("shows a download's progress, then Show in Finder, then Try again after a failure", async () => {

@@ -1,3 +1,4 @@
+import { cva } from "class-variance-authority";
 import { DownloadIcon, FileIcon, FileTextIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { cardNameLength, fileDetail, middleCut, tileNameLength } from "../lib/fileWords.ts";
@@ -20,6 +21,7 @@ function FileFace({
   dimmed,
   raised = false,
   nameLength = tileNameLength,
+  nameTitle = true,
 }: {
   name: string;
   detail: ReactNode;
@@ -29,6 +31,8 @@ function FileFace({
   raised?: boolean;
   /** How many characters of the name fit before it is cut. */
   nameLength?: number;
+  /** Whether the name shows whole on hover; off where a button over it does that. */
+  nameTitle?: boolean;
 }) {
   const Icon = problem ? FileIcon : FileTextIcon;
   return (
@@ -46,7 +50,10 @@ function FileFace({
         <Icon />
       </span>
       <span className="flex min-w-0 flex-col">
-        <span title={name} className="truncate text-[13px]/[18px] font-medium">
+        <span
+          title={nameTitle ? name : undefined}
+          className="truncate text-[13px]/[18px] font-medium"
+        >
           {middleCut(name, nameLength)}
         </span>
         <span className={cn("text-xs/4", problem ? "text-destructive" : "text-muted-foreground")}>
@@ -118,6 +125,27 @@ export function FileTileList({
 }
 
 /**
+ * A {@link FileCard}'s box: a file with a problem takes the destructive
+ * outline; a card that is pressable and has none takes the strong border
+ * and the sidebar's paper background while pointed at or focused from the
+ * keyboard.
+ */
+const fileCardVariants = cva(
+  "group/card relative flex h-14 w-[340px] max-w-full shrink-0 items-center gap-2.5 rounded-lg border pr-2.5 pl-3",
+  {
+    variants: {
+      look: {
+        plain: "",
+        problem: "border-destructive",
+        pressable:
+          "hover:border-border-strong hover:bg-sidebar has-focus-visible:border-border-strong has-focus-visible:bg-sidebar",
+      },
+    },
+    defaultVariants: { look: "plain" },
+  },
+);
+
+/**
  * A saved message's file that is not a picture, on a 340 by 56 card
  * ({@link FileFace}) with a 1px border. With `onPress`, the whole card is
  * one button named `pressLabel`; pointed at, or holding the keyboard's
@@ -154,26 +182,30 @@ export function FileCard({
   return (
     <div
       data-file-card=""
-      className={cn(
-        "group/card relative flex h-14 w-[340px] max-w-full shrink-0 items-center gap-2.5 rounded-lg border pr-2.5 pl-3",
-        problem && "border-destructive",
-        pressable &&
-          !problem &&
-          "hover:border-border-strong hover:bg-sidebar has-focus-visible:border-border-strong has-focus-visible:bg-sidebar",
-      )}
+      className={fileCardVariants({
+        look: problem ? "problem" : pressable ? "pressable" : "plain",
+      })}
     >
       {pressable ? (
         // The card's own button lies under its content, so the whole card
-        // takes the press and `trailing` stays a button of its own.
+        // takes the press and `trailing` stays a button of its own. It
+        // takes the pointer, so it shows the whole name on hover.
         <Button
           variant="ghost"
           aria-label={pressLabel}
+          title={name}
           disabled={pressDisabled}
           onClick={onPress}
           className="absolute inset-0 size-full rounded-lg hover:bg-transparent focus-visible:-outline-offset-2 data-disabled:opacity-100"
         />
       ) : null}
-      <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-2.5">
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-2.5",
+          // Over the card's button, the press goes through to it.
+          pressable && "pointer-events-none",
+        )}
+      >
         <FileFace
           name={name}
           detail={detail}
@@ -181,6 +213,7 @@ export function FileCard({
           dimmed={dimmed}
           raised
           nameLength={cardNameLength}
+          nameTitle={!pressable}
         />
       </div>
       {trailing ?? (pressable && !pressDisabled ? <DownloadMark /> : null)}
