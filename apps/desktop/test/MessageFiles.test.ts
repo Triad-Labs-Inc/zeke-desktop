@@ -7,7 +7,14 @@ import {
 } from "@zeke/shared";
 import { Effect, Exit, Fiber, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
@@ -926,6 +933,31 @@ describe("Downloads", () => {
       assert.deepStrictEqual(readdirSync(setup.downloads.folder), []);
       assert.deepStrictEqual(setup.downloads.shown, []);
       assertQuietLogs(setup);
+    }),
+  );
+
+  it.effect("sweeps the temporary files a crash left, at the run's first download", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const folder = setup.downloads.folder;
+      const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+      const stale = `.zeke-download-${crypto.randomUUID()}`;
+      const fresh = `.zeke-download-${crypto.randomUUID()}`;
+      const staleFolder = `.zeke-download-${crypto.randomUUID()}`;
+      const notOurs = ".zeke-download-mine";
+      for (const name of [stale, fresh, notOurs]) writeFileSync(path.join(folder, name), "x");
+      mkdirSync(path.join(folder, staleFolder));
+      for (const name of [stale, staleFolder, notOurs]) {
+        utimesSync(path.join(folder, name), twoDaysAgo, twoDaysAgo);
+      }
+      yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          yield* files.downloadFile(setup.reportPlace);
+          yield* waitForFiles((view) => view.downloads[0]?.status === "done");
+          yield* waitUntil(() => !existsSync(path.join(folder, stale)), "the stale file went");
+        }),
+      );
+      assert.sameMembers(readdirSync(folder), ["report.pdf", fresh, staleFolder, notOurs]);
     }),
   );
 

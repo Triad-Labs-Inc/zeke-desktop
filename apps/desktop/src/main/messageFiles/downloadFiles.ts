@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { link, open, rename, rm, stat } from "node:fs/promises";
+import { link, lstat, open, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { bodyStallMillis, maxNumberedNames, numberedName } from "./messageFileLists.ts";
 
@@ -16,6 +16,34 @@ import { bodyStallMillis, maxNumberedNames, numberedName } from "./messageFileLi
 
 /** The start of a download's temporary name. */
 export const temporaryDownloadPrefix = ".zeke-download-";
+
+/** A temporary name exactly as {@link writeDownload} makes it, and nothing else. */
+const temporaryDownloadName =
+  /^\.zeke-download-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** How old a temporary download must be before a later run takes it for one a crash left. */
+export const staleDownloadAge = 24 * 60 * 60 * 1000;
+
+/**
+ * Deletes the temporary downloads a run that stopped (a crash, a power
+ * cut) left in `folder`: only regular files of exactly the temporary name
+ * (never a link or a folder), last written more than
+ * {@link staleDownloadAge} before `now`, so a download of another copy of
+ * Zeke running now is left alone. Never throws.
+ */
+export const removeStaleDownloads = async (folder: string, now: number): Promise<void> => {
+  const names = await readdir(folder).catch((): ReadonlyArray<string> => []);
+  for (const name of names) {
+    if (!temporaryDownloadName.test(name)) {
+      continue;
+    }
+    const full = path.join(folder, name);
+    const found = await lstat(full).catch(() => undefined);
+    if (found !== undefined && found.isFile() && now - found.mtimeMs > staleDownloadAge) {
+      await rm(full, { force: true }).catch(() => {});
+    }
+  }
+};
 
 /** Why a download did not complete; never a name, a path or bytes. */
 export type DownloadProblem = "read" | "write" | "length" | "name" | "mark";

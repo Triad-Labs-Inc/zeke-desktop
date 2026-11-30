@@ -20,7 +20,7 @@ import type { ChannelKey } from "../channelKey.ts";
 import { Messages } from "../messages/Messages.ts";
 import type { HeldFile } from "../messages/messagesState.ts";
 import { type FileBody, type FileReadFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
-import { nextChunk, writeDownload } from "./downloadFiles.ts";
+import { nextChunk, removeStaleDownloads, writeDownload } from "./downloadFiles.ts";
 import {
   bodyStallMillis,
   downloadProgressInterval,
@@ -289,6 +289,8 @@ const makeMessageFiles = Effect.gen(function* () {
   const previewFetches = new Map<string, Deferred.Deferred<PreviewFetch>>();
   // Where each download of this run was saved, by `fileKeyOf`: memory only.
   const savedPaths = new Map<string, string>();
+  // Whether this run's first download swept the temporary files a crash left.
+  let staleDownloadsSwept = false;
   // Tokens the server answered 401 for a file: not used again by itself
   // until `Accounts` confirms them, and then only once per token, so a
   // server that refuses files while it answers the rest cannot loop.
@@ -549,6 +551,14 @@ const makeMessageFiles = Effect.gen(function* () {
       if (folder === undefined) {
         yield* Effect.logWarning("A file could not be downloaded: the system names no folder.");
         return yield* setStatus("failed", 0);
+      }
+      if (!staleDownloadsSwept) {
+        staleDownloadsSwept = true;
+        // The files' times are the wall clock's.
+        yield* Effect.forkIn(
+          Effect.promise(() => removeStaleDownloads(folder, Date.now())),
+          scope,
+        );
       }
       const opened = yield* server
         .readFile(session.token, place.workspaceId, place.channelId, place.fileId, "file")
