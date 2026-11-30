@@ -8,8 +8,10 @@
  * A reaction is exactly one emoji as Unicode's RGI set names them
  * (`\p{RGI_Emoji}`, a property of strings that the `v` flag reads, in
  * Node 24, Workers and Chromium alike): one picture, a skin tone, a flag, a
- * keycap or a ZWJ sequence included; never two emoji, text, or a lone
- * piece of a sequence.
+ * keycap or a ZWJ sequence included; never two emoji or text. One more
+ * rule than RGI's: a skin-tone swatch alone (U+1F3FB to U+1F3FF), which
+ * RGI lists as a component, is refused: nobody means one as a reaction,
+ * and no picker offers one.
  *
  * The one thing normalised is U+FE0F, the variation selector that asks
  * for the emoji picture. Pickers and keyboards differ on it ("❤" and
@@ -68,7 +70,11 @@ export const reactionEmojiOf = (value: string): string | null => {
       canonical += variationSelector;
     }
   }
-  return canonical.length <= maxReactionEmojiLength && rgiEmoji.test(canonical) ? canonical : null;
+  return canonical.length <= maxReactionEmojiLength &&
+    rgiEmoji.test(canonical) &&
+    !emojiModifier.test(canonical)
+    ? canonical
+    : null;
 };
 
 /** Whether `value` is a reaction's emoji exactly as stored: valid and already canonical. */
@@ -83,7 +89,8 @@ const controlCharacter = /[\p{Cc}\p{Bidi_Control}]/u;
 
 /**
  * Whether `value` can be shown as a reaction's emoji that someone else
- * already stored: a non-empty string of at most
+ * already stored: a well-formed (no lone surrogate, which could not be
+ * percent-encoded into a path) non-empty string of at most
  * {@link maxReactionEmojiLength} UTF-16 code units with no control
  * character and no bidirectional control. Only its shape, on purpose: {@link isReactionEmoji} reads
  * the runtime's Unicode tables, and a server whose runtime knows an emoji
@@ -92,4 +99,7 @@ const controlCharacter = /[\p{Cc}\p{Bidi_Control}]/u;
  * a saved choice) takes the strict rule; what is read takes this one.
  */
 export const isShownEmoji = (value: string) =>
-  value.length > 0 && value.length <= maxReactionEmojiLength && !controlCharacter.test(value);
+  value.length > 0 &&
+  value.length <= maxReactionEmojiLength &&
+  value.isWellFormed() &&
+  !controlCharacter.test(value);

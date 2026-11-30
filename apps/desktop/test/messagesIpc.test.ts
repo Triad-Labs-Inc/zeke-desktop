@@ -302,6 +302,7 @@ describe("Messages IPC handlers", () => {
               { ...onScreen, messageId: hello.id, emoji: "", on: true },
               { ...onScreen, messageId: hello.id, emoji: "x".repeat(33), on: true },
               { ...onScreen, messageId: hello.id, emoji: "👍\u0007", on: true },
+              { ...onScreen, messageId: hello.id, emoji: "\uD83D", on: true },
               { ...onScreen, messageId: hello.id, emoji: 128077, on: true },
               { ...onScreen, messageId: "not-a-uuid", emoji: "👍", on: true },
               { ...onScreen, messageId: hello.id, emoji: "👍", on: "yes" },

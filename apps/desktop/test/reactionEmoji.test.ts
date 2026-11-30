@@ -11,20 +11,30 @@ import { loadEmojiData } from "../src/renderer/lib/emojiData.ts";
  */
 
 const rgiEmoji = /^\p{RGI_Emoji}$/v;
+const swatch = /^\p{Emoji_Modifier}$/u;
+
+const all = emojibase.flatMap((entry) => [
+  entry.emoji,
+  ...("skins" in entry && Array.isArray(entry.skins)
+    ? entry.skins.map((skin: { readonly emoji: string }) => skin.emoji)
+    : []),
+]);
 
 describe("the reaction emoji rule against Emojibase", () => {
-  it("keeps every RGI emoji as it is, skin tones included, and takes each without FE0F", () => {
-    const all = emojibase.flatMap((entry) => [
-      entry.emoji,
-      ...("skins" in entry && Array.isArray(entry.skins)
-        ? entry.skins.map((skin: { readonly emoji: string }) => skin.emoji)
-        : []),
-    ]);
-    const rgi = all.filter((emoji) => rgiEmoji.test(emoji));
+  it("keeps every RGI emoji but a lone swatch as it is, skin tones included, and takes each without FE0F", () => {
+    const rgi = all.filter((emoji) => rgiEmoji.test(emoji) && !swatch.test(emoji));
     expect(rgi.length).toBeGreaterThan(3_500);
     for (const emoji of rgi) {
       expect(reactionEmojiOf(emoji)).toBe(emoji);
       expect(reactionEmojiOf(emoji.replaceAll("️", ""))).toBe(emoji);
+    }
+  });
+
+  it("refuses the five skin-tone swatches alone, which RGI lists and the picker leaves out", () => {
+    const swatches = all.filter((emoji) => swatch.test(emoji));
+    expect(swatches).toHaveLength(5);
+    for (const emoji of swatches) {
+      expect(reactionEmojiOf(emoji)).toBeNull();
     }
   });
 

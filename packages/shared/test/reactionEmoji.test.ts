@@ -64,6 +64,8 @@ describe("reactionEmojiOf", () => {
       "\u200D",
       "\uFE0F",
       "\uD83D", // a lone surrogate
+      "\u{1F3FB}", // a skin-tone swatch alone
+      "\u{1F3FF}",
       "<script>",
       "👍".repeat(20),
       "x".repeat(10_000),
@@ -112,6 +114,9 @@ describe("isShownEmoji", () => {
     expect(isShownEmoji("")).toBe(false);
     expect(isShownEmoji("👍\n")).toBe(false);
     expect(isShownEmoji("\u0000")).toBe(false);
+    // A lone surrogate: ill-formed, so it could not even be percent-encoded.
+    expect(isShownEmoji("\uD83D")).toBe(false);
+    expect(isShownEmoji("👍\uDC4D")).toBe(false);
     expect(isShownEmoji("x".repeat(maxReactionEmojiLength + 1))).toBe(false);
   });
 });

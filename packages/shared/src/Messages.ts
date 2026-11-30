@@ -367,8 +367,8 @@ export const ReactionEmoji = Schema.String.check(
 
 /**
  * A reaction's emoji as read, already stored by the server: only its shape
- * (`isShownEmoji`: non-empty, at most `maxReactionEmojiLength` code
- * units, no control character), never the runtime's Unicode tables, so an
+ * (`isShownEmoji`: well-formed, non-empty, at most
+ * `maxReactionEmojiLength` code units, no control character), never the runtime's Unicode tables, so an
  * emoji newer than this app's runtime still reads, and shows as text.
  */
 export const ShownEmoji = Schema.String.check(

@@ -1231,11 +1231,21 @@ const makeServerApi = ({
       ),
 
     setReaction: (token, workspaceId, channelId, messageId, emoji, on) =>
-      sendReadingRefusals(
-        messageReactionPath(workspaceId, channelId, messageId, emoji),
-        bodylessJsonRequest(on ? "PUT" : "DELETE", bearer(token)),
-        [noSuchWorkspace, noSuchChannel, personGone, noSuchMessage, tooManyReactions],
-        decodeMessageReactionChanged,
+      Effect.try({
+        // `encodeURIComponent` throws on a lone surrogate; the IPC's rule
+        // refuses one, and this keeps a throw a failure of the call, never
+        // a defect that would leave the press waiting for ever.
+        try: () => messageReactionPath(workspaceId, channelId, messageId, emoji),
+        catch: () => unexpectedAnswer,
+      }).pipe(
+        Effect.flatMap((path) =>
+          sendReadingRefusals(
+            path,
+            bodylessJsonRequest(on ? "PUT" : "DELETE", bearer(token)),
+            [noSuchWorkspace, noSuchChannel, personGone, noSuchMessage, tooManyReactions],
+            decodeMessageReactionChanged,
+          ),
+        ),
       ),
 
     listMessagesChangedAfter: (token, workspaceId, channelId, options) =>
