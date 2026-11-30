@@ -1268,6 +1268,132 @@ describe("sending with files", () => {
   });
 });
 
+describe("uploads that meet each other", () => {
+  it.effect("run three at a time: a fourth waits its turn and starts when one ends", () => {
+    const world = adaWorld();
+    const paths = [1, 2, 3, 4].map((seed) =>
+      writeTestFile(world.folder, `file-${seed}.txt`, patternBytes(10, seed)),
+    );
+    // Each first piece waits until released, one by one.
+    const held: Array<() => void> = [];
+    world.files.watchers.push(async (method, requestPath) => {
+      if (method === "PUT" && requestPath.endsWith("/pieces/1")) {
+        await new Promise<void>((resolve) => held.push(resolve));
+      }
+    });
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(
+          world.draft,
+          paths.map((filePath) => ({ kind: "path", path: filePath })),
+        );
+        yield* waitForServer(() => held.length === 3);
+        yield* settleALot;
+        assert.strictEqual(held.length, 3);
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 3);
+        assert.deepStrictEqual(statusesIn(yield* attachments.view, world.draft), [
+          "uploading",
+          "uploading",
+          "uploading",
+          "waiting",
+        ]);
+        // One ends: the fourth starts.
+        held[0]?.();
+        yield* waitForServer(() => held.length === 4);
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 4);
+        for (const release of held) release();
+        yield* waitForAll(world.draft, "ready", 4);
+      }),
+    );
+  });
+
+  it.effect(
+    "remove an upload taken out while its start is out once its id is known, and send no piece",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+      const gate = gateOn(world, "POST", "/files");
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          yield* gate.whenReached;
+          const [held] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+          // The removal waits for the start, which records its id first.
+          const removing = yield* Effect.forkChild(attachments.remove(world.draft, held?.id ?? ""));
+          yield* settleALot;
+          gate.open();
+          yield* Fiber.join(removing);
+          yield* waitForServer(() => world.files.uploads[0]?.status === "removing");
+          assert.isUndefined(draftIn(yield* attachments.view, world.draft));
+          assert.strictEqual(fileRequests(world, "PUT", "").length, 0);
+          assert.strictEqual(
+            fileRequests(world, "DELETE", world.files.uploads[0]?.id ?? "-").length,
+            1,
+          );
+          yield* settleALot;
+          assert.deepStrictEqual(yield* (yield* Cache).openUploads(ada.id), []);
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "keep an upload that starts at the moment the server is asked to remove the unsent ones",
+    () => {
+      const world = adaWorld();
+      // Every ask at start-up cannot reach the server: the next answer asks again.
+      world.files.settings.unsentRemovalDownNext = 1000;
+      const first = writeTestFile(world.folder, "first.txt", patternBytes(10, 1));
+      const second = writeTestFile(world.folder, "second.txt", patternBytes(10, 2));
+      const removalCalls = () =>
+        world.world.server.requests.filter((request) => request.path === unsentUploadsRemovePath);
+      return run(world, (attachments, messages) =>
+        Effect.gen(function* () {
+          yield* settleALot;
+          world.files.settings.unsentRemovalDownNext = 0;
+          const before = removalCalls().length;
+          // A start is out when the ask comes: the ask waits for its id.
+          const start = gateOn(world, "POST", "/files");
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: first }]);
+          yield* start.whenReached;
+          yield* Effect.forkChild(messages.refresh);
+          yield* settleALot;
+          assert.strictEqual(removalCalls().length, before);
+          // The ask is out when a start comes: the start waits for it.
+          const answering = world.world.server.answer;
+          const asked = Promise.withResolvers<void>();
+          const answer = Promise.withResolvers<void>();
+          world.world.server.answer = async (input, init) => {
+            if (requestUrl(input).pathname === unsentUploadsRemovePath) {
+              asked.resolve();
+              await answer.promise;
+            }
+            return answering(input, init);
+          };
+          start.open();
+          yield* Effect.promise(() => asked.promise);
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: second }]);
+          yield* settleALot;
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+          answer.resolve();
+          yield* waitForAll(world.draft, "ready", 2);
+          yield* settleALot;
+          // Both kept: the first named in what to keep, the second started after.
+          const [call] = removalCalls().slice(before);
+          assert.deepStrictEqual(JSON.parse(call?.body ?? "{}"), {
+            installationId: testInstallationId,
+            keep: [uploadNamed(world, "first.txt")?.id],
+          });
+          assert.deepStrictEqual(
+            world.files.uploads.map((upload) => upload.status),
+            ["ready", "ready"],
+          );
+        }),
+      );
+    },
+  );
+});
+
 describe("a draft left open near the server's sweep", () => {
   it.effect(
     "uploads its file again from the disk, removing the old upload, and sends the new one",
