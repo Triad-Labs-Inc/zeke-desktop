@@ -851,9 +851,11 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   primary-key range per page row, after the page's limit, and look up ten
   names per emoji at most (`reactionsOf` in `messageRows.ts`). Input
   takes the strict, canonical emoji rule (`reactionEmojiOf`: the route,
-  the window's press, `composer.json`); what is read takes only its shape
-  (`ShownEmoji`, no caps on the counts), so an emoji newer than an
-  installed app's runtime never breaks its pages. One reaction costs one
+  the window's picker and bar, `composer.json`); what is read takes only
+  its shape (`ShownEmoji`, no caps on the counts), so an emoji newer than
+  an installed app's runtime never breaks its pages. A press of a pill
+  is read too: the main process checks its shape only and leaves the
+  rule to the route, so a pill of such an emoji still works. One reaction costs one
   write under the channel lock, then one `changedAfter` read per app with
   the channel on screen, coalesced to one load at a time per app (apps
   holding it cached off screen follow in their background pass); nothing

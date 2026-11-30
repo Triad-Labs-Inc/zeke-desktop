@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { MessageId, ReactionEmoji, ShownEmoji } from "./Messages.ts";
+import { MessageId, ShownEmoji } from "./Messages.ts";
 
 /**
  * What the desktop window may know about the messages of the channel on
@@ -636,7 +636,8 @@ export type ReactionProblem = typeof ReactionProblem.Type;
  */
 export const ReactionFailureView = Schema.Struct({
   messageId: Schema.String,
-  emoji: ReactionEmoji,
+  /** The pill's emoji as pressed: its shape only, as a pill shows it (`ShownEmoji`). */
+  emoji: ShownEmoji,
   on: Schema.Boolean,
   problem: ReactionProblem,
 });

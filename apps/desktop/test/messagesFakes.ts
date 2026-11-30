@@ -353,8 +353,15 @@ export const installMessageRoutes = (
     });
   };
 
-  /** When set, holds each reaction's answer, after it is saved, until it resolves. */
-  const hooks: { reactionGate: Promise<void> | undefined } = { reactionGate: undefined };
+  /**
+   * `reactionGate`, when set, holds each reaction's answer, after it is
+   * saved, until it resolves. `newerEmoji` are emoji the server's runtime
+   * knows and this one does not, which it takes as they are.
+   */
+  const hooks: { reactionGate: Promise<void> | undefined; newerEmoji: Set<string> } = {
+    reactionGate: undefined,
+    newerEmoji: new Set(),
+  };
 
   /** Each person's seen position in each thread, by `readKey` of the parent's id and the person. */
   const seenPositions = new Map<string, number>();
@@ -864,7 +871,7 @@ export const installMessageRoutes = (
     if (
       (method !== "PUT" && method !== "DELETE") ||
       headers["content-type"] !== "application/json" ||
-      reactionEmojiOf(emoji) !== emoji
+      (reactionEmojiOf(emoji) !== emoji && !hooks.newerEmoji.has(emoji))
     ) {
       return json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
     }

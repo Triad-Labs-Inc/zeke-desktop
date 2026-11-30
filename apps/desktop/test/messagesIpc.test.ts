@@ -282,7 +282,7 @@ describe("Messages IPC handlers", () => {
     }),
   );
   it.effect(
-    "take a reaction's emoji by the server's rule, in its canonical form only, and count the adds",
+    "take a reaction's emoji by its shape, leave the rest to the server, and count the adds",
     () =>
       Effect.gen(function* () {
         const { world, engine, general, messageRoutes } = adaWorld();
@@ -294,12 +294,10 @@ describe("Messages IPC handlers", () => {
             for (const input of [
               undefined,
               { ...onScreen, messageId: hello.id, emoji: "👍" },
-              { ...onScreen, messageId: hello.id, emoji: "ok", on: true },
-              { ...onScreen, messageId: hello.id, emoji: "👍👍", on: true },
               { ...onScreen, messageId: hello.id, emoji: "", on: true },
-              { ...onScreen, messageId: hello.id, emoji: "x".repeat(10_000), on: true },
-              // The heart without FE0F: the window sends the canonical "❤️".
-              { ...onScreen, messageId: hello.id, emoji: "❤", on: true },
+              { ...onScreen, messageId: hello.id, emoji: "x".repeat(33), on: true },
+              { ...onScreen, messageId: hello.id, emoji: "👍\u0007", on: true },
+              { ...onScreen, messageId: hello.id, emoji: 128077, on: true },
               { ...onScreen, messageId: "not-a-uuid", emoji: "👍", on: true },
               { ...onScreen, messageId: hello.id, emoji: "👍", on: "yes" },
             ]) {
@@ -340,6 +338,80 @@ describe("Messages IPC handlers", () => {
             yield* handlers[IpcChannel.setReaction]({ ...press, on: false });
             yield* waitForMessages(() => hello.reactions.length === 0);
             assert.deepStrictEqual(counted, ["❤️"]);
+            // Text, or the heart without FE0F, has the shape of a pill's
+            // emoji: it goes, and the server's rule refuses it.
+            yield* handlers[IpcChannel.setReaction]({ ...press, emoji: "ok", on: true });
+            yield* waitForMessages(
+              (view) =>
+                view.channel?.reactionFailures.some((failure) => failure.emoji === "ok") === true,
+            );
+            assert.deepStrictEqual(counted, ["❤️"]);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "send a press of a pill whose emoji this runtime does not know, showing a refusal as a failure",
+    () =>
+      Effect.gen(function* () {
+        const { world, engine, general, messageRoutes } = adaWorld();
+        const hello = messageRoutes.messagesOf(general.id)[0];
+        if (hello === undefined) throw new Error("No message");
+        // A code point no Unicode this runtime knows names: a newer
+        // server's emoji, stored by Grace.
+        const newer = "\u{1FAF9}";
+        messageRoutes.react(hello, grace, newer, true);
+        yield* withHandlers(world, (handlers) =>
+          Effect.gen(function* () {
+            const press = {
+              accountId: ada.id,
+              workspaceId: engine,
+              channelId: general.id,
+              messageId: hello.id,
+              emoji: newer,
+            };
+            yield* waitForMessages(
+              (view) => view.channel?.messages[0]?.reactions[0]?.emoji === newer,
+            );
+            // A server whose runtime does not know it either refuses it: the
+            // press is sent, and its failure shows, with the pill as it was.
+            yield* handlers[IpcChannel.setReaction]({ ...press, on: true });
+            const refused = yield* waitForMessages(
+              (view) => (view.channel?.reactionFailures.length ?? 0) > 0,
+            );
+            assert.deepStrictEqual(refused.channel?.reactionFailures, [
+              { messageId: hello.id, emoji: newer, on: true, problem: "not-done" },
+            ]);
+            assert.deepStrictEqual(
+              refused.channel?.messages[0]?.reactions.map((reaction) => [
+                reaction.count,
+                reaction.reacted,
+              ]),
+              [[1, false]],
+            );
+            // The server that stored it takes it: Try again.
+            messageRoutes.hooks.newerEmoji.add(newer);
+            yield* handlers[IpcChannel.retryReaction](press);
+            yield* waitForMessages(
+              (view) =>
+                view.channel?.reactionFailures.length === 0 &&
+                view.channel.messages[0]?.reactions[0]?.count === 2,
+            );
+            // Taken back with no connection: the failure is dismissed.
+            world.server.mode = "down";
+            yield* handlers[IpcChannel.setReaction]({ ...press, on: false });
+            yield* waitForMessages((view) => view.channel?.reactionFailures.length === 1);
+            const dismissed = yield* handlers[IpcChannel.dismissReactionFailure](press);
+            assert.deepStrictEqual(dismissed.channel?.reactionFailures, []);
+            assert.deepStrictEqual(
+              world.server.requests
+                .filter((request) => request.path.includes("/reactions/"))
+                .map((request) => request.method),
+              ["PUT", "PUT", "DELETE"],
+            );
+            // An emoji the quick reactions cannot hold is never counted.
+            assert.deepStrictEqual(counted, []);
           }),
         );
       }),

@@ -2909,7 +2909,8 @@ export class Messages extends Context.Service<
       messageId: string,
     ): Effect.Effect<void>;
     /**
-     * A press of reaction `emoji` (one RGI emoji, canonical) on the saved
+     * A press of reaction `emoji` (as shown on a pill; the server applies
+     * the strict rule) on the saved
      * message `messageId` of the channel on screen: adds it (`on`) or takes
      * it back. It shows at once over the server's reactions
      * (`messageReactions.ts`), goes to the server apart from this call

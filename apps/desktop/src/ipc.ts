@@ -753,9 +753,11 @@ export interface ZekeApi {
    * flicker. A newer press of the same emoji while one is out shows at
    * once and goes after it. It is never kept for later: with no
    * connection it fails, and the pill is back as it was, with a failure in
-   * `channel.reactionFailures`. `emoji` must be one RGI emoji in its
-   * canonical form (`reactionEmojiOf` gives it, so "❤" is sent as "❤️").
-   * It does nothing for a channel no longer on screen or a message that
+   * `channel.reactionFailures`. `emoji` is a pill's emoji as shown, or,
+   * from the picker and the bar, one RGI emoji in its canonical form
+   * (`reactionEmojiOf` gives it, so "❤" is sent as "❤️"); the main process
+   * checks only its shape, and the server refuses one its rule does not
+   * take, which shows as the failure. It does nothing for a channel no longer on screen or a message that
    * takes no reaction. A press that sends an add also counts toward the
    * bar's quick reactions (`quickReactions`).
    */

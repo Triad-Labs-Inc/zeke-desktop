@@ -6,10 +6,11 @@ import {
   type MessageSendAnswerEncoded,
   MessageText,
   type MessagesViewEncoded,
-  ReactionEmoji,
   SendReplyRequest,
+  ShownEmoji,
   WorkspaceId,
 } from "@zeke/shared";
+import { isReactionEmoji } from "@zeke/shared/reactionEmoji";
 import { goneDeleteBatch } from "@zeke/shared/unsentMessages";
 import { linkUrlMaxLength } from "@zeke/shared/messageLinks";
 import { Effect, Option, Schema } from "effect";
@@ -57,21 +58,25 @@ const decodeEdited = Schema.decodeUnknownOption(
 );
 /**
  * A press of a reaction on a message of the channel on screen; `Messages`
- * checks it may take one. The emoji is one RGI emoji in its canonical form
- * (`ReactionEmoji`, the server's own rule): the window sends that form, so
+ * checks it may take one. The emoji is checked for its shape only
+ * (`ShownEmoji`, the rule of what is read): a pill can show an emoji a
+ * newer server stored that this runtime's Unicode tables do not know, and
+ * pressing it must still send. The server applies the strict rule, and a
+ * refusal comes back as the press's failure. The window's picker and bar
+ * offer only strict emoji in their canonical form (`reactionEmojiOf`), so
  * "❤" and "❤️" are one reaction.
  */
 const decodeSetReaction = Schema.decodeUnknownOption(
   Schema.Struct({
     ...onChannel,
     messageId: MessageId,
-    emoji: ReactionEmoji,
+    emoji: ShownEmoji,
     on: Schema.Boolean,
   }),
 );
 /** A failed press of a reaction of the channel on screen, by message and emoji. */
 const decodeReaction = Schema.decodeUnknownOption(
-  Schema.Struct({ ...onChannel, messageId: MessageId, emoji: ReactionEmoji }),
+  Schema.Struct({ ...onChannel, messageId: MessageId, emoji: ShownEmoji }),
 );
 /** A one-shot target of the channel on screen the window acted on, by its number. */
 const decodeRevealHandled = Schema.decodeUnknownOption(
@@ -273,9 +278,13 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
           request.on,
         )
         .pipe(
-          // Only a press that sends an add counts toward the quick reactions.
+          // Only a press that sends an add counts toward the quick reactions,
+          // and only of an emoji this runtime knows: the quick list stays
+          // strict (`ComposerChoices`).
           Effect.flatMap((sentAdd) =>
-            sentAdd ? composerChoices.rememberReaction(request.emoji) : Effect.void,
+            sentAdd && isReactionEmoji(request.emoji)
+              ? composerChoices.rememberReaction(request.emoji)
+              : Effect.void,
           ),
         ),
     ),
