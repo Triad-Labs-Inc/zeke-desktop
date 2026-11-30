@@ -55,7 +55,7 @@ function RemoveButton({ name, onRemove }: { name: string; onRemove: () => Promis
   );
 }
 
-/** An upload's bar, 4 high, along the bottom of a tray item. */
+/** An upload's bar, 4 high, along the bottom edge of a tray item, in its rounded corners. */
 function UploadBar({ attachment }: { attachment: AttachmentEncoded }) {
   const percent = uploadPercent(attachment.uploadedBytes, attachment.size);
   return (
@@ -65,7 +65,7 @@ function UploadBar({ attachment }: { attachment: AttachmentEncoded }) {
       value={percent}
       max={100}
       getValueLabel={() => `${percent}%`}
-      className="absolute right-2 bottom-2 left-2 w-auto"
+      className="absolute inset-x-0 bottom-0 w-auto overflow-hidden rounded-b-lg"
     />
   );
 }

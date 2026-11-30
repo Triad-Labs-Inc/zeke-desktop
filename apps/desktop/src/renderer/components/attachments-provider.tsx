@@ -6,7 +6,7 @@ import type {
 import { draftKeyOf } from "@zeke/shared/draftKeys";
 import { detectFileKind, fileContentTypes } from "@zeke/shared/messageFileRules";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isFileDrag } from "../lib/fileWords.ts";
+import { followInsideDrags, isOutsideFileDrag } from "../lib/fileDrags.ts";
 import { previewOf } from "../lib/imagePreviews.ts";
 import {
   type AttachmentActions,
@@ -42,7 +42,8 @@ const getAttachments = () => window.zeke.getAttachments();
  *   counts `dragenter` and `dragleave`, so the drop areas do not flicker
  *   as the pointer crosses their children, and a drop anywhere outside a
  *   drop area does nothing (the browser would open the file in place of
- *   the app).
+ *   the app). A drag that starts inside the window (a picture on the
+ *   page) is never one of files (`fileDrags.ts`).
  *
  * Its children are created by the app shell, so a new view renders only
  * what reads the contexts.
@@ -106,7 +107,11 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
         );
         setImageUrls(new Map(current.urls));
       },
-      /** Follows a new view: forgets the bytes and pictures of attachments gone from every draft. */
+      /**
+       * Follows a new view: forgets the bytes, pictures and asks of
+       * attachments gone from every draft (sent, removed, or the draft
+       * dropped).
+       */
       follow: (next: AttachmentsViewEncoded | undefined) => {
         if (next === undefined) {
           return;
@@ -118,6 +123,13 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
         for (const id of current.images.keys()) {
           if (!shown.has(id)) {
             current.images.delete(id);
+          }
+        }
+        for (const asks of [current.asked, current.previewed]) {
+          for (const id of asks) {
+            if (!shown.has(id)) {
+              asks.delete(id);
+            }
           }
         }
         let drawn = false;
@@ -358,13 +370,13 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
       setDragging(false);
     };
     const enter = (event: DragEvent) => {
-      if (isFileDrag(event.dataTransfer?.types)) {
+      if (isOutsideFileDrag(event.dataTransfer?.types)) {
         depth += 1;
         setDragging(true);
       }
     };
     const leave = (event: DragEvent) => {
-      if (isFileDrag(event.dataTransfer?.types)) {
+      if (isOutsideFileDrag(event.dataTransfer?.types)) {
         depth = Math.max(0, depth - 1);
         if (depth === 0) {
           setDragging(false);
@@ -372,7 +384,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
       }
     };
     const over = (event: DragEvent) => {
-      if (!isFileDrag(event.dataTransfer?.types)) {
+      if (!isOutsideFileDrag(event.dataTransfer?.types)) {
         return;
       }
       // Taken over from the browser, which would open the file in place
@@ -385,7 +397,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
       }
     };
     const drop = (event: DragEvent) => {
-      if (isFileDrag(event.dataTransfer?.types)) {
+      if (isOutsideFileDrag(event.dataTransfer?.types)) {
         event.preventDefault();
       }
       stop();
@@ -395,6 +407,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
         stop();
       }
     };
+    const stopFollowingInsideDrags = followInsideDrags(document);
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragleave", leave);
     window.addEventListener("dragover", over);
@@ -403,6 +416,7 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
     window.addEventListener("keydown", escape);
     window.addEventListener("blur", stop);
     return () => {
+      stopFollowingInsideDrags();
       window.removeEventListener("dragenter", enter);
       window.removeEventListener("dragleave", leave);
       window.removeEventListener("dragover", over);

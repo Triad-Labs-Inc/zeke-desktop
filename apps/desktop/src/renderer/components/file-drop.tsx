@@ -3,7 +3,7 @@ import { maxFilesPerMessage } from "@zeke/shared/messageFileRules";
 import { maxFileSizeWords } from "@zeke/shared/fileSizes";
 import { UploadIcon } from "lucide-react";
 import type { DragEvent } from "react";
-import { isFileDrag } from "../lib/fileWords.ts";
+import { isOutsideFileDrag } from "../lib/fileDrags.ts";
 import { fileDropAttribute, useAttachmentActions, useFileDrag } from "../lib/useAttachments.ts";
 
 /** What the drop area says under its title: "Up to 10 files, 100 MB each". */
@@ -24,13 +24,13 @@ export function useFileDrop(draft: DraftPlace | null) {
   return {
     [fileDropAttribute]: "",
     onDragOver: (event: DragEvent<HTMLElement>) => {
-      if (isFileDrag(event.dataTransfer.types)) {
+      if (isOutsideFileDrag(event.dataTransfer.types)) {
         event.preventDefault();
         event.dataTransfer.dropEffect = "copy";
       }
     },
     onDrop: (event: DragEvent<HTMLElement>) => {
-      if (!isFileDrag(event.dataTransfer.types)) {
+      if (!isOutsideFileDrag(event.dataTransfer.types)) {
         return;
       }
       event.preventDefault();

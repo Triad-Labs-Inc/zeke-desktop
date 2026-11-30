@@ -308,6 +308,19 @@ describe("Dropping files", () => {
     expect(callsOf(zeke, "addDroppedFiles")).toEqual([]);
   });
 
+  it("takes no drag that started inside the window for one of files, until it ends", async () => {
+    show();
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    // A picture on the page dragged: Chromium lists "Files" for it too.
+    fireEvent.dragStart(list);
+    fireEvent.dragEnter(list, filesDrag([]));
+    expect(screen.queryByText("Drop to add to #general")).toBeNull();
+    expect(fireEvent.dragOver(list, filesDrag([]))).toBe(true);
+    fireEvent.dragEnd(list);
+    fireEvent.dragEnter(list, filesDrag([pdf()]));
+    expect(screen.getByText("Drop to add to #general")).toBeTruthy();
+  });
+
   it("has no drop area where the person cannot post", async () => {
     show({ channels: channelsWith({ ...general, isInChannel: false }) });
     await screen.findByRole("button", { name: "Join to post" });
