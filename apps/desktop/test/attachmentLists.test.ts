@@ -52,7 +52,7 @@ const place: DraftPlace = {
   parentMessageId: null,
 };
 
-const noneLeftOut = { folders: 0, empty: 0, unreadable: 0, badNames: 0, pastCap: 0 };
+const noneLeftOut = { folders: 0, empty: 0, unreadable: 0, pastCap: 0 };
 
 const newFile = (index: number, size = 100): NewAttachment => ({
   id: `attachment-${index}`,
@@ -147,29 +147,12 @@ describe("adding files", () => {
   });
 
   it.each([
-    [
-      0,
-      { folders: 1, empty: 0, unreadable: 0, badNames: 0, pastCap: 0 },
-      "Folders cannot be added.",
-    ],
-    [
-      0,
-      { folders: 0, empty: 1, unreadable: 0, badNames: 0, pastCap: 0 },
-      "Empty files cannot be added.",
-    ],
-    [
-      0,
-      { folders: 0, empty: 0, unreadable: 2, badNames: 0, pastCap: 0 },
-      "Zeke could not read 2 files.",
-    ],
-    [
-      0,
-      { folders: 0, empty: 0, unreadable: 0, badNames: 1, pastCap: 0 },
-      "1 file has a name Zeke can't use.",
-    ],
+    [0, { folders: 1, empty: 0, unreadable: 0, pastCap: 0 }, "Folders cannot be added."],
+    [0, { folders: 0, empty: 1, unreadable: 0, pastCap: 0 }, "Empty files cannot be added."],
+    [0, { folders: 0, empty: 0, unreadable: 2, pastCap: 0 }, "Zeke could not read 2 files."],
     [
       2,
-      { folders: 1, empty: 0, unreadable: 1, badNames: 0, pastCap: 0 },
+      { folders: 1, empty: 0, unreadable: 1, pastCap: 0 },
       "A message holds up to 10 files. 2 were not added. Folders cannot be added. Zeke could not read 1 file.",
     ],
     [0, noneLeftOut, null],

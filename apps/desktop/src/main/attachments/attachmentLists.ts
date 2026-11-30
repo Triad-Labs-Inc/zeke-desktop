@@ -246,7 +246,6 @@ export interface LeftOut {
   readonly folders: number;
   readonly empty: number;
   readonly unreadable: number;
-  readonly badNames: number;
   readonly pastCap: number;
 }
 
@@ -255,8 +254,9 @@ const filesCount = (count: number) => (count === 1 ? "1 file" : `${count} files`
 
 /**
  * The sentence for what an add left out, or `null` when it left out
- * nothing: the files past the cap, folders, empty files, files it could not read, and
- * files whose name cannot be a file's name on the server.
+ * nothing: the files past the cap, folders, empty files and files it could
+ * not read. A name is never a reason: every one is cleaned, or replaced
+ * (`usableFileName` in `attachmentSources.ts`).
  */
 export const addNotice = (tooMany: number, leftOut: LeftOut): string | null => {
   const sentences: Array<string> = [];
@@ -273,13 +273,6 @@ export const addNotice = (tooMany: number, leftOut: LeftOut): string | null => {
   }
   if (leftOut.unreadable > 0) {
     sentences.push(`Zeke could not read ${filesCount(leftOut.unreadable)}.`);
-  }
-  if (leftOut.badNames > 0) {
-    sentences.push(
-      leftOut.badNames === 1
-        ? "1 file has a name Zeke can't use."
-        : `${leftOut.badNames} files have names Zeke can't use.`,
-    );
   }
   return sentences.length === 0 ? null : sentences.join(" ");
 };

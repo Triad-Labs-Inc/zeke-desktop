@@ -1,4 +1,5 @@
 import {
+  cleanFileName,
   detectFileKind,
   fileKindSniffLength,
   fileNameProblem,
@@ -38,7 +39,6 @@ export type CheckedPath =
   | { readonly kind: "folder" }
   | { readonly kind: "empty" }
   | { readonly kind: "unreadable" }
-  | { readonly kind: "bad-name" }
   /** Past the cap of `maxFilesPerMessage`, handed over unread: only counted. */
   | { readonly kind: "past-cap" };
 
@@ -83,8 +83,8 @@ const firstBytesOf = async (realPath: string) => {
 /**
  * Checks `rawPath` for an attachment: an absolute path to a regular file
  * this user can open to read, links followed. Its name is the last part of
- * the path the person chose (a link's own name), as the computer showed
- * it. Never fails: what it cannot use it says.
+ * the path the person chose (a link's own name), cleaned
+ * ({@link usableFileName}). Never fails: what it cannot use it says.
  */
 export const checkPath = (rawPath: string): Effect.Effect<CheckedPath> =>
   Effect.promise(async (): Promise<CheckedPath> => {
@@ -103,14 +103,10 @@ export const checkPath = (rawPath: string): Effect.Effect<CheckedPath> =>
       if (found.size === 0) {
         return { kind: "empty" };
       }
-      const name = path.basename(rawPath);
-      if (fileNameProblem(name) !== undefined) {
-        return { kind: "bad-name" };
-      }
       const fileKind = detectFileKind(await firstBytesOf(realPath));
       return {
         kind: "file",
-        name,
+        name: usableFileName(path.basename(rawPath), fileKind),
         size: found.size,
         fileKind,
         source:
@@ -124,11 +120,23 @@ export const checkPath = (rawPath: string): Effect.Effect<CheckedPath> =>
   });
 
 /**
- * The name bytes handed over with no usable name of their own get (an
- * empty one, or one the server would refuse): named for their kind.
+ * The name a file with no usable name of its own gets (nothing left once
+ * cleaned, or only dots): named for its kind.
  */
 export const fallbackFileName = (kind: FileKind | null) =>
   kind === null ? "Pasted file" : `Pasted image.${kind === "jpeg" ? "jpg" : kind}`;
+
+/**
+ * `name`, as the computer or the clipboard gave it, made into the name the
+ * upload starts with: `cleanFileName` first (the base name, no direction
+ * or zero-width characters, one plain space for each run of whitespace,
+ * cut to the longest name keeping its extension), which leaves only an
+ * empty name for the server to refuse; that one gets {@link fallbackFileName}.
+ */
+export const usableFileName = (name: string, kind: FileKind | null) => {
+  const cleaned = cleanFileName(name);
+  return fileNameProblem(cleaned) === undefined ? cleaned : fallbackFileName(kind);
+};
 
 /**
  * Bytes pasted from the clipboard (`size` of them, with `bytes` only when
@@ -145,10 +153,9 @@ export const checkPasted = (name: string, size: number, bytes: Uint8Array | null
   }
   const fileKind =
     bytes === null || tooLarge ? null : detectFileKind(bytes.subarray(0, fileKindSniffLength));
-  const usable = name.trim().length > 0 && fileNameProblem(name) === undefined;
   return {
     kind: "file",
-    name: usable ? name : fallbackFileName(fileKind),
+    name: usableFileName(name, fileKind),
     size,
     fileKind,
     source: tooLarge || bytes === null ? null : { kind: "bytes", bytes },

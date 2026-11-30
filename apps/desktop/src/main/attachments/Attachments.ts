@@ -890,7 +890,6 @@ const makeAttachments = Effect.gen(function* () {
         folders: 0,
         empty: 0,
         unreadable: 0,
-        badNames: 0,
         pastCap: 0,
       } satisfies LeftOut;
       for (const file of checked) {
@@ -912,9 +911,6 @@ const makeAttachments = Effect.gen(function* () {
             break;
           case "unreadable":
             leftOut.unreadable += 1;
-            break;
-          case "bad-name":
-            leftOut.badNames += 1;
             break;
           case "past-cap":
             leftOut.pastCap += 1;

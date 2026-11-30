@@ -4,7 +4,14 @@ import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
-import { checkPath, readPiece, readWhole } from "../src/main/attachments/attachmentSources.ts";
+import { fileNameProblem } from "@zeke/shared/messageFileRules";
+import {
+  checkPasted,
+  checkPath,
+  readPiece,
+  readWhole,
+  usableFileName,
+} from "../src/main/attachments/attachmentSources.ts";
 import {
   makeFileFolder,
   patternBytes,
@@ -53,4 +60,37 @@ describe("attachmentSources", () => {
       assert.isUndefined(yield* readWhole(source, 1000));
     }),
   );
+
+  it.each([
+    ["  holiday\u00a0\u00a0photo .png ", "png", "holiday photo .png"],
+    ["photo\u202egnp.exe", null, "photognp.exe"],
+    ["line\nbreak.txt", null, "line break.txt"],
+    ["zero\u200bwidth.txt", null, "zerowidth.txt"],
+    ["...", null, "Pasted file"],
+    [" \u200b ", "jpeg", "Pasted image.jpg"],
+    [`${"a".repeat(300)}.pdf`, null, `${"a".repeat(251)}.pdf`],
+  ] as const)("names %j as %j would start its upload", (name, kind, expected) => {
+    const usable = usableFileName(name, kind);
+    assert.strictEqual(usable, expected);
+    assert.isUndefined(fileNameProblem(usable));
+  });
+
+  it.effect("cleans the name of a file on the disk, never refusing it for its name", () =>
+    Effect.gen(function* () {
+      const folder = makeFileFolder();
+      const filePath = writeTestFile(folder, "two  spaces\u200f.txt", patternBytes(10));
+      const checked = yield* checkPath(filePath);
+      assert.strictEqual(checked.kind === "file" ? checked.name : checked.kind, "two spaces.txt");
+    }),
+  );
+
+  it("cleans a pasted name, and names one with nothing left for its kind", () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const named = (name: string) => {
+      const checked = checkPasted(name, png.length, png);
+      return checked.kind === "file" ? checked.name : checked.kind;
+    };
+    assert.strictEqual(named(" shot\t1.png"), "shot 1.png");
+    assert.strictEqual(named(".."), "Pasted image.png");
+  });
 });
