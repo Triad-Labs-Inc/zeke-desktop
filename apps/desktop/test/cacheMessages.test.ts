@@ -648,7 +648,7 @@ describe("edits in the cache", () => {
     reopened.close();
   });
 
-  it("empty the excerpt a file of layout 8 kept on plain replies", () => {
+  it("drop every run of a file of layout 8, whose plain replies kept their excerpt", () => {
     const { filePath, database } = openFile();
     const parent = written(1);
     database.saveMessages(engine, generalId, pageAt([parent], 1, 0));
@@ -664,20 +664,28 @@ describe("edits in the cache", () => {
       UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
       PRAGMA user_version = 8;
     `);
+    const [before] = raw
+      .prepare("SELECT run_id FROM channels WHERE channel_id = ?")
+      .all(generalId)
+      .map((row) => row["run_id"]);
     raw.close();
     const reopened = openCacheDatabase(filePath);
+    // Nothing is read from the old run: the next load fills the channel.
+    assert.isUndefined(reopened.newestMessages(engine, generalId, 50));
     reopened.close();
     const check = new DatabaseSync(filePath);
-    const excerpts = check
-      .prepare(
-        "SELECT sequence, parent_excerpt FROM messages WHERE parent_message_id IS NOT NULL ORDER BY sequence",
-      )
+    const dropped = check
+      .prepare("SELECT run_id FROM dropped_runs")
       .all()
-      .map((row) => [row["sequence"], row["parent_excerpt"]]);
+      .map((row) => row["run_id"]);
+    const [after] = check
+      .prepare("SELECT run_id FROM channels WHERE channel_id = ?")
+      .all(generalId)
+      .map((row) => row["run_id"]);
     check.close();
-    assert.deepStrictEqual(excerpts, [
-      [2, ""],
-      [3, "Message 1"],
-    ]);
+    // The old run waits for the chunked deletion (`Cache.ts`); no
+    // statement walked its replies.
+    assert.deepStrictEqual(dropped, [before]);
+    assert.notStrictEqual(after, before);
   });
 });

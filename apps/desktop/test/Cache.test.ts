@@ -902,7 +902,7 @@ describe("what a clean-up leaves on the disk", () => {
 });
 
 describe("what layout 9 leaves on the disk", () => {
-  it.live("leaves no excerpt a plain reply kept in any file, after a read opened the file", () =>
+  it.live("leaves no excerpt a plain reply kept in any file, once its dropped run is deleted", () =>
     Effect.gen(function* () {
       const folder = makeCacheFolder();
       const kept = "zq-kept-plain-excerpt-55120";
@@ -924,7 +924,9 @@ describe("what layout 9 leaves on the disk", () => {
       assert.isTrue(markerOnDisk(folder, kept));
       yield* withCache(folder, (cache) =>
         Effect.gen(function* () {
-          yield* cache.newestMessages(keyOf(generalId), 50);
+          // Step 9 dropped the run: nothing to read, and the chunked
+          // deletion takes the rows, then the log is truncated.
+          assert.isUndefined(yield* cache.newestMessages(keyOf(generalId), 50));
           yield* waitUntil(
             () => !markerOnDisk(folder, kept),
             "The emptied excerpt stayed on the disk.",

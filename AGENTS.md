@@ -1623,10 +1623,14 @@ Each file's header has the details; the traps:
   repliers, and a summary moves forward only with a newer reply.
   Layout 8 adds edits: a message's `edited_at` and `change` (0 for
   never), the channel's `changes_known`, and `messages_also_sent_idx` for
-  the excerpts of a parent's replies shown in the main list. It keeps
-  every run: old rows say change 0 and old runs know change 0, so the
-  first catch-up of changes reads them all, or the newest page replaces a
-  run too far behind. Layout 9 empties the excerpt plain replies kept.
+  the excerpts of a parent's replies shown in the main list (building it
+  reads every message once, as layout 5's indexes did). Layout 9 drops
+  every run again, so no plain reply keeps the excerpt layout 8 stored
+  (emptying them in place would walk every reply in one statement). So a
+  file of layout 7 gets layout 8's columns and index, then loses its
+  runs: the first open after the update loads each channel from the
+  server, the old rows go a chunk at a time in the background, and the
+  send queue stays as it was.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the
@@ -2339,9 +2343,13 @@ while it shows), the row's background, the bar, the menu's shadow and
 the edit box on the band in both themes, Copy text reaching the system
 clipboard, the box scrolling into view in a long list, the focus coming
 back after Save, E with a real keyboard, the flow against
-`pnpm alchemy dev` between two computers, and the one-time step of a
-large cache file to layout 8 (it builds `messages_also_sent_idx` over
-every message).
+`pnpm alchemy dev` between two computers, and the one-time steps of a
+large cache file to layouts 8 and 9: layout 8 builds
+`messages_also_sent_idx` over every message (143 ms on the cache
+benchmark's file of two million messages with its pages in memory,
+where layout 5's `messages_main_list_idx` took 1.6 s), layout 9 drops every run, whose rows are then deleted in the
+background, and the first open after them loads each channel from the
+server.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

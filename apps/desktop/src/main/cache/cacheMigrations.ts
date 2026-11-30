@@ -226,19 +226,21 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     // on a channel's row, is how far the channel's changes are known for
     // its run's rows (see `messageRuns.ts`).
     //
-    // Runs are kept. A row of layout 7 says nothing of edits: the app of
-    // that layout never read one, and the server numbered none before. So
-    // each row's `change` is 0 and each run's `changes_known` 0, and the
-    // first catch-up of changes after the update reads every change of the
-    // channel from the start; a channel with more than
-    // `maxChangeCatchUpDistance` of them (`changeCatchUp.ts`) loads its
-    // newest page in place of the run instead.
+    // This step keeps the runs: a row of layout 7 says nothing of edits
+    // (the app of that layout never read one, and the server numbered none
+    // before), so each row's `change` is 0 and each run's `changes_known`
+    // 0, which a catch-up of changes would read from the start. Step 9,
+    // which always runs after it, then drops every run, so a file of
+    // layout 7 opens with no cached messages and loads each channel from
+    // the server.
     //
     // `messages_also_sent_idx` finds the replies of a parent that show in
     // the main list too, the only ones whose excerpt of the parent's text
     // is drawn (and, from layout 9, kept), to give them the parent's new
     // text after an edit (`replyExcerpts` in `cacheMessages.ts`) without
-    // walking a long thread's plain replies. The send queue is not touched.
+    // walking a long thread's plain replies. Building it reads every row
+    // of the file once, as step 5's indexes did. The send queue is not
+    // touched.
     database.exec(`
       ALTER TABLE messages ADD COLUMN edited_at TEXT;
       ALTER TABLE messages ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
@@ -250,15 +252,20 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
   (database) => {
     // A plain reply keeps no excerpt of its parent's text: it is drawn
     // nowhere, and an edit of the parent must leave its earlier text in no
-    // cached server row (see the top of `cacheMessages.ts`). Rows of layout 8 kept the
-    // excerpt each plain reply was read with: emptied here, once. Runs are
-    // kept, and the send queue is not touched (a queued reply keeps the
-    // excerpt the person saw while writing it, until it is sent or
-    // deleted).
+    // cached server row (see the top of `cacheMessages.ts`). Rows of
+    // layout 8 kept the excerpt each plain reply was read with. Emptying
+    // them in place walks every reply of the file in one statement, on the
+    // main process, at the first open (about 1.5 seconds on a file of a
+    // million messages), so every run is dropped as steps 6 and 7 did:
+    // `Cache.ts` deletes the rows a chunk at a time after start-up, and
+    // truncates the log once that ends, and the next load fills each
+    // channel again from the server, with no excerpt on a plain reply. The
+    // send queue is not touched (a queued reply keeps the excerpt the
+    // person saw while writing it, until it is sent or deleted).
     database.exec(`
-      UPDATE messages SET parent_excerpt = '', parent_excerpt_cut = 0
-        WHERE parent_message_id IS NOT NULL AND also_in_channel = 0
-          AND (parent_excerpt <> '' OR parent_excerpt_cut <> 0);
+      INSERT OR IGNORE INTO dropped_runs (run_id) SELECT run_id FROM channels;
+      UPDATE channels SET run_id = lower(hex(randomblob(16))), run_first = NULL, run_last = NULL,
+        changes_known = 0;
     `);
   },
 ];

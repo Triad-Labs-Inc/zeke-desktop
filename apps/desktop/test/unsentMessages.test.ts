@@ -868,7 +868,7 @@ describe("the queue and the account's files", () => {
   );
 
   it.effect(
-    "brings a file of layout 7 up to date: runs kept, each row and run knowing no change yet, queue kept",
+    "brings a file of layout 7 up to date: edits' columns added, then runs dropped by step 9, a queued reply's excerpt kept",
     () =>
       Effect.gen(function* () {
         const folder = makeCacheFolder();
@@ -882,7 +882,15 @@ describe("the queue and the account's files", () => {
                 [1, 2, 3].map((sequence) => savedCopy(unsent(10 + sequence), sequence, "someone")),
               ),
             );
-            yield* cache.queueUnsent(unsent(1));
+            yield* cache.queueUnsent({
+              ...unsent(1),
+              reply: {
+                parentMessageId: savedCopy(unsent(11), 1, "someone").id,
+                parentExcerpt: "Unsent 11",
+                parentExcerptCut: false,
+                alsoInChannel: false,
+              },
+            });
           }),
         );
         const filePath = path.join(folder, cacheFileName(ada));
@@ -895,23 +903,26 @@ describe("the queue and the account's files", () => {
             ] as const;
           }),
         );
-        // The run is kept, known through change 0: the first catch-up of
-        // changes reads them all.
+        // Step 9 dropped the run (emptying plain replies' excerpts in place
+        // would walk every reply): the next load brings the messages back
+        // from the server.
+        assert.isUndefined(newest);
+        // The queue is not touched, a queued reply's excerpt included.
         assert.deepStrictEqual(
-          newest?.messages.map((message) => [message.sequence, message.change ?? null]),
-          [
-            [1, null],
-            [2, null],
-            [3, null],
-          ],
-        );
-        assert.strictEqual(newest?.latestChange, 0);
-        assert.deepStrictEqual(
-          queue.map((entry) => entry.text),
-          ["Unsent 1"],
+          queue.map((entry) => [entry.text, entry.reply?.parentExcerpt]),
+          [["Unsent 1", "Unsent 11"]],
         );
         const database = new DatabaseSync(filePath);
         const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
+        // Step 8's columns are there; the channel's new run knows no change.
+        assert.deepStrictEqual(
+          database
+            .prepare("SELECT run_first, run_last, changes_known FROM channels WHERE channel_id = ?")
+            .all(generalId)
+            .map((row) => ({ ...row })),
+          [{ run_first: null, run_last: null, changes_known: 0 }],
+        );
+        database.prepare("SELECT edited_at, change FROM messages LIMIT 1").all();
         database.close();
         assert.strictEqual(version, cacheLayoutVersion);
       }),
