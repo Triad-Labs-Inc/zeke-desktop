@@ -45,6 +45,10 @@ import {
   withWorkspaceList,
 } from "./unsentMessages.ts";
 
+/** `texts` (by id) as the parents' list `updateQueuedExcerpts` takes. */
+const asParents = (texts: ReadonlyMap<string, string>) =>
+  [...texts].map(([id, text]) => ({ id, text }));
+
 /** The texts of `messages` of channel `key`, by id, as read. */
 const textsAsRead = (key: ChannelKey, messages: ReadonlyArray<Message>) =>
   new Map(
@@ -1054,7 +1058,8 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
 
     /**
      * The messages of `messages` in channel `key` that a reply in the
-     * account's queue (as memory holds it) answers.
+     * account's queue (as memory holds it) answers: those whose excerpt a
+     * read may give back.
      */
     const queuedParentsIn = (key: ChannelKey, messages: ReadonlyArray<Message>) => {
       const parentIds = new Set(
@@ -1211,12 +1216,32 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           // replaced all the same.
           if (replaced || stretch.fresh === true) {
             yield* resetQueuedExcerpts(key, held ?? textsAsRead(key, stretch.messages));
+            return;
+          }
+          // A parent the stretch carries gives its queued replies its
+          // excerpt back (one a reset blanked only for being older than the
+          // page that replaced the run).
+          if (held !== undefined) {
+            yield* updateQueuedExcerpts(key, asParents(held));
           }
         }),
       saveThreadPage: (key, page) =>
-        writeSaved(key, [page.parent, ...page.replies], (database) => {
-          database.saveThreadPage(key.workspaceId, key.channelId, page);
-          return false;
+        Effect.gen(function* () {
+          let held: ReadonlyMap<string, string> | undefined;
+          yield* writeSaved(key, [page.parent, ...page.replies], (database) => {
+            database.saveThreadPage(key.workspaceId, key.channelId, page);
+            held = database.heldTexts(
+              key.workspaceId,
+              key.channelId,
+              queuedParentsIn(key, [page.parent]),
+            );
+            return false;
+          });
+          // The thread's parent gives its queued replies its excerpt back,
+          // as the run now holds it (never a stale read's text).
+          if (held !== undefined) {
+            yield* updateQueuedExcerpts(key, asParents(held));
+          }
         }),
       saveSummaries: (key, messages) =>
         write(key.accountId, false, (database) => {
@@ -1598,13 +1623,18 @@ export class Cache extends Context.Service<
      * same `clientMessageId`, written by the account) leaves the queue, so
      * one whose send's answer was lost leaves it at the next load. A send's
      * answer is saved here too (`sentStretch`), and leaves the queue the same way.
+     * The queued replies of the channel take their parents' excerpts as
+     * the run then holds them: every one when the run was replaced (none
+     * for a parent the stretch does not carry, since a delete in the part
+     * dropped is never read), else those whose parent the stretch carries.
      */
     saveMessages(key: ChannelKey, stretch: MessageStretch): Effect.Effect<void>;
     /**
      * Adds a page of a thread the server answered to the saved run, its
      * parent with it, by the rule of `messageRuns.ts`
      * (`knowledgeAfterThreadPage`); like `saveMessages`, the person's
-     * replies it shows saved leave the queue in the same write.
+     * replies it shows saved leave the queue in the same write; the queued
+     * replies to its parent take its excerpt as the run then holds it.
      */
     saveThreadPage(key: ChannelKey, page: ThreadStretch): Effect.Effect<void>;
     /**

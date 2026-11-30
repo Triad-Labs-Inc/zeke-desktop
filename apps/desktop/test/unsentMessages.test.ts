@@ -1050,6 +1050,90 @@ describe("the queue and the account's files", () => {
   );
 
   it.effect(
+    "gives a queued reply its parent's excerpt back once a thread page or a page carries the parent, as the run holds it",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const filePath = path.join(folder, cacheFileName(ada));
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        const [one, two, ten] = [1, 2, 10].map((sequence): Message => ({
+          ...savedCopy(unsent(sequence), sequence, grace),
+          text: `zq-parent ${sequence}`,
+        }));
+        if (one === undefined || two === undefined || ten === undefined) {
+          throw new Error("No parents");
+        }
+        const excerptsOnDisk = () => {
+          const database = new DatabaseSync(filePath);
+          try {
+            return database
+              .prepare("SELECT parent_excerpt FROM unsent_messages ORDER BY position")
+              .all()
+              .map((row) => row["parent_excerpt"]);
+          } finally {
+            database.close();
+          }
+        };
+        const result = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(key, stretchOf([one, two]));
+            yield* cache.queueUnsent(queuedReplyTo(3, one));
+            yield* cache.queueUnsent(queuedReplyTo(4, two));
+            const queue = () => cache.unsentMessages(ada).pipe(Effect.map(excerptsOf));
+            // A fresh newest page holding neither parent: both forgotten.
+            yield* cache.saveMessages(key, { ...stretchOf([ten]), kind: "page", fresh: true });
+            const afterFresh = yield* queue();
+            // The first parent's thread opened: its page carries the parent.
+            yield* cache.saveThreadPage(key, { parent: one, replies: [], claim: undefined });
+            const afterThread = yield* queue();
+            const diskAfterThread = excerptsOnDisk();
+            // Scrolling up: a page before the run carries the second parent.
+            yield* cache.saveMessages(key, {
+              ...stretchOf([two]),
+              kind: "page",
+              span: { first: 2, last: 9 },
+            });
+            const afterBefore = yield* queue();
+            const diskAfterBefore = excerptsOnDisk();
+            // The first parent deleted, then a thread page read before the
+            // delete: the run keeps the tombstone, and so does the reply.
+            yield* cache.saveChanges(
+              key,
+              [
+                {
+                  ...one,
+                  text: "",
+                  author: null,
+                  change: 3,
+                  deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 30)),
+                },
+              ],
+              undefined,
+            );
+            yield* cache.saveThreadPage(key, { parent: one, replies: [], claim: undefined });
+            return {
+              afterFresh,
+              afterThread,
+              diskAfterThread,
+              afterBefore,
+              diskAfterBefore,
+              afterStale: yield* queue(),
+              diskAfterStale: excerptsOnDisk(),
+            };
+          }),
+        );
+        assert.deepStrictEqual(result.afterFresh, ["", ""]);
+        assert.deepStrictEqual(result.afterThread, [one.text, ""]);
+        assert.deepStrictEqual(result.diskAfterThread, [one.text, ""]);
+        assert.deepStrictEqual(result.afterBefore, [one.text, two.text]);
+        assert.deepStrictEqual(result.diskAfterBefore, [one.text, two.text]);
+        assert.deepStrictEqual(result.afterStale, ["", two.text]);
+        assert.deepStrictEqual(result.diskAfterStale, ["", two.text]);
+      }),
+  );
+
+  it.effect(
     "leaves no earlier text of an edited parent in any queue file once its replies take the new excerpt",
     () =>
       Effect.gen(function* () {
