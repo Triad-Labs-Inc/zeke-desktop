@@ -207,7 +207,7 @@ A pnpm workspace run by Turborepo.
   and `message-delete.tsx`, deleting one (the confirmation and the failed
   line; its words in `lib/messageDeletes.ts`), and `message-reactions.tsx`,
   reactions (the pills, the bar's quick reactions, the list's one emoji
-  picker and the failed line; its rules in `lib/messageReactions.ts`; see
+  picker and one tooltip, and the failed line; its rules in `lib/messageReactions.ts`; see
   "Reactions in the window" below); `lib/rowsBlocked.ts` says why Edit,
   Delete and reacting are off in a list;
   `lib/useListScroll.ts` is how both scroll, and `lib/threads.ts` the
@@ -855,11 +855,15 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   its shape (`ShownEmoji`, no caps on the counts), so an emoji newer than
   an installed app's runtime never breaks its pages. A press of a pill
   is read too: the main process checks its shape only and leaves the
-  rule to the route, so a pill of such an emoji still works. One reaction costs one
-  write under the channel lock, then one `changedAfter` read per app with
-  the channel on screen, coalesced to one load at a time per app (apps
-  holding it cached off screen follow in their background pass); nothing
-  limits how fast one member toggles (`tellReactionChanged`).
+  rule to the route, so a pill of such an emoji still works. Under the
+  channel lock a reaction runs `lockChannel`, one read of the facts and
+  one write; the message is read back after the commit. Its notice says
+  `reactionOnly`, so an app on screen reads it 1 to 2 seconds later, one
+  read per window for a burst; what one reaction and a burst cost is the
+  comment of `tellReactionChanged`. The room limits each member to
+  `reactionToggleLimit` requests per `reactionToggleWindowSeconds` in a
+  workspace, asked before the write (`Rooms.admitReaction`, in memory,
+  failing open): past it, 429 `ReactingTooFast`.
 - Removing a `messages` row runs the parent foreign key's cascade, one
   query per row, which scans the whole channel when Postgres' statistics
   are older than the channel: an operation that removes many rows must
@@ -1029,9 +1033,11 @@ touching either side.
   message's sequence (`deletedSequence`), so only apps whose read
   position is before it ask for fresh counts; the author of a message an
   owner or admin deleted hears nothing more than anyone. A reaction
-  that changed something tells the bare notice (no mention, no
-  `countsChanged`, no `deletedSequence`, never an emoji or an id); one
-  that changed nothing tells nothing.
+  that changed something tells the bare notice with `reactionOnly` (no
+  mention, no `countsChanged`, no `deletedSequence`, never an emoji or an
+  id); one that changed nothing tells nothing. The room also counts each
+  member's reaction requests for the Worker (`admitReaction`,
+  `live/reactionLimits.ts`), in memory, as its rate limits are.
 - The room answers who is online (`onlineUsers`, `onlineUserIds` in
   `roomRouting.ts`) for a message's `<!here>`: the people with a live
   connection whose presence is `online`. It changes nothing in the room.
@@ -1465,9 +1471,9 @@ explained in the file named:
   costs nothing. A failure leaves `reactionFailures` (Try again,
   dismiss); a message gone leaves none. A failure with a newer press
   waiting still sends that press: the failed request may have reached
-  the server. The IPC counts a press toward the quick reactions only when
-  it sends an add (`messagesIpc.ts`); they are per computer, not per
-  account (`composer.json`).
+  the server. The IPC counts a press toward the quick reactions only once
+  the server took its add (`messagesIpc.ts`); they are per computer, not
+  per account (`composer.json`).
 - In the window, each list (the main list, the thread panel) has one
   edit box at a time (`useMessageEditing`), window state that a channel
   change forgets, with drafts of its own, never the message box's
@@ -1512,8 +1518,11 @@ explained in the file named:
   while the latest change heard (`latestChanges`: notices, every page's
   and the catch-up's `latestChange`) is past it, one load at a time,
   never while an edit, delete or reaction of the person's is out there (its answer
-  moves the number instead, so its own notice costs nothing), and loads
-  a fresh newest page instead past `maxChangeCatchUpDistance`. A saved
+  moves the number instead, so its own notice costs nothing; a
+  `reactionOnly` notice reads after `reactionReadDelayMillis`), page after
+  page, and loads a fresh newest page instead once `maxChangeCatchUpPages`
+  pages in a row said more follow: pages, never change numbers, which
+  count every reaction toggled. A saved
   channel not on screen is caught up into the cache alone, so a delete's
   text leaves the file there too: a random `cachedPassDelayMillis` after
   its `MessagesChanged` (every app hears it at once; notices meanwhile
@@ -1526,8 +1535,7 @@ explained in the file named:
   moved none waits for the next notice or live check, or skipped writes
   would ask the same for ever), the workspace's pass coalesced (a
   failure of the channel's own moves on to the next, `endsCachedPass`);
-  past `maxChangeCatchUpDistance` its cached run is dropped with no
-  request. A thread whose load answers `MessageNotFound` for a parent
+  after `maxChangeCatchUpPages` such pages its cached run is dropped. A thread whose load answers `MessageNotFound` for a parent
   the app held turns `deleted`, as its deleted copy would make it. A
   page can end between a deleted reply and its parent's restamp, so
   each catch-up hands the cache the sequences it read deleted on
@@ -2173,25 +2181,32 @@ The main process owns every press and shows it at once in the view
 state, and calls `setReaction` with the canonical emoji. The traps:
 
 - Rows stay memoised plain values (`reactionsKeyOf`,
-  `reactionFailuresByMessage`); what changes with the connection or the
-  composer choices is read only by the pills and the one bar, so neither
-  renders a row (`test/messageListMemo.test.tsx`): the quick reactions,
-  and why reacting is off, which travels with why Edit and Delete are in
-  the list's one `RowsBlockedContext` (`lib/rowsBlocked.ts`).
-- One emoji picker per list (`ListReactionPicker`, a popover controller
-  whose triggers are every Add reaction of the list, each with its
-  message as `payload`), never one per row. Opened from a bar, it keeps
-  that row's bar through the store's `menuOpenChanged`, as the More menu
-  does.
+  `reactionFailuresByMessage`), and a row of pills is plain buttons
+  (`PlainToggle`), with no tooltip, picker trigger or connection state of
+  its own: a channel can show hundreds. What changes with the connection
+  or the composer choices renders no row and no pill
+  (`test/messageListMemo.test.tsx`): the one bar reads the quick reactions
+  and the list's `RowsBlockedContext`; the pills are dimmed by the list's
+  `data-reacting-blocked`, and a press reads the reason when it happens.
+- One emoji picker and one tooltip per list (`ListReactionPicker`,
+  `ListReactionTooltip`), opened against the Add reaction or pill in use;
+  the tooltip reads the list's current messages, so it follows a reaction
+  arriving while open. Opened from a bar, the picker keeps that row's bar
+  through the store's `menuOpenChanged`, as the More menu does.
+- The bar takes its quick three when it mounts and keeps them until it
+  goes: a press reorders them, and a button moving under the pointer
+  would add another emoji. Pills and quick reactions are named by the
+  emoji's name (`lib/emojiNames.ts`, loaded by the first list with pills
+  or the bar; the emoji itself until then).
 - Whoever may post reacts (`canPost`, the fact behind "Join to post"):
   someone else sees the pills unpressable and no reaction in the bar.
   Off with Edit's reason (`editBlockedReason`), and a new emoji on a
-  message with `maxReactionsPerMessage` is off too; a disabled control
-  stays focusable and its tooltip (or, for the pills, the toolbar's
-  description) says why.
-- The pills are a toolbar (one tab stop, arrows between them) after the
-  text and before the thread line, drawn only for a message with at
-  least one reaction: the bar adds the first. Their height counts in the
+  message with `maxReactionsPerMessage` is off too (a pick in the open
+  picker says so there); a disabled control stays focusable and its
+  tooltip says why.
+- The pills are one tab stop with arrows between them (their own keys,
+  not UI SDK's toolbar) after the text and before the thread line, drawn
+  only for a message with at least one reaction: the bar adds the first. Their height counts in the
   row's estimate (`reactionsHeight`), and their focus outline is drawn
   inside, since the row clips what it draws outside (`content-visibility`).
   Pills appearing or going change a row's height, never the rows:
@@ -2199,7 +2214,8 @@ state, and calls `setReaction` with the canonical emoji. The traps:
   thread's line.
 - A pill keyed by its emoji unmounts with the focus when the person's
   press removes it: `useFocusAfterPillGone` hands the focus on (the next
-  pill, the previous, Add reaction, the bar's Add reaction).
+  pill, the previous, Add reaction, the bar's Add reaction, also when the
+  picker took back the last reaction).
 - A failed press's line is the edit's (`FailedChangeLine`), one per
   emoji, announced only when it appears on a row already drawn
   (`useAnnouncedLines`, `useAnnouncedLine` per key).
@@ -2596,9 +2612,13 @@ three following use, and a reaction changing nothing of the page
 outside its row. Not seen there yet: any failure line, reacting
 offline, a reaction from a second computer (also while a dialog or an
 edit box is open), the `v`
-flag's `\p{RGI_Emoji}` on the deployed Workers runtime (proven under
-Node 24 and Chromium only), and the one-time step of a large cache file
-to layout 11 (one `ALTER TABLE`).
+flag's `\p{RGI_Emoji}` on the deployed Workers runtime (seen on the
+local `workerd` under `alchemy dev`, Node 24 and Electron only), and the
+one-time step of a large cache file to layout 11 (one `ALTER TABLE`).
+Layout 11 keeps every run because no released server had reactions: it
+assumes editing, deleting and reactions ship in one release. The one tooltip and plain pills, the
+room's toggle limit, the delayed read of a reaction's notice and the
+emoji's names have run only in tests.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
