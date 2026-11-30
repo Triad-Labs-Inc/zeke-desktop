@@ -259,7 +259,7 @@ interface Asked {
  * text, drawn by `MessageText` as text only, links included; a long one
  * scrolls inside the panel (at most 7 lines high), so the person can read
  * all of what they delete. A message deleted elsewhere, or no longer
- * theirs to delete, while it is open closes it. The focus starts on
+ * theirs to delete, while it is open closes it for good. The focus starts on
  * Cancel, the safe choice; Escape or Cancel close it and the focus goes
  * back ({@link DeleteRequest.returnFocus}). Delete hands the delete to the
  * main process and the dialog closes when that call answers, which is at
@@ -310,8 +310,16 @@ export function DeleteMessageDialog({
     asked === null ? undefined : shownOf(asked.request.messageId, rows, edits, moderates);
   const shown = live ?? asked?.atOpen ?? null;
   // Deleted elsewhere (or no longer the person's to delete) while open:
-  // nothing is left to confirm, so it closes.
-  const shownOpen = open && (live !== undefined || confirming);
+  // nothing is left to confirm, so it closes, in this very render.
+  const lost = open && live === undefined && !confirming;
+  const shownOpen = open && !lost;
+  // And closes for good, set during this render (React's way to adjust
+  // state from what it renders): left open underneath, it would come back
+  // by itself if the message became the person's to delete again (a role
+  // given back, a row loaded again).
+  if (lost) {
+    setOpen(false);
+  }
 
   useImperativeHandle(
     ref,

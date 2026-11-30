@@ -697,6 +697,32 @@ describe("Changes from elsewhere while the confirmation is open", () => {
     await waitFor(() => expect(document.activeElement).toBe(mainBox()));
   });
 
+  it("stays closed when its message, no longer the person's to delete, becomes theirs again", async () => {
+    const zeke = renderDeletes();
+    const list = await mainList();
+    const user = userEvent.setup();
+    await deleteFromMenu(user, rowOf(list, "Staging"));
+    // Ada is no longer an admin: Grace's message is not hers to delete.
+    act(() => zeke.pushMessages(messagesView({ moderates: false })));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    // An admin again: nothing opens by itself.
+    act(() => zeke.pushMessages(messagesView({ moderates: true })));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    // Nor when the row leaves the list and comes back.
+    await deleteFromMenu(user, rowOf(list, "Staging"));
+    act(() => zeke.pushMessages(messagesView({ messages: [fromGrace, mine] })));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    act(() => zeke.pushMessages(messagesView()));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(callsNamed(zeke, "deleteMessage")).toEqual([]);
+  });
+
   it("shows the text as edited elsewhere, so nobody confirms text they have not seen", async () => {
     const zeke = renderDeletes();
     const list = await mainList();
