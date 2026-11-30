@@ -405,6 +405,39 @@ describe("the large view", () => {
     );
   });
 
+  it("shows only the preview of a picture too large to load whole, and says to download it", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([
+      message("m-1", "", {
+        files: [
+          // Said to be 120 megapixels.
+          photo("f-1", "huge.jpg", { width: 12_000, height: 10_000 }),
+          // 60 MiB.
+          photo("f-2", "heavy.png", { kind: "png", size: 60 * 1024 * 1024 }),
+          photo("f-3", "fine.jpg"),
+        ],
+      }),
+    ]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open huge.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "huge.jpg" });
+    const shown = () =>
+      Array.from(viewer.querySelectorAll("img"), (img) => img.getAttribute("src"));
+    expect(
+      within(viewer).getByText("This picture is too large to show. Download it instead."),
+    ).toBeTruthy();
+    expect(shown()).toEqual([messageFileUrl(placeOf("m-1", "f-1"), "preview")]);
+    await user.click(within(viewer).getByRole("button", { name: "Download" }));
+    expect(zeke.messageFileCalls).toContainEqual({
+      name: "downloadMessageFile",
+      place: placeOf("m-1", "f-1"),
+    });
+    await user.keyboard("{ArrowRight}");
+    expect(shown()).toEqual([messageFileUrl(placeOf("m-1", "f-2"), "preview")]);
+    await user.keyboard("{ArrowRight}");
+    // A picture of a usual size loads whole.
+    expect(shown()).toContain(messageFileUrl(placeOf("m-1", "f-3"), "image"));
+  });
+
   it("says a file no longer available is gone in the large view too", async () => {
     const user = userEvent.setup();
     const zeke = renderFiles([three]);

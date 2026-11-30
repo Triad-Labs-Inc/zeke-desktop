@@ -5,13 +5,23 @@ import {
   filesKeyOf,
   filesNotCarriedOverWords,
   filesOfKey,
+  isTooLargeToShow,
   largeViewLine,
+  largeViewMaxBytes,
+  largeViewMaxPixels,
   singleImageBox,
   splitFiles,
 } from "../src/renderer/lib/messageFiles.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 
 /** A message's files as one string for a memoised row, and read back (`lib/messageFiles.ts`). */
+
+/** A picture's said size and its bytes, for the large view's bound. */
+const sized = (width: number | null, height: number | null, size = 1000) => ({
+  width,
+  height,
+  size,
+});
 
 const photo = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -67,6 +77,25 @@ describe("how a saved message lays its files out", () => {
     expect(singleImageBox(4000, 10)).toEqual({ width: 360, height: 40 });
     expect(singleImageBox(null, 100)).toEqual({ width: 320, height: 200 });
     expect(singleImageBox(0, 0)).toEqual({ width: 320, height: 200 });
+  });
+
+  it("keeps a picture's box within 360 by 280 whatever size the uploader said", () => {
+    expect(singleImageBox(65_535, 65_535)).toEqual({ width: 280, height: 280 });
+    expect(singleImageBox(65_535, 1)).toEqual({ width: 360, height: 40 });
+    // Not a real image's size: the unknown box.
+    expect(singleImageBox(Number.NaN, 100)).toEqual({ width: 320, height: 200 });
+    expect(singleImageBox(Number.POSITIVE_INFINITY, 100)).toEqual({ width: 320, height: 200 });
+    expect(singleImageBox(1_000_000, 100)).toEqual({ width: 320, height: 200 });
+    expect(singleImageBox(10.5, 100)).toEqual({ width: 320, height: 200 });
+    expect(singleImageBox(-5, 100)).toEqual({ width: 320, height: 200 });
+  });
+
+  it("loads a picture whole in the large view up to 100 megapixels and 50 MiB", () => {
+    expect(isTooLargeToShow(sized(10_000, 10_000))).toBe(false);
+    expect(isTooLargeToShow(sized(10_001, 10_000))).toBe(true);
+    expect(isTooLargeToShow(sized(null, null, largeViewMaxBytes))).toBe(false);
+    expect(isTooLargeToShow(sized(null, null, largeViewMaxBytes + 1))).toBe(true);
+    expect(largeViewMaxPixels).toBe(100_000_000);
   });
 
   it("counts the files' height for the row's estimate", () => {

@@ -632,6 +632,27 @@ describe("Message pictures through the app's scheme", () => {
     }),
   );
 
+  it.effect("refuses a preview whose header says more pixels than a preview may have", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const upload = setup.files.uploads.find((one) => one.id === setup.photo.id);
+      if (upload === undefined) throw new Error("No upload");
+      // 256 KiB at most, of a picture 20,000 pixels square: never handed to the window.
+      upload.preview = pngBytes(700, 20_000, 20_000);
+      const [answer, view] = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          return [
+            yield* askScheme(messageFileUrl(setup.photoPlace, "preview")),
+            yield* files.view,
+          ] as const;
+        }),
+      );
+      assert.strictEqual(answer.status, 503);
+      assert.deepStrictEqual(view.waiting, [{ accountId: ada.id, fileId: setup.photo.id }]);
+      assert.deepStrictEqual(keptPreviews(setup), []);
+    }),
+  );
+
   it.effect("loads again at the person's Try again", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

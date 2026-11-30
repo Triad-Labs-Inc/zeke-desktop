@@ -1,4 +1,5 @@
 import type { FileDownloadStatus, MessageFilesView } from "@zeke/shared";
+import type { ImageSize } from "@zeke/shared/imageSizes";
 
 /**
  * The rules of the files of saved messages in the main process, as plain
@@ -41,6 +42,20 @@ export const bodyStallMillis = 60_000;
 
 /** How long a preview's whole body may take, once its headers came. */
 export const previewBodyTimeout = "30 seconds";
+
+/**
+ * The most pixels a preview's own header may say for it to reach the
+ * window: 16 megapixels (4,096 by 4,096), far past any preview an app
+ * makes for a 360-by-280 box. The server checks a preview only by its
+ * first bytes and size, so a preview of 256 KiB could still decode to
+ * gigabytes; one past this, or with no header that says a size, is
+ * refused before the window's `<img>` decodes it.
+ */
+export const previewMaxPixels = 16 * 1024 * 1024;
+
+/** Whether a preview whose header says `size` may reach the window: see {@link previewMaxPixels}. */
+export const isDrawablePreview = (size: ImageSize | null): boolean =>
+  size !== null && size.width * size.height <= previewMaxPixels;
 
 /** A file of an account, as the maps below key it. */
 export const fileKeyOf = (accountId: string, fileId: string) => `${accountId} ${fileId}`;

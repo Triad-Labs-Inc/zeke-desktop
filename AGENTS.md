@@ -1959,6 +1959,20 @@ identity`), and an answer with no exact `content-length` (a proxy
   is known: a preview up to `filePreviewMaxSize`, a whole image or a
   download exactly the file's `size` from its message, or it fails and
   leaves nothing.
+- Nothing the server sends is decoded before its size is bounded: the
+  server checks a preview only by its first bytes and size, and `width`
+  and `height` are the uploader's claim. A preview reaches the window
+  only once its own header (`imageSizeOf` in `@zeke/shared/imageSizes`)
+  says at most `previewMaxPixels` (`isDrawablePreview`); a tile shows a
+  whole image only up to `wholeImageAsPreviewMaxSize` and
+  `wholeImageAsPreviewMaxPixels` said (`previewSourceOf`); the large
+  view loads a picture whole only up to `largeViewMaxPixels` said and
+  `largeViewMaxBytes` (`isTooLargeToShow`, else its preview and "Download
+  it instead."); and the window's own preview maker decodes the person's
+  file only when its header says at most `previewDecodeMaxPixels`
+  (`lib/imagePreviews.ts`). A lie
+  in a whole image's header within those bytes is the browser's to
+  survive.
 - A whole image streams from the server to the `<img>` and is kept
   nowhere; closing the large view cancels its request. At most
   `wholeImagesAtOnce` stream at a time, and one the server or the window
@@ -1995,7 +2009,8 @@ In the window (`message-files.tsx`, `image-viewer.tsx`,
   before it loads (`singleImageBox`, tiles of 150 by 110), and the row's
   estimate counts it (`filesHeightOf`): that is what keeps the list on
   the bottom while the newest pictures load. Never size a box from the
-  loaded image.
+  loaded image. The box stays within 360 by 280 whatever the size said,
+  and a size no real image has gets the unknown box.
 - A picture that failed asks again only under a new address
   (`?attempt=`, from the view's `attempt` plus the tile's own Try
   again); a first load has none, so it stays the same address.

@@ -49,15 +49,26 @@ export interface MessageFilePlace {
 export const wholeImageAsPreviewMaxSize = 2 * 1024 * 1024;
 
 /**
+ * The most pixels (width times height, as the uploader said them) of an
+ * image a tile shows whole when it has no preview: 16 megapixels, the
+ * most a preview may have in the desktop app. A size past it, said in a
+ * few bytes, could still decode to gigabytes.
+ */
+export const wholeImageAsPreviewMaxPixels = 16 * 1024 * 1024;
+
+/**
  * Where a tile's picture comes from: the server's `preview` when the file
  * has one, the whole image when it is an image kind of at most
- * {@link wholeImageAsPreviewMaxSize} bytes, else `none` (a placeholder
- * tile; the large view still shows the image). A file of no image kind
- * is never shown, only saved: `none`.
+ * {@link wholeImageAsPreviewMaxSize} bytes and no size said past
+ * {@link wholeImageAsPreviewMaxPixels}, else `none` (a placeholder tile;
+ * the large view still shows the image). A file of no image kind is never
+ * shown, only saved: `none`.
  */
 export const previewSourceOf = (file: {
   readonly kind: FileKind | null;
   readonly size: number;
+  readonly width: number | null;
+  readonly height: number | null;
   readonly hasPreview: boolean;
 }): "preview" | "image" | "none" => {
   if (file.kind === null) {
@@ -66,7 +77,10 @@ export const previewSourceOf = (file: {
   if (file.hasPreview) {
     return "preview";
   }
-  return file.size <= wholeImageAsPreviewMaxSize ? "image" : "none";
+  const pixels = file.width === null || file.height === null ? 0 : file.width * file.height;
+  return file.size <= wholeImageAsPreviewMaxSize && pixels <= wholeImageAsPreviewMaxPixels
+    ? "image"
+    : "none";
 };
 
 /** The address of `rendition` of the file at `place`. */

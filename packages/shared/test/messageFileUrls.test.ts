@@ -3,6 +3,7 @@ import {
   messageFileUrl,
   previewSourceOf,
   readMessageFileUrl,
+  wholeImageAsPreviewMaxPixels,
   wholeImageAsPreviewMaxSize,
 } from "../src/messageFileUrls.ts";
 
@@ -56,13 +57,36 @@ describe("message file addresses", () => {
   });
 
   it("shows a preview when there is one, a small image whole, and nothing else", () => {
-    expect(previewSourceOf({ kind: "png", size: 10_000_000, hasPreview: true })).toBe("preview");
+    const sized = { width: 640, height: 480 };
+    expect(previewSourceOf({ kind: "png", size: 10_000_000, hasPreview: true, ...sized })).toBe(
+      "preview",
+    );
     expect(
-      previewSourceOf({ kind: "gif", size: wholeImageAsPreviewMaxSize, hasPreview: false }),
+      previewSourceOf({
+        kind: "gif",
+        size: wholeImageAsPreviewMaxSize,
+        hasPreview: false,
+        ...sized,
+      }),
     ).toBe("image");
     expect(
-      previewSourceOf({ kind: "jpeg", size: wholeImageAsPreviewMaxSize + 1, hasPreview: false }),
+      previewSourceOf({ kind: "gif", size: 100, hasPreview: false, width: null, height: null }),
+    ).toBe("image");
+    expect(
+      previewSourceOf({
+        kind: "jpeg",
+        size: wholeImageAsPreviewMaxSize + 1,
+        hasPreview: false,
+        ...sized,
+      }),
     ).toBe("none");
-    expect(previewSourceOf({ kind: null, size: 10, hasPreview: true })).toBe("none");
+    expect(previewSourceOf({ kind: null, size: 10, hasPreview: true, ...sized })).toBe("none");
+  });
+
+  it("never shows whole in a tile a small image whose size is said past 16 megapixels", () => {
+    expect(wholeImageAsPreviewMaxPixels).toBe(16 * 1024 * 1024);
+    const small = { kind: "png" as const, size: 1000, hasPreview: false };
+    expect(previewSourceOf({ ...small, width: 4096, height: 4096 })).toBe("image");
+    expect(previewSourceOf({ ...small, width: 4097, height: 4096 })).toBe("none");
   });
 });

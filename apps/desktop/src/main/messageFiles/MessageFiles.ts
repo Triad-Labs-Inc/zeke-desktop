@@ -13,6 +13,7 @@ import {
   type PreviewKind,
 } from "@zeke/shared/messageFileRules";
 import { Clock, Context, Deferred, Effect, FiberMap, Layer, Ref, Result, Semaphore } from "effect";
+import { imageSizeOf } from "@zeke/shared/imageSizes";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -36,6 +37,7 @@ import {
   fileKeyOf,
   fileRetryPause,
   noFiles,
+  isDrawablePreview,
   previewBodyTimeout,
   previewFetchesAtOnce,
   safeDownloadName,
@@ -69,7 +71,9 @@ import {
  *   (`Cache.readPreview`, for a message of a cached run), else from the
  *   server, one request per file however many tiles ask at once
  *   (`previewFetches`), at most {@link previewFetchesAtOnce} at a time,
- *   and is then kept (`Cache.savePreview`). An image with no preview is
+ *   and is then kept (`Cache.savePreview`), only once its own header says
+ *   a size the window may decode (`isDrawablePreview`): the server never
+ *   decodes a preview. An image with no preview is
  *   shown whole only up to `wholeImageAsPreviewMaxSize`, never kept.
  * - The large view's whole image streams from the server to the window as
  *   it arrives, kept nowhere: memory holds it only while the window shows
@@ -200,6 +204,10 @@ const readPreviewBody = (body: FileBody) =>
       }),
       Effect.onError(() => Effect.sync(body.cancel)),
     );
+    // Never decoded here: its header must say a size the window may decode.
+    if (!isDrawablePreview(imageSizeOf(bytes))) {
+      return yield* new ServerUnreachable({ reason: "unexpected-answer" });
+    }
     return { kind, bytes };
   });
 

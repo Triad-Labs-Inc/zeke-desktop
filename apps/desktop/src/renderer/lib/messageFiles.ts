@@ -1,5 +1,5 @@
 import type { MessageFilePlaceView, MessageFilesViewEncoded } from "@zeke/shared";
-import { fileKinds, type FileKind } from "@zeke/shared/messageFileRules";
+import { fileKinds, type FileKind, maxImageSide } from "@zeke/shared/messageFileRules";
 import { dayAndTime } from "./messageGroups.ts";
 
 /**
@@ -96,6 +96,29 @@ export const unknownImageBox = { width: 320, height: 200 } as const;
 /** One of several pictures of a message: a tile, cover-cropped. */
 export const imageTile = { width: 150, height: 110 } as const;
 
+/** Whether `side` can be a real image's width or height: a whole number from 1 to `maxImageSide`. */
+const isImageSide = (side: number) => Number.isInteger(side) && side >= 1 && side <= maxImageSide;
+
+/**
+ * The most pixels (width times height, as the uploader said them) of a
+ * picture the large view loads whole: 100 megapixels, 400 MB once decoded.
+ */
+export const largeViewMaxPixels = 100_000_000;
+
+/** The largest picture, in bytes, the large view loads whole: 50 MiB. */
+export const largeViewMaxBytes = 50 * 1024 * 1024;
+
+/**
+ * Whether the large view shows `file`'s preview only, never loading the
+ * whole picture: past {@link largeViewMaxBytes}, or a size said past
+ * {@link largeViewMaxPixels}. The browser decodes what it loads, so this
+ * bounds what the window asks it to; a picture whose size is a lie stays
+ * the browser's to survive, within those bytes.
+ */
+export const isTooLargeToShow = (file: Pick<MessageFileValues, "size" | "width" | "height">) =>
+  file.size > largeViewMaxBytes ||
+  (file.width !== null && file.height !== null && file.width * file.height > largeViewMaxPixels);
+
 /** No side of a single picture's box is narrower than this, however thin the picture. */
 const smallestSide = 40;
 
@@ -104,13 +127,17 @@ const smallestSide = 40;
  * within {@link singleImageMax}, never larger than it is, so the row has
  * its height before the picture loads and nothing jumps; a picture of no
  * known size gets {@link unknownImageBox}. A very thin picture is
- * cropped to a box no side of which is under 40 pixels.
+ * cropped to a box no side of which is under 40 pixels. The size is the
+ * uploader's claim, never read from the bytes: whatever it says, the box
+ * stays within {@link singleImageMax}, and a size that is not a real
+ * image's (0, not a whole number, past `maxImageSide`) gets the unknown
+ * box.
  */
 export const singleImageBox = (
   width: number | null,
   height: number | null,
 ): { readonly width: number; readonly height: number } => {
-  if (width === null || height === null || width <= 0 || height <= 0) {
+  if (width === null || height === null || !isImageSide(width) || !isImageSide(height)) {
     return unknownImageBox;
   }
   const scale = Math.min(singleImageMax.width / width, singleImageMax.height / height, 1);
@@ -246,6 +273,9 @@ export const fileGoneSentence = "This file is no longer available.";
 
 /** What the large view says when the whole picture did not load. */
 export const pictureNotLoadedSentence = "This picture could not be loaded.";
+
+/** What the large view says of a picture it will not load whole (`isTooLargeToShow`). */
+export const pictureTooLargeSentence = "This picture is too large to show. Download it instead.";
 
 /** What a picture's tile says when it did not load, above its Try again. */
 export const tileNotLoadedSentence = "Could not load.";

@@ -13,9 +13,11 @@ import { useNow } from "../lib/useNow.ts";
 import {
   fileGoneSentence,
   filePlaceOf,
+  isTooLargeToShow,
   largeViewLine,
   type MessageFileValues,
   pictureNotLoadedSentence,
+  pictureTooLargeSentence,
 } from "../lib/messageFiles.ts";
 import {
   type LargeViewRequest,
@@ -42,7 +44,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dial
  * The whole picture (`image`) streams from the server through the main
  * process; while it loads, its preview shows scaled up (a spinner for one
  * with none), and a failed load says so with Try again. A file the server
- * no longer has says so and loads nothing.
+ * no longer has says so and loads nothing. One too large to load whole
+ * (`isTooLargeToShow`) shows its preview only, and says to download it.
  */
 export function ImageViewer({
   request,
@@ -218,7 +221,9 @@ function ViewerDownload({ request, file }: { request: LargeViewRequest; file: Me
  * The whole picture, as large as the stage lets it be, its shape kept.
  * Until it loads, its preview scaled up (or a spinner); a failed load,
  * "This picture could not be loaded." with Try again, which asks again
- * with a new `?attempt=`; a file no longer available, the gone sentence.
+ * with a new `?attempt=`; a file no longer available, the gone sentence;
+ * one too large to load whole, its preview (only a kept preview, never the
+ * whole picture standing in for one) and the sentence that says so.
  */
 function LargePicture({ request, file }: { request: LargeViewRequest; file: MessageFileValues }) {
   const state = useFileState(request.place.accountId, file.id);
@@ -253,6 +258,24 @@ function LargePicture({ request, file }: { request: LargeViewRequest; file: Mess
     );
   }
   const preview = previewSourceOf(file);
+  if (isTooLargeToShow(file)) {
+    // Its preview at most, never the whole picture; the top bar's Download saves it.
+    return (
+      <div className="flex size-full min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3">
+        {preview === "preview" ? (
+          <img
+            src={messageFileUrl(place, preview)}
+            alt={file.name}
+            draggable={false}
+            className="min-h-0 max-w-full flex-1 rounded-md object-contain"
+          />
+        ) : null}
+        <p role="status" className="text-muted-foreground">
+          {pictureTooLargeSentence}
+        </p>
+      </div>
+    );
+  }
   const address = tries.addressOf(messageFileUrl(place, "image"));
   return (
     <div className="relative flex size-full min-h-0 min-w-0 flex-1 items-center justify-center">
