@@ -20,6 +20,13 @@ import type { ChannelKey } from "../channelKey.ts";
 import { Messages } from "../messages/Messages.ts";
 import type { HeldFile } from "../messages/messagesState.ts";
 import { type FileBody, type FileReadFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
+import {
+  followRefusals,
+  noTokenDoubts,
+  refusedOnSend,
+  type TokenDoubts,
+  tokenWorked,
+} from "../tokenDoubts.ts";
 import { nextChunk, removeStaleDownloads, writeDownload } from "./downloadFiles.ts";
 import {
   bodyStallMillis,
@@ -293,10 +300,10 @@ const makeMessageFiles = Effect.gen(function* () {
   let staleDownloadsSwept = false;
   // Tokens the server answered 401 for a file: not used again by itself
   // until `Accounts` confirms them, and then only once per token, so a
-  // server that refuses files while it answers the rest cannot loop.
+  // server that refuses files while it answers the rest cannot loop (the
+  // rule is `tokenDoubts.ts`). The person's own download uses them.
   const refusedTokens = new Set<string>();
-  const beingChecked = new Set<string>();
-  const resumedTokens = new Set<string>();
+  const tokenDoubts = yield* Ref.make<TokenDoubts>(noTokenDoubts);
   // When the window was last sent a download's progress.
   let lastProgressPush = 0;
 
@@ -325,6 +332,30 @@ const makeMessageFiles = Effect.gen(function* () {
       ),
     );
 
+  /**
+   * The server answered 401 for `session`'s token: not used again by
+   * itself until `Accounts` confirms it, which it asks unless the token is
+   * doubted already and the person did not ask (`tokenDoubts.ts`).
+   */
+  const refuse = (session: SignedInSession, byPerson: boolean) =>
+    Effect.gen(function* () {
+      const doubted = yield* Ref.modify(tokenDoubts, (doubts) => {
+        const refusal = refusedOnSend(doubts, session.token);
+        return [refusal.doubted, refusal.doubts] as const;
+      });
+      refusedTokens.add(session.token);
+      if (!doubted || byPerson) {
+        yield* Effect.forkIn(accounts.checkAccounts, scope);
+      }
+    });
+
+  /** A read with `session`'s token was answered: the token goes on by itself again. */
+  const worked = (session: SignedInSession) =>
+    Effect.gen(function* () {
+      refusedTokens.delete(session.token);
+      yield* Ref.update(tokenDoubts, (doubts) => tokenWorked(doubts, session.token));
+    });
+
   /** Remembers what a failed read of `fileId` says, and what the window shows for it. */
   const readFailed = (session: SignedInSession, fileId: string, failure: FileReadFailure) =>
     Effect.gen(function* () {
@@ -335,8 +366,7 @@ const makeMessageFiles = Effect.gen(function* () {
       }
       yield* Effect.logWarning(`A message file could not be read: ${describeFailure(failure)}`);
       if (kind === "refused") {
-        refusedTokens.add(session.token);
-        yield* Effect.forkIn(accounts.checkAccounts, scope);
+        yield* refuse(session, false);
       }
       const now = yield* Clock.currentTimeMillis;
       yield* update((current) => withWaiting(current, session.accountId, fileId, now));
@@ -391,6 +421,7 @@ const makeMessageFiles = Effect.gen(function* () {
         const failed = yield* readFailed(session, place.fileId, opened.failure);
         return failed === "gone" ? notFound : unavailable;
       }
+      yield* worked(session);
       const body = opened.success;
       const size = held.file.size;
       // Served only as the kind the server detected, which the message and
@@ -426,6 +457,7 @@ const makeMessageFiles = Effect.gen(function* () {
         const failed = yield* readFailed(session, place.fileId, read.failure);
         return failed === "gone" ? { kind: "not-found" } : { kind: "unavailable" };
       }
+      yield* worked(session);
       const key: ChannelKey = place;
       yield* cache.savePreview(
         key,
@@ -573,11 +605,11 @@ const makeMessageFiles = Effect.gen(function* () {
           `A file could not be downloaded: ${describeFailure(opened.failure)}`,
         );
         if (opened.failure instanceof NotSignedIn) {
-          refusedTokens.add(session.token);
-          yield* Effect.forkIn(accounts.checkAccounts, scope);
+          yield* refuse(session, true);
         }
         return yield* setStatus("failed", 0);
       }
+      yield* worked(session);
       const body = opened.success;
       // A proxy may drop the length: then the bytes written must add up to it.
       if (body.size !== undefined && body.size !== size) {
@@ -656,22 +688,28 @@ const makeMessageFiles = Effect.gen(function* () {
       view.accounts.some((account) => account.id === accountId && account.status !== "signed-out"),
     );
 
-  /** Follows the accounts: one signed out or removed is forgotten; a refused token confirmed again goes on, once. */
+  /**
+   * A refused token confirmed again goes on by itself, once
+   * (`followRefusals`). Run inside every accounts change, not later, so a
+   * check that ends quickly is never missed.
+   */
+  const followTokens = Effect.gen(function* () {
+    const signedIn = new Set((yield* accounts.signedInSessions).map((session) => session.token));
+    const confirmed = yield* Ref.modify(tokenDoubts, (doubts) => {
+      const followed = followRefusals(doubts, refusedTokens, signedIn);
+      return [followed.confirmed, followed.doubts] as const;
+    });
+    for (const token of confirmed) {
+      refusedTokens.delete(token);
+    }
+  });
+
+  /** Follows the accounts: one signed out or removed is forgotten, its downloads stopped. */
   const accountsChanged = Effect.gen(function* () {
     const { accounts: listed } = yield* accounts.view;
     const shown = new Set(
       listed.filter((account) => account.status !== "signed-out").map((account) => account.id),
     );
-    const signedIn = new Set((yield* accounts.signedInSessions).map((session) => session.token));
-    for (const token of refusedTokens) {
-      if (!signedIn.has(token)) {
-        beingChecked.add(token);
-      } else if (beingChecked.has(token) && !resumedTokens.has(token)) {
-        refusedTokens.delete(token);
-        beingChecked.delete(token);
-        resumedTokens.add(token);
-      }
-    }
     const current = yield* Ref.get(state);
     for (const [key, download] of current.downloads) {
       if (!shown.has(download.accountId)) {
@@ -694,7 +732,9 @@ const makeMessageFiles = Effect.gen(function* () {
       );
     });
 
-  yield* accounts.follow(Effect.forkIn(accountsChanged, scope).pipe(Effect.asVoid));
+  yield* accounts.follow(
+    followTokens.pipe(Effect.andThen(Effect.forkIn(accountsChanged, scope)), Effect.asVoid),
+  );
   yield* messages.followReachable((accountId) =>
     Effect.forkIn(serverAnswered(accountId), scope).pipe(Effect.asVoid),
   );

@@ -37,6 +37,7 @@ import {
   ada,
   grace,
   makeWorld,
+  requestUrl,
   scheme,
   sealForTest,
   settle,
@@ -656,6 +657,111 @@ describe("Message pictures through the app's scheme", () => {
       );
       assert.deepStrictEqual(view.waiting, []);
       assert.strictEqual(view.attempt, 1);
+    }),
+  );
+});
+
+const refusedForFiles = { status: 401, body: { _tag: "NotSignedIn", message: "Sign in." } };
+
+/**
+ * Holds each check of a token (`GET /api/me`) until released, so the
+ * account is seen being checked; returns how many were asked and a
+ * release of those held.
+ */
+const holdChecks = (setup: AdaWorld) => {
+  const answering = setup.world.server.answer;
+  const held: Array<() => void> = [];
+  let asked = 0;
+  setup.world.server.answer = async (input, init) => {
+    const response = await answering(input, init);
+    if (requestUrl(input).pathname === "/api/me") {
+      asked += 1;
+      await new Promise<void>((resolve) => held.push(resolve));
+    }
+    return response;
+  };
+  return {
+    asked: () => asked,
+    release: () => {
+      for (const resolve of held.splice(0)) resolve();
+    },
+  };
+};
+
+/** Releases the held checks and waits until the account is signed in again. */
+const confirm = (checks: ReturnType<typeof holdChecks>, before: number) =>
+  Effect.gen(function* () {
+    yield* waitUntil(() => checks.asked() > before, "the token was checked");
+    yield* settleALot;
+    checks.release();
+    yield* waitForView((view) => view.accounts[0]?.status === "signed-in");
+    yield* settleALot;
+  });
+
+describe("A token the server refuses for files", () => {
+  it.effect("waits for Accounts to confirm it, goes on once, then only for the person", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const image = messageFileUrl(setup.photoPlace, "image");
+      yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          const checks = holdChecks(setup);
+          setup.files.faults.push({ method: "GET", pathEnd: "/preview", answer: refusedForFiles });
+          assert.strictEqual(
+            (yield* askScheme(messageFileUrl(setup.photoPlace, "preview"))).status,
+            503,
+          );
+          // Refused: not used by itself while it is checked.
+          yield* waitUntil(() => checks.asked() === 1, "the token was checked");
+          assert.strictEqual((yield* askScheme(image)).status, 503);
+          assert.strictEqual(fileRequests(setup, "GET", setup.photo.id).length, 0);
+          // Confirmed: it goes on by itself, once; refused again, it is
+          // doubted, and nothing asks `Accounts` again by itself.
+          yield* confirm(checks, 0);
+          setup.files.faults.push({
+            method: "GET",
+            pathEnd: setup.photo.id,
+            answer: refusedForFiles,
+          });
+          assert.strictEqual((yield* askScheme(image)).status, 503);
+          assert.strictEqual(fileRequests(setup, "GET", setup.photo.id).length, 1);
+          yield* settleALot;
+          assert.strictEqual(checks.asked(), 1);
+          assert.strictEqual((yield* askScheme(image)).status, 503);
+          assert.strictEqual(fileRequests(setup, "GET", setup.photo.id).length, 1);
+          // The person's download uses it, and its success clears the doubt.
+          yield* files.downloadFile(setup.reportPlace);
+          yield* waitForFiles((view) => view.downloads[0]?.status === "done");
+          assert.strictEqual((yield* askScheme(image)).status, 200);
+        }),
+      );
+    }),
+  );
+
+  it.effect("after a read that worked, takes a 401 as the first", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const image = messageFileUrl(setup.photoPlace, "image");
+      const preview = messageFileUrl(setup.photoPlace, "preview");
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const checks = holdChecks(setup);
+          setup.files.faults.push({ method: "GET", pathEnd: "/preview", answer: refusedForFiles });
+          assert.strictEqual((yield* askScheme(preview)).status, 503);
+          yield* confirm(checks, 0);
+          assert.strictEqual((yield* askScheme(preview)).status, 200);
+          // Refused again after that success: checked again, and goes on again.
+          setup.files.faults.push({
+            method: "GET",
+            pathEnd: setup.photo.id,
+            answer: refusedForFiles,
+          });
+          assert.strictEqual((yield* askScheme(image)).status, 503);
+          yield* confirm(checks, 1);
+          assert.strictEqual(checks.asked(), 2);
+          assert.strictEqual((yield* askScheme(image)).status, 200);
+        }),
+      );
     }),
   );
 });
