@@ -472,6 +472,30 @@ try {
         }),
       );
     });
+    let change = 0;
+    record("replies channel: save a page of 100 changes (edits of parents)", 20, (run) => {
+      const edited = parents.slice(run * 40, run * 40 + 100).map((parent) => {
+        change += 1;
+        return { ...parent, text: `Edited ${change}`, change };
+      });
+      database.saveChanges(threadsWorkspaceId, threadsChannelId, edited, {
+        from: change - edited.length,
+        reached: change,
+      });
+    });
+    record(
+      `replies channel: save an edit of the parent of a thread of ${repliesOfLongest.length.toLocaleString("en")} replies (excerpts)`,
+      10,
+      () => {
+        change += 1;
+        database.saveChanges(
+          threadsWorkspaceId,
+          threadsChannelId,
+          [{ ...longest, text: `Edited ${change}`, change }],
+          { from: change - 1, reached: change },
+        );
+      },
+    );
     record("replies channel: save an older main-list page (50)", 50, (run) => {
       const before = parentCount - run * 10;
       database.saveMessages(

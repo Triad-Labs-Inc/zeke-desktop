@@ -45,6 +45,7 @@ import {
   stretchOf,
   toLayout4,
   toLayout6,
+  toLayout7,
 } from "./cacheFakes.ts";
 
 /**
@@ -855,6 +856,56 @@ describe("the queue and the account's files", () => {
         // brings the messages back from the server.
         assert.isUndefined(newest);
         assert.strictEqual(workspaces.length, 2);
+        assert.deepStrictEqual(
+          queue.map((entry) => entry.text),
+          ["Unsent 1"],
+        );
+        const database = new DatabaseSync(filePath);
+        const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
+        database.close();
+        assert.strictEqual(version, cacheLayoutVersion);
+      }),
+  );
+
+  it.effect(
+    "brings a file of layout 7 up to date: runs kept, each row and run knowing no change yet, queue kept",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(
+              key,
+              stretchOf(
+                [1, 2, 3].map((sequence) => savedCopy(unsent(10 + sequence), sequence, "someone")),
+              ),
+            );
+            yield* cache.queueUnsent(unsent(1));
+          }),
+        );
+        const filePath = path.join(folder, cacheFileName(ada));
+        toLayout7(filePath);
+        const [newest, queue] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            return [
+              yield* cache.newestMessages(key, 10),
+              yield* cache.unsentMessages(ada),
+            ] as const;
+          }),
+        );
+        // The run is kept, known through change 0: the first catch-up of
+        // changes reads them all.
+        assert.deepStrictEqual(
+          newest?.messages.map((message) => [message.sequence, message.change ?? null]),
+          [
+            [1, null],
+            [2, null],
+            [3, null],
+          ],
+        );
+        assert.strictEqual(newest?.latestChange, 0);
         assert.deepStrictEqual(
           queue.map((entry) => entry.text),
           ["Unsent 1"],

@@ -65,10 +65,31 @@ export const stretchOf = (messages: ReadonlyArray<Message>): MessageStretch => {
 export const cachedMessages = (stretch: MessageStretch | undefined) => stretch?.messages ?? [];
 
 /**
+ * Takes the cache file at `filePath` back to layout 7, as an app before
+ * edits left it: no edit columns on the messages, no known change on the
+ * channels.
+ */
+export const toLayout7 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      DROP INDEX messages_also_sent_idx;
+      ALTER TABLE messages DROP COLUMN edited_at;
+      ALTER TABLE messages DROP COLUMN change;
+      ALTER TABLE channels DROP COLUMN changes_known;
+      PRAGMA user_version = 7;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 6, as an app before
  * threads' repliers and seen positions left it.
  */
 export const toLayout6 = (filePath: string) => {
+  toLayout7(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

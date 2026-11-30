@@ -218,6 +218,35 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       UPDATE channels SET run_id = lower(hex(randomblob(16))), run_first = NULL, run_last = NULL;
     `);
   },
+  (database) => {
+    // Edits. `edited_at` is when a message's text was last edited (NULL
+    // when never), and `change` its place in its channel's changes (0 when
+    // it never changed): of two copies of a row, the one with the larger
+    // `change` is kept (`insert` in `cacheMessages.ts`). `changes_known`,
+    // on a channel's row, is how far the channel's changes are known for
+    // its run's rows (see `messageRuns.ts`).
+    //
+    // Runs are kept. A row of layout 7 says nothing of edits: the app of
+    // that layout never read one, and the server numbered none before. So
+    // each row's `change` is 0 and each run's `changes_known` 0, and the
+    // first catch-up of changes after the update reads every change of the
+    // channel from the start; a channel with more than
+    // `maxChangeCatchUpDistance` of them (`changeCatchUp.ts`) loads its
+    // newest page in place of the run instead.
+    //
+    // `messages_also_sent_idx` finds the replies of a parent that show in
+    // the main list too, the only ones whose excerpt of the parent's text
+    // is drawn, to give them the parent's new text after an edit
+    // (`replyExcerpts` in `cacheMessages.ts`) without walking a long
+    // thread's plain replies. The send queue is not touched.
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN edited_at TEXT;
+      ALTER TABLE messages ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE channels ADD COLUMN changes_known INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX messages_also_sent_idx ON messages (run_id, parent_message_id, sequence)
+        WHERE also_in_channel = 1;
+    `);
+  },
 ];
 
 /**

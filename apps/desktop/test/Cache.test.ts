@@ -98,6 +98,8 @@ const message = (
   reply: null,
   mentions: null,
   mentionsReader: false,
+  editedAt: null,
+  change: null,
 });
 
 const range = (channelId: string, from: number, to: number) =>

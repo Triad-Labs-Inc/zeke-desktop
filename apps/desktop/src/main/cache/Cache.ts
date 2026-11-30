@@ -1000,6 +1000,11 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           database.saveSummaries(key.workspaceId, key.channelId, messages);
           return false;
         }),
+      saveChanges: (key, messages, covered) =>
+        write(key.accountId, false, (database) => {
+          database.saveChanges(key.workspaceId, key.channelId, messages, covered);
+          return false;
+        }),
       saveThreadSeen: (key, parentMessageId, sequence) =>
         write(key.accountId, false, (database) => {
           database.saveThreadSeen(key.workspaceId, key.channelId, parentMessageId, sequence);
@@ -1356,6 +1361,20 @@ export class Cache extends Context.Service<
      */
     saveSummaries(key: ChannelKey, messages: ReadonlyArray<Message>): Effect.Effect<void>;
     /**
+     * Messages of channel `key` read again after a change (an edit's
+     * answer, a page of the catch-up of changes): each row of the saved run
+     * takes the newer copy by `change`, a changed parent's replies their
+     * new excerpt, and, with `covered` (every change after `from` up to
+     * `reached`), what the run knows of its changes moves forward by the
+     * rule of `messageRuns.ts`. Nothing is added: a message the run does
+     * not hold is left out.
+     */
+    saveChanges(
+      key: ChannelKey,
+      messages: ReadonlyArray<Message>,
+      covered: { readonly from: number; readonly reached: number } | undefined,
+    ): Effect.Effect<void>;
+    /**
      * The account's unsent messages, in the order written. The first call
      * for an account reads them from its file; later calls answer from
      * memory.
@@ -1503,6 +1522,7 @@ export class Cache extends Context.Service<
         saveThreadPage: () => Effect.void,
         saveThreadSeen: () => Effect.void,
         saveSummaries: () => Effect.void,
+        saveChanges: () => Effect.void,
         unsentMessages: (accountId) => Effect.sync(() => keeper.queueOf(accountId)),
         allUnsent: Effect.sync(() => keeper.all()),
         queueUnread: () => Effect.succeed(false),
