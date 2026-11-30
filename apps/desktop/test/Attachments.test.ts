@@ -747,6 +747,26 @@ describe("an attachment's upload", () => {
     );
   });
 
+  it.effect("completes again, with no new upload, after the completion's answer was lost", () => {
+    const world = adaWorld();
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+    world.files.lostAnswers.push({ method: "POST", pathEnd: "/complete" });
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        yield* waitForAttachments((view) => draftIn(view, world.draft)?.offline === true);
+        assert.strictEqual(world.files.uploads[0]?.status, "ready");
+        yield* TestClock.adjust(firstSendRetryPause);
+        yield* waitForAll(world.draft, "ready", 1);
+        // The server answered the completion again: one upload, completed twice.
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+        assert.strictEqual(fileRequests(world, "POST", "/complete").length, 2);
+        assert.strictEqual(fileRequests(world, "PUT", "/pieces/1").length, 1);
+        assert.strictEqual(world.files.uploads.length, 1);
+      }),
+    );
+  });
+
   it.effect(
     "waits for the window's preview, starts with the image's size, and stores the preview after piece 1",
     () => {

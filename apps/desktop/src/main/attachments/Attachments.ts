@@ -674,8 +674,9 @@ const makeAttachments = Effect.gen(function* () {
 
   /**
    * The upload of `id`, with one start from nothing when the server no
-   * longer holds what it had (`start-over`): an upload removed or swept,
-   * or completed by an answer that was lost.
+   * longer holds what it had (`start-over`): an upload removed or swept.
+   * A completion whose answer was lost needs none: the server answers a
+   * completion again with the file while it is not sent.
    */
   const attempt = (key: string, id: string, place: DraftPlace, session: SignedInSession) =>
     Effect.gen(function* () {

@@ -51,9 +51,10 @@ import { type FileCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   {@link tooManyUploadsPause} and starts again (`TooManyOpenUploads`,
  *   which waiting does not clear, is `failed` with its own sentence); a 401 waits for the
  *   account's sign-in, which `Accounts` checks; the server no longer
- *   holding the upload (`FileNotFound`, `FileNotReady`: removed, swept, or
- *   completed by an answer that was lost) starts it again from nothing,
- *   once; a channel or workspace gone takes the draft away; anything else
+ *   holding the upload (`FileNotFound`, `FileNotReady`: removed or swept)
+ *   starts it again from nothing, once (a completion whose answer was
+ *   lost is not that: completing again answers the file while it is not
+ *   sent); a channel or workspace gone takes the draft away; anything else
  *   is `failed`, "Upload failed." (or "You can't add files
  *   here." for a 403), and Try again goes on from the first piece the
  *   server does not hold. A file that changed or went away on the disk

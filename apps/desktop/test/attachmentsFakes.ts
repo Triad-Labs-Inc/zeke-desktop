@@ -54,7 +54,8 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * its length and replaces one sent before; piece 1 decides the kind from
  * its bytes; a preview is taken only for an image, after piece 1 and
  * before the completion (409 `FileNotReady` otherwise); the completion
- * needs every piece. A send naming files attaches the person's own `ready`
+ * needs every piece, and answers the file again for one completed and not
+ * yet sent (a retry after a lost answer). A send naming files attaches the person's own `ready`
  * uploads of the channel, in order, or refuses (`FileNotReady` for one
  * still uploading, `FileNotFound` for any other), through
  * `installMessageRoutes`' hook.
@@ -310,7 +311,10 @@ export const installFileRoutes = (
       if (contentType !== "application/json") return invalid();
       const upload = own();
       if (upload === undefined) return fileNotFound();
-      if (upload.status !== "uploading") return fileNotReady();
+      // Completing is idempotent while the upload is not sent.
+      if (upload.status === "ready") {
+        return json(200, { _tag: "FileUploadCompleted", file: fileOf(upload) });
+      }
       if (upload.pieces.size !== piecesOf(upload.size, upload.pieceSize)) return fileNotReady();
       upload.status = "ready";
       return json(200, { _tag: "FileUploadCompleted", file: fileOf(upload) });
@@ -325,12 +329,35 @@ export const installFileRoutes = (
     return new Response("Not found", { status: 404 });
   };
 
+  /**
+   * Requests the server answers but whose answer never reaches the app, as
+   * a connection lost on the way back: the next matching request is done,
+   * then fails as with no connection.
+   */
+  const lostAnswers: Array<Omit<FileRouteFault, "answer">> = [];
+  const answeringFiles = server.answer;
+  server.answer = async (input, init) => {
+    const response = await answeringFiles(input, init);
+    const method = init?.method ?? "GET";
+    const pathname = requestUrl(input).pathname;
+    const lostAt = lostAnswers.findIndex(
+      (lost) =>
+        lost.method === method && pathname.includes("/files") && pathname.endsWith(lost.pathEnd),
+    );
+    if (lostAt !== -1) {
+      lostAnswers.splice(lostAt, 1);
+      throw new TypeError("fetch failed");
+    }
+    return response;
+  };
+
   /** `tooManyNext`: how many starts answer `TooManyUploads`; `pieceSize`: what each start answers. */
   const settings = { tooManyNext: 0, pieceSize: filePieceSize };
 
   return {
     uploads,
     faults,
+    lostAnswers,
     watchers,
     settings,
     /** The bytes the server holds for `upload`, its pieces joined in order. */
