@@ -29,6 +29,12 @@ const buttonVariants = cva(
           "hover:border-border hover:bg-background focus-visible:border-border focus-visible:bg-background",
           "focus-visible:-outline-offset-2",
         ],
+        // A few words in a line of text that are a button, such as
+        // "(edited)" after a message: no box of its own and the text's own
+        // weight, so the line looks the same as with plain text; the
+        // caller gives its size and colour. Only the focus outline shows
+        // it is a button. Use it with the `inline` size.
+        inline: "inline rounded-xs font-normal",
         // The message box's Send: `default` while it can send; while it
         // cannot, no background and a pale icon, at full opacity (also
         // while pending, which is disabled too) so that colour is the one
@@ -47,6 +53,8 @@ const buttonVariants = cva(
         "icon-sm": "size-7",
         // A `row` with 4 pixels inside its border.
         row: "rounded-md p-1",
+        // No padding: `inline` takes the room of its text only.
+        inline: "",
       },
     },
     defaultVariants: {

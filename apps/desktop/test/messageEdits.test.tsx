@@ -584,14 +584,32 @@ describe("(edited)", () => {
     const edited = message(4, "Fixed *typo*", { editedAt: "2026-11-25T10:31:00.000Z" });
     renderEdits({ messages: messagesView({ messages: [fromGrace, edited] }) });
     const row = rowOf(await mainList(), "Fixed");
-    expect(within(row).getByText("(edited)")).toBeTruthy();
-    expect(within(row).getByText("(edited today at 10:31)")).toBeTruthy();
+    expect(within(row).getAllByText("(edited)")).toHaveLength(1);
     // Inline, at the end of the text's last line.
     expect(within(row).getByText("(edited)").closest("p")?.textContent).toContain("Fixed typo");
     const user = userEvent.setup();
     await user.hover(within(row).getByText("(edited)"));
     expect(await screen.findByText("Edited today at 10:31")).toBeTruthy();
     expect(rowOf(await mainList(), "Shall we ship it?").textContent).not.toContain("(edited)");
+  });
+
+  it("is a button the keyboard reaches, named by when, with no warning from UI SDK", async () => {
+    const warn = vi.spyOn(console, "warn");
+    const error = vi.spyOn(console, "error");
+    const edited = message(4, "Fixed *typo*", { editedAt: "2026-11-25T10:31:00.000Z" });
+    renderEdits({ messages: messagesView({ messages: [fromGrace, edited] }) });
+    const row = rowOf(await mainList(), "Fixed");
+    const mark = within(row).getByRole("button", { name: "Edited today at 10:31" });
+    expect(mark.textContent).toBe("(edited)");
+    // Named by the tooltip, not also described by it: read once.
+    expect(mark.getAttribute("aria-describedby")).toBeNull();
+    expect(mark.tabIndex).toBe(0);
+    mark.focus();
+    expect(document.activeElement).toBe(mark);
+    // UI SDK checks a trigger's name on a timer.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(warn).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
   });
 });
 

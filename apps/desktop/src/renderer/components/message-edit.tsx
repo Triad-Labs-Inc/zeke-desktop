@@ -197,16 +197,21 @@ const editedWhen = (editedAt: string) => {
 
 /**
  * "(edited)" after an edited message's text, in the secondary colour:
- * pointing at it shows when ("Edited today at 10:31"), and a screen reader
- * reads it with the time ("edited today at 10:31").
+ * pointing at it or reaching it with Tab shows when ("Edited today at
+ * 10:31"). It is a button (the `inline` variant), so the keyboard reaches
+ * its tooltip, and the tooltip names it (`type="label"`: UI SDK points
+ * its `aria-labelledby` at the tooltip's text, which is always in the
+ * page), so a screen reader reads "Edited today at 10:31" once, and UI SDK
+ * finds the trigger named.
  */
 export function EditedMark({ editedAt }: { editedAt: string }) {
   const when = editedWhen(editedAt);
   return (
-    <Tooltip>
-      <TooltipTrigger render={<span />} className="text-xs text-muted-foreground">
-        <span aria-hidden="true">(edited)</span>
-        <span className="sr-only">(edited {when})</span>
+    <Tooltip type="label">
+      <TooltipTrigger
+        render={<Button variant="inline" size="inline" className="text-xs text-muted-foreground" />}
+      >
+        (edited)
       </TooltipTrigger>
       <TooltipContent side="top" render={<span />}>
         Edited {when}
