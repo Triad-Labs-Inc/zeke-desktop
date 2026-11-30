@@ -115,6 +115,13 @@ const filesColumnOf = (message: Message) =>
     ? null
     : JSON.stringify(encodeFiles(message.files));
 
+/**
+ * How many files a message copied into a conversation's history did not
+ * carry over, as its column holds it: 0 for none, and for a deleted one.
+ */
+const filesNotCopiedOf = (message: Message) =>
+  deletedAtOf(message) === null ? (message.filesNotCopied ?? 0) : 0;
+
 /** The main list's rows: every row but the plain replies, as `messages_main_list_idx` says. */
 const mainListRow = "(m.parent_message_id IS NULL OR m.also_in_channel = 1)";
 
@@ -129,7 +136,7 @@ const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_
   a.name AS author_name, m.text, m.created_at, m.event, m.parent_message_id, m.parent_sequence,
   m.parent_excerpt, m.parent_excerpt_cut, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence,
   m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader,
-  m.edited_at, m.change, m.deleted_at, m.files, m.reactions`;
+  m.edited_at, m.change, m.deleted_at, m.files, m.reactions, m.files_not_copied`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -154,7 +161,8 @@ export const messageRowStatements = {
       AND ${shownRow}`,
   // A row already there takes a copy with a larger `change` (an edit, a
   // delete, a reaction): its text, `edited_at`, author, `deleted_at` and
-  // files (a delete takes them away), and its mentions and reactions. Of
+  // files and `files_not_copied` (a delete takes them away), and its
+  // mentions and reactions. Of
   // the same `change`, it keeps everything but its mentions and
   // reactions, which follow the newest read: a named person's name can
   // change. An
@@ -167,14 +175,16 @@ export const messageRowStatements = {
       (run_id, sequence, message_id, client_message_id, author_id, text, created_at, event,
        parent_message_id, parent_sequence, parent_excerpt, parent_excerpt_cut, also_in_channel,
        reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
-       thread_seen, mentions, mentions_reader, edited_at, change, deleted_at, files, reactions)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27)
+       thread_seen, mentions, mentions_reader, edited_at, change, deleted_at, files, reactions,
+       files_not_copied)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?27, ?28)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       text = iif(excluded.change > change, excluded.text, text),
       edited_at = iif(excluded.change > change, excluded.edited_at, edited_at),
       author_id = iif(excluded.change > change, excluded.author_id, author_id),
       deleted_at = iif(excluded.change > change, excluded.deleted_at, deleted_at),
       files = iif(excluded.change > change, excluded.files, files),
+      files_not_copied = iif(excluded.change > change, excluded.files_not_copied, files_not_copied),
       reply_count = iif(?26 = 1, excluded.reply_count, reply_count),
       last_reply_at = iif(?26 = 1, excluded.last_reply_at, last_reply_at),
       last_reply_sequence = iif(?26 = 1, excluded.last_reply_sequence, last_reply_sequence),
@@ -204,7 +214,7 @@ export const messageRowStatements = {
   // larger `change` moves it.
   applyChange: `UPDATE messages
     SET text = ?, edited_at = ?, mentions = ?, mentions_reader = ?, change = ?, deleted_at = ?,
-      author_id = ?, files = ?, reactions = ?
+      author_id = ?, files = ?, reactions = ?, files_not_copied = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change < ?`,
   // A parent's summary from a copy that brings it whole, back as much as
   // forward (`summaryGoesWhole`, see the top of this file); only the
@@ -255,7 +265,7 @@ export const messageRowStatements = {
   // A row edited or deleted in a run about to be replaced, to keep the newer copy.
   editedIn: `SELECT text, edited_at, mentions, mentions_reader, change, deleted_at, author_id,
       files, parent_message_id, reply_count, last_reply_at, last_reply_sequence, recent_repliers,
-      reactions
+      reactions, files_not_copied
     FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change > 0`,
   saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
@@ -345,6 +355,10 @@ const messageOfRow = (channelId: string, row: Row) => ({
   ...(row["files"] === null || row["files"] === undefined
     ? {}
     : { files: jsonColumn(row["files"]) }),
+  // Left out with none, as the server leaves it out.
+  ...(typeof row["files_not_copied"] === "number" && row["files_not_copied"] > 0
+    ? { filesNotCopied: row["files_not_copied"] }
+    : {}),
   // Left out with none, as a server from before reactions does.
   ...(row["reactions"] === null ? {} : { reactions: jsonColumn(row["reactions"]) }),
 });
@@ -492,6 +506,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       filesColumnOf(message),
       summaryWhole ? 1 : 0,
       reactionsColumnOf(message),
+      filesNotCopiedOf(message),
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
@@ -519,6 +534,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       readonly authorId: string | null;
       readonly files: string | null;
       readonly reactions: string | null;
+      readonly filesNotCopied: number;
     },
     heldText?: string,
   ) => {
@@ -532,6 +548,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       columns.authorId,
       columns.files,
       columns.reactions,
+      columns.filesNotCopied,
       runId,
       sequence,
       messageId,
@@ -607,6 +624,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
           authorId: message.author?.userId ?? null,
           files: filesColumnOf(message),
           reactions: reactionsColumnOf(message),
+          filesNotCopied: filesNotCopiedOf(message),
         },
         textOf(held["text"]),
       );
@@ -780,6 +798,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
             authorId: textOrNull(edited["author_id"]),
             files: textOrNull(edited["files"]),
             reactions: textOrNull(edited["reactions"]),
+            filesNotCopied: numberOf(edited["files_not_copied"]),
           });
           if (summaryWhole) {
             statements.summaryOutright.run(

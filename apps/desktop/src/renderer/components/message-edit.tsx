@@ -100,7 +100,7 @@ export const EditBoxContext = createContext<EditBoxPlace | null>(null);
  * own messages are edited, which they may always delete), the box staying
  * open behind it: Cancel gives the box's text the focus back, and Delete
  * closes the box, forgetting what was typed, as the row turns to
- * "Deleting…". A message that may be empty (`savesEmpty`: it has files)
+ * "Deleting…". A message that may be empty (`savesEmpty`: it has files, or files not carried over)
  * saves its empty text instead, keeping its files.
  */
 export function MessageEditBox({

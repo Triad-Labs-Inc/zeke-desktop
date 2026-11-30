@@ -699,6 +699,7 @@ describe("edits in the cache", () => {
       ALTER TABLE messages DROP COLUMN reactions;
       ALTER TABLE messages DROP COLUMN deleted_at;
       ALTER TABLE messages DROP COLUMN files;
+      ALTER TABLE messages DROP COLUMN files_not_copied;
       ALTER TABLE unsent_messages DROP COLUMN files;
       DROP TABLE open_uploads;
       PRAGMA user_version = 8;

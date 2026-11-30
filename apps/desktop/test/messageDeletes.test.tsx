@@ -671,6 +671,24 @@ describe("Saving an edit empty", () => {
     expect(callsNamed(zeke, "deleteMessage")).toEqual([]);
   });
 
+  it("saves the empty text of a copy whose files were not carried over", async () => {
+    const copy = { ...mine, filesNotCopied: 2 };
+    const zeke = renderDeletes({
+      messages: messagesView({ messages: [fromGrace, copy, moderated] }),
+    });
+    const list = await mainList();
+    const user = userEvent.setup();
+    await user.hover(rowOf(list, "onboarding"));
+    await user.keyboard("e");
+    const row = rowOf(list, "onboarding");
+    const box = within(row).getByRole<HTMLTextAreaElement>("textbox", { name: "Edit message" });
+    expect(row.textContent).not.toContain("Saving it empty asks to delete it.");
+    await user.clear(box);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(callsNamed(zeke, "editMessage")).toEqual([[...at, mine.id, ""]]));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
   it("leaves the thread panel open on Escape in its confirmation", async () => {
     const reply = message(
       11,

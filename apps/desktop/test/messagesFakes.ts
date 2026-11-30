@@ -142,6 +142,8 @@ export interface FakeMessage {
   reactions: Array<{ readonly emoji: string; readonly person: TestUser }>;
   /** The files sent with it, as reads answer them (`MessageFile`); missing for none. */
   files?: ReadonlyArray<FakeMessageFile>;
+  /** For a copy in a conversation's shared history: how many files it did not carry over. */
+  filesNotCopied?: number;
 }
 
 /** A file of a message, as the server's reads answer it (`MessageFile`). */
@@ -536,6 +538,10 @@ export const installMessageRoutes = (
           },
     reactions: reactionsJson(message, readerId),
     ...(message.files === undefined ? {} : { files: message.files }),
+    // Only above 0, and never for a deleted message, as the server answers it.
+    ...(message.deletedAt === null && (message.filesNotCopied ?? 0) > 0
+      ? { filesNotCopied: message.filesNotCopied }
+      : {}),
   });
 
   /** Saves a message, as a send does; returns it. With `parent`, a reply in its thread. */

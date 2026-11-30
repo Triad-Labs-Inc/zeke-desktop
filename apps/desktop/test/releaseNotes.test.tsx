@@ -78,8 +78,10 @@ describe("What's new on the Updates card", () => {
   it("lists the first three changes of the update ready", async () => {
     const zeke = stubZeke({ view: signedIn, updates: ready, releaseNotes: readyNotes });
     const page = await openUpdates(zeke);
-    const card = within(page).getByRole("region", { name: "Zeke 0.2.0 is ready" });
-    const whatsNew = within(card).getByRole("region", { name: "What's new" });
+    // Found, not read at once: the updates view and the notes reach the page
+    // a moment after it opens on a busy machine.
+    const card = await within(page).findByRole("region", { name: "Zeke 0.2.0 is ready" });
+    const whatsNew = await within(card).findByRole("region", { name: "What's new" });
     expect(
       within(whatsNew)
         .getAllByRole("listitem")

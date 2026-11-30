@@ -6,6 +6,10 @@ import type { ChannelEntry } from "../lib/useChannels.ts";
 import { useListScroll } from "../lib/useListScroll.ts";
 import { MessageBarContext, useMessageBarStore } from "../lib/messageBar.ts";
 import type { MessageEditing } from "../lib/useMessageEditing.ts";
+import { FilesWidthContext, useFilesWidthStore } from "../lib/filesWidth.ts";
+import { DownloadAnnouncements } from "./message-files.tsx";
+import { filesColumnMaxWidth } from "../lib/messageFiles.ts";
+import { MessagePlaceContext, useMessagePlace } from "../lib/useMessageFiles.ts";
 import { type MessagesController, messagesOf, useMessageActions } from "../lib/useMessages.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import type { ComposerMentions } from "./mention-picker.tsx";
@@ -211,6 +215,8 @@ function MessageList({
     onRevealed,
   });
   const bar = useMessageBarStore();
+  const filesWidth = useFilesWidthStore(content, filesColumnMaxWidth);
+  const filesPlace = useMessagePlace(entry, channel, null);
   const { listDeleting, ask, dialogRef } = useListDeleting({
     blocked: editBlocked,
     moderates: view.moderates,
@@ -303,28 +309,34 @@ function MessageList({
         ) : null}
         <MessageBarContext value={bar}>
           <EditBoxContext value={place}>
-            <ol>
-              <MessageRows
-                messages={view.messages}
-                newAfterSequence={newAfterSequence}
-                viewerId={entry.accountId}
-                threadOf={threadOf}
-                editing={listEditing}
-                deleting={listDeleting}
-                reacting={listReacting}
-                onOpenLink={messages.openLink}
-                onOpenThread={actions.openThread}
-              />
-              <UnsentRows
-                viewerId={entry.accountId}
-                rows={view.unsent}
-                marksReplies
-                onRetry={actions.retryUnsent}
-                onDelete={actions.deleteUnsent}
-                onOpenLink={messages.openLink}
-                onOpenThread={actions.openThread}
-              />
-            </ol>
+            <MessagePlaceContext value={filesPlace}>
+              <FilesWidthContext value={filesWidth}>
+                <DownloadAnnouncements>
+                  <ol>
+                    <MessageRows
+                      messages={view.messages}
+                      newAfterSequence={newAfterSequence}
+                      viewerId={entry.accountId}
+                      threadOf={threadOf}
+                      editing={listEditing}
+                      deleting={listDeleting}
+                      reacting={listReacting}
+                      onOpenLink={messages.openLink}
+                      onOpenThread={actions.openThread}
+                    />
+                    <UnsentRows
+                      viewerId={entry.accountId}
+                      rows={view.unsent}
+                      marksReplies
+                      onRetry={actions.retryUnsent}
+                      onDelete={actions.deleteUnsent}
+                      onOpenLink={messages.openLink}
+                      onOpenThread={actions.openThread}
+                    />
+                  </ol>
+                </DownloadAnnouncements>
+              </FilesWidthContext>
+            </MessagePlaceContext>
           </EditBoxContext>
         </MessageBarContext>
         {view.status === "unreachable" && !offlineLineShown ? (

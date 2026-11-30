@@ -48,6 +48,9 @@ export interface MessageLayout {
  */
 export type DayStyle = "lines" | "in-times";
 
+/** Whether `message` shows files. */
+const hasFiles = (message: MessageViewEncoded) => (message.files?.length ?? 0) > 0;
+
 /** A number for the local day of `date`, the same for every instant of that day. */
 const dayNumber = (date: Date) =>
   date.getFullYear() * 10_000 + (date.getMonth() + 1) * 100 + date.getDate();
@@ -61,7 +64,9 @@ const dayNumber = (date: Date) =>
  * Linus…"), which the list draws apart from the messages around it, or
  * when either is a deleted message ("This message was deleted.", which
  * keeps its place for its replies): it stands apart as a different
- * author would.
+ * author would. A message of files alone (no text) after one with files
+ * starts a group too: grouped, its pictures would sit just under the
+ * previous message's and read as one message.
  *
  * `days` says where the day is written ({@link DayStyle}). Either way the
  * first message of a day starts a group, so with `in-times` every day's
@@ -108,7 +113,8 @@ export function layoutMessages(
       message.author === null ||
       previous.message.author === null ||
       message.author.userId !== previous.message.author.userId ||
-      time - previous.time > groupWindowMs;
+      time - previous.time > groupWindowMs ||
+      (hasFiles(previous.message) && hasFiles(message) && message.text === "");
     layout.push({
       message,
       startsGroup,

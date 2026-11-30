@@ -1,0 +1,1487 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  type MessageFilePlace,
+  type MessageFilesView,
+  messageFileUrl,
+  type WorkspacesView,
+} from "@zeke/shared";
+import { Effect, Exit, Fiber, Layer, Logger } from "effect";
+import { TestClock } from "effect/testing";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach } from "vitest";
+import { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
+import { cacheFileName, previewsFolderName } from "../src/main/cache/cacheFiles.ts";
+import { answerFileRequest } from "../src/main/messageFiles/fileProtocol.ts";
+import { fileRetryPause } from "../src/main/messageFiles/messageFileLists.ts";
+import { exactBody } from "../src/main/messageFiles/fileStreams.ts";
+import { fileStateOf } from "../src/renderer/lib/messageFiles.ts";
+import {
+  DownloadsFolder,
+  MessageFiles,
+  MessageFilesListener,
+} from "../src/main/messageFiles/MessageFiles.ts";
+import { makeMessageFilesIpcHandlers } from "../src/main/messageFiles/messageFilesIpc.ts";
+import { Messages } from "../src/main/messages/Messages.ts";
+import { ServerApi } from "../src/main/ServerApi.ts";
+import { IpcChannel } from "../src/ipc.ts";
+import {
+  ada,
+  grace,
+  makeWorld,
+  requestUrl,
+  scheme,
+  sealForTest,
+  settle,
+  waitForView,
+} from "./accountsFakes.ts";
+import {
+  installFileRoutes,
+  makeFileFolder,
+  patternBytes,
+  pngBytes,
+  removeFileFolders,
+} from "./attachmentsFakes.ts";
+import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
+import {
+  type FakeMessage,
+  installMessageRoutes,
+  makeMessagesWorld,
+  messagesLayer,
+  waitForMessages,
+} from "./messagesFakes.ts";
+import { makeWorkspacesWorld, serverAddressOf, waitForWorkspaces } from "./workspacesFakes.ts";
+
+/**
+ * The files of saved messages (`messageFiles/`), with the fake server's
+ * file routes (`attachmentsFakes.ts`, the real server's rules), a real
+ * local cache in a temporary folder, a fake Downloads folder in another,
+ * and no Electron: the pictures through the app's own scheme
+ * (`fileProtocol.ts`), the previews kept beside the cache and when they
+ * go, what the server no longer has, waiting for the connection,
+ * downloads, and that no log line names a file, a path, an id or a token.
+ */
+
+const noneLoading = (view: WorkspacesView) =>
+  view.accounts.every((account) => account.status !== "loading");
+
+/** The app page in a packaged app, as `index.ts` names it. */
+
+/** A fake Downloads folder and Finder: a real temporary folder, and what was shown or marked. */
+const makeDownloads = () => {
+  const downloads = {
+    folder: makeFileFolder(),
+    shown: [] as Array<string>,
+    marked: [] as Array<string>,
+    /** Whether the mark can be set, as `xattr` failing says no. */
+    canMark: true,
+    /** When set, marking waits for it. */
+    markGate: undefined as Promise<void> | undefined,
+  };
+  const layer = Layer.succeed(
+    DownloadsFolder,
+    DownloadsFolder.of({
+      folder: Effect.sync(() => downloads.folder),
+      showInFolder: (filePath) => Effect.sync(() => downloads.shown.push(filePath)),
+      markDownloaded: (filePath) =>
+        Effect.promise(() => downloads.markGate ?? Promise.resolve()).pipe(
+          Effect.map(() => {
+            if (downloads.canMark) downloads.marked.push(filePath);
+            return downloads.canMark;
+          }),
+        ),
+    }),
+  );
+  return Object.assign(downloads, { layer });
+};
+
+/** Collects every view the window would have been sent. */
+const makeFilesListener = () => {
+  const views: Array<MessageFilesView> = [];
+  const layer = Layer.succeed(
+    MessageFilesListener,
+    MessageFilesListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
+  );
+  return Object.assign(views, { layer });
+};
+
+/**
+ * Ada, signed in here, owns the Analytical Engine with Grace; "general" is
+ * on screen and holds Grace's message with a photo (a preview kept by the
+ * server) and her message with a PDF.
+ */
+const adaWorld = (options: { previewsMaxBytes?: number; noCache?: boolean } = {}) => {
+  const cacheFolder = makeCacheFolder();
+  const world = makeWorld({
+    cache:
+      options.noCache === true
+        ? Cache.disabled
+        : Cache.layer({ folder: cacheFolder, previewsMaxBytes: options.previewsMaxBytes }),
+  });
+  installMemberRoutes(world.server);
+  const routes = installChannelRoutes(world.server);
+  const messageRoutes = installMessageRoutes(world.server, routes);
+  const files = installFileRoutes(world.server, routes, messageRoutes);
+  const token = world.server.addSession(ada);
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
+  });
+  const engine = world.server.addWorkspace("Analytical Engine", [
+    [ada, "owner"],
+    [grace, "member"],
+  ]);
+  const workspace = world.server.workspaces.find((candidate) => candidate.id === engine);
+  if (workspace === undefined) throw new Error("No workspace");
+  const general = routes.generalOf(workspace);
+  const photoMessage = messageRoutes.post(general, grace, "The engine at dawn");
+  const photoBytes = pngBytes(4000);
+  const previewBytes = pngBytes(700);
+  const photo = files.sendFile(photoMessage, {
+    name: "engine at dawn.png",
+    bytes: photoBytes,
+    preview: previewBytes,
+    width: 1600,
+    height: 1200,
+  });
+  const reportMessage = messageRoutes.post(general, grace, "The report");
+  const reportBytes = patternBytes(3 * 1024 * 1024 + 17);
+  const report = files.sendFile(reportMessage, { name: "report.pdf", bytes: reportBytes });
+  const placeOf = (message: FakeMessage, fileId: string): MessageFilePlace => ({
+    accountId: ada.id,
+    workspaceId: engine,
+    channelId: general.id,
+    messageId: message.id,
+    fileId,
+  });
+  return {
+    world,
+    cacheFolder,
+    routes,
+    messageRoutes,
+    files,
+    token,
+    engine,
+    general,
+    photoMessage,
+    photo,
+    photoBytes,
+    previewBytes,
+    photoPlace: placeOf(photoMessage, photo.id),
+    reportMessage,
+    report,
+    reportBytes,
+    reportPlace: placeOf(reportMessage, report.id),
+    placeOf,
+    downloads: makeDownloads(),
+    views: makeFilesListener(),
+  };
+};
+
+type AdaWorld = ReturnType<typeof adaWorld>;
+
+/** Every line logged, to check none names a file, a path, an id or a token. */
+const logged: Array<string> = [];
+const captureLogs = Logger.layer([
+  Logger.make((options) => {
+    logged.push(JSON.stringify(Logger.formatStructured.log(options)));
+  }),
+]);
+
+const filesLayer = (setup: AdaWorld) =>
+  MessageFiles.layer.pipe(
+    Layer.provide([
+      ServerApi.layer({
+        serverAddress: serverAddressOf(undefined),
+        scheme,
+        fetch: setup.world.server.fetch,
+      }),
+      setup.views.layer,
+      setup.downloads.layer,
+    ]),
+    Layer.provideMerge(
+      messagesLayer(
+        setup.world,
+        makeWorkspacesWorld(),
+        makeMembersWorld(),
+        makeChannelsWorld(),
+        makeMessagesWorld(),
+      ),
+    ),
+  );
+
+/** Runs `use` once start-up has settled and "general" shows its messages. */
+const run = <A, E>(
+  setup: AdaWorld,
+  use: (
+    files: MessageFiles["Service"],
+  ) => Effect.Effect<A, E, MessageFiles | Messages | Accounts | Cache>,
+) =>
+  Effect.gen(function* () {
+    yield* waitForView((view) => view.accounts.every((account) => account.status === "signed-in"));
+    yield* waitForWorkspaces(noneLoading);
+    yield* waitForChannels((view) => view.workspace?.status === "loaded");
+    yield* waitForMessages(
+      (view) => view.channel?.status === "loaded" && (view.channel.messages.length ?? 0) >= 2,
+    );
+    return yield* use(yield* MessageFiles);
+  }).pipe(Effect.provide([filesLayer(setup), captureLogs]));
+
+/** The file requests of `method` whose path ends with `pathEnd`. */
+const fileRequests = (setup: AdaWorld, method: string, pathEnd: string) =>
+  setup.world.server.requests.filter(
+    (request) =>
+      request.method === method &&
+      request.path.includes("/files/") &&
+      request.path.endsWith(pathEnd),
+  );
+
+/** Lets background work run, without moving the clock. */
+const settleALot = Effect.gen(function* () {
+  for (let index = 0; index < 30; index += 1) yield* settle;
+});
+
+/** Waits, letting background work run, until `done` holds. */
+const waitUntil = (done: () => boolean, what: string) =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      if (done()) return true;
+      yield* settle;
+    }
+    return yield* Effect.die(new Error(`Never happened: ${what}`));
+  });
+
+/** Waits until the files view satisfies `done`. */
+const waitForFiles = (done: (view: MessageFilesView) => boolean) =>
+  Effect.gen(function* () {
+    const files = yield* MessageFiles;
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      const view = yield* files.view;
+      if (done(view)) return view;
+      yield* settle;
+    }
+    return yield* Effect.die(
+      new Error(
+        `The files view never got there: ${JSON.stringify(yield* (yield* MessageFiles).view)}`,
+      ),
+    );
+  });
+
+/** A gate the fake server waits on before answering a matching file request. */
+const gateOn = (setup: AdaWorld, method: string, pathEnd: string) => {
+  const gate = Promise.withResolvers<void>();
+  let reached = 0;
+  setup.files.watchers.push(async (requestMethod, requestPath) => {
+    if (requestMethod === method && requestPath.endsWith(pathEnd)) {
+      reached += 1;
+      await gate.promise;
+    }
+  });
+  return { open: () => gate.resolve(), reached: () => reached };
+};
+
+/** The account's previews folder. */
+const previewsFolderOf = (setup: AdaWorld) =>
+  path.join(setup.cacheFolder, previewsFolderName(cacheFileName(ada.id)));
+
+/** The preview files kept for the account, as `run/message/file.kind` paths. */
+const keptPreviews = (setup: AdaWorld): ReadonlyArray<string> => {
+  const root = previewsFolderOf(setup);
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)));
+};
+
+/** The bytes a scheme request answers, with its status and headers. */
+const askScheme = (address: string, init: { method?: string } = {}) =>
+  Effect.gen(function* () {
+    const response = yield* answerFileRequest({ method: init.method ?? "GET", url: address });
+    const bytes = new Uint8Array(yield* Effect.promise(() => response.arrayBuffer()));
+    return { status: response.status, headers: response.headers, bytes };
+  });
+
+const bytesOf = (answer: { readonly bytes: Uint8Array }) => Array.from(answer.bytes);
+
+/** A rendition of Ada's file refused for its header, as the files view lists it. */
+const refused = (fileId: string, rendition: "preview" | "image") => ({
+  accountId: ada.id,
+  fileId,
+  rendition,
+});
+
+afterEach(() => {
+  removeCacheFolders();
+  removeFileFolders();
+  logged.length = 0;
+});
+
+/** Checks that no log line names a file, an id, a path or the token. */
+const assertQuietLogs = (setup: AdaWorld) => {
+  const text = logged.join("\n");
+  for (const secret of [
+    setup.photo.name,
+    setup.report.name,
+    setup.photo.id,
+    setup.report.id,
+    setup.photoMessage.id,
+    setup.token,
+    setup.cacheFolder,
+    setup.downloads.folder,
+  ]) {
+    assert.notInclude(text, secret);
+  }
+};
+
+describe("Message pictures through the app's scheme", () => {
+  it.effect("fetches a preview once, then serves it from the disk, also after a restart", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const address = messageFileUrl(setup.photoPlace, "preview");
+      const [first, second] = yield* run(setup, () =>
+        Effect.all([askScheme(address), askScheme(address)], {
+          concurrency: 1,
+        }),
+      );
+      assert.strictEqual(first.status, 200);
+      assert.deepStrictEqual(bytesOf(first), Array.from(setup.previewBytes));
+      assert.deepStrictEqual(bytesOf(second), Array.from(setup.previewBytes));
+      assert.strictEqual(fileRequests(setup, "GET", "/preview").length, 1);
+      assert.deepStrictEqual(
+        keptPreviews(setup).map((file) => path.basename(file)),
+        [`${setup.photo.id}.png`],
+      );
+      // Only ids in the path, never the file's name.
+      assert.notInclude(keptPreviews(setup)[0] ?? "", "dawn");
+
+      // Zeke starts again: the preview is on the disk.
+      const third = yield* run(setup, () => askScheme(address));
+      assert.deepStrictEqual(bytesOf(third), Array.from(setup.previewBytes));
+      assert.strictEqual(fileRequests(setup, "GET", "/preview").length, 1);
+      assertQuietLogs(setup);
+    }),
+  );
+
+  it.effect("answers with the server's kind only, never sniffed, and nothing more", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      // An image named as a page, and a page named as an image.
+      const disguised = setup.messageRoutes.post(setup.general, grace, "Disguised");
+      const pageAsImage = setup.files.sendFile(disguised, {
+        name: "photo.png",
+        bytes: new TextEncoder().encode("<html><script>alert(1)</script></html>"),
+      });
+      const imageAsPage = setup.files.sendFile(disguised, {
+        name: "page.html",
+        bytes: pngBytes(900),
+      });
+      const [image, whole, page, pageWhole] = yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* waitForMessages((view) => (view.channel?.messages.length ?? 0) >= 3);
+          return [
+            yield* askScheme(messageFileUrl(setup.photoPlace, "image")),
+            // No preview, and small: the tile shows the whole image.
+            yield* askScheme(messageFileUrl(setup.placeOf(disguised, imageAsPage.id), "preview")),
+            yield* askScheme(messageFileUrl(setup.placeOf(disguised, pageAsImage.id), "preview")),
+            yield* askScheme(messageFileUrl(setup.placeOf(disguised, pageAsImage.id), "image")),
+          ] as const;
+        }),
+      );
+      assert.strictEqual(image.status, 200);
+      assert.deepStrictEqual(bytesOf(image), Array.from(setup.photoBytes));
+      assert.strictEqual(image.headers.get("content-type"), "image/png");
+      assert.strictEqual(image.headers.get("x-content-type-options"), "nosniff");
+      assert.strictEqual(image.headers.get("cache-control"), "no-store");
+      assert.strictEqual(whole.headers.get("content-type"), "image/png");
+      // A file of no image kind is never served to the page, and not even asked for.
+      assert.strictEqual(page.status, 404);
+      assert.strictEqual(pageWhole.status, 404);
+      assert.strictEqual(fileRequests(setup, "GET", pageAsImage.id).length, 0);
+      // Nothing the page reads holds the token or the server's address.
+      for (const answer of [image, whole]) {
+        const headers = JSON.stringify([...answer.headers.entries()]);
+        assert.notInclude(headers, setup.token);
+        assert.notInclude(headers, "localhost");
+        assert.notInclude(new TextDecoder().decode(answer.bytes), setup.token);
+      }
+      // The whole image is never kept on the disk.
+      assert.isFalse(keptPreviews(setup).some((file) => file.includes(setup.photo.id)));
+    }),
+  );
+
+  it.effect("refuses other methods, bad addresses and files it does not show", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const good = messageFileUrl(setup.photoPlace, "preview");
+      const answers = yield* run(setup, () =>
+        Effect.all([
+          askScheme(good, { method: "POST" }),
+          askScheme(good.replace(setup.photo.id, "../../../etc/passwd")),
+          askScheme(good.replace(setup.photo.id, "not-a-uuid")),
+          askScheme(good.replace("zeke-file:", "https:")),
+          askScheme(`${good}/more`),
+          // Another message's id with this file: not a file the window shows.
+          askScheme(
+            messageFileUrl({ ...setup.photoPlace, messageId: setup.reportMessage.id }, "preview"),
+          ),
+          // A PDF: never served, only saved.
+          askScheme(messageFileUrl(setup.reportPlace, "image")),
+          // Another account's id.
+          askScheme(messageFileUrl({ ...setup.photoPlace, accountId: grace.id }, "image")),
+        ]),
+      );
+      assert.deepStrictEqual(
+        answers.map((answer) => answer.status),
+        answers.map(() => 404),
+      );
+      assert.strictEqual(fileRequests(setup, "GET", "/preview").length, 0);
+      assert.strictEqual(fileRequests(setup, "GET", setup.report.id).length, 0);
+    }),
+  );
+
+  it.effect("serves nothing for an account signed out", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const answer = yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* (yield* Accounts).signOut(ada.id);
+          yield* settleALot;
+          return yield* askScheme(messageFileUrl(setup.photoPlace, "image"));
+        }),
+      );
+      assert.notStrictEqual(answer.status, 200);
+      assert.strictEqual(fileRequests(setup, "GET", setup.photo.id).length, 0);
+    }),
+  );
+
+  it.effect("asks for one preview once, however many tiles ask at once", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const address = messageFileUrl(setup.photoPlace, "preview");
+      const answers = yield* run(setup, () =>
+        Effect.gen(function* () {
+          const gate = gateOn(setup, "GET", "/preview");
+          const asks = yield* Effect.forEach([1, 2, 3], () => Effect.forkChild(askScheme(address)));
+          yield* waitUntil(() => gate.reached() === 1, "the preview was asked for");
+          yield* settleALot;
+          gate.open();
+          return yield* Effect.forEach(asks, Fiber.join);
+        }),
+      );
+      assert.deepStrictEqual(
+        answers.map((answer) => answer.status),
+        [200, 200, 200],
+      );
+      assert.strictEqual(fileRequests(setup, "GET", "/preview").length, 1);
+    }),
+  );
+
+  it.effect("remembers a file the server no longer has, and asks for it no more", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const upload = setup.files.uploads.find((candidate) => candidate.id === setup.photo.id);
+      if (upload === undefined) throw new Error("No upload");
+      upload.status = "removing";
+      const [first, second, view] = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          const preview = yield* askScheme(messageFileUrl(setup.photoPlace, "preview"));
+          const image = yield* askScheme(messageFileUrl(setup.photoPlace, "image"));
+          return [preview, image, yield* files.view] as const;
+        }),
+      );
+      assert.strictEqual(first.status, 404);
+      assert.strictEqual(second.status, 404);
+      assert.deepStrictEqual(view.unavailable, [{ accountId: ada.id, fileId: setup.photo.id }]);
+      assert.strictEqual(fileRequests(setup, "GET", setup.photo.id).length, 0);
+      assert.strictEqual(fileRequests(setup, "GET", "/preview").length, 1);
+      assert.deepStrictEqual(setup.views.at(-1)?.unavailable, view.unavailable);
+    }),
+  );
+
+  it.effect("waits for the connection, then loads again once the server answers", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const address = messageFileUrl(setup.photoPlace, "preview");
+      const [failedAnswer, waitingView, earlyView, retried, again] = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          setup.files.faults.push({ method: "GET", pathEnd: "/preview", answer: "network" });
+          const failed = yield* askScheme(address);
+          const waiting = yield* files.view;
+          // The server answers soon after: too soon to ask again.
+          yield* (yield* Messages).refresh;
+          yield* settleALot;
+          const early = yield* files.view;
+          yield* TestClock.adjust(fileRetryPause);
+          yield* (yield* Messages).refresh;
+          const loadedAgain = yield* waitForFiles((view) => view.waiting.length === 0);
+          return [failed, waiting, early, loadedAgain, yield* askScheme(address)] as const;
+        }),
+      );
+      assert.strictEqual(failedAnswer.status, 503);
+      assert.deepStrictEqual(waitingView.waiting, [
+        { accountId: ada.id, fileId: setup.photo.id, rendition: "preview" },
+      ]);
+      assert.strictEqual(earlyView.waiting.length, 1);
+      assert.deepStrictEqual(waitingView.attempts, []);
+      assert.deepStrictEqual(retried.attempts, [
+        { accountId: ada.id, fileId: setup.photo.id, attempt: 1 },
+      ]);
+      assert.strictEqual(again.status, 200);
+      assert.deepStrictEqual(bytesOf(again), Array.from(setup.previewBytes));
+      assert.strictEqual(fileRequests(setup, "GET", "/preview").length, 2);
+      assertQuietLogs(setup);
+    }),
+  );
+
+  it.effect(
+    "asks for the bytes as they are, and reads a picture whose length a proxy dropped",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const [preview, whole, short, long] = yield* run(setup, () =>
+          Effect.gen(function* () {
+            setup.files.faults.push(
+              { method: "GET", pathEnd: "/preview", answer: "no-length" },
+              { method: "GET", pathEnd: setup.photo.id, answer: "no-length" },
+            );
+            const previewAnswer = yield* askScheme(messageFileUrl(setup.photoPlace, "preview"));
+            const wholeAnswer = yield* askScheme(messageFileUrl(setup.photoPlace, "image"));
+            // Cut short or lengthened on the way: never passed off as the picture.
+            setup.files.faults.push({
+              method: "GET",
+              pathEnd: setup.photo.id,
+              answer: "no-length-short",
+            });
+            const shortExit = yield* Effect.exit(
+              askScheme(messageFileUrl(setup.photoPlace, "image")),
+            );
+            setup.files.faults.push({
+              method: "GET",
+              pathEnd: setup.photo.id,
+              answer: "no-length-long",
+            });
+            const longExit = yield* Effect.exit(
+              askScheme(messageFileUrl(setup.photoPlace, "image")),
+            );
+            return [previewAnswer, wholeAnswer, shortExit, longExit] as const;
+          }),
+        );
+        assert.strictEqual(preview.status, 200);
+        assert.deepStrictEqual(bytesOf(preview), Array.from(setup.previewBytes));
+        assert.strictEqual(whole.status, 200);
+        assert.strictEqual(whole.headers.get("content-length"), String(setup.photoBytes.length));
+        assert.deepStrictEqual(bytesOf(whole), Array.from(setup.photoBytes));
+        // The body breaks: the `<img>` gets no picture.
+        assert.isTrue(Exit.isFailure(short));
+        assert.isTrue(Exit.isFailure(long));
+        for (const request of fileRequests(setup, "GET", "")) {
+          assert.strictEqual(request.headers["accept-encoding"], "identity");
+        }
+      }),
+  );
+
+  it.effect("streams at most four whole images at once", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const address = messageFileUrl(setup.photoPlace, "image");
+      const [reachedWhileGated, answers] = yield* run(setup, () =>
+        Effect.gen(function* () {
+          const gate = gateOn(setup, "GET", setup.photo.id);
+          const asks = yield* Effect.forEach([1, 2, 3, 4, 5], () =>
+            Effect.forkChild(askScheme(address)),
+          );
+          yield* waitUntil(() => gate.reached() === 4, "four images were asked for");
+          yield* settleALot;
+          const reached = gate.reached();
+          gate.open();
+          return [reached, yield* Effect.forEach(asks, Fiber.join)] as const;
+        }),
+      );
+      assert.strictEqual(reachedWhileGated, 4);
+      assert.deepStrictEqual(
+        answers.map((answer) => answer.status),
+        [200, 200, 200, 200, 200],
+      );
+      assert.strictEqual(fileRequests(setup, "GET", setup.photo.id).length, 5);
+    }),
+  );
+
+  it.effect("stops the server's read and gives its slot back when the window drops a picture", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const address = messageFileUrl(setup.photoPlace, "image");
+      const ask = answerFileRequest({ method: "GET", url: address });
+      const [stoppedBefore, reachedWhileFull, stoppedAfter, last] = yield* run(setup, () =>
+        Effect.gen(function* () {
+          for (let i = 0; i < 4; i += 1) {
+            setup.files.faults.push({ method: "GET", pathEnd: setup.photo.id, answer: "held" });
+          }
+          // Four pictures stream, each holding its slot.
+          const streaming = yield* Effect.forEach([1, 2, 3, 4], () => ask);
+          const fifth = yield* Effect.forkChild(ask);
+          yield* settleALot;
+          const reached = fileRequests(setup, "GET", setup.photo.id).length;
+          const before = setup.files.held.map((answer) => answer.stopped());
+          // The window drops the first `<img>`: Chromium cancels its body.
+          yield* Effect.promise(() => streaming[0]!.body!.cancel());
+          const fifthAnswer = yield* Fiber.join(fifth);
+          const after = setup.files.held.map((answer) => answer.stopped());
+          for (const response of streaming.slice(1)) {
+            yield* Effect.promise(() => response.body!.cancel());
+          }
+          return [before, reached, after, fifthAnswer.status] as const;
+        }),
+      );
+      assert.deepStrictEqual(stoppedBefore, [false, false, false, false]);
+      assert.strictEqual(reachedWhileFull, 4);
+      // The cancelled picture's request was aborted, and the fifth took its slot.
+      assert.deepStrictEqual(stoppedAfter, [true, false, false, false]);
+      assert.strictEqual(last, 200);
+      assert.strictEqual(fileRequests(setup, "GET", setup.photo.id).length, 5);
+    }),
+  );
+
+  it.effect("refuses a preview of no length past the most a preview holds", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const [answer, view] = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          setup.files.faults.push({ method: "GET", pathEnd: "/preview", answer: "no-length-long" });
+          return [
+            yield* askScheme(messageFileUrl(setup.photoPlace, "preview")),
+            yield* files.view,
+          ] as const;
+        }),
+      );
+      assert.strictEqual(answer.status, 503);
+      assert.deepStrictEqual(view.waiting, [
+        { accountId: ada.id, fileId: setup.photo.id, rendition: "preview" },
+      ]);
+      assert.deepStrictEqual(keptPreviews(setup), []);
+    }),
+  );
+
+  it.effect(
+    "refuses a preview whose header says more pixels than a preview may have, for the run",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const upload = setup.files.uploads.find((one) => one.id === setup.photo.id);
+        if (upload === undefined) throw new Error("No upload");
+        // 256 KiB at most, of a picture 20,000 pixels square: never handed to the window.
+        upload.preview = pngBytes(700, 20_000, 20_000);
+        const [first, again, view] = yield* run(setup, (files) =>
+          Effect.gen(function* () {
+            const answer = yield* askScheme(messageFileUrl(setup.photoPlace, "preview"));
+            // The server answers the account again, and time passes: still
+            // nothing asks for it, since the same bytes would come.
+            yield* (yield* Messages).refresh;
+            yield* TestClock.adjust(fileRetryPause * 2);
+            yield* settleALot;
+            const later = yield* askScheme(messageFileUrl(setup.photoPlace, "preview"));
+            return [answer, later, yield* files.view] as const;
+          }),
+        );
+        assert.strictEqual(first.status, 404);
+        assert.strictEqual(again.status, 404);
+        assert.strictEqual(fileRequests(setup, "GET", "/preview").length, 1);
+        assert.deepStrictEqual(view.waiting, []);
+        assert.deepStrictEqual(view.refused, [refused(setup.photo.id, "preview")]);
+        assert.deepStrictEqual(keptPreviews(setup), []);
+        // No warning for it, once or per retry.
+        assert.isFalse(logged.some((line) => line.includes("could not be read")));
+      }),
+  );
+
+  it.effect(
+    "refuses a whole image whose own header says more than a tile or the large view may decode",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const posted = setup.messageRoutes.post(setup.general, grace, "Huge, said small or not");
+        // Small in bytes, with no preview: a tile would show it whole. Its
+        // header says 20,000 pixels square; the uploader said nothing.
+        const unsaid = setup.files.sendFile(posted, {
+          name: "unsaid.png",
+          bytes: pngBytes(3000, 20_000, 20_000),
+        });
+        // The uploader said 64 by 48: a lie the header gives away.
+        const lying = setup.files.sendFile(posted, {
+          name: "lying.png",
+          bytes: pngBytes(3000, 20_000, 20_000),
+          width: 64,
+          height: 48,
+        });
+        // 5,000 by 5,000: past a tile's 4 megapixels, within the large view's 100.
+        const middling = setup.files.sendFile(posted, {
+          name: "middling.png",
+          bytes: pngBytes(3000, 5_000, 5_000),
+        });
+        const [answers, again, view] = yield* run(setup, (files) =>
+          Effect.gen(function* () {
+            yield* waitForMessages((current) => (current.channel?.messages.length ?? 0) >= 3);
+            const ask = (fileId: string, rendition: "preview" | "image") =>
+              askScheme(messageFileUrl(setup.placeOf(posted, fileId), rendition));
+            const asked = [
+              yield* ask(unsaid.id, "preview"),
+              yield* ask(unsaid.id, "image"),
+              yield* ask(lying.id, "preview"),
+              yield* ask(lying.id, "image"),
+              yield* ask(middling.id, "preview"),
+              yield* ask(middling.id, "image"),
+            ];
+            // Refused for the run: asked again, nothing reaches the server.
+            const before = fileRequests(setup, "GET", unsaid.id).length;
+            yield* ask(unsaid.id, "preview");
+            yield* ask(unsaid.id, "image");
+            const after = fileRequests(setup, "GET", unsaid.id).length - before;
+            return [asked, after, yield* files.view] as const;
+          }),
+        );
+        assert.deepStrictEqual(
+          answers.map((answer) => answer.status),
+          [404, 404, 404, 404, 404, 200],
+        );
+        assert.deepStrictEqual(
+          Array.from(answers[5]?.bytes ?? []),
+          Array.from(pngBytes(3000, 5_000, 5_000)),
+        );
+        assert.strictEqual(again, 0);
+        assert.sameDeepMembers(
+          [...view.refused],
+          [
+            refused(unsaid.id, "preview"),
+            refused(unsaid.id, "image"),
+            refused(lying.id, "preview"),
+            refused(lying.id, "image"),
+            refused(middling.id, "preview"),
+          ],
+        );
+        assert.deepStrictEqual(view.waiting, []);
+        assertQuietLogs(setup);
+      }),
+  );
+
+  it.effect(
+    "serves a whole image whose header says a small size, said by the uploader or not",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const posted = setup.messageRoutes.post(setup.general, grace, "Small");
+        const bytes = pngBytes(3000, 640, 480);
+        const unsaid = setup.files.sendFile(posted, { name: "small.png", bytes });
+        const [tile, large] = yield* run(setup, () =>
+          Effect.gen(function* () {
+            yield* waitForMessages((current) => (current.channel?.messages.length ?? 0) >= 3);
+            return [
+              yield* askScheme(messageFileUrl(setup.placeOf(posted, unsaid.id), "preview")),
+              yield* askScheme(messageFileUrl(setup.placeOf(posted, unsaid.id), "image")),
+            ] as const;
+          }),
+        );
+        assert.strictEqual(tile.status, 200);
+        assert.deepStrictEqual(bytesOf(tile), Array.from(bytes));
+        assert.strictEqual(large.status, 200);
+        assert.deepStrictEqual(bytesOf(large), Array.from(bytes));
+        // One request each: the header was read from the stream, not asked for again.
+        assert.strictEqual(fileRequests(setup, "GET", unsaid.id).length, 2);
+      }),
+  );
+
+  it.effect("loads again at the person's Try again", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const view = yield* run(setup, () =>
+        Effect.gen(function* () {
+          setup.files.faults.push({
+            method: "GET",
+            pathEnd: setup.photo.id,
+            answer: { status: 503, body: { _tag: "Unavailable", message: "Not now." } },
+          });
+          assert.strictEqual(
+            (yield* askScheme(messageFileUrl(setup.photoPlace, "image"))).status,
+            503,
+          );
+          const handlers = yield* makeMessageFilesIpcHandlers;
+          // A bad id changes nothing.
+          yield* handlers[IpcChannel.retryMessageFile]({ accountId: ada.id, fileId: "nope" });
+          return yield* handlers[IpcChannel.retryMessageFile]({
+            accountId: ada.id,
+            fileId: setup.photo.id,
+          });
+        }),
+      );
+      assert.deepStrictEqual(view.waiting, []);
+      assert.deepStrictEqual(view.attempts, [
+        { accountId: ada.id, fileId: setup.photo.id, attempt: 1 },
+      ]);
+    }),
+  );
+
+  it.effect("a whole image that failed leaves the file's tile alone", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const view = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          setup.files.faults.push({
+            method: "GET",
+            pathEnd: setup.photo.id,
+            answer: { status: 503, body: { _tag: "Unavailable", message: "Not now." } },
+          });
+          assert.strictEqual(
+            (yield* askScheme(messageFileUrl(setup.photoPlace, "image"))).status,
+            503,
+          );
+          return yield* files.view;
+        }),
+      );
+      // Only the large view's rendition waits: the tile shows on.
+      assert.deepStrictEqual(view.waiting, [
+        { accountId: ada.id, fileId: setup.photo.id, rendition: "image" },
+      ]);
+      assert.isFalse(fileStateOf(view, ada.id, setup.photo.id).waiting);
+    }),
+  );
+});
+
+const refusedForFiles = { status: 401, body: { _tag: "NotSignedIn", message: "Sign in." } };
+
+/**
+ * Holds each check of a token (`GET /api/me`) until released, so the
+ * account is seen being checked; returns how many were asked and a
+ * release of those held.
+ */
+const holdChecks = (setup: AdaWorld) => {
+  const answering = setup.world.server.answer;
+  const held: Array<() => void> = [];
+  let asked = 0;
+  setup.world.server.answer = async (input, init) => {
+    const response = await answering(input, init);
+    if (requestUrl(input).pathname === "/api/me") {
+      asked += 1;
+      await new Promise<void>((resolve) => held.push(resolve));
+    }
+    return response;
+  };
+  return {
+    asked: () => asked,
+    release: () => {
+      for (const resolve of held.splice(0)) resolve();
+    },
+  };
+};
+
+/** Releases the held checks and waits until the account is signed in again. */
+const confirm = (checks: ReturnType<typeof holdChecks>, before: number) =>
+  Effect.gen(function* () {
+    yield* waitUntil(() => checks.asked() > before, "the token was checked");
+    yield* settleALot;
+    checks.release();
+    yield* waitForView((view) => view.accounts[0]?.status === "signed-in");
+    yield* settleALot;
+  });
+
+describe("A token the server refuses for files", () => {
+  it.effect("waits for Accounts to confirm it, goes on once, then only for the person", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const image = messageFileUrl(setup.photoPlace, "image");
+      yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          const checks = holdChecks(setup);
+          setup.files.faults.push({ method: "GET", pathEnd: "/preview", answer: refusedForFiles });
+          assert.strictEqual(
+            (yield* askScheme(messageFileUrl(setup.photoPlace, "preview"))).status,
+            503,
+          );
+          // Refused: not used by itself while it is checked.
+          yield* waitUntil(() => checks.asked() === 1, "the token was checked");
+          assert.strictEqual((yield* askScheme(image)).status, 503);
+          assert.strictEqual(fileRequests(setup, "GET", setup.photo.id).length, 0);
+          // Confirmed: it goes on by itself, once; refused again, it is
+          // doubted, and nothing asks `Accounts` again by itself.
+          yield* confirm(checks, 0);
+          setup.files.faults.push({
+            method: "GET",
+            pathEnd: setup.photo.id,
+            answer: refusedForFiles,
+          });
+          assert.strictEqual((yield* askScheme(image)).status, 503);
+          assert.strictEqual(fileRequests(setup, "GET", setup.photo.id).length, 1);
+          yield* settleALot;
+          assert.strictEqual(checks.asked(), 1);
+          assert.strictEqual((yield* askScheme(image)).status, 503);
+          assert.strictEqual(fileRequests(setup, "GET", setup.photo.id).length, 1);
+          // The person's download uses it, and its success clears the doubt.
+          yield* files.downloadFile(setup.reportPlace);
+          yield* waitForFiles((view) => view.downloads[0]?.status === "done");
+          assert.strictEqual((yield* askScheme(image)).status, 200);
+        }),
+      );
+    }),
+  );
+
+  it.effect("after a read that worked, takes a 401 as the first", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const image = messageFileUrl(setup.photoPlace, "image");
+      const preview = messageFileUrl(setup.photoPlace, "preview");
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const checks = holdChecks(setup);
+          setup.files.faults.push({ method: "GET", pathEnd: "/preview", answer: refusedForFiles });
+          assert.strictEqual((yield* askScheme(preview)).status, 503);
+          yield* confirm(checks, 0);
+          assert.strictEqual((yield* askScheme(preview)).status, 200);
+          // Refused again after that success: checked again, and goes on again.
+          setup.files.faults.push({
+            method: "GET",
+            pathEnd: setup.photo.id,
+            answer: refusedForFiles,
+          });
+          assert.strictEqual((yield* askScheme(image)).status, 503);
+          yield* confirm(checks, 1);
+          assert.strictEqual(checks.asked(), 2);
+          assert.strictEqual((yield* askScheme(image)).status, 200);
+        }),
+      );
+    }),
+  );
+});
+
+describe("Previews on the disk", () => {
+  it.effect("keeps at most the limit, dropping the least recently used", () =>
+    Effect.gen(function* () {
+      // Room for two previews of 700 bytes, not three.
+      const setup = adaWorld({ previewsMaxBytes: 2000 });
+      const extra = [1, 2].map((n) => {
+        const message = setup.messageRoutes.post(setup.general, grace, `Photo ${n}`);
+        const file = setup.files.sendFile(message, {
+          name: `photo ${n}.png`,
+          bytes: pngBytes(3000 + n),
+          preview: pngBytes(700),
+        });
+        return setup.placeOf(message, file.id);
+      });
+      const [b, c] = extra;
+      if (b === undefined || c === undefined) throw new Error("No photos");
+      const a = setup.photoPlace;
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* waitForMessages((view) => (view.channel?.messages.length ?? 0) >= 4);
+          yield* askScheme(messageFileUrl(a, "preview"));
+          yield* askScheme(messageFileUrl(b, "preview"));
+          // A is used again: B is now the least recently used.
+          yield* askScheme(messageFileUrl(a, "preview"));
+          yield* askScheme(messageFileUrl(c, "preview"));
+          yield* settleALot;
+        }),
+      );
+      const kept = keptPreviews(setup).map((file) => path.basename(file, ".png"));
+      assert.sameMembers(kept, [a.fileId, c.fileId]);
+      assert.strictEqual(fileRequests(setup, "GET", "/preview").length, 3);
+    }),
+  );
+
+  it.effect("leave with the cache when the account signs out", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* askScheme(messageFileUrl(setup.photoPlace, "preview"));
+          assert.strictEqual(keptPreviews(setup).length, 1);
+          yield* (yield* Accounts).signOut(ada.id);
+          yield* waitUntil(
+            () =>
+              readdirSync(setup.cacheFolder).every(
+                (name) => !name.includes(".previews") && !name.endsWith(".deleted"),
+              ),
+            "the previews were deleted",
+          );
+        }),
+      );
+      assert.deepStrictEqual(keptPreviews(setup), []);
+    }),
+  );
+
+  it.effect("leave with the server copies when the server rejects the token", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* askScheme(messageFileUrl(setup.photoPlace, "preview"));
+          assert.strictEqual(keptPreviews(setup).length, 1);
+          setup.world.server.sessions.delete(setup.token);
+          yield* (yield* Accounts).checkAccounts;
+          yield* waitUntil(() => !existsSync(previewsFolderOf(setup)), "the previews were deleted");
+        }),
+      );
+      assert.deepStrictEqual(keptPreviews(setup), []);
+    }),
+  );
+
+  it.effect(
+    "carry how many files a copied message did not carry over, kept in the cache, and none once it is deleted",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const copied = setup.messageRoutes.post(setup.general, grace, "");
+        copied.filesNotCopied = 3;
+        const key = { accountId: ada.id, workspaceId: setup.engine, channelId: setup.general.id };
+        const columnOf = () => {
+          const raw = new DatabaseSync(path.join(setup.cacheFolder, cacheFileName(ada.id)));
+          try {
+            return raw
+              .prepare("SELECT files_not_copied FROM messages WHERE message_id = ?")
+              .get(copied.id)?.["files_not_copied"];
+          } finally {
+            raw.close();
+          }
+        };
+        yield* run(setup, () =>
+          Effect.gen(function* () {
+            const shown = yield* waitForMessages(
+              (view) => view.channel?.messages.some((one) => one.id === copied.id) === true,
+            );
+            const message = shown.channel?.messages.find((one) => one.id === copied.id);
+            assert.strictEqual(message?.filesNotCopied, 3);
+            assert.strictEqual(message?.text, "");
+            // Every other message has none, and says nothing of it.
+            assert.isFalse(
+              shown.channel?.messages.some(
+                (one) => one.id !== copied.id && one.filesNotCopied !== undefined,
+              ),
+            );
+            // Kept in the cache, so the line shows offline too.
+            const cached = yield* (yield* Cache).newestMessages(key, 50);
+            assert.strictEqual(
+              cached?.messages.find((one) => one.id === copied.id)?.filesNotCopied,
+              3,
+            );
+            assert.strictEqual(columnOf(), 3);
+            // Deleted: its tombstone keeps none.
+            const [deleted] = setup.messageRoutes.remove(copied);
+            yield* (yield* Messages).messagesChanged(key, deleted?.change ?? 0);
+            yield* waitForMessages(
+              (view) => view.channel?.messages.every((one) => one.id !== copied.id) === true,
+            );
+            yield* waitUntil(() => columnOf() === 0, "the tombstone keeps no count");
+          }),
+        );
+      }),
+  );
+
+  it.effect("leave the disk when their message is deleted", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const [before, answer] = yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* askScheme(messageFileUrl(setup.photoPlace, "preview"));
+          const kept = keptPreviews(setup);
+          const [deleted] = setup.messageRoutes.remove(setup.photoMessage);
+          yield* (yield* Messages).messagesChanged(
+            { accountId: ada.id, workspaceId: setup.engine, channelId: setup.general.id },
+            deleted?.change ?? 0,
+          );
+          yield* waitUntil(() => keptPreviews(setup).length === 0, "the preview was deleted");
+          return [kept, yield* askScheme(messageFileUrl(setup.photoPlace, "preview"))] as const;
+        }),
+      );
+      assert.strictEqual(before.length, 1);
+      assert.strictEqual(answer.status, 404);
+    }),
+  );
+
+  it.effect("are not kept for a message read deleted while the file was busy", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const key = { accountId: ada.id, workspaceId: setup.engine, channelId: setup.general.id };
+          // Another program holds the file: the delete is read, its write skipped.
+          const raw = new DatabaseSync(path.join(setup.cacheFolder, cacheFileName(ada.id)));
+          raw.exec("PRAGMA busy_timeout = 5000; BEGIN EXCLUSIVE;");
+          const [deleted] = setup.messageRoutes.remove(setup.photoMessage);
+          yield* (yield* Messages).messagesChanged(key, deleted?.change ?? 0);
+          yield* waitForMessages(
+            (view) =>
+              view.channel?.messages.every((message) => message.id !== setup.photoMessage.id) ===
+              true,
+          );
+          raw.exec("ROLLBACK");
+          raw.close();
+          // A preview fetched before the delete lands after it.
+          yield* (yield* Cache).savePreview(
+            key,
+            { id: setup.photoMessage.id, sequence: setup.photoMessage.sequence },
+            setup.photo.id,
+            "png",
+            setup.previewBytes,
+          );
+        }),
+      );
+      assert.deepStrictEqual(keptPreviews(setup), []);
+    }),
+  );
+
+  it.effect("leave the disk with their run, once no channel names it", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* askScheme(messageFileUrl(setup.photoPlace, "preview"));
+          assert.strictEqual(keptPreviews(setup).length, 1);
+          // Too far behind to catch up: the run goes, and its previews.
+          yield* (yield* Cache).emptyRun({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            channelId: setup.general.id,
+          });
+          yield* waitUntil(() => keptPreviews(setup).length === 0, "the run's previews went");
+        }),
+      );
+      assert.isTrue(existsSync(previewsFolderOf(setup)));
+    }),
+  );
+
+  it.effect("of an account not saved leave at start-up", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const stray = path.join(setup.cacheFolder, previewsFolderName(cacheFileName(grace.id)));
+      mkdirSync(path.join(stray, "run", "message"), { recursive: true });
+      writeFileSync(path.join(stray, "run", "message", "file.png"), pngBytes(100));
+      yield* run(setup, () =>
+        waitUntil(
+          () => readdirSync(setup.cacheFolder).every((name) => !name.endsWith(".deleted")),
+          "the stray folder was deleted",
+        ),
+      );
+      assert.isFalse(existsSync(stray));
+    }),
+  );
+
+  it.effect("are kept only for a message of a cached run", () =>
+    Effect.gen(function* () {
+      // No cache file to hold the run: served, never kept.
+      const setup = adaWorld({ noCache: true });
+      const answer = yield* run(setup, () =>
+        askScheme(messageFileUrl(setup.photoPlace, "preview")),
+      );
+      assert.strictEqual(answer.status, 200);
+      assert.deepStrictEqual(keptPreviews(setup), []);
+    }),
+  );
+});
+
+describe("Downloads", () => {
+  it.effect("streams a large file to the Downloads folder and shows it in Finder", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const view = yield* run(setup, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeMessageFilesIpcHandlers;
+          yield* handlers[IpcChannel.downloadMessageFile]({ place: setup.reportPlace });
+          return yield* waitForFiles((current) =>
+            current.downloads.some((download) => download.status === "done"),
+          );
+        }),
+      );
+      const saved = path.join(setup.downloads.folder, "report.pdf");
+      assert.deepStrictEqual(view.downloads, [
+        {
+          accountId: ada.id,
+          fileId: setup.report.id,
+          status: "done",
+          received: setup.reportBytes.length,
+          size: setup.reportBytes.length,
+          savedName: "report.pdf",
+        },
+      ]);
+      assert.isTrue(readFileSync(saved).equals(Buffer.from(setup.reportBytes)));
+      assert.deepStrictEqual(setup.downloads.shown, [saved]);
+      // Marked before it took its name, under its temporary name.
+      assert.strictEqual(setup.downloads.marked.length, 1);
+      assert.notStrictEqual(setup.downloads.marked[0], saved);
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), ["report.pdf"]);
+      assertQuietLogs(setup);
+    }),
+  );
+
+  it.effect("never overwrites a file: a taken name gets a number", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      writeFileSync(path.join(setup.downloads.folder, "report.pdf"), "mine");
+      yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          yield* files.downloadFile(setup.reportPlace);
+          const first = yield* waitForFiles((view) => view.downloads[0]?.status === "done");
+          assert.strictEqual(first.downloads[0]?.savedName, "report (1).pdf");
+          yield* files.downloadFile(setup.reportPlace);
+          yield* waitUntil(() => setup.downloads.shown.length === 2, "the second copy was saved");
+          // Show in Finder shows the latest copy, the one the view names.
+          const second = yield* files.view;
+          assert.strictEqual(second.downloads[0]?.savedName, "report (2).pdf");
+          yield* files.showDownloadedFile(ada.id, setup.report.id);
+          assert.strictEqual(
+            setup.downloads.shown[2],
+            path.join(setup.downloads.folder, "report (2).pdf"),
+          );
+        }),
+      );
+      assert.sameMembers(readdirSync(setup.downloads.folder), [
+        "report.pdf",
+        "report (1).pdf",
+        "report (2).pdf",
+      ]);
+      assert.strictEqual(
+        readFileSync(path.join(setup.downloads.folder, "report.pdf"), "utf8"),
+        "mine",
+      );
+    }),
+  );
+
+  it.effect("saves a hostile name inside the Downloads folder only", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const message = setup.messageRoutes.post(setup.general, grace, "Hostile");
+      const file = setup.files.sendFile(message, {
+        name: "../../.ssh/evil.sh",
+        bytes: patternBytes(100),
+      });
+      yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          yield* waitForMessages((view) => (view.channel?.messages.length ?? 0) >= 3);
+          yield* files.downloadFile(setup.placeOf(message, file.id));
+          yield* waitForFiles((view) => view.downloads[0]?.status === "done");
+        }),
+      );
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), ["evil.sh"]);
+    }),
+  );
+
+  it.effect("leaves nothing under the name when the download breaks", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const view = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          setup.files.faults.push({ method: "GET", pathEnd: setup.report.id, answer: "cut" });
+          yield* files.downloadFile(setup.reportPlace);
+          return yield* waitForFiles((current) => current.downloads[0]?.status === "failed");
+        }),
+      );
+      assert.strictEqual(view.downloads[0]?.status, "failed");
+      // The temporary file went before the failure was told.
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), []);
+      assert.deepStrictEqual(setup.downloads.shown, []);
+    }),
+  );
+
+  it.effect("saves a file whose length a proxy dropped, when its bytes add up to its size", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const [whole, short] = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          setup.files.faults.push({ method: "GET", pathEnd: setup.report.id, answer: "no-length" });
+          yield* files.downloadFile(setup.reportPlace);
+          const saved = yield* waitForFiles((view) => view.downloads[0]?.status === "done");
+          setup.files.faults.push({
+            method: "GET",
+            pathEnd: setup.report.id,
+            answer: "no-length-short",
+          });
+          yield* files.downloadFile(setup.reportPlace);
+          const failed = yield* waitForFiles((view) => view.downloads[0]?.status === "failed");
+          return [saved, failed] as const;
+        }),
+      );
+      assert.strictEqual(whole.downloads[0]?.received, setup.reportBytes.length);
+      assert.strictEqual(short.downloads[0]?.status, "failed");
+      // The short one left nothing: only the first copy is there.
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), ["report.pdf"]);
+      assert.isTrue(
+        readFileSync(path.join(setup.downloads.folder, "report.pdf")).equals(
+          Buffer.from(setup.reportBytes),
+        ),
+      );
+    }),
+  );
+
+  it.effect("fails, saving nothing, when the download cannot be marked quarantined", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.downloads.canMark = false;
+      const view = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          yield* files.downloadFile(setup.reportPlace);
+          return yield* waitForFiles((current) => current.downloads[0]?.status === "failed");
+        }),
+      );
+      assert.strictEqual(view.downloads[0]?.status, "failed");
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), []);
+      assert.deepStrictEqual(setup.downloads.shown, []);
+      assertQuietLogs(setup);
+    }),
+  );
+
+  it.effect("sweeps the temporary files a crash left, at the run's first download", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const folder = setup.downloads.folder;
+      const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+      const stale = `.zeke-download-${crypto.randomUUID()}`;
+      const fresh = `.zeke-download-${crypto.randomUUID()}`;
+      const staleFolder = `.zeke-download-${crypto.randomUUID()}`;
+      const notOurs = ".zeke-download-mine";
+      for (const name of [stale, fresh, notOurs]) writeFileSync(path.join(folder, name), "x");
+      mkdirSync(path.join(folder, staleFolder));
+      for (const name of [stale, staleFolder, notOurs]) {
+        utimesSync(path.join(folder, name), twoDaysAgo, twoDaysAgo);
+      }
+      yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          yield* files.downloadFile(setup.reportPlace);
+          yield* waitForFiles((view) => view.downloads[0]?.status === "done");
+          yield* waitUntil(() => !existsSync(path.join(folder, stale)), "the stale file went");
+        }),
+      );
+      assert.sameMembers(readdirSync(folder), ["report.pdf", fresh, staleFolder, notOurs]);
+    }),
+  );
+
+  it.effect("saves nothing for an account signed out while its download was placed", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const gate = Promise.withResolvers<void>();
+      setup.downloads.markGate = gate.promise;
+      const leftover = () => readdirSync(setup.downloads.folder);
+      yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          yield* files.downloadFile(setup.reportPlace);
+          // Written whole, it waits for its mark.
+          yield* waitUntil(
+            () => leftover().length === 1 && setup.downloads.marked.length === 0,
+            "the download was written",
+          );
+          yield* settleALot;
+          yield* (yield* Accounts).signOut(ada.id);
+          yield* settleALot;
+          gate.resolve();
+          yield* waitUntil(() => leftover().length === 0, "the temporary file went");
+          yield* settleALot;
+        }),
+      );
+      assert.deepStrictEqual(leftover(), []);
+      assert.deepStrictEqual(setup.downloads.shown, []);
+    }),
+  );
+
+  it.effect("starts one download however often it is pressed", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          const gate = gateOn(setup, "GET", setup.report.id);
+          yield* files.downloadFile(setup.reportPlace);
+          yield* waitUntil(() => gate.reached() === 1, "the download started");
+          yield* files.downloadFile(setup.reportPlace);
+          yield* files.downloadFile(setup.reportPlace);
+          yield* settleALot;
+          gate.open();
+          yield* waitForFiles((view) => view.downloads[0]?.status === "done");
+        }),
+      );
+      assert.strictEqual(fileRequests(setup, "GET", setup.report.id).length, 1);
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), ["report.pdf"]);
+    }),
+  );
+
+  it.effect("says a file the server no longer has is gone", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const upload = setup.files.uploads.find((candidate) => candidate.id === setup.report.id);
+      if (upload === undefined) throw new Error("No upload");
+      upload.status = "removing";
+      const view = yield* run(setup, (files) =>
+        Effect.gen(function* () {
+          yield* files.downloadFile(setup.reportPlace);
+          return yield* waitForFiles((current) => current.downloads[0]?.status === "gone");
+        }),
+      );
+      assert.deepStrictEqual(view.unavailable, [{ accountId: ada.id, fileId: setup.report.id }]);
+      assert.deepStrictEqual(readdirSync(setup.downloads.folder), []);
+    }),
+  );
+
+  it.effect("does nothing for a file the window does not show", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const view = yield* run(setup, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeMessageFilesIpcHandlers;
+          yield* handlers[IpcChannel.downloadMessageFile]({
+            place: { ...setup.reportPlace, messageId: setup.photoMessage.id },
+          });
+          yield* handlers[IpcChannel.downloadMessageFile]({ place: { fileId: "../x" } });
+          yield* settleALot;
+          return yield* (yield* MessageFiles).view;
+        }),
+      );
+      assert.deepStrictEqual(view.downloads, []);
+      assert.strictEqual(fileRequests(setup, "GET", setup.report.id).length, 0);
+    }),
+  );
+});
+
+/** A body that sends `first`, then nothing, for as long as it is read. */
+const silentAfter = (first: Uint8Array) => {
+  let cancelled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(first);
+    },
+  });
+  return {
+    file: { kind: "png" as const, size: undefined, body, cancel: () => (cancelled += 1) },
+    cancelled: () => cancelled,
+  };
+};
+
+describe("A whole image's stream", () => {
+  it.effect("breaks, and gives its slot back once, when the server goes silent", () =>
+    Effect.gen(function* () {
+      const source = silentAfter(new Uint8Array(10));
+      let ended = 0;
+      const stream = exactBody(source.file, 100, () => (ended += 1), 20);
+      const read = yield* Effect.promise(() =>
+        new Response(stream).arrayBuffer().then(
+          () => "read",
+          () => "broke",
+        ),
+      );
+      assert.strictEqual(read, "broke");
+      assert.strictEqual(ended, 1);
+      assert.isAtLeast(source.cancelled(), 1);
+    }),
+  );
+
+  it.effect("stops, and gives its slot back, when the window reads nothing", () =>
+    Effect.gen(function* () {
+      const source = silentAfter(new Uint8Array(10));
+      let ended = 0;
+      exactBody(source.file, 10, () => (ended += 1), 20);
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 80)));
+      assert.strictEqual(ended, 1);
+    }),
+  );
+});

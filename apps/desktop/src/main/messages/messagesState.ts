@@ -1,4 +1,5 @@
 import type {
+  MessageFileView,
   MessagesStatus,
   MessageViewEncoded,
   OlderMessagesStatus,
@@ -192,6 +193,62 @@ export const heldMessage = (state: MessagesState, messageId: string) => {
 /** Whether `key` is the channel on screen, whatever token it is loaded with. */
 export const isOnScreen = (state: MessagesState, key: ChannelKey) =>
   state.channel !== undefined && isSameChannel(state.channel.target, key);
+
+/** A file of a message the window shows, with the message's id and place in its channel. */
+export interface HeldFile {
+  readonly file: MessageFileView;
+  readonly message: { readonly id: string; readonly sequence: number };
+}
+
+/**
+ * The file `fileId` of message `messageId` as the state holds it, in the
+ * main list or the open thread of `key`, the channel on screen; `undefined`
+ * when the window cannot be showing it (another channel, a message not
+ * loaded, a deleted one, a file it was not sent with). For the files of
+ * messages (`messageFiles/`): the main process reads or saves only a file
+ * the window shows.
+ */
+export const heldFileIn = (
+  state: MessagesState,
+  key: ChannelKey,
+  messageId: string,
+  fileId: string,
+): HeldFile | undefined => {
+  if (state.channel === undefined || !isOnScreen(state, key)) {
+    return undefined;
+  }
+  // The channel's messages, then the open thread's, with no copy of either.
+  const heldBy = (message: MessageViewEncoded): HeldFile | undefined => {
+    if (message.id !== messageId || message.deleted) {
+      return undefined;
+    }
+    const file = message.files?.find((candidate) => candidate.id === fileId);
+    return file === undefined
+      ? undefined
+      : { file, message: { id: message.id, sequence: message.sequence } };
+  };
+  for (const message of state.channel.messages) {
+    const held = heldBy(message);
+    if (held !== undefined) {
+      return held;
+    }
+  }
+  const thread = state.thread;
+  if (thread === undefined) {
+    return undefined;
+  }
+  const inParent = thread.parent === undefined ? undefined : heldBy(thread.parent);
+  if (inParent !== undefined) {
+    return inParent;
+  }
+  for (const message of thread.replies) {
+    const held = heldBy(message);
+    if (held !== undefined) {
+      return held;
+    }
+  }
+  return undefined;
+};
 
 /**
  * The sequences of `key`'s messages the state found deleted (`dropped`),

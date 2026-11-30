@@ -1,0 +1,382 @@
+import { messageFileUrl } from "@zeke/shared/messageFileUrls";
+import { ImageIcon } from "lucide-react";
+import {
+  memo,
+  type CSSProperties,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { fileDetail, percentOf } from "../lib/fileWords.ts";
+import {
+  downloadDoneWords,
+  downloadFailedWords,
+  fileGoneSentence,
+  filePlaceOf,
+  filesNotCarriedOverWords,
+  filesOfKey,
+  imageTile,
+  type MessageFileValues,
+  type MessagePlace,
+  singleImageBox,
+  splitFiles,
+  tileNotLoadedSentence,
+  tileSourceOf,
+} from "../lib/messageFiles.ts";
+import { useReducedMotion } from "../lib/useReducedMotion.ts";
+import {
+  createDownloadAnnouncer,
+  DownloadAnnouncerContext,
+  MessagePlaceContext,
+  useFileState,
+  useMessageFileActions,
+  usePictureTries,
+} from "../lib/useMessageFiles.ts";
+import { FileCard } from "./file-tile.tsx";
+import { Button, PlainButton } from "./ui/button.tsx";
+import { Progress } from "./ui/progress.tsx";
+
+/**
+ * The files of a saved message, under its text: its pictures first (one
+ * in a box of its own shape up to 360 by 280, several as 150 by 110 tiles
+ * in wrapping rows), then a card for every other file. Memoised on plain
+ * values, like the row that draws it: the row passes its files as one
+ * string (`filesKeyOf`). Only the tiles and cards read the main process's
+ * files view (`useFileState`), so a download's progress renders them
+ * alone, and opening a picture large renders none of them.
+ */
+export const MessageFiles = memo(function MessageFiles({
+  filesKey,
+  messageId,
+  authorName,
+  sentAt,
+}: {
+  filesKey: string | null;
+  messageId: string;
+  /** For the large view's line; `null` for an account that no longer exists. */
+  authorName: string | null;
+  sentAt: string;
+}) {
+  const place = useContext(MessagePlaceContext);
+  const { images, others } = useMemo(() => splitFiles(filesOfKey(filesKey)), [filesKey]);
+  if (place === null || images.length + others.length === 0) {
+    return null;
+  }
+  const picture = { place, messageId, images, authorName, sentAt };
+  return (
+    <div className="flex flex-col gap-1.5 pt-1.5">
+      {images.length === 1 ? (
+        <MessageImage
+          {...picture}
+          index={0}
+          box={singleImageBox(images[0]!.width, images[0]!.height)}
+          scales
+        />
+      ) : images.length > 1 ? (
+        <ul aria-label="Pictures" className="flex flex-wrap gap-1.5">
+          {images.map((image, index) => (
+            <li key={image.id}>
+              <MessageImage {...picture} index={index} box={imageTile} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {others.length === 0 ? null : (
+        <ul aria-label="Files" className="flex flex-col gap-1.5">
+          {others.map((file) => (
+            <li key={file.id}>
+              <MessageFileCard place={place} messageId={messageId} file={file} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+});
+
+/**
+ * One picture of a message, in `box` (reserved before it loads, so the
+ * row never jumps), radius 8. A tile keeps its box and crops the picture
+ * to it; a message's only picture (`scales`) keeps the box's shape, its
+ * picture's own, and scales down whole when the column is narrower (the
+ * thread panel, a narrow window: `aspect-ratio` with `max-width`), so it
+ * is never cropped at the sides. It is a button named "Open <name>"
+ * that opens the large view at it. Its picture is an `<img>` of the main
+ * process's `zeke-file:` address (`previewSourceOf` says which bytes), or
+ * for one with no picture small enough to show, a placeholder. A file the
+ * server no longer has says so and loads nothing; a picture that waits for
+ * the connection, or failed to load, says {@link tileNotLoadedSentence} with Try
+ * again, and loads again by itself when the view's `attempt` grows. One
+ * the main process refused for its own header (`tileRefused`) is a
+ * placeholder, whatever its `<img>` said, and asks nothing again. With
+ * reduced motion on, an animated picture (a GIF) shows only its preview,
+ * a still, never the whole picture: a placeholder when it has none.
+ */
+function MessageImage({
+  place,
+  messageId,
+  images,
+  index,
+  authorName,
+  sentAt,
+  box,
+  scales = false,
+}: {
+  place: MessagePlace;
+  messageId: string;
+  images: ReadonlyArray<MessageFileValues>;
+  index: number;
+  authorName: string | null;
+  sentAt: string;
+  box: { readonly width: number; readonly height: number };
+  /** A message's only picture: scales down whole in a narrower column. */
+  scales?: boolean;
+}) {
+  const file = images[index]!;
+  const state = useFileState(place.accountId, file.id);
+  const actions = useMessageFileActions();
+  const tries = usePictureTries(state.attempt);
+  // With reduced motion, an animated picture shows only its still preview.
+  const reduced = useReducedMotion();
+  // `max-w-full` on each: a tile's box is fixed, the only picture's
+  // height follows its width.
+  const size: CSSProperties = scales
+    ? { width: box.width, aspectRatio: `${box.width} / ${box.height}` }
+    : { width: box.width, height: box.height };
+
+  if (state.unavailable) {
+    return (
+      <div
+        style={size}
+        className="flex max-w-full items-center justify-center rounded-lg border bg-secondary px-3 text-center text-xs/4 text-muted-foreground"
+      >
+        {fileGoneSentence}
+      </div>
+    );
+  }
+  if ((state.waiting || tries.failed) && !state.tileRefused) {
+    return (
+      <div
+        style={size}
+        className="flex max-w-full flex-col items-center justify-center gap-0.5 rounded-lg bg-secondary px-3 text-center text-xs/4 text-muted-foreground"
+      >
+        <span>{tileNotLoadedSentence}</span>
+        <Button
+          variant="inline"
+          size="inline"
+          className="text-xs/4 font-medium text-foreground underline decoration-1"
+          aria-label={`Try again: ${file.name}`}
+          onClick={() => {
+            tries.tryAgain();
+            return actions.retry(place.accountId, file.id);
+          }}
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  const source = state.tileRefused ? "none" : tileSourceOf(file, reduced);
+  return (
+    // A plain button: a channel of pictures mounts one per tile.
+    <PlainButton
+      variant="ghost"
+      aria-label={`Open ${file.name}`}
+      title={file.name}
+      style={size}
+      className="max-w-full overflow-hidden rounded-lg bg-secondary p-0 hover:bg-secondary"
+      onClick={(event) =>
+        actions.openLarge({
+          place,
+          messageId,
+          images,
+          index,
+          authorName,
+          sentAt,
+          opener: event.currentTarget,
+        })
+      }
+    >
+      {source === "none" ? (
+        <ImageIcon aria-hidden="true" className="text-muted-foreground" />
+      ) : (
+        <img
+          // The tile's address, whichever bytes it shows (`source`): the
+          // main process serves a whole image there only within a tile's
+          // bounds, never the large view's.
+          src={tries.addressOf(messageFileUrl(filePlaceOf(place, messageId, file.id), "preview"))}
+          alt={file.name}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          onError={tries.loadFailed}
+          className="size-full object-cover"
+        />
+      )}
+    </PlainButton>
+  );
+}
+
+/**
+ * A file that is not a picture, as a {@link FileCard}: a press saves it to
+ * the Downloads folder and shows it in Finder (`downloadMessageFile`).
+ * While it downloads, the card says how far, with a thin bar along its
+ * bottom; once done, it offers Show in Finder and a press saves another
+ * copy; once failed, it says so and a press tries again. A file the server
+ * no longer has says so and offers nothing.
+ *
+ * The card's button is described by the line under its name ("PDF ·
+ * 2.4 MB", "Downloading… 40%", "Download failed. Try again"), and a card
+ * whose press started the download says once, in its list's polite region
+ * ({@link DownloadAnnouncements}), that it was saved or failed.
+ */
+function MessageFileCard({
+  place,
+  messageId,
+  file,
+}: {
+  place: MessagePlace;
+  messageId: string;
+  file: MessageFileValues;
+}) {
+  const state = useFileState(place.accountId, file.id);
+  const actions = useMessageFileActions();
+  const announcer = useContext(DownloadAnnouncerContext);
+  const download = state.download;
+  const status = download?.status;
+  // Whether this card's press started the download now on its way: only
+  // then does its list say how it ended (the same file can show in both
+  // lists, and the large view has its own line).
+  const asked = useRef(false);
+  const shownStatus = useRef(status);
+  useEffect(() => {
+    const before = shownStatus.current;
+    shownStatus.current = status;
+    if (!asked.current || before === status || status === "downloading") {
+      return;
+    }
+    asked.current = false;
+    if (status === "done") {
+      announcer?.announce(downloadDoneWords(file.name));
+    } else if (status === "failed" || status === "gone") {
+      announcer?.announce(downloadFailedWords(file.name, status === "gone"));
+    }
+  }, [status, announcer, file.name]);
+  const save = () => {
+    asked.current = true;
+    return actions.download(filePlaceOf(place, messageId, file.id));
+  };
+  if (state.unavailable || download?.status === "gone") {
+    return <FileCard name={file.name} detail={fileGoneSentence} dimmed />;
+  }
+  if (download?.status === "downloading") {
+    const percent = percentOf(download.received, download.size);
+    return (
+      <FileCard
+        name={file.name}
+        detail={`Downloading… ${percent}%`}
+        pressLabel={`Downloading ${file.name}`}
+        onPress={save}
+        pressDisabled
+        footer={
+          // Hidden from screen readers: the card's button names it, and
+          // its words say how far.
+          <Progress
+            aria-hidden="true"
+            value={percent}
+            max={100}
+            getValueLabel={() => `${percent}%`}
+            className="absolute right-3 bottom-1.5 left-3 w-auto"
+          />
+        }
+      />
+    );
+  }
+  if (download?.status === "failed") {
+    return (
+      <FileCard
+        name={file.name}
+        problem
+        detail="Download failed. Try again"
+        pressLabel={`Try again: download ${file.name}`}
+        onPress={save}
+      />
+    );
+  }
+  return (
+    <FileCard
+      name={file.name}
+      detail={fileDetail(file.name, file.size)}
+      pressLabel={
+        download?.status === "done" ? `Download ${file.name} again` : `Download ${file.name}`
+      }
+      onPress={save}
+      trailing={
+        download?.status === "done" ? (
+          <Button
+            variant="ghost"
+            size="md"
+            // Above the card's own button, which lies under the card's content.
+            className="relative shrink-0"
+            // Names the copy it shows: the latest saved, "report (1).pdf"
+            // once "report.pdf" was taken.
+            aria-label={`Show in Finder: ${download.savedName ?? file.name}`}
+            onClick={() => actions.showInFinder(place.accountId, file.id)}
+          >
+            Show in Finder
+          </Button>
+        ) : undefined
+      }
+    />
+  );
+}
+
+/**
+ * The line under a message copied into a conversation's shared history
+ * whose files did not come along: "2 files were not carried over.", in the
+ * secondary colour. Nothing for none.
+ */
+export function FilesNotCarriedOver({ count }: { count: number }) {
+  if (count <= 0) {
+    return null;
+  }
+  return (
+    <p className="pt-0.5 text-xs/[18px] text-muted-foreground">{filesNotCarriedOverWords(count)}</p>
+  );
+}
+
+/**
+ * A list's one polite region for downloads, after `children` (the list's
+ * rows): a card that started a download says there, once, that it was
+ * saved or failed (`DownloadAnnouncerContext`). Each saying is a new node,
+ * so the same words said twice are read twice; only this region renders
+ * for it.
+ */
+export function DownloadAnnouncements({ children }: { children: ReactNode }) {
+  const [announcer] = useState(createDownloadAnnouncer);
+  return (
+    <DownloadAnnouncerContext value={announcer}>
+      {children}
+      <DownloadRegion announcer={announcer} />
+    </DownloadAnnouncerContext>
+  );
+}
+
+function DownloadRegion({ announcer }: { announcer: ReturnType<typeof createDownloadAnnouncer> }) {
+  const said = useSyncExternalStore(announcer.subscribe, announcer.get);
+  // The wrapper is the region's containing block. Without it the region
+  // (`sr-only` is absolutely placed) is laid out against an ancestor outside
+  // the list's scroller, far below the window, where it makes the whole app
+  // shell scrollable and a `scrollIntoView` can push the window up.
+  return (
+    <div className="relative h-0" data-download-announcements-anchor="">
+      <div aria-live="polite" data-download-announcements="" className="sr-only">
+        {said.count === 0 ? null : <p key={said.count}>{said.text}</p>}
+      </div>
+    </div>
+  );
+}

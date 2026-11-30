@@ -7,6 +7,7 @@ import {
   DialogTitle as DialogTitlePrimitive,
   DialogTrigger as DialogTriggerPrimitive,
 } from "@ui-sdk/react/dialog";
+import { cva } from "class-variance-authority";
 import { XIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { cn } from "../../lib/utils.ts";
@@ -40,29 +41,47 @@ function DialogOverlay({
   );
 }
 
+/**
+ * `centered` (the default): a box in the middle of the window over a dim
+ * backdrop. `window`: the content covers the whole window itself, with no
+ * box, border or padding of its own and no backdrop (a picture opened
+ * large).
+ */
+const dialogContentVariants = cva("window-no-drag fixed z-50 bg-background text-foreground", {
+  variants: {
+    layout: {
+      centered:
+        "top-1/2 left-1/2 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border p-6 sm:max-w-lg",
+      window: "inset-0 flex h-full max-h-none w-full max-w-none flex-col",
+    },
+  },
+  defaultVariants: { layout: "centered" },
+});
+
 type DialogContentProps = Omit<
   ComponentProps<typeof DialogContentPrimitive>,
   "className" | "children"
 > & {
   className?: string;
   children?: ReactNode;
+  /** The corner's close button; by default only for `centered`, since `window` brings its own. */
   showCloseButton?: boolean;
+  /** See {@link dialogContentVariants}. */
+  layout?: "centered" | "window";
 };
 
 function DialogContent({
   className,
   children,
-  showCloseButton = true,
+  layout = "centered",
+  showCloseButton = layout === "centered",
   ...props
 }: DialogContentProps) {
   return (
     <>
-      <DialogOverlay />
+      {layout === "centered" ? <DialogOverlay /> : null}
       <DialogContentPrimitive
-        className={cn(
-          "window-no-drag fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-background p-6 text-foreground sm:max-w-lg",
-          className,
-        )}
+        className={cn(dialogContentVariants({ layout }), className)}
         {...props}
       >
         {children}

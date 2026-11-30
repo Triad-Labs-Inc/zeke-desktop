@@ -90,6 +90,7 @@ export const toLayout11 = (filePath: string) => {
   try {
     database.exec(`
       ALTER TABLE messages DROP COLUMN files;
+      ALTER TABLE messages DROP COLUMN files_not_copied;
       ALTER TABLE unsent_messages DROP COLUMN files;
       PRAGMA user_version = 11;
     `);

@@ -72,13 +72,15 @@ export const messageTextProblem = (
 
 /**
  * Whether a saved message's text may be edited down to nothing: it carries
- * files, so it stays a message without a caption, as it could be sent with
- * none. The server's edit applies the same rule; any other message saved
- * empty asks to be deleted.
+ * files, or is a copy whose files were not carried over (a positive
+ * `filesNotCopied`), so it stays a message without a caption, as it could
+ * be sent with none. The server's edit applies the same rule; any other
+ * message saved empty asks to be deleted.
  */
 export const savesEmptyText = (message: {
   readonly files?: ReadonlyArray<unknown> | undefined;
-}): boolean => (message.files?.length ?? 0) > 0;
+  readonly filesNotCopied?: number | undefined;
+}): boolean => (message.files?.length ?? 0) > 0 || (message.filesNotCopied ?? 0) > 0;
 
 /**
  * A number of characters as the English sentences about messages write it,

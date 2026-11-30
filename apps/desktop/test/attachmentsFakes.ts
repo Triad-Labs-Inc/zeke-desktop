@@ -2,6 +2,7 @@ import {
   canPostInChannel,
   canReadChannel,
   detectFileKind,
+  fileContentTypes,
   filePieceSize,
   filePreviewMaxSize,
   isPreviewKind,
@@ -38,6 +39,7 @@ import {
 import type { ChannelsWorld, installChannelRoutes } from "./channelsFakes.ts";
 import type { MembersWorld } from "./membersFakes.ts";
 import {
+  type FakeMessage,
   type FakeMessageFile,
   type installMessageRoutes,
   messagesLayer,
@@ -58,12 +60,21 @@ import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./w
  * its bytes; a preview is taken only for an image, after piece 1 and
  * before the completion (409 `FileNotReady` otherwise); the completion
  * needs every piece, and answers the file again for one completed and not
- * yet sent (a retry after a lost answer). A send naming files attaches the person's own `ready`
- * uploads of the channel, in order, or refuses (`FileNotReady` for one
+ * yet sent (a retry after a lost answer). A send naming files attaches
+ * the person's own `ready` uploads of the channel, in order, or refuses (`FileNotReady` for one
  * still uploading, `FileNotFound` for any other), through
  * `installMessageRoutes`' hook. `POST /api/me/unsent-uploads/remove`
  * removes the person's uploads not sent that the calling installation
- * started, in every workspace, but those it is told to keep, at most `settings.unsentRemovalsPerCall` a call.
+ * started, in every workspace, but those it is told to keep, at most
+ * `settings.unsentRemovalsPerCall` a call.
+ *
+ * Reading (`GET files/<id>` and `GET files/<id>/preview`) answers the
+ * bytes to whoever can read the channel, for a file of a message of the
+ * channel not deleted, or the uploader's own upload not sent, with the
+ * real server's headers (`content-type` from the detected kind, else
+ * `application/octet-stream`; `content-length`; `nosniff`), and one 404
+ * `FileNotFound` for anything else. `sendFile` puts a file on a message
+ * as if it had been uploaded and sent with it.
  */
 
 /** An upload on the fake server. */
@@ -109,8 +120,23 @@ export interface FileRouteFault {
   readonly method: string;
   /** Matches the end of the request's path, such as `/pieces/2` or `/files`. */
   readonly pathEnd: string;
-  /** `network`: the request fails as with no connection. */
-  readonly answer: "network" | { readonly status: number; readonly body: unknown };
+  /**
+   * `network`: the request fails as with no connection; `cut`: the answer
+   * starts as the server's would, and its body breaks after half its bytes.
+   * The `no-length` answers come as through a proxy that drops the
+   * `content-length`: the whole body, half of it ending cleanly (`-short`),
+   * or the body with 300 KiB more after it (`-long`). `held`: the answer
+   * starts with its first 64 KiB, then holds the rest until the request is
+   * aborted or its body cancelled (each such answer is in `held`).
+   */
+  readonly answer:
+    | "network"
+    | "cut"
+    | "no-length"
+    | "no-length-short"
+    | "no-length-long"
+    | "held"
+    | { readonly status: number; readonly body: unknown };
 }
 
 /** Adds the file routes to `server`, for the channels of `routes`. Call it after `installMessageRoutes`. */
@@ -123,6 +149,8 @@ export const installFileRoutes = (
   const faults: Array<FileRouteFault> = [];
   /** Called before each file request is answered, with its method and path. */
   const watchers: Array<(method: string, path: string) => void | Promise<void>> = [];
+  /** The `held` answers given, each saying whether its read was stopped. */
+  const held: Array<{ readonly stopped: () => boolean }> = [];
 
   const fileOf = (upload: FakeUpload): FakeMessageFile => ({
     id: upload.id,
@@ -187,12 +215,25 @@ export const installFileRoutes = (
     const faultAt = faults.findIndex(
       (fault) => fault.method === method && url.pathname.endsWith(fault.pathEnd),
     );
+    let cut = false;
+    let holds = false;
+    let noLength: "whole" | "short" | "long" | undefined;
     if (faultAt !== -1) {
       const [fault] = faults.splice(faultAt, 1);
       if (fault?.answer === "network") {
         throw new TypeError("fetch failed");
       }
-      if (fault !== undefined) {
+      if (fault?.answer === "cut") {
+        cut = true;
+      } else if (fault?.answer === "held") {
+        holds = true;
+      } else if (fault?.answer === "no-length") {
+        noLength = "whole";
+      } else if (fault?.answer === "no-length-short") {
+        noLength = "short";
+      } else if (fault?.answer === "no-length-long") {
+        noLength = "long";
+      } else if (fault !== undefined) {
         return json(fault.answer.status, fault.answer.body);
       }
     }
@@ -335,6 +376,79 @@ export const installFileRoutes = (
       upload.status = "ready";
       return json(200, { _tag: "FileUploadCompleted", file: fileOf(upload) });
     }
+    if ((item === undefined || item === "preview") && method === "GET") {
+      const upload = uploads.find(
+        (candidate) =>
+          candidate.id === fileId &&
+          candidate.channelId === channel.id &&
+          candidate.status === "ready" &&
+          (candidate.messageId === null
+            ? candidate.uploaderId === user.id
+            : messageRoutes.messages.some(
+                (message) => message.id === candidate.messageId && message.deletedAt === null,
+              )),
+      );
+      const served =
+        upload === undefined
+          ? undefined
+          : item === "preview"
+            ? upload.preview
+            : joinedBytes(upload);
+      if (upload === undefined || served === null || served === undefined) return fileNotFound();
+      const kind = item === "preview" ? detectFileKind(served) : upload.kind;
+      const answerHeaders = {
+        "content-type": kind === null ? "application/octet-stream" : fileContentTypes[kind],
+        "content-length": String(served.length),
+        "x-content-type-options": "nosniff",
+        "cache-control": "private, no-store",
+      };
+      if (noLength !== undefined) {
+        const { "content-length": _, ...withoutLength } = answerHeaders;
+        const body =
+          noLength === "whole"
+            ? served.slice()
+            : noLength === "short"
+              ? served.slice(0, Math.floor(served.length / 2))
+              : new Uint8Array([...served, ...new Uint8Array(300 * 1024)]);
+        return new Response(body, { status: 200, headers: withoutLength });
+      }
+      if (holds) {
+        let stopped = false;
+        const stop = Promise.withResolvers<void>();
+        const end = () => {
+          stopped = true;
+          stop.resolve();
+        };
+        init?.signal?.addEventListener("abort", end);
+        held.push({ stopped: () => stopped });
+        const first = served.slice(0, 64 * 1024);
+        const holding = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(first);
+          },
+          // Nothing more comes until the read is stopped.
+          async pull(controller) {
+            await stop.promise;
+            controller.error(new TypeError("aborted"));
+          },
+          cancel: end,
+        });
+        return new Response(holding, { status: 200, headers: answerHeaders });
+      }
+      if (!cut) {
+        return new Response(served.slice(), { status: 200, headers: answerHeaders });
+      }
+      const half = served.slice(0, Math.floor(served.length / 2));
+      const broken = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(half);
+        },
+        pull(controller) {
+          controller.error(new TypeError("terminated"));
+        },
+      });
+      return new Response(broken, { status: 200, headers: answerHeaders });
+    }
     if (item === undefined && method === "DELETE") {
       if (contentType !== "application/json") return invalid();
       const upload = own();
@@ -434,20 +548,66 @@ export const installFileRoutes = (
     unsentRemovalDownNext: 0,
   };
 
+  /** The bytes the server holds for `upload`, its pieces joined in order. */
+  const joinedBytes = (upload: FakeUpload) => {
+    const joined = new Uint8Array(upload.size);
+    for (const [piece, pieceBytes] of upload.pieces) {
+      joined.set(pieceBytes, (piece - 1) * upload.pieceSize);
+    }
+    return joined;
+  };
+
+  /**
+   * Puts a file on `message`, as if `message`'s author had uploaded it
+   * (with `preview`, for an image) and sent it with the message: its kind
+   * from its bytes, as the server decides it. Returns the file as reads
+   * answer it.
+   */
+  const sendFile = (
+    message: FakeMessage,
+    options: {
+      readonly name: string;
+      readonly bytes: Uint8Array;
+      readonly preview?: Uint8Array;
+      readonly width?: number;
+      readonly height?: number;
+    },
+  ): FakeMessageFile => {
+    const channel = routes.channels.find((candidate) => candidate.id === message.channelId);
+    if (channel === undefined) throw new Error("No such channel");
+    const kind = detectFileKind(options.bytes);
+    const upload: FakeUpload = {
+      id: crypto.randomUUID(),
+      workspaceId: channel.workspaceId,
+      channelId: channel.id,
+      uploaderId: message.author?.id ?? "",
+      name: options.name,
+      size: options.bytes.length,
+      width: options.width ?? null,
+      height: options.height ?? null,
+      pieceSize: Math.max(options.bytes.length, 1),
+      status: "ready",
+      pieces: new Map([[1, options.bytes.slice()]]),
+      kind,
+      preview: kind === null ? null : (options.preview?.slice() ?? null),
+      messageId: message.id,
+    };
+    uploads.push(upload);
+    const file = fileOf(upload);
+    message.files = [...(message.files ?? []), file];
+    return file;
+  };
+
   return {
     uploads,
     faults,
+    held,
     lostAnswers,
     watchers,
     settings,
+    sendFile,
     /** The bytes the server holds for `upload`, its pieces joined in order. */
-    bytesOf: (upload: FakeUpload) => {
-      const joined = new Uint8Array(upload.size);
-      for (const [piece, bytes] of upload.pieces) {
-        joined.set(bytes, (piece - 1) * upload.pieceSize);
-      }
-      return joined;
-    },
+    bytesOf: joinedBytes,
     /** The server's sweep: every upload never sent is removed. */
     sweep: () => {
       for (const upload of uploads) {

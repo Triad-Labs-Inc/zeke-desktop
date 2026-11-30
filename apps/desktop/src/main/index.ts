@@ -22,6 +22,7 @@ import {
   liveChannels,
   macOptionsChannels,
   membersChannels,
+  messageFilesChannels,
   messagesChannels,
   notificationSettingsChannels,
   releaseNotesChannels,
@@ -85,6 +86,18 @@ import { LiveSocket } from "./live/LiveSocket.ts";
 import { electronClipboard, electronMembersListener } from "./members/electronServices.ts";
 import { Members } from "./members/Members.ts";
 import { makeMembersIpcHandlers, type MembersIpcHandlers } from "./members/membersIpc.ts";
+import { answerFileRequest } from "./messageFiles/fileProtocol.ts";
+import {
+  answerMessageFileScheme,
+  declareMessageFileScheme,
+  electronDownloadsFolder,
+  electronMessageFilesListener,
+} from "./messageFiles/electronServices.ts";
+import { MessageFiles } from "./messageFiles/MessageFiles.ts";
+import {
+  makeMessageFilesIpcHandlers,
+  type MessageFilesIpcHandlers,
+} from "./messageFiles/messageFilesIpc.ts";
 import { electronMessagesListener } from "./messages/electronServices.ts";
 import { Messages } from "./messages/Messages.ts";
 import { makeMessagesIpcHandlers, type MessagesIpcHandlers } from "./messages/messagesIpc.ts";
@@ -315,6 +328,9 @@ const servicesLayer = (
       Installation.layerFromFile(installationFilePath(app.getPath("userData"), storageFolder)),
     ]),
   );
+  const messageFiles = MessageFiles.layer.pipe(
+    Layer.provide([server, electronMessageFilesListener(appPageUrl()), electronDownloadsFolder]),
+  );
   const join = Join.layer.pipe(Layer.provide([server, electronJoinListener(appPageUrl())]));
   const unread = Unread.layer.pipe(Layer.provide([server, electronUnreadListener(appPageUrl())]));
   const notificationSettings = NotificationSettings.layer.pipe(
@@ -332,7 +348,7 @@ const servicesLayer = (
         Layer.provideMerge(
           Layer.mergeAll(
             members,
-            attachments.pipe(
+            Layer.mergeAll(attachments, messageFiles).pipe(
               Layer.provideMerge(
                 messages.pipe(Layer.provideMerge(unread), Layer.provideMerge(channels)),
               ),
@@ -383,6 +399,11 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const channelsHandlers = Promise.withResolvers<ChannelsIpcHandlers>();
     const messagesHandlers = Promise.withResolvers<MessagesIpcHandlers>();
     const attachmentsHandlers = Promise.withResolvers<AttachmentsIpcHandlers>();
+    const messageFilesHandlers = Promise.withResolvers<MessageFilesIpcHandlers>();
+    // The window's pictures of message files (`messageFiles/fileProtocol.ts`):
+    // answered from here on, each waiting, like the calls, for the services.
+    const answerPicture = Promise.withResolvers<(request: Request) => Promise<Response>>();
+    answerMessageFileScheme(async (request) => (await answerPicture.promise)(request));
     const liveHandlers = Promise.withResolvers<LiveIpcHandlers>();
     const unreadHandlers = Promise.withResolvers<UnreadIpcHandlers>();
     const notificationSettingsHandlers = Promise.withResolvers<NotificationSettingsIpcHandlers>();
@@ -401,6 +422,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(channelsChannels, channelsHandlers.promise);
     answerWindowCalls(messagesChannels, messagesHandlers.promise);
     answerWindowCalls(attachmentsChannels, attachmentsHandlers.promise);
+    answerWindowCalls(messageFilesChannels, messageFilesHandlers.promise);
     answerWindowCalls(liveChannels, liveHandlers.promise);
     answerWindowCalls(unreadChannels, unreadHandlers.promise);
     answerWindowCalls(notificationSettingsChannels, notificationSettingsHandlers.promise);
@@ -506,6 +528,9 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
         ),
       );
       attachmentsHandlers.resolve(yield* makeAttachmentsIpcHandlers);
+      messageFilesHandlers.resolve(yield* makeMessageFilesIpcHandlers);
+      const runPicture = Effect.runPromiseWith(yield* Effect.context<MessageFiles>());
+      answerPicture.resolve((request) => runPicture(answerFileRequest(request)));
       liveHandlers.resolve(yield* makeLiveIpcHandlers);
       unreadHandlers.resolve(yield* makeUnreadIpcHandlers);
       notificationSettingsHandlers.resolve(yield* makeNotificationSettingsIpcHandlers);
@@ -576,6 +601,9 @@ const main = Effect.gen(function* () {
       installingUpdate = true;
     });
   }
+
+  // Before the app is ready, as Electron requires of a privileged scheme.
+  declareMessageFileScheme();
 
   yield* Effect.promise(() => app.whenReady());
 

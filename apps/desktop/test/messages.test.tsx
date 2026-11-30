@@ -1532,9 +1532,11 @@ describe("Unsent messages", () => {
     render(<App />);
     await messageList();
     const announced = () =>
-      [...main().querySelectorAll('[aria-live="polite"].sr-only:not([data-file-problems])')].map(
-        (region) => region.textContent,
-      );
+      [
+        ...main().querySelectorAll(
+          '[aria-live="polite"].sr-only:not([data-file-problems]):not([data-download-announcements])',
+        ),
+      ].map((region) => region.textContent);
     expect(announced()).toEqual(["You are offline. 1 message is waiting to send."]);
     // One more waits: the line on screen says so, quietly.
     act(() => zeke.pushMessages(offlineMessages(2)));

@@ -49,7 +49,7 @@ const decodeThread = Schema.decodeUnknownOption(
 /**
  * A message of the channel on screen to edit, and its new text, which may
  * be empty here; `Messages` checks it is the person's, and that an empty
- * text is for a message that may have none (it has files).
+ * text is for a message that may have none (it has files, or files not carried over).
  */
 const decodeEdit = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, messageId: MessageId, text: MessageCaption }),

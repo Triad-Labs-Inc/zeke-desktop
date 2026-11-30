@@ -1,0 +1,1008 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import type { MessageFilesViewEncoded, MessagesViewEncoded } from "@zeke/shared";
+import { messageFileUrl } from "@zeke/shared/messageFileUrls";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/renderer/App.tsx";
+import { formatTime } from "../src/renderer/lib/messageGroups.ts";
+import {
+  adaAccount,
+  emptyChannels,
+  emptyMessages,
+  emptyView,
+  installDialogShims,
+  noMessageFilesView,
+  stubZeke,
+} from "./fakeZeke.tsx";
+
+/**
+ * The files of saved messages in the window (`message-files.tsx`, the
+ * large view in `image-viewer.tsx`, the cards in `file-tile.tsx`), against
+ * the fake main process.
+ */
+
+installDialogShims();
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const engineId = "w-engine";
+const generalId = "c-general";
+type ChannelView = NonNullable<MessagesViewEncoded["channel"]>;
+type MessageEncoded = ChannelView["messages"][number];
+type FileEncoded = NonNullable<MessageEncoded["files"]>[number];
+type OpenThread = NonNullable<ChannelView["thread"]>;
+
+const sentToday = new Date(new Date().setHours(10, 12, 0, 0)).toISOString();
+
+const photo = (id: string, name: string, extra: Partial<FileEncoded> = {}): FileEncoded => ({
+  id,
+  name,
+  size: 120_000,
+  kind: "jpeg",
+  width: 1200,
+  height: 800,
+  hasPreview: true,
+  ...extra,
+});
+
+const report: FileEncoded = {
+  id: "f-report",
+  name: "report.pdf",
+  size: 2_400_077,
+  kind: null,
+  width: null,
+  height: null,
+  hasPreview: false,
+};
+
+const message = (
+  id: string,
+  text: string,
+  extra: Partial<MessageEncoded> = {},
+): MessageEncoded => ({
+  id,
+  sequence: Number(id.replace(/\D/g, "")) || 1,
+  author: { userId: "u-grace", name: "Grace Hopper" },
+  isOwn: false,
+  text,
+  sentAt: sentToday,
+  event: null,
+  thread: null,
+  reply: null,
+  mentions: null,
+  mentionsReader: false,
+  editedAt: null,
+  change: 0,
+  canEdit: false,
+  deleted: false,
+  reactions: [],
+  ...extra,
+});
+
+const messagesView = (
+  messages: ReadonlyArray<MessageEncoded>,
+  thread: OpenThread | null = null,
+): MessagesViewEncoded => ({
+  ...emptyMessages,
+  channel: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    channelId: generalId,
+    status: "loaded",
+    messages: [...messages],
+    hasOlder: false,
+    olderStatus: "idle",
+    unsent: [],
+    unsentReplies: [],
+    thread,
+    sendQueueStatus: "idle",
+    queueFull: null,
+    savedOnComputer: true,
+    edits: [],
+    deletes: [],
+    editAvailability: "available",
+    moderates: false,
+    reactionFailures: [],
+  },
+});
+
+function renderFiles(
+  messages: ReadonlyArray<MessageEncoded>,
+  options: { thread?: OpenThread; messageFiles?: MessageFilesViewEncoded } = {},
+) {
+  const zeke = stubZeke({
+    view: { ...emptyView, accounts: [adaAccount] },
+    workspaces: {
+      _tag: "WorkspacesView",
+      accounts: [
+        {
+          accountId: adaAccount.id,
+          status: "loaded",
+          workspaces: [{ id: engineId, name: "Analytical Engine", role: "member" }],
+        },
+      ],
+      selected: { accountId: adaAccount.id, workspaceId: engineId },
+      notice: null,
+    },
+    channels: {
+      ...emptyChannels,
+      workspace: {
+        accountId: adaAccount.id,
+        workspaceId: engineId,
+        status: "loaded",
+        channels: [
+          {
+            id: generalId,
+            name: "general",
+            visibility: "public",
+            isGeneral: true,
+            isInChannel: true,
+            isCreator: false,
+            memberCount: 3,
+            conversation: null,
+          },
+        ],
+        selectedChannelId: generalId,
+        viewedChannel: null,
+        people: null,
+        browse: null,
+        candidates: null,
+      },
+    },
+    messages: messagesView(messages, options.thread ?? null),
+    ...(options.messageFiles === undefined ? {} : { messageFiles: options.messageFiles }),
+  });
+  render(<App />);
+  return zeke;
+}
+
+const mainList = () => screen.findByRole("region", { name: "Messages in #general" });
+const rowOf = (list: HTMLElement, messageId: string) =>
+  list.querySelector<HTMLElement>(`li[data-message-id="${messageId}"]`)!;
+
+const placeOf = (messageId: string, fileId: string) => ({
+  accountId: adaAccount.id,
+  workspaceId: engineId,
+  channelId: generalId,
+  messageId,
+  fileId,
+});
+
+const filesView = (extra: Partial<MessageFilesViewEncoded>): MessageFilesViewEncoded => ({
+  ...noMessageFilesView,
+  ...extra,
+});
+
+describe("pictures in a saved message", () => {
+  it("shows one picture in a box of its own shape, reserved before it loads", async () => {
+    renderFiles([message("m-1", "The new sign is up.", { files: [photo("f-1", "sign.jpg")] })]);
+    const list = await mainList();
+    const open = within(list).getByRole("button", { name: "Open sign.jpg" });
+    // 1200 by 800 within 360 by 280: 360 by 240, its height following
+    // its width, so a narrower column scales it down whole.
+    expect(open.style.width).toBe("360px");
+    expect(open.style.aspectRatio).toBe("360 / 240");
+    expect(open.className).toContain("max-w-full");
+    const image = within(open).getByRole<HTMLImageElement>("img", { name: "sign.jpg" });
+    expect(image.getAttribute("src")).toBe(messageFileUrl(placeOf("m-1", "f-1"), "preview"));
+    expect(image.getAttribute("loading")).toBe("lazy");
+    expect(image.getAttribute("decoding")).toBe("async");
+    expect(image.getAttribute("draggable")).toBe("false");
+  });
+
+  it("gives a picture of no known size a fixed box, and never enlarges a small one", async () => {
+    renderFiles([
+      message("m-1", "Unknown", { files: [photo("f-1", "a.jpg", { width: null, height: null })] }),
+      message("m-2", "Small", { files: [photo("f-2", "b.jpg", { width: 100, height: 50 })] }),
+    ]);
+    const list = await mainList();
+    const unknown = within(list).getByRole("button", { name: "Open a.jpg" });
+    expect([unknown.style.width, unknown.style.aspectRatio]).toEqual(["320px", "320 / 200"]);
+    const small = within(list).getByRole("button", { name: "Open b.jpg" });
+    expect([small.style.width, small.style.aspectRatio]).toEqual(["100px", "100 / 50"]);
+  });
+
+  it("shows several pictures as 150 by 110 tiles", async () => {
+    renderFiles([
+      message("m-1", "", {
+        files: [photo("f-1", "one.jpg"), photo("f-2", "two.jpg"), photo("f-3", "three.jpg")],
+      }),
+    ]);
+    const list = await mainList();
+    const tiles = within(within(list).getByRole("list", { name: "Pictures" })).getAllByRole(
+      "button",
+    );
+    expect(tiles.map((tile) => tile.getAttribute("aria-label"))).toEqual([
+      "Open one.jpg",
+      "Open two.jpg",
+      "Open three.jpg",
+    ]);
+    for (const tile of tiles) {
+      expect([tile.style.width, tile.style.height]).toEqual(["150px", "110px"]);
+    }
+  });
+
+  it("draws a placeholder, asking for nothing, for a picture too large to show whole with no preview", async () => {
+    renderFiles([
+      message("m-1", "Huge", {
+        files: [photo("f-1", "huge.png", { kind: "png", hasPreview: false, size: 9_000_000 })],
+      }),
+    ]);
+    const list = await mainList();
+    const open = within(list).getByRole("button", { name: "Open huge.png" });
+    expect(open.querySelector("img")).toBeNull();
+  });
+
+  it("shows a small picture with no preview whole", async () => {
+    renderFiles([
+      message("m-1", "Gif", {
+        files: [photo("f-1", "wave.gif", { kind: "gif", hasPreview: false, size: 40_000 })],
+      }),
+    ]);
+    const list = await mainList();
+    expect(
+      within(list).getByRole<HTMLImageElement>("img", { name: "wave.gif" }).getAttribute("src"),
+    ).toBe(messageFileUrl(placeOf("m-1", "f-1"), "preview"));
+  });
+
+  it("says a file the server no longer has is gone, and loads nothing", async () => {
+    renderFiles([message("m-1", "Gone", { files: [photo("f-1", "gone.jpg")] })], {
+      messageFiles: filesView({ unavailable: [{ accountId: adaAccount.id, fileId: "f-1" }] }),
+    });
+    const list = await mainList();
+    expect(within(list).getByText("This file is no longer available.")).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: "Open gone.jpg" })).toBeNull();
+    expect(list.querySelector("img")).toBeNull();
+  });
+
+  it("offers Try again for a picture waiting for the connection, and shows it once the server answers", async () => {
+    const zeke = renderFiles([message("m-1", "Wait", { files: [photo("f-1", "wait.jpg")] })], {
+      messageFiles: filesView({
+        waiting: [{ accountId: adaAccount.id, fileId: "f-1", rendition: "preview" }],
+      }),
+    });
+    const list = await mainList();
+    expect(within(list).getByText("Could not load.")).toBeTruthy();
+    await userEvent
+      .setup()
+      .click(within(list).getByRole("button", { name: "Try again: wait.jpg" }));
+    expect(zeke.messageFileCalls).toContainEqual({
+      name: "retryMessageFile",
+      accountId: adaAccount.id,
+      fileId: "f-1",
+    });
+    act(() =>
+      zeke.pushMessageFiles(
+        filesView({ attempts: [{ accountId: adaAccount.id, fileId: "f-1", attempt: 1 }] }),
+      ),
+    );
+    expect(within(list).getByRole("button", { name: "Open wait.jpg" })).toBeTruthy();
+  });
+
+  it("leaves a tile alone when only its large view failed for the connection", async () => {
+    renderFiles([message("m-1", "Big", { files: [photo("f-1", "big.jpg")] })], {
+      messageFiles: filesView({
+        waiting: [{ accountId: adaAccount.id, fileId: "f-1", rendition: "image" }],
+      }),
+    });
+    const list = await mainList();
+    expect(within(list).getByRole("img", { name: "big.jpg" })).toBeTruthy();
+    expect(within(list).queryByText("Could not load.")).toBeNull();
+  });
+
+  it("draws a placeholder, asking nothing again, for a tile's picture the main process refused", async () => {
+    const zeke = renderFiles([message("m-1", "Huge", { files: [photo("f-1", "huge.png")] })]);
+    const list = await mainList();
+    // The `<img>` fails first, then the view says why.
+    fireEvent.error(within(list).getByRole("img", { name: "huge.png" }));
+    act(() =>
+      zeke.pushMessageFiles(
+        filesView({ refused: [{ accountId: adaAccount.id, fileId: "f-1", rendition: "preview" }] }),
+      ),
+    );
+    const open = within(list).getByRole("button", { name: "Open huge.png" });
+    expect(open.querySelector("img")).toBeNull();
+    expect(within(list).queryByText("Could not load.")).toBeNull();
+    expect(within(list).queryByRole("button", { name: "Try again: huge.png" })).toBeNull();
+  });
+
+  it("loads a picture that failed again with a new address when the attempt grows", async () => {
+    const zeke = renderFiles([message("m-1", "Fail", { files: [photo("f-1", "fail.jpg")] })]);
+    const list = await mainList();
+    fireEvent.error(within(list).getByRole("img", { name: "fail.jpg" }));
+    expect(within(list).getByText("Could not load.")).toBeTruthy();
+    act(() =>
+      zeke.pushMessageFiles(
+        filesView({ attempts: [{ accountId: adaAccount.id, fileId: "f-1", attempt: 1 }] }),
+      ),
+    );
+    expect(within(list).getByRole("img", { name: "fail.jpg" }).getAttribute("src")).toBe(
+      `${messageFileUrl(placeOf("m-1", "f-1"), "preview")}?attempt=1`,
+    );
+  });
+});
+
+describe("the large view", () => {
+  const three = message("m-1", "", {
+    files: [photo("f-1", "one.jpg"), photo("f-2", "site-front.jpg"), photo("f-3", "three.jpg")],
+  });
+  const time = formatTime(sentToday);
+
+  it("opens at the picture pressed, with its name and the line under it", async () => {
+    const user = userEvent.setup();
+    renderFiles([three]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Open site-front.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "site-front.jpg" });
+    expect(
+      within(viewer).getByText(`Grace Hopper in #general · today at ${time} · 2 of 3`),
+    ).toBeTruthy();
+    const large = within(viewer).getByRole<HTMLImageElement>("img", { name: "site-front.jpg" });
+    expect(large.getAttribute("src")).toBe(messageFileUrl(placeOf("m-1", "f-2"), "image"));
+    expect(large.getAttribute("draggable")).toBe("false");
+    // Its preview shows scaled up while it loads.
+    expect(
+      viewer.querySelector(`img[src="${messageFileUrl(placeOf("m-1", "f-2"), "preview")}"]`),
+    ).not.toBeNull();
+    fireEvent.load(large);
+    expect(
+      viewer.querySelector(`img[src="${messageFileUrl(placeOf("m-1", "f-2"), "preview")}"]`),
+    ).toBeNull();
+  });
+
+  it("streams a picture with no preview once: a spinner stands in, never the tile's address", async () => {
+    const user = userEvent.setup();
+    renderFiles([
+      message("m-1", "", {
+        files: [photo("f-1", "small.png", { kind: "png", size: 40_000, hasPreview: false })],
+      }),
+    ]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open small.png" }));
+    const viewer = await screen.findByRole("dialog", { name: "small.png" });
+    const sources = [...viewer.querySelectorAll("img")].map((image) => image.getAttribute("src"));
+    expect(sources).toEqual([messageFileUrl(placeOf("m-1", "f-1"), "image")]);
+    expect(within(viewer).getByRole("status", { name: "Loading the picture" })).toBeTruthy();
+  });
+
+  it("moves through the message's pictures with the arrows and the arrow keys", async () => {
+    const user = userEvent.setup();
+    renderFiles([three]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Open site-front.jpg" }));
+    await screen.findByRole("dialog", { name: "site-front.jpg" });
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("dialog", { name: "three.jpg" })).toBeTruthy();
+    expect(screen.getByText(`Grace Hopper in #general · today at ${time} · 3 of 3`)).toBeTruthy();
+    // From the last back to the first.
+    await user.click(screen.getByRole("button", { name: "Next picture" }));
+    expect(screen.getByRole("dialog", { name: "one.jpg" })).toBeTruthy();
+    await user.keyboard("{ArrowLeft}");
+    expect(screen.getByRole("dialog", { name: "three.jpg" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Previous picture" }));
+    expect(screen.getByRole("dialog", { name: "site-front.jpg" })).toBeTruthy();
+  });
+
+  it("says no 'N of M' and offers no arrows for a message of one picture", async () => {
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "One", { files: [photo("f-1", "only.jpg")] })]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open only.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "only.jpg" });
+    expect(within(viewer).getByText(`Grace Hopper in #general · today at ${time}`)).toBeTruthy();
+    expect(within(viewer).queryByRole("button", { name: "Next picture" })).toBeNull();
+  });
+
+  it("closes on Escape and gives the focus back to the picture pressed", async () => {
+    const user = userEvent.setup();
+    renderFiles([three]);
+    const opener = within(await mainList()).getByRole("button", { name: "Open three.jpg" });
+    await user.click(opener);
+    await screen.findByRole("dialog", { name: "three.jpg" });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("closes on a press outside the picture, and with its close button", async () => {
+    const user = userEvent.setup();
+    renderFiles([three]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Open one.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "one.jpg" });
+    // A press on the picture itself keeps it open.
+    await user.click(within(viewer).getByRole("img", { name: "one.jpg" }));
+    expect(screen.getByRole("dialog", { name: "one.jpg" })).toBeTruthy();
+    await user.click(viewer);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await user.click(within(list).getByRole("button", { name: "Open one.jpg" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "one.jpg" })).getByRole("button", {
+        name: "Close",
+      }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("downloads the picture shown", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([three]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open one.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "one.jpg" });
+    await user.click(within(viewer).getByRole("button", { name: "Download" }));
+    expect(zeke.messageFileCalls).toContainEqual({
+      name: "downloadMessageFile",
+      place: placeOf("m-1", "f-1"),
+    });
+  });
+
+  it("says a picture that did not load could not be loaded, with Try again", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([three]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open one.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "one.jpg" });
+    fireEvent.error(within(viewer).getByRole("img", { name: "one.jpg" }));
+    expect(within(viewer).getByText("This picture could not be loaded.")).toBeTruthy();
+    await user.click(within(viewer).getByRole("button", { name: "Try again" }));
+    expect(zeke.messageFileCalls).toContainEqual({
+      name: "retryMessageFile",
+      accountId: adaAccount.id,
+      fileId: "f-1",
+    });
+    expect(within(viewer).getByRole("img", { name: "one.jpg" }).getAttribute("src")).toBe(
+      `${messageFileUrl(placeOf("m-1", "f-1"), "image")}?attempt=1`,
+    );
+  });
+
+  it("shows only the preview of a picture too large to load whole, and says to download it", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([
+      message("m-1", "", {
+        files: [
+          // Said to be 120 megapixels.
+          photo("f-1", "huge.jpg", { width: 12_000, height: 10_000 }),
+          // 60 MiB.
+          photo("f-2", "heavy.png", { kind: "png", size: 60 * 1024 * 1024 }),
+          photo("f-3", "fine.jpg"),
+        ],
+      }),
+    ]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open huge.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "huge.jpg" });
+    const shown = () =>
+      Array.from(viewer.querySelectorAll("img"), (img) => img.getAttribute("src"));
+    expect(
+      within(viewer).getByText("This picture is too large to show. Download it instead."),
+    ).toBeTruthy();
+    expect(shown()).toEqual([messageFileUrl(placeOf("m-1", "f-1"), "preview")]);
+    await user.click(within(viewer).getByRole("button", { name: "Download" }));
+    expect(zeke.messageFileCalls).toContainEqual({
+      name: "downloadMessageFile",
+      place: placeOf("m-1", "f-1"),
+    });
+    await user.keyboard("{ArrowRight}");
+    expect(shown()).toEqual([messageFileUrl(placeOf("m-1", "f-2"), "preview")]);
+    await user.keyboard("{ArrowRight}");
+    // A picture of a usual size loads whole.
+    expect(shown()).toContain(messageFileUrl(placeOf("m-1", "f-3"), "image"));
+  });
+
+  it("says a picture the main process refused for its header is too large to show", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([three]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open one.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "one.jpg" });
+    // The `<img>` fails first, then the view says why: no Try again.
+    fireEvent.error(within(viewer).getByRole("img", { name: "one.jpg" }));
+    act(() =>
+      zeke.pushMessageFiles(
+        filesView({ refused: [{ accountId: adaAccount.id, fileId: "f-1", rendition: "image" }] }),
+      ),
+    );
+    expect(
+      within(viewer).getByText("This picture is too large to show. Download it instead."),
+    ).toBeTruthy();
+    expect(within(viewer).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(within(viewer).getByRole("button", { name: "Download" })).toBeTruthy();
+  });
+
+  it("moves on from a picture no longer available, and closes when none is left", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([three]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open one.jpg" }));
+    expect(await screen.findByRole("dialog", { name: "one.jpg" })).toBeTruthy();
+    const gone = (...fileIds: Array<string>) =>
+      act(() =>
+        zeke.pushMessageFiles(
+          filesView({
+            unavailable: fileIds.map((fileId) => ({ accountId: adaAccount.id, fileId })),
+          }),
+        ),
+      );
+    gone("f-1");
+    const viewer = screen.getByRole("dialog", { name: "site-front.jpg" });
+    expect(within(viewer).getByText(/· 2 of 3$/)).toBeTruthy();
+    // The arrows skip a picture that is gone.
+    gone("f-1", "f-3");
+    await user.click(within(viewer).getByRole("button", { name: "Next picture" }));
+    expect(screen.getByRole("dialog", { name: "site-front.jpg" })).toBeTruthy();
+    gone("f-1", "f-2", "f-3");
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("closes when its message is deleted, here or elsewhere", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([three, message("m-2", "After")]);
+    const list = await mainList();
+    await user.click(within(list).getByRole("button", { name: "Open one.jpg" }));
+    expect(await screen.findByRole("dialog", { name: "one.jpg" })).toBeTruthy();
+    // Missing for a moment (a page that replaced the run): it stays.
+    act(() => zeke.pushMessages(messagesView([message("m-2", "After")])));
+    expect(screen.getByRole("dialog", { name: "one.jpg" })).toBeTruthy();
+    // Dropped as deleted: it closes, asking for nothing more.
+    const dropped = messagesView([message("m-2", "After")]);
+    act(() =>
+      zeke.pushMessages({ ...dropped, channel: { ...dropped.channel!, droppedIds: ["m-1"] } }),
+    );
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("closes when its message shows deleted, its channel or account leaves the screen, or its thread closes", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([three]);
+    const openOne = async () => {
+      await user.click(within(await mainList()).getByRole("button", { name: "Open one.jpg" }));
+      expect(await screen.findByRole("dialog", { name: "one.jpg" })).toBeTruthy();
+    };
+    await openOne();
+    act(() => zeke.pushMessages(messagesView([{ ...three, deleted: true, text: "", files: [] }])));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    act(() => zeke.pushMessages(messagesView([three])));
+    await openOne();
+    // Another channel on screen (a notification's click, say).
+    const elsewhere = messagesView([three]);
+    act(() =>
+      zeke.pushMessages({ ...elsewhere, channel: { ...elsewhere.channel!, channelId: "c-other" } }),
+    );
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    act(() => zeke.pushMessages(messagesView([three])));
+    await openOne();
+    // Its account signed out: no channel of it on screen.
+    act(() => zeke.pushMessages({ ...messagesView([]), channel: null }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("closes when the thread it was opened from closes", async () => {
+    const user = userEvent.setup();
+    const parent = message("m-1", "Ship it?", { files: [photo("f-1", "parent.jpg")] });
+    const reply = message("m-2", "Here", {
+      files: [photo("f-2", "reply.jpg")],
+      reply: {
+        parentMessageId: "m-1",
+        parentSequence: 1,
+        parentExcerpt: "Ship it?",
+        parentExcerptCut: false,
+        alsoInChannel: false,
+      },
+    });
+    const thread: OpenThread = {
+      parentMessageId: "m-1",
+      parent,
+      replies: [reply],
+      status: "loaded",
+      hasOlder: false,
+      olderStatus: "idle",
+      unsent: [],
+    };
+    const zeke = renderFiles([parent], { thread });
+    const panel = await screen.findByRole("complementary", { name: "Thread" });
+    await user.click(within(panel).getByRole("button", { name: "Open reply.jpg" }));
+    expect(await screen.findByRole("dialog", { name: "reply.jpg" })).toBeTruthy();
+    act(() => zeke.pushMessages(messagesView([parent])));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+/** The file card's report on its way, done, failed or gone. */
+const download = (status: "downloading" | "done" | "failed" | "gone", received = 0) =>
+  filesView({
+    downloads: [{ accountId: adaAccount.id, fileId: report.id, status, received, size: 1000 }],
+  });
+
+describe("file cards", () => {
+  it("names the file with its type and size, and downloads it on a press", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Signed copy.", { files: [report] })]);
+    const list = await mainList();
+    expect(within(list).getByText("report.pdf")).toBeTruthy();
+    expect(within(list).getByText("PDF · 2.4 MB")).toBeTruthy();
+    const card = within(list).getByRole("button", { name: "Download report.pdf" });
+    // Pointed at or focused, the card takes the strong border and the paper background.
+    const frame = card.closest<HTMLElement>("[data-file-card]")!;
+    expect(frame.className).toContain("hover:border-border-strong");
+    expect(frame.className).toContain("has-focus-visible:bg-sidebar");
+    await user.click(card);
+    expect(zeke.messageFileCalls).toEqual([
+      { name: "downloadMessageFile", place: placeOf("m-1", report.id) },
+    ]);
+  });
+
+  it("describes the card's button by its kind and size, and where its download stands", async () => {
+    const zeke = renderFiles([message("m-1", "Signed copy.", { files: [report] })]);
+    const list = await mainList();
+    const card = within(list).getByRole("button", { name: "Download report.pdf" });
+    expect(card.getAttribute("aria-describedby")).not.toBeNull();
+    expect(document.getElementById(card.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "PDF · 2.4 MB",
+    );
+    act(() => zeke.pushMessageFiles(download("downloading", 420)));
+    const busy = within(list).getByRole("button", { name: "Downloading report.pdf" });
+    expect(document.getElementById(busy.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Downloading… 42%",
+    );
+  });
+
+  it("says once, in the list's one polite region, that a download it started ended", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([
+      message("m-1", "Signed copy.", { files: [report] }),
+      message("m-2", "Another", { files: [{ ...report, id: "f-other", name: "other.pdf" }] }),
+    ]);
+    const list = await mainList();
+    const regions = list.querySelectorAll("[data-download-announcements]");
+    expect(regions).toHaveLength(1);
+    const region = regions[0]!;
+    expect(region.getAttribute("aria-live")).toBe("polite");
+    // Its containing block is inside the list's scroller: placed against an
+    // ancestor outside it, the hidden region made the whole window scrollable.
+    expect(region.parentElement?.className).toContain("relative");
+    expect(region.parentElement?.closest("[data-list-scroller]")).not.toBeNull();
+    // A download nobody pressed here (the large view's) says nothing.
+    act(() => zeke.pushMessageFiles(download("downloading", 100)));
+    act(() => zeke.pushMessageFiles(download("done", 1000)));
+    expect(region.textContent).toBe("");
+
+    await user.click(within(list).getByRole("button", { name: "Download report.pdf again" }));
+    for (const received of [100, 420, 900]) {
+      act(() => zeke.pushMessageFiles(download("downloading", received)));
+    }
+    // Nothing for its progress.
+    expect(region.textContent).toBe("");
+    act(() => zeke.pushMessageFiles(download("done", 1000)));
+    expect(region.textContent).toBe("report.pdf downloaded.");
+    // Said once: another view changes nothing.
+    act(() => zeke.pushMessageFiles(download("done", 1000)));
+    expect(region.querySelectorAll("p")).toHaveLength(1);
+
+    await user.click(within(list).getByRole("button", { name: "Download report.pdf again" }));
+    act(() => zeke.pushMessageFiles(download("downloading", 100)));
+    act(() => zeke.pushMessageFiles(download("failed")));
+    expect(region.textContent).toBe("report.pdf could not be downloaded.");
+  });
+
+  it("cuts a long name in the middle so its ending stays", async () => {
+    renderFiles([
+      message("m-1", "Export", {
+        files: [{ ...report, name: "accounts-export-november-final-final-v3.csv" }],
+      }),
+    ]);
+    const list = await mainList();
+    // The whole name shows on hover over the card's button, which takes the pointer.
+    const card = within(list).getByTitle("accounts-export-november-final-final-v3.csv");
+    expect(card.tagName).toBe("BUTTON");
+    expect(within(list).getByText(/^accounts-export-.+….+-v3\.csv$/)).toBeTruthy();
+  });
+
+  it("shows a download's progress, then Show in Finder, then Try again after a failure", async () => {
+    const user = userEvent.setup();
+    const zeke = renderFiles([message("m-1", "Signed copy.", { files: [report] })]);
+    const list = await mainList();
+
+    act(() => zeke.pushMessageFiles(download("downloading", 420)));
+    expect(within(list).getByText("Downloading… 42%")).toBeTruthy();
+    expect(
+      within(list).getByRole("progressbar", { hidden: true }).getAttribute("aria-valuenow"),
+    ).toBe("42");
+
+    act(() => zeke.pushMessageFiles(download("done", 1000)));
+    await user.click(within(list).getByRole("button", { name: "Show in Finder: report.pdf" }));
+    expect(zeke.messageFileCalls).toContainEqual({
+      name: "showDownloadedFile",
+      accountId: adaAccount.id,
+      fileId: report.id,
+    });
+    // Another press saves another copy.
+    await user.click(within(list).getByRole("button", { name: "Download report.pdf again" }));
+    expect(
+      zeke.messageFileCalls.filter((call) => call.name === "downloadMessageFile"),
+    ).toHaveLength(1);
+
+    // Saved again as "report (1).pdf": Show in Finder names that copy, the one it shows.
+    act(() =>
+      zeke.pushMessageFiles(
+        filesView({
+          downloads: [
+            {
+              accountId: adaAccount.id,
+              fileId: report.id,
+              status: "done",
+              received: 1000,
+              size: 1000,
+              savedName: "report (1).pdf",
+            },
+          ],
+        }),
+      ),
+    );
+    expect(
+      within(list).getByRole("button", { name: "Show in Finder: report (1).pdf" }),
+    ).toBeTruthy();
+
+    act(() => zeke.pushMessageFiles(download("failed")));
+    expect(within(list).getByText("Download failed. Try again")).toBeTruthy();
+    await user.click(within(list).getByRole("button", { name: "Try again: download report.pdf" }));
+    expect(
+      zeke.messageFileCalls.filter((call) => call.name === "downloadMessageFile"),
+    ).toHaveLength(2);
+  });
+
+  it("says a file the server no longer has is gone, with no action", async () => {
+    const zeke = renderFiles([message("m-1", "Signed copy.", { files: [report] })]);
+    const list = await mainList();
+    act(() => zeke.pushMessageFiles(download("gone")));
+    expect(within(list).getByText("This file is no longer available.")).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: /report\.pdf/ })).toBeNull();
+  });
+
+  it("shows an SVG as a card, never as a picture", async () => {
+    renderFiles([
+      message("m-1", "Logo", { files: [{ ...report, id: "f-svg", name: "logo.svg" }] }),
+    ]);
+    const list = await mainList();
+    expect(within(list).getByRole("button", { name: "Download logo.svg" })).toBeTruthy();
+    expect(within(list).getByText("SVG · 2.4 MB")).toBeTruthy();
+    expect(list.querySelector("img")).toBeNull();
+  });
+});
+
+describe("where files show", () => {
+  it("shows a message's files in the thread panel, the parent's and the replies'", async () => {
+    const parent = message("m-1", "Ship it?", {
+      files: [photo("f-1", "parent.jpg")],
+      thread: {
+        replyCount: 1,
+        lastReplyAt: sentToday,
+        lastReplySequence: 2,
+        recentRepliers: [],
+        following: true,
+        lastSeenSequence: 2,
+        hasNew: false,
+      },
+    });
+    const reply = message("m-2", "Here", {
+      files: [report],
+      reply: {
+        parentMessageId: "m-1",
+        parentSequence: 1,
+        parentExcerpt: "Ship it?",
+        parentExcerptCut: false,
+        alsoInChannel: false,
+      },
+    });
+    renderFiles([parent], {
+      thread: {
+        parentMessageId: "m-1",
+        parent,
+        replies: [reply],
+        status: "loaded",
+        hasOlder: false,
+        olderStatus: "idle",
+        unsent: [],
+      },
+    });
+    const panel = await screen.findByRole("complementary", { name: "Thread" });
+    expect(within(panel).getByRole("button", { name: "Open parent.jpg" })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Download report.pdf" })).toBeTruthy();
+  });
+
+  it("counts the thread panel's narrower column in its rows' estimate", async () => {
+    const parent = message("m-1", "Ship it?");
+    const replyTo = {
+      parentMessageId: "m-1",
+      parentSequence: 1,
+      parentExcerpt: "Ship it?",
+      parentExcerptCut: false,
+      alsoInChannel: false,
+    };
+    const alan = { userId: "u-alan", name: "Alan Turing" };
+    const replies = [
+      message("m-2", "Here", { author: alan, reply: replyTo }),
+      message("m-3", "Four", {
+        author: alan,
+        reply: replyTo,
+        files: ["f-1", "f-2", "f-3", "f-4"].map((id) => photo(id, `${id}.jpg`)),
+      }),
+      message("m-4", "One", { author: alan, reply: replyTo, files: [photo("f-5", "one.jpg")] }),
+    ];
+    renderFiles([parent], {
+      thread: {
+        parentMessageId: "m-1",
+        parent,
+        replies,
+        status: "loaded",
+        hasOlder: false,
+        olderStatus: "idle",
+        unsent: [],
+      },
+    });
+    const panel = await screen.findByRole("complementary", { name: "Thread" });
+    // The panel's column is 400 less the row's 92: two tiles a row, so
+    // four tiles take two rows.
+    expect(rowOf(panel, "m-3").style.containIntrinsicSize).toBe(`auto ${22 + 6 + 110 * 2 + 6}px`);
+    // A 360 by 240 box scales down whole to 308 wide: 205 high.
+    expect(rowOf(panel, "m-4").style.containIntrinsicSize).toBe(`auto ${22 + 6 + 205}px`);
+  });
+
+  it("shows just the files of a message with no text, and files under an edited one", async () => {
+    renderFiles([
+      message("m-1", "", { files: [photo("f-1", "alone.jpg")] }),
+      message("m-2", "Fixed the typo", {
+        files: [report],
+        editedAt: sentToday,
+        change: 1,
+        author: { userId: "u-alan", name: "Alan Turing" },
+      }),
+    ]);
+    const list = await mainList();
+    const alone = rowOf(list, "m-1");
+    expect(within(alone).getByText("Grace Hopper")).toBeTruthy();
+    expect(within(alone).getByRole("button", { name: "Open alone.jpg" })).toBeTruthy();
+    // No empty line of text.
+    expect(alone.querySelector(".wrap-anywhere")).toBeNull();
+    const edited = rowOf(list, "m-2");
+    expect(within(edited).getByText("(edited)")).toBeTruthy();
+    expect(within(edited).getByRole("button", { name: "Download report.pdf" })).toBeTruthy();
+  });
+
+  it("shows no files on a deleted row", async () => {
+    renderFiles([
+      message("m-1", "", {
+        deleted: true,
+        author: null,
+        files: [photo("f-1", "deleted.jpg")],
+        thread: {
+          replyCount: 1,
+          lastReplyAt: sentToday,
+          lastReplySequence: 2,
+          recentRepliers: [],
+          following: false,
+          lastSeenSequence: 0,
+          hasNew: false,
+        },
+      }),
+    ]);
+    const list = await mainList();
+    expect(within(list).getByText("This message was deleted.")).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: "Open deleted.jpg" })).toBeNull();
+  });
+
+  it("counts the files in the row's estimated height", async () => {
+    renderFiles([
+      message("m-1", "Text", { files: [photo("f-1", "a.jpg")] }),
+      message("m-2", "", {
+        author: { userId: "u-alan", name: "Alan Turing" },
+        files: [photo("f-2", "b.jpg"), photo("f-3", "c.jpg"), report],
+      }),
+    ]);
+    const list = await mainList();
+    // A first message under its day (102), its picture's 240 and the gap of 6.
+    expect(rowOf(list, "m-1").style.containIntrinsicSize).toBe("auto 348px");
+    // No line of text (64 less 22), a row of tiles (110), a card (56), two gaps.
+    expect(rowOf(list, "m-2").style.containIntrinsicSize).toBe(
+      `auto ${64 - 22 + 6 + 110 + 6 + 56}px`,
+    );
+  });
+
+  it("gives a message of files alone after one with files its own group, counted in its height", async () => {
+    renderFiles([
+      message("m-1", "Text", { files: [photo("f-1", "a.jpg")] }),
+      // The same author, a moment later: its own group all the same.
+      message("m-2", "", { files: [photo("f-2", "b.jpg")] }),
+    ]);
+    const list = await mainList();
+    const row = rowOf(list, "m-2");
+    // Its name shows, not only for screen readers.
+    expect(within(row).getByText("Grace Hopper").classList.contains("sr-only")).toBe(false);
+    // A group's start with no line of text (64 less 22), its picture's 240 and the gap of 6.
+    expect(row.style.containIntrinsicSize).toBe(`auto ${64 - 22 + 6 + 240}px`);
+  });
+
+  it("says how many files a copied history left behind, even with no text", async () => {
+    renderFiles([
+      message("m-1", "", { filesNotCopied: 3 }),
+      message("m-2", "Kept", {
+        filesNotCopied: 1,
+        author: { userId: "u-alan", name: "Alan Turing" },
+      }),
+    ]);
+    const list = await mainList();
+    const onlyLine = rowOf(list, "m-1");
+    expect(within(onlyLine).getByText("Grace Hopper")).toBeTruthy();
+    expect(within(onlyLine).getByText("3 files were not carried over.")).toBeTruthy();
+    expect(within(rowOf(list, "m-2")).getByText("1 file was not carried over.")).toBeTruthy();
+  });
+});
+
+/** `prefers-reduced-motion: reduce` answered `reduce`. */
+const stubMotion = (reduce: boolean) =>
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: reduce && query === "(prefers-reduced-motion: reduce)",
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+
+const gif = (id: string, name: string, hasPreview: boolean) =>
+  photo(id, name, { kind: "gif", size: 300_000, width: 400, height: 300, hasPreview });
+
+describe("reduced motion", () => {
+  it("shows an animated picture's tile still: its preview, or a placeholder, never the whole picture", async () => {
+    stubMotion(true);
+    renderFiles([
+      message("m-1", "", {
+        files: [gif("f-1", "still.gif", true), gif("f-2", "moving.gif", false)],
+      }),
+    ]);
+    const list = await mainList();
+    const withPreview = within(list).getByRole("button", { name: "Open still.gif" });
+    expect(within(withPreview).getByRole("img", { name: "still.gif" }).getAttribute("src")).toBe(
+      messageFileUrl(placeOf("m-1", "f-1"), "preview"),
+    );
+    // No preview: the tile would get the whole, moving picture, so it shows none.
+    const without = within(list).getByRole("button", { name: "Open moving.gif" });
+    expect(without.querySelector("img")).toBeNull();
+  });
+
+  it("shows the whole picture in a tile as before with reduced motion off", async () => {
+    stubMotion(false);
+    renderFiles([
+      message("m-1", "", { files: [gif("f-1", "a.gif", true), gif("f-2", "moving.gif", false)] }),
+    ]);
+    const list = await mainList();
+    const without = within(list).getByRole("button", { name: "Open moving.gif" });
+    expect(without.querySelector("img")).not.toBeNull();
+  });
+
+  it("opens an animated picture still in the large view, and Play loads it moving", async () => {
+    stubMotion(true);
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "", { files: [gif("f-1", "dance.gif", true)] })]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open dance.gif" }));
+    const viewer = await screen.findByRole("dialog", { name: "dance.gif" });
+    const whole = messageFileUrl(placeOf("m-1", "f-1"), "image");
+    expect(within(viewer).getByRole("img", { name: "dance.gif" }).getAttribute("src")).toBe(
+      messageFileUrl(placeOf("m-1", "f-1"), "preview"),
+    );
+    expect(viewer.querySelector(`img[src="${whole}"]`)).toBeNull();
+    await user.click(within(viewer).getByRole("button", { name: "Play" }));
+    expect(viewer.querySelector(`img[src="${whole}"]`)).not.toBeNull();
+  });
+
+  it("opens an animated picture moving with reduced motion off, and a still one as ever", async () => {
+    stubMotion(false);
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "", { files: [gif("f-1", "dance.gif", true)] })]);
+    await user.click(within(await mainList()).getByRole("button", { name: "Open dance.gif" }));
+    const viewer = await screen.findByRole("dialog", { name: "dance.gif" });
+    expect(
+      viewer.querySelector(`img[src="${messageFileUrl(placeOf("m-1", "f-1"), "image")}"]`),
+    ).not.toBeNull();
+    expect(within(viewer).queryByRole("button", { name: "Play" })).toBeNull();
+  });
+});

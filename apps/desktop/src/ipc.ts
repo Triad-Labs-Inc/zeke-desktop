@@ -7,6 +7,8 @@ import type {
   AttachmentsViewEncoded,
   ChannelNotify,
   DraftPlace,
+  MessageFilePlaceView,
+  MessageFilesViewEncoded,
   ComposerChoicesViewEncoded,
   ChannelsViewEncoded,
   ChannelVisibility,
@@ -162,6 +164,12 @@ export const IpcChannel = {
   readAttachmentImage: "attachments:read-image",
   /** Main to window: an attachment was added, moved on, or left; a send with files moved on. */
   attachmentsChanged: "attachments:changed",
+  getMessageFiles: "message-files:get",
+  downloadMessageFile: "message-files:download",
+  showDownloadedFile: "message-files:show-downloaded",
+  retryMessageFile: "message-files:retry",
+  /** Main to window: a file turned out gone, its picture waits or loads again, a download moved on. */
+  messageFilesChanged: "message-files:changed",
   /** Whether the sender's window is full screen; answered only for the app's page. */
   getFullScreen: "window:get-full-screen",
   /** Main to window: the window entered or left full screen. */
@@ -376,6 +384,20 @@ export type AttachmentsChannel = (typeof attachmentsChannels)[number];
  * the cap of `maxFilesPerMessage` they are only counted, never read.
  */
 export const handedFilesMaxCount = 1000;
+
+/**
+ * The channels the window invokes for the files of saved messages; each
+ * answers with the whole `MessageFilesView`. The pictures themselves are
+ * not IPC: they load through `messageFileUrl` (see `messageFiles/`).
+ */
+export const messageFilesChannels = [
+  IpcChannel.getMessageFiles,
+  IpcChannel.downloadMessageFile,
+  IpcChannel.showDownloadedFile,
+  IpcChannel.retryMessageFile,
+] as const;
+
+export type MessageFilesChannel = (typeof messageFilesChannels)[number];
 
 /**
  * What the preload script exposes to the window as `window.zeke`. Account
@@ -1057,6 +1079,29 @@ export interface ZekeApi {
   ): Promise<AttachmentsSendAnswerEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onAttachmentsChanged(listener: (view: AttachmentsViewEncoded) => void): () => void;
+
+  /**
+   * What the main process knows of the files of saved messages
+   * (`MessageFilesView`): files gone, pictures waiting for the connection
+   * and the `attempt` to load them again, and this run's downloads. A
+   * tile's picture is an `<img>` whose address is `messageFileUrl(place,
+   * "preview")` (the large view's, `"image"`), from
+   * `@zeke/shared/messageFileUrls`: no call.
+   */
+  getMessageFiles(): Promise<MessageFilesViewEncoded>;
+  /**
+   * Saves the file at `place` (a file of a message the window shows) to
+   * the Downloads folder and shows it in Finder. Nothing while that file's
+   * download is out; another copy once it is done; Try again once it
+   * failed. The file is never opened.
+   */
+  downloadMessageFile(place: MessageFilePlaceView): Promise<MessageFilesViewEncoded>;
+  /** Shows this run's download of the file in Finder again. */
+  showDownloadedFile(accountId: string, fileId: string): Promise<MessageFilesViewEncoded>;
+  /** Try again on a picture that waits for the connection: it loads again now. */
+  retryMessageFile(accountId: string, fileId: string): Promise<MessageFilesViewEncoded>;
+  /** Calls `listener` with every new view; returns a function that stops it. */
+  onMessageFilesChanged(listener: (view: MessageFilesViewEncoded) => void): () => void;
 
   /**
    * The window's title bar, fixed for the window's life: `inset` on macOS,

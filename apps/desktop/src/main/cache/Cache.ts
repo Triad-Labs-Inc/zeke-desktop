@@ -1,5 +1,7 @@
 import type { ChannelView, Message, WorkspaceView } from "@zeke/shared";
+import { filePreviewMaxSize, type PreviewKind } from "@zeke/shared/messageFileRules";
 import { Clock, Context, Effect, Layer } from "effect";
+import { readFile } from "node:fs/promises";
 import type { ChannelKey } from "../channelKey.ts";
 import {
   attempt,
@@ -20,13 +22,17 @@ import {
   keepUnusableCacheFile,
   keptCacheFiles,
   moveAccountFilesToDeletion,
+  moveToDeletion,
   nextKeptName,
   prepareCacheFile,
+  previewsFolderName,
+  previewsFolderNamesIn,
   settleStagedQueue,
 } from "./cacheFiles.ts";
 import type { MessageStretch, ThreadStretch } from "./messageRuns.ts";
 import { maxKeptFileTries, reduceToQueue } from "./queueFiles.ts";
 import { makePendingRemovals } from "./pendingRemovals.ts";
+import { makePreviewStore, previewCacheMaxBytes } from "./previewFiles.ts";
 import { makeQueueKeeper, type SettleReport } from "./queueKeeper.ts";
 import {
   hasOlderExcerpt,
@@ -132,6 +138,12 @@ const textsAsRead = (key: ChannelKey, messages: ReadonlyArray<Message>) =>
  * to the queue (`reduceToQueue` in `queueFiles.ts`), which is shown and
  * sent again only once the same account signs in.
  *
+ * The image previews of messages (`previewFiles.ts`) are server copies
+ * kept beside the account's file, under the same rules: kept only for a
+ * message of a cached run (`savePreview`), deleted with a deleted message,
+ * with a run no channel names any more (after its rows are deleted), and
+ * with the account's server copies. Whole files are never kept.
+ *
  * Logs are fixed sentences with at most SQLite's generic name for the
  * error (`errstr`), or the class of the error and a short system code
  * such as `ENOSPC`; never an id, a value, SQL or the error's message.
@@ -145,6 +157,14 @@ export interface CacheSettings {
    * full disk would (see `openCacheDatabase`). The app leaves it unset.
    */
   readonly maxPageCount?: number | undefined;
+  /** The most bytes of image previews an account keeps; `previewCacheMaxBytes` when unset. */
+  readonly previewsMaxBytes?: number | undefined;
+}
+
+/** A message that may have a preview kept: its id and its place in the channel. */
+export interface PreviewMessage {
+  readonly id: string;
+  readonly sequence: number;
 }
 
 /** An account's file as this run holds it. */
@@ -220,7 +240,7 @@ const idsOf = (rows: ReadonlyArray<{ readonly id: string }>): ReadonlySet<string
 /** The key of a workspace in `channelSaves`. */
 const channelSavesKey = (accountId: string, workspaceId: string) => `${accountId} ${workspaceId}`;
 
-const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
+const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
   Effect.gen(function* () {
     // The background deletions and retries run in the layer's scope.
     const scope = yield* Effect.scope;
@@ -246,6 +266,18 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
     const retryingClear = new Set<string>();
     /** The accounts whose log `truncateSoon` will truncate. */
     const truncatingSoon = new Set<string>();
+    const previews = makePreviewStore({
+      folder,
+      maxBytes: previewsMaxBytes ?? previewCacheMaxBytes,
+    });
+    /** The accounts whose previews folder was swept of runs no channel names, this run. */
+    const previewsSwept = new Set<string>();
+    /**
+     * The messages read deleted this run, per account: `savePreview` keeps
+     * none of their previews, even when the write of the delete was
+     * skipped (a busy file), and so the row does not say it yet.
+     */
+    const deletedMessages = new Map<string, Set<string>>();
 
     /**
      * Whether the account's queue waits to be written to its file
@@ -651,7 +683,67 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             yield* Effect.sleep(pauseBetweenChunks);
           }
         }
+        // The rows are gone: so do the previews of runs no channel names.
+        yield* sweepPreviews(accountId);
       }).pipe(Effect.ensuring(Effect.sync(() => deleting.delete(accountId))));
+
+    /**
+     * Deletes the account's preview folders of runs no channel of its file
+     * names any more (`PreviewStore.keepOnlyRuns`): a channel left or gone,
+     * a run replaced or emptied. Nothing when the file cannot be read now.
+     */
+    const sweepPreviews = (accountId: string) =>
+      Effect.gen(function* () {
+        const runIds = yield* withFile(
+          accountId,
+          { create: false, fallback: undefined },
+          (database): ReadonlySet<string> | undefined => database.runIds(),
+        );
+        if (runIds === undefined) {
+          // Not read (a busy file): the next use sweeps.
+          return;
+        }
+        previewsSwept.add(accountId);
+        yield* Effect.promise(() => previews.ready(accountId));
+        yield* Effect.promise(() => previews.keepOnlyRuns(accountId, runIds));
+      });
+
+    /** Before the first use of the account's previews this run: their folder is swept once. */
+    const previewsReady = (accountId: string) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => previews.ready(accountId));
+        if (!previewsSwept.has(accountId)) {
+          yield* sweepPreviews(accountId);
+        }
+      });
+
+    /**
+     * The previews of the deleted messages among `messages` leave the disk
+     * (whatever the write of the messages does: a busy file skips that, not
+     * this), so a deleted message's files go from this computer too. Run
+     * before the write of the messages and again after it, so a preview
+     * renamed into place between the two goes too; and the messages are
+     * noted deleted for the run ({@link deletedMessages}), so none is kept
+     * after.
+     */
+    const dropDeletedPreviews = (accountId: string, messages: ReadonlyArray<Message>) =>
+      Effect.gen(function* () {
+        const deleted = new Set(
+          messages
+            .filter((message) => message.deletedAt !== undefined && message.deletedAt !== null)
+            .map((message) => message.id),
+        );
+        if (deleted.size === 0) {
+          return;
+        }
+        const noted = deletedMessages.get(accountId) ?? new Set<string>();
+        for (const id of deleted) {
+          noted.add(id);
+        }
+        deletedMessages.set(accountId, noted);
+        yield* Effect.promise(() => previews.ready(accountId));
+        previews.removeMessages(accountId, deleted);
+      });
 
     /** Starts {@link deleteDroppedRuns} for the account, unless it runs already or nothing waits. */
     const startDeletingIfDropped = (accountId: string) =>
@@ -836,6 +928,8 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
               entry.clear = "reduce";
               entry.reduceAfterDelete = false;
             }
+            // Server copies, like the file's: the queue alone stays.
+            moveToDeletion(folder, previewsFolderName(fileName));
             const reduced = reduceToQueue({
               folder,
               maxPageCount,
@@ -995,9 +1089,11 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
       work: (database: CacheDatabase) => boolean,
     ) =>
       Effect.gen(function* () {
+        yield* dropDeletedPreviews(key.accountId, messages);
         const ids = savedIds(key, messages);
         if (ids.size === 0) {
           yield* write(key.accountId, false, work);
+          yield* dropDeletedPreviews(key.accountId, messages);
           return;
         }
         // Their files are sent: no longer open uploads to remove.
@@ -1015,6 +1111,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             return work(database);
           },
         );
+        yield* dropDeletedPreviews(key.accountId, messages);
       });
 
     /**
@@ -1250,6 +1347,83 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             yield* updateQueuedExcerpts(key, asParents(held));
           }
         }),
+      readPreview: (key, message, fileId) =>
+        Effect.gen(function* () {
+          const runId = yield* withFile(
+            key.accountId,
+            { ...read, fallback: undefined },
+            (database) =>
+              pending.isHidden(key.accountId, key.workspaceId, key.channelId)
+                ? undefined
+                : database.previewRunOf(key.workspaceId, key.channelId, message, fileId),
+          );
+          if (runId === undefined) {
+            return undefined;
+          }
+          yield* previewsReady(key.accountId);
+          const found = previews.lookup(key.accountId, runId, message.id, fileId);
+          if (found === undefined) {
+            return undefined;
+          }
+          const bytes = yield* Effect.promise(() =>
+            readFile(found.path).then(
+              (contents): Uint8Array | undefined => new Uint8Array(contents),
+              () => undefined,
+            ),
+          );
+          if (bytes === undefined || bytes.length === 0 || bytes.length > filePreviewMaxSize) {
+            previews.forgetMissing(key.accountId, runId, message.id, fileId);
+            return undefined;
+          }
+          return { kind: found.kind, bytes };
+        }),
+      savePreview: (key, message, fileId, kind, bytes) =>
+        Effect.gen(function* () {
+          if (bytes.length === 0 || bytes.length > filePreviewMaxSize) {
+            return;
+          }
+          /**
+           * The run the preview belongs to, now: checked again before the
+           * rename. None for a message read deleted this run.
+           */
+          const runNow = (database: CacheDatabase) =>
+            pending.isHidden(key.accountId, key.workspaceId, key.channelId) ||
+            deletedMessages.get(key.accountId)?.has(message.id) === true
+              ? undefined
+              : database.previewRunOf(key.workspaceId, key.channelId, message, fileId);
+          const temporary = yield* withFile(
+            key.accountId,
+            { create: false, fallback: undefined },
+            (database) =>
+              runNow(database) === undefined ? undefined : previews.prepareWrite(key.accountId),
+          );
+          if (temporary === undefined) {
+            return;
+          }
+          yield* previewsReady(key.accountId);
+          const written = yield* Effect.promise(() => previews.writeTemporary(temporary, bytes));
+          // Renamed into place in one synchronous step with the check, so
+          // nothing (a sign-out, a dropped run, the delete of the message)
+          // can come between them.
+          const kept =
+            written &&
+            (yield* withFile(key.accountId, { create: false, fallback: false }, (database) => {
+              const runId = runNow(database);
+              return (
+                runId !== undefined &&
+                previews.finishWrite(
+                  key.accountId,
+                  temporary,
+                  { runId, messageId: message.id, fileId },
+                  kind,
+                  bytes.length,
+                )
+              );
+            }));
+          if (!kept) {
+            previews.discard(key.accountId, temporary);
+          }
+        }),
       saveSummaries: (key, messages) =>
         write(key.accountId, false, (database) => {
           database.saveSummaries(key.workspaceId, key.channelId, messages);
@@ -1260,6 +1434,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           // Every edited or deleted parent, when the file did not say which:
           // no file, or a write that was skipped (busy, locked, a full
           // disk), so the queued replies' excerpts follow all the same.
+          yield* dropDeletedPreviews(key.accountId, messages);
           let current: ReadonlyArray<Message> = messages.filter(
             (message) => message.channelId === key.channelId && isChangedParent(message),
           );
@@ -1273,6 +1448,7 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             );
             return false;
           });
+          yield* dropDeletedPreviews(key.accountId, messages);
           yield* updateQueuedExcerpts(key, current);
         }),
       changesKnownOfRuns: (accountId, workspaceId) =>
@@ -1428,6 +1604,9 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           // here on nothing opens the file (`connect`) and nothing is
           // pending for it.
           pending.delete(accountId);
+          previews.forget(accountId);
+          previewsSwept.delete(accountId);
+          deletedMessages.delete(accountId);
           const before = forgotten.get(accountId);
           if (keepUnsent && before !== undefined && !before.cleared && before.clear === "delete") {
             // The files of a sign-out are not deleted yet: they go first,
@@ -1475,7 +1654,10 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
           // run again that run.
           const listed = attempt(() => {
             checkCacheFolder(folder);
-            return accountFileNamesIn(folder);
+            return {
+              files: accountFileNamesIn(folder),
+              previews: previewsFolderNamesIn(folder),
+            };
           });
           if (!listed.ok) {
             yield* Effect.logWarning(
@@ -1491,7 +1673,18 @@ const makeCache = ({ folder, maxPageCount }: CacheSettings) =>
             }
             let failures = 0;
             let lastError: unknown;
-            for (const fileName of listed.value) {
+            // The previews of an account not saved are server copies: they
+            // go, even when no other file of it is left.
+            for (const fileName of listed.value.previews) {
+              if (!keep.has(fileName)) {
+                const moved = attempt(() => moveToDeletion(folder, previewsFolderName(fileName)));
+                if (!moved.ok) {
+                  failures += 1;
+                  lastError = moved.error;
+                }
+              }
+            }
+            for (const fileName of listed.value.files) {
               if (keep.has(fileName)) {
                 // Its file opens at its first call, which finishes a
                 // reduction left halfway too; done here as well, so a
@@ -1669,6 +1862,30 @@ export class Cache extends Context.Service<
      * run does not hold the parent.
      */
     saveThreadSeen(key: ChannelKey, parentMessageId: string, sequence: number): Effect.Effect<void>;
+    /**
+     * The image preview of `fileId` kept on this computer for `message` of
+     * channel `key`, with its kind as the server answered it; `undefined`
+     * when none is kept, or the channel's saved run does not hold the
+     * message sent with that file (a channel only viewed keeps none).
+     */
+    readPreview(
+      key: ChannelKey,
+      message: PreviewMessage,
+      fileId: string,
+    ): Effect.Effect<{ readonly kind: PreviewKind; readonly bytes: Uint8Array } | undefined>;
+    /**
+     * Keeps the preview of `fileId` the server answered, for `message` of
+     * channel `key`, only while the saved run holds the message, not
+     * deleted, sent with that file; least recently used previews go past
+     * the limit (`previewFiles.ts`).
+     */
+    savePreview(
+      key: ChannelKey,
+      message: PreviewMessage,
+      fileId: string,
+      kind: PreviewKind,
+      bytes: Uint8Array,
+    ): Effect.Effect<void>;
     /**
      * Moves forward, on the parents the channel's saved run holds, every
      * thread summary `messages` tell of (and what the person has seen of
@@ -1887,6 +2104,8 @@ export class Cache extends Context.Service<
         saveMessages: (key, stretch) => removeSaved(key, stretch.messages),
         saveThreadPage: () => Effect.void,
         saveThreadSeen: () => Effect.void,
+        readPreview: () => Effect.succeed(undefined),
+        savePreview: () => Effect.void,
         saveSummaries: () => Effect.void,
         saveChanges: () => Effect.void,
         changesKnownOfRuns: () => Effect.succeed(new Map<string, number>()),

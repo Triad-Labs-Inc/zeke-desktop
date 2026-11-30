@@ -1057,8 +1057,11 @@ describe("The thread's text box", () => {
     expect(within(shown).getByText("Read me")).toBeTruthy();
     expect(within(shown).queryByRole("textbox")).toBeNull();
     expect(within(shown).getByRole("button", { name: "Join to post" })).toBeTruthy();
-    // Without a text box, the panel's heading takes the focus.
-    expect(document.activeElement).toBe(within(shown).getByRole("heading", { name: "Thread" }));
+    // Without a text box, the panel's heading takes the focus (in an effect,
+    // so a moment after the panel is found on a busy machine).
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(shown).getByRole("heading", { name: "Thread" })),
+    );
   });
 });
 
@@ -1091,10 +1094,16 @@ describe("Unsent replies in the panel", () => {
 });
 
 const typingLineIn = (container: HTMLElement) =>
-  container.querySelector("[aria-live=polite]:not([data-file-problems])")?.textContent;
+  container.querySelector(
+    "[aria-live=polite]:not([data-file-problems]):not([data-download-announcements])",
+  )?.textContent;
 const channelTypingLine = () =>
   [
-    ...screen.getByRole("main").querySelectorAll("[aria-live=polite]:not([data-file-problems])"),
+    ...screen
+      .getByRole("main")
+      .querySelectorAll(
+        "[aria-live=polite]:not([data-file-problems]):not([data-download-announcements])",
+      ),
   ].find((element) => !panel().contains(element))?.textContent;
 
 describe("Typing in a thread", () => {

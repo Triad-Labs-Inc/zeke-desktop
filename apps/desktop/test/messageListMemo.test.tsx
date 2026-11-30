@@ -8,6 +8,7 @@ import { messageTextProblem } from "@zeke/shared/messageText";
 import { loadEmojiNames } from "../src/renderer/lib/emojiNames.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { quickReactionLabel, reactionPillLabel } from "../src/renderer/lib/messageReactions.ts";
+import { useFileState } from "../src/renderer/lib/useMessageFiles.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -46,6 +47,14 @@ vi.mock("@zeke/shared/messageText", async (importOriginal) => {
     ...original,
     messageTextProblem: vi.fn<typeof original.messageTextProblem>(original.messageTextProblem),
   };
+});
+
+// Checks that a download's progress renders only its own card. It counts
+// each picture tile's and file card's renders by watching the real
+// `useFileState`, which each calls once per render for its own file.
+vi.mock("../src/renderer/lib/useMessageFiles.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/renderer/lib/useMessageFiles.ts")>();
+  return { ...original, useFileState: vi.fn<typeof original.useFileState>(original.useFileState) };
 });
 
 // The edit box scrolls itself into view, which jsdom cannot.
@@ -223,6 +232,64 @@ const progress = (uploadedBytes: number) => ({
       sendEnded: null,
     },
   ],
+});
+
+/** A picture of a message, named after its id. */
+const picture = (id: string) => ({
+  id,
+  name: `${id}.jpg`,
+  size: 100_000,
+  kind: "jpeg" as const,
+  width: 800,
+  height: 600,
+  hasPreview: true,
+});
+
+/** The loaded messages, the last two carrying three pictures and a file. */
+const withFiles = (): MessageEncoded[] => {
+  const messages = manyMessages(loaded);
+  messages[loaded - 2] = {
+    ...messages[loaded - 2]!,
+    files: [picture("f-1"), picture("f-2"), picture("f-3")],
+  };
+  messages[loaded - 1] = {
+    ...messages[loaded - 1]!,
+    files: [
+      {
+        id: "f-report",
+        name: "report.pdf",
+        size: 1000,
+        kind: null,
+        width: null,
+        height: null,
+        hasPreview: false,
+      },
+    ],
+  };
+  return messages;
+};
+
+const downloading = (received: number) => ({
+  unavailable: [],
+  waiting: [{ accountId: adaAccount.id, fileId: "f-2", rendition: "preview" as const }],
+  attempts: [{ accountId: adaAccount.id, fileId: "f-2", attempt: received }],
+  downloads: [
+    {
+      accountId: adaAccount.id,
+      fileId: "f-report",
+      status: "downloading" as const,
+      received,
+      size: 1000,
+    },
+  ],
+  refused: [],
+});
+
+/** A download's progress alone: no picture's state changes with it. */
+const onlyProgress = (received: number) => ({
+  ...downloading(received),
+  attempts: [],
+  waiting: [],
 });
 
 describe("Adding a message to the list", () => {
@@ -447,5 +514,80 @@ describe("Adding a message to the list", () => {
     expect(list.querySelector("[data-reacting-blocked]")).not.toBeNull();
     // The one bar, with its three quick reactions.
     expect(bars).toHaveBeenCalledTimes(3);
+  });
+
+  it("renders no row when a download moves on or a file's state changes", async () => {
+    const zeke = renderList(withFiles());
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    act(() => zeke.pushMessageFiles(downloading(100)));
+    expect(within(list).getByText("Downloading… 10%")).toBeTruthy();
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    act(() => zeke.pushMessageFiles(downloading(400)));
+    act(() =>
+      zeke.pushMessageFiles({
+        ...downloading(700),
+        waiting: [],
+        unavailable: [{ accountId: adaAccount.id, fileId: "f-3" }],
+      }),
+    );
+    expect(within(list).getByText("Downloading… 70%")).toBeTruthy();
+    expect(within(list).getByText("This file is no longer available.")).toBeTruthy();
+    // Only the tiles and the card drew the changes; no row rendered.
+    expect(renders).not.toHaveBeenCalled();
+  });
+
+  it("renders only the downloading card when its progress moves on", async () => {
+    const zeke = renderList(withFiles());
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    act(() => zeke.pushMessageFiles(onlyProgress(100)));
+    expect(within(list).getByText("Downloading… 10%")).toBeTruthy();
+    const fileRenders = vi.mocked(useFileState);
+    fileRenders.mockClear();
+    act(() => zeke.pushMessageFiles(onlyProgress(400)));
+    act(() => zeke.pushMessageFiles(onlyProgress(700)));
+    expect(within(list).getByText("Downloading… 70%")).toBeTruthy();
+    const rendersOf = (fileId: string) =>
+      fileRenders.mock.calls.filter(([, id]) => id === fileId).length;
+    expect(rendersOf("f-report")).toBe(2);
+    // The pictures' state did not change: no tile rendered.
+    expect(["f-1", "f-2", "f-3"].map(rendersOf)).toEqual([0, 0, 0]);
+  });
+
+  it("renders only the tile of the file retried when its attempt grows", async () => {
+    const zeke = renderList(withFiles());
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const fileRenders = vi.mocked(useFileState);
+    fileRenders.mockClear();
+    act(() =>
+      zeke.pushMessageFiles({
+        ...onlyProgress(0),
+        downloads: [],
+        attempts: [{ accountId: adaAccount.id, fileId: "f-2", attempt: 1 }],
+      }),
+    );
+    const rendersOf = (fileId: string) =>
+      fileRenders.mock.calls.filter(([, id]) => id === fileId).length;
+    expect(rendersOf("f-2")).toBeGreaterThan(0);
+    expect(["f-1", "f-3", "f-report"].map(rendersOf)).toEqual([0, 0, 0]);
+    expect(within(list).getByRole("button", { name: "Open f-2.jpg" })).toBeTruthy();
+  });
+
+  it("renders no row when a picture opens large, moves on or closes", async () => {
+    renderList(withFiles());
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const user = userEvent.setup();
+    const opener = within(list).getByRole("button", { name: "Open f-1.jpg" });
+    // The pointer over the picture shows its row's bar first, which renders that row.
+    await user.hover(opener);
+    const renders = vi.mocked(formatTime);
+    renders.mockClear();
+    await user.click(opener);
+    expect(await screen.findByRole("dialog", { name: "f-1.jpg" })).toBeTruthy();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("dialog", { name: "f-2.jpg" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(renders).not.toHaveBeenCalled();
   });
 });

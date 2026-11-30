@@ -7,9 +7,12 @@ import type { Plugin } from "vite";
 // ui-sdk adds a small <style> element at runtime, hence 'unsafe-inline' for
 // styles only. Scripts stay 'self'. Images may be `blob:`: the message box
 // draws an attached image from an object URL of its own bytes
-// (`attachments-provider.tsx`), never a remote address.
+// (`attachments-provider.tsx`), never a remote address. `zeke-file:` is the
+// main process's own scheme for the pictures of message files
+// (`messageFileUrls.ts`), which fetches them with the account's token: the
+// page never reaches the server.
 const contentSecurityPolicy =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: zeke-file:";
 
 /**
  * Adds the Content Security Policy to the built window only. In development,

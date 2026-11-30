@@ -18,6 +18,9 @@ const buttonVariants = cva(
         // An action that deletes, such as a confirmation's Delete.
         destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90",
         outline: "border border-input bg-background hover:bg-accent hover:text-accent-foreground",
+        // A filled button that is not the main action, such as those of a
+        // picture opened large, on its dark surface.
+        secondary: "bg-secondary text-secondary-foreground hover:bg-sidebar-accent",
         ghost: "hover:bg-accent hover:text-accent-foreground",
         link: "text-primary underline-offset-4 hover:underline",
         // A row that is a button, such as the line under a message with
@@ -77,6 +80,12 @@ const buttonVariants = cva(
         "icon-sm": "size-7",
         // A round 34-by-26 icon button beside reactions' pills (Add reaction).
         pill: "h-6.5 w-8.5 rounded-full [&_svg]:size-[15px]",
+        // A 30-pixel square icon button, such as a picture's large view's close.
+        "icon-md": "size-[30px]",
+        // A 36-pixel round icon button, such as the arrows of a picture's large view.
+        "icon-round": "size-9 rounded-full",
+        // A 30-pixel high button with an icon and words, such as the large view's Download.
+        md: "h-[30px] px-2.5 [&_svg]:size-[15px]",
         // A `row` with 4 pixels inside its border.
         row: "rounded-md p-1",
         // An 18-pixel circle with an 8-pixel icon, for `badge`.
@@ -113,4 +122,40 @@ function Button({ className, variant, size, ...props }: ButtonProps) {
   );
 }
 
-export { Button, buttonVariants };
+type PlainButtonProps = Omit<ComponentProps<"button">, "type" | "disabled"> &
+  VariantProps<typeof buttonVariants> & {
+    /** Does nothing, and says so, but keeps the focus (as ui-sdk's Button does). */
+    disabled?: boolean;
+  };
+
+/**
+ * {@link Button}'s look on a plain `<button>`, with no ui-sdk part behind
+ * it: for a button a list mounts many times over, such as a message's
+ * picture or file card, where mounting a ui-sdk Button each time was most
+ * of the cost of opening a channel of them (`test/messageListBenchmark.test.tsx`).
+ * It has no pending state; `disabled` keeps the button focusable
+ * (`aria-disabled`), so a press that disables it never drops the focus.
+ */
+function PlainButton({
+  className,
+  variant,
+  size,
+  disabled = false,
+  onClick,
+  ...props
+}: PlainButtonProps) {
+  return (
+    <button
+      type="button"
+      data-variant={variant ?? "default"}
+      data-size={size ?? "default"}
+      aria-disabled={disabled ? true : undefined}
+      data-disabled={disabled ? "" : undefined}
+      className={cn(buttonVariants({ variant, size }), className)}
+      onClick={disabled ? undefined : onClick}
+      {...props}
+    />
+  );
+}
+
+export { Button, buttonVariants, PlainButton };

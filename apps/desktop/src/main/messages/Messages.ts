@@ -138,6 +138,8 @@ import {
   confirmToken,
   droppedSequencesOf,
   heldMessage,
+  type HeldFile,
+  heldFileIn,
   isOnScreen,
   markOffline,
   markSending,
@@ -2588,7 +2590,8 @@ const makeMessages = Effect.gen(function* () {
           message === undefined ||
           (!editing && message.text === text) ||
           // Empty only for a message that stays one without text (it has
-          // files): any other is deleted, never edited to nothing.
+          // files, or files not carried over): any other is deleted, never
+          // edited to nothing.
           (text.trim().length === 0 && !savesEmptyText(message)) ||
           // Once a delete is asked, no edit of the message starts.
           isDeleteAsked(current.deletes, key, messageId)
@@ -2808,6 +2811,8 @@ const makeMessages = Effect.gen(function* () {
       Ref.get(state).pipe(Effect.map((current) => newestLoadedIn(current, key))),
     newestPostsIn: (key) =>
       Ref.get(state).pipe(Effect.map((current) => newestPostsIn(current, key))),
+    heldFile: (key, messageId, fileId) =>
+      Ref.get(state).pipe(Effect.map((current) => heldFileIn(current, key, messageId, fileId))),
     loadOlder,
     openThread: (accountId, workspaceId, channelId, parentMessageId) =>
       Effect.gen(function* () {
@@ -2927,6 +2932,16 @@ export class Messages extends Context.Service<
      * landed in the box they typed in.
      */
     newestPostsIn(key: ChannelKey): Effect.Effect<NewestPosts | undefined>;
+    /**
+     * The file `fileId` of message `messageId` of `key` as the window shows
+     * it (`heldFileIn`), or `undefined`: for the files of messages, which
+     * read or save only a file the window shows. No request.
+     */
+    heldFile(
+      key: ChannelKey,
+      messageId: string,
+      fileId: string,
+    ): Effect.Effect<HeldFile | undefined>;
     /** Loads the page before the first loaded message, if there are older ones. */
     loadOlder(accountId: string, workspaceId: string, channelId: string): Effect.Effect<void>;
     /**
@@ -3061,7 +3076,7 @@ export class Messages extends Context.Service<
      * connection it fails, for Try again. Does nothing for a channel not on
      * screen, a message not held there or not the person's, the text it
      * already has, or an empty text (only spaces too) for a message that
-     * may not be empty (`savesEmptyText`: one with files may).
+     * may not be empty (`savesEmptyText`: one with files, or files not carried over, may).
      */
     editMessage(
       accountId: string,

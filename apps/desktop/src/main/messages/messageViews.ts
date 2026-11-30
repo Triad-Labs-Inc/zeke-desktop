@@ -232,6 +232,10 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
       : {
           files: message.files.map(fileViewOf),
         }),
+    // Missing for none, as the view says; a deleted message carried none.
+    ...(deleted || message.filesNotCopied === undefined || message.filesNotCopied === 0
+      ? {}
+      : { filesNotCopied: message.filesNotCopied }),
   });
 };
 

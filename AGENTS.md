@@ -140,7 +140,8 @@ A pnpm workspace run by Turborepo.
   its rows; `cacheMigrations.ts`
   holds the layouts, `cacheMessages.ts` the statements on message rows,
   `cacheSql.ts` what every statement module shares, `pendingRemovals.ts`
-  the removals not done yet), `src/main/invites` joining with an invite,
+  the removals not done yet, `previewFiles.ts` the image previews kept
+  beside the account's file), `src/main/invites` joining with an invite,
   `src/main/unread` the unread marks (`unreadLists.ts`, the rules;
   `Unread.ts`, the state and the calls), `src/main/notifications` the
   desktop notifications and the Dock's badge (`notificationRules.ts`,
@@ -184,7 +185,18 @@ A pnpm workspace run by Turborepo.
   `attachmentSources.ts`, reading a file from the disk or pasted bytes;
   `attachmentsIpc.ts`, the window's calls; `installation.ts`, this
   installation's id; `electronServices.ts`, the file chooser and the
-  window); see "Attaching files in the desktop app" below. `src/main/updates` updates the installed app
+  window); see "Attaching files in the desktop app" below.
+  `src/main/messageFiles` is the files of saved messages: their pictures
+  through the app's own scheme and their downloads
+  (`messageFileLists.ts`, the rules and the download's name;
+  `MessageFiles.ts`, the state, the reads and the downloads;
+  `fileStreams.ts`, reading a file's body; `fileProtocol.ts`, the
+  scheme's answers; `downloadFiles.ts`, writing a
+  download; `quarantine.ts`, macOS's quarantine mark;
+  `messageFilesIpc.ts`, the window's calls; `electronServices.ts`, the
+  scheme, the Downloads folder, Finder and the window); see "Files in
+  messages in the desktop app" below. `src/main/updates` updates the
+  installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
   `updater.ts`, what the steps ask of electron-updater; `updatesFile.ts`,
   `updates.json` (the automatic downloads setting and the version last
@@ -226,15 +238,24 @@ A pnpm workspace run by Turborepo.
   words about threads. `lib/mentions.ts` holds the rules of mentions in
   the window (how a token shows, what the text box sends, who the
   picker offers) and `lib/mentionPeople.ts` the people at hand for
-  them; see "Mentions" below. `lib/messageFiles.ts` carries an unsent
-  message's files to its row as one string, as its mentions are. `lib/titleBar.ts` marks `<html>` with the
+  them; see "Mentions" below. `lib/messageFiles.ts` carries a
+  message's files to its row as one string, as its mentions are, and
+  holds the rules of how a saved message lays them out. A saved
+  message's files are `message-files.tsx` (its pictures and file
+  cards), `image-viewer.tsx` (the large view), `message-files-provider.tsx`
+  (the main process's files view and the window's one large view) and
+  `lib/useMessageFiles.ts` (the files view's store, read per file, and
+  their contexts), with `lib/filesWidth.ts` (each list's measured column
+  for its rows' estimate) and `lib/useReducedMotion.ts`; see "Files in messages in
+  the desktop app" below. `lib/titleBar.ts` marks `<html>` with the
   title bar; see "The title bar on macOS" below. The message box is
   `message-composer.tsx`, with `composer-formatting.tsx` (its formatting
   row, shortcuts and link box) and `composer-emoji.tsx` (its emoji
   picker); see "Formatting and emoji in the message box" below. Its files
   are `lib/useComposerFiles.ts` (a sending box's files and sending with
   them), `composer-files.tsx` (the "+", the tray, the lines under the
-  box), `file-tile.tsx` (the tile a file is drawn as), `file-drop.tsx`
+  box), `file-tile.tsx` (the tile and the saved message's card a file
+  is drawn as, one face), `file-drop.tsx`
   (the drop areas over the list and the thread),
   `attachments-provider.tsx` (the main process's view, the pictures and
   previews, and the window's file drags), `lib/useAttachments.ts` (its
@@ -1303,7 +1324,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`,
   `members`, `appearance`, `macOptions`, `updates`, `attachments` (the
-  file chooser) and `notifications`
+  file chooser), `messageFiles` (the scheme, the Downloads folder and
+  Finder) and `notifications`
   (which brings the window forward through `appWindows.ts`); those of
   `workspaces`, `channels`, `messages`, `live`, `unread`,
   `notificationSettings`, `composer` and `invites` reach it through `appWindows.ts`;
@@ -1883,6 +1905,156 @@ In the window (`useComposerFiles.ts`, `composer-files.tsx`,
   box or puts the text back. After a reload the wait shows locked and
   empty, and a send not queued says so; nothing gives that text back.
 
+### Files in messages in the desktop app
+
+`MessageFiles` (`src/main/messageFiles`) serves the pictures of saved
+messages and downloads their files; the rules are at the top of
+`messageFileLists.ts` and `MessageFiles.ts`. The traps:
+
+- The window never fetches a file and never holds a token or a server
+  address. An `<img>` names a `zeke-file://preview/…` or
+  `zeke-file://image/…` address of ids only (account, workspace, channel,
+  message, file: `messageFileUrl` in `@zeke/shared/messageFileUrls`,
+  which the window imports without Effect), and the main process answers it on the default session
+  (`protocol.handle`, declared privileged before `ready` in `index.ts`),
+  fetching with the account's `signed-in` token. The page's Content
+  Security Policy names `zeke-file:` in `img-src` only
+  (`electron.vite.config.ts`); the scheme is not `bypassCSP`,
+  `supportFetchAPI` or `corsEnabled`, so the page cannot read one with
+  `fetch`. The address is read back strictly (`readMessageFileUrl`): ids
+  only, composed into the server's path by `ServerApi`, never a URL. No
+  referrer is checked: the page sets it, and the rules above already
+  hold (`fileProtocol.ts` says why).
+- It reads or saves only a file of a message `Messages` holds for the
+  channel on screen or its open thread (`Messages.heldFile`), and serves
+  only an image kind, with the kind the server detected (the message's,
+  and the answer's `content-type`, which must agree) and `nosniff`; any
+  other file is never served, only saved. An unsent message's files are
+  not held: the window shows its own attachment previews for those.
+- Only the server's previews are kept on the disk (at most
+  `previewCacheMaxBytes`, 200 MiB per account, least recently used out),
+  never a whole image or a download: `cache/previewFiles.ts`, beside the
+  account's cache file, ids only in its paths. A preview belongs to a
+  message of a cached run and goes with it: the delete of its message
+  (any read of a deleted message, before and after its write, and none
+  is kept for a message read deleted this run: `dropDeletedPreviews`),
+  its run once
+  no channel names it (swept after the dropped runs' rows are deleted,
+  and at the first use in a run), and the account's server copies (the
+  table at the top of `cache/cacheFiles.ts`). A channel only viewed keeps
+  none. The rename into place is checked in the same synchronous step as
+  the run (`Cache.savePreview`), so a sign-out or a delete in between
+  never leaves one behind. Two leftovers are accepted: a message deleted
+  while the app was closed, in a channel not opened again, keeps its
+  preview until that channel is next caught up, exactly as its cached
+  row does; and a cache file found damaged and built again after the
+  run's sweep leaves old run folders until the next sweep or start.
+- A 404 `FileNotFound` is remembered for the run (`unavailable`: "This
+  file is no longer available."); a failure of the connection makes that
+  rendition wait (a large view that failed never marks the tile, which
+  may show its saved preview), and it loads again only when the server answers the
+  account again (`Messages.followReachable`), no sooner than
+  `fileRetryPause` after it failed, or at Try again. A 401 refuses the
+  token for files by the rule of `tokenDoubts.ts`, as the send queue
+  and uploads do. One preview fetch per file at a time, shared by every
+  tile asking.
+- Every read asks for the bytes as they are (`accept-encoding:
+identity`), and an answer with no exact `content-length` (a proxy
+  dropped it, or compressed the body) is read all the same, against what
+  is known: a preview up to `filePreviewMaxSize`, a whole image or a
+  download exactly the file's `size` from its message, or it fails and
+  leaves nothing.
+- Nothing the server sends is decoded before its size is bounded: the
+  server checks a preview only by its first bytes and size, and `width`
+  and `height` are the uploader's claim. A preview reaches the window
+  only once its own header (`imageSizeOf` in `@zeke/shared/imageSizes`)
+  says at most `previewMaxPixels` (`isDrawablePreview`). A whole image
+  reaches the window only once the main process has read its own header
+  from the stream's first bytes (`readImageHead`, up to
+  `imageHeaderBytes`) and it says a size within the rendition's bound
+  (`wholeImageMaxPixels`: `wholeImageAsPreviewMaxPixels` for a tile,
+  which asks the `preview` address whichever bytes it shows, and
+  `largeViewMaxPixels` for the large view), whatever the uploader said or
+  left out; one with no size there or a larger one is `refused` for the
+  run (the tile a placeholder, the large view "Download it instead."),
+  and the stream goes on from the bytes read. The window also skips
+  asking by the sizes said: a tile shows a whole image only up to
+  `wholeImageAsPreviewMaxSize` (`previewSourceOf`), the large view only
+  up to `largeViewMaxBytes` and `largeViewMaxPixels` said
+  (`isTooLargeToShow`). A tile shows a whole image (one with no preview)
+  only up to 4 megapixels (`wholeImageAsPreviewMaxPixels`), so ten tiles
+  never decode gigabytes. The window's own preview maker decodes the
+  person's file only when its header says at most
+  `previewDecodeMaxPixels` (`@zeke/shared/messageFileRules`). What is left: a
+  header that lies about the real decode within those bytes (a GIF's
+  logical screen size bounds its frames only weakly) is the browser's to
+  survive.
+- A whole image streams from the server to the `<img>` and is kept
+  nowhere; closing the large view cancels its request: a cancelled
+  answer aborts the server's read and frees its slot. At most
+  `wholeImagesAtOnce` stream at a time, and one the server or the window
+  leaves silent for `bodyStallMillis` breaks and gives its slot back.
+- A download streams to a hidden temporary name in the Downloads folder,
+  is marked quarantined (`quarantine.ts`, on each download, not
+  `LSFileQuarantineEnabled`, which would mark the update archive too),
+  then is linked under a safe name that is never one that exists
+  (`safeDownloadName`: the shared `cleanFileName`'s base name first, then
+  the save step's rules; "name (1).ext"), and shown in Finder, never
+  opened. One per file at a time. On macOS a download that cannot be
+  marked fails and nothing is saved, and one whose account signed out
+  meanwhile never takes its name. The run's first download deletes the
+  temporary files a crash left (`removeStaleDownloads`).
+- Per-file state (gone, waiting, downloads) is its own view
+  (`MessageFilesView`), so a download's progress never redraws the
+  message rows.
+- Never log a file's name, a path, an id or bytes;
+  `test/MessageFiles.test.ts` checks the captured logs.
+
+In the window (`message-files.tsx`, `image-viewer.tsx`,
+`message-files-provider.tsx`):
+
+- A row never reads the files view: only the picture tiles, the cards
+  and the large view do, each its own file's state through the store
+  (`useFileState`), which keeps that state the same object while nothing
+  about the file changes, and the place comes from the list's
+  `MessagePlaceContext`. So a download's progress renders its card
+  alone, and a file gone or the large view render no row
+  (`test/messageListMemo.test.tsx`).
+- A tile and a card are `PlainButton`s, with no ui-sdk part behind
+  them: a channel of them mounts one per file
+  (`test/messageListBenchmark.test.tsx`).
+- A picture's box is reserved from the file's `width` and `height`
+  before it loads (`singleImageBox`, tiles of 150 by 110), and the row's
+  estimate counts it (`filesHeightOf`): that is what keeps the list on
+  the bottom while the newest pictures load. Never size a box from the
+  loaded image. The box stays within 360 by 280 whatever the size said,
+  and a size no real image has gets the unknown box. A message's only
+  picture keeps the box's shape (`aspect-ratio` with `max-width`) and
+  scales down whole in a narrower column; each list measures its column
+  (`useFilesWidthStore`) and a row reads its files' height there
+  (`useFilesHeight`), so a resize renders only rows with files.
+- A picture that failed asks again only under a new address
+  (`?attempt=`, from its file's attempt in the view, per file, plus the
+  tile's own Try again); a first load has none, so it stays the same
+  address.
+- The large view is one per window, held by the provider and keyed by
+  the message, never one per row. It is a dialog with `layout="window"`
+  whose content carries the `dark` class: the dark theme's tokens in
+  both themes, never a colour of its own. It keeps the strip under
+  macOS's lights clear (`inset-title-bar:`), and gives the focus back to
+  the picture pressed. It closes once its message is no longer on screen
+  (`isLargeViewGone`, from the messages view the app shell passes the
+  provider: dropped as deleted, another channel or account, its thread
+  closed; a message missing for a moment keeps it, as `droppedIds`
+  says), and skips a picture whose file is gone.
+- With reduced motion on (`useReducedMotion`), a GIF's tile shows only
+  its preview, never the whole GIF, and the large view opens on that
+  still with Play.
+- A file card's button is described by its detail line, and a card whose
+  press started a download says once how it ended in its list's polite
+  region (`[data-download-announcements]`; tests that read the first
+  polite region skip it, as they skip the tray's).
+
 ### Live delivery in the desktop app
 
 `Live` (`src/main/live`) holds one WebSocket per confirmed account (see
@@ -1966,7 +2138,8 @@ account (workspaces, channels, messages and their authors), and the
 account's send queue, in one SQLite file per account (`node:sqlite`,
 unencrypted, mode 0600 in a 0700 folder), so the window opens from it at
 once, even offline. The other files an account can have (queue-only,
-kept, moved to deletion) are in the table at the top of `cacheFiles.ts`.
+kept, moved to deletion, its previews folder) are in the table at the top
+of `cacheFiles.ts`.
 Each file's header has the details; the traps:
 
 - No token ever enters it. An account's file is deleted when it signs
@@ -2044,9 +2217,11 @@ Each file's header has the details; the traps:
   read filters it (`shownRow` after the index). Layout 11 adds
   `reactions` (JSON, NULL for none, moving with `change`), keeping every
   run: no released server had reactions, so old rows truly have none.
-  Layout 12 adds `files` to the messages and the send queue, keeping
-  every run: a message's files never change once saved, and a delete's
-  larger `change` takes them away with its text. Layout 13 adds
+  Layout 12 adds `files` to the messages and the send queue, and
+  `files_not_copied` to the messages (a copied history's "not carried
+  over" count, 0 for none), keeping every run: a message's files never
+  change once saved, and a delete's larger `change` takes them away with
+  its text. Layout 13 adds
   `open_uploads`, keeping every run and the queue; it goes with the
   server copies when a file is reduced to its queue, which leaves those
   uploads to the server's sweep.
@@ -2439,7 +2614,8 @@ traps:
   drawn in the row in place of the text, never a second box to keep in
   step, with the same keys, except that Enter saves (empty or blank, it
   asks to delete the message, which the hint says, except a message with
-  files, which saves its empty text: `savesEmptyText`, the main process's
+  files, or whose files were not carried over (`filesNotCopied`), which
+  saves its empty text: `savesEmptyText`, the main process's
   and the server's rule too), Escape cancels once the
   picker and the popovers had it, and Up arrow in an empty message box
   edits the person's last message (`onEditLast`). `@channel` or `@here`
@@ -2909,37 +3085,80 @@ not been seen on a signed build) are for a maintainer to confirm in a
 signed build on a Mac, on each release ("Check a release" in
 `docs/operations/releases.md`).
 
-Message files have run only in tests: the rows, attaching, reads and the
+Message files have run in tests: the rows, attaching, reads and the
 sweep's statements with their plans against the local Postgres, and the
 routes (`POST /api/me/unsent-uploads/remove` included) with an in-memory
-store in place of R2. The sweep's time budget and R2's `NoSuchUpload` code
-on an abort have not run against Cloudflare. R2's multipart uploads and
-range reads through the binding, the bucket's lifecycle rule, Alchemy's
-local stand-in for the bucket under `alchemy dev`, the Cron Trigger (in a
-deployed Worker or on `alchemy dev`'s timer, and the database connection
-inside a scheduled run) and a 100 MiB upload through a real Worker have
-run nowhere; see `docs/operations/message-files.md`.
+store in place of R2. On 2026-11-30 they also ran under `alchemy dev`,
+with Alchemy's local stand-in for the bucket, from the desktop app's real
+window with two accounts: uploads in pieces (a 20 MiB file in three, a
+95 MiB file in twelve), reads and downloads byte-identical to the
+originals, a deleted message's rows gone from Postgres and its picture's
+address answering not found, the rows themselves (the kind from the
+bytes, none for SVG and HTML, the installation id set, previews
+recorded), and the scheduled sweep through its local trigger
+(`/cdn-cgi/handler/scheduled?cron=23+*+*+*+*` answered ok and logged its
+counts; without the `cron` value it answered 500). Not run: a ranged
+read, and anything on Cloudflare: R2 itself and its multipart uploads
+and range reads through the binding, the bucket's lifecycle rule, the
+Cron Trigger in a deployed Worker (and the database connection inside a
+scheduled run there), the sweep's time budget and R2's `NoSuchUpload`
+code on an abort, and a 100 MiB upload through a real Worker; see
+`docs/operations/message-files.md`.
 
 Attaching files in the desktop app (`src/main/attachments`, the send
 queue's files, the cache's layouts 12 and 13, and the sweep of open
-uploads) has run only with the fake
-server's file routes, fakes for Electron, real files in a temporary
-folder and real SQLite files under Node; the window's side (the "+",
-the drop areas, paste, the tray, its problems and lines, sending with
-files and waiting for them, the previews' handshake with a fake of the
-image work, and an unsent message's files) only in jsdom. The system's
-file chooser, `webUtils.getPathForFile` in the sandboxed preload, real
-drags from the Finder over the list, the thread and the title bar (no
-flicker, Escape, leaving the window, a drop outside a drop area), paste
-of a screenshot and of files copied in the Finder, the previews made by
-`createImageBitmap` and `OffscreenCanvas` (an animated GIF's first frame,
-a rotated photo turned upright, a huge picture left an icon,
-a large photo within the 256 KB cap), the tiles' pictures under the
-built window's Content Security Policy, the tray, the drop area and the
-problem tiles in both themes, real uploads against
-`pnpm alchemy dev`, large files on a slow link, and the one-time step of
-a large cache file to layout 12 (two `ALTER TABLE`) are for a maintainer
-to confirm on a Mac.
+uploads) has run with the fake server's file routes, fakes for Electron,
+real files in a temporary folder and real SQLite files under Node, and
+the window's side in jsdom. On 2026-11-30 it was seen in the development
+app's real window against `pnpm alchemy dev`, with two accounts, in light
+and dark: the drop area over the list and over the thread panel; the
+tray (image tiles, chips, a name cut in the middle, removing one); a
+20 MiB file uploaded in three pieces and a 95 MiB file in twelve, the
+bar moving; Send waiting for an upload ("Sending when the files are
+ready…"); a 101 MiB chip blocking Send; twelve files giving ten and the
+line that says so; a message of files alone, text with files, and a
+reply with a file; pasting an image; and the unsent uploads marked
+removing on the server within two seconds of quitting the app. Not seen:
+the "+" button's native file chooser (the button is there, first in its
+row, named "Add files"), a failed upload and its Try again, sending
+offline, real drags from the Finder over the title bar (no flicker,
+Escape, leaving the window, a drop outside a drop area), files copied in
+the Finder and pasted, the previews of an animated GIF, of a rotated photo
+(turned upright), of a huge picture (left an icon) and of a large
+photo within the 256 KB cap, the tray's pictures under the packaged
+app's Content Security Policy, large files on a slow link, and the
+one-time step of a large cache file to layout 12 (two `ALTER TABLE`):
+for a maintainer to confirm on a Mac.
+
+Files in messages in the desktop app (`src/main/messageFiles`, the
+previews beside the cache) have run with the fake server's file routes,
+no Electron, a real cache in a temporary folder and a temporary
+Downloads folder, and the window's side in jsdom, where no `<img>`
+loads. On 2026-11-30 they were seen in the development app's real
+window against `pnpm alchemy dev`, with two accounts, in light and dark:
+pictures in a message at their own shape within 360 by 280 and as 150
+by 110 tiles, loading through `zeke-file:`; the large view in both
+themes with its top bar, arrows and keys, Escape and the focus going
+back; file cards with their hover; SVG and HTML as plain cards;
+downloads byte-identical to the originals (a 20 MiB file by checksum),
+"name (1).ext" on a second save, and the quarantine flag set; the second
+account seeing and downloading the same files; and deleting a message
+with files (the row gone for both accounts, its picture's address not
+found, its previews gone from the disk). Not seen: a failed download
+and its Try again, a picture waiting offline, the "files were not
+carried over" line (no shared history was made), the reserved boxes
+keeping the list on the bottom in a long channel, cancelling a whole
+image by closing the view, and the quarantine mark in a packaged build:
+for a maintainer to confirm on a Mac. The changes made after that
+review have run only in jsdom and with fakes: the large view closing
+with its message (and skipping a picture gone), failures kept per
+rendition, a single picture scaling down whole in the thread panel and
+the estimate following each list's measured column, reduced motion, the
+cards' descriptions and their list's polite region, the 4-megapixel cap
+on a tile's whole image, the referrer check removed, and a dropped
+`<img>` aborting the server's read (proven only by cancelling the
+answer's body in a test: that Electron cancels the scheme's stream when
+the page drops an `<img>` or the view closes is for a real window).
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

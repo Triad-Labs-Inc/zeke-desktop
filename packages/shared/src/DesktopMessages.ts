@@ -250,6 +250,13 @@ export const MessageView = Schema.Struct({
    * takes its mentions.
    */
   files: Schema.optionalKey(Schema.Array(MessageFileView)),
+  /**
+   * For a message copied into a conversation's shared history, how many
+   * of its files did not come along (a copy carries none); missing for
+   * none, and for a deleted message. The window says so under the
+   * message.
+   */
+  filesNotCopied: Schema.optionalKey(Schema.Int),
 });
 
 export type MessageView = typeof MessageView.Type;

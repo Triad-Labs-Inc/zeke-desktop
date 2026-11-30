@@ -711,6 +711,27 @@ installed. Check it with the second.
      name and where it stands ("report.pdf, uploading 40%"), and a
      problem is read once when it appears.
 
+9. **Files in messages.** Signed in, in a channel with a message of files:
+   - Press a PDF's card: it downloads with its bar, Finder shows it, and
+     with VoiceOver on the card is read with its kind and size, and
+     "report.pdf downloaded." is read once when it is done. Quit the
+     Wi-Fi and press another card: it says **Download failed. Try again**
+     (and VoiceOver reads that it could not be downloaded). Turn the
+     Wi-Fi back on and press it: it downloads.
+   - Open a picture large, then delete its message from another computer:
+     the large view closes. Open it again offline: it says the picture
+     could not be loaded with **Try again**, and its tile in the list
+     still shows its picture.
+   - Open the thread panel on a message with one wide picture: it shows
+     whole, scaled down, not cropped at the sides.
+   - With **Reduce motion** on (System Settings › Accessibility ›
+     Display), a GIF stands still in its tile, and the large view shows
+     it still with **Play**, which starts it.
+   - It needs a third account: in a conversation of two accounts that
+     holds a message with a file, add the third, sharing the history. In
+     the new conversation that message shows "1 file was not carried
+     over." under it.
+
 ## Pull a bad release back
 
 **Actions** > **Withdraw release** > **Run workflow**, from the branch

@@ -67,7 +67,9 @@ import {
 } from "./message-reactions.tsx";
 import { MessageText } from "./message-text.tsx";
 import { FileTileList } from "./file-tile.tsx";
-import { filesKeyOf, filesOfKey } from "../lib/messageFiles.ts";
+import { filesKeyOf, filesNotCarriedOverHeight, filesOfKey } from "../lib/messageFiles.ts";
+import { FilesNotCarriedOver, MessageFiles } from "./message-files.tsx";
+import { useFilesHeight } from "../lib/filesWidth.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
@@ -222,6 +224,8 @@ export function MessageRows({
         messageId={message.id}
         text={message.text}
         mentionsKey={mentionsKeyOf(message.mentions)}
+        filesKey={filesKeyOf(message.files)}
+        filesNotCopied={message.filesNotCopied ?? 0}
         readerId={viewerId}
         authorId={message.author?.userId ?? null}
         authorName={message.author?.name ?? null}
@@ -463,6 +467,14 @@ function DayHeading({ label }: { label: string }) {
  * With `threadIsOpen`, the message (not the day above it) sits on a band
  * of `--thread-tint` the width of the list.
  *
+ * A saved message's files show under its text (`message-files.tsx`): its
+ * pictures, then a card per other file; a message with files and no text
+ * shows just its files. The row takes them as one string (`filesKey`), and
+ * only the tiles and cards read the main process's files view, so a
+ * download's progress or the large view renders no row. A message copied
+ * into a conversation's history whose files stayed behind says how many
+ * (`filesNotCopied`).
+ *
  * With `isEditing`, the edit box (`message-edit.tsx`) stands in place of
  * the name line and the text, on the same band, 8 pixels above and below,
  * with no bar. An edit not saved yet (`pendingText`) shows in place of the
@@ -494,7 +506,9 @@ function DayHeading({ label }: { label: string }) {
  * in `contain-intrinsic-size` (one line of text, a group's first message,
  * or one with a day above it, each 30 pixels more under the "NEW" line,
  * {@link threadLineHeight} more with the line under it, and
- * {@link reactionsHeight} more with reactions); `auto` then
+ * {@link reactionsHeight} more with reactions; its files' reserved boxes
+ * (`useFilesHeight`, in the list's measured column) and the "not carried over" line add theirs, and a
+ * message of files alone has no line of text); `auto` then
  * remembers the real height. An estimate short of the real height makes
  * the list grow as the rows near the bottom are first drawn, so keep each
  * one exact for its usual case. It also clips what the row draws
@@ -505,6 +519,8 @@ const MessageRow = memo(function MessageRow({
   messageId,
   text,
   mentionsKey,
+  filesKey,
+  filesNotCopied,
   readerId,
   authorId,
   authorName,
@@ -555,6 +571,10 @@ const MessageRow = memo(function MessageRow({
   text: string;
   /** What the message mentions, as `mentionsKeyOf` writes it; `null` for none. */
   mentionsKey: string | null;
+  /** Its files as one string (`filesKeyOf`), `null` for none. */
+  filesKey: string | null;
+  /** How many files a copied history left behind: the line under it says so. 0 for none. */
+  filesNotCopied: number;
   /** The person looking: their mention is highlighted. */
   readerId: string;
   /** `null`, as the name, for an account that no longer exists. */
@@ -584,7 +604,7 @@ const MessageRow = memo(function MessageRow({
   draftNotSaved: boolean;
   /** A reply shown only in its thread, for the edit box's broadcast warning. */
   isPlainReply: boolean;
-  /** Whether its text may be saved empty (`savesEmptyText`: it has files). */
+  /** Whether its text may be saved empty (`savesEmptyText`: it has files, or files not carried over). */
   savesEmpty: boolean;
   onEdit: (messageId: string) => void;
   onRetryEdit: (messageId: string) => Promise<unknown>;
@@ -636,8 +656,16 @@ const MessageRow = memo(function MessageRow({
     openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
   // Nothing about reactions while it is being deleted: it is on its way out.
   const showsReactions = reactionsKey !== null && !deleting;
+  const files = useMemo(() => filesOfKey(filesKey), [filesKey]);
+  // In the list's column: renders the row only when its files' height changes.
+  const filesHeight = useFilesHeight(files);
+  // A message with files and no text draws no line of text.
+  const showsText = text !== "" || pendingText !== null || edited !== null;
   const estimatedHeight =
-    (startsNew ? (dayLabel !== null ? 132 : 94) : dayLabel !== null ? 102 : startsGroup ? 64 : 22) +
+    (startsNew ? (dayLabel !== null ? 132 : 94) : dayLabel !== null ? 102 : startsGroup ? 64 : 22) -
+    (showsText || isEditing ? 0 : 22) +
+    filesHeight +
+    (filesNotCopied > 0 ? filesNotCarriedOverHeight : 0) +
     (hasThreadLine ? threadLineHeight : 0) +
     (showsReactions ? reactionsHeight : 0);
   return (
@@ -736,7 +764,9 @@ const MessageRow = memo(function MessageRow({
               savesEmpty={savesEmpty}
             />
           ) : pendingText === null ? (
-            <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} after={edited} />
+            showsText ? (
+              <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} after={edited} />
+            ) : null
           ) : (
             <PendingEditText
               text={pendingText}
@@ -746,6 +776,13 @@ const MessageRow = memo(function MessageRow({
               onOpenLink={onOpenLink}
             />
           )}
+          <MessageFiles
+            filesKey={filesKey}
+            messageId={messageId}
+            authorName={authorName}
+            sentAt={sentAt}
+          />
+          <FilesNotCarriedOver count={filesNotCopied} />
           {editFailedShown ? (
             <FailedChangeLine
               messageId={messageId}

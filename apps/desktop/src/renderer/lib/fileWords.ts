@@ -4,7 +4,8 @@ import { formatFileSize } from "@zeke/shared/fileSizes";
  * How a file reads in the window, as pure functions: its type word, its
  * line under the name ("PDF · 2.4 MB"), and a long name cut in the middle
  * so its ending stays. The message box's tray uses them, and so does every
- * other place that names a file (an unsent message's files).
+ * other place that names a file (an unsent message's files, a saved
+ * message's file cards).
  */
 
 /** The longest extension read as a type word; a longer "extension" is part of the name. */
@@ -40,6 +41,12 @@ export function fileDetail(name: string, size: number): string {
 export const tileNameLength = 22;
 
 /**
+ * How many characters of a name fit on a saved message's file card (340
+ * wide, the same face, a 28-pixel icon at its right) before it is cut.
+ */
+export const cardNameLength = 32;
+
+/**
  * `name` cut in the middle with "…" to at most `max` characters, so its
  * ending, with the extension, stays: "Northwind renewal final v3.pdf"
  * reads "Northwind ren…l v3.pdf". Counts characters as people see them
@@ -62,12 +69,12 @@ export function middleCut(name: string, max = tileNameLength): string {
   return `${characters.slice(0, head).join("")}…${characters.slice(characters.length - tail).join("")}`;
 }
 
-/** How far an upload is, in whole percent, 0 to 100 (an empty file is done). */
-export function uploadPercent(uploadedBytes: number, size: number): number {
+/** How far an upload or a download is, in whole percent, 0 to 100 (an empty file is done). */
+export function percentOf(doneBytes: number, size: number): number {
   if (size <= 0) {
     return 100;
   }
-  return Math.min(100, Math.max(0, Math.floor((uploadedBytes / size) * 100)));
+  return Math.min(100, Math.max(0, Math.floor((doneBytes / size) * 100)));
 }
 
 /**
@@ -80,7 +87,7 @@ export function attachmentStateWords(
   size: number,
 ): string {
   if (status === "uploading") {
-    return `uploading ${uploadPercent(uploadedBytes, size)}%`;
+    return `uploading ${percentOf(uploadedBytes, size)}%`;
   }
   if (status === "failed") {
     return "upload failed";
