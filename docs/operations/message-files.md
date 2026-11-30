@@ -57,8 +57,8 @@ An app that crashed with uploads open would hold their places for a day:
 `POST /api/me/unsent-uploads/remove` (`unsentUploadsRemovePath`) with its
 installation id and the ids its queued messages and drafts still need
 removes every other unsent upload that installation started for the
-person, in every workspace. The desktop app calls it at its start and at
-each sign-in.
+person, in every workspace. An app calls it at its start and at each
+sign-in; the desktop app does once its upload layer is in.
 
 The installation id is a random UUID an app makes once per installation
 and sends when it starts an upload (`installationId` in
