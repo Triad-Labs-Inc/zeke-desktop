@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect";
 import { ChannelId } from "./Channels.ts";
-import { MessageId, ReactionEmoji } from "./Messages.ts";
+import { MessageId, ShownEmoji } from "./Messages.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
 import { workspacePath } from "./Workspaces.ts";
 
@@ -343,7 +343,8 @@ export const LiveMessageReacted = Schema.TaggedStruct("MessageReacted", {
   messageId: MessageId,
   sequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   inMainList: Schema.Boolean,
-  emoji: ReactionEmoji,
+  // Loose on read: the Worker may know an emoji newer than this app does.
+  emoji: ShownEmoji,
   reactorUserId: Schema.String,
   change: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
 });
