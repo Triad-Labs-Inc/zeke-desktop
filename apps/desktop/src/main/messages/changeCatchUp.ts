@@ -1,16 +1,28 @@
-import { type Message, type MessageChanges, messageChangesMaxLimit } from "@zeke/shared";
+import {
+  isDroppedMessage,
+  type Message,
+  type MessageChanges,
+  messageChangesMaxLimit,
+} from "@zeke/shared";
 import { changesKnownAfterFeed } from "../cache/messageRuns.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { isSameChannel } from "../channelKey.ts";
 import { latestChangeOf, raiseLatestChange } from "./latestKnown.ts";
+import { hasDeleteOut, withoutMessagesGone } from "./messageDeletes.ts";
 import { hasEditOut } from "./messageEdits.ts";
 import { type StartedMessagesLoad, startNewestLoad, withSummariesFrom } from "./messageLists.ts";
 import type { MessagesState } from "./messagesState.ts";
-import { newerMessage, toMessageView, withChangedMessages } from "./messageViews.ts";
+import {
+  newerMessage,
+  toMessageView,
+  withChangedMessages,
+  withoutMessages,
+} from "./messageViews.ts";
+import { withoutReplies, withParentDeleted } from "./openThread.ts";
 
 /**
- * The catch-up of changes to messages the app holds (edits today; delete
- * and reactions will use the same numbers), as pure functions over the
+ * The catch-up of changes to messages the app holds (edits and deletes;
+ * reactions will use the same numbers), as pure functions over the
  * messages' state. A live notice can be lost, so whatever one could change
  * is caught up too, without a request per message:
  *
@@ -33,11 +45,16 @@ import { newerMessage, toMessageView, withChangedMessages } from "./messageViews
  *   or a long sleep), one newest page replaces the run instead (`fresh`),
  *   as `maxCatchUpDistance` does for messages: older messages then load on
  *   scrolling up, as fresh as that page says.
- * - Nothing starts while one of the person's edits is out in the channel:
- *   its answer moves the number with no request when nothing else changed
- *   between (`changesKnownAfterFeed`), and `Messages` catches up after it
- *   otherwise. So the notice of the person's own edit, before or after its
- *   answer, costs nothing.
+ * - Nothing starts while one of the person's edits or deletes is out in
+ *   the channel: its answer moves the number with no request when nothing
+ *   else changed between (`changesKnownAfterFeed`), and `Messages` catches
+ *   up after it otherwise. So the notice of the person's own edit or
+ *   delete, before or after its answer, costs nothing.
+ * - A deleted message the app drops (`isDroppedMessage`) leaves the main
+ *   list, the open thread and the edits and deletes with nothing out, and
+ *   is remembered for the channel's stay on screen (`dropped`), so a page
+ *   read before the delete never brings it back. The open thread whose
+ *   parent is dropped turns `deleted` ({@link withChangedMessagesIn}).
  *
  * What it costs: no request while nothing changed (the numbers come with
  * answers the app asks for anyway); otherwise one request per channel on
@@ -85,7 +102,8 @@ export const startChangeCatchUp = (
     channel.changeLoad !== undefined ||
     channel.run === undefined ||
     channel.changesKnown === undefined ||
-    hasEditOut(state.edits, channel.target)
+    hasEditOut(state.edits, channel.target) ||
+    hasDeleteOut(state.deletes, channel.target)
   ) {
     return [undefined, state];
   }
@@ -115,17 +133,20 @@ export const reachedBy = (answer: MessageChanges) =>
   answer.hasMore ? (answer.messages.at(-1)?.change ?? answer.latestChange) : answer.latestChange;
 
 /**
- * Messages of `key` read again after a change (the answer to an edit, a
- * page of changes): each the state holds, in the main list or the open
- * thread, takes the newer copy by `change` (`newerMessage`), and a reply
- * whose parent is among them shows the parent's newer text. The thread
- * summaries they carry move forward too (`withSummariesFrom`): an edit
- * that names someone in a reply makes them follow its thread, which the
- * reply's copy of its parent's summary says. With
- * `covered`, the answer holds every change after `from` up to `reached`,
- * and what the run knows moves by `changesKnownAfterFeed`. The latest
- * change heard is raised to `reached`. Nothing but that while `key` is not
- * the channel on screen.
+ * Messages of `key` read again after a change (the answer to an edit or a
+ * delete, a page of changes): each the state holds, in the main list or
+ * the open thread, takes the newer copy by `change` (`newerMessage`), and a
+ * reply whose parent is among them shows the parent's newer text (none,
+ * for a deleted parent). A dropped one (`isDroppedMessage`) leaves the
+ * lists, is remembered in `dropped`, and ends the edits and deletes of it
+ * with nothing out; the open thread whose parent it is turns `deleted`.
+ * The thread summaries they carry move forward too (`withSummariesFrom`):
+ * an edit that names someone in a reply makes them follow its thread,
+ * which the reply's copy of its parent's summary says. With `covered`, the
+ * answer holds every change after `from` up to `reached`, and what the run
+ * knows moves by `changesKnownAfterFeed`. The latest change heard is
+ * raised to `reached`. Nothing but that while `key` is not the channel on
+ * screen.
  */
 export const withChangedMessagesIn = (
   state: MessagesState,
@@ -153,33 +174,112 @@ const withChangedCopies = (
   if (channel === undefined) {
     return heard;
   }
+  const droppedNow = messages.filter(isDroppedMessage);
+  const droppedIds = new Set(droppedNow.map((message) => message.id));
+  const dropped =
+    droppedNow.length === 0
+      ? channel.dropped
+      : new Map([
+          ...channel.dropped,
+          ...droppedNow.map((message) => [message.sequence, message.id] as const),
+        ]);
   const changed = new Map(
-    messages.map((message) => [message.id, toMessageView(message, key.accountId)] as const),
+    messages
+      .filter((message) => !droppedIds.has(message.id))
+      .map((message) => [message.id, toMessageView(message, key.accountId)] as const),
   );
-  const listed = withChangedMessages(channel.messages, changed, key.accountId);
+  const listed = withoutMessages(
+    withChangedMessages(channel.messages, changed, key.accountId),
+    droppedIds,
+  );
   const changesKnown =
     covered === undefined || channel.changesKnown === undefined
       ? channel.changesKnown
       : changesKnownAfterFeed(channel.changesKnown, covered.from, covered.reached);
-  const parentCopy = thread?.parent === undefined ? undefined : changed.get(thread.parent.id);
-  const parent =
-    thread?.parent === undefined || parentCopy === undefined
-      ? thread?.parent
-      : newerMessage(thread.parent, parentCopy, key.accountId);
-  const replies =
-    thread === undefined ? undefined : withChangedMessages(thread.replies, changed, key.accountId);
-  const threadChanged =
-    thread !== undefined && (parent !== thread.parent || replies !== thread.replies);
-  if (listed === channel.messages && changesKnown === channel.changesKnown && !threadChanged) {
+  const nextThread =
+    thread === undefined
+      ? undefined
+      : droppedIds.has(thread.parentMessageId)
+        ? withParentDeleted(thread)
+        : (() => {
+            const parentCopy =
+              thread.parent === undefined ? undefined : changed.get(thread.parent.id);
+            const parent =
+              thread.parent === undefined || parentCopy === undefined
+                ? thread.parent
+                : newerMessage(thread.parent, parentCopy, key.accountId);
+            const replies = withoutMessages(
+              withChangedMessages(thread.replies, changed, key.accountId),
+              droppedIds,
+            );
+            return parent === thread.parent && replies === thread.replies
+              ? thread
+              : { ...thread, parent, replies };
+          })();
+  const gone = withoutMessagesGone(heard, key, droppedIds);
+  if (
+    listed === channel.messages &&
+    changesKnown === channel.changesKnown &&
+    dropped === channel.dropped &&
+    nextThread === thread &&
+    gone.edits === heard.edits &&
+    gone.deletes === heard.deletes
+  ) {
     return heard;
   }
   return {
     ...heard,
-    channel: { ...channel, messages: listed, changesKnown },
+    edits: gone.edits,
+    deletes: gone.deletes,
+    channel: { ...channel, messages: listed, changesKnown, dropped },
+    thread: nextThread,
+  };
+};
+
+/**
+ * The server answered that message `messageId` of `key` is gone (404 to
+ * the person's own delete: deleted meanwhile, maybe on another computer)
+ * before the app read how. A message with no thread, or a reply, leaves
+ * the views now, as its deleted copy would make it (see
+ * {@link withChangedMessagesIn}); one with replies stays until that copy
+ * says how it shows. Either way the channel has a change the app has not
+ * read, past what the run knows: the latest change heard is raised past
+ * it, so the catch-up of changes reads it (and the cache takes it then).
+ */
+export const withMessageGone = (
+  state: MessagesState,
+  key: ChannelKey,
+  messageId: string,
+): MessagesState => {
+  const { channel, thread } = state;
+  if (channel === undefined || !isSameChannel(channel.target, key)) {
+    return state;
+  }
+  const heard = raiseLatestChange(state, key, (channel.changesKnown ?? 0) + 1);
+  const held =
+    channel.messages.find((message) => message.id === messageId) ??
+    (thread?.parent?.id === messageId ? thread.parent : undefined) ??
+    thread?.replies.find((message) => message.id === messageId);
+  if (held === undefined || (held.thread !== null && held.reply === null)) {
+    return heard;
+  }
+  const ids = new Set([messageId]);
+  const gone = withoutMessagesGone(heard, key, ids);
+  return {
+    ...heard,
+    edits: gone.edits,
+    deletes: gone.deletes,
+    channel: {
+      ...channel,
+      messages: withoutMessages(channel.messages, ids),
+      dropped: new Map([...channel.dropped, [held.sequence, messageId]]),
+    },
     thread:
-      threadChanged && thread !== undefined && replies !== undefined
-        ? { ...thread, parent, replies }
-        : thread,
+      thread === undefined
+        ? undefined
+        : thread.parentMessageId === messageId
+          ? withParentDeleted(thread)
+          : withoutReplies(thread, ids),
   };
 };
 

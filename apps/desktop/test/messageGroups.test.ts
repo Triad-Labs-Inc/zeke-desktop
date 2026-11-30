@@ -33,6 +33,9 @@ const message = (
     editedAt: null,
     change: 0,
     canEdit: false,
+    deleted: false,
+    canDelete: false,
+    deleteAs: null,
   };
 };
 

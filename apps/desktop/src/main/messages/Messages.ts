@@ -1,4 +1,5 @@
 import {
+  canDeleteMessage,
   type ChannelSequences,
   type Message,
   messageChangesMaxLimit,
@@ -25,11 +26,12 @@ import {
   sentStretch,
 } from "../cache/messageRuns.ts";
 import type { UnsentMessage } from "../cache/unsentMessages.ts";
-import { type ChannelKey, isSameChannel } from "../channelKey.ts";
+import { type ChannelKey, channelKeyText, isSameChannel } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import { ServerApi } from "../ServerApi.ts";
 import { Unread } from "../unread/Unread.ts";
+import { Workspaces } from "../workspaces/Workspaces.ts";
 import { makeLoadFailures } from "./loadFailures.ts";
 import {
   type ChangeCatchUpStep,
@@ -38,6 +40,7 @@ import {
   type StartedChangeLoad,
   startChangeCatchUp,
   withChangedMessagesIn,
+  withMessageGone,
 } from "./changeCatchUp.ts";
 import {
   forgetChannel,
@@ -47,6 +50,19 @@ import {
   raiseLatestKnown,
   raiseLatestKnownOfWorkspace,
 } from "./latestKnown.ts";
+import {
+  cancelDelete,
+  classifyDeleteFailure,
+  type DeleteOutcome,
+  type DeleteRequest,
+  type DeleteStep,
+  finishDelete,
+  isDeleteAsked,
+  keepDeletesOf,
+  retryDelete,
+  startDelete,
+  startWaitingDelete,
+} from "./messageDeletes.ts";
 import {
   cancelEdit,
   classifyEditFailure,
@@ -196,6 +212,37 @@ const editableOnScreen = (current: MessagesState, messageId: string) => {
 };
 
 /**
+ * The saved message `messageId` of the channel on screen the person may
+ * delete, in the main list or the open thread: theirs (`canDelete` on the
+ * row), or anyone's when they may delete others' messages there
+ * (`moderates`); never a history line or a message already deleted.
+ * `undefined` otherwise.
+ */
+const deletableOnScreen = (current: MessagesState, messageId: string, moderates: boolean) => {
+  const { channel, thread } = current;
+  const found =
+    channel?.messages.find((message) => message.id === messageId) ??
+    (thread?.parent?.id === messageId ? thread.parent : undefined) ??
+    thread?.replies.find((message) => message.id === messageId);
+  return found !== undefined &&
+    !found.deleted &&
+    found.event === null &&
+    (found.canDelete || moderates)
+    ? found
+    : undefined;
+};
+
+/**
+ * The changes the answer to a delete holds: from just before its first
+ * row's change up to `change`, the channel's latest (one number for a
+ * message, two for a reply and its parent).
+ */
+const deleteCovers = (messages: ReadonlyArray<Message>, change: number) => ({
+  from: (messages[0]?.change ?? change) - 1,
+  reached: change,
+});
+
+/**
  * The changes the answer to an edit holds: its own, `c`, alone, from `c - 1`
  * (`changesKnownAfterFeed`); none from a server from before edits.
  */
@@ -203,6 +250,10 @@ const editCovers = (message: Message) =>
   message.change === undefined || message.change === null
     ? undefined
     : { from: message.change - 1, reached: message.change };
+
+/** The state after a step of the delete rules, and the request it sends, if any. */
+const applyDeleteStep = (current: MessagesState, step: DeleteStep) =>
+  [step[0], { ...current, deletes: step[1].deletes, edits: step[1].edits }] as const;
 
 /** A channel in an account's set of running sending loops (`draining`); ids hold no space. */
 const slotOf = (key: ChannelKey) => `${key.workspaceId} ${key.channelId}`;
@@ -221,6 +272,7 @@ const makeMessages = Effect.gen(function* () {
   const listener = yield* MessagesListener;
   const browser = yield* SystemBrowser;
   const unread = yield* Unread;
+  const workspaces = yield* Workspaces;
   // Loads started by a change of channel run in the layer's scope.
   const scope = yield* Effect.scope;
   const coalesced = yield* makeCoalesced(scope);
@@ -281,6 +333,54 @@ const makeMessages = Effect.gen(function* () {
   // The newest mark of each thread waiting for its post, by
   // `threadMarkKey` (the rules of marking are in `threadSeen.ts`).
   const pendingThreadPosts = new Map<string, ThreadMark>();
+  // Whether the person may delete others' messages in the channel on
+  // screen (named by `channelKeyText`): their role in its workspace and the
+  // channel's kind pass `canDeleteMessage` for a message they did not
+  // write. Read from what `Workspaces` and `Channels` already hold, again
+  // whenever either changes (`refreshModeration`), never with a request.
+  let moderation: { readonly key: string; readonly moderates: boolean } | undefined;
+
+  /** Whether the person may delete others' messages in `key`, as last read (`moderation`). */
+  const moderatesIn = (key: ChannelKey) =>
+    moderation !== undefined && moderation.key === channelKeyText(key) && moderation.moderates;
+
+  /**
+   * Reads again whether the person may delete others' messages in the
+   * channel on screen (see `moderation`), from the role `Workspaces` holds
+   * and the channel's kind in the list `Channels` holds (a channel only
+   * viewed is a channel); unknown counts as no. Returns whether it changed.
+   */
+  const refreshModeration = Effect.gen(function* () {
+    const target = (yield* Ref.get(state)).channel?.target;
+    if (target === undefined) {
+      const changed = moderation !== undefined;
+      moderation = undefined;
+      return changed;
+    }
+    const role = (yield* workspaces.view).accounts
+      .find((account) => account.accountId === target.accountId)
+      ?.workspaces.find((workspace) => workspace.id === target.workspaceId)?.role;
+    const listed = (yield* channels.view).workspace;
+    const onList =
+      listed !== null &&
+      listed.accountId === target.accountId &&
+      listed.workspaceId === target.workspaceId
+        ? (listed.channels.find((channel) => channel.id === target.channelId) ??
+          (listed.viewedChannel?.id === target.channelId ? listed.viewedChannel : undefined))
+        : undefined;
+    const moderates =
+      role !== undefined &&
+      onList !== undefined &&
+      canDeleteMessage({
+        isAuthor: false,
+        role,
+        kind: onList.conversation === null ? "channel" : "conversation",
+      });
+    const key = channelKeyText(target);
+    const changed = moderation?.key !== key || moderation.moderates !== moderates;
+    moderation = { key, moderates };
+    return changed;
+  });
 
   // The messages in the view are stored already encoded (see
   // `messageLists.ts`), so the view is built without encoding thousands of
@@ -307,12 +407,13 @@ const makeMessages = Effect.gen(function* () {
         (target.token === undefined && !target.accountChecking);
       channel = messagesForView(current, {
         rows: unsentRowsFor(queue, target, current.sending, failedOnce, authorName),
+        moderates: moderatesIn(target),
         sendQueueStatus: sendQueueStatusOf({
           offline,
           unconfirmed,
           queueUnread: yield* cache.queueUnread(target.accountId),
         }),
-        // Editing needs the server: the same facts, without the queue's.
+        // Editing and deleting need the server: the same facts, without the queue's.
         editAvailability: unconfirmed ? "unconfirmed" : offline ? "offline" : "available",
         queueFull: queueFull(queue, target),
         savedOnComputer: !(yield* cache.unsentNotSaved).has(target.accountId),
@@ -799,7 +900,8 @@ const makeMessages = Effect.gen(function* () {
       list === undefined ? "" : JSON.stringify([list.accountId, list.workspaceId, list.channelIds]);
     const listChanged = listKey !== lastListKey;
     lastListKey = listKey;
-    if (changed || listChanged) {
+    const rightsChanged = yield* refreshModeration;
+    if (changed || listChanged || rightsChanged) {
       yield* settleAndPublish;
     }
     if (started !== undefined) {
@@ -950,6 +1052,27 @@ const makeMessages = Effect.gen(function* () {
           yield* runCheck(step.load);
           yield* leaveQueue;
       }
+    });
+
+  /**
+   * The server answered the send of `entry` with its message deleted: a
+   * try whose answer was lost saved it, and it was deleted since (maybe on
+   * another computer), so the server saved nothing again. It was sent, and
+   * is gone: it leaves the queue, nothing new shows, and a copy held
+   * anywhere takes the deleted one (`withChangedMessagesIn`, the cache's
+   * `saveChanges`), as a change read would.
+   */
+  const recordSavedAndDeleted = (key: ChannelKey, entry: UnsentMessage, message: Message) =>
+    Effect.gen(function* () {
+      yield* cache.saveChanges(key, [message], undefined);
+      yield* cache.deleteUnsent(key.accountId, [entry.clientMessageId]);
+      yield* updateState((current) =>
+        markSending(
+          withChangedMessagesIn(current, key, [message], undefined),
+          entry.clientMessageId,
+          false,
+        ),
+      );
     });
 
   /**
@@ -1151,10 +1274,15 @@ const makeMessages = Effect.gen(function* () {
       if (Result.isSuccess(answer)) {
         unexpectedAnswers.delete(clientMessageId);
         failedOnce.delete(clientMessageId);
-        yield* recordSaved(key, entry, session.token, answer.success.message);
-        // A conversation moves to the top of the list at once, as for
-        // anyone's message (`Channels.bumpConversation`).
-        yield* channels.bumpConversation(key, answer.success.message.sequence);
+        const { message } = answer.success;
+        if (message.deletedAt !== undefined && message.deletedAt !== null) {
+          yield* recordSavedAndDeleted(key, entry, message);
+        } else {
+          yield* recordSaved(key, entry, session.token, message);
+          // A conversation moves to the top of the list at once, as for
+          // anyone's message (`Channels.bumpConversation`).
+          yield* channels.bumpConversation(key, message.sequence);
+        }
         yield* sendSucceeded(session);
         yield* serverAnswered(key.accountId);
         return "answered";
@@ -1677,7 +1805,165 @@ const makeMessages = Effect.gen(function* () {
             break;
         }
       }
+      // A delete of the message asked meanwhile waited for this edit: it
+      // goes now (`startWaitingDelete`).
+      const waiting = yield* modifyState((current) =>
+        applyDeleteStep(
+          current,
+          startWaitingDelete(current.deletes, current.edits, request.key, request.messageId),
+        ),
+      );
+      if (waiting !== undefined) {
+        yield* runDelete(waiting);
+        return;
+      }
       yield* catchUpChanges;
+    });
+
+  /** Records the answer to the delete `sent` (`finishDelete`), and what else `then` does to the state. */
+  const finishDeleting = (
+    sent: DeleteRequest,
+    outcome: DeleteOutcome,
+    then: (current: MessagesState) => MessagesState = (current) => current,
+  ) =>
+    updateState((current) =>
+      then({ ...current, deletes: finishDelete(current.deletes, sent, outcome) }),
+    );
+
+  /**
+   * Sends the delete `request` and records the answer (`messageDeletes.ts`).
+   * It runs apart from the window's call, which answers at once with the
+   * delete `deleting`. Its answer applies wherever the window is meanwhile:
+   * the cache takes the rows it changed, and so does the state while its
+   * channel is on screen (`withChangedMessagesIn`), in the same change that
+   * ends the delete, so the message leaves (or shows deleted) as the
+   * delete leaves. What the channel knows of its changes moves with no
+   * request when nothing else changed between. A message already gone
+   * (404) counts as deleted: it leaves now if it would be dropped, and
+   * the changes are caught up to learn the rest. A refusal that says a
+   * channel or workspace is gone counts only while its token is still the
+   * account's (`repairAfter`). Then the changes are caught up: none were
+   * while the delete was out (`startChangeCatchUp`).
+   */
+  const runDelete = (request: DeleteRequest): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const { key } = request;
+      const session = yield* sendingSession(key.accountId, true);
+      if (session === undefined) {
+        // No session the server would take: as with no connection.
+        yield* finishDeleting(request, { kind: "failed", problem: "offline" });
+        return;
+      }
+      const answer = yield* server
+        .deleteMessage(session.token, key.workspaceId, key.channelId, request.messageId)
+        .pipe(Effect.result);
+      if (Result.isSuccess(answer)) {
+        const { messages: changed, change } = answer.success;
+        const covered = deleteCovers(changed, change);
+        yield* cache.saveChanges(key, changed, covered);
+        yield* finishDeleting(request, { kind: "done" }, (current) =>
+          withChangedMessagesIn(current, key, changed, covered),
+        );
+        yield* noteSuccess(key.accountId, session.token);
+        yield* serverAnswered(key.accountId);
+        yield* catchUpChanges;
+        return;
+      }
+      const failure = answer.failure;
+      yield* Effect.logWarning(`Deleting a message failed: ${describeFailure(failure)}`);
+      const outcome = classifyDeleteFailure(failure);
+      switch (outcome.kind) {
+        case "failed":
+          if (outcome.problem === "offline") {
+            // The account counts as offline until something answers, as
+            // after a send that got no answer.
+            yield* updateState((current) => markOffline(current, key.accountId, true));
+          } else {
+            yield* serverAnswered(key.accountId);
+          }
+          yield* finishDeleting(request, outcome);
+          // A notice heard while the delete was out waited for it.
+          yield* catchUpChanges;
+          return;
+        case "sign-in":
+          // `Accounts` decides what the 401 means.
+          yield* updateState((current) => refuseToken(current, session.token));
+          yield* checkAccountsLater;
+          yield* finishDeleting(request, { kind: "failed", problem: "sign-in" });
+          return;
+        case "gone":
+          // Deleted already (elsewhere, or a retry after a lost answer):
+          // what the person asked for is done.
+          yield* finishDeleting(request, { kind: "done" }, (current) =>
+            withMessageGone(current, key, request.messageId),
+          );
+          yield* serverAnswered(key.accountId);
+          yield* catchUpChanges;
+          return;
+        case "place-gone":
+          yield* finishDeleting(request, { kind: "done" });
+          yield* repairAfter(key, session.token, failure);
+          return;
+      }
+    });
+
+  const deleteMessage = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "delete a message"))) {
+        return;
+      }
+      const request = yield* modifyState((current) =>
+        deletableOnScreen(current, messageId, moderatesIn(key)) === undefined
+          ? ([undefined, current] as const)
+          : applyDeleteStep(current, startDelete(current.deletes, current.edits, key, messageId)),
+      );
+      if (request !== undefined) {
+        yield* Effect.forkIn(runDelete(request), scope);
+      }
+    });
+
+  const retryMessageDelete = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (!(yield* onScreenOrLog(key, "delete a message again"))) {
+        return;
+      }
+      const request = yield* modifyState((current) =>
+        applyDeleteStep(current, retryDelete(current.deletes, current.edits, key, messageId)),
+      );
+      if (request !== undefined) {
+        yield* Effect.forkIn(runDelete(request), scope);
+      }
+    });
+
+  const cancelMessageDelete = (
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ) =>
+    Effect.gen(function* () {
+      yield* setNotice(null);
+      const key = { accountId, workspaceId, channelId };
+      if (yield* onScreenOrLog(key, "cancel a delete")) {
+        yield* updateState((current) => ({
+          ...current,
+          deletes: cancelDelete(current.deletes, key, messageId),
+        }));
+      }
     });
 
   const editMessage = (
@@ -1697,7 +1983,12 @@ const makeMessages = Effect.gen(function* () {
       const request = yield* modifyState((current) => {
         const message = editableOnScreen(current, messageId);
         const editing = current.edits.has(editKeyOf(key, messageId));
-        if (message === undefined || (!editing && message.text === text)) {
+        if (
+          message === undefined ||
+          (!editing && message.text === text) ||
+          // Once a delete is asked, no edit of the message starts.
+          isDeleteAsked(current.deletes, key, messageId)
+        ) {
           return [undefined, current] as const;
         }
         const [started, edits] = startEdit(current.edits, key, messageId, text, editId);
@@ -1721,6 +2012,9 @@ const makeMessages = Effect.gen(function* () {
         return;
       }
       const request = yield* modifyState((current) => {
+        if (isDeleteAsked(current.deletes, key, messageId)) {
+          return [undefined, current] as const;
+        }
         const [started, edits] = retryEdit(current.edits, key, messageId);
         return [started, { ...current, edits }] as const;
       });
@@ -1787,7 +2081,10 @@ const makeMessages = Effect.gen(function* () {
     yield* Ref.update(state, (current) => {
       const latest = keepLatestKnownOf(current, kept);
       const edits = keepEditsOf(latest.edits, kept);
-      return edits === latest.edits ? latest : { ...latest, edits };
+      const deletes = keepDeletesOf(latest.deletes, kept);
+      return edits === latest.edits && deletes === latest.deletes
+        ? latest
+        : { ...latest, edits, deletes };
     });
     for (const account of listed) {
       yield* cache.unsentMessages(account.id);
@@ -1833,6 +2130,19 @@ const makeMessages = Effect.gen(function* () {
   // settle runs in its own fiber: this runs inside `Unread`'s change.
   yield* unread.followWatched(
     Effect.forkIn(updateState(withWatchedChanged), scope).pipe(Effect.asVoid),
+  );
+  // The person's role may change (`Workspaces` reloads its list when the
+  // room says the members changed): whether they may delete others'
+  // messages follows. In its own fiber: this runs inside `Workspaces`' change.
+  yield* workspaces.follow(
+    Effect.forkIn(
+      Effect.gen(function* () {
+        if (yield* refreshModeration) {
+          yield* settleAndPublish;
+        }
+      }),
+      scope,
+    ).pipe(Effect.asVoid),
   );
   // Follow every change of the channel on screen from now on, starting with the current one.
   yield* channels.follow(channelChanged);
@@ -1922,6 +2232,9 @@ const makeMessages = Effect.gen(function* () {
     editMessage,
     retryMessageEdit,
     cancelMessageEdit,
+    deleteMessage,
+    retryMessageDelete,
+    cancelMessageDelete,
     openLink,
   });
 });
@@ -2111,6 +2424,41 @@ export class Messages extends Context.Service<
      * or the newer text waiting behind one being saved.
      */
     cancelMessageEdit(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<void>;
+    /**
+     * Deletes the saved message `messageId` of the channel on screen (its
+     * main list or open thread): the person's own, or anyone's where they
+     * may delete others' (an owner or admin, in a channel). The delete
+     * shows at once as `deleting` (`messageDeletes.ts`), with the message
+     * still shown, goes to the server apart from this call (after an edit
+     * of the message still out), and leaves once done, the message then
+     * gone from the views, or shown as deleted while it has replies. Never
+     * queued for later: with no connection it fails, for Try again. Does
+     * nothing for a channel not on screen, a message not held there or not
+     * the person's to delete, or one being deleted.
+     */
+    deleteMessage(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<void>;
+    /** Try again: sends a failed delete of `messageId` of the channel on screen again. */
+    retryMessageDelete(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      messageId: string,
+    ): Effect.Effect<void>;
+    /**
+     * Cancel: drops a failed delete of `messageId` of the channel on screen
+     * (or one still waiting behind an edit), leaving the message as it is.
+     */
+    cancelMessageDelete(
       accountId: string,
       workspaceId: string,
       channelId: string,

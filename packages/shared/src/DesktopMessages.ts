@@ -177,6 +177,30 @@ export const MessageView = Schema.Struct({
    * refuses someone no longer in the channel); see `ChannelMessagesView.edits`.
    */
   canEdit: Schema.Boolean,
+  /**
+   * Whether it was deleted and still shows, as "This message was deleted.":
+   * a message with replies, which keeps its `thread` (the reply line still
+   * opens the thread, and the thread still takes replies). Its `text` is
+   * empty and `author`, `mentions` and `editedAt` are `null`; it is never
+   * the person's (`isOwn` false), and offers no Edit, Delete or menu. A
+   * deleted message with no reply, and every deleted reply, leaves the
+   * views instead.
+   */
+  deleted: Schema.Boolean,
+  /**
+   * Whether the window offers Delete on it (`deleteMessage`). The main
+   * process works it out with `canDeleteMessage`, the server's own rule;
+   * the server still decides.
+   */
+  canDelete: Schema.Boolean,
+  /**
+   * How the person may delete it, `null` exactly when `canDelete` is
+   * false: `own`, they wrote it; `moderator`, someone else wrote it and the
+   * person is an owner or admin of the workspace, in a channel (never a
+   * conversation). The window's confirmation then names the author and
+   * says they are not told.
+   */
+  deleteAs: Schema.NullOr(Schema.Literals(["own", "moderator"])),
 });
 
 export type MessageView = typeof MessageView.Type;
@@ -390,8 +414,20 @@ export type UnsentRepliesCount = typeof UnsentRepliesCount.Type;
  *   window says so plainly.
  * - `not-found`: the server says the message has no thread in this
  *   channel. The window says so, and offers to close the panel.
+ * - `deleted`: the parent was deleted with no reply left (its last reply
+ *   went, or it went after its last reply), so the thread is gone:
+ *   `parent` is `null` and `replies` empty. The window says "This message
+ *   was deleted.", and offers to close the panel; nothing loads or sends
+ *   there any more. A parent deleted while replies remain keeps its thread
+ *   open, as a `deleted` message.
  */
-export const ThreadStatus = Schema.Literals(["loading", "loaded", "unreachable", "not-found"]);
+export const ThreadStatus = Schema.Literals([
+  "loading",
+  "loaded",
+  "unreachable",
+  "not-found",
+  "deleted",
+]);
 
 export type ThreadStatus = typeof ThreadStatus.Type;
 
@@ -494,9 +530,57 @@ export const MessageEditView = Schema.Struct({
 export type MessageEditView = typeof MessageEditView.Type;
 
 /**
- * Whether editing can work now through the account of the channel on
- * screen, for the window's Edit item (disabled, with the reason, when it
- * cannot):
+ * Why a delete of a message was not done, for the window to say in its own
+ * words:
+ *
+ * - `offline`: the server could not be reached (no connection, a timeout,
+ *   or the server said to come back later). Deleting needs a connection: a
+ *   delete never waits on this computer.
+ * - `sign-in`: the server did not take the account's sign-in; the app is
+ *   checking it again.
+ * - `not-allowed`: the server refused it: the person may not delete this
+ *   message (their role changed, say).
+ * - `not-done`: an answer the app did not expect.
+ */
+export const MessageDeleteProblem = Schema.Literals([
+  "offline",
+  "sign-in",
+  "not-allowed",
+  "not-done",
+]);
+
+export type MessageDeleteProblem = typeof MessageDeleteProblem.Type;
+
+/**
+ * A delete the person asked for that the server has not done yet, of a
+ * message in the main list or the open thread (`messageId` names it in
+ * either). The message stays where it is meanwhile, never hidden ahead of
+ * the answer: a failure would bring it back.
+ *
+ * - `deleting`: on its way (or waiting for an edit of the same message
+ *   still out, which goes first). The window shows the message dimmed,
+ *   "Deleting…", with no actions on it.
+ * - `failed`: not done, for `problem`. The window offers Try again
+ *   (`retryMessageDelete`) and Cancel (`cancelMessageDelete`), which leaves
+ *   the message as it is.
+ *
+ * Once done, the delete leaves this list in the same view in which the
+ * message leaves the lists (or shows as `deleted`, with replies). A message
+ * deleted meanwhile from elsewhere counts as done.
+ */
+export const MessageDeleteView = Schema.Struct({
+  messageId: Schema.String,
+  status: Schema.Literals(["deleting", "failed"]),
+  /** Why it was not done; `null` while `deleting`. */
+  problem: Schema.NullOr(MessageDeleteProblem),
+});
+
+export type MessageDeleteView = typeof MessageDeleteView.Type;
+
+/**
+ * Whether editing, and deleting, can work now through the account of the
+ * channel on screen, for the window's Edit and Delete items (disabled,
+ * with the reason, when they cannot):
  *
  * - `available`: as far as the app knows, the server answers.
  * - `offline`: the server cannot be reached through this account right now
@@ -567,7 +651,12 @@ export const ChannelMessagesView = Schema.Struct({
    * the open thread's) not saved yet, each once, by `messageId`.
    */
   edits: Schema.Array(MessageEditView),
-  /** Whether editing can work now (see {@link EditAvailability}). */
+  /**
+   * The person's deletes of messages of this channel (the main list's and
+   * the open thread's) not done yet, each once, by `messageId`.
+   */
+  deletes: Schema.Array(MessageDeleteView),
+  /** Whether editing and deleting can work now (see {@link EditAvailability}). */
   editAvailability: EditAvailability,
 });
 

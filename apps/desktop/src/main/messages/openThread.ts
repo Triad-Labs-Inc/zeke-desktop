@@ -20,6 +20,7 @@ import {
   type ThreadSummaries,
   toMessageView,
   withNewerSummary,
+  withoutMessages,
 } from "./messageViews.ts";
 
 /**
@@ -115,6 +116,35 @@ const forgotten = (thread: OpenThread): OpenThread => ({
 });
 
 /**
+ * `thread` once its parent was deleted with no reply left (dropped): the
+ * thread is gone, so it shows `deleted`, with no parent and no reply, and
+ * no load of it counts any more (its numbers are forgotten, and nothing
+ * starts one again: `stale` is false, and `threads.retry` skips it). It
+ * stays open until the person closes it, so the window can say why it
+ * emptied.
+ */
+export const withParentDeleted = (thread: OpenThread): OpenThread =>
+  thread.status === "deleted"
+    ? thread
+    : {
+        ...thread,
+        parent: undefined,
+        replies: [],
+        knownFrom: undefined,
+        status: "deleted",
+        olderStatus: "idle",
+        load: undefined,
+        olderLoad: undefined,
+        stale: false,
+      };
+
+/** `thread` without the replies `ids` names (deleted); the very same thread when it holds none. */
+export const withoutReplies = (thread: OpenThread, ids: ReadonlySet<string>): OpenThread => {
+  const replies = withoutMessages(thread.replies, ids);
+  return replies === thread.replies ? thread : { ...thread, replies };
+};
+
+/**
  * What a stretch that entered the main list (see `addMessages`) does to
  * the open thread: its parent takes the newest summary any message told
  * of (and the parent itself, if the thread lacked it); a run replaced
@@ -141,8 +171,8 @@ export const threadAfterStretch = (
   },
   accountId: string,
 ): OpenThread | undefined => {
-  if (thread === undefined) {
-    return undefined;
+  if (thread === undefined || thread.status === "deleted") {
+    return thread;
   }
   const { stretch, messages, change, run, summaries } = entered;
   const arrived = messages.find((message) => message.id === thread.parentMessageId);

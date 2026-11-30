@@ -1,5 +1,6 @@
 import {
   excerptOf,
+  isDroppedMessage,
   type Message,
   MessageView,
   type MessageViewEncoded,
@@ -16,19 +17,38 @@ import { Schema } from "effect";
  * and the two ways a list of them changes: merged with newer ones, and
  * given a thread's newer summary or a seen position.
  *
- * A message changes after it is saved in two ways. Its author can edit it:
- * of two copies of one message, the one with the larger `change` is the
- * newer, wherever and whenever it arrived ({@link newerMessage}), and its
- * text, `editedAt` and mentions come with it. And its thread's summary
- * (the reply count, the last reply and the recent repliers on a parent)
- * and what the person has seen of the thread move apart from that. Of two summaries of one thread,
- * the one with the larger `lastReplySequence` is the newer, so a late
- * answer never puts back an older count; the person's seen position (and
- * whether they follow it) moves forward on its own, from whichever summary
- * says more, so an answer read before they opened the thread never brings
- * its "New" back. Whether a thread shows "New" (`hasNew`) is worked out
- * from the merged summary by `threadHasNewReplies`, the one rule, every
- * time a summary changes ({@link mergeSummaries}).
+ * A message changes after it is saved in three ways. Its author can edit
+ * it, and it can be deleted: of two copies of one message, the one with
+ * the larger `change` is the newer, wherever and whenever it arrived
+ * ({@link newerMessage}), and its text, `editedAt`, mentions, whether it
+ * is deleted and its thread's summary come with it. And its thread's
+ * summary (the reply count, the last reply and the recent repliers on a
+ * parent) and what the person has seen of the thread move apart from
+ * that, with each reply. Two rules decide which summary of a thread is
+ * the newer:
+ *
+ * - A copy of the parent with a larger `change` carries the thread as it
+ *   was at that change, and wins outright. A delete of a reply is the only
+ *   thing that moves a summary back (fewer replies, an earlier last
+ *   reply), and it always gives the parent the next change number.
+ * - Otherwise (copies of the same change, and the summary each reply
+ *   carries of its parent) the one with the larger `lastReplySequence` is
+ *   the newer, so a late answer never puts back an older count; but never
+ *   one whose last reply is a message the state knows was deleted
+ *   (`ChannelMessages.dropped`, through {@link summariesIn}), which only
+ *   a page read before the delete can carry.
+ *
+ * Either way the person's seen position (and whether they follow it)
+ * moves forward on its own, from whichever summary says more, so an answer
+ * read before they opened the thread never brings its "New" back. Whether
+ * a thread shows "New" (`hasNew`) is worked out from the merged summary by
+ * `threadHasNewReplies`, the one rule, every time a summary changes
+ * ({@link mergeSummaries}).
+ *
+ * A row's `canDelete` is the person's own message here; whether an owner
+ * or admin may delete someone else's in a channel is added when the view
+ * is built ({@link withDeleteRights}), since the role can change while the
+ * row stays.
  */
 
 const encodeMessageView = Schema.encodeSync(MessageView);
@@ -84,6 +104,28 @@ export const mergeSummaries = (
 };
 
 /**
+ * `incoming`, the summary of a copy with a larger `change`, which wins
+ * outright (see the top of this file), with the person's seen position and
+ * following moved forward from `known` all the same.
+ */
+const outrightSummary = (
+  incoming: SummaryViewEncoded | null,
+  known: SummaryViewEncoded | null,
+  accountId: string,
+): SummaryViewEncoded | null => {
+  if (incoming === null || known === null) {
+    return incoming;
+  }
+  const following = known.following || incoming.following;
+  const lastSeenSequence = Math.max(known.lastSeenSequence, incoming.lastSeenSequence);
+  if (following === incoming.following && lastSeenSequence === incoming.lastSeenSequence) {
+    return incoming;
+  }
+  const merged = { ...incoming, following, lastSeenSequence };
+  return { ...merged, hasNew: threadHasNewReplies(merged, accountId) };
+};
+
+/**
  * `summary` with the person's seen position moved forward to `sequence`
  * and the thread followed, as marking it seen does (the mark's answer,
  * the live notice, or a mark shown before its answer).
@@ -100,8 +142,10 @@ export const summarySeenTo = (
  * A message as the window gets it, from the account `accountId`'s point of
  * view. The author's picture is left out: the window cannot load it.
  */
-export const toMessageView = (message: Message, accountId: string): MessageViewEncoded =>
-  encodeMessageView({
+export const toMessageView = (message: Message, accountId: string): MessageViewEncoded => {
+  const deleted = message.deletedAt !== undefined && message.deletedAt !== null;
+  const own = message.author?.userId === accountId && message.event === null && !deleted;
+  return encodeMessageView({
     id: message.id,
     sequence: message.sequence,
     author:
@@ -146,19 +190,38 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     mentionsReader: message.mentionsReader,
     editedAt: message.editedAt ?? null,
     change: message.change ?? 0,
-    canEdit: message.author?.userId === accountId && message.event === null,
+    canEdit: own,
+    deleted,
+    canDelete: own,
+    deleteAs: own ? "own" : null,
   });
+};
+
+/**
+ * `message` as the window gets it, offering Delete as an owner or admin
+ * (`moderator`) when `moderates` and someone else wrote it: the person's
+ * role in the workspace and the channel's kind passed `canDeleteMessage`
+ * for a message they did not write (see `Messages.ts`). `message` itself
+ * otherwise, so a member's views copy nothing.
+ */
+export const withDeleteRights = (
+  message: MessageViewEncoded,
+  moderates: boolean,
+): MessageViewEncoded =>
+  !moderates || message.canDelete || message.deleted || message.event !== null
+    ? message
+    : { ...message, canDelete: true, deleteAs: "moderator" };
 
 /**
  * Of two copies of one message, the newer: `incoming` when its `change` is
- * larger (an edit), keeping the newer of the two thread summaries, which
- * moves apart (see the top of this file); else `known` itself, so callers
- * can tell "unchanged" by identity. Never the one that arrived later for
- * that alone. The one exception is a reply's excerpt of its parent's text,
- * which the reply's `change` does not count: `known` takes the excerpt
- * `incoming` was read with, as the cache's `insert` does (an excerpt read
- * before an edit of the parent is written again by the catch-up of
- * changes, which the page that brought it starts).
+ * larger (an edit, a delete), its thread's summary with it, the person's
+ * seen position kept forward (see the top of this file); else `known`
+ * itself, so callers can tell "unchanged" by identity. Never the one that
+ * arrived later for that alone. The one exception is a reply's excerpt of
+ * its parent's text, which the reply's `change` does not count: `known`
+ * takes the excerpt `incoming` was read with, as the cache's `insert` does
+ * (an excerpt read before an edit or a delete of the parent is written
+ * again by the catch-up of changes, which the page that brought it starts).
  */
 export const newerMessage = (
   known: MessageViewEncoded,
@@ -170,7 +233,7 @@ export const newerMessage = (
       ? known
       : withExcerptOf(known, incoming.reply);
   }
-  const thread = mergeSummaries(incoming.thread, known.thread, accountId);
+  const thread = outrightSummary(incoming.thread, known.thread, accountId);
   return thread === incoming.thread ? incoming : { ...incoming, thread };
 };
 
@@ -203,13 +266,13 @@ const withParentText = (message: MessageViewEncoded, parentText: string): Messag
 
 /**
  * `messages`, ordered by sequence, with the newer copies `changed` holds
- * (messages read again after a change, by id: the answer to an edit, the
- * catch-up of changes), each taken by {@link newerMessage}; and each reply
- * shown in the main list whose parent is among them showing the parent's
- * newer text in its excerpt (a plain reply holds none:
- * {@link toMessageView}). Each changed message is found by its sequence; the replies'
- * excerpts take one walk of the list. The very same list when nothing
- * changes.
+ * (messages read again after a change, by id: the answer to an edit or a
+ * delete, the catch-up of changes), each taken by {@link newerMessage};
+ * and each reply shown in the main list whose parent is among them showing
+ * the parent's newer text in its excerpt, none for a deleted parent (a
+ * plain reply holds none: {@link toMessageView}). Each changed message is
+ * found by its sequence; the replies' excerpts take one walk of the list.
+ * The very same list when nothing changes.
  */
 export const withChangedMessages = (
   messages: ReadonlyArray<MessageViewEncoded>,
@@ -220,7 +283,8 @@ export const withChangedMessages = (
     return messages;
   }
   let next: Array<MessageViewEncoded> | undefined;
-  // The text each changed parent has now: the newer copy's, held or not.
+  // The text each changed parent has now: the newer copy's, held or not
+  // (empty for a deleted one).
   const texts = new Map<string, string>();
   for (const incoming of changed.values()) {
     const index = indexOfSequence(messages, incoming.sequence);
@@ -256,6 +320,20 @@ export const withChangedMessages = (
   return next ?? messages;
 };
 
+/**
+ * `messages` without those `ids` names (dropped: deleted with no reply
+ * left, or a deleted reply). The very same list when it holds none.
+ */
+export const withoutMessages = (
+  messages: ReadonlyArray<MessageViewEncoded>,
+  ids: ReadonlySet<string>,
+): ReadonlyArray<MessageViewEncoded> => {
+  if (ids.size === 0 || !messages.some((message) => ids.has(message.id))) {
+    return messages;
+  }
+  return messages.filter((message) => !ids.has(message.id));
+};
+
 /** A thread's newest summary that some messages tell of, with where its parent is. */
 interface ToldSummary {
   readonly parentSequence: number;
@@ -268,14 +346,21 @@ export type ThreadSummaries = ReadonlyMap<string, ToldSummary>;
 /**
  * The newest summary of each thread `messages` tell of, for the account
  * `accountId`: a parent's own, and the one every reply carries of its
- * parent, merged ({@link mergeSummaries}).
+ * parent, merged ({@link mergeSummaries}). A summary whose last reply
+ * `dropped` names (deleted: see the top of this file) is left out, as are
+ * the dropped messages themselves (`isDroppedMessage`), which tell of no
+ * thread.
  */
 export const summariesIn = (
   messages: ReadonlyArray<Message>,
   accountId: string,
+  dropped: ReadonlyMap<number, string> = new Map(),
 ): ThreadSummaries => {
   const summaries = new Map<string, ToldSummary>();
   const note = (parentId: string, parentSequence: number, summary: ThreadSummary) => {
+    if (dropped.has(summary.lastReplySequence)) {
+      return;
+    }
     const view = toSummaryView(summary, accountId);
     const merged = mergeSummaries(summaries.get(parentId)?.summary ?? null, view, accountId);
     if (merged !== null) {
@@ -283,6 +368,9 @@ export const summariesIn = (
     }
   };
   for (const message of messages) {
+    if (isDroppedMessage(message)) {
+      continue;
+    }
     if (message.thread !== null) {
       note(message.id, message.sequence, message.thread);
     }
@@ -398,7 +486,12 @@ export const withSummariesKeptFrom = (
       return;
     }
     const base = newerMessage(message, kept, accountId);
-    const merged = mergeSummaries(base.thread, kept.thread, accountId);
+    // A copy with a larger change brought its summary whole: the other's
+    // is older, whatever its last reply (see the top of this file).
+    const merged =
+      message.change === kept.change
+        ? mergeSummaries(base.thread, kept.thread, accountId)
+        : base.thread;
     const result = merged === base.thread ? base : { ...base, thread: merged };
     if (result !== message) {
       next ??= [...incoming];

@@ -1,0 +1,872 @@
+import { assert, describe, it } from "@effect/vitest";
+import type { MessagesViewEncoded } from "@zeke/shared";
+import { Effect, Fiber, Logger, Random } from "effect";
+import { existsSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import path from "node:path";
+import { afterEach } from "vitest";
+import type { Accounts } from "../src/main/accounts/Accounts.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
+import { cacheFileName } from "../src/main/cache/cacheFiles.ts";
+import { Channels } from "../src/main/channels/Channels.ts";
+import type { Live } from "../src/main/live/Live.ts";
+import type { Members } from "../src/main/members/Members.ts";
+import { maxChangeCatchUpDistance } from "../src/main/messages/changeCatchUp.ts";
+import { Messages } from "../src/main/messages/Messages.ts";
+import type { Unread } from "../src/main/unread/Unread.ts";
+import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import {
+  ada,
+  grace,
+  holdRequests,
+  makeWorld,
+  requestUrl,
+  sealForTest,
+  settle,
+  type TestWorld,
+  waitForView,
+} from "./accountsFakes.ts";
+import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { type LiveWorld, liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
+import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
+import {
+  type FakeMessage,
+  installMessageRoutes,
+  makeMessagesWorld,
+  waitForMessages,
+} from "./messagesFakes.ts";
+import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
+
+/**
+ * Deleting a message in the main process (`messageDeletes.ts`, and the
+ * change path of `changeCatchUp.ts`), with the fake server, the fake room
+ * standing in for Grace and for Ada's other computer, and a real local
+ * cache: a delete shows deleting with the row still there, needs a
+ * connection, waits behind an edit out, its own notice costs nothing
+ * before or after its answer, another computer's delete is caught up by
+ * change, the row and its text leave the cache file, and a deleted parent
+ * with replies stays as a tombstone.
+ */
+
+type Services = Unread | Live | Messages | Channels | Members | Workspaces | Accounts;
+
+/**
+ * Ada, signed in here, owns the Analytical Engine, with Grace as a member.
+ * Its "general" holds Grace's "Hello" and Ada's "A question"; #plans,
+ * private, has both.
+ */
+const adaWorld = () => {
+  const folder = makeCacheFolder();
+  const world = makeWorld({ cache: Cache.layer({ folder }) });
+  installMemberRoutes(world.server);
+  const routes = installChannelRoutes(world.server);
+  const messageRoutes = installMessageRoutes(world.server, routes);
+  const liveWorld = makeLiveWorld(world);
+  const token = world.server.addSession(ada);
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
+  });
+  const engine = world.server.addWorkspace("Analytical Engine", [
+    [ada, "owner"],
+    [grace, "member"],
+  ]);
+  const workspace = world.server.workspaces.find((candidate) => candidate.id === engine);
+  if (workspace === undefined) throw new Error("No workspace");
+  const general = routes.generalOf(workspace);
+  const hello = messageRoutes.post(general, grace, "Hello");
+  const question = messageRoutes.post(general, ada, "A question");
+  const plans = routes.addChannel(engine, "plans", "private", [ada, grace], grace);
+  return {
+    folder,
+    world,
+    routes,
+    liveWorld,
+    room: liveWorld.room,
+    messageRoutes,
+    token,
+    engine,
+    general,
+    plans,
+    hello,
+    question,
+  };
+};
+
+type AdaWorld = ReturnType<typeof adaWorld>;
+
+/** No randomness: every pause is exactly its middle value. */
+const middleRandom: Random.Random = { nextDoubleUnsafe: () => 0.5, nextIntUnsafe: () => 0 };
+
+/** Every line logged, to check none holds a message's text or an id. */
+const logged: Array<string> = [];
+const captureLogs = Logger.layer([
+  Logger.make((options) => {
+    logged.push(JSON.stringify(Logger.formatStructured.log(options)));
+  }),
+]);
+
+/**
+ * Holds the answer to the next request to `heldPath`, read when it
+ * arrives (so it is as stale as a slow answer), until `release`.
+ */
+const holdReadAnswer = (world: TestWorld, heldPath: string) => {
+  const answering = world.server.answer;
+  const release = Promise.withResolvers<void>();
+  let held = 0;
+  world.server.answer = async (input, init) => {
+    if (requestUrl(input).pathname !== heldPath || held >= 1) {
+      return answering(input, init);
+    }
+    held += 1;
+    const answer = await answering(input, init);
+    await release.promise;
+    return answer;
+  };
+  return { release: () => release.resolve(), held: () => held };
+};
+
+/** Runs `use` once start-up has settled and Ada's connection is open. */
+const run = <A, E>(world: TestWorld, liveWorld: LiveWorld, use: Effect.Effect<A, E, Services>) =>
+  Effect.gen(function* () {
+    yield* waitForView((view) => view.accounts.every((account) => account.status === "signed-in"));
+    yield* waitForWorkspaces((view) =>
+      view.accounts.every((account) => account.status !== "loading"),
+    );
+    yield* waitForChannels((view) => view.workspace?.status === "loaded");
+    yield* waitForMessages((view) => view.channel?.status === "loaded");
+    yield* waitUntil("the connection open", () => liveWorld.room.openSockets().length > 0);
+    yield* waitForLive((view) => view.workspace?.connection === "connected");
+    yield* settleALot;
+    return yield* use;
+  }).pipe(
+    Effect.provide([
+      liveLayer(
+        world,
+        makeWorkspacesWorld(),
+        makeMembersWorld(),
+        makeChannelsWorld(),
+        makeMessagesWorld(),
+        liveWorld,
+      ),
+      captureLogs,
+    ]),
+    Effect.provideService(Random.Random, middleRandom),
+  );
+
+/** Lets background work run, without moving the clock. */
+const settleALot = Effect.gen(function* () {
+  for (let index = 0; index < 20; index += 1) yield* settle;
+});
+
+afterEach(() => {
+  removeCacheFolders();
+  logged.length = 0;
+});
+
+/** The room tells Ada's app that messages of `channelId` changed, up to `change`. */
+const tellChanged = (setup: AdaWorld, channelId: string, change: number, countsChanged = false) => {
+  for (const socket of setup.room.openSockets(setup.engine)) {
+    socket.notify({
+      _tag: "MessagesChanged",
+      channelId,
+      change,
+      ...(countsChanged ? { countsChanged } : {}),
+    });
+  }
+};
+
+/** The catch-ups of changes Ada's app asked for, as their queries. */
+const changeReads = (world: TestWorld) =>
+  world.server.requests
+    .filter((request) => request.method === "GET" && request.path.includes("changedAfter="))
+    .map((request) => request.path.slice(request.path.indexOf("?")));
+
+/** The deletes Ada's app sent, as their paths. */
+const deletesSent = (world: TestWorld) =>
+  world.server.requests
+    .filter((request) => request.method === "DELETE" && request.path.includes("/messages/"))
+    .map((request) => request.path);
+
+/** How many times Ada's app asked the Engine's latest sequences (and counts). */
+const sequenceReads = (setup: AdaWorld) =>
+  setup.world.server.requests.filter(
+    (request) =>
+      request.method === "GET" && request.path.endsWith(`/${setup.engine}/channel-sequences`),
+  ).length;
+
+const pathOf = (setup: AdaWorld, message: FakeMessage) =>
+  `/api/workspaces/${setup.engine}/channels/${message.channelId}/messages/${message.id}`;
+
+const deleteMessage = (setup: AdaWorld, message: FakeMessage) =>
+  Effect.gen(function* () {
+    const messages = yield* Messages;
+    yield* messages.deleteMessage(ada.id, setup.engine, message.channelId, message.id);
+    return yield* messages.view;
+  });
+
+const rowOf = (view: MessagesViewEncoded, message: FakeMessage) =>
+  view.channel?.messages.find((candidate) => candidate.id === message.id);
+
+/** Shows channel `channelId` of the Engine, and waits until its messages loaded. */
+const showChannel = (setup: AdaWorld, channelId: string) =>
+  Effect.gen(function* () {
+    yield* (yield* Channels).select(ada.id, setup.engine, channelId);
+    return yield* waitForMessages(
+      (current) => current.channel?.channelId === channelId && current.channel.status === "loaded",
+    );
+  });
+
+/** The texts of every message row of Ada's cache file, and whether its log holds `text`. */
+const cacheFileHolds = (setup: AdaWorld, text: string) => {
+  const filePath = path.join(setup.folder, cacheFileName(ada.id));
+  const raw = new DatabaseSync(filePath, { readOnly: true });
+  try {
+    const rows = raw
+      .prepare("SELECT text FROM messages")
+      .all()
+      .map((row) => String(row["text"]));
+    const wal = `${filePath}-wal`;
+    const inLog = existsSync(wal) && readFileSync(wal).includes(Buffer.from(text));
+    return { inRows: rows.includes(text), inLog };
+  } finally {
+    raw.close();
+  }
+};
+
+describe("Deleting a message", () => {
+  it.effect(
+    "shows deleting with the row still there, then drops it, from the state and the cache file",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, question, hello, general, plans } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const before = yield* (yield* Messages).view;
+            assert.deepInclude(rowOf(before, question), { canDelete: true, deleteAs: "own" });
+            assert.deepStrictEqual(before.channel?.deletes, []);
+            const deleting = yield* deleteMessage(setup, question);
+            assert.deepStrictEqual(deleting.channel?.deletes, [
+              { messageId: question.id, status: "deleting", problem: null },
+            ]);
+            // Never hidden ahead of the answer.
+            assert.isDefined(rowOf(deleting, question));
+            const done = yield* waitForMessages((view) => view.channel?.deletes.length === 0);
+            assert.isUndefined(rowOf(done, question));
+            assert.isDefined(rowOf(done, hello));
+            assert.deepStrictEqual(deletesSent(world), [pathOf(setup, question)]);
+            // The room's notice of it, after the answer, costs nothing.
+            tellChanged(setup, general.id, question.change ?? 0, true);
+            yield* settleALot;
+            assert.deepStrictEqual(changeReads(world), []);
+            // Away and back: the cached run holds no row of it.
+            yield* showChannel(setup, plans.id);
+            const back = yield* showChannel(setup, general.id);
+            assert.isUndefined(rowOf(back, question));
+            yield* settleALot;
+            // Its text is in no row of the file, nor in the write-ahead log.
+            assert.deepStrictEqual(cacheFileHolds(setup, "A question"), {
+              inRows: false,
+              inLog: false,
+            });
+            // Never the text or an id in a log line.
+            assert.isFalse(
+              logged.some((line) => line.includes("A question") || line.includes(question.id)),
+            );
+          }),
+        );
+      }),
+  );
+
+  it.effect("costs nothing when its own notice comes before its answer: no flicker, no read", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, general } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const held = holdReadAnswer(world, pathOf(setup, question));
+          yield* deleteMessage(setup, question);
+          yield* waitUntil("the delete done, its answer held", () => held.held() === 1);
+          tellChanged(setup, general.id, question.change ?? 0, true);
+          yield* settleALot;
+          assert.deepStrictEqual(changeReads(world), []);
+          const shown = yield* (yield* Messages).view;
+          assert.isDefined(rowOf(shown, question));
+          assert.strictEqual(shown.channel?.deletes[0]?.status, "deleting");
+          held.release();
+          const done = yield* waitForMessages((view) => view.channel?.deletes.length === 0);
+          assert.isUndefined(rowOf(done, question));
+          yield* settleALot;
+          assert.deepStrictEqual(changeReads(world), []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("counts as done when another computer deleted it while the delete was out", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, messageRoutes, general } = setup;
+      const held = holdRequests(world, pathOf(setup, question));
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* deleteMessage(setup, question);
+          yield* waitUntil("the delete out", () => held.held() === 1);
+          // The server deleted it, and the room told the app before the answer came.
+          messageRoutes.remove(question);
+          tellChanged(setup, general.id, question.change ?? 0, true);
+          yield* settleALot;
+          assert.deepStrictEqual(changeReads(world), []);
+          const shown = yield* (yield* Messages).view;
+          assert.isDefined(rowOf(shown, question));
+          assert.strictEqual(shown.channel?.deletes[0]?.status, "deleting");
+          held.release();
+          // The server answers 404 to the held request now: done all the same.
+          const done = yield* waitForMessages((view) => view.channel?.deletes.length === 0);
+          assert.isUndefined(rowOf(done, question));
+          yield* settleALot;
+          assert.isUndefined(rowOf(yield* (yield* Messages).view, question));
+          assert.isNull((yield* (yield* Messages).view).notice);
+        }),
+      );
+    }),
+  );
+
+  it.effect("needs a connection: fails offline with Try again, and Cancel leaves the message", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, engine, general } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          world.server.mode = "down";
+          yield* deleteMessage(setup, question);
+          const failed = yield* waitForMessages(
+            (view) => view.channel?.deletes[0]?.status === "failed",
+          );
+          assert.deepStrictEqual(failed.channel?.deletes, [
+            { messageId: question.id, status: "failed", problem: "offline" },
+          ]);
+          assert.strictEqual(failed.channel?.editAvailability, "offline");
+          assert.isDefined(rowOf(failed, question));
+          assert.isNull(failed.notice);
+
+          world.server.mode = "up";
+          yield* messages.retryMessageDelete(ada.id, engine, general.id, question.id);
+          const done = yield* waitForMessages((view) => view.channel?.deletes.length === 0);
+          assert.isUndefined(rowOf(done, question));
+
+          world.server.mode = "down";
+          yield* deleteMessage(setup, setup.hello);
+          yield* waitForMessages((view) => view.channel?.deletes[0]?.status === "failed");
+          yield* messages.cancelMessageDelete(ada.id, engine, general.id, setup.hello.id);
+          const cancelled = yield* messages.view;
+          assert.deepStrictEqual(cancelled.channel?.deletes, []);
+          assert.strictEqual(rowOf(cancelled, setup.hello)?.text, "Hello");
+          assert.isTrue(logged.some((line) => line.includes("Deleting a message failed")));
+          assert.isFalse(logged.some((line) => line.includes(setup.hello.id)));
+        }),
+      );
+    }),
+  );
+
+  it.effect("waits behind an edit out, drops a newer text waiting, and no edit starts after", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, engine, general } = setup;
+      const held = holdRequests(world, pathOf(setup, question), { count: 1 });
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          yield* messages.editMessage(ada.id, engine, general.id, question.id, "One");
+          yield* waitUntil("the edit out", () => held.held() === 1);
+          yield* messages.editMessage(ada.id, engine, general.id, question.id, "Two");
+          const waiting = yield* deleteMessage(setup, question);
+          assert.deepStrictEqual(waiting.channel?.deletes, [
+            { messageId: question.id, status: "deleting", problem: null },
+          ]);
+          // The newer text that waited is dropped: the one out stays shown.
+          assert.strictEqual(waiting.channel?.edits[0]?.text, "One");
+          // No edit starts once a delete is asked.
+          yield* messages.editMessage(ada.id, engine, general.id, question.id, "Three");
+          assert.strictEqual((yield* messages.view).channel?.edits[0]?.text, "One");
+          assert.deepStrictEqual(deletesSent(world), []);
+          held.release();
+          const done = yield* waitForMessages(
+            (view) => view.channel?.deletes.length === 0 && rowOf(view, question) === undefined,
+          );
+          assert.deepStrictEqual(done.channel?.edits, []);
+          assert.deepStrictEqual(deletesSent(world), [pathOf(setup, question)]);
+          // Only "One" went as an edit.
+          assert.strictEqual(
+            world.server.requests.filter((request) => request.method === "PATCH").length,
+            1,
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect("supersedes a failed edit of the same message", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, engine, general } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          world.server.mode = "down";
+          yield* messages.editMessage(ada.id, engine, general.id, question.id, "Never");
+          yield* waitForMessages((view) => view.channel?.edits[0]?.status === "failed");
+          world.server.mode = "up";
+          yield* deleteMessage(setup, question);
+          const done = yield* waitForMessages((view) => view.channel?.deletes.length === 0);
+          assert.deepStrictEqual(done.channel?.edits, []);
+          assert.isUndefined(rowOf(done, question));
+          // Try again on the edit gone does nothing.
+          const patches = () =>
+            world.server.requests.filter((request) => request.method === "PATCH").length;
+          const patchesBefore = patches();
+          yield* messages.retryMessageEdit(ada.id, engine, general.id, question.id);
+          yield* settleALot;
+          assert.strictEqual(patches(), patchesBefore);
+        }),
+      );
+    }),
+  );
+
+  it.effect("finishes a delete whose channel left the screen, into the cache", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, general, plans } = setup;
+      const held = holdRequests(world, pathOf(setup, question));
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* deleteMessage(setup, question);
+          yield* waitUntil("the delete out", () => held.held() === 1);
+          yield* showChannel(setup, plans.id);
+          held.release();
+          yield* settleALot;
+          const back = yield* showChannel(setup, general.id);
+          assert.isUndefined(rowOf(back, question));
+          assert.deepStrictEqual(back.channel?.deletes, []);
+        }),
+      );
+    }),
+  );
+
+  it.effect("deletes nothing but what the person may, on screen", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, engine, plans, routes, messageRoutes } = setup;
+      const workspace = world.server.workspaces.find((candidate) => candidate.id === engine);
+      if (workspace === undefined) throw new Error("No workspace");
+      // A conversation of Ada and Grace, with one message each.
+      const { conversation } = routes.addConversation(engine, [ada, grace], ada);
+      const theirs = messageRoutes.post(conversation, grace, "Between us");
+      const own = messageRoutes.post(conversation, ada, "Indeed");
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          // Another channel than the one on screen.
+          yield* messages.deleteMessage(ada.id, engine, plans.id, question.id);
+          yield* settleALot;
+          assert.deepStrictEqual(deletesSent(world), []);
+          // In a conversation an owner deletes only her own.
+          const shown = yield* showChannel(setup, conversation.id);
+          assert.deepInclude(rowOf(shown, theirs), { canDelete: false, deleteAs: null });
+          yield* deleteMessage(setup, theirs);
+          yield* settleALot;
+          assert.deepStrictEqual(deletesSent(world), []);
+          assert.deepStrictEqual((yield* messages.view).channel?.deletes, []);
+          // Her own, the conversation's last entry: it goes, and the
+          // conversation stays in the list, still on screen.
+          assert.deepInclude(rowOf(shown, own), { canDelete: true, deleteAs: "own" });
+          yield* deleteMessage(setup, own);
+          const done = yield* waitForMessages(
+            (view) => view.channel?.deletes.length === 0 && rowOf(view, own) === undefined,
+          );
+          assert.isDefined(rowOf(done, theirs));
+          assert.strictEqual(done.channel?.channelId, conversation.id);
+          yield* (yield* Channels).refresh;
+          const listed = yield* waitForChannels((view) => view.workspace?.status === "loaded");
+          assert.isTrue(
+            listed.workspace?.channels.some((channel) => channel.id === conversation.id),
+          );
+        }),
+      );
+    }),
+  );
+});
+
+describe("Deleting in a thread", () => {
+  it.effect(
+    "shows a deleted parent with replies as deleted, keeps its thread open, and takes a reply",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, hello, messageRoutes, engine, general } = setup;
+        messageRoutes.reply(hello, grace, "A reply");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            // Ada owns the workspace: she may delete Grace's message in a channel.
+            assert.deepInclude(rowOf(yield* messages.view, hello), {
+              canDelete: true,
+              deleteAs: "moderator",
+            });
+            yield* messages.openThread(ada.id, engine, general.id, hello.id);
+            yield* waitForMessages((view) => view.channel?.thread?.status === "loaded");
+            yield* deleteMessage(setup, hello);
+            const done = yield* waitForMessages((view) => view.channel?.deletes.length === 0);
+            const tombstone = rowOf(done, hello);
+            assert.deepInclude(tombstone, {
+              deleted: true,
+              text: "",
+              author: null,
+              canDelete: false,
+              canEdit: false,
+            });
+            assert.strictEqual(tombstone?.thread?.replyCount, 1);
+            assert.strictEqual(done.channel?.thread?.status, "loaded");
+            assert.isTrue(done.channel?.thread?.parent?.deleted);
+            // A reply can still be sent there.
+            const sent = yield* messages.send(ada.id, engine, general.id, "Still here", {
+              parentMessageId: hello.id,
+              alsoInChannel: false,
+            });
+            assert.strictEqual(sent, "queued");
+            const replied = yield* waitForMessages(
+              (view) =>
+                view.channel?.thread?.replies.some((reply) => reply.text === "Still here") === true,
+            );
+            assert.strictEqual(rowOf(replied, hello)?.thread?.replyCount, 2);
+            assert.isFalse(logged.some((line) => line.includes("Hello")));
+          }),
+        );
+      }),
+  );
+
+  it.effect("drops a deleted parent once its last reply goes, and its open thread says so", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, hello, messageRoutes, engine, general } = setup;
+      const reply = messageRoutes.reply(hello, ada, "My reply", { alsoInChannel: true });
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          yield* messages.openThread(ada.id, engine, general.id, hello.id);
+          yield* waitForMessages((view) => view.channel?.thread?.status === "loaded");
+          yield* deleteMessage(setup, hello);
+          const tombstoned = yield* waitForMessages(
+            (view) => view.channel?.deletes.length === 0 && rowOf(view, hello)?.deleted === true,
+          );
+          // The also-sent reply's excerpt of the deleted text is gone.
+          assert.strictEqual(rowOf(tombstoned, reply)?.reply?.parentExcerpt, "");
+          yield* messages.deleteMessage(ada.id, engine, general.id, reply.id);
+          const gone = yield* waitForMessages(
+            (view) => view.channel?.deletes.length === 0 && rowOf(view, reply) === undefined,
+          );
+          assert.isUndefined(rowOf(gone, hello));
+          assert.deepInclude(gone.channel?.thread, {
+            status: "deleted",
+            parent: null,
+            replies: [],
+          });
+          // Nothing loads it again.
+          const readsBefore = world.server.requests.length;
+          yield* messages.refresh;
+          yield* settleALot;
+          assert.isFalse(
+            world.server.requests
+              .slice(readsBefore)
+              .some((request) => request.path.includes("/replies")),
+          );
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "takes a deleted reply out, and a page read before the delete never brings it or its count back",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, hello, messageRoutes, engine, general } = setup;
+        const first = messageRoutes.reply(hello, grace, "First");
+        const last = messageRoutes.reply(hello, ada, "Last", { alsoInChannel: true });
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            assert.strictEqual(rowOf(yield* messages.view, hello)?.thread?.replyCount, 2);
+            // The newest page read again for its summaries after a live
+            // check, read before the delete and answered after it.
+            const held = holdReadAnswer(
+              world,
+              `/api/workspaces/${engine}/channels/${general.id}/messages`,
+            );
+            const reading = yield* Effect.forkChild(
+              messages.catchUpWorkspace({ accountId: ada.id, token: setup.token }, engine),
+            );
+            yield* waitUntil("the page out", () => held.held() === 1);
+            yield* deleteMessage(setup, last);
+            const done = yield* waitForMessages(
+              (view) => view.channel?.deletes.length === 0 && rowOf(view, last) === undefined,
+            );
+            assert.strictEqual(rowOf(done, hello)?.thread?.replyCount, 1);
+            held.release();
+            yield* Fiber.join(reading);
+            yield* settleALot;
+            const after = yield* messages.view;
+            assert.isUndefined(rowOf(after, last));
+            assert.strictEqual(rowOf(after, hello)?.thread?.replyCount, 1);
+            yield* messages.openThread(ada.id, engine, general.id, hello.id);
+            const thread = yield* waitForMessages(
+              (view) => view.channel?.thread?.status === "loaded",
+            );
+            assert.deepStrictEqual(
+              thread.channel?.thread?.replies.map((reply) => reply.id),
+              [first.id],
+            );
+          }),
+        );
+      }),
+  );
+});
+
+describe("Deletes from elsewhere", () => {
+  it.effect(
+    "are caught up after a reconnect: a dropped row leaves, a parent with replies shows deleted",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, question, hello, messageRoutes, engine, token, plans, general } =
+          setup;
+        messageRoutes.reply(hello, grace, "Kept");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            // Deleted on other computers while the notices were lost.
+            messageRoutes.remove(question);
+            messageRoutes.remove(hello);
+            yield* messages.catchUpWorkspace({ accountId: ada.id, token }, engine);
+            const caught = yield* waitForMessages(
+              (view) => rowOf(view, question) === undefined && rowOf(view, hello)?.deleted === true,
+            );
+            assert.strictEqual(rowOf(caught, hello)?.thread?.replyCount, 1);
+            assert.deepStrictEqual(changeReads(world), ["?changedAfter=0&limit=100"]);
+            // The cache took both: away and back, nothing asked again.
+            yield* showChannel(setup, plans.id);
+            const back = yield* showChannel(setup, general.id);
+            assert.isUndefined(rowOf(back, question));
+            assert.isTrue(rowOf(back, hello)?.deleted);
+            yield* settleALot;
+            assert.lengthOf(changeReads(world), 1);
+            assert.deepStrictEqual(cacheFileHolds(setup, "A question"), {
+              inRows: false,
+              inLog: false,
+            });
+          }),
+        );
+      }),
+  );
+
+  it.effect("are applied to a channel opened from the cache", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, messageRoutes, plans, general } = setup;
+      const plan = messageRoutes.post(plans, grace, "A plan");
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const shown = yield* showChannel(setup, plans.id);
+          assert.isDefined(rowOf(shown, plan));
+          yield* showChannel(setup, general.id);
+          messageRoutes.remove(plan);
+          const back = yield* showChannel(setup, plans.id);
+          const caught =
+            rowOf(back, plan) === undefined
+              ? back
+              : yield* waitForMessages(
+                  (view) => view.channel?.channelId === plans.id && rowOf(view, plan) === undefined,
+                );
+          assert.isUndefined(rowOf(caught, plan));
+        }),
+      );
+    }),
+  );
+
+  it.effect("too far behind, the newest page replaces the run, and the old rows' text leaves", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, hello, messageRoutes, engine, token } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const messages = yield* Messages;
+          for (let index = 0; index <= maxChangeCatchUpDistance; index += 1) {
+            messageRoutes.edit(hello, `Version ${index}`);
+          }
+          messageRoutes.remove(question);
+          yield* messages.catchUpWorkspace({ accountId: ada.id, token }, engine);
+          const caught = yield* waitForMessages(
+            (view) =>
+              rowOf(view, question) === undefined &&
+              rowOf(view, hello)?.text === `Version ${maxChangeCatchUpDistance}`,
+          );
+          assert.isDefined(caught.channel);
+          assert.deepStrictEqual(changeReads(world), []);
+          yield* settleALot;
+          assert.deepStrictEqual(cacheFileHolds(setup, "A question"), {
+            inRows: false,
+            inLog: false,
+          });
+        }),
+      );
+    }),
+  );
+});
+
+describe("Deletes and the send queue", () => {
+  it.effect(
+    "take a message whose retried send answers it deleted out of the queue, showing nothing",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, engine, general } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            world.server.mode = "down";
+            yield* messages.send(ada.id, engine, general.id, "Lost answer", null);
+            const waiting = yield* waitForMessages(
+              (view) => view.channel?.sendQueueStatus === "offline",
+            );
+            const clientMessageId = waiting.channel?.unsent[0]?.clientMessageId ?? "";
+            // A try saved it, its answer was lost, and it was deleted since.
+            const saved = messageRoutes.post(general, ada, "Lost answer", clientMessageId);
+            messageRoutes.remove(saved);
+            world.server.mode = "up";
+            yield* messages.refresh;
+            const sent = yield* waitForMessages((view) => view.channel?.unsent.length === 0);
+            assert.isFalse(sent.channel?.messages.some((message) => message.id === saved.id));
+            assert.deepStrictEqual(sent.unsentCounts, []);
+            assert.deepStrictEqual(sent.goneUnsent, []);
+          }),
+        );
+      }),
+  );
+});
+
+describe("Deletes and unsent replies", () => {
+  it.effect(
+    "refuse a reply queued for a thread whose parent was dropped, into Messages not sent",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, hello, messageRoutes, engine, general } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            const messages = yield* Messages;
+            yield* messages.openThread(ada.id, engine, general.id, hello.id);
+            yield* waitForMessages((view) => view.channel?.thread?.status === "loaded");
+            world.server.mode = "down";
+            yield* messages.send(ada.id, engine, general.id, "Too late", {
+              parentMessageId: hello.id,
+              alsoInChannel: false,
+            });
+            yield* waitForMessages((view) => view.channel?.sendQueueStatus === "offline");
+            // Deleted elsewhere meanwhile, with no reply: its thread is gone.
+            messageRoutes.remove(hello);
+            world.server.mode = "up";
+            yield* messages.refresh;
+            const refused = yield* waitForMessages((view) => view.goneUnsent.length === 1);
+            assert.strictEqual(refused.goneUnsent[0]?.text, "Too late");
+            assert.strictEqual(refused.goneUnsent[0]?.reply?.parentMessageId, hello.id);
+            const caught = yield* waitForMessages(
+              (view) => view.channel?.thread?.status === "deleted",
+            );
+            assert.isUndefined(rowOf(caught, hello));
+          }),
+        );
+      }),
+  );
+});
+
+describe("Deletes and the counts", () => {
+  it.effect("ask the workspace's counts once per delete, the answer before the notice", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, general } = setup;
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const before = sequenceReads(setup);
+          yield* deleteMessage(setup, question);
+          yield* waitForMessages((view) => view.channel?.deletes.length === 0);
+          yield* settleALot;
+          tellChanged(setup, general.id, question.change ?? 0, true);
+          yield* settleALot;
+          assert.strictEqual(sequenceReads(setup) - before, 1);
+          assert.isDefined(world);
+        }),
+      );
+    }),
+  );
+
+  it.effect("ask the workspace's counts once per delete, the notice before the answer", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, question, general, messageRoutes } = setup;
+      const held = holdRequests(world, pathOf(setup, question));
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          const before = sequenceReads(setup);
+          yield* deleteMessage(setup, question);
+          yield* waitUntil("the delete out", () => held.held() === 1);
+          messageRoutes.remove(question);
+          tellChanged(setup, general.id, question.change ?? 0, true);
+          yield* settleALot;
+          held.release();
+          yield* waitForMessages((view) => view.channel?.deletes.length === 0);
+          yield* settleALot;
+          assert.strictEqual(sequenceReads(setup) - before, 1);
+        }),
+      );
+    }),
+  );
+});

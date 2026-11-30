@@ -1,8 +1,10 @@
 import {
   type ChannelMessagesViewEncoded,
+  isDroppedMessage,
   type Message,
   type MessagePage,
   messagePageMaxLimit,
+  type MessageViewEncoded,
   type UnsentMessageView,
 } from "@zeke/shared";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
@@ -21,6 +23,7 @@ import {
   sentStretch,
 } from "../cache/messageRuns.ts";
 import { latestKnownOf, raiseLatestChange, raiseLatestKnown } from "./latestKnown.ts";
+import { deletesForView } from "./messageDeletes.ts";
 import { editsForView } from "./messageEdits.ts";
 import {
   confirmToken,
@@ -33,11 +36,18 @@ import {
   mergeBySequence,
   summariesIn,
   toMessageView,
+  withDeleteRights,
   withNewerSummaries,
+  withoutMessages,
   withNewerSummary,
   withSummariesKeptFrom,
 } from "./messageViews.ts";
-import { threadAfterStretch, threadForView } from "./openThread.ts";
+import {
+  threadAfterStretch,
+  threadForView,
+  withoutReplies,
+  withParentDeleted,
+} from "./openThread.ts";
 import { showsInMainList, unsentRepliesCountsOf } from "./sendQueue.ts";
 import { type StartedThreadLoad, startStaleThreadLoad } from "./threadLists.ts";
 import { withThreadMarksShown } from "./threadSeen.ts";
@@ -280,6 +290,7 @@ export const followChannel = (
           catchUp: undefined,
           changesKnown: undefined,
           changeLoad: undefined,
+          dropped: new Map(),
           reveal: undefined,
         },
       },
@@ -612,6 +623,11 @@ export const finishCatchUp = (
  *   (`newerMessage`), merged or replaced, so a page read before an edit
  *   never puts the older text back;
  * - what is known of the run's changes follows `changesKnownAfter`;
+ * - a deleted message it should drop (`isDroppedMessage`: a send retried
+ *   after its message was deleted answers one) is dropped and remembered,
+ *   and none of those dropped already comes back, nor a summary whose last
+ *   reply is one (`dropped`, `summariesIn`): the stretch may have been read
+ *   before the delete;
  * - the open thread follows (`threadAfterStretch`).
  */
 export const addMessages = (
@@ -623,33 +639,56 @@ export const addMessages = (
   if (stretch === undefined || channel === undefined || !isSameChannel(channel.target, key)) {
     return state;
   }
-  const inSpan = messagesInSpan(stretch, key.channelId);
-  const summaries = summariesIn(inSpan, key.accountId);
+  const spanned = messagesInSpan(stretch, key.channelId);
+  const droppedNow = spanned.filter(isDroppedMessage);
+  const dropped =
+    droppedNow.length === 0
+      ? channel.dropped
+      : new Map([
+          ...channel.dropped,
+          ...droppedNow.map((message) => [message.sequence, message.id] as const),
+        ]);
+  const inSpan =
+    dropped.size === 0
+      ? spanned
+      : spanned.filter((message) => dropped.get(message.sequence) !== message.id);
+  const summaries = summariesIn(inSpan, key.accountId, dropped);
   const change = joinRun(channel.run, stretch);
   const run = runAfter(channel.run, stretch.span, change);
   const incoming = inSpan
     .filter(isMainListMessage)
     .map((message) => toMessageView(message, key.accountId));
-  const messages = withNewerSummaries(
-    change === "replace"
-      ? withSummariesKeptFrom(incoming, channel.messages, key.accountId)
-      : change === "merge"
-        ? mergeBySequence(channel.messages, incoming, key.accountId)
-        : channel.messages,
-    summaries,
-    key.accountId,
+  const droppedIds = new Set(droppedNow.map((message) => message.id));
+  const messages = withoutMessages(
+    withNewerSummaries(
+      change === "replace"
+        ? withSummariesKeptFrom(incoming, channel.messages, key.accountId)
+        : change === "merge"
+          ? mergeBySequence(channel.messages, incoming, key.accountId)
+          : channel.messages,
+      summaries,
+      key.accountId,
+    ),
+    droppedIds,
   );
   const changesKnown = changesKnownAfter(channel.changesKnown, change, stretch);
-  const thread = threadAfterStretch(
+  const followed = threadAfterStretch(
     state.thread,
     { stretch, messages: inSpan, change, run, summaries },
     key.accountId,
   );
+  const thread =
+    followed === undefined || droppedIds.size === 0
+      ? followed
+      : droppedIds.has(followed.parentMessageId)
+        ? withParentDeleted(followed)
+        : withoutReplies(followed, droppedIds);
   if (
     messages === channel.messages &&
     run === channel.run &&
     thread === state.thread &&
-    changesKnown === channel.changesKnown
+    changesKnown === channel.changesKnown &&
+    dropped === channel.dropped
   ) {
     return state;
   }
@@ -663,13 +702,14 @@ export const addMessages = (
             messages,
             run,
             changesKnown,
+            dropped,
             // A page that says otherwise (its `hasMore`) overrides this in
             // `finishNewestLoad` and `finishOlderLoad`.
             hasOlder: run.first > 1,
             olderLoad: undefined,
             olderStatus: "idle",
           }
-        : { ...channel, messages, run, changesKnown },
+        : { ...channel, messages, run, changesKnown, dropped },
   };
 };
 
@@ -688,7 +728,7 @@ export const withSummariesFrom = (
   if (channel === undefined || !isSameChannel(channel.target, key)) {
     return state;
   }
-  const summaries = summariesIn(messages, key.accountId);
+  const summaries = summariesIn(messages, key.accountId, channel.dropped);
   const loaded = withNewerSummaries(channel.messages, summaries, key.accountId);
   const parent =
     thread?.parent === undefined
@@ -817,7 +857,9 @@ export const withoutUnreachableReveal = (state: MessagesState): MessagesState =>
 /**
  * The messages as the window sees them: no token, no load numbers, and no
  * id the window has no use for. `null` when no channel is on screen. The
- * messages are the stored array itself, already as the window gets it;
+ * messages are the stored array itself, already as the window gets it,
+ * unless `moderates` (the person may delete others' messages here, see
+ * `withDeleteRights`), which marks the others' messages one by one;
  * `sending` holds what the send queue says of the channel (see
  * `sendQueue.ts`), with the rows of all its unsent messages, which are
  * split here between the main list, the open thread and the lines under
@@ -830,20 +872,22 @@ export const messagesForView = (
     "sendQueueStatus" | "queueFull" | "savedOnComputer" | "editAvailability"
   > & {
     readonly rows: ReadonlyArray<UnsentMessageView>;
+    readonly moderates: boolean;
   },
 ): ChannelMessagesViewEncoded | null => {
   const { channel, thread } = state;
   if (channel === undefined) {
     return null;
   }
-  const { rows, ...queue } = sending;
+  const { rows, moderates, ...queue } = sending;
   const shown = withThreadMarksShown(state, channel.messages, thread?.parent);
+  const rights = (message: MessageViewEncoded) => withDeleteRights(message, moderates);
   return {
     accountId: channel.target.accountId,
     workspaceId: channel.target.workspaceId,
     channelId: channel.target.channelId,
     status: channel.status,
-    messages: shown.messages,
+    messages: moderates ? shown.messages.map(rights) : shown.messages,
     hasOlder: channel.hasOlder,
     olderStatus: channel.olderStatus,
     unsent: rows.filter(showsInMainList),
@@ -852,11 +896,17 @@ export const messagesForView = (
       thread === undefined
         ? null
         : threadForView(
-            { ...thread, parent: shown.parent },
+            {
+              ...thread,
+              parent:
+                shown.parent === undefined || !moderates ? shown.parent : rights(shown.parent),
+              replies: moderates ? thread.replies.map(rights) : thread.replies,
+            },
             rows.filter((row) => row.reply?.parentMessageId === thread.parentMessageId),
           ),
     ...queue,
     ...(channel.reveal === undefined ? {} : { reveal: channel.reveal }),
     edits: editsForView(state.edits, channel.target),
+    deletes: deletesForView(state.deletes, channel.target),
   };
 };

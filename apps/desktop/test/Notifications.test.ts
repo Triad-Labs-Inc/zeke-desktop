@@ -284,6 +284,29 @@ describe("Desktop notifications", () => {
     }),
   );
 
+  it.effect(
+    "show nothing for a message deleted before it was read, nor the next one in its place",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, engine, direct, messageRoutes } = setup;
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            // Deleted at once: the `after` page skips it and answers the next.
+            const gone = messageRoutes.post(direct, grace, "Taken back");
+            messageRoutes.post(direct, grace, "Something else");
+            messageRoutes.remove(gone);
+            tell(setup, engine, gone);
+            yield* settleALot;
+            assert.lengthOf(messageReads(world, direct), 1);
+            assert.deepStrictEqual(notifier.shown, []);
+          }),
+        );
+      }),
+  );
+
   it.effect("show nothing for Ada's own messages, a duplicate notice, or her notes", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

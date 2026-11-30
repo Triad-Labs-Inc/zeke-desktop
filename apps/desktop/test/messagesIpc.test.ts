@@ -230,6 +230,9 @@ describe("Messages IPC handlers", () => {
             yield* handlers[IpcChannel.editMessage](input);
             yield* handlers[IpcChannel.retryMessageEdit](input);
             yield* handlers[IpcChannel.cancelMessageEdit](input);
+            yield* handlers[IpcChannel.deleteMessage](input);
+            yield* handlers[IpcChannel.retryMessageDelete](input);
+            yield* handlers[IpcChannel.cancelMessageDelete](input);
           }
           for (const input of [
             undefined,
@@ -256,6 +259,7 @@ describe("Messages IPC handlers", () => {
       );
       assert.deepStrictEqual(posts(world), []);
       assert.isFalse(world.server.requests.some((request) => request.method === "PATCH"));
+      assert.isFalse(world.server.requests.some((request) => request.method === "DELETE"));
       assert.deepStrictEqual(world.browser.opened, []);
       assert.deepStrictEqual(views[1], views[0]);
       assert.isFalse(world.server.requests.some((request) => request.path.includes("before=")));

@@ -2,6 +2,7 @@ import type { Message, MessagePage } from "@zeke/shared";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vitest";
 import type { MessageStretch } from "../src/main/cache/messageRuns.ts";
+import { withChangedMessagesIn } from "../src/main/messages/changeCatchUp.ts";
 import {
   forgetChannel,
   forgetWorkspace,
@@ -442,6 +443,9 @@ describe("addMessages", () => {
         editedAt: null,
         change: 0,
         canEdit: true,
+        deleted: false,
+        canDelete: true,
+        deleteAs: "own",
       },
       {
         id: uuid(2),
@@ -458,6 +462,9 @@ describe("addMessages", () => {
         editedAt: null,
         change: 0,
         canEdit: false,
+        deleted: false,
+        canDelete: false,
+        deleteAs: null,
       },
     ]);
   });
@@ -721,6 +728,7 @@ const idleSending = {
   queueFull: null,
   savedOnComputer: true,
   editAvailability: "available",
+  moderates: false,
 } as const;
 
 describe("messagesForView", () => {
@@ -749,5 +757,45 @@ describe("keepLatestKnownOf", () => {
     expect([...forgetWorkspace(noted, "ada", general.workspaceId).latestKnown.values()]).toEqual([
       9,
     ]);
+  });
+});
+
+/** Message `sequence` deleted, taking change `change`. */
+const deletedCopy = (sequence: number, change: number): Message => ({
+  ...message(sequence),
+  text: "",
+  author: null,
+  change,
+  deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 29) + change * 1000),
+});
+
+describe("a deleted message", () => {
+  it("leaves the main list by its change, and a page read before the delete never brings it back", () => {
+    const loaded = loadedWith(page(range(1, 3), 3, false));
+    const deleted = withChangedMessagesIn(loaded, general, [deletedCopy(2, 1)], {
+      from: 0,
+      reached: 1,
+    });
+    expect(sequencesOf(deleted)).toEqual([1, 3]);
+    expect(deleted.channel?.dropped).toEqual(new Map([[2, uuid(2)]]));
+    // The newest page read before the delete, merged or in place of the run.
+    expect(sequencesOf(addMessages(deleted, general, feed(range(1, 3))))).toEqual([1, 3]);
+    const [started, loading] = startNewestLoad(deleted);
+    const replaced = stateOf(
+      finishNewestLoad(loading, started?.load ?? 0, {
+        kind: "loaded",
+        page: page(range(1, 3), 3, false),
+        fresh: true,
+      }),
+    );
+    expect(sequencesOf(replaced)).toEqual([1, 3]);
+    // Another channel starts with nothing dropped.
+    expect(followChannel(deleted, design, undefined)[1].channel?.dropped.size).toBe(0);
+  });
+
+  it("is dropped when a send's answer brings it deleted", () => {
+    const loaded = loadedWith(page(range(1, 3), 3, false));
+    const added = addMessages(loaded, general, feed([deletedCopy(3, 2)]));
+    expect(sequencesOf(added)).toEqual([1, 2]);
   });
 });

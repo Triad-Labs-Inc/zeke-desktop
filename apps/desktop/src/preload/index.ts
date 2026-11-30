@@ -207,6 +207,22 @@ const api: ZekeApi = {
       channelId,
       messageId,
     }),
+  deleteMessage: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.deleteMessage, { accountId, workspaceId, channelId, messageId }),
+  retryMessageDelete: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.retryMessageDelete, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+    }),
+  cancelMessageDelete: (accountId, workspaceId, channelId, messageId) =>
+    ipcRenderer.invoke(IpcChannel.cancelMessageDelete, {
+      accountId,
+      workspaceId,
+      channelId,
+      messageId,
+    }),
   openMessageLink: (url) => ipcRenderer.invoke(IpcChannel.openMessageLink, url),
   onMessagesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: MessagesViewEncoded) => listener(view);

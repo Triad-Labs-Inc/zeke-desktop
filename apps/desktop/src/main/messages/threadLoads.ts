@@ -181,10 +181,13 @@ export const makeThreadLoads = (deps: {
     /**
      * Loads the open thread's newest page again when its last load did not
      * work: for the window's focus, and when the live connection opens or
-     * passes a check (the server can be reached again).
+     * passes a check (the server can be reached again). Never a thread
+     * whose parent was deleted: it is gone.
      */
     retry: runStarted((current) =>
-      current.thread !== undefined && current.thread.status !== "loaded"
+      current.thread !== undefined &&
+      current.thread.status !== "loaded" &&
+      current.thread.status !== "deleted"
         ? startThreadLoad(current)
         : ([undefined, current] as const),
     ),

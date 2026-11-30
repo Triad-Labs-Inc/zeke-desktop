@@ -96,6 +96,9 @@ export const IpcChannel = {
   editMessage: "messages:edit",
   retryMessageEdit: "messages:retry-edit",
   cancelMessageEdit: "messages:cancel-edit",
+  deleteMessage: "messages:delete",
+  retryMessageDelete: "messages:retry-delete",
+  cancelMessageDelete: "messages:cancel-delete",
   openMessageLink: "messages:open-link",
   /** Main to window: the messages of the channel on screen, or the notice, changed. */
   messagesChanged: "messages:changed",
@@ -246,6 +249,9 @@ export const messagesChannels = [
   IpcChannel.editMessage,
   IpcChannel.retryMessageEdit,
   IpcChannel.cancelMessageEdit,
+  IpcChannel.deleteMessage,
+  IpcChannel.retryMessageDelete,
+  IpcChannel.cancelMessageDelete,
   IpcChannel.openMessageLink,
 ] as const;
 
@@ -695,6 +701,38 @@ export interface ZekeApi {
    * it is; for one `saving`, drops only a newer text waiting behind it.
    */
   cancelMessageEdit(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<MessagesViewEncoded>;
+  /**
+   * Delete: deletes the saved message `messageId` (one with `canDelete`,
+   * in `channel.messages` or the open thread), after the window asked the
+   * person to confirm. It answers at once with the view, the delete in
+   * `channel.deletes` as `deleting` and the message still shown; once the
+   * server has done it, the delete leaves `channel.deletes` in the view in
+   * which the message leaves the lists (or shows `deleted`, while it has
+   * replies). It is never kept for later: with no connection it turns
+   * `failed` (see `MessageDeleteView`). It does nothing for a channel no
+   * longer on screen, a message the person may not delete, or one already
+   * being deleted.
+   */
+  deleteMessage(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<MessagesViewEncoded>;
+  /** Try again: sends the `failed` delete of `messageId` (of `channel.deletes`) again. */
+  retryMessageDelete(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+    messageId: string,
+  ): Promise<MessagesViewEncoded>;
+  /** Cancel: drops the `failed` delete of `messageId`, leaving the message as it is. */
+  cancelMessageDelete(
     accountId: string,
     workspaceId: string,
     channelId: string,

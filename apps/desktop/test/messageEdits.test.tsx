@@ -134,6 +134,9 @@ const message = (
     editedAt: null,
     change: 0,
     canEdit: own,
+    deleted: false,
+    canDelete: own,
+    deleteAs: own ? "own" : null,
     ...extra,
   };
 };
@@ -182,6 +185,7 @@ const messagesView = (extra: Partial<ChannelMessages> = {}): MessagesViewEncoded
     queueFull: null,
     savedOnComputer: true,
     edits: [],
+    deletes: [],
     editAvailability: "available",
     ...extra,
   },

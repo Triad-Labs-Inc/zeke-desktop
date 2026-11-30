@@ -189,16 +189,25 @@ const addThreadPage = (state: MessagesState, page: ThreadStretch, accountId: str
   if (channel === undefined || thread === undefined) {
     return state;
   }
-  const summaries = summariesIn([page.parent, ...page.replies], accountId);
+  // A page read before a delete: what was dropped since stays out.
+  const { dropped } = channel;
+  const shown =
+    dropped.size === 0
+      ? page
+      : {
+          ...page,
+          replies: page.replies.filter((reply) => dropped.get(reply.sequence) !== reply.id),
+        };
+  const summaries = summariesIn([shown.parent, ...shown.replies], accountId, dropped);
   // The parent, and a reply also in the channel, edited since the main list read them.
   const copies = new Map(
-    [page.parent, ...page.replies].map(
+    [shown.parent, ...shown.replies].map(
       (message) => [message.id, toMessageView(message, accountId)] as const,
     ),
   );
   return {
     ...state,
-    thread: threadAfterPage(thread, channel.run, page, summaries, accountId),
+    thread: threadAfterPage(thread, channel.run, shown, summaries, accountId),
     channel: {
       ...channel,
       messages: withNewerSummaries(

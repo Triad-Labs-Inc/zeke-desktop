@@ -251,6 +251,8 @@ export {
   ChannelMessagesView,
   type ChannelMessagesViewEncoded,
   EditAvailability,
+  MessageDeleteProblem,
+  MessageDeleteView,
   MessageEditProblem,
   MessageEditView,
   MessageSendAnswer,

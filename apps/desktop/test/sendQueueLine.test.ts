@@ -41,6 +41,7 @@ const channelView = (
   queueFull: null,
   savedOnComputer: true,
   edits: [],
+  deletes: [],
   editAvailability: "available",
 });
 
