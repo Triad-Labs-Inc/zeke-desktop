@@ -18,7 +18,9 @@
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "db:generate": "pnpm --filter @zeke/db db:generate",
-    "db:migrate": "pnpm --filter @zeke/db db:migrate"
+    "db:migrate": "pnpm --filter @zeke/db db:migrate",
+    "dev:tunnel": "node apps/server/scripts/devTunnel.ts server",
+    "dev:tunnel:app": "node apps/server/scripts/devTunnel.ts app"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.87",
