@@ -7,6 +7,7 @@ import {
   type DraftAttachmentsView,
   type MessageFile,
   NotSignedIn,
+  TooManyFileWrites,
   TooManyOpenUploads,
   TooManyUploads,
   WorkspaceActionNotAllowed,
@@ -52,7 +53,9 @@ import { type FileCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   which waiting does not clear, is `failed` with its own sentence); a 401 waits for the
  *   account's sign-in, which `Accounts` checks; the server no longer
  *   holding the upload (`FileNotFound`, `FileNotReady`: removed or swept)
- *   starts it again from nothing, once (a completion whose answer was
+ *   starts it again from nothing, once, and so does a piece refused for
+ *   too many writes (`TooManyFileWrites`: the upload is removed first);
+ *   a second time it is `failed`, "Upload failed." (a completion whose answer was
  *   lost is not that: completing again answers the file while it is not
  *   sent); a channel or workspace gone takes the draft away; anything else
  *   is `failed`, "Upload failed." (or "You can't add files
@@ -65,7 +68,9 @@ import { type FileCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   over a small preview with the image's width and height, or says it has
  *   none. The width and height go with the start; the preview after piece
  *   1 and before the upload is completed, which is when the server takes
- *   one. A preview that arrives later than that is dropped.
+ *   one. A preview that arrives later than that is dropped, and so is one
+ *   the server refuses (`TooManyFileWrites` included): the file completes
+ *   without it.
  * - Send names the attachments the window shows; only those still in the
  *   draft go ({@link sendableIds}), so a file removed a moment before never
  *   goes. With every one `ready`, the message is queued at once; with some
@@ -631,7 +636,12 @@ export const classifyUploadFailure = (failure: FileCallFailure): UploadFailureOu
     // Waiting does not clear it: only sending or removing files does.
     return { kind: "failed", problem: "too-many-open" };
   }
-  if (failure instanceof FileNotFound || failure instanceof FileNotReady) {
+  if (
+    failure instanceof FileNotFound ||
+    failure instanceof FileNotReady ||
+    // A piece stored too many times: this upload takes no more, a new one does.
+    failure instanceof TooManyFileWrites
+  ) {
     return { kind: "start-over" };
   }
   if (failure instanceof ChannelNotFound) {

@@ -1207,6 +1207,7 @@ describe("ServerApi file calls", () => {
         [429, { _tag: "TooManyUploads", message: "Wait." }, "TooManyUploads"],
         [429, { message: "Slow down" }, "ServerUnreachable"],
         [409, { _tag: "TooManyOpenUploads", message: "Send some." }, "TooManyOpenUploads"],
+        [409, { _tag: "TooManyFileWrites", message: "Start again." }, "TooManyFileWrites"],
         [404, { _tag: "FileNotFound", message: "No." }, "FileNotFound"],
         [409, { _tag: "FileNotReady", message: "No." }, "FileNotReady"],
         [

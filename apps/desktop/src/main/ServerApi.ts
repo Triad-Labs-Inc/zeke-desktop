@@ -101,6 +101,7 @@ import {
   threadReadPath,
   ThreadReadPosition,
   threadRepliesPath,
+  TooManyFileWrites,
   TooManyOpenUploads,
   TooManyUploads,
   Workspace,
@@ -133,6 +134,7 @@ import {
   personGone,
   reactingTooFast,
   refusalTagOf,
+  tooManyFileWrites,
   tooManyOpenUploads,
   tooManyReactions,
   tooManyUploads,
@@ -292,11 +294,17 @@ export type SendMessageFailure =
  * (a 403 `WorkspaceActionNotAllowed` for someone only viewing a public
  * channel), a file that is not the person's upload here (`FileNotFound`),
  * one at another step (`FileNotReady`), too many uploads started in a
- * minute (`TooManyUploads`, 429), and too many open (`TooManyOpenUploads`,
- * 409).
+ * minute (`TooManyUploads`, 429), too many open (`TooManyOpenUploads`,
+ * 409), and an upload's pieces or preview stored too many times
+ * (`TooManyFileWrites`, 409).
  */
 export type FileCallFailure =
-  ChannelsCallFailure | FileNotFound | FileNotReady | TooManyUploads | TooManyOpenUploads;
+  | ChannelsCallFailure
+  | FileNotFound
+  | FileNotReady
+  | TooManyUploads
+  | TooManyOpenUploads
+  | TooManyFileWrites;
 
 /**
  * Every way an edit can fail: a channel call's failures (a 403
@@ -972,6 +980,7 @@ const fileRefusals = [
   fileNotReady,
   tooManyUploads,
   tooManyOpenUploads,
+  tooManyFileWrites,
 ];
 
 const makeServerApi = ({

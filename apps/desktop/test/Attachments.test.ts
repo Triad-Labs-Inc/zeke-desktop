@@ -747,6 +747,64 @@ describe("an attachment's upload", () => {
     );
   });
 
+  it.effect(
+    "removes the upload and starts once more when a piece was written too often, then fails",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+      const tooManyWrites = {
+        method: "PUT",
+        pathEnd: "/pieces/1",
+        answer: { status: 409, body: { _tag: "TooManyFileWrites", message: "Start again." } },
+      };
+      world.files.faults.push(tooManyWrites);
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          yield* waitForAll(world.draft, "ready", 1);
+          const [first, second] = world.files.uploads;
+          assert.strictEqual(first?.status, "removing");
+          assert.strictEqual(second?.status, "ready");
+          // Refused on both uploads: "Upload failed.", the second removed too.
+          world.files.faults.push(tooManyWrites, tooManyWrites);
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          const failed = yield* waitForAttachments(
+            (view) => draftIn(view, world.draft)?.attachments[1]?.status === "failed",
+          );
+          assert.strictEqual(
+            draftIn(failed, world.draft)?.attachments[1]?.problem,
+            "Upload failed.",
+          );
+          assert.strictEqual(world.files.uploads.length, 4);
+          yield* settleALot;
+          assert.strictEqual(world.files.uploads[2]?.status, "removing");
+        }),
+      );
+    },
+  );
+
+  it.effect("completes without a preview the server refuses for too many writes", () => {
+    const world = adaWorld();
+    const image = writeTestFile(world.folder, "photo.png", pngBytes(100));
+    world.files.faults.push({
+      method: "PUT",
+      pathEnd: "/preview",
+      answer: { status: 409, body: { _tag: "TooManyFileWrites", message: "No more." } },
+    });
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: image }]);
+        yield* settleALot;
+        const [attachment] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+        yield* attachments.setPreview(world.draft, attachment?.id ?? "", pngBytes(50), 64, 48);
+        yield* waitForAll(world.draft, "ready", 1);
+        assert.strictEqual(world.files.uploads.length, 1);
+        assert.deepInclude(world.files.uploads[0], { status: "ready", preview: null });
+        assert.strictEqual(fileRequests(world, "PUT", "/preview").length, 1);
+      }),
+    );
+  });
+
   it.effect("completes again, with no new upload, after the completion's answer was lost", () => {
     const world = adaWorld();
     const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));

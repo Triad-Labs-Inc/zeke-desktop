@@ -11,6 +11,7 @@ import {
   ReactingTooFast,
   refusalStatuses,
   ReplyNotAllowed,
+  TooManyFileWrites,
   TooManyOpenUploads,
   TooManyReactions,
   TooManyUploads,
@@ -124,6 +125,14 @@ export const tooManyUploads = new TooManyUploads({ message: "Too many uploads." 
 
 /** Only starting an upload answers it: too many uploads open, not sent or removed yet. */
 export const tooManyOpenUploads = new TooManyOpenUploads({ message: "Too many open uploads." });
+
+/**
+ * Only a piece or a preview answers it: the upload's pieces, or its
+ * preview, were stored too many times.
+ */
+export const tooManyFileWrites = new TooManyFileWrites({
+  message: "Too many writes of this file.",
+});
 
 /** What every route under a workspace can refuse with: a role that may not, or a bad request. */
 export const notAllowedOrInvalid = [notAllowed, invalidRequest] as const;
