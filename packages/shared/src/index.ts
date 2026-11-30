@@ -191,6 +191,7 @@ export {
   FileUploadStarted,
   MessageFile,
   StartFileUploadRequest,
+  TooManyOpenUploads,
   TooManyUploads,
 } from "./MessageFiles.ts";
 export {

@@ -45,7 +45,9 @@ import {
  *
  * Every refusal is a tagged body: {@link FileNotFound} (404) for any file
  * the person may not act on, {@link FileNotReady} (409) for their own file
- * in the wrong step, {@link TooManyUploads} (429), and the usual
+ * in the wrong step, {@link TooManyUploads} (429, too many starts in a
+ * minute: wait and start again) and {@link TooManyOpenUploads} (409, too
+ * many uploads not sent: send or remove one first), and the usual
  * `InvalidWorkspaceRequest` (400) for a body or piece that breaks a rule.
  */
 
@@ -218,11 +220,24 @@ export class FileNotReady extends Schema.TaggedError<
 >()("FileNotReady", { message: Schema.String }) {}
 
 /**
- * The person started too many uploads in the last minute, or has too many
- * open (`fileUploadsPerMinute`, `maxOpenUploads`). The server answers
- * 429; the app waits a little and starts it again.
+ * The person started `fileUploadsPerMinute` uploads in the last minute.
+ * The server answers 429: it clears by itself, so the app waits a little
+ * and starts the upload again, as for any 429.
  */
 export class TooManyUploads extends Schema.TaggedError<
   TooManyUploads,
   { readonly brand: unique symbol }
 >()("TooManyUploads", { message: Schema.String }) {}
+
+/**
+ * The person has `maxOpenUploads` uploads open (started and not yet sent
+ * or removed, complete ones waiting to be sent included). The server
+ * answers 409: waiting does not clear it, only sending a message with one
+ * of them or removing one does (or the sweep, a day after each started),
+ * so the app does not retry by itself; it says so and lets the person
+ * send or remove files.
+ */
+export class TooManyOpenUploads extends Schema.TaggedError<
+  TooManyOpenUploads,
+  { readonly brand: unique symbol }
+>()("TooManyOpenUploads", { message: Schema.String }) {}

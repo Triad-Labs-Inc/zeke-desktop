@@ -50,7 +50,8 @@ export const fileUploadsPerMinute = 30;
  * How many uploads one person may have open at once: started and not yet
  * sent or removed, complete ones waiting to be sent included, so it also
  * bounds the bytes one person can park unseen (with {@link maxFileSize}).
- * An upload left open is swept a day after it started.
+ * Past it a start is refused with `TooManyOpenUploads` (409). An upload
+ * left open is swept a day after it started.
  */
 export const maxOpenUploads = 20;
 

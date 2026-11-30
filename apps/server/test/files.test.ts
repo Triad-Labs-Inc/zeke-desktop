@@ -27,6 +27,9 @@ import {
   messagePath,
   messagesBeforePath,
   MessageSent,
+  fileUploadsPerMinute,
+  maxOpenUploads,
+  TooManyOpenUploads,
   TooManyUploads,
   WorkspaceActionNotAllowed,
   workspaceChannelsPath,
@@ -800,21 +803,41 @@ describe("who may", () => {
   );
 
   it.live(
-    "start: a few uploads a minute, and a few open at once",
+    "start: a few open at once (409), and a few a minute (429)",
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
           const generalId = yield* generalOf(team);
-          let refused: Response | undefined;
-          for (let index = 0; index < 25 && refused === undefined; index += 1) {
-            const response = yield* start(team, team.linus, generalId, { name: "a", size: 1 });
-            if (response.status !== 200) {
-              refused = response;
-            }
+          const startOne = (session: TestSession) =>
+            start(team, session, generalId, { name: "a", size: 1 });
+          const started: Array<string> = [];
+          for (let index = 0; index < maxOpenUploads; index += 1) {
+            started.push(
+              (yield* expectJson(yield* startOne(team.linus), 200, FileUploadStarted)).fileId,
+            );
           }
-          assert.isDefined(refused);
-          const tooMany = yield* expectJson(refused ?? new Response(), 429, TooManyUploads);
-          assert.include(tooMany.message, "uploads going at once");
+          const tooManyOpen = yield* expectJson(
+            yield* startOne(team.linus),
+            409,
+            TooManyOpenUploads,
+          );
+          assert.include(tooManyOpen.message, "not sent yet");
+          // Removing one frees its place.
+          yield* team.fetch(channelFilePath(team.workspaceId, generalId, started[0] ?? ""), {
+            method: "DELETE",
+            headers: jsonHeaders(team.linus.token),
+          });
+          yield* expectJson(yield* startOne(team.linus), 200, FileUploadStarted);
+
+          // Grace starts and removes until the minute's limit.
+          for (let index = 0; index < fileUploadsPerMinute; index += 1) {
+            const one = yield* expectJson(yield* startOne(team.grace), 200, FileUploadStarted);
+            yield* team.fetch(channelFilePath(team.workspaceId, generalId, one.fileId), {
+              method: "DELETE",
+              headers: jsonHeaders(team.grace.token),
+            });
+          }
+          yield* expectJson(yield* startOne(team.grace), 429, TooManyUploads);
         }),
       ),
     timeout,

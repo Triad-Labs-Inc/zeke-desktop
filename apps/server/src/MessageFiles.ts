@@ -25,6 +25,7 @@ import {
   fileUploadsPerMinute,
   maxOpenUploads,
   type MessageFileKind,
+  TooManyOpenUploads,
   TooManyUploads,
   WorkspaceActionNotAllowed,
   type WorkspacesUnavailable,
@@ -44,6 +45,13 @@ import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts"
  *
  * Nothing here logs a file's name or id: a failed query is logged only by
  * its category (`databaseFailures`).
+ *
+ * The two limits of a start answer differently, because an app handles
+ * them differently: past `fileUploadsPerMinute` starts, 429
+ * `TooManyUploads`, which clears by itself, so the app waits and starts
+ * again as for any 429; past `maxOpenUploads` uploads not sent, 409
+ * `TooManyOpenUploads`, which only sending or removing files clears (or
+ * the sweep, after a day), so the app does not retry by itself.
  */
 
 /** The answer to someone who sees a public channel but is not in it, when they upload. */
@@ -55,8 +63,8 @@ const tooManyPerMinute = new TooManyUploads({
   message: `You can start ${fileUploadsPerMinute} uploads a minute. Wait a moment and try again.`,
 });
 
-const tooManyOpen = new TooManyUploads({
-  message: `You can have ${maxOpenUploads} uploads going at once. Wait for one to finish and try again.`,
+const tooManyOpen = new TooManyOpenUploads({
+  message: `You have ${maxOpenUploads} files uploaded or uploading that are not sent yet. Send or remove some, then add this one again.`,
 });
 
 /** The answer to a piece, a preview or completing for an upload already complete or removed. */
@@ -75,7 +83,7 @@ const uploadFailures = {
 export class MessageFiles extends Context.Service<
   MessageFiles,
   {
-    /** Starts an upload's row: 403 for someone who may not post, 429 past the limits. */
+    /** Starts an upload's row: 403 for someone who may not post, 429 or 409 past the limits. */
     readonly start: (
       access: ChannelAccess,
       input: {
@@ -86,7 +94,7 @@ export class MessageFiles extends Context.Service<
       },
     ) => Effect.Effect<
       { readonly fileId: string },
-      WorkspaceActionNotAllowed | TooManyUploads | WorkspacesUnavailable
+      WorkspaceActionNotAllowed | TooManyUploads | TooManyOpenUploads | WorkspacesUnavailable
     >;
 
     /** Records the store's upload id; `false` when the row was removed meanwhile. */

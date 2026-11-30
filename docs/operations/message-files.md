@@ -34,8 +34,9 @@ id>` and its preview `files/<workspace>/<file id>/preview`: ids only, never
 ## Limits
 
 100 MiB a file, sent in 8 MiB pieces; 10 files a message; a preview of at
-most 256 KiB; 30 uploads started a minute per person (`fileUploadsPerMinute`)
-and 20 open at once (`maxOpenUploads`). An upload is open from its start
+most 256 KiB; 30 uploads started a minute per person (`fileUploadsPerMinute`,
+past it 429 `TooManyUploads`) and 20 open at once (`maxOpenUploads`, past it
+409 `TooManyOpenUploads`). An upload is open from its start
 until it is sent or removed, complete ones waiting to be sent included, so
 one person can hold at most 20 × 100 MiB of files nobody else can see,
 for at most a day each. No workspace storage cap.

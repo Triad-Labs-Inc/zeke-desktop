@@ -14,6 +14,7 @@ import {
   ReplyNotAllowed,
   SignInUnavailable,
   ReactingTooFast,
+  TooManyOpenUploads,
   TooManyReactions,
   TooManyUploads,
   type Workspace,
@@ -156,6 +157,7 @@ const routeFailures = [
   routeFailure(FileNotFound, refusalStatuses.FileNotFound),
   routeFailure(FileNotReady, refusalStatuses.FileNotReady),
   routeFailure(TooManyUploads, refusalStatuses.TooManyUploads),
+  routeFailure(TooManyOpenUploads, refusalStatuses.TooManyOpenUploads),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

@@ -22,6 +22,7 @@ export const refusalStatuses = {
   FileNotFound: 404,
   FileNotReady: 409,
   TooManyUploads: 429,
+  TooManyOpenUploads: 409,
 } as const;
 
 /** The tag of a refusal the server answers with (see {@link refusalStatuses}). */
