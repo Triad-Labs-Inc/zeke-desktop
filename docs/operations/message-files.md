@@ -59,9 +59,9 @@ installation id and the ids its queued messages and drafts still need
 removes every other unsent upload that installation started for the
 person, in every workspace. An app calls it at its start and at each
 sign-in; the desktop app does it once per account after start-up, a
-sign-in or the account confirmed again (`removeUnsentOnServer` in
-`apps/desktop/src/main/attachments/Attachments.ts`), keeping its id in
-`installation.json`.
+sign-in or the account confirmed again, and after a start whose answer
+may have been lost (`apps/desktop/src/main/attachments/unsentRemoval.ts`),
+keeping its id in `installation.json`.
 
 The installation id is a random UUID an app makes once per installation
 and sends when it starts an upload (`installationId` in
