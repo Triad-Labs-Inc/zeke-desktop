@@ -758,6 +758,12 @@ const hearsChannel =
  * Messages a channel had changed: to the people a `ChannelMessage` of it
  * reaches; with `reacted`, the author of the message reacted to also
  * hears `MessageReacted`, after it, if it reaches them.
+ *
+ * During a deploy a Worker isolate older than the room can still call it,
+ * with a command from before some of its fields: every field added after
+ * `channelId`, `change` and `isPublic` is read as missing means none
+ * (`?? null`, or falsy), never as an error, or that Worker's every change
+ * notice would be lost until the apps' next check.
  */
 const messagesChanged = (
   state: RoomState,
@@ -765,7 +771,9 @@ const messagesChanged = (
   now: number,
 ): RoomOutcome => {
   const hears = hearsChannel(command.channelId, command.isPublic);
-  const { reacted } = command;
+  const mentioned = command.mentioned ?? null;
+  const reacted = command.reacted ?? null;
+  const deletedSequence = command.deletedSequence ?? null;
   return {
     state,
     deliveries: [
@@ -776,22 +784,20 @@ const messagesChanged = (
           _tag: "MessagesChanged",
           channelId: command.channelId,
           change: command.change,
-          ...(command.mentioned === null
+          ...(mentioned === null
             ? {}
             : {
                 message: {
-                  messageId: command.mentioned.messageId,
-                  sequence: command.mentioned.sequence,
-                  authorUserId: command.mentioned.authorUserId,
-                  inMainList: command.mentioned.inMainList,
+                  messageId: mentioned.messageId,
+                  sequence: mentioned.sequence,
+                  authorUserId: mentioned.authorUserId,
+                  inMainList: mentioned.inMainList,
                 },
-                mentions: command.mentioned.mentions,
+                mentions: mentioned.mentions,
               }),
           ...(command.mentionsRemoved ? { mentionsRemoved: true } : {}),
           ...(command.countsChanged ? { countsChanged: true } : {}),
-          ...(command.countsChanged && command.deletedSequence !== null
-            ? { deletedSequence: command.deletedSequence }
-            : {}),
+          ...(command.countsChanged && deletedSequence !== null ? { deletedSequence } : {}),
           ...(command.reactionOnly === true ? { reactionOnly: true } : {}),
         },
         hears,
@@ -1131,7 +1137,13 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
   if (command.kind === "AccessEnded") {
     return accessEnded(state, command, now);
   }
-  return sessionEnded(state, command.sessionId, now);
+  if (command.kind === "SessionEnded") {
+    return sessionEnded(state, command.sessionId, now);
+  }
+  // A kind this room does not know, from a Worker newer than it during a
+  // deploy: ignored, so it can never be taken for another kind. Its notice
+  // is lost; the apps' next check reloads what it could have changed.
+  return { state, deliveries: [], closings: [] };
 };
 
 /**

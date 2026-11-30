@@ -578,6 +578,146 @@ describe("a reaction added to someone's message", () => {
   });
 });
 
+/**
+ * A command as a Worker older than the room may send it during a deploy:
+ * `fields`, typed loosely, since the room's type has fields that Worker
+ * never knew.
+ */
+const fromOlderWorker = (fields: Record<string, unknown>): RoomCommand =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the very point: a shape the type no longer allows
+  fields as unknown as RoomCommand;
+
+describe("a command from a Worker older or newer than the room", () => {
+  it("routes a MessagesChanged without the fields added after it, as one with none of them", () => {
+    const state = fullRoom();
+    const plain = { _tag: "MessagesChanged" as const, channelId: secret, change: 4 };
+    // Before deletes (no countsChanged, deletedSequence) and reactions (no
+    // reactionOnly, no reacted).
+    const fromEdits = applyCommand(
+      state,
+      fromOlderWorker({
+        kind: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        isPublic: false,
+        mentioned: null,
+        mentionsRemoved: false,
+      }),
+      now,
+    );
+    // Before reactions (no reactionOnly, no reacted).
+    const fromDeletes = applyCommand(
+      state,
+      fromOlderWorker({
+        kind: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        isPublic: false,
+        mentioned: null,
+        mentionsRemoved: true,
+        countsChanged: true,
+        deletedSequence: 7,
+      }),
+      now,
+    );
+    // With nothing but the first three fields.
+    const bare = applyCommand(
+      state,
+      fromOlderWorker({ kind: "MessagesChanged", channelId: secret, change: 4, isPublic: false }),
+      now,
+    );
+    for (const outcome of [fromEdits, bare]) {
+      assert.deepStrictEqual(recipients(outcome, "MessagesChanged"), ["ada-1", "grace-1"]);
+      assert.deepStrictEqual(recipients(outcome, "MessageReacted"), []);
+      for (const delivery of outcome.deliveries) {
+        assert.deepStrictEqual(delivery.notice, plain);
+      }
+    }
+    assert.deepStrictEqual(recipients(fromDeletes, "MessagesChanged"), ["ada-1", "grace-1"]);
+    assert.deepStrictEqual(recipients(fromDeletes, "MessageReacted"), []);
+    for (const delivery of fromDeletes.deliveries) {
+      assert.deepStrictEqual(delivery.notice, {
+        ...plain,
+        mentionsRemoved: true,
+        countsChanged: true,
+        deletedSequence: 7,
+      });
+    }
+  });
+
+  it("routes a reaction's MessagesChanged from before reaction notifications as reactionOnly, telling no author", () => {
+    const outcome = applyCommand(
+      fullRoom(),
+      fromOlderWorker({
+        kind: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        isPublic: false,
+        mentioned: null,
+        mentionsRemoved: false,
+        countsChanged: false,
+        deletedSequence: null,
+        reactionOnly: true,
+      }),
+      now,
+    );
+    assert.deepStrictEqual(recipients(outcome, "MessagesChanged"), ["ada-1", "grace-1"]);
+    assert.deepStrictEqual(recipients(outcome, "MessageReacted"), []);
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        reactionOnly: true,
+      });
+    }
+  });
+
+  it("reads a delete's counts without its sequence as counts with no sequence", () => {
+    const outcome = applyCommand(
+      fullRoom(),
+      fromOlderWorker({
+        kind: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        isPublic: false,
+        countsChanged: true,
+      }),
+      now,
+    );
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, {
+        _tag: "MessagesChanged",
+        channelId: secret,
+        change: 4,
+        countsChanged: true,
+      });
+    }
+  });
+
+  it("ignores a kind it does not know, from a newer Worker, and keeps its state", () => {
+    const state = fullRoom();
+    const outcome = applyCommand(
+      state,
+      fromOlderWorker({ kind: "SomethingNew", sessionId: "ada-session", channelId: secret }),
+      now,
+    );
+    assert.strictEqual(outcome.state, state);
+    assert.deepStrictEqual(outcome.deliveries, []);
+    assert.deepStrictEqual(outcome.closings, []);
+  });
+
+  it("routes a known kind with extra fields from a newer Worker as it would without them", () => {
+    const state = fullRoom();
+    const withExtra = applyCommand(
+      state,
+      fromOlderWorker({ ...edited(secret, false), somethingNew: true }),
+      now,
+    );
+    assert.deepStrictEqual(withExtra, applyCommand(state, edited(secret, false), now));
+  });
+});
+
 describe("who is online", () => {
   it("is everyone with a live connection in use, once each, not away, gone or past a deadline", () => {
     let state = fullRoom();

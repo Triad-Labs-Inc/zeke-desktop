@@ -256,6 +256,11 @@ export interface RoomReaction {
  *   and tell everyone else the members changed.
  * - `SessionEnded`: this session signed out: close its connections, and
  *   refuse a connect or a check with it for a while.
+ *
+ * During a deploy an older Worker can call a newer room and the reverse,
+ * so a field added to a command must read as "none" when missing (the
+ * room reads it with `?? null` or as falsy), and a room ignores a kind it
+ * does not know (`applyCommand`) and the fields it does not know.
  */
 export type RoomCommand =
   | {
