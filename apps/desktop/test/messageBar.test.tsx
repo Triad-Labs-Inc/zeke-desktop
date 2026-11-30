@@ -184,7 +184,73 @@ describe("The row whose bar holds the focus", () => {
   });
 });
 
+/** Waits for the menu's close to settle: the bar reads the page a task later. */
+const menuSettled = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
 describe("The More menu", () => {
+  it("gives the focus back to More after an item is chosen from the keyboard, and the bar stays", async () => {
+    const store = createMessageBarStore();
+    render(<List store={store} ids={["a", "b"]} />);
+    const user = userEvent.setup();
+    // Tab reaches row a's stand-in, which gives the row the bar.
+    await user.tab();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Reply");
+    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menu");
+    await user.keyboard("{Enter}");
+    await menuSettled();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("More");
+    expect(store.barOf("a")).toBe("shown");
+
+    // The next Tab goes on from the row, never from the top of the page.
+    await user.tab();
+    expect(rowOf("b").contains(document.activeElement)).toBe(true);
+  });
+
+  it("gives the focus back to More after an item is clicked, and the bar stays", async () => {
+    const store = createMessageBarStore();
+    render(<List store={store} ids={["a", "b"]} />);
+    const user = userEvent.setup();
+    await user.hover(rowOf("a"));
+    await user.click(within(barIn("a")!).getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Copy text" }));
+    await menuSettled();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("More");
+    expect(barIn("a")).not.toBeNull();
+    expect(barIn("a")?.contains(document.activeElement)).toBe(true);
+  });
+
+  it("lets the bar go once the menu is done when an item moved the focus out of the list", async () => {
+    const store = createMessageBarStore();
+    function Moving() {
+      return (
+        <MessageBarContext value={store}>
+          <ul {...store.handlers}>
+            <li data-message-id="a">
+              <MessageActionBar messageId="a" hidden={useMessageBar("a") === "hidden"}>
+                <MessageMoreMenu messageId="a">
+                  <DropdownMenuItem onClick={() => document.getElementById("elsewhere")?.focus()}>
+                    Elsewhere
+                  </DropdownMenuItem>
+                </MessageMoreMenu>
+              </MessageActionBar>
+            </li>
+          </ul>
+          <input id="elsewhere" aria-label="Elsewhere" />
+        </MessageBarContext>
+      );
+    }
+    render(<Moving />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Elsewhere" }));
+    await menuSettled();
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Elsewhere" }));
+    expect(store.barOf("a")).toBeNull();
+  });
+
   it("lets the bar follow the pointer again once it goes with its row", async () => {
     const store = createMessageBarStore();
     const { rerender } = render(<List store={store} ids={["a", "b"]} />);

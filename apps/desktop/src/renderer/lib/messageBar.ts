@@ -251,8 +251,25 @@ export function createMessageBarStore(): MessageBarStore {
         menuOpen = messageId;
       } else if (menuOpen === messageId) {
         menuOpen = null;
-        // The menu gave the focus back to More, or an item moved it on.
-        readFocusNow();
+        const active = document.activeElement;
+        if (active !== null && list?.contains(active) === true) {
+          // An item already moved the focus into the list.
+          readFocus(active);
+        } else {
+          // The menu tells its close while the focus is still on its item,
+          // outside the row (or already on the body), and gives the focus
+          // back to More after it, at once or (a chosen item) in a
+          // microtask. Read now, the row would lose its bar and More with
+          // it, dropping the focus on the body: count the focus as back on
+          // More, and read the page once the menu is done (a task later),
+          // for an item that moved it out of the list.
+          barFocus = messageId;
+          focused = messageId;
+          setTimeout(() => {
+            readFocusNow();
+            settle();
+          });
+        }
       }
       settle();
     },
