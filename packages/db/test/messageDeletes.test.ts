@@ -154,10 +154,11 @@ describe("deleting a message", () => {
             team.generalId,
             `secret for ${personToken(team.linus)}`,
           );
+          const editId = crypto.randomUUID();
           yield* editMessage(yield* team.accessOf(team.ada, team.generalId), {
             messageId: secret.message.id,
             text: `edited secret ${personToken(team.linus)}`,
-            editId: crypto.randomUUID(),
+            editId,
           });
           assert.isNotNull((yield* storedRow(secret.message.id)).editId);
           const deleted = yield* team.remove(team.ada, team.generalId, secret.message.id);
@@ -185,6 +186,19 @@ describe("deleting a message", () => {
           assert.strictEqual(row.mentionRows, 0);
           assert.strictEqual(row.authorUserId, team.ada);
           assert.strictEqual(row.clientMessageId, secret.message.clientMessageId);
+          // A retry of the edit before it, the very same text and id, is not
+          // found: the deleted message is refused before a same text is
+          // answered.
+          assert.instanceOf(
+            yield* Effect.flip(
+              editMessage(yield* team.accessOf(team.ada, team.generalId), {
+                messageId: secret.message.id,
+                text: `edited secret ${personToken(team.linus)}`,
+                editId,
+              }),
+            ),
+            EditedMessageNotFound,
+          );
           // In no page, but in the changes.
           const page = yield* team.mainList(team.linus, team.generalId);
           assert.deepStrictEqual(idsOf(page.messages), [first.message.id]);

@@ -14,6 +14,7 @@ import {
   leaveChannelPath,
   MessageChanges,
   MessageDeleted,
+  MessageEdited,
   MessageNotFound,
   MessagePage,
   messagePath,
@@ -144,6 +145,51 @@ const takeTold = (team: Team): Array<RoomCommand> =>
 
 describe("deleting a message", () => {
   it.live(
+    "refuses an edit retried with its stored id and text after the delete: the one 404, told to nobody",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const sent = yield* send(team, team.ada, generalId, "first");
+          const path = messagePath(team.workspaceId, generalId, sent.message.id);
+          const editId = crypto.randomUUID();
+          const patch = { text: "edited", editId };
+          yield* expectJson(
+            yield* team.fetch(path, jsonRequest("PATCH", team.ada.token, patch)),
+            200,
+            MessageEdited,
+          );
+          // Before the delete, the same request again is that edit retried:
+          // it tells the room the change again.
+          takeTold(team);
+          yield* expectJson(
+            yield* team.fetch(path, jsonRequest("PATCH", team.ada.token, patch)),
+            200,
+            MessageEdited,
+          );
+          assert.isNotEmpty(takeTold(team));
+          yield* deleted(team, team.ada, generalId, sent.message.id);
+          takeTold(team);
+          const notFoundBody = yield* bodyText(
+            yield* team.fetch(
+              channelMessagesPath(team.workspaceId, generalId),
+              jsonRequest("POST", team.ada.token, {
+                clientMessageId: crypto.randomUUID(),
+                text: "reply",
+                parentMessageId: crypto.randomUUID(),
+              }),
+            ),
+          );
+          const retried = yield* team.fetch(path, jsonRequest("PATCH", team.ada.token, patch));
+          assert.strictEqual(retried.status, 404);
+          assert.strictEqual(yield* bodyText(retried), notFoundBody);
+          assert.deepStrictEqual(takeTold(team), []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "answers the tombstone, tells the room, hides it from pages and carries it in the changes",
     () =>
       withTeam((team) =>
@@ -220,6 +266,16 @@ describe("deleting a message", () => {
           const again = yield* remove(team, team.ada, generalId, doomed.message.id);
           assert.strictEqual(again.status, 404);
           assert.strictEqual(yield* bodyText(again), notFoundBody);
+          // An edit retried with the very text it held is the same 404, told
+          // to nobody: a deleted message is refused before a same text is
+          // answered.
+          const retriedEdit = yield* team.fetch(
+            messagePath(team.workspaceId, generalId, doomed.message.id),
+            jsonRequest("PATCH", team.ada.token, { text: doomed.message.text }),
+          );
+          assert.strictEqual(retriedEdit.status, 404);
+          assert.strictEqual(yield* bodyText(retriedEdit), notFoundBody);
+          assert.deepStrictEqual(takeTold(team), []);
           // A reply to it is the same 404: its thread is gone.
           const lateReply = yield* team.fetch(
             channelMessagesPath(team.workspaceId, generalId),
