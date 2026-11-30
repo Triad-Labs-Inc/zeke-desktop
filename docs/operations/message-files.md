@@ -1,0 +1,111 @@
+# Message files
+
+What the server stores when someone attaches a file to a message, who can
+read it, and what keeps the store and the database in step. The rules
+themselves are in the code: `packages/db/src/messageFiles.ts` (the rows, and
+why nothing is orphaned), `apps/server/src/fileRoutes.ts` (the routes and the
+headers), `packages/shared/src/MessageFiles.ts` (the steps an app takes) and
+`packages/shared/src/messageFileRules.ts` (the limits).
+
+> **Not run anywhere yet.** The routes have run only in tests, against the
+> local Postgres with an in-memory store in place of R2. R2's multipart
+> uploads, its range reads, the bucket's lifecycle rule, the binding in a
+> running Worker and the Cron Trigger have run nowhere, not even under
+> `alchemy dev`. The costs below are from Cloudflare's price pages.
+
+## Where things are
+
+- **The bytes**: a private R2 bucket, `zeke-desktop-message-files`, declared
+  in `apps/server/src/files/messageFilesBucket.ts` for a Worker with a
+  database. No public access, no custom domain, no CORS, no S3 credential:
+  the Worker's binding is the only way in. A file is `files/<workspace>/<file
+id>` and its preview `files/<workspace>/<file id>/preview`: ids only, never
+  the name.
+- **Under `alchemy dev`**: Alchemy's local stand-in, a simulated bucket on
+  this machine's disk (under `.alchemy`), with no Cloudflare call. The sweep's
+  cron runs on a local timer, and `/cdn-cgi/handler/scheduled` on the local
+  Worker runs it at once.
+- **Any other deployed stage** has no database and so no files: every file
+  route answers as the other database routes do.
+- **The rows**: `message_files` in Postgres, one per upload, with the
+  channel it was uploaded for, its uploader, name, size, the kind read from
+  its bytes, and the message it was sent with.
+
+## Limits
+
+100 MiB a file, sent in 8 MiB pieces; 10 files a message; a preview of at
+most 256 KiB; 30 uploads started a minute and 20 open at once per person. No
+workspace storage cap.
+
+## Who can read
+
+Only through the Worker, checked on every request: the person's session,
+their membership, the channel check, and then the file's row. A file sent
+with a message is read by whoever can read that channel or conversation,
+including someone who only views a public channel; an upload not yet sent
+only by its uploader. Anything else, a deleted message's file included, is
+one 404 with one body. The live connection never carries a file's name.
+
+Only PNG, JPEG, GIF and WebP are ever served inline, decided from the file's
+first bytes. Everything else, SVG and HTML included, is a download
+(`application/octet-stream`, `attachment`), and every answer says `nosniff`,
+`default-src 'none'; sandbox` and `private, no-store`.
+
+**There is no virus or malware scanning.** A file is stored and served as
+uploaded; people open downloads at their own risk, as in any chat.
+
+## Nothing is orphaned
+
+Every object in the bucket has a row:
+
+1. The row is written before anything is stored for it.
+2. Nothing writes bytes for a row that is not `uploading`, and a writer that
+   finds its row removed meanwhile deletes what it wrote.
+3. A row is deleted only after its bytes: a removal marks it `removing`,
+   deletes the file and preview and aborts its unfinished upload, then
+   deletes the row. The row of an unsent upload waits an hour first, longer
+   than any request that checked it before could still be writing.
+4. **The sweep**, a Workers Cron Trigger every hour at :23
+   (`apps/server/src/files/fileRemoval.ts`), finishes what any of that left
+   half done, 100 rows a step, oldest first: uploads never sent a day after
+   they started, and rows `removing` for over an hour (a failed or lost
+   background removal). It logs one sentence with counts.
+5. A multipart upload the store started but the Worker never recorded (it
+   stopped between the two) is the one thing no row names: the bucket's
+   lifecycle rule aborts unfinished uploads after a day.
+
+Deleting a message marks its files `removing` in the delete's transaction (no
+download serves them from then on) and removes their bytes and rows in the
+background after the commit.
+
+## What a production deploy adds
+
+The plan creates `MessageFilesBucket` (with its lifecycle rule, protected
+like the releases bucket), binds it to the Worker `Server`, attaches the Cron
+Trigger `23 * * * *` to `Server`, and applies the `message_files` migration
+before the Worker is uploaded. The R2 subscription the releases bucket needs
+covers it; the deploy token's **Workers R2 Storage** permission covers its
+creation.
+
+To check after the first deploy (unconfirmed until then): the bucket exists
+and is private, its lifecycle rule shows in the dashboard, the Worker shows
+the Cron Trigger and its runs log "The message files sweep ran.", and a file
+uploaded from the app downloads with the headers above, a range included.
+
+## What it costs, roughly
+
+Unconfirmed until the first deploy, from
+[R2 pricing](https://developers.cloudflare.com/r2/pricing/) and
+[Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/):
+
+- **Storage**: $0.015 per GB-month past 10 GB-month free. Unsent uploads are
+  gone within about a day.
+- **Writes (Class A)**: about 2 + pieces operations per file (start,
+  each piece, complete), 1 more with a preview: $4.50 per million past 1
+  million a month free. Deletes and aborts are free.
+- **Reads (Class B)**: one per download or preview shown: $0.36 per million
+  past 10 million a month free. Egress is free.
+- **Worker**: one request per piece and per download. The bytes stream
+  through the platform's own streams, so CPU time stays small; the Workers
+  Paid plan includes 10 million requests and 30 million CPU-milliseconds a
+  month. The sweep is 720 runs a month.

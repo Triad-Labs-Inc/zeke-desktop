@@ -249,7 +249,11 @@ A pnpm workspace run by Turborepo.
   below. `src/downloads` serves the download page, the release notes page
   (`releaseNotesPage.ts`) and the Mac app's files from the releases bucket
   (`releasesBucket.ts`), behind the `Downloads` service
-  (`src/Downloads.ts`).
+  (`src/Downloads.ts`). Message files: `src/fileRoutes.ts`, the routes;
+  `src/MessageFiles.ts`, their rows; `src/FileStore.ts`, the bytes'
+  service; `src/files` its R2 bucket (`messageFilesBucket.ts`), the
+  removal and the sweep (`fileRemoval.ts`) and the bodies' limits
+  (`fileBodies.ts`). See "Message files on the server" below.
 - The server's database, in `apps/server/src`: `serverDatabase.ts`, which
   kind a Worker gets and how it connects in each phase;
   `DatabaseHyperdrive.ts`, the Hyperdrive connection;
@@ -273,8 +277,9 @@ A pnpm workspace run by Turborepo.
   repliers a thread keeps, and `threadHasNewReplies`, the one rule of a
   thread's "New"), `reactionEmoji.ts` (the one rule of a reaction's
   emoji, its loose shape on read, and the reactions' limits),
-  `unsentMessages.ts` and `releaseNotes.ts` (the release notes' format
-  and parser), are for the window to use
+  `messageFileRules.ts` (message files' limits, kinds read from bytes,
+  and the name rule), `unsentMessages.ts` and `releaseNotes.ts` (the
+  release notes' format and parser), are for the window to use
   without bundling Effect. `desktopDownloads.ts` holds the feed's address
   and every release file's name, which the server, the packager, the app
   and the release scripts all read. `PublishedReleaseNotes.ts` is the
@@ -283,7 +288,7 @@ A pnpm workspace run by Turborepo.
   schema, the committed migrations that drizzle-kit generates from it, and
   the database connection, and the routing notes of live delivery
   (`routingNotes.ts`), and what each person has seen of a thread
-  (`threadReads.ts`). It exports operations and keeps its tables
+  (`threadReads.ts`), and message files' rows (`messageFiles.ts`). It exports operations and keeps its tables
   private, so the checks of design decision 1 live in one place. Better
   Auth's tables live here too, and reach Better Auth only through
   `makeAuthDatabase`. The server imports it; the desktop app never does,
@@ -727,8 +732,8 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   `packages/db/src/messages.ts` and `threads.ts` takes a `ChannelAccess`;
   `messageRows.ts` is how a row reads as a message, for both.
 - A send always writes a `text` entry; besides its text, only
-  `parentMessageId` and `alsoInChannel` in its body count, and other
-  fields are ignored. Only `addConversationPeople` writes a history line.
+  `parentMessageId`, `alsoInChannel` and `fileIds` in its body count, and
+  other fields are ignored. Only `addConversationPeople` writes a history line.
 - A send locks the sender's member row, then the channel row, and gives
   out the next sequence under that lock, in the insert's transaction
   (`sendMessage` in `packages/db/src/messages.ts` says why). The
@@ -879,6 +884,42 @@ member from `Workspaces.memberOf` in `src/Workspaces.ts`.
   are older than the channel: an operation that removes many rows must
   plan for it (the tests' clean-up, `deleteWorkspacesOfUserForTests`,
   runs `analyze messages` first). No shipped operation removes one.
+
+### Message files on the server
+
+What is stored where, the limits and the costs are in
+`docs/operations/message-files.md`; the steps an app takes are the header
+of `packages/shared/src/MessageFiles.ts`. The traps:
+
+- Nothing is orphaned only while the order at the top of
+  `packages/db/src/messageFiles.ts` holds: a row before any byte, no byte
+  for a row not `uploading`, bytes deleted before the row, an unsent
+  upload's row kept `removing` for `removalGraceMinutes` first. Keep it in
+  every new path that writes or deletes bytes.
+- No foreign key may cascade a row away while its bytes are stored: a sent
+  file's key refuses its message's deletion, and an unsent upload has no
+  key to its channel or workspace. Code that ever deletes messages,
+  channels, workspaces or users' files must remove their bytes first (the
+  tests' clean-up deletes the rows, its store being in memory).
+- The sweep's operations (`markUnsentFilesRemoving`, `listFilesToForget`,
+  `forgetFiles`) are the one place rows are touched without a
+  `ChannelAccess`: they act for nobody, on rows past a fixed age, and
+  answer ids only.
+- A file's kind is read from its first piece's bytes, never its name or a
+  client's word, and only those four kinds are served inline; every
+  download keeps `nosniff`, the sandbox policy and `private, no-store`
+  (`fileRoutes.ts`). A key is made from ids only (`fileKeys`).
+- A piece and a preview carry raw bytes, so their CSRF rule is
+  `content-type: application/octet-stream`, never JSON: a page on another
+  site cannot send it without a preflight. A piece streams to the store
+  held to its exact length (`limitPiece`); never buffer one whole.
+- A message's files are read in the page's one statement only for a row
+  sent with some (`messages.file_count`): a send without files and a page
+  of messages without files cost nothing more. A tombstone answers none.
+- The deleted message's files go in the background (`Rooms.inBackground`),
+  never delaying or failing the delete; the sweep finishes a removal that
+  failed. Never log a file's name, bytes or id.
+- There is no virus scanning.
 
 ### Conversations on the server
 
@@ -2677,6 +2718,15 @@ no second banner, one entry in Notification Center: the grouping has
 not been seen on a signed build) are for a maintainer to confirm in a
 signed build on a Mac, on each release ("Check a release" in
 `docs/operations/releases.md`).
+
+Message files have run only in tests: the rows, attaching, reads and the
+sweep's statements with their plans against the local Postgres, and the
+routes with an in-memory store in place of R2. R2's multipart uploads and
+range reads through the binding, the bucket's lifecycle rule, Alchemy's
+local stand-in for the bucket under `alchemy dev`, the Cron Trigger (in a
+deployed Worker or on `alchemy dev`'s timer, and the database connection
+inside a scheduled run) and a 100 MiB upload through a real Worker have
+run nowhere; see `docs/operations/message-files.md`.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a

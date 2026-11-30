@@ -39,7 +39,9 @@ database a Worker gets, and the deploy's order),
 `apps/server/src/productionDatabase.ts` (PlanetScale),
 `apps/server/src/productionDomain.ts` (the address) and
 `apps/server/src/downloads/releasesBucket.ts` (the bucket the Mac app's
-releases live in). `alchemy dev` and every other stage are unchanged by
+releases live in) and `apps/server/src/files/messageFilesBucket.ts` (the
+private bucket of message files, with the hourly sweep's Cron Trigger:
+`message-files.md`). `alchemy dev` and every other stage are unchanged by
 it: they never create or ask for anything at PlanetScale, have no bucket,
 and answer 404 at `/download`.
 
@@ -79,6 +81,7 @@ the rest of `releases.md`'s setup, then the first release.
 | PlanetScale backups: the default schedule, and storage up to twice the disk size | included                                                                        |
 | A daily backup kept 7 days (step 9.2)                                            | billed by PlanetScale beyond the included storage; check the Backups page       |
 | R2, the releases bucket: about 0.5 GB per release, kept for ever                 | $0 for about the first 20 releases (10 GB-month free), then $0.015 per GB-month |
+| R2, the message files bucket: what people send (`message-files.md`)              | $0.015 per GB-month, sharing the free 10 GB-month                               |
 
 R2's free tier also covers 1 million Class A (writes) and 10 million
 Class B (reads) operations a month, and R2 charges nothing for egress, so
@@ -304,8 +307,9 @@ A second OAuth client, in the same Google Cloud project as the local one.
 2. Read the plan: the first one creates `ProductionDatabase`,
    `ProductionServerRole`, the Hyperdrive connection `Database`, the
    Worker `Server` and its room namespace, `ProductionFallbackRecord`,
-   `ProductionFallbackOrigin`, `ProductionHostname`, `ProductionRoute` and
-   `ReleasesBucket`. It must delete nothing. If anything looks wrong, stop here.
+   `ProductionFallbackOrigin`, `ProductionHostname`, `ProductionRoute`,
+   `ReleasesBucket` and `MessageFilesBucket`, and the Worker's Cron Trigger
+   for the message files sweep. It must delete nothing. If anything looks wrong, stop here.
 3. **Run workflow** again on `main`, **action** `deploy`, **planned_commit**
    the SHA from step 1, and tick **skip_public_check** (the first deploy
    cannot pass the final check until the Namecheap record and the
