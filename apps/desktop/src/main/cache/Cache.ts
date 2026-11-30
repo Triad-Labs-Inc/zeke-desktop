@@ -700,15 +700,16 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
      */
     const sweepPreviews = (accountId: string) =>
       Effect.gen(function* () {
-        previewsSwept.add(accountId);
         const runIds = yield* withFile(
           accountId,
           { create: false, fallback: undefined },
           (database): ReadonlySet<string> | undefined => database.runIds(),
         );
         if (runIds === undefined) {
+          // Not read (a busy file): the next use sweeps.
           return;
         }
+        previewsSwept.add(accountId);
         yield* Effect.promise(() => previews.ready(accountId));
         yield* Effect.promise(() => previews.keepOnlyRuns(accountId, runIds));
       });
