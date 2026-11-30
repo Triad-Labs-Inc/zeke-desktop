@@ -156,28 +156,47 @@ export const filesGap = 6;
 /** A file card's height. */
 export const fileCardHeight = 56;
 
-/**
- * How many tiles a row of several pictures holds in the estimate: as many
- * as the message's widest column (720) takes, 4. A narrower window wraps
- * sooner, and the row grows once drawn.
- */
-const tilesPerRowEstimate = 4;
+/** The widest a message's column is (`max-w-[720px]` in `message-rows.tsx`). */
+export const filesColumnMaxWidth = 720;
+
+/** What a row takes from its list's width before its column: its padding (24 on each side), the avatar's 32 and the gap's 12. */
+export const rowChromeWidth = 92;
+
+/** The column of a list `listWidth` wide, never past {@link filesColumnMaxWidth}. */
+export const filesColumnWidth = (listWidth: number) =>
+  Math.max(0, Math.min(filesColumnMaxWidth, listWidth - rowChromeWidth));
+
+/** How many tiles fit in a row of a column `width` wide: at least one. */
+export const tilesPerRow = (width: number) =>
+  Math.max(1, Math.floor((width + filesGap) / (imageTile.width + filesGap)));
 
 /**
- * The height a message's files take under its text, gap above included,
- * for the row's estimate (`contain-intrinsic-size`): its one picture's
- * box, or its tiles' rows, then its cards. 0 for none.
+ * The height a message's only picture takes in a column `width` wide: its
+ * box ({@link singleImageBox}), scaled down whole, its shape kept, when
+ * the column is narrower than the box.
  */
-export const filesHeightOf = (files: ReadonlyArray<MessageFileValues>): number => {
+export const singleImageHeight = (
+  box: { readonly width: number; readonly height: number },
+  width: number,
+): number => (box.width <= width ? box.height : Math.round((box.height * width) / box.width));
+
+/**
+ * The height a message's files take under its text in a column `width`
+ * wide, gap above included, for the row's estimate
+ * (`contain-intrinsic-size`): its one picture's box (scaled down whole in
+ * a narrow column), or its tiles' rows (as many per row as fit), then its
+ * cards. 0 for none.
+ */
+export const filesHeightOf = (files: ReadonlyArray<MessageFileValues>, width: number): number => {
   if (files.length === 0) {
     return 0;
   }
   const { images, others } = splitFiles(files);
   const parts: Array<number> = [];
   if (images.length === 1) {
-    parts.push(singleImageBox(images[0]!.width, images[0]!.height).height);
+    parts.push(singleImageHeight(singleImageBox(images[0]!.width, images[0]!.height), width));
   } else if (images.length > 1) {
-    const rows = Math.ceil(images.length / tilesPerRowEstimate);
+    const rows = Math.ceil(images.length / tilesPerRow(width));
     parts.push(rows * imageTile.height + (rows - 1) * filesGap);
   }
   if (others.length > 0) {

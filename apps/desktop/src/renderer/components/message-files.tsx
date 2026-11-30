@@ -58,6 +58,7 @@ export const MessageFiles = memo(function MessageFiles({
           {...picture}
           index={0}
           box={singleImageBox(images[0]!.width, images[0]!.height)}
+          scales
         />
       ) : images.length > 1 ? (
         <ul aria-label="Pictures" className="flex flex-wrap gap-1.5">
@@ -83,7 +84,11 @@ export const MessageFiles = memo(function MessageFiles({
 
 /**
  * One picture of a message, in `box` (reserved before it loads, so the
- * row never jumps), cover-cropped, radius 8: a button named "Open <name>"
+ * row never jumps), radius 8. A tile keeps its box and crops the picture
+ * to it; a message's only picture (`scales`) keeps the box's shape, its
+ * picture's own, and scales down whole when the column is narrower (the
+ * thread panel, a narrow window: `aspect-ratio` with `max-width`), so it
+ * is never cropped at the sides. It is a button named "Open <name>"
  * that opens the large view at it. Its picture is an `<img>` of the main
  * process's `zeke-file:` address (`previewSourceOf` says which bytes), or
  * for one with no picture small enough to show, a placeholder. A file the
@@ -101,6 +106,7 @@ function MessageImage({
   authorName,
   sentAt,
   box,
+  scales = false,
 }: {
   place: MessagePlace;
   messageId: string;
@@ -109,12 +115,18 @@ function MessageImage({
   authorName: string | null;
   sentAt: string;
   box: { readonly width: number; readonly height: number };
+  /** A message's only picture: scales down whole in a narrower column. */
+  scales?: boolean;
 }) {
   const file = images[index]!;
   const state = useFileState(place.accountId, file.id);
   const actions = useMessageFileActions();
   const tries = usePictureTries(state.attempt);
-  const size: CSSProperties = { width: box.width, height: box.height };
+  // `max-w-full` on each: a tile's box is fixed, the only picture's
+  // height follows its width.
+  const size: CSSProperties = scales
+    ? { width: box.width, aspectRatio: `${box.width} / ${box.height}` }
+    : { width: box.width, height: box.height };
 
   if (state.unavailable) {
     return (

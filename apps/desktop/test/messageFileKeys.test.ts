@@ -2,6 +2,7 @@ import type { MessagesViewEncoded } from "@zeke/shared";
 import { describe, expect, it } from "vitest";
 import {
   fileStateOf,
+  filesColumnWidth,
   filesHeightOf,
   filesKeyOf,
   filesNotCarriedOverWords,
@@ -12,7 +13,9 @@ import {
   largeViewMaxBytes,
   shownPictureIndex,
   singleImageBox,
+  singleImageHeight,
   splitFiles,
+  tilesPerRow,
 } from "../src/renderer/lib/messageFiles.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
 import { largeViewMaxPixels } from "@zeke/shared/messageFileUrls";
@@ -102,13 +105,27 @@ describe("how a saved message lays its files out", () => {
   });
 
   it("counts the files' height for the row's estimate", () => {
-    expect(filesHeightOf([])).toBe(0);
-    expect(filesHeightOf([photo])).toBe(6 + 270);
+    expect(filesHeightOf([], 720)).toBe(0);
+    expect(filesHeightOf([photo], 720)).toBe(6 + 270);
     const tiles = Array.from({ length: 5 }, (_, index) => ({ ...photo, id: `p-${index}` }));
     // Two rows of tiles, then two cards.
-    expect(filesHeightOf([...tiles, notes, { ...notes, id: "n-2" }])).toBe(
+    expect(filesHeightOf([...tiles, notes, { ...notes, id: "n-2" }], 720)).toBe(
       6 + (110 * 2 + 6) + 6 + (56 * 2 + 6),
     );
+  });
+
+  it("follows the column's width: a single picture scales down whole, fewer tiles fit a row", () => {
+    // The thread panel's column: 400 less the row's 92.
+    expect(filesColumnWidth(400)).toBe(308);
+    expect(filesColumnWidth(2000)).toBe(720);
+    expect(tilesPerRow(720)).toBe(4);
+    expect(tilesPerRow(308)).toBe(2);
+    expect(tilesPerRow(100)).toBe(1);
+    // 640 by 480 is a 360 by 270 box; 308 wide, it is 231 high.
+    expect(singleImageHeight({ width: 360, height: 270 }, 308)).toBe(231);
+    expect(filesHeightOf([photo], 308)).toBe(6 + 231);
+    const tiles = Array.from({ length: 4 }, (_, index) => ({ ...photo, id: `p-${index}` }));
+    expect(filesHeightOf(tiles, 308)).toBe(6 + 110 * 2 + 6);
   });
 
   it("says how many files a copied history left behind", () => {

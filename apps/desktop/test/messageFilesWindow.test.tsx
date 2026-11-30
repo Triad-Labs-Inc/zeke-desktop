@@ -183,9 +183,11 @@ describe("pictures in a saved message", () => {
     renderFiles([message("m-1", "The new sign is up.", { files: [photo("f-1", "sign.jpg")] })]);
     const list = await mainList();
     const open = within(list).getByRole("button", { name: "Open sign.jpg" });
-    // 1200 by 800 within 360 by 280: 360 by 240.
+    // 1200 by 800 within 360 by 280: 360 by 240, its height following
+    // its width, so a narrower column scales it down whole.
     expect(open.style.width).toBe("360px");
-    expect(open.style.height).toBe("240px");
+    expect(open.style.aspectRatio).toBe("360 / 240");
+    expect(open.className).toContain("max-w-full");
     const image = within(open).getByRole<HTMLImageElement>("img", { name: "sign.jpg" });
     expect(image.getAttribute("src")).toBe(messageFileUrl(placeOf("m-1", "f-1"), "preview"));
     expect(image.getAttribute("loading")).toBe("lazy");
@@ -200,9 +202,9 @@ describe("pictures in a saved message", () => {
     ]);
     const list = await mainList();
     const unknown = within(list).getByRole("button", { name: "Open a.jpg" });
-    expect([unknown.style.width, unknown.style.height]).toEqual(["320px", "200px"]);
+    expect([unknown.style.width, unknown.style.aspectRatio]).toEqual(["320px", "320 / 200"]);
     const small = within(list).getByRole("button", { name: "Open b.jpg" });
-    expect([small.style.width, small.style.height]).toEqual(["100px", "50px"]);
+    expect([small.style.width, small.style.aspectRatio]).toEqual(["100px", "100 / 50"]);
   });
 
   it("shows several pictures as 150 by 110 tiles", async () => {
@@ -729,6 +731,44 @@ describe("where files show", () => {
     const panel = await screen.findByRole("complementary", { name: "Thread" });
     expect(within(panel).getByRole("button", { name: "Open parent.jpg" })).toBeTruthy();
     expect(within(panel).getByRole("button", { name: "Download report.pdf" })).toBeTruthy();
+  });
+
+  it("counts the thread panel's narrower column in its rows' estimate", async () => {
+    const parent = message("m-1", "Ship it?");
+    const replyTo = {
+      parentMessageId: "m-1",
+      parentSequence: 1,
+      parentExcerpt: "Ship it?",
+      parentExcerptCut: false,
+      alsoInChannel: false,
+    };
+    const alan = { userId: "u-alan", name: "Alan Turing" };
+    const replies = [
+      message("m-2", "Here", { author: alan, reply: replyTo }),
+      message("m-3", "Four", {
+        author: alan,
+        reply: replyTo,
+        files: ["f-1", "f-2", "f-3", "f-4"].map((id) => photo(id, `${id}.jpg`)),
+      }),
+      message("m-4", "One", { author: alan, reply: replyTo, files: [photo("f-5", "one.jpg")] }),
+    ];
+    renderFiles([parent], {
+      thread: {
+        parentMessageId: "m-1",
+        parent,
+        replies,
+        status: "loaded",
+        hasOlder: false,
+        olderStatus: "idle",
+        unsent: [],
+      },
+    });
+    const panel = await screen.findByRole("complementary", { name: "Thread" });
+    // The panel's column is 400 less the row's 92: two tiles a row, so
+    // four tiles take two rows.
+    expect(rowOf(panel, "m-3").style.containIntrinsicSize).toBe(`auto ${22 + 6 + 110 * 2 + 6}px`);
+    // A 360 by 240 box scales down whole to 308 wide: 205 high.
+    expect(rowOf(panel, "m-4").style.containIntrinsicSize).toBe(`auto ${22 + 6 + 205}px`);
   });
 
   it("shows just the files of a message with no text, and files under an edited one", async () => {

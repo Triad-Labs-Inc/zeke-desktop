@@ -67,13 +67,9 @@ import {
 } from "./message-reactions.tsx";
 import { MessageText } from "./message-text.tsx";
 import { FileTileList } from "./file-tile.tsx";
-import {
-  filesHeightOf,
-  filesKeyOf,
-  filesNotCarriedOverHeight,
-  filesOfKey,
-} from "../lib/messageFiles.ts";
+import { filesKeyOf, filesNotCarriedOverHeight, filesOfKey } from "../lib/messageFiles.ts";
 import { FilesNotCarriedOver, MessageFiles } from "./message-files.tsx";
+import { useFilesHeight } from "../lib/filesWidth.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { AvatarGroup } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
@@ -511,7 +507,7 @@ function DayHeading({ label }: { label: string }) {
  * or one with a day above it, each 30 pixels more under the "NEW" line,
  * {@link threadLineHeight} more with the line under it, and
  * {@link reactionsHeight} more with reactions; its files' reserved boxes
- * (`filesHeightOf`) and the "not carried over" line add theirs, and a
+ * (`useFilesHeight`, in the list's measured column) and the "not carried over" line add theirs, and a
  * message of files alone has no line of text); `auto` then
  * remembers the real height. An estimate short of the real height makes
  * the list grow as the rows near the bottom are first drawn, so keep each
@@ -660,7 +656,9 @@ const MessageRow = memo(function MessageRow({
     openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
   // Nothing about reactions while it is being deleted: it is on its way out.
   const showsReactions = reactionsKey !== null && !deleting;
-  const filesHeight = useMemo(() => filesHeightOf(filesOfKey(filesKey)), [filesKey]);
+  const files = useMemo(() => filesOfKey(filesKey), [filesKey]);
+  // In the list's column: renders the row only when its files' height changes.
+  const filesHeight = useFilesHeight(files);
   // A message with files and no text draws no line of text.
   const showsText = text !== "" || pendingText !== null || edited !== null;
   const estimatedHeight =
