@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "dd318802-0750-4825-b4ab-12a3ff5eae0b",
+  "prevIds": [
+    "db6c703e-01ca-4e65-85dc-d83f065f54a0"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "message_mentions",
+        "change"
+      ],
+      "writes": [
+        "s|col|public.message_mentions.change",
+        "n|col|public.message_mentions.change",
+        "e|col|public.message_mentions.change"
+      ],
+      "reads": [
+        "n|tbl|public.message_mentions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_mentions",
+        "name": "change",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

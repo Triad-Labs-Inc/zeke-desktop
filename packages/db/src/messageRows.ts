@@ -123,6 +123,11 @@ export interface ChannelMessage {
   readonly mentions: ChannelMessageMentions | null;
   /** Whether it counts as a mention for the person reading (a `message_mentions` row). */
   readonly mentionsReader: boolean;
+  /**
+   * The change number of the edit that added the reader's mention row:
+   * `null` when a send wrote it, or with no row.
+   */
+  readonly mentionChange: number | null;
   /** When its text was last edited, by Postgres' clock; `null` when never. */
   readonly editedAt: Date | null;
   /** Its place in the channel's changes to existing messages; `null` when never changed. */
@@ -144,6 +149,8 @@ export interface ChannelMessagePage {
 
 /** A reply's parent, joined to the reply in every read. */
 const parents = alias(messages, "parents");
+/** The reader's own `message_mentions` row of each message, by its primary key. */
+const readerMentions = alias(messageMentions, "reader_mentions");
 
 /**
  * The repliers a summary names (`recent_replier_ids`, newest first), each
@@ -234,6 +241,7 @@ export interface MessageRow {
   /** The mentioned people with their names now, unchecked; `null` with no mention. */
   readonly mentionPeople: unknown;
   readonly mentionsReader: boolean;
+  readonly mentionChange: number | null;
   readonly editedAt: Date | null;
   readonly change: number | null;
 }
@@ -460,6 +468,7 @@ export const toChannelMessages = (
         reply: toReply(row, access.userId),
         mentions: decodeMentions(row),
         mentionsReader: row.mentionsReader,
+        mentionChange: row.mentionChange,
         editedAt: row.editedAt,
         change: row.change,
       };
@@ -510,8 +519,9 @@ const inOrder = (order: PageOrder, column: SQLWrapper) =>
  * Mentions are read in the same statement, for the page's rows only: the
  * people a row mentions with their current names (`users` by its primary
  * key, in the order they were mentioned; a deleted account drops out), and
- * whether the row counts as a mention for the person reading, `access`'s
- * (`message_mentions` by its primary key). No extra round trip per page,
+ * whether the row counts as a mention for the person reading, `access`'s,
+ * with the change of the edit that added it (their `message_mentions` row,
+ * one left join by its primary key). No extra round trip per page,
  * and no query per message.
  *
  * So are the threads: for a parent with replies, and for a reply's parent,
@@ -601,14 +611,15 @@ export const selectMessages = (
           with ordinality as named(user_id, position)
         join ${users} as mentioned on mentioned.id = named.user_id
       ) end`,
-      mentionsReader: sql<boolean>`exists (
-        select 1 from ${messageMentions}
-        where ${messageMentions.messageId} = ${page.id}
-          and ${messageMentions.userId} = ${access.userId}
-      )`,
+      mentionsReader: sql<boolean>`${readerMentions.messageId} is not null`,
+      mentionChange: readerMentions.change,
     })
     .from(page)
     .leftJoin(users, eq(users.id, page.authorUserId))
+    .leftJoin(
+      readerMentions,
+      and(eq(readerMentions.messageId, page.id), eq(readerMentions.userId, access.userId)),
+    )
     .leftJoin(
       parents,
       and(eq(parents.id, page.parentMessageId), eq(parents.channelId, page.channelId)),

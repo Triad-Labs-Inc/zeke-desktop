@@ -48,6 +48,17 @@ const rowsOf = (messageId: string) =>
     return rows.map((row) => row.userId).toSorted();
   });
 
+/** Each `message_mentions` row of `messageId` with the change that added it, by person. */
+const changesOf = (messageId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ userId: messageMentions.userId, change: messageMentions.change })
+      .from(messageMentions)
+      .where(eq(messageMentions.messageId, messageId));
+    return new Map(rows.map((row) => [row.userId, row.change]));
+  });
+
 /** A workspace with an owner, an admin, two members and a guest, and helpers. */
 const makeTeam = Effect.gen(function* () {
   const owner = yield* insertUser("Owner");
@@ -450,6 +461,67 @@ describe("the mentions of an edited message", () => {
           );
           assert.isNull(pairEdited.mentionRows);
           assert.isNull(pairEdited.message.mentions);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "stamps each row an edit adds with its change, and keeps the change of a row kept",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const readAs = (userId: string, messageId: string) =>
+            Effect.gen(function* () {
+              const page = yield* listMessagesAfter(yield* team.accessOf(userId, team.generalId), {
+                after: 0,
+                limit: 50,
+              });
+              return page.messages.find((message) => message.id === messageId);
+            });
+          // Ada named at the send: her row has no change.
+          const sent = yield* team.send(team.owner, team.generalId, personToken(team.ada));
+          assert.isNull((yield* changesOf(sent.message.id)).get(team.ada));
+          assert.isNull((yield* readAs(team.ada, sent.message.id))?.mentionChange);
+          // @channel added: Ada keeps her row and its null; the others get the edit's change.
+          const channel = yield* team.edit(
+            team.owner,
+            team.generalId,
+            sent.message.id,
+            `${personToken(team.ada)} ${channelToken}`,
+          );
+          const change = channel.message.change;
+          assert.isNotNull(change);
+          const rows = yield* changesOf(sent.message.id);
+          assert.isNull(rows.get(team.ada));
+          assert.strictEqual(rows.get(team.linus), change);
+          assert.strictEqual(rows.get(team.admin), change);
+          const adaRead = yield* readAs(team.ada, sent.message.id);
+          assert.isTrue(adaRead?.mentionsReader);
+          assert.isNull(adaRead?.mentionChange);
+          const linusRead = yield* readAs(team.linus, sent.message.id);
+          assert.isTrue(linusRead?.mentionsReader);
+          assert.strictEqual(linusRead?.mentionChange, change);
+          // Someone not mentioned reads no change.
+          assert.isNull((yield* readAs(team.owner, sent.message.id))?.mentionChange);
+
+          // An earlier @here, then @channel: those online then keep their row and its change.
+          const plain = yield* team.send(team.owner, team.generalId, "plain");
+          const here = yield* team.edit(team.owner, team.generalId, plain.message.id, hereToken, [
+            team.ada,
+          ]);
+          const hereChange = here.message.change;
+          const both = yield* team.edit(
+            team.owner,
+            team.generalId,
+            plain.message.id,
+            `${hereToken} ${channelToken}`,
+          );
+          assert.notStrictEqual(both.message.change, hereChange);
+          const bothRows = yield* changesOf(plain.message.id);
+          assert.strictEqual(bothRows.get(team.ada), hereChange);
+          assert.strictEqual(bothRows.get(team.linus), both.message.change);
         }),
       ),
     timeout,

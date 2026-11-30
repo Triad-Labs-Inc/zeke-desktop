@@ -138,6 +138,7 @@ const readFactsOf = (message: Message) => ({
   authorUserId: message.author?.userId ?? null,
   isHistoryLine: message.event !== null,
   mentionsReader: message.mentionsReader,
+  mentionChange: message.mentionChange ?? null,
 });
 
 const makeNotifications = Effect.gen(function* () {
@@ -403,7 +404,7 @@ const makeNotifications = Effect.gen(function* () {
 
   /**
    * Decides, and shows, the notification of a live notice of `key`: a new
-   * message's, or an edit's that newly mentioned someone (`onlyAsMention`).
+   * message's, or an edit's that newly mentioned someone (`editChange`).
    * `noteAs` is the number a notice the room sent twice repeats, kept in
    * `notedIn`.
    */
@@ -414,7 +415,7 @@ const makeNotifications = Effect.gen(function* () {
       readonly authorUserId: string | null | undefined;
       readonly mentions: LiveChannelMessage["mentions"];
       readonly inMainList: boolean | undefined;
-      readonly onlyAsMention: boolean;
+      readonly editChange: number | undefined;
     },
     notedIn: Ref.Ref<Noted>,
     noteAs: number,
@@ -439,7 +440,7 @@ const makeNotifications = Effect.gen(function* () {
         authorUserId: notice.authorUserId,
         mentions: notice.mentions,
         inMainList: notice.inMainList,
-        onlyAsMention: notice.onlyAsMention,
+        editChange: notice.editChange,
         watched: yield* isWatched(key),
       };
       let read: Message | undefined;
@@ -494,16 +495,17 @@ const makeNotifications = Effect.gen(function* () {
         authorUserId: notice.authorUserId,
         mentions: notice.mentions,
         inMainList: notice.inMainList,
-        onlyAsMention: false,
+        editChange: undefined,
       },
       noted,
       notice.sequence,
     );
 
   /**
-   * An edit newly mentioned someone: only the people of the mention rows
-   * it added are named (the server never names someone twice), and it
-   * notifies only as a mention, read from the message as it is now. A
+   * An edit newly mentioned someone: it notifies only as a mention, read
+   * from the message as it is now, and only when that read says the
+   * reader's row was added by this edit (`notifyDecision`): its `channel`
+   * or `here` also reach people who were told before. A
    * change without `message` and `mentions` has nothing to notify.
    */
   const messagesChanged = (key: ChannelKey, notice: LiveMessagesChanged) =>
@@ -516,7 +518,7 @@ const makeNotifications = Effect.gen(function* () {
             authorUserId: notice.message.authorUserId,
             mentions: notice.mentions,
             inMainList: notice.message.inMainList,
-            onlyAsMention: true,
+            editChange: notice.change,
           },
           notedChanges,
           notice.change,

@@ -264,8 +264,11 @@ export type LiveChangedMessage = typeof LiveChangedMessage.Type;
  * For a change that newly made a message count as a mention for someone
  * (a new `message_mentions` row in `@zeke/db`), `mentions` says for whom,
  * as in {@link LiveChannelMessage}: only the rows the change added, so a
- * person named before and after it is not in it and is not told twice;
- * `message` says which message. Both are missing otherwise.
+ * person named before and after it is not in it; `message` says which
+ * message. Both are missing otherwise. `channel` or `here` here also
+ * reach people who kept a row from before the change, so the app
+ * notifies the reader only when the message it reads has `mentionChange`
+ * equal to `change`: the reader's row was added by this very change.
  * `mentionsRemoved` is `true` when the change took a mention away from
  * someone, so a mention count may have dropped: ask for
  * `channel-sequences` again. A new mention of a message the person has

@@ -198,6 +198,13 @@ export const installMessageRoutes = (
     Math.max(0, ...messagesOf(channelId).map((message) => message.change ?? 0));
 
   /**
+   * The change of the edit that added each person's mention row, by
+   * `readKey` of the message's id and the person, as the server's
+   * `message_mentions.change`: a row a send wrote, or kept since, has none.
+   */
+  const mentionChanges = new Map<string, number>();
+
+  /**
    * Edits `message`'s text as the server does: the channel's next change
    * number, and `editedAt` now; the same text changes nothing. Returns the
    * change number it took (`null` for none).
@@ -207,9 +214,18 @@ export const installMessageRoutes = (
       return null;
     }
     const change = latestChangeOf(message.channelId) + 1;
+    const readersBefore = [ada, grace].filter((person) => mentionsReaderOf(message, person.id));
     message.text = text;
     message.change = change;
     message.editedAt = new Date(Date.UTC(2026, 10, 28, 12, 0, change)).toISOString();
+    for (const person of [ada, grace]) {
+      const key = readKey(message.id, person.id);
+      if (!mentionsReaderOf(message, person.id)) {
+        mentionChanges.delete(key);
+      } else if (!readersBefore.includes(person)) {
+        mentionChanges.set(key, change);
+      }
+    }
     return change;
   };
 
@@ -294,6 +310,8 @@ export const installMessageRoutes = (
     _tag: "Message",
     mentions: mentionsOf(message),
     mentionsReader: readerId === undefined ? false : mentionsReaderOf(message, readerId),
+    mentionChange:
+      readerId === undefined ? null : (mentionChanges.get(readKey(message.id, readerId)) ?? null),
     id: message.id,
     channelId: message.channelId,
     sequence: message.sequence,

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { LiveMentionNotice } from "@zeke/shared";
-import { hereToken, personToken } from "@zeke/shared/mentionTokens";
+import { channelToken, hereToken, personToken } from "@zeke/shared/mentionTokens";
 import { Effect, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
 import type { Accounts } from "../src/main/accounts/Accounts.ts";
@@ -203,8 +203,37 @@ const graceWrites = (
   return message;
 };
 
+/** The room tells Ada's app that Grace's edit of `message` took change `change`. */
+const tellEdited = (
+  setup: AdaWorld,
+  workspaceId: string,
+  message: FakeMessage,
+  change: number,
+  mentions?: LiveMentionNotice,
+) => {
+  for (const socket of setup.room.openSockets(workspaceId)) {
+    socket.notify({
+      _tag: "MessagesChanged",
+      channelId: message.channelId,
+      change,
+      ...(mentions === undefined
+        ? {}
+        : {
+            message: {
+              messageId: message.id,
+              sequence: message.sequence,
+              authorUserId: grace.id,
+              inMainList: true,
+            },
+            mentions,
+          }),
+    });
+  }
+};
+
 const namesAda: LiveMentionNotice = { userIds: [ada.id], channel: false, here: false };
 const saysHere: LiveMentionNotice = { userIds: [], channel: false, here: true };
+const saysChannel: LiveMentionNotice = { userIds: [], channel: true, here: false };
 
 /** The reads of one message the app made in `channel`, for a notification. */
 const messageReads = (world: TestWorld, channel: FakeChannel) =>
@@ -314,27 +343,8 @@ describe("Desktop notifications", () => {
     Effect.gen(function* () {
       const setup = adaWorld();
       const { world, liveWorld, notifier, engine, plans, direct, messageRoutes } = setup;
-      /** The room tells Ada's app that Grace's edit of `message` took change `change`. */
-      const tellEdit = (message: FakeMessage, change: number, mentions?: LiveMentionNotice) => {
-        for (const socket of setup.room.openSockets(engine)) {
-          socket.notify({
-            _tag: "MessagesChanged",
-            channelId: message.channelId,
-            change,
-            ...(mentions === undefined
-              ? {}
-              : {
-                  message: {
-                    messageId: message.id,
-                    sequence: message.sequence,
-                    authorUserId: grace.id,
-                    inMainList: true,
-                  },
-                  mentions,
-                }),
-          });
-        }
-      };
+      const tellEdit = (message: FakeMessage, change: number, mentions?: LiveMentionNotice) =>
+        tellEdited(setup, engine, message, change, mentions);
       const countsAsked = () =>
         world.server.requests.filter((request) =>
           request.path.endsWith(`/api/workspaces/${engine}/channel-sequences`),
@@ -364,6 +374,41 @@ describe("Desktop notifications", () => {
           assert.strictEqual(notifier.shown[1]?.body, "Look @Ada");
           // The mention counts are asked for again, never counted here.
           assert.isAbove(countsAsked(), countsBefore);
+        }),
+      );
+    }),
+  );
+
+  it.effect("show an edit's @channel or @here only to someone this edit newly reached", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { liveWorld, notifier, engine, plans, messageRoutes } = setup;
+      /** Grace edits `message` to `text`, and the room says so with `mentions`. */
+      const graceEdits = (message: FakeMessage, text: string, mentions: LiveMentionNotice) =>
+        tellEdited(setup, engine, message, messageRoutes.edit(message, text) ?? 0, mentions);
+      yield* run(
+        setup.world,
+        liveWorld,
+        Effect.gen(function* () {
+          // Ada named at the send: told then.
+          const named = graceWrites(setup, engine, plans, personToken(ada.id), namesAda);
+          yield* waitUntil("the mention shown", () => notifier.shown.length === 1);
+          // @channel added: Ada kept her row from the send, so she is not told again.
+          graceEdits(named, `${personToken(ada.id)} ${channelToken} again`, saysChannel);
+          yield* settleALot;
+          assert.lengthOf(notifier.shown, 1);
+          // Reached by @here at an earlier edit, then @channel added: not told again.
+          const quiet = graceWrites(setup, engine, plans, "quiet");
+          graceEdits(quiet, `${hereToken} quiet`, saysHere);
+          yield* waitUntil("the @here shown", () => notifier.shown.length === 2);
+          graceEdits(quiet, `${hereToken} ${channelToken} quiet`, saysChannel);
+          yield* settleALot;
+          assert.lengthOf(notifier.shown, 2);
+          // A message that never reached her: @channel added reaches her now.
+          const plain = graceWrites(setup, engine, plans, "plain");
+          graceEdits(plain, `${channelToken} plain`, saysChannel);
+          yield* waitUntil("the @channel shown", () => notifier.shown.length === 3);
+          assert.strictEqual(notifier.shown[2]?.body, "@channel plain");
         }),
       );
     }),

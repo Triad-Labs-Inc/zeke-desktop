@@ -759,9 +759,14 @@ export const isChangedRow = sql`${messages.change} is not null`;
  *
  * `sequence` is the message's, copied so the count needs no join. An edit
  * rewrites `messages.mentions` and adds or deletes only the rows its new
- * text changes (`rewriteMentionRows`), so a row kept is never told twice;
- * deleting the message would delete its rows (the foreign key's cascade).
- * Deleting the user deletes theirs.
+ * text changes (`rewriteMentionRows`); deleting the message would delete
+ * its rows (the foreign key's cascade). Deleting the user deletes theirs.
+ *
+ * `change` is the message's change number (`messages.change`) of the edit
+ * that added the row, null for a row a send wrote. A reader's own row
+ * says it, so an app told of an edit notifies only the people whose row
+ * that very edit added: someone who kept a row from before is not told
+ * again. Nullable, so a Worker from before it still writes rows.
  */
 export const messageMentions = pgTable(
   "message_mentions",
@@ -773,6 +778,7 @@ export const messageMentions = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    change: bigint("change", { mode: "number" }),
   },
   (table) => [
     primaryKey({ columns: [table.messageId, table.userId] }),

@@ -203,9 +203,10 @@ export const editMessage = (
               eq(messages.id, row.id),
             ),
           )
-          .returning({ id: messages.id })
+          .returning({ change: messages.change })
           .pipe(Effect.mapError(toDatabaseError));
-        if (updated.length !== 1) {
+        const change = updated.length === 1 ? updated[0]?.change : undefined;
+        if (change === undefined || change === null) {
           // The row was read under the channel's lock, and nothing deletes messages.
           return yield* Effect.die(new Error("An edited message vanished inside its edit."));
         }
@@ -214,6 +215,7 @@ export const editMessage = (
           messageId: row.id,
           sequence: row.sequence,
           authorUserId: actor.userId,
+          change,
           before,
           after,
           isPlainReply,

@@ -552,6 +552,20 @@ describe("the mentions of an edit", () => {
             },
           );
           assert.strictEqual((yield* sequencesOf(team, team.linus, generalId))?.mentionCount, 1);
+          // A read says which edit added the reader's row: Linus's this one (3), Grace's the first (1).
+          const mentionChangeFor = (session: TestSession) =>
+            Effect.map(
+              Effect.flatMap(
+                read(team, session, messagesBeforePath(team.workspaceId, generalId)),
+                (response) => expectJson(response, 200, MessagePage),
+              ),
+              (page) => page.messages.find((message) => message.id === sent.message.id),
+            );
+          const linusRead = yield* mentionChangeFor(team.linus);
+          assert.isTrue(linusRead?.mentionsReader);
+          assert.strictEqual(linusRead?.mentionChange, 3);
+          assert.strictEqual((yield* mentionChangeFor(team.grace))?.mentionChange, 1);
+          assert.isNull((yield* mentionChangeFor(team.ada))?.mentionChange);
           // @channel without <!here> asks nobody.
           yield* edit(team, team.ada, generalId, sent.message.id, channelToken);
           assert.deepStrictEqual(team.recordedRooms.onlineAsks, [team.workspaceId]);

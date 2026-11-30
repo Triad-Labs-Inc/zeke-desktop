@@ -36,7 +36,8 @@ import { activeMember } from "./workspaces.ts";
  * anything is read ({@link TooManyMentions}).
  *
  * An edit changes only the rows its new text adds or takes away
- * ({@link rewriteMentionRows}), so a mention kept is never told twice.
+ * ({@link rewriteMentionRows}); each row it adds keeps the edit's change
+ * number, so the app tells only the people that edit newly reached.
  *
  * Cost, which the send path depends on: a message with no token adds no
  * statement at all (the parser decides, and the insert carries a null). One
@@ -121,13 +122,15 @@ interface MentionedMessage {
  * Inserts a `message_mentions` row of `message` for each person in the
  * channel now whom `who` picks (all of them for none), but its author, in
  * one insert-select from `channel_members`, and answers who got one. A
- * person who already has a row keeps it and is not in the answer
- * (`on conflict do nothing`).
+ * person who already has a row keeps it, with its `change`, and is not in
+ * the answer (`on conflict do nothing`). `change` is the edit's change
+ * number for the rows an edit adds, `null` for a send's.
  */
 const insertMentionRows = (
   tx: Transaction,
   access: ChannelAccess,
   message: MentionedMessage,
+  change: number | null,
   who: SQL | undefined,
 ) =>
   tx
@@ -140,6 +143,7 @@ const insertMentionRows = (
           messageId: sql`${message.messageId}::uuid`.as("message_id"),
           sequence: sql`${message.sequence}::bigint`.as("sequence"),
           userId: channelMembers.userId,
+          change: sql`${change}::bigint`.as("change"),
         })
         .from(channelMembers)
         .where(
@@ -187,17 +191,21 @@ export const writeMentionRows = (
             tx,
             access,
             input,
+            null,
             inArray(channelMembers.userId, [...mentions.userIds]),
           );
     const broadcasts = !input.isPlainReply;
     const channel =
-      broadcasts && mentions.channel ? yield* insertMentionRows(tx, access, input, undefined) : [];
+      broadcasts && mentions.channel
+        ? yield* insertMentionRows(tx, access, input, null, undefined)
+        : [];
     const here =
       broadcasts && mentions.here && !mentions.channel && input.onlineUserIds.length > 0
         ? yield* insertMentionRows(
             tx,
             access,
             input,
+            null,
             inArray(channelMembers.userId, [...input.onlineUserIds]),
           )
         : [];
@@ -220,7 +228,9 @@ const mentionsNone: StoredMentions = { userIds: [], channel: false, here: false 
  * is what the message mentioned (`messages.mentions` before the edit),
  * `after` what the new text mentions, as {@link resolveMentions} read it.
  *
- * Only what the edit changes is touched, so nobody is told twice:
+ * Only what the edit changes is touched, and every row it adds keeps the
+ * edit's `change`, so an app told of the edit notifies only the people
+ * whose row this edit added (a row kept keeps its own `change`):
  *
  * - A row stays when its person is still claimed: named in the new text,
  *   or reached by a broadcast it keeps. `<!channel>` kept keeps every row.
@@ -251,6 +261,8 @@ export const rewriteMentionRows = (
   tx: Transaction,
   access: ChannelAccess,
   input: MentionedMessage & {
+    /** The edit's change number, which every row it adds keeps. */
+    readonly change: number;
     readonly before: StoredMentions | null;
     readonly after: StoredMentions | null;
     readonly isPlainReply: boolean;
@@ -293,15 +305,24 @@ export const rewriteMentionRows = (
     const people =
       newlyNamed.length === 0
         ? []
-        : yield* insertMentionRows(tx, access, input, inArray(channelMembers.userId, newlyNamed));
+        : yield* insertMentionRows(
+            tx,
+            access,
+            input,
+            input.change,
+            inArray(channelMembers.userId, newlyNamed),
+          );
     const channel =
-      channelAfter && !channelBefore ? yield* insertMentionRows(tx, access, input, undefined) : [];
+      channelAfter && !channelBefore
+        ? yield* insertMentionRows(tx, access, input, input.change, undefined)
+        : [];
     const here =
       hereAfter && !hereBefore && !channelBefore && input.onlineUserIds.length > 0
         ? yield* insertMentionRows(
             tx,
             access,
             input,
+            input.change,
             inArray(channelMembers.userId, [...input.onlineUserIds]),
           )
         : [];

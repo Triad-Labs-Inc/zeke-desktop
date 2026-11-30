@@ -376,6 +376,15 @@ export const Message = Schema.TaggedStruct("Message", {
    */
   mentionsReader: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
   /**
+   * With `mentionsReader`, the change number of the edit that made the
+   * message count as a mention for the reader: `null` when it has since
+   * the send (or does not count). An app told of an edit (the live
+   * `MessagesChanged` in `Live.ts`) notifies the reader only when this is
+   * that edit's `change`, so nobody is told twice. Missing from a server
+   * from before it, which an app reads as `null`.
+   */
+  mentionChange: Schema.optionalKey(Schema.NullOr(ChangeNumber)),
+  /**
    * When its text was last edited, by Postgres' clock: `null` when never.
    * Missing from a server from before edits (a rollback), which reads as
    * never edited. Every server since sends it.

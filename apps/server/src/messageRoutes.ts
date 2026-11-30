@@ -283,6 +283,7 @@ const toMessage = (message: ChannelMessage): Message => ({
         },
   mentions: message.mentions,
   mentionsReader: message.mentionsReader,
+  mentionChange: message.mentionChange,
   editedAt: message.editedAt === null ? null : DateTime.fromDateUnsafe(message.editedAt),
   change: message.change,
 });

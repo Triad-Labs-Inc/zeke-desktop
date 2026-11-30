@@ -154,6 +154,7 @@ describe("the message routes", () => {
               reply: null,
               mentions: null,
               mentionsReader: false,
+              mentionChange: null,
               editedAt: null,
               change: null,
             },

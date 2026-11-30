@@ -161,6 +161,7 @@ describe("sendMessage", () => {
               reply: null,
               mentions: null,
               mentionsReader: false,
+              mentionChange: null,
               editedAt: null,
               change: null,
             },
