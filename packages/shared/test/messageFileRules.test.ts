@@ -162,6 +162,119 @@ describe("file names", () => {
     assert.strictEqual(noExtension, "a".repeat(fileNameMaxLength));
   });
 
+  it("remove a control before collapsing spaces, so none leaves two side by side", () => {
+    assert.strictEqual(cleanFileName("a \u0001 b.txt"), "a b.txt");
+    assert.strictEqual(cleanFileName("a \u0000\u007f\u0085 b"), "a b");
+    assert.strictEqual(fileNameProblem(cleanFileName("a \u0001 b.txt")), undefined);
+  });
+
+  it("are cleaned, whatever the name, into one the server takes or an empty one, and cleaned once", () => {
+    // Every class of character the rules treat apart, a few of each.
+    const pool: ReadonlyArray<string> = [
+      "a",
+      "b",
+      "X",
+      "0",
+      "9",
+      "-",
+      "_",
+      "(",
+      "'",
+      "é",
+      "名",
+      // Dots and path separators.
+      ".",
+      "..",
+      "/",
+      "\\",
+      // Controls: C0, DEL, C1, and the whitespace ones.
+      "\u0000",
+      "\u0001",
+      "\u001f",
+      "\u007f",
+      "\u0080",
+      "\u0085",
+      "\u009f",
+      "\t",
+      "\n",
+      "\r",
+      "\u000b",
+      "\u000c",
+      // Spaces and separators.
+      " ",
+      "\u00a0",
+      "\u1680",
+      "\u2000",
+      "\u200a",
+      "\u2028",
+      "\u2029",
+      "\u202f",
+      "\u205f",
+      "\u3000",
+      // Format characters: direction, zero-width, soft hyphen, BOM.
+      "\u00ad",
+      "\u061c",
+      "\u180e",
+      "\u200b",
+      "\u200c",
+      "\u200d",
+      "\u200e",
+      "\u202e",
+      "\u2060",
+      "\u2066",
+      "\ufeff",
+      "\u{e0001}",
+      // Blank-looking characters, the grapheme joiner and variation selectors.
+      "\u2800",
+      "\u3164",
+      "\u115f",
+      "\u1160",
+      "\uffa0",
+      "\u034f",
+      "\ufe00",
+      "\ufe0e",
+      "\ufe0f",
+      "\u{e0100}",
+      "\u{e01ef}",
+      // Surrogates, lone and paired, and emoji.
+      "\ud800",
+      "\udfff",
+      "\ud83d",
+      "\ude00",
+      "😀",
+      "👍🏽",
+      "❤",
+      "1️⃣",
+      "👨‍👩‍👧",
+      // Long runs.
+      " ".repeat(40),
+      ".".repeat(40),
+      "a".repeat(120),
+      "\u3164".repeat(30),
+      ".exe",
+      ".pdf",
+    ];
+    // A small seeded generator (mulberry32), so a failure repeats.
+    let seed = 0x5eed;
+    const random = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = seed;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    for (let round = 0; round < 5000; round += 1) {
+      const parts = Math.floor(random() * 40);
+      let name = "";
+      for (let part = 0; part < parts; part += 1) {
+        name += pool[Math.floor(random() * pool.length)];
+      }
+      const cleaned = cleanFileName(name);
+      assert.include([undefined, "empty"], fileNameProblem(cleaned), JSON.stringify(name));
+      assert.strictEqual(cleanFileName(cleaned), cleaned, JSON.stringify(name));
+    }
+  });
+
   it.effect("are checked when an upload starts, with the size and an image's sides", () =>
     Effect.gen(function* () {
       const decode = Schema.decodeUnknownEffect(StartFileUploadRequest);

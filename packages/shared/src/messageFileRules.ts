@@ -185,11 +185,13 @@ export type FileNameProblem = "empty" | "too-long" | "not-allowed" | "spacing";
  * 2. only the base name is kept: everything up to the last `/` or `\`
  *    goes (`../../x` is `x`, `C:\a\b.txt` is `b.txt`);
  * 3. format characters (direction controls, zero-width ones) go;
- * 4. every run of whitespace (tabs, line breaks, no-break and wide spaces
- *    included) becomes one space, and the ends are trimmed, so no run of
- *    spaces can push `.exe` out of sight;
- * 5. what controls remain go;
- * 6. a name longer than {@link fileNameMaxLength} is cut in its stem,
+ * 4. every whitespace character (tabs, line breaks, no-break and wide
+ *    spaces included) becomes a space;
+ * 5. what controls remain go, before spaces are collapsed, so a control
+ *    between two spaces cannot leave the two side by side;
+ * 6. every run of spaces becomes one, and the ends are trimmed, so no run
+ *    of spaces can push `.exe` out of sight;
+ * 7. a name longer than {@link fileNameMaxLength} is cut in its stem,
  *    keeping its extension (up to 16 characters), never inside a character.
  *
  * The result can still be refused as `empty` (nothing left, or only
@@ -202,8 +204,9 @@ export const cleanFileName = (name: string): string => {
   const base = name.toWellFormed().split(/[/\\]/).at(-1) ?? "";
   const cleaned = base
     .replace(formatCharacters, "")
-    .replace(/\s+/gu, " ")
+    .replace(/\s/gu, " ")
     .replace(forbiddenNameCharacters, "")
+    .replace(/ {2,}/g, " ")
     .trim();
   if (cleaned.length <= fileNameMaxLength) {
     return cleaned;
