@@ -209,7 +209,11 @@ export const writeMentionRows = (
             inArray(channelMembers.userId, [...input.onlineUserIds]),
           )
         : [];
-    return { userIds: people, channel: channel.length > 0, here: here.length > 0 };
+    return {
+      userIds: inOrderOf(mentions.userIds, people),
+      channel: channel.length > 0,
+      here: here.length > 0,
+    };
   });
 
 /** What {@link rewriteMentionRows} did to a message's rows. */
@@ -219,6 +223,20 @@ export interface MentionRowsRewritten {
   /** Whether the edit took any row away, so someone's mention count dropped. */
   readonly removed: boolean;
 }
+
+/**
+ * The people of `written` in the order `named` has them: an insert
+ * returns its rows in no fixed order, and what a write tells must equal
+ * what a retry reads back (`mentionRowsOfChange`), which follows the
+ * text's order.
+ */
+const inOrderOf = (
+  named: ReadonlyArray<string>,
+  written: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  const rows = new Set(written);
+  return named.filter((userId) => rows.has(userId));
+};
 
 const mentionsNone: StoredMentions = { userIds: [], channel: false, here: false };
 
@@ -327,7 +345,11 @@ export const rewriteMentionRows = (
           )
         : [];
     return {
-      added: { userIds: people, channel: channel.length > 0, here: here.length > 0 },
+      added: {
+        userIds: inOrderOf(newlyNamed, people),
+        channel: channel.length > 0,
+        here: here.length > 0,
+      },
       removed,
     };
   });
