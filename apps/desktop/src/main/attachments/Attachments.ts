@@ -1,0 +1,1040 @@
+import {
+  type AttachmentsSendOutcome,
+  type AttachmentsView,
+  detectFileKind,
+  type DraftPlace,
+  filePreviewMaxSize,
+  isPreviewKind,
+  piecesOf,
+} from "@zeke/shared";
+import { Context, Deferred, Effect, FiberMap, Layer, Ref, Result, Schema, Semaphore } from "effect";
+import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
+import { describeFailure } from "../accounts/accountSessions.ts";
+import { isSameChannel } from "../channelKey.ts";
+import { Channels } from "../channels/Channels.ts";
+import { Messages, type PreparedSend } from "../messages/Messages.ts";
+import { sendRetryPause } from "../messages/sendQueue.ts";
+import { type FileCallFailure, ServerApi } from "../ServerApi.ts";
+import { Workspaces } from "../workspaces/Workspaces.ts";
+import {
+  type Attachment,
+  attachmentIn,
+  attachmentsViewOf,
+  type AttachmentsState,
+  canSendDraft,
+  classifyUploadFailure,
+  draftKeyOf,
+  draftOf,
+  failedWith,
+  type LeftOut,
+  type NewAttachment,
+  noAttachments,
+  previewSourceMaxSize,
+  previewWaitMillis,
+  progressPushInterval,
+  sendableIds,
+  sendReadiness,
+  startedOver,
+  tooManyUploadsPause,
+  uploadsAtOnce,
+  type WaitReason,
+  waitingFor,
+  withAdded,
+  withAttachment,
+  withDraft,
+  withoutAttachment,
+  withoutDrafts,
+  withSendEnded,
+} from "./attachmentLists.ts";
+import {
+  checkPasted,
+  checkPath,
+  type CheckedPath,
+  readPiece,
+  readWhole,
+  SourceUnreadable,
+} from "./attachmentSources.ts";
+
+/**
+ * The files attached in the message boxes: each draft's attachments, their
+ * uploads, and sending them with a message (`attachmentLists.ts` holds the
+ * rules and their reasons). Everything is in memory: a quit forgets it, and
+ * the server removes uploads never sent a day after they started.
+ *
+ * Every request is made here, with the account's `signed-in` token: the
+ * window never holds one, and names attachments only by the ids made here.
+ * It follows `Accounts`, `Workspaces` and `Channels` to drop the drafts of
+ * an account signed out or a channel or workspace gone, and hears from
+ * `Messages` when the server answered an account's call (`followReachable`)
+ * to start the uploads that waited for the connection. A send with files
+ * goes into `Messages`' send queue (`prepareSend`, `queuePrepared`) once
+ * its files are ready. None of those depend on it.
+ *
+ * Nothing here logs a file's name, a path, an id or bytes: every log line
+ * is a fixed sentence, with at most a failure's name.
+ */
+
+/** Hears about every change, to pass it on to the window. */
+export class AttachmentsListener extends Context.Service<
+  AttachmentsListener,
+  { changed(view: AttachmentsView): Effect.Effect<void> }
+>()("@zeke/desktop/AttachmentsListener") {}
+
+/** The system's file chooser: the paths the person chose, none when they cancelled. */
+export class FileChooser extends Context.Service<
+  FileChooser,
+  { readonly choose: Effect.Effect<ReadonlyArray<string>> }
+>()("@zeke/desktop/FileChooser") {}
+
+/**
+ * A file the window hands over: a path the preload read from a dropped or
+ * pasted `File`, or bytes pasted with no file behind them (`bytes` only
+ * when `size` is within `maxFileSize`).
+ */
+export type HandedFile =
+  | { readonly kind: "path"; readonly path: string }
+  | {
+      readonly kind: "bytes";
+      readonly name: string;
+      readonly size: number;
+      readonly bytes: Uint8Array | null;
+    };
+
+/** The answer to a send with files: what became of it, and the message's id when it was taken. */
+export interface AttachmentsSendResult {
+  readonly outcome: AttachmentsSendOutcome;
+  readonly clientMessageId: string | null;
+}
+
+const sendResult = (
+  outcome: AttachmentsSendOutcome,
+  clientMessageId: string | null,
+): AttachmentsSendResult => ({ outcome, clientMessageId });
+
+/** A failure of one upload's calls, or of reading its file. */
+type UploadFailure = FileCallFailure | SourceUnreadable;
+
+/** An upload whose attachment was removed meanwhile, which stops quietly. */
+class AttachmentGone extends Schema.TaggedError<
+  AttachmentGone,
+  { readonly brand: unique symbol }
+>()("AttachmentGone", {}) {}
+
+const makeAttachments = Effect.gen(function* () {
+  const accounts = yield* Accounts;
+  const channels = yield* Channels;
+  const workspaces = yield* Workspaces;
+  const messages = yield* Messages;
+  const server = yield* ServerApi;
+  const listener = yield* AttachmentsListener;
+  const chooser = yield* FileChooser;
+  const scope = yield* Effect.scope;
+
+  const state = yield* Ref.make<AttachmentsState<PreparedSend>>(noAttachments);
+  // Each attachment's upload, by its id, while one runs or waits its turn.
+  const jobs = yield* FiberMap.make<string>();
+  // At most `uploadsAtOnce` uploads send at once over the whole app.
+  const slots = yield* Semaphore.make(uploadsAtOnce);
+  // Around every send's start and end, and every removal, so a file is
+  // never removed while the message carrying it is being queued.
+  const sendLock = yield* Semaphore.make(1);
+  // One timer per account that starts the uploads waiting for the
+  // connection, after a pause that grows (`sendRetryPause`); and one per
+  // account after `TooManyUploads`.
+  const retryTimers = yield* FiberMap.make<string>();
+  const failedTries = new Map<string, number>();
+  // The window's preview of each image whose upload waits for it.
+  const previewAnswers = new Map<string, Deferred.Deferred<void>>();
+  // Tokens the server answered 401 for: not used again by itself until
+  // `Accounts` confirms them again, once (`resumed`); refused again after
+  // that, only the person's Try again uses them.
+  const refusedTokens = new Set<string>();
+  const beingChecked = new Set<string>();
+  const resumedTokens = new Set<string>();
+  // Whether a push of the progress is due on the timer (`publishSoon`).
+  let progressPushDue = false;
+
+  const view = Effect.map(Ref.get(state), attachmentsViewOf);
+
+  const publish = Effect.gen(function* () {
+    yield* listener.changed(yield* view);
+  });
+
+  /** Pushes the view within `progressPushInterval`, once for a burst of progress. */
+  const publishSoon = Effect.gen(function* () {
+    if (progressPushDue) {
+      return;
+    }
+    progressPushDue = true;
+    yield* Effect.forkIn(
+      Effect.sleep(progressPushInterval).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            progressPushDue = false;
+          }),
+        ),
+        Effect.andThen(publish),
+      ),
+      scope,
+    );
+  });
+
+  const update = (
+    change: (current: AttachmentsState<PreparedSend>) => AttachmentsState<PreparedSend>,
+  ) => Effect.andThen(Ref.update(state, change), publish);
+
+  /** The session to upload with for `accountId`: `signed-in`, and not refused unless the person asked. */
+  const sessionFor = (accountId: string, byPerson: boolean) =>
+    Effect.gen(function* () {
+      const session = (yield* accounts.signedInSessions).find(
+        (candidate) => candidate.accountId === accountId,
+      );
+      if (session === undefined || (!byPerson && refusedTokens.has(session.token))) {
+        return undefined;
+      }
+      return session;
+    });
+
+  /** Whether `place`'s channel is the one on screen, where the window may act. */
+  const isOnScreen = (place: DraftPlace) =>
+    Effect.map(
+      channels.onScreen,
+      (onScreen) => onScreen !== undefined && isSameChannel(onScreen, place),
+    );
+
+  /** Starts the upload of attachment `id` of the draft `key`, unless one runs for it already. */
+  const startUpload = (key: string, id: string, byPerson: boolean): Effect.Effect<void> =>
+    FiberMap.run(jobs, id, runUpload(key, id, byPerson), { onlyIfMissing: true }).pipe(
+      Effect.asVoid,
+    );
+
+  /** Starts every upload of `accountId` waiting for one of `reasons`. */
+  const startWaiting = (
+    accountId: string,
+    reasons: ReadonlyArray<WaitReason>,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      for (const [key, draft] of (yield* Ref.get(state)).drafts) {
+        if (draft.place.accountId !== accountId) {
+          continue;
+        }
+        for (const attachment of draft.attachments) {
+          if (
+            attachment.status === "waiting" &&
+            attachment.waitingFor !== null &&
+            reasons.includes(attachment.waitingFor)
+          ) {
+            yield* startUpload(key, attachment.id, false);
+          }
+        }
+      }
+    });
+
+  /**
+   * The server answered a call of `accountId`: it is reachable, so it is
+   * no longer offline for uploads, and the ones that waited for the
+   * connection go now.
+   */
+  const serverAnswered = (accountId: string): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const wasOffline = yield* Ref.modify(state, (current) => {
+        if (!current.offline.has(accountId)) {
+          return [false, current] as const;
+        }
+        const offline = new Set(current.offline);
+        offline.delete(accountId);
+        return [true, { ...current, offline }] as const;
+      });
+      if (!wasOffline) {
+        return;
+      }
+      failedTries.delete(accountId);
+      yield* FiberMap.remove(retryTimers, accountId);
+      yield* publish;
+      yield* startWaiting(accountId, ["offline"]);
+    });
+
+  /**
+   * An upload of `accountId` could not reach the server: the account is
+   * offline for uploads, and one timer starts the waiting ones again after
+   * a pause that grows with each failed try in a row. A timer already set
+   * is left as it is.
+   */
+  const scheduleRetry = (accountId: string) =>
+    Effect.gen(function* () {
+      yield* update((current) =>
+        current.offline.has(accountId)
+          ? current
+          : { ...current, offline: new Set(current.offline).add(accountId) },
+      );
+      if (yield* FiberMap.has(retryTimers, accountId)) {
+        return;
+      }
+      const failures = (failedTries.get(accountId) ?? 0) + 1;
+      failedTries.set(accountId, failures);
+      yield* FiberMap.run(
+        retryTimers,
+        accountId,
+        Effect.sleep(sendRetryPause(failures)).pipe(
+          Effect.andThen(Effect.forkIn(startWaiting(accountId, ["offline"]), scope)),
+        ),
+        { onlyIfMissing: true },
+      );
+    });
+
+  /** After `TooManyUploads`: the waiting ones start again after a pause. */
+  const scheduleAfterTooMany = (accountId: string) =>
+    FiberMap.run(
+      retryTimers,
+      `too-many ${accountId}`,
+      Effect.sleep(tooManyUploadsPause).pipe(
+        Effect.andThen(Effect.forkIn(startWaiting(accountId, ["too-many"]), scope)),
+      ),
+      { onlyIfMissing: true },
+    ).pipe(Effect.asVoid);
+
+  /**
+   * Takes away the drafts `drop` picks, their uploads stopped. What the
+   * server holds of them is left to its sweep: the channel or workspace is
+   * gone, or the account's token with its sign-in.
+   */
+  const dropDrafts = (drop: (place: DraftPlace) => boolean) =>
+    Effect.gen(function* () {
+      const dropped = yield* Ref.modify(state, (current) => {
+        const result = withoutDrafts(current, drop);
+        return [result.dropped, result.state] as const;
+      });
+      if (dropped.length === 0) {
+        return;
+      }
+      for (const { draft } of dropped) {
+        for (const attachment of draft.attachments) {
+          previewAnswers.delete(attachment.id);
+          yield* FiberMap.remove(jobs, attachment.id);
+        }
+      }
+      yield* publish;
+    });
+
+  /** Removes the upload `fileId` from the server, in the background, if the account can still ask. */
+  const removeFromServer = (place: DraftPlace, fileId: string) =>
+    Effect.forkIn(
+      Effect.gen(function* () {
+        const session = yield* sessionFor(place.accountId, true);
+        if (session === undefined) {
+          return;
+        }
+        yield* server
+          .removeFileUpload(session.token, place.workspaceId, place.channelId, fileId)
+          .pipe(Effect.ignore);
+      }),
+      scope,
+    ).pipe(Effect.asVoid);
+
+  /** The attachment `id` of the draft `key` now, or `AttachmentGone`. */
+  const current = (key: string, id: string) =>
+    Effect.flatMap(Ref.get(state), (now) => {
+      const found = attachmentIn(now, key, id);
+      return found === undefined ? Effect.fail(new AttachmentGone()) : Effect.succeed(found);
+    });
+
+  const changeAttachment = (
+    key: string,
+    id: string,
+    change: (attachment: Attachment) => Attachment,
+  ) => Ref.update(state, (now) => withAttachment(now, key, id, change));
+
+  /** Stores the window's preview while the server takes one: after piece 1, before complete. Never fails. */
+  const sendPreviewIfDue = (key: string, id: string, place: DraftPlace, session: SignedInSession) =>
+    Effect.gen(function* () {
+      const attachment = yield* current(key, id);
+      if (
+        attachment.preview === null ||
+        attachment.previewStored ||
+        attachment.fileId === null ||
+        attachment.piecesStored < 1 ||
+        attachment.serverKind === null
+      ) {
+        return;
+      }
+      const stored = yield* server
+        .putFilePreview(
+          session.token,
+          place.workspaceId,
+          place.channelId,
+          attachment.fileId,
+          attachment.preview,
+        )
+        .pipe(Effect.result);
+      // A preview is a nicety: one the server did not take is dropped, and
+      // the upload goes on (a 401 or a channel gone shows in its next call).
+      yield* changeAttachment(key, id, (now) => ({
+        ...now,
+        preview: null,
+        previewStored: Result.isSuccess(stored),
+      }));
+    }).pipe(Effect.catch(() => Effect.void));
+
+  /**
+   * One try of the upload of `id`, from the first piece the server does
+   * not hold (starting the upload when the server holds none), then the
+   * preview and the completion.
+   */
+  const attemptOnce = (key: string, id: string, place: DraftPlace, session: SignedInSession) =>
+    Effect.gen(function* () {
+      const { token } = session;
+      const { workspaceId, channelId } = place;
+      let attachment = yield* current(key, id);
+      const source = attachment.source;
+      if (source === null) {
+        return;
+      }
+      if (attachment.fileId === null) {
+        const { name, size, width, height } = attachment;
+        // Started and recorded in one step: a removal waits for it, so it
+        // always knows the upload to remove.
+        yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const started = yield* server.startFileUpload(token, workspaceId, channelId, {
+              name,
+              size,
+              ...(width !== null && height !== null ? { width, height } : {}),
+            });
+            // The pieces are cut as the server says (`pieceSize`).
+            yield* changeAttachment(key, id, (now) => ({
+              ...now,
+              fileId: started.fileId,
+              piecesStored: 0,
+              pieceSize: started.pieceSize,
+              serverKind: null,
+              previewStored: false,
+            }));
+          }),
+        );
+        attachment = yield* current(key, id);
+      }
+      const fileId = attachment.fileId;
+      if (fileId === null) {
+        return;
+      }
+      for (
+        let piece = attachment.piecesStored + 1;
+        piece <= piecesOf(attachment.size, attachment.pieceSize);
+        piece += 1
+      ) {
+        const bytes = yield* readPiece(source, attachment.size, piece, attachment.pieceSize);
+        const stored = yield* server.putFilePiece(
+          token,
+          workspaceId,
+          channelId,
+          fileId,
+          piece,
+          bytes,
+        );
+        yield* changeAttachment(key, id, (now) => ({
+          ...now,
+          piecesStored: piece,
+          serverKind: piece === 1 ? stored.kind : now.serverKind,
+        }));
+        yield* publishSoon;
+        if (piece === 1) {
+          yield* sendPreviewIfDue(key, id, place, session);
+        }
+      }
+      yield* sendPreviewIfDue(key, id, place, session);
+      const completed = yield* server.completeFileUpload(token, workspaceId, channelId, fileId);
+      yield* update((now) =>
+        withAttachment(now, key, id, (held) => ({
+          ...held,
+          status: "ready",
+          waitingFor: null,
+          problem: null,
+          file: completed.file,
+          preview: null,
+          previewWanted: false,
+        })),
+      );
+    });
+
+  /**
+   * The upload of `id`, with one start from nothing when the server no
+   * longer holds what it had (`start-over`): an upload removed or swept,
+   * or completed by an answer that was lost.
+   */
+  const attempt = (key: string, id: string, place: DraftPlace, session: SignedInSession) =>
+    Effect.gen(function* () {
+      const first = yield* attemptOnce(key, id, place, session).pipe(Effect.result);
+      if (Result.isSuccess(first)) {
+        return first.success;
+      }
+      const failure = first.failure;
+      const startsOver =
+        !(failure instanceof AttachmentGone) &&
+        !(failure instanceof SourceUnreadable) &&
+        classifyUploadFailure(failure).kind === "start-over";
+      if (!startsOver) {
+        return yield* Effect.fail(failure);
+      }
+      const before = yield* current(key, id);
+      if (before.fileId !== null) {
+        yield* removeFromServer(place, before.fileId);
+      }
+      yield* changeAttachment(key, id, startedOver);
+      return yield* attemptOnce(key, id, place, session);
+    });
+
+  /** What a failed upload of `id` does next (`classifyUploadFailure`). */
+  const uploadFailed = (
+    key: string,
+    id: string,
+    place: DraftPlace,
+    session: SignedInSession,
+    failure: UploadFailure,
+  ) =>
+    Effect.gen(function* () {
+      if (failure instanceof SourceUnreadable) {
+        yield* Effect.logWarning("A file changed or could not be read while it uploaded.");
+        yield* update((now) =>
+          withAttachment(now, key, id, (held) => ({
+            ...failedWith(held, "upload-failed"),
+            sourceStale: true,
+          })),
+        );
+        return;
+      }
+      yield* Effect.logWarning(`Uploading a file failed: ${describeFailure(failure)}`);
+      const outcome = classifyUploadFailure(failure);
+      switch (outcome.kind) {
+        case "wait":
+          yield* update((now) =>
+            withAttachment(now, key, id, (held) => waitingFor(held, outcome.reason)),
+          );
+          if (outcome.reason === "offline") {
+            yield* scheduleRetry(place.accountId);
+          } else if (outcome.reason === "too-many") {
+            yield* serverAnswered(place.accountId);
+            yield* scheduleAfterTooMany(place.accountId);
+          } else {
+            // `Accounts` decides what the 401 means; the upload waits for it.
+            const doubted = resumedTokens.has(session.token);
+            refusedTokens.add(session.token);
+            if (!doubted) {
+              yield* Effect.forkIn(accounts.checkAccounts, scope);
+            }
+          }
+          return;
+        case "gone":
+          // In the background: dropping the drafts stops this very upload.
+          yield* Effect.forkIn(
+            Effect.gen(function* () {
+              yield* dropDrafts(
+                (other) =>
+                  other.accountId === place.accountId &&
+                  other.workspaceId === place.workspaceId &&
+                  (outcome.what === "workspace" || other.channelId === place.channelId),
+              );
+              yield* outcome.what === "channel"
+                ? channels.channelGone(session, place.workspaceId, place.channelId)
+                : channels.workspaceGone(session, place.workspaceId);
+            }),
+            scope,
+          );
+          return;
+        case "start-over":
+        case "failed":
+          yield* serverAnswered(place.accountId);
+          yield* update((now) =>
+            withAttachment(now, key, id, (held) =>
+              failedWith(held, outcome.kind === "failed" ? outcome.problem : "upload-failed"),
+            ),
+          );
+      }
+    });
+
+  /** The upload's steps, in one of the slots. */
+  const uploadSteps = (key: string, id: string, byPerson: boolean): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const now = yield* Ref.get(state);
+      const draft = now.drafts.get(key);
+      const attachment = attachmentIn(now, key, id);
+      if (
+        draft === undefined ||
+        attachment === undefined ||
+        attachment.source === null ||
+        (attachment.status !== "waiting" && attachment.status !== "uploading")
+      ) {
+        return;
+      }
+      const { place } = draft;
+      const session = yield* sessionFor(place.accountId, byPerson);
+      if (session === undefined) {
+        // Not `signed-in` now: it goes once `Accounts` confirms the account.
+        yield* update((held) => withAttachment(held, key, id, (one) => waitingFor(one, "sign-in")));
+        return;
+      }
+      yield* update((held) =>
+        withAttachment(held, key, id, (one) => ({
+          ...one,
+          status: "uploading",
+          waitingFor: null,
+          problem: null,
+        })),
+      );
+      const result = yield* attempt(key, id, place, session).pipe(Effect.result);
+      if (Result.isSuccess(result)) {
+        if (refusedTokens.delete(session.token)) {
+          beingChecked.delete(session.token);
+          resumedTokens.delete(session.token);
+        }
+        yield* serverAnswered(place.accountId);
+        return;
+      }
+      if (result.failure instanceof AttachmentGone) {
+        return;
+      }
+      yield* uploadFailed(key, id, place, session, result.failure);
+    });
+
+  /**
+   * The upload of attachment `id`: for an image, the window's preview first
+   * (at most `previewWaitMillis`), then the steps in a slot, then whatever
+   * send waits for it.
+   */
+  const runUpload = (key: string, id: string, byPerson: boolean): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const answer = previewAnswers.get(id);
+      if (answer !== undefined) {
+        yield* Deferred.await(answer).pipe(Effect.timeoutOption(previewWaitMillis));
+        previewAnswers.delete(id);
+        const waited = attachmentIn(yield* Ref.get(state), key, id);
+        if (waited?.previewWanted === true) {
+          // The window did not answer in time: the upload goes without.
+          yield* update((now) =>
+            withAttachment(now, key, id, (held) => ({ ...held, previewWanted: false })),
+          );
+        }
+      }
+      yield* uploadSteps(key, id, byPerson).pipe(Semaphore.withPermit(slots));
+      yield* settleSend(key);
+    });
+
+  /** A notice for a send that found the queue at a cap once its files were ready. */
+  const queueFullNotice =
+    "Too many messages are waiting to be sent here, so this one was not. Send it again once some have gone.";
+
+  /**
+   * Ends the send waiting in the draft `key` when its files allow: queued
+   * once every one is ready, or ended unsent when one failed or is gone.
+   */
+  const settleSend = (key: string) =>
+    Effect.gen(function* () {
+      const draft = (yield* Ref.get(state)).drafts.get(key);
+      if (draft === undefined || draft.sending === null) {
+        return;
+      }
+      const readiness = sendReadiness(draft);
+      if (readiness.kind === "none" || readiness.kind === "waiting") {
+        return;
+      }
+      if (readiness.kind === "ended") {
+        yield* update((now) => {
+          const held = now.drafts.get(key);
+          return held === undefined ? now : withDraft(now, key, withSendEnded(held, false));
+        });
+        return;
+      }
+      const { sending } = draft;
+      const outcome = yield* messages.queuePrepared(
+        sending.prepared,
+        sending.clientMessageId,
+        sending.text,
+        readiness.files,
+      );
+      yield* update((now) => {
+        const held = now.drafts.get(key);
+        if (held === undefined || held.sending?.clientMessageId !== sending.clientMessageId) {
+          return now;
+        }
+        const ended = withSendEnded(held, outcome === "queued");
+        return withDraft(
+          now,
+          key,
+          outcome === "queued" ? ended : { ...ended, notice: queueFullNotice },
+        );
+      });
+    }).pipe(Semaphore.withPermit(sendLock));
+
+  /** Adds `checked` files to the draft of `place`, and starts their uploads. */
+  const addChecked = (place: DraftPlace, checked: ReadonlyArray<CheckedPath>) =>
+    Effect.gen(function* () {
+      const added: Array<NewAttachment> = [];
+      const leftOut = { folders: 0, empty: 0, unreadable: 0, badNames: 0 } satisfies LeftOut;
+      for (const file of checked) {
+        switch (file.kind) {
+          case "file":
+            added.push({
+              id: crypto.randomUUID(),
+              name: file.name,
+              size: file.size,
+              kind: file.fileKind,
+              source: file.source,
+            });
+            break;
+          case "folder":
+            leftOut.folders += 1;
+            break;
+          case "empty":
+            leftOut.empty += 1;
+            break;
+          case "unreadable":
+            leftOut.unreadable += 1;
+            break;
+          case "bad-name":
+            leftOut.badNames += 1;
+        }
+      }
+      const key = draftKeyOf(place);
+      const toUpload = yield* Ref.modify(state, (now) => {
+        const result = withAdded(now, place, added, leftOut);
+        return [result.toUpload, result.state] as const;
+      });
+      for (const id of toUpload) {
+        if (attachmentIn(yield* Ref.get(state), key, id)?.previewWanted === true) {
+          previewAnswers.set(id, yield* Deferred.make<void>());
+        }
+      }
+      yield* publish;
+      for (const id of toUpload) {
+        yield* startUpload(key, id, false);
+      }
+    });
+
+  /** Adds the files the window handed over to the draft of `place`, in order. */
+  const addFiles = (place: DraftPlace, files: ReadonlyArray<HandedFile>) =>
+    Effect.gen(function* () {
+      if (!(yield* isOnScreen(place))) {
+        yield* Effect.logWarning(
+          "The window added files to a box whose channel is not on screen; nothing was done.",
+        );
+        return;
+      }
+      const checked: Array<CheckedPath> = [];
+      for (const file of files) {
+        checked.push(
+          file.kind === "path"
+            ? yield* checkPath(file.path)
+            : checkPasted(file.name, file.size, file.bytes),
+        );
+      }
+      yield* addChecked(place, checked);
+    });
+
+  /**
+   * Follows the accounts: the drafts of an account no longer listed, or
+   * signed out, go; a token refused with a 401 that `Accounts` confirmed
+   * again goes on by itself, once; uploads waiting for a sign-in go.
+   */
+  const accountsChanged = Effect.gen(function* () {
+    const { accounts: listed } = yield* accounts.view;
+    const shown = new Set(
+      listed.filter((account) => account.status !== "signed-out").map((account) => account.id),
+    );
+    yield* dropDrafts((place) => !shown.has(place.accountId));
+    const sessions = yield* accounts.signedInSessions;
+    const signedIn = new Set(sessions.map((session) => session.token));
+    for (const token of refusedTokens) {
+      if (!signedIn.has(token)) {
+        beingChecked.add(token);
+      } else if (beingChecked.has(token) && !resumedTokens.has(token)) {
+        refusedTokens.delete(token);
+        beingChecked.delete(token);
+        resumedTokens.add(token);
+      }
+    }
+    for (const session of sessions) {
+      if (!refusedTokens.has(session.token)) {
+        yield* startWaiting(session.accountId, ["sign-in"]);
+      }
+    }
+  });
+
+  /**
+   * Follows the lists: the drafts of a channel the list on screen no longer
+   * holds (and that is not the channel viewed), or of a workspace an
+   * account's loaded list no longer holds, go.
+   */
+  const listsChanged = Effect.gen(function* () {
+    const list = yield* channels.listOnScreen;
+    const onScreen = yield* channels.onScreen;
+    const workspaceLists = (yield* workspaces.view).accounts;
+    yield* dropDrafts((place) => {
+      const channelGone =
+        list !== undefined &&
+        list.accountId === place.accountId &&
+        list.workspaceId === place.workspaceId &&
+        !list.channelIds.includes(place.channelId) &&
+        !(onScreen !== undefined && isSameChannel(onScreen, place));
+      const ofAccount = workspaceLists.find((account) => account.accountId === place.accountId);
+      const workspaceGone =
+        ofAccount !== undefined &&
+        ofAccount.status === "loaded" &&
+        !ofAccount.workspaces.some((workspace) => workspace.id === place.workspaceId);
+      return channelGone || workspaceGone;
+    });
+  });
+
+  yield* accounts.follow(Effect.forkIn(accountsChanged, scope).pipe(Effect.asVoid));
+  yield* workspaces.follow(Effect.forkIn(listsChanged, scope).pipe(Effect.asVoid));
+  yield* channels.follow(Effect.forkIn(listsChanged, scope).pipe(Effect.asVoid));
+  yield* messages.followReachable(serverAnswered);
+
+  const send = (
+    place: DraftPlace,
+    text: string,
+    attachmentIds: ReadonlyArray<string>,
+    alsoInChannel: boolean,
+  ): Effect.Effect<AttachmentsSendResult> =>
+    Effect.gen(function* () {
+      const key = draftKeyOf(place);
+      const draft = draftOf(yield* Ref.get(state), place);
+      if (draft.sending !== null) {
+        return sendResult("busy", null);
+      }
+      const chosen = sendableIds(draft, attachmentIds);
+      if (chosen.length === 0 && text.trim().length === 0) {
+        return sendResult("nothing-to-send", null);
+      }
+      if (
+        !canSendDraft({
+          ...draft,
+          attachments: draft.attachments.filter(({ id }) => chosen.includes(id)),
+        })
+      ) {
+        return sendResult("has-problems", null);
+      }
+      const prepared = yield* messages.prepareSend(
+        place,
+        place.parentMessageId === null
+          ? null
+          : { parentMessageId: place.parentMessageId, alsoInChannel },
+      );
+      if (typeof prepared === "string") {
+        return sendResult(prepared, null);
+      }
+      // The main process makes the id, never the window.
+      const clientMessageId = crypto.randomUUID();
+      const sending = { clientMessageId, text, attachmentIds: chosen, prepared };
+      const readiness = sendReadiness<PreparedSend>({ ...draft, sending });
+      if (readiness.kind === "ready") {
+        const outcome = yield* messages.queuePrepared(
+          prepared,
+          clientMessageId,
+          text,
+          readiness.files,
+        );
+        if (outcome === "queued") {
+          const taken = new Set(chosen);
+          yield* update((now) => {
+            const held = draftOf(now, place);
+            return withDraft(now, key, {
+              ...held,
+              attachments: held.attachments.filter((attachment) => !taken.has(attachment.id)),
+              lastSend: null,
+            });
+          });
+        }
+        return sendResult(outcome, outcome === "queued" ? clientMessageId : null);
+      }
+      // Some still upload: the message waits for them (`settleSend`).
+      yield* update((now) =>
+        withDraft(now, key, { ...draftOf(now, place), sending, lastSend: null }),
+      );
+      return sendResult("waiting-for-files", clientMessageId);
+    }).pipe(Semaphore.withPermit(sendLock));
+
+  const remove = (place: DraftPlace, id: string) =>
+    Effect.gen(function* () {
+      const key = draftKeyOf(place);
+      if (attachmentIn(yield* Ref.get(state), key, id) === undefined) {
+        // Usually sent, or removed, just before the click arrived.
+        yield* Effect.logInfo(
+          "The window removed an attachment that is not there; nothing was done.",
+        );
+        return;
+      }
+      // Stops its upload; one that is starting finishes recording its id first.
+      yield* FiberMap.remove(jobs, id);
+      previewAnswers.delete(id);
+      const held = attachmentIn(yield* Ref.get(state), key, id);
+      yield* update((now) => withoutAttachment(now, key, id));
+      if (held?.fileId !== null && held?.fileId !== undefined) {
+        yield* removeFromServer(place, held.fileId);
+      }
+    }).pipe(Semaphore.withPermit(sendLock));
+
+  const retry = (place: DraftPlace, id: string) =>
+    Effect.gen(function* () {
+      const key = draftKeyOf(place);
+      const held = attachmentIn(yield* Ref.get(state), key, id);
+      if (held === undefined || (held.status !== "failed" && held.status !== "waiting")) {
+        return;
+      }
+      if (held.sourceStale && held.source?.kind === "path") {
+        // The file changed: read it again, and upload what it holds now.
+        const checked = yield* checkPath(held.source.path);
+        if (held.fileId !== null) {
+          yield* removeFromServer(place, held.fileId);
+        }
+        yield* update((now) =>
+          withAttachment(now, key, id, (one) => {
+            const restarted = { ...startedOver(one), sourceStale: false };
+            if (checked.kind !== "file") {
+              return restarted;
+            }
+            return checked.source === null
+              ? {
+                  ...restarted,
+                  size: checked.size,
+                  source: null,
+                  status: "too-large",
+                  waitingFor: null,
+                  problem: "too-large",
+                }
+              : waitingFor({ ...restarted, size: checked.size, source: checked.source }, "turn");
+          }),
+        );
+        if (checked.kind !== "file") {
+          return;
+        }
+      } else {
+        yield* update((now) => withAttachment(now, key, id, (one) => waitingFor(one, "turn")));
+      }
+      yield* startUpload(key, id, true);
+    });
+
+  const setPreview = (
+    place: DraftPlace,
+    id: string,
+    preview: Uint8Array | null,
+    width: number | null,
+    height: number | null,
+  ) =>
+    Effect.gen(function* () {
+      const usable =
+        preview !== null &&
+        preview.length > 0 &&
+        preview.length <= filePreviewMaxSize &&
+        isPreviewKind(detectFileKind(preview));
+      if (preview !== null && !usable) {
+        yield* Effect.logWarning(
+          "The window made a preview the server would not take; it was left out.",
+        );
+      }
+      const sized = width !== null && height !== null;
+      yield* update((now) =>
+        withAttachment(now, draftKeyOf(place), id, (held) =>
+          held.previewStored || held.status === "ready"
+            ? { ...held, previewWanted: false }
+            : {
+                ...held,
+                previewWanted: false,
+                preview: usable ? preview : null,
+                // The size goes with the start, so only before it.
+                ...(held.fileId === null && sized ? { width, height } : {}),
+              },
+        ),
+      );
+      const answer = previewAnswers.get(id);
+      if (answer !== undefined) {
+        yield* Deferred.succeed(answer, undefined);
+      }
+    });
+
+  const readImage = (place: DraftPlace, id: string) =>
+    Effect.gen(function* () {
+      const held = attachmentIn(yield* Ref.get(state), draftKeyOf(place), id);
+      if (held === undefined || held.kind === null || held.source === null) {
+        return null;
+      }
+      return (yield* readWhole(held.source, previewSourceMaxSize)) ?? null;
+    });
+
+  return Attachments.of({
+    view,
+    chooseFiles: (place) =>
+      Effect.gen(function* () {
+        if (!(yield* isOnScreen(place))) {
+          yield* Effect.logWarning(
+            "The window asked to choose files for a box whose channel is not on screen; nothing was done.",
+          );
+          return;
+        }
+        const paths = yield* chooser.choose;
+        yield* addFiles(
+          place,
+          paths.map((path) => ({ kind: "path", path })),
+        );
+      }),
+    addFiles,
+    setPreview,
+    remove,
+    retry,
+    dismissNotice: (place) =>
+      update((now) => {
+        const key = draftKeyOf(place);
+        const held = now.drafts.get(key);
+        return held === undefined
+          ? now
+          : withDraft(now, key, { ...held, notice: null, notAdded: 0 });
+      }),
+    send,
+    readImage,
+  });
+});
+
+export class Attachments extends Context.Service<
+  Attachments,
+  {
+    /** Every draft's attachments, as the window gets them. */
+    readonly view: Effect.Effect<AttachmentsView>;
+    /** Opens the system's file chooser and adds what the person chose to the draft of `place`. */
+    chooseFiles(place: DraftPlace): Effect.Effect<void>;
+    /** Adds files dropped or pasted on the box of `place`, in order (`HandedFile`). */
+    addFiles(place: DraftPlace, files: ReadonlyArray<HandedFile>): Effect.Effect<void>;
+    /**
+     * The window's preview of the image attachment `id`, with the image's
+     * width and height, or none (`null`): its upload waits for this, at most
+     * `previewWaitMillis`.
+     */
+    setPreview(
+      place: DraftPlace,
+      id: string,
+      preview: Uint8Array | null,
+      width: number | null,
+      height: number | null,
+    ): Effect.Effect<void>;
+    /** Removes an attachment: its upload stops, and the server's copy is removed. */
+    remove(place: DraftPlace, id: string): Effect.Effect<void>;
+    /** Try again on a failed attachment, or now on one waiting. */
+    retry(place: DraftPlace, id: string): Effect.Effect<void>;
+    /** Clears what the draft's last add left out. */
+    dismissNotice(place: DraftPlace): Effect.Effect<void>;
+    /**
+     * Sends `text` with the attachments of `attachmentIds` still in the
+     * draft: queued at once when every one is ready, else once they are.
+     */
+    send(
+      place: DraftPlace,
+      text: string,
+      attachmentIds: ReadonlyArray<string>,
+      alsoInChannel: boolean,
+    ): Effect.Effect<AttachmentsSendResult>;
+    /**
+     * The bytes of the image attachment `id`, for the window to make its
+     * preview from, at most `previewSourceMaxSize`; `null` otherwise.
+     */
+    readImage(place: DraftPlace, id: string): Effect.Effect<Uint8Array | null>;
+  }
+>()("@zeke/desktop/Attachments") {
+  static readonly layer = Layer.effect(Attachments, makeAttachments);
+}

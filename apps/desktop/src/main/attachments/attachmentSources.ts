@@ -1,0 +1,216 @@
+import {
+  detectFileKind,
+  fileKindSniffLength,
+  fileNameProblem,
+  type FileKind,
+  maxFileSize,
+  pieceLengthOf,
+} from "@zeke/shared/messageFileRules";
+import { Effect, Schema } from "effect";
+import { constants } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
+import path from "node:path";
+import type { AttachmentSource } from "./attachmentLists.ts";
+
+/**
+ * Reading the files a person attaches, from the disk or from the
+ * clipboard's bytes, without Electron. The window never names a path: the
+ * main process's own file chooser gives paths, and so does the preload for
+ * a file dropped or pasted (from the `File` object itself). Each path is
+ * untrusted all the same: it must be an absolute path to a regular file
+ * this user can read; links are followed to what they name; a folder is
+ * refused. A file is only ever opened to read, a piece at a time, never
+ * written or run.
+ *
+ * Nothing here logs: a path, a name and the bytes are the person's.
+ */
+
+/** What reading a path for an attachment found. */
+export type CheckedPath =
+  | {
+      readonly kind: "file";
+      readonly name: string;
+      readonly size: number;
+      readonly fileKind: FileKind | null;
+      /** `null` for a file over `maxFileSize`, which is never read past its first bytes. */
+      readonly source: AttachmentSource | null;
+    }
+  | { readonly kind: "folder" }
+  | { readonly kind: "empty" }
+  | { readonly kind: "unreadable" }
+  | { readonly kind: "bad-name" };
+
+/** The file of an attachment changed, went away or could not be read while it uploaded. */
+export class SourceUnreadable extends Schema.TaggedError<
+  SourceUnreadable,
+  { readonly brand: unique symbol }
+>()("SourceUnreadable", {}) {}
+
+/** The first bytes of the file at `realPath`, at most `fileKindSniffLength`. */
+const firstBytesOf = async (realPath: string) => {
+  const handle = await open(realPath, constants.O_RDONLY);
+  try {
+    const buffer = new Uint8Array(fileKindSniffLength);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+};
+
+/**
+ * Checks `rawPath` for an attachment: an absolute path to a regular file
+ * this user can open to read, links followed. Its name is the last part of
+ * the path the person chose (a link's own name), as the computer showed
+ * it. Never fails: what it cannot use it says.
+ */
+export const checkPath = (rawPath: string): Effect.Effect<CheckedPath> =>
+  Effect.promise(async (): Promise<CheckedPath> => {
+    if (rawPath.length === 0 || rawPath.includes("\0") || !path.isAbsolute(rawPath)) {
+      return { kind: "unreadable" };
+    }
+    try {
+      const realPath = await realpath(rawPath);
+      const found = await stat(realPath);
+      if (found.isDirectory()) {
+        return { kind: "folder" };
+      }
+      if (!found.isFile()) {
+        return { kind: "unreadable" };
+      }
+      if (found.size === 0) {
+        return { kind: "empty" };
+      }
+      const name = path.basename(rawPath);
+      if (fileNameProblem(name) !== undefined) {
+        return { kind: "bad-name" };
+      }
+      const fileKind = detectFileKind(await firstBytesOf(realPath));
+      return {
+        kind: "file",
+        name,
+        size: found.size,
+        fileKind,
+        source:
+          found.size > maxFileSize
+            ? null
+            : { kind: "path", path: realPath, size: found.size, modifiedAt: found.mtimeMs },
+      };
+    } catch {
+      return { kind: "unreadable" };
+    }
+  });
+
+/** The name a pasted image gets when the clipboard gave none. */
+export const pastedFileName = (kind: FileKind | null) =>
+  kind === null ? "Pasted file" : `Pasted image.${kind === "jpeg" ? "jpg" : kind}`;
+
+/**
+ * Bytes pasted from the clipboard (`size` of them, with `bytes` only when
+ * they fit under `maxFileSize`), named `name` when the clipboard gave a
+ * usable one.
+ */
+export const checkPasted = (name: string, size: number, bytes: Uint8Array | null): CheckedPath => {
+  if (size === 0) {
+    return { kind: "empty" };
+  }
+  const tooLarge = size > maxFileSize;
+  if (!tooLarge && (bytes === null || bytes.length !== size)) {
+    return { kind: "unreadable" };
+  }
+  const fileKind =
+    bytes === null || tooLarge ? null : detectFileKind(bytes.subarray(0, fileKindSniffLength));
+  const usable = name.trim().length > 0 && fileNameProblem(name) === undefined;
+  return {
+    kind: "file",
+    name: usable ? name : pastedFileName(fileKind),
+    size,
+    fileKind,
+    source: tooLarge || bytes === null ? null : { kind: "bytes", bytes },
+  };
+};
+
+/**
+ * Piece `piece` (from 1) of `source`, a file of `size` bytes sent in
+ * pieces of `pieceSize`: exactly its length (`pieceLengthOf`). A file on
+ * the disk is opened for this piece alone, and must still be the size and
+ * age it had when it was added, or the upload would mix two versions of it.
+ */
+export const readPiece = (
+  source: AttachmentSource,
+  size: number,
+  piece: number,
+  pieceSize: number,
+): Effect.Effect<Uint8Array, SourceUnreadable> => {
+  const length = pieceLengthOf(size, piece, pieceSize);
+  const offset = (piece - 1) * pieceSize;
+  if (source.kind === "bytes") {
+    return Effect.succeed(source.bytes.subarray(offset, offset + length));
+  }
+  return Effect.tryPromise({
+    try: async () => {
+      const handle = await open(source.path, constants.O_RDONLY);
+      try {
+        const now = await handle.stat();
+        if (!now.isFile() || now.size !== source.size || now.mtimeMs !== source.modifiedAt) {
+          throw new Error("changed");
+        }
+        const buffer = new Uint8Array(length);
+        let read = 0;
+        while (read < length) {
+          const { bytesRead } = await handle.read(buffer, read, length - read, offset + read);
+          if (bytesRead === 0) {
+            throw new Error("shorter");
+          }
+          read += bytesRead;
+        }
+        return buffer;
+      } finally {
+        await handle.close();
+      }
+    },
+    catch: () => new SourceUnreadable(),
+  });
+};
+
+/**
+ * The whole of `source`, for the window to make an image's preview from;
+ * `undefined` when it is larger than `maxSize` or can no longer be read
+ * as it was.
+ */
+export const readWhole = (
+  source: AttachmentSource,
+  maxSize: number,
+): Effect.Effect<Uint8Array | undefined> => {
+  if (source.kind === "bytes") {
+    return Effect.succeed(source.bytes.length > maxSize ? undefined : source.bytes);
+  }
+  if (source.size > maxSize) {
+    return Effect.succeed(undefined);
+  }
+  return Effect.promise(async () => {
+    try {
+      const handle = await open(source.path, constants.O_RDONLY);
+      try {
+        const now = await handle.stat();
+        if (now.size !== source.size || now.mtimeMs !== source.modifiedAt) {
+          return undefined;
+        }
+        const buffer = new Uint8Array(source.size);
+        let read = 0;
+        while (read < source.size) {
+          const { bytesRead } = await handle.read(buffer, read, source.size - read, read);
+          if (bytesRead === 0) {
+            return undefined;
+          }
+          read += bytesRead;
+        }
+        return buffer;
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      return undefined;
+    }
+  });
+};

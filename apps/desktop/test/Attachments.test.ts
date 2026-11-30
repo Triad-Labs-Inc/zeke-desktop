@@ -1,0 +1,1044 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  type AttachmentsView,
+  type DraftAttachmentsView,
+  type DraftPlace,
+  filePieceSize,
+  maxFileSize,
+  SendMessageRequest,
+  storeMinPieceSize,
+  type WorkspacesView,
+} from "@zeke/shared";
+import { Effect, Logger, Schema } from "effect";
+import { TestClock } from "effect/testing";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach } from "vitest";
+import { Accounts } from "../src/main/accounts/Accounts.ts";
+import { previewWaitMillis, tooManyUploadsPause } from "../src/main/attachments/attachmentLists.ts";
+import { Attachments } from "../src/main/attachments/Attachments.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
+import type { Channels } from "../src/main/channels/Channels.ts";
+import type { Members } from "../src/main/members/Members.ts";
+import { Messages } from "../src/main/messages/Messages.ts";
+import { firstSendRetryPause, problemSentences } from "../src/main/messages/sendQueue.ts";
+import type { Unread } from "../src/main/unread/Unread.ts";
+import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import { ada, grace, makeWorld, sealForTest, settle, waitForView } from "./accountsFakes.ts";
+import {
+  attachmentsLayer,
+  installFileRoutes,
+  makeAttachmentsListener,
+  makeFakeChooser,
+  makeFileFolder,
+  patternBytes,
+  pngBytes,
+  removeFileFolders,
+  waitForAttachments,
+  writeTestFile,
+} from "./attachmentsFakes.ts";
+import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
+import { installMessageRoutes, makeMessagesWorld, waitForMessages } from "./messagesFakes.ts";
+import { makeWorkspacesWorld, waitForWorkspaces } from "./workspacesFakes.ts";
+
+/**
+ * Files attached in the message boxes (`attachments/`), with the fake
+ * server's file routes (`attachmentsFakes.ts`, the real server's rules),
+ * a fake file chooser, real files in a temporary folder, and a real local
+ * cache: a file uploads as soon as it is attached, a piece at a time; the
+ * limits; removing, retrying, waiting for the connection and for the
+ * server's limit; the window's preview; sending with files, while they
+ * upload too, and offline; what the server no longer holds; and that no
+ * log line names a file, a path or an id.
+ */
+
+type Services = Attachments | Messages | Unread | Channels | Members | Workspaces | Accounts;
+
+const noneLoading = (view: WorkspacesView) =>
+  view.accounts.every((account) => account.status !== "loading");
+
+/** Ada, signed in here, owns the Analytical Engine with Grace; "general" is on screen. */
+const adaWorld = () => {
+  const world = makeWorld({ cache: Cache.layer({ folder: makeCacheFolder() }) });
+  installMemberRoutes(world.server);
+  const routes = installChannelRoutes(world.server);
+  const messageRoutes = installMessageRoutes(world.server, routes);
+  const files = installFileRoutes(world.server, routes, messageRoutes);
+  const token = world.server.addSession(ada);
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
+  });
+  const engine = world.server.addWorkspace("Analytical Engine", [
+    [ada, "owner"],
+    [grace, "member"],
+  ]);
+  const workspace = world.server.workspaces.find((candidate) => candidate.id === engine);
+  if (workspace === undefined) throw new Error("No workspace");
+  const general = routes.generalOf(workspace);
+  const draft: DraftPlace = {
+    accountId: ada.id,
+    workspaceId: engine,
+    channelId: general.id,
+    parentMessageId: null,
+  };
+  const views = makeAttachmentsListener();
+  const chooser = makeFakeChooser();
+  const folder = makeFileFolder();
+  return {
+    world,
+    routes,
+    messageRoutes,
+    files,
+    token,
+    engine,
+    general,
+    draft,
+    views,
+    chooser,
+    folder,
+  };
+};
+
+type AdaWorld = ReturnType<typeof adaWorld>;
+
+/** Every line logged, to check none names a file, a path or an id. */
+const logged: Array<string> = [];
+const captureLogs = Logger.layer([
+  Logger.make((options) => {
+    logged.push(JSON.stringify(Logger.formatStructured.log(options)));
+  }),
+]);
+
+/** Runs `use` once start-up has settled. */
+const run = <A, E>(
+  setup: AdaWorld,
+  use: (
+    attachments: Attachments["Service"],
+    messages: Messages["Service"],
+  ) => Effect.Effect<A, E, Services>,
+) =>
+  Effect.gen(function* () {
+    yield* waitForView((view) => view.accounts.every((account) => account.status === "signed-in"));
+    yield* waitForWorkspaces(noneLoading);
+    yield* waitForChannels((view) => view.workspace?.status === "loaded");
+    yield* waitForMessages((view) => view.channel?.status === "loaded");
+    return yield* use(yield* Attachments, yield* Messages);
+  }).pipe(
+    Effect.provide([
+      attachmentsLayer(
+        setup.world,
+        makeWorkspacesWorld(),
+        makeMembersWorld(),
+        makeChannelsWorld(),
+        makeMessagesWorld(),
+        setup.views,
+        setup.chooser,
+      ),
+      captureLogs,
+    ]),
+  );
+
+/** The draft of `place` in `view`, if it holds something. */
+const draftIn = (view: AttachmentsView, place: DraftPlace): DraftAttachmentsView | undefined =>
+  view.drafts.find(
+    (candidate) =>
+      candidate.draft.channelId === place.channelId &&
+      candidate.draft.parentMessageId === place.parentMessageId,
+  );
+
+/** The statuses of the draft's attachments, in order. */
+const statusesIn = (view: AttachmentsView, place: DraftPlace) =>
+  draftIn(view, place)?.attachments.map((attachment) => attachment.status) ?? [];
+
+/** Waits until every attachment of the draft is `status`. */
+const waitForAll = (place: DraftPlace, status: string, count?: number) =>
+  waitForAttachments((view) => {
+    const statuses = statusesIn(view, place);
+    return (
+      statuses.length > 0 &&
+      (count === undefined || statuses.length === count) &&
+      statuses.every((one) => one === status)
+    );
+  });
+
+/** The file requests of `method` whose path ends with `pathEnd`. */
+const fileRequests = (setup: AdaWorld, method: string, pathEnd: string) =>
+  setup.world.server.requests.filter(
+    (request) =>
+      request.method === method &&
+      request.path.includes("/files") &&
+      request.path.endsWith(pathEnd),
+  );
+
+const decodeSendBody = Schema.decodeUnknownSync(Schema.fromJsonString(SendMessageRequest));
+
+/** The bodies of the message sends, as JSON. */
+const sendBodies = (setup: AdaWorld) =>
+  setup.world.server.requests
+    .filter((request) => request.method === "POST" && request.path.endsWith("/messages"))
+    .map((request) => decodeSendBody(request.body ?? "{}"));
+
+/** Lets background work run, without moving the clock. */
+const settleALot = Effect.gen(function* () {
+  for (let index = 0; index < 20; index += 1) yield* settle;
+});
+
+/** A gate the fake server waits on before answering a matching file request. */
+const gateOn = (setup: AdaWorld, method: string, pathEnd: string) => {
+  const gate = Promise.withResolvers<void>();
+  let reached = 0;
+  setup.files.watchers.push(async (requestMethod, requestPath) => {
+    if (requestMethod === method && requestPath.endsWith(pathEnd)) {
+      reached += 1;
+      await gate.promise;
+    }
+  });
+  return { open: () => gate.resolve(), reached: () => reached };
+};
+
+afterEach(() => {
+  removeCacheFolders();
+  removeFileFolders();
+  logged.length = 0;
+});
+
+describe("attaching a file", () => {
+  it.effect("uploads a file chosen in the chooser at once, and sends it with the message", () => {
+    const world = adaWorld();
+    const bytes = patternBytes(1000);
+    world.chooser.next = [writeTestFile(world.folder, "notes.txt", bytes)];
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.chooseFiles(world.draft);
+        assert.strictEqual(world.chooser.opened, 1);
+        const ready = yield* waitForAll(world.draft, "ready", 1);
+        const [attachment] = draftIn(ready, world.draft)?.attachments ?? [];
+        assert.deepInclude(attachment, {
+          name: "notes.txt",
+          size: 1000,
+          kind: null,
+          sent: 1000,
+          problem: null,
+        });
+        const [upload] = world.files.uploads;
+        assert.deepStrictEqual(
+          upload === undefined ? undefined : world.files.bytesOf(upload),
+          bytes,
+        );
+        assert.strictEqual(upload?.status, "ready");
+
+        const sent = yield* attachments.send(
+          world.draft,
+          "Here are the notes",
+          [attachment?.id ?? ""],
+          false,
+        );
+        assert.strictEqual(sent.outcome, "queued");
+        // The tray empties; the message carries the file.
+        assert.isUndefined(draftIn(yield* attachments.view, world.draft));
+        const view = yield* waitForMessages((messagesView) =>
+          (messagesView.channel?.messages ?? []).some(
+            (message) => message.text === "Here are the notes",
+          ),
+        );
+        const saved = view.channel?.messages.find(
+          (message) => message.text === "Here are the notes",
+        );
+        assert.deepStrictEqual(
+          saved?.files?.map((file) => [file.name, file.size, file.id]),
+          [["notes.txt", 1000, upload?.id]],
+        );
+        assert.deepStrictEqual(sendBodies(world).at(-1)?.fileIds, [upload?.id ?? ""]);
+      }),
+    );
+  });
+
+  it.effect(
+    "uploads several files in order, a piece at a time, one of exactly 8 MiB and others of several pieces",
+    () => {
+      const world = adaWorld();
+      const sizes = [filePieceSize, filePieceSize + 1, 2 * filePieceSize + 5, 10];
+      const contents = sizes.map((size, index) => patternBytes(size, index));
+      const paths = contents.map((bytes, index) =>
+        writeTestFile(world.folder, `file-${index}.bin`, bytes),
+      );
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(
+            world.draft,
+            paths.map((filePath) => ({ kind: "path", path: filePath })),
+          );
+          const ready = yield* waitForAll(world.draft, "ready", 4);
+          assert.deepStrictEqual(
+            draftIn(ready, world.draft)?.attachments.map((attachment) => attachment.name),
+            ["file-0.bin", "file-1.bin", "file-2.bin", "file-3.bin"],
+          );
+          for (const [index, size] of sizes.entries()) {
+            const upload = world.files.uploads.find(
+              (candidate) => candidate.name === `file-${index}.bin`,
+            );
+            assert.strictEqual(upload?.size, size);
+            assert.deepStrictEqual(
+              upload === undefined ? undefined : world.files.bytesOf(upload),
+              contents[index],
+            );
+          }
+          // Each piece once: 1 + 2 + 3 + 1.
+          assert.strictEqual(
+            fileRequests(world, "PUT", "").filter((request) => request.path.includes("/pieces/"))
+              .length,
+            7,
+          );
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "keeps a file over the limit in the tray, never uploaded, blocking Send until removed",
+    () => {
+      const world = adaWorld();
+      const large = path.join(world.folder, "film.mov");
+      writeFileSync(large, "");
+      truncateSync(large, 312 * 1024 * 1024);
+      const small = writeTestFile(world.folder, "small.txt", patternBytes(10));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [
+            { kind: "path", path: large },
+            { kind: "path", path: small },
+          ]);
+          const view = yield* waitForAttachments(
+            (current) => statusesIn(current, world.draft)[1] === "ready",
+          );
+          const draft = draftIn(view, world.draft);
+          assert.deepInclude(draft?.attachments[0], {
+            status: "too-large",
+            problem: "312 MB. The most is 100 MB.",
+            sent: 0,
+          });
+          assert.isFalse(draft?.canSend);
+          assert.isFalse(world.files.uploads.some((upload) => upload.name === "film.mov"));
+          const ids = draft?.attachments.map((attachment) => attachment.id) ?? [];
+          const refused = yield* attachments.send(world.draft, "", ids, false);
+          assert.strictEqual(refused.outcome, "has-problems");
+          yield* attachments.remove(world.draft, ids[0] ?? "");
+          assert.isTrue(draftIn(yield* attachments.view, world.draft)?.canSend);
+          assert.strictEqual(maxFileSize, 100 * 1024 * 1024);
+        }),
+      );
+    },
+  );
+
+  it.effect("holds 10 files a message: the 11th and later are counted, not added", () => {
+    const world = adaWorld();
+    const paths = Array.from({ length: 11 }, (_, index) =>
+      writeTestFile(world.folder, `photo-${index}.txt`, patternBytes(20, index)),
+    );
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(
+          world.draft,
+          paths.map((filePath) => ({ kind: "path", path: filePath })),
+        );
+        let draft = draftIn(yield* attachments.view, world.draft);
+        assert.strictEqual(draft?.attachments.length, 10);
+        assert.strictEqual(draft?.notAdded, 1);
+        assert.strictEqual(draft?.notice, "A message holds up to 10 files. 1 was not added.");
+        yield* attachments.addFiles(
+          world.draft,
+          paths.slice(0, 2).map((filePath) => ({ kind: "path", path: filePath })),
+        );
+        draft = draftIn(yield* attachments.view, world.draft);
+        assert.strictEqual(draft?.notice, "A message holds up to 10 files. 2 were not added.");
+        yield* attachments.dismissNotice(world.draft);
+        draft = draftIn(yield* attachments.view, world.draft);
+        assert.deepInclude(draft, { notice: null, notAdded: 0 });
+        yield* waitForAll(world.draft, "ready", 10);
+      }),
+    );
+  });
+
+  it.effect(
+    "refuses a folder, a relative path and a file it cannot read, and follows a link to its file",
+    () => {
+      const world = adaWorld();
+      const folder = path.join(world.folder, "Holiday");
+      mkdirSync(folder);
+      const target = writeTestFile(world.folder, "target.txt", patternBytes(30));
+      const link = path.join(world.folder, "shortcut.txt");
+      symlinkSync(target, link);
+      const locked = writeTestFile(world.folder, "locked.txt", patternBytes(30));
+      chmodSync(locked, 0o000);
+      const readable = process.getuid?.() === 0;
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [
+            { kind: "path", path: folder },
+            { kind: "path", path: "relative/notes.txt" },
+            { kind: "path", path: link },
+            ...(readable ? [] : [{ kind: "path" as const, path: locked }]),
+          ]);
+          const draft = draftIn(yield* waitForAll(world.draft, "ready", 1), world.draft);
+          assert.deepStrictEqual(
+            draft?.attachments.map((attachment) => attachment.name),
+            ["shortcut.txt"],
+          );
+          assert.strictEqual(
+            draft?.notice,
+            readable
+              ? "Folders cannot be added. Zeke could not read 1 file."
+              : "Folders cannot be added. Zeke could not read 2 files.",
+          );
+          const [upload] = world.files.uploads;
+          assert.deepStrictEqual(
+            upload === undefined ? undefined : world.files.bytesOf(upload),
+            patternBytes(30),
+          );
+          chmodSync(locked, 0o600);
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "fails a file that changes or goes away while it uploads; Try again reads it again",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "draft.bin", patternBytes(filePieceSize + 100));
+      const gate = gateOn(world, "PUT", "/pieces/1");
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          yield* Effect.promise(async () => {
+            while (gate.reached() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+          });
+          rmSync(filePath);
+          gate.open();
+          const failed = yield* waitForAll(world.draft, "failed", 1);
+          const [attachment] = draftIn(failed, world.draft)?.attachments ?? [];
+          assert.strictEqual(attachment?.problem, "Upload failed. Try again");
+          // Back on the disk, with other contents: a new upload of what it holds now.
+          const now = patternBytes(500, 3);
+          writeTestFile(world.folder, "draft.bin", now);
+          yield* attachments.retry(world.draft, attachment?.id ?? "");
+          const ready = yield* waitForAll(world.draft, "ready", 1);
+          assert.strictEqual(draftIn(ready, world.draft)?.attachments[0]?.size, 500);
+          const upload = world.files.uploads.find((candidate) => candidate.status === "ready");
+          assert.deepStrictEqual(
+            upload === undefined ? undefined : world.files.bytesOf(upload),
+            now,
+          );
+          // The first upload was removed from the server.
+          assert.strictEqual(
+            world.files.uploads.filter((candidate) => candidate.status === "removing").length,
+            1,
+          );
+        }),
+      );
+    },
+  );
+
+  it.effect("takes pasted bytes with no file behind them, named for their kind", () => {
+    const world = adaWorld();
+    const bytes = pngBytes(2000);
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [
+          { kind: "bytes", name: "", size: bytes.length, bytes },
+        ]);
+        let draft = draftIn(yield* attachments.view, world.draft);
+        assert.deepInclude(draft?.attachments[0], {
+          name: "Pasted image.png",
+          kind: "png",
+          wantsPreview: true,
+        });
+        yield* attachments.setPreview(
+          world.draft,
+          draft?.attachments[0]?.id ?? "",
+          null,
+          null,
+          null,
+        );
+        draft = draftIn(yield* waitForAll(world.draft, "ready", 1), world.draft);
+        const [upload] = world.files.uploads;
+        assert.deepStrictEqual(
+          upload === undefined ? undefined : world.files.bytesOf(upload),
+          bytes,
+        );
+        assert.strictEqual(upload?.kind, "png");
+      }),
+    );
+  });
+});
+
+describe("an attachment's upload", () => {
+  it.effect("stops when the attachment is removed, and the server's upload is removed", () => {
+    const world = adaWorld();
+    const filePath = writeTestFile(world.folder, "big.bin", patternBytes(2 * filePieceSize));
+    const gate = gateOn(world, "PUT", "/pieces/1");
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        yield* Effect.promise(async () => {
+          while (gate.reached() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+        });
+        const [attachment] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+        assert.strictEqual(attachment?.status, "uploading");
+        yield* attachments.remove(world.draft, attachment?.id ?? "");
+        gate.open();
+        yield* settleALot;
+        assert.isUndefined(draftIn(yield* attachments.view, world.draft));
+        assert.strictEqual(world.files.uploads[0]?.status, "removing");
+        assert.strictEqual(fileRequests(world, "PUT", "/pieces/2").length, 0);
+        assert.strictEqual(
+          fileRequests(world, "DELETE", world.files.uploads[0]?.id ?? "-").length,
+          1,
+        );
+      }),
+    );
+  });
+
+  it.effect(
+    "fails on an answer it does not expect, and Try again goes on from the first piece missing",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "two.bin", patternBytes(filePieceSize + 10));
+      world.files.faults.push({
+        method: "PUT",
+        pathEnd: "/pieces/2",
+        answer: { status: 500, body: {} },
+      });
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          const failed = draftIn(yield* waitForAll(world.draft, "failed", 1), world.draft);
+          assert.deepInclude(failed?.attachments[0], {
+            problem: "Upload failed. Try again",
+            sent: filePieceSize,
+          });
+          assert.isFalse(failed?.canSend);
+          yield* attachments.retry(world.draft, failed?.attachments[0]?.id ?? "");
+          yield* waitForAll(world.draft, "ready", 1);
+          assert.strictEqual(fileRequests(world, "PUT", "/pieces/1").length, 1);
+          assert.strictEqual(fileRequests(world, "PUT", "/pieces/2").length, 2);
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+        }),
+      );
+    },
+  );
+
+  it.effect("waits while offline and goes on by itself once the server answers", () => {
+    const world = adaWorld();
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        world.world.server.mode = "down";
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        const waiting = yield* waitForAttachments(
+          (view) => draftIn(view, world.draft)?.offline === true,
+        );
+        assert.deepStrictEqual(statusesIn(waiting, world.draft), ["waiting"]);
+        world.world.server.mode = "up";
+        yield* TestClock.adjust(firstSendRetryPause);
+        const ready = yield* waitForAll(world.draft, "ready", 1);
+        assert.isFalse(draftIn(ready, world.draft)?.offline);
+      }),
+    );
+  });
+
+  it.effect("goes on at once when another call of the account gets an answer", () => {
+    const world = adaWorld();
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+    return run(world, (attachments, messages) =>
+      Effect.gen(function* () {
+        world.world.server.mode = "down";
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        yield* waitForAttachments((view) => draftIn(view, world.draft)?.offline === true);
+        world.world.server.mode = "up";
+        // The window's focus loads the channel again: the server answers.
+        yield* messages.refresh;
+        yield* waitForAll(world.draft, "ready", 1);
+      }),
+    );
+  });
+
+  it.effect("cuts the pieces as the server answered at the start", () => {
+    const world = adaWorld();
+    world.files.settings.pieceSize = storeMinPieceSize;
+    const bytes = patternBytes(2 * storeMinPieceSize + 7);
+    const filePath = writeTestFile(world.folder, "cut.bin", bytes);
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        yield* waitForAll(world.draft, "ready", 1);
+        const [upload] = world.files.uploads;
+        assert.deepStrictEqual(
+          upload === undefined ? undefined : world.files.bytesOf(upload),
+          bytes,
+        );
+        assert.strictEqual(fileRequests(world, "PUT", "/pieces/3").length, 1);
+      }),
+    );
+  });
+
+  it.effect(
+    "fails with its own sentence when too many uploads are open, and Try again goes once one is gone",
+    () => {
+      const world = adaWorld();
+      // Twenty uploads not sent yet, from another computer of Ada's.
+      for (let index = 0; index < 20; index += 1) {
+        world.files.uploads.push({
+          id: crypto.randomUUID(),
+          workspaceId: world.engine,
+          channelId: world.general.id,
+          uploaderId: ada.id,
+          name: `elsewhere-${index}.txt`,
+          size: 1,
+          width: null,
+          height: null,
+          pieceSize: filePieceSize,
+          status: "ready",
+          pieces: new Map(),
+          kind: null,
+          preview: null,
+          messageId: null,
+        });
+      }
+      const filePath = writeTestFile(world.folder, "one-more.txt", patternBytes(10));
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          const failed = yield* waitForAll(world.draft, "failed", 1);
+          const [attachment] = draftIn(failed, world.draft)?.attachments ?? [];
+          assert.strictEqual(
+            attachment?.problem,
+            "You have 20 files waiting to be sent. Send or remove some, then try again.",
+          );
+          // It does not try again by itself: waiting does not clear it.
+          yield* TestClock.adjust(tooManyUploadsPause);
+          yield* settleALot;
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 1);
+          const [first] = world.files.uploads;
+          if (first !== undefined) first.status = "removing";
+          yield* attachments.retry(world.draft, attachment?.id ?? "");
+          yield* waitForAll(world.draft, "ready", 1);
+        }),
+      );
+    },
+  );
+
+  it.effect("starts again on the server's limit of uploads after a pause", () => {
+    const world = adaWorld();
+    world.files.settings.tooManyNext = 1;
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        yield* waitForAll(world.draft, "waiting", 1);
+        yield* settleALot;
+        assert.strictEqual(world.files.uploads.length, 0);
+        yield* TestClock.adjust(tooManyUploadsPause);
+        yield* waitForAll(world.draft, "ready", 1);
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 2);
+      }),
+    );
+  });
+
+  it.effect("starts again from nothing when the server no longer holds the upload", () => {
+    const world = adaWorld();
+    const filePath = writeTestFile(world.folder, "two.bin", patternBytes(filePieceSize + 10));
+    const gate = gateOn(world, "PUT", "/pieces/2");
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        yield* Effect.promise(async () => {
+          while (gate.reached() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+        });
+        // The sweep removed it meanwhile.
+        world.files.sweep();
+        gate.open();
+        yield* waitForAll(world.draft, "ready", 1);
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 2);
+        assert.strictEqual(
+          world.files.uploads.filter((upload) => upload.status === "ready").length,
+          1,
+        );
+      }),
+    );
+  });
+
+  it.effect(
+    "waits for the window's preview, starts with the image's size, and stores the preview after piece 1",
+    () => {
+      const world = adaWorld();
+      const image = writeTestFile(world.folder, "photo.png", pngBytes(filePieceSize + 50));
+      const preview = pngBytes(300);
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: image }]);
+          yield* settleALot;
+          const [attachment] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+          assert.deepInclude(attachment, { kind: "png", wantsPreview: true, status: "waiting" });
+          assert.strictEqual(fileRequests(world, "POST", "/files").length, 0);
+          // The window reads the image from the main process to make it.
+          const source = yield* attachments.readImage(world.draft, attachment?.id ?? "");
+          assert.strictEqual(source?.length, filePieceSize + 50);
+          yield* attachments.setPreview(world.draft, attachment?.id ?? "", preview, 640, 480);
+          const ready = yield* waitForAll(world.draft, "ready", 1);
+          assert.isFalse(draftIn(ready, world.draft)?.attachments[0]?.wantsPreview);
+          const [upload] = world.files.uploads;
+          assert.deepInclude(upload, { width: 640, height: 480, kind: "png" });
+          assert.deepStrictEqual(upload?.preview, preview);
+          const order = world.world.server.requests
+            .filter((request) => request.path.includes("/files"))
+            .map((request) => request.path.split("/").slice(-2).join("/"));
+          assert.deepStrictEqual(order.slice(-4), [
+            "pieces/1",
+            `${upload?.id}/preview`,
+            "pieces/2",
+            `${upload?.id}/complete`,
+          ]);
+        }),
+      );
+    },
+  );
+
+  it.effect("starts without a preview when the window does not answer in time", () => {
+    const world = adaWorld();
+    const image = writeTestFile(world.folder, "photo.png", pngBytes(100));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: image }]);
+        yield* settleALot;
+        assert.strictEqual(fileRequests(world, "POST", "/files").length, 0);
+        yield* TestClock.adjust(previewWaitMillis);
+        yield* waitForAll(world.draft, "ready", 1);
+        assert.deepInclude(world.files.uploads[0], { width: null, height: null, preview: null });
+        // A preview that comes after the upload is complete is dropped.
+        const [attachment] = draftIn(yield* attachments.view, world.draft)?.attachments ?? [];
+        yield* attachments.setPreview(world.draft, attachment?.id ?? "", pngBytes(50), 10, 10);
+        assert.strictEqual(fileRequests(world, "PUT", "/preview").length, 0);
+      }),
+    );
+  });
+
+  it.effect("drops the drafts of an account that signs out, uploads stopped", () => {
+    const world = adaWorld();
+    const filePath = writeTestFile(world.folder, "big.bin", patternBytes(2 * filePieceSize));
+    const gate = gateOn(world, "PUT", "/pieces/1");
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        yield* Effect.promise(async () => {
+          while (gate.reached() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+        });
+        yield* (yield* Accounts).signOut(ada.id);
+        yield* waitForAttachments((view) => view.drafts.length === 0);
+        gate.open();
+        yield* settleALot;
+        assert.strictEqual(fileRequests(world, "PUT", "/pieces/2").length, 0);
+      }),
+    );
+  });
+
+  it.effect("drops the draft of a channel the server says is gone", () => {
+    const world = adaWorld();
+    world.files.faults.push({
+      method: "POST",
+      pathEnd: "/files",
+      answer: { status: 404, body: { _tag: "ChannelNotFound", message: "No." } },
+    });
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        yield* waitForAttachments((view) => view.drafts.length === 0);
+      }),
+    );
+  });
+
+  it.effect("fails with its own sentence for someone who may not post in the channel", () => {
+    const world = adaWorld();
+    world.files.faults.push({
+      method: "POST",
+      pathEnd: "/files",
+      answer: { status: 403, body: { _tag: "WorkspaceActionNotAllowed", message: "Join first." } },
+    });
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        const failed = yield* waitForAll(world.draft, "failed", 1);
+        assert.strictEqual(
+          draftIn(failed, world.draft)?.attachments[0]?.problem,
+          "You can't add files here.",
+        );
+      }),
+    );
+  });
+});
+
+describe("sending with files", () => {
+  it.effect(
+    "waits for the uploads still running, then queues the message once they are ready",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "big.bin", patternBytes(filePieceSize + 1));
+      const gate = gateOn(world, "PUT", "/pieces/2");
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          yield* Effect.promise(async () => {
+            while (gate.reached() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+          });
+          const ids =
+            draftIn(yield* attachments.view, world.draft)?.attachments.map(({ id }) => id) ?? [];
+          const sent = yield* attachments.send(world.draft, "Look", ids, false);
+          assert.strictEqual(sent.outcome, "waiting-for-files");
+          const waiting = draftIn(yield* attachments.view, world.draft);
+          assert.deepStrictEqual(waiting?.sending, {
+            clientMessageId: sent.clientMessageId,
+            text: "Look",
+          });
+          assert.isFalse(waiting?.canSend);
+          // A second send of the box waits its turn.
+          assert.strictEqual(
+            (yield* attachments.send(world.draft, "Again", ids, false)).outcome,
+            "busy",
+          );
+          assert.strictEqual(sendBodies(world).length, 0);
+          gate.open();
+          const ended = yield* waitForAttachments(
+            (view) =>
+              draftIn(view, world.draft)?.lastSend?.clientMessageId === sent.clientMessageId,
+          );
+          assert.deepInclude(draftIn(ended, world.draft), {
+            attachments: [],
+            sending: null,
+            lastSend: { clientMessageId: sent.clientMessageId ?? "", queued: true },
+          });
+          yield* waitForMessages((view) =>
+            (view.channel?.messages ?? []).some(
+              (message) => message.text === "Look" && message.files?.length === 1,
+            ),
+          );
+          assert.strictEqual(sendBodies(world).at(-1)?.clientMessageId, sent.clientMessageId);
+        }),
+      );
+    },
+  );
+
+  it.effect("ends a waiting send when one of its uploads fails, its files kept in the tray", () => {
+    const world = adaWorld();
+    const filePath = writeTestFile(world.folder, "big.bin", patternBytes(filePieceSize + 1));
+    const gate = gateOn(world, "PUT", "/pieces/2");
+    world.files.faults.push({
+      method: "POST",
+      pathEnd: "/complete",
+      answer: { status: 500, body: {} },
+    });
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        yield* Effect.promise(async () => {
+          while (gate.reached() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+        });
+        const ids =
+          draftIn(yield* attachments.view, world.draft)?.attachments.map(({ id }) => id) ?? [];
+        const sent = yield* attachments.send(world.draft, "Look", ids, false);
+        gate.open();
+        const ended = yield* waitForAttachments(
+          (view) =>
+            draftIn(view, world.draft)?.lastSend !== null &&
+            draftIn(view, world.draft)?.lastSend !== undefined,
+        );
+        assert.deepInclude(draftIn(ended, world.draft)?.lastSend, {
+          clientMessageId: sent.clientMessageId ?? "",
+          queued: false,
+        });
+        assert.deepStrictEqual(statusesIn(ended, world.draft), ["failed"]);
+        assert.strictEqual(sendBodies(world).length, 0);
+      }),
+    );
+  });
+
+  it.effect("sends only the files still in the draft: one removed just before stays out", () => {
+    const world = adaWorld();
+    const first = writeTestFile(world.folder, "first.txt", patternBytes(10, 1));
+    const second = writeTestFile(world.folder, "second.txt", patternBytes(10, 2));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [
+          { kind: "path", path: first },
+          { kind: "path", path: second },
+        ]);
+        const ready = yield* waitForAll(world.draft, "ready", 2);
+        const ids = draftIn(ready, world.draft)?.attachments.map(({ id }) => id) ?? [];
+        yield* attachments.remove(world.draft, ids[0] ?? "");
+        const sent = yield* attachments.send(world.draft, "", ids, false);
+        assert.strictEqual(sent.outcome, "queued");
+        yield* waitForMessages((view) =>
+          (view.channel?.messages ?? []).some((message) => message.files?.length === 1),
+        );
+        const kept = world.files.uploads.find((upload) => upload.name === "second.txt");
+        assert.deepStrictEqual(sendBodies(world).at(-1)?.fileIds, [kept?.id ?? ""]);
+        assert.strictEqual(
+          world.files.uploads.find((upload) => upload.name === "first.txt")?.status,
+          "removing",
+        );
+      }),
+    );
+  });
+
+  it.effect(
+    "queues a message with ready files offline, and sends it with the same files once back",
+    () => {
+      const world = adaWorld();
+      const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+      return run(world, (attachments, messages) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          const ids =
+            draftIn(yield* waitForAll(world.draft, "ready", 1), world.draft)?.attachments.map(
+              ({ id }) => id,
+            ) ?? [];
+          world.world.server.mode = "down";
+          const sent = yield* attachments.send(world.draft, "Offline", ids, false);
+          assert.strictEqual(sent.outcome, "queued");
+          const waiting = yield* waitForMessages(
+            (view) =>
+              view.channel?.sendQueueStatus === "offline" &&
+              (view.channel.unsent ?? []).some(
+                (row) => row.status === "waiting" && row.files?.[0]?.name === "notes.txt",
+              ),
+          );
+          assert.strictEqual(waiting.channel?.sendQueueStatus, "offline");
+          // Text alone still queues offline, as always.
+          assert.strictEqual(
+            yield* messages.send(ada.id, world.engine, world.general.id, "Text alone", null),
+            "queued",
+          );
+          world.world.server.mode = "up";
+          yield* TestClock.adjust(firstSendRetryPause);
+          yield* waitForMessages((view) =>
+            (view.channel?.messages ?? []).some(
+              (message) => message.text === "Offline" && message.files?.length === 1,
+            ),
+          );
+          const bodies = sendBodies(world).filter(
+            (body) => body.clientMessageId === sent.clientMessageId,
+          );
+          assert.isAbove(bodies.length, 1);
+          const [upload] = world.files.uploads;
+          for (const body of bodies) {
+            assert.deepStrictEqual(body.fileIds, [upload?.id ?? ""]);
+          }
+        }),
+      );
+    },
+  );
+
+  it.effect("marks a message Not sent when the server no longer holds its files", () => {
+    const world = adaWorld();
+    const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+        const ids =
+          draftIn(yield* waitForAll(world.draft, "ready", 1), world.draft)?.attachments.map(
+            ({ id }) => id,
+          ) ?? [];
+        // A day later: the sweep removed the upload never sent.
+        world.files.sweep();
+        yield* attachments.send(world.draft, "Late", ids, false);
+        const view = yield* waitForMessages((current) =>
+          (current.channel?.unsent ?? []).some((row) => row.status === "not-sent"),
+        );
+        assert.deepInclude(view.channel?.unsent[0], {
+          text: "Late",
+          problem: problemSentences["files-gone"],
+        });
+      }),
+    );
+  });
+
+  it.effect("sends a reply with files to its thread", () => {
+    const world = adaWorld();
+    const parent = world.messageRoutes.post(world.general, grace, "A thread");
+    const filePath = writeTestFile(world.folder, "answer.txt", patternBytes(40));
+    return run(world, (attachments, messages) =>
+      Effect.gen(function* () {
+        yield* waitForMessages((view) =>
+          (view.channel?.messages ?? []).some((message) => message.id === parent.id),
+        );
+        yield* messages.openThread(ada.id, world.engine, world.general.id, parent.id);
+        const replyDraft = { ...world.draft, parentMessageId: parent.id };
+        yield* attachments.addFiles(replyDraft, [{ kind: "path", path: filePath }]);
+        const ids =
+          draftIn(yield* waitForAll(replyDraft, "ready", 1), replyDraft)?.attachments.map(
+            ({ id }) => id,
+          ) ?? [];
+        const sent = yield* attachments.send(replyDraft, "", ids, true);
+        assert.strictEqual(sent.outcome, "queued");
+        yield* waitForMessages((view) =>
+          (view.channel?.thread?.replies ?? []).some(
+            (reply) => reply.files?.[0]?.name === "answer.txt",
+          ),
+        );
+        assert.deepInclude(
+          JSON.parse(
+            world.world.server.requests
+              .filter((request) => request.path.endsWith("/messages") && request.method === "POST")
+              .at(-1)?.body ?? "{}",
+          ),
+          {
+            parentMessageId: parent.id,
+            alsoInChannel: true,
+          },
+        );
+      }),
+    );
+  });
+});
+
+describe("what attachments log", () => {
+  it.effect("names no file, path, id or byte, through failures too", () => {
+    const world = adaWorld();
+    const secretName = "secret-plans-7f3a.txt";
+    const filePath = writeTestFile(world.folder, secretName, patternBytes(filePieceSize + 10));
+    world.files.faults.push({
+      method: "PUT",
+      pathEnd: "/pieces/2",
+      answer: { status: 500, body: {} },
+    });
+    world.files.faults.push({ method: "PUT", pathEnd: "/pieces/2", answer: "network" });
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [
+          { kind: "path", path: filePath },
+          { kind: "path", path: path.join(world.folder, "missing.txt") },
+        ]);
+        const failed = yield* waitForAll(world.draft, "failed", 1);
+        yield* attachments.retry(
+          world.draft,
+          draftIn(failed, world.draft)?.attachments[0]?.id ?? "",
+        );
+        yield* waitForAll(world.draft, "waiting", 1);
+        yield* TestClock.adjust(firstSendRetryPause);
+        yield* waitForAll(world.draft, "ready", 1);
+        const [upload] = world.files.uploads;
+        assert.isAbove(logged.length, 0);
+        for (const line of logged) {
+          assert.notInclude(line, "secret-plans");
+          assert.notInclude(line, world.folder);
+          assert.notInclude(line, upload?.id ?? "-");
+          assert.notInclude(line, world.token);
+        }
+      }),
+    );
+  });
+});

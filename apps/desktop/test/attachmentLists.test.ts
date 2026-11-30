@@ -1,0 +1,278 @@
+import { describe, expect, it } from "vitest";
+import {
+  ChannelNotFound,
+  type DraftPlace,
+  FileNotFound,
+  FileNotReady,
+  filePieceSize,
+  InvalidWorkspaceRequest,
+  maxFileSize,
+  NotSignedIn,
+  TooManyOpenUploads,
+  TooManyUploads,
+  WorkspaceActionNotAllowed,
+  WorkspaceNotFound,
+} from "@zeke/shared";
+import {
+  addNotice,
+  attachmentsViewOf,
+  type AttachmentsState,
+  canSendDraft,
+  classifyUploadFailure,
+  draftKeyOf,
+  draftOf,
+  type NewAttachment,
+  noAttachments,
+  problemSentence,
+  sendableIds,
+  sendReadiness,
+  sentBytesOf,
+  withAdded,
+  withAttachment,
+  withDraft,
+  withoutAttachment,
+  withSendEnded,
+} from "../src/main/attachments/attachmentLists.ts";
+import { RequestNotEncoded, ServerUnreachable } from "../src/main/ServerApi.ts";
+
+/** The rules of attachments (`attachmentLists.ts`), as pure functions. */
+
+const place: DraftPlace = {
+  accountId: "adaUserId0000000000000000000000a",
+  workspaceId: "00000000-0000-4000-8000-000000000001",
+  channelId: "20000000-0000-4000-8000-000000000001",
+  parentMessageId: null,
+};
+
+const noneLeftOut = { folders: 0, empty: 0, unreadable: 0, badNames: 0 };
+
+const newFile = (index: number, size = 100): NewAttachment => ({
+  id: `attachment-${index}`,
+  name: `file-${index}.txt`,
+  size,
+  kind: null,
+  source: size > maxFileSize ? null : { kind: "bytes", bytes: new Uint8Array(size) },
+});
+
+type State = AttachmentsState<string>;
+
+const added = (count: number, state: State = noAttachments) =>
+  withAdded(
+    state,
+    place,
+    Array.from({ length: count }, (_, index) => newFile(index)),
+    noneLeftOut,
+  );
+
+describe("a draft's key", () => {
+  it("is the window's draft key (`draftKeyOf` in `useMessages.ts`), for a channel's box and a thread's", () => {
+    const channelKey = `${place.accountId} ${place.workspaceId} ${place.channelId}`;
+    expect(draftKeyOf(place)).toBe(channelKey);
+    const parentMessageId = "30000000-0000-4000-8000-000000000001";
+    expect(draftKeyOf({ ...place, parentMessageId })).toBe(`${channelKey} ${parentMessageId}`);
+  });
+});
+
+describe("adding files", () => {
+  it("takes at most 10 a message, counting the rest", () => {
+    const first = added(11);
+    let draft = draftOf(first.state, place);
+    expect(draft.attachments).toHaveLength(10);
+    expect(first.toUpload).toHaveLength(10);
+    expect(draft.notAdded).toBe(1);
+    expect(draft.notice).toBe("A message holds up to 10 files. 1 was not added.");
+    const second = added(3, first.state);
+    draft = draftOf(second.state, place);
+    expect(draft.attachments).toHaveLength(10);
+    expect(second.toUpload).toHaveLength(0);
+    expect(draft.notice).toBe("A message holds up to 10 files. 3 were not added.");
+  });
+
+  it("keeps a file over the limit, counted toward the 10, never uploaded", () => {
+    const result = withAdded(
+      noAttachments,
+      place,
+      [newFile(1, maxFileSize + 1), newFile(2)],
+      noneLeftOut,
+    );
+    const [large, small] = draftOf(result.state, place).attachments;
+    expect(large).toMatchObject({
+      status: "too-large",
+      problem: "too-large",
+      previewWanted: false,
+    });
+    expect(small).toMatchObject({ status: "waiting", waitingFor: "turn" });
+    expect(result.toUpload).toEqual(["attachment-2"]);
+    if (large === undefined) throw new Error("No attachment");
+    expect(problemSentence(large)).toBe("100 MB. The most is 100 MB.");
+    expect(problemSentence({ ...large, size: 312 * 1024 * 1024 })).toBe(
+      "312 MB. The most is 100 MB.",
+    );
+  });
+
+  it("wants the window's preview for an image only", () => {
+    const result = withAdded(
+      noAttachments,
+      place,
+      [{ ...newFile(1), kind: "png" }, newFile(2)],
+      noneLeftOut,
+    );
+    expect(draftOf(result.state, place).attachments.map((one) => one.previewWanted)).toEqual([
+      true,
+      false,
+    ]);
+  });
+
+  it.each([
+    [0, { folders: 1, empty: 0, unreadable: 0, badNames: 0 }, "Folders cannot be added."],
+    [0, { folders: 0, empty: 1, unreadable: 0, badNames: 0 }, "Empty files cannot be added."],
+    [0, { folders: 0, empty: 0, unreadable: 2, badNames: 0 }, "Zeke could not read 2 files."],
+    [0, { folders: 0, empty: 0, unreadable: 0, badNames: 1 }, "1 file has a name Zeke can't use."],
+    [
+      2,
+      { folders: 1, empty: 0, unreadable: 1, badNames: 0 },
+      "A message holds up to 10 files. 2 were not added. Folders cannot be added. Zeke could not read 1 file.",
+    ],
+    [0, noneLeftOut, null],
+  ])("says what an add left out (%i over, %o)", (tooMany, leftOut, sentence) => {
+    expect(addNotice(tooMany, leftOut)).toBe(sentence);
+  });
+});
+
+/** `state` with attachment `id` uploaded, as the server completed it. */
+const ready = (state: State, id: string): State =>
+  withAttachment(state, draftKeyOf(place), id, (attachment) => ({
+    ...attachment,
+    status: "ready",
+    file: {
+      id: `file-of-${id}`,
+      name: attachment.name,
+      size: attachment.size,
+      kind: null,
+      width: null,
+      height: null,
+      hasPreview: false,
+    },
+  }));
+
+describe("sending", () => {
+  it("sends only the files the window showed that are still in the draft, in the draft's order", () => {
+    const { state } = added(3);
+    const draft = draftOf(state, place);
+    expect(sendableIds(draft, ["attachment-2", "gone", "attachment-0"])).toEqual([
+      "attachment-0",
+      "attachment-2",
+    ]);
+  });
+
+  it("waits for files still uploading, then is ready with them in order", () => {
+    const { state } = added(2);
+    const key = draftKeyOf(place);
+    const sending = {
+      clientMessageId: "message-1",
+      text: "Look",
+      attachmentIds: ["attachment-0", "attachment-1"],
+      prepared: "prepared",
+    };
+    let next = withDraft(state, key, { ...draftOf(state, place), sending });
+    expect(sendReadiness(draftOf(next, place)).kind).toBe("waiting");
+    next = ready(ready(next, "attachment-1"), "attachment-0");
+    const readiness = sendReadiness(draftOf(next, place));
+    expect(readiness.kind === "ready" && readiness.files.map((file) => file.id)).toEqual([
+      "file-of-attachment-0",
+      "file-of-attachment-1",
+    ]);
+    const ended = withSendEnded(draftOf(next, place), true);
+    expect(ended).toMatchObject({
+      attachments: [],
+      sending: null,
+      lastSend: { clientMessageId: "message-1", queued: true },
+    });
+  });
+
+  it("ends a waiting send when one of its files fails or is removed", () => {
+    const { state } = added(2);
+    const key = draftKeyOf(place);
+    const sending = {
+      clientMessageId: "message-1",
+      text: "",
+      attachmentIds: ["attachment-0", "attachment-1"],
+      prepared: "prepared",
+    };
+    const waiting = withDraft(state, key, { ...draftOf(state, place), sending });
+    const failed = withAttachment(waiting, key, "attachment-1", (attachment) => ({
+      ...attachment,
+      status: "failed",
+      problem: "upload-failed",
+    }));
+    expect(sendReadiness(draftOf(failed, place)).kind).toBe("ended");
+    expect(canSendDraft(draftOf(failed, place))).toBe(false);
+    const removed = withoutAttachment(waiting, key, "attachment-0");
+    expect(draftOf(removed, place)).toMatchObject({
+      sending: null,
+      lastSend: { clientMessageId: "message-1", queued: false },
+    });
+  });
+
+  it("blocks Send for a file too large or failed, and for a send waiting already", () => {
+    const { state } = added(1);
+    expect(canSendDraft(draftOf(state, place))).toBe(true);
+    const failed = withAttachment(state, draftKeyOf(place), "attachment-0", (attachment) => ({
+      ...attachment,
+      status: "failed",
+      problem: "upload-failed",
+    }));
+    expect(canSendDraft(draftOf(failed, place))).toBe(false);
+  });
+});
+
+describe("an upload's failures", () => {
+  it.each([
+    [new ServerUnreachable({ reason: "network" }), { kind: "wait", reason: "offline" }],
+    [new ServerUnreachable({ reason: "timeout" }), { kind: "wait", reason: "offline" }],
+    [new ServerUnreachable({ reason: "unavailable" }), { kind: "wait", reason: "offline" }],
+    [
+      new ServerUnreachable({ reason: "unexpected-answer" }),
+      { kind: "failed", problem: "upload-failed" },
+    ],
+    [new NotSignedIn({ message: "" }), { kind: "wait", reason: "sign-in" }],
+    [new TooManyUploads({ message: "" }), { kind: "wait", reason: "too-many" }],
+    [new TooManyOpenUploads({ message: "" }), { kind: "failed", problem: "too-many-open" }],
+    [new FileNotFound({ message: "" }), { kind: "start-over" }],
+    [new FileNotReady({ message: "" }), { kind: "start-over" }],
+    [new ChannelNotFound({ message: "" }), { kind: "gone", what: "channel" }],
+    [new WorkspaceNotFound({ message: "" }), { kind: "gone", what: "workspace" }],
+    [new WorkspaceActionNotAllowed({ message: "" }), { kind: "failed", problem: "not-allowed" }],
+    [new InvalidWorkspaceRequest({ message: "" }), { kind: "failed", problem: "upload-failed" }],
+    [new RequestNotEncoded(), { kind: "failed", problem: "upload-failed" }],
+  ] as const)("classifies %s", (failure, outcome) => {
+    expect(classifyUploadFailure(failure)).toEqual(outcome);
+  });
+});
+
+describe("the view", () => {
+  it("counts the bytes the server holds, a piece at a time", () => {
+    const { state } = withAdded(
+      noAttachments,
+      place,
+      [newFile(1, 2 * filePieceSize + 3)],
+      noneLeftOut,
+    );
+    const [attachment] = draftOf(state, place).attachments;
+    if (attachment === undefined) throw new Error("No attachment");
+    expect(sentBytesOf(attachment)).toBe(0);
+    expect(sentBytesOf({ ...attachment, piecesStored: 2 })).toBe(2 * filePieceSize);
+    expect(sentBytesOf({ ...attachment, piecesStored: 3 })).toBe(2 * filePieceSize + 3);
+    expect(sentBytesOf({ ...attachment, status: "ready" })).toBe(2 * filePieceSize + 3);
+  });
+
+  it("lists only drafts that hold something, with the account's offline fact", () => {
+    const { state } = added(1);
+    const offline = { ...state, offline: new Set([place.accountId]) };
+    const view = attachmentsViewOf(offline);
+    expect(view.drafts).toHaveLength(1);
+    expect(view.drafts[0]).toMatchObject({ offline: true, canSend: true, sending: null });
+    const emptied = withoutAttachment(offline, draftKeyOf(place), "attachment-0");
+    expect(attachmentsViewOf(emptied).drafts).toEqual([]);
+  });
+});

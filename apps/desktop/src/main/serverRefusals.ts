@@ -11,6 +11,7 @@ import {
   ReactingTooFast,
   refusalStatuses,
   ReplyNotAllowed,
+  TooManyOpenUploads,
   TooManyReactions,
   TooManyUploads,
   WorkspaceActionNotAllowed,
@@ -118,8 +119,11 @@ export const noSuchFile = new FileNotFound({ message: "No such file." });
 /** Only the file routes and a send with files answer it: the upload is at another step. */
 export const fileNotReady = new FileNotReady({ message: "This file is not at that step." });
 
-/** Only starting an upload answers it: too many started in a minute, or open at once. */
+/** Only starting an upload answers it: too many started in a minute. */
 export const tooManyUploads = new TooManyUploads({ message: "Too many uploads." });
+
+/** Only starting an upload answers it: too many uploads open, not sent or removed yet. */
+export const tooManyOpenUploads = new TooManyOpenUploads({ message: "Too many open uploads." });
 
 /** What every route under a workspace can refuse with: a role that may not, or a bad request. */
 export const notAllowedOrInvalid = [notAllowed, invalidRequest] as const;

@@ -1,6 +1,7 @@
 import type {
   AccountsViewEncoded,
   AppearanceViewEncoded,
+  AttachmentsViewEncoded,
   ChannelsViewEncoded,
   ComposerChoicesViewEncoded,
   JoinViewEncoded,
@@ -14,9 +15,31 @@ import type {
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
-import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron";
+import { maxFileSize } from "@zeke/shared/messageFileRules";
+import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
 import { IpcChannel, type ZekeApi } from "../ipc.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
+
+/** The most files one drop or paste hands over; past the cap of 10 they are only counted. */
+const handedFilesMaxCount = 1000;
+
+/**
+ * A dropped or pasted `File` as the main process takes it: its path, read
+ * here from the object itself, so the page never passes a path of its
+ * own; or, for one with no file behind it (an image pasted from the
+ * clipboard), its bytes, read only when within the limit.
+ */
+const handedFileOf = async (file: File) => {
+  const path = webUtils.getPathForFile(file);
+  if (path !== "") {
+    return { path };
+  }
+  return {
+    name: file.name,
+    size: file.size,
+    bytes: file.size <= maxFileSize ? new Uint8Array(await file.arrayBuffer()) : null,
+  };
+};
 
 // The window is sandboxed and isolated: this object is all it can reach.
 const api: ZekeApi = {
@@ -353,6 +376,53 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.composerChoicesChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.composerChoicesChanged, handler);
+    };
+  },
+  getAttachments: () => ipcRenderer.invoke(IpcChannel.getAttachments),
+  chooseFiles: (draft) => ipcRenderer.invoke(IpcChannel.chooseFiles, { draft }),
+  addDroppedFiles: (draft, files) =>
+    Promise.all(files.slice(0, handedFilesMaxCount).map(handedFileOf)).then((handed) =>
+      ipcRenderer.invoke(IpcChannel.addFiles, { draft, files: handed }),
+    ),
+  addPastedFile: (draft, name, bytes) =>
+    ipcRenderer.invoke(IpcChannel.addFiles, {
+      draft,
+      files: [
+        {
+          name,
+          size: bytes.byteLength,
+          bytes: bytes.byteLength <= maxFileSize ? new Uint8Array(bytes) : null,
+        },
+      ],
+    }),
+  setAttachmentPreview: (draft, attachmentId, preview, width, height) =>
+    ipcRenderer.invoke(IpcChannel.setAttachmentPreview, {
+      draft,
+      attachmentId,
+      preview: preview === null ? null : new Uint8Array(preview),
+      width,
+      height,
+    }),
+  readAttachmentImage: (draft, attachmentId) =>
+    ipcRenderer.invoke(IpcChannel.readAttachmentImage, { draft, attachmentId }),
+  removeAttachment: (draft, attachmentId) =>
+    ipcRenderer.invoke(IpcChannel.removeAttachment, { draft, attachmentId }),
+  retryAttachment: (draft, attachmentId) =>
+    ipcRenderer.invoke(IpcChannel.retryAttachment, { draft, attachmentId }),
+  dismissAttachmentNotice: (draft) =>
+    ipcRenderer.invoke(IpcChannel.dismissAttachmentNotice, { draft }),
+  sendWithAttachments: (draft, text, attachmentIds, alsoInChannel) =>
+    ipcRenderer.invoke(IpcChannel.sendWithAttachments, {
+      draft,
+      text,
+      attachmentIds,
+      alsoInChannel,
+    }),
+  onAttachmentsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: AttachmentsViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.attachmentsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.attachmentsChanged, handler);
     };
   },
   // Read once, here: the main process adds it to a sandboxed preload's

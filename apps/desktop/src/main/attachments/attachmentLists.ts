@@ -1,0 +1,634 @@
+import {
+  ChannelNotFound,
+  type DraftPlace,
+  FileNotFound,
+  FileNotReady,
+  InvalidWorkspaceRequest,
+  type AttachmentsView,
+  type DraftAttachmentsView,
+  type MessageFile,
+  NotSignedIn,
+  TooManyOpenUploads,
+  TooManyUploads,
+  WorkspaceActionNotAllowed,
+  WorkspaceNotFound,
+} from "@zeke/shared";
+import { formatFileSize } from "@zeke/shared/fileSizes";
+import {
+  type FileKind as MessageFileKind,
+  filePieceSize,
+  maxFileSize,
+  maxFilesPerMessage,
+  maxOpenUploads,
+  pieceLengthOf,
+} from "@zeke/shared/messageFileRules";
+import { type FileCallFailure, ServerUnreachable } from "../ServerApi.ts";
+
+/**
+ * The rules of the files attached in the message boxes, as pure functions.
+ * `Attachments` runs them; the state is in memory only.
+ *
+ * - A draft is one text box: a channel's, or a thread's reply box
+ *   ({@link draftKeyOf}, the same four values as the window's
+ *   `draftKeyOf`). It holds at most `maxFilesPerMessage` attachments, in
+ *   the order attached; a file past that is not added, and counted, so the
+ *   window can say "A message holds up to 10 files. 2 were not added."
+ *   ({@link withAdded}). A file over `maxFileSize` is kept as `too-large`
+ *   and counts toward the 10: it shows in the tray with its problem, is
+ *   never uploaded, and blocks Send until it is removed.
+ * - A file uploads as soon as it is attached (`waiting` for its turn, then
+ *   `uploading`), at most {@link uploadsAtOnce} at a time over the whole
+ *   app, each one piece at a time, in order. The progress moves a piece at
+ *   a time.
+ * - What a failed call means for the upload is decided in one place
+ *   ({@link classifyUploadFailure}): no connection, a timeout, or the
+ *   server busy (a 502, 503, 504, or a 429 without our tag) keeps the
+ *   attachment `waiting` for the connection, and it goes on by itself, from
+ *   the first piece the server does not hold yet; `TooManyUploads` waits
+ *   {@link tooManyUploadsPause} and starts again (`TooManyOpenUploads`,
+ *   which waiting does not clear, is `failed` with its own sentence); a 401 waits for the
+ *   account's sign-in, which `Accounts` checks; the server no longer
+ *   holding the upload (`FileNotFound`, `FileNotReady`: removed, swept, or
+ *   completed by an answer that was lost) starts it again from nothing,
+ *   once; a channel or workspace gone takes the draft away; anything else
+ *   is `failed`, "Upload failed. Try again" (or "You can't add files
+ *   here." for a 403), and Try again goes on from the first piece the
+ *   server does not hold. A file that changed or went away on the disk
+ *   during its upload is `failed` too, and Try again reads it again.
+ * - An image (its first bytes say one of the four kinds the server shows
+ *   inline) waits for the window's preview before its upload starts, at
+ *   most {@link previewWaitMillis}: the window decodes the image and hands
+ *   over a small preview with the image's width and height, or says it has
+ *   none. The width and height go with the start; the preview after piece
+ *   1 and before the upload is completed, which is when the server takes
+ *   one. A preview that arrives later than that is dropped.
+ * - Send names the attachments the window shows; only those still in the
+ *   draft go ({@link sendableIds}), so a file removed a moment before never
+ *   goes. With every one `ready`, the message is queued at once; with some
+ *   still uploading, the send waits for them ({@link sendReadiness}) and
+ *   the box takes no other send meanwhile; a file of it that fails, or is
+ *   removed, ends the wait and the files stay in the tray with the problem.
+ *   A file `too-large` or `failed` stops Send ({@link canSendDraft}).
+ */
+
+/** How many uploads run at once over the whole app; each holds one piece (8 MiB) in memory at a time. */
+export const uploadsAtOnce = 3;
+
+/** How long, in milliseconds, an image's upload waits for the window's preview before it starts without one. */
+export const previewWaitMillis = 10_000;
+
+/** How long, in milliseconds, uploads wait after `TooManyUploads` before they start again. */
+export const tooManyUploadsPause = 20_000;
+
+/**
+ * At most how often, in milliseconds, the view is pushed while only the
+ * progress of uploads changed: a change of status goes at once.
+ */
+export const progressPushInterval = 250;
+
+/** The largest image whose bytes the window may ask for to make a preview (`readAttachmentImage`). */
+export const previewSourceMaxSize = 32 * 1024 * 1024;
+
+/** Why an attachment waits, while `waiting`. */
+export type WaitReason = "turn" | "offline" | "sign-in" | "too-many";
+
+/** Why an attachment is `too-large` or `failed`. */
+export type AttachmentProblem = "too-large" | "upload-failed" | "not-allowed" | "too-many-open";
+
+/**
+ * Where an attachment's bytes come from: a file on the disk, read a piece
+ * at a time, which must stay the size and age it had when it was added;
+ * or bytes pasted from the clipboard, held in memory until uploaded.
+ */
+export type AttachmentSource =
+  | {
+      readonly kind: "path";
+      readonly path: string;
+      readonly size: number;
+      readonly modifiedAt: number;
+    }
+  | { readonly kind: "bytes"; readonly bytes: Uint8Array };
+
+/** One attachment of a draft. */
+export interface Attachment {
+  readonly id: string;
+  readonly name: string;
+  readonly size: number;
+  /** What the first bytes say the file is (`detectFileKind`); `null` for any other file. */
+  readonly kind: MessageFileKind | null;
+  /** `null` for a file `too-large`, which is never read. */
+  readonly source: AttachmentSource | null;
+  /**
+   * Whether its file changed or went away on the disk during an upload:
+   * Try again reads it again, and starts a new upload of what it holds now.
+   */
+  readonly sourceStale: boolean;
+  readonly status: "too-large" | "waiting" | "uploading" | "ready" | "failed";
+  readonly waitingFor: WaitReason | null;
+  readonly problem: AttachmentProblem | null;
+  /** The server's id for its upload, once started; kept to go on after a failure. */
+  readonly fileId: string | null;
+  /** How many pieces the server holds, in order from the first. */
+  readonly piecesStored: number;
+  /**
+   * The size of a piece, as the server answered at the start
+   * (`FileUploadStarted.pieceSize`); `filePieceSize` until then.
+   */
+  readonly pieceSize: number;
+  /** The kind the server read from piece 1; `null` before it, and for a file that is no image. */
+  readonly serverKind: MessageFileKind | null;
+  /** The file as the server completed it, once `ready`. */
+  readonly file: MessageFile | null;
+  /** Whether the upload still waits for the window's preview. */
+  readonly previewWanted: boolean;
+  /** The window's preview, until the server stores it. */
+  readonly preview: Uint8Array | null;
+  readonly previewStored: boolean;
+  /** The image's size as the window decoded it, for the start; `null` when not known. */
+  readonly width: number | null;
+  readonly height: number | null;
+}
+
+/**
+ * A send waiting for its files. `prepared` is what `Messages.prepareSend`
+ * read when the person pressed Send, kept as it is for the queue.
+ */
+export interface PendingSend<Prepared> {
+  readonly clientMessageId: string;
+  readonly text: string;
+  readonly attachmentIds: ReadonlyArray<string>;
+  readonly prepared: Prepared;
+}
+
+/** One text box's attachments. */
+export interface Draft<Prepared> {
+  readonly place: DraftPlace;
+  readonly attachments: ReadonlyArray<Attachment>;
+  readonly notice: string | null;
+  readonly notAdded: number;
+  readonly sending: PendingSend<Prepared> | null;
+  readonly lastSend: { readonly clientMessageId: string; readonly queued: boolean } | null;
+}
+
+/** Every draft holding something, by {@link draftKeyOf}, and the accounts offline for uploads. */
+export interface AttachmentsState<Prepared> {
+  readonly drafts: ReadonlyMap<string, Draft<Prepared>>;
+  readonly offline: ReadonlySet<string>;
+}
+
+export const noAttachments: AttachmentsState<never> = { drafts: new Map(), offline: new Set() };
+
+/** The key of a draft: the window's `draftKeyOf`, the same four values in the same order. */
+export const draftKeyOf = (place: DraftPlace) => {
+  const channelKey = `${place.accountId} ${place.workspaceId} ${place.channelId}`;
+  return place.parentMessageId === null ? channelKey : `${channelKey} ${place.parentMessageId}`;
+};
+
+/** An empty draft of `place`. */
+const emptyDraft = <Prepared>(place: DraftPlace): Draft<Prepared> => ({
+  place,
+  attachments: [],
+  notice: null,
+  notAdded: 0,
+  sending: null,
+  lastSend: null,
+});
+
+/** Whether a draft holds nothing worth keeping: it then leaves the state. */
+const isEmpty = <Prepared>(draft: Draft<Prepared>) =>
+  draft.attachments.length === 0 &&
+  draft.notice === null &&
+  draft.sending === null &&
+  draft.lastSend === null;
+
+/** `state` with the draft of `key` replaced by `draft`, or left out when it holds nothing. */
+export const withDraft = <Prepared>(
+  state: AttachmentsState<Prepared>,
+  key: string,
+  draft: Draft<Prepared>,
+): AttachmentsState<Prepared> => {
+  const drafts = new Map(state.drafts);
+  if (isEmpty(draft)) {
+    drafts.delete(key);
+  } else {
+    drafts.set(key, draft);
+  }
+  return { ...state, drafts };
+};
+
+/** The draft of `place`, or an empty one. */
+export const draftOf = <Prepared>(
+  state: AttachmentsState<Prepared>,
+  place: DraftPlace,
+): Draft<Prepared> => state.drafts.get(draftKeyOf(place)) ?? emptyDraft(place);
+
+/** A file about to be attached, read and checked (`attachmentSources.ts`). */
+export interface NewAttachment {
+  readonly id: string;
+  readonly name: string;
+  readonly size: number;
+  readonly kind: MessageFileKind | null;
+  readonly source: AttachmentSource | null;
+}
+
+/** What an add left out, besides the files past the cap of 10. */
+export interface LeftOut {
+  readonly folders: number;
+  readonly empty: number;
+  readonly unreadable: number;
+  readonly badNames: number;
+}
+
+/** "1 file", "2 files". */
+const filesCount = (count: number) => (count === 1 ? "1 file" : `${count} files`);
+
+/**
+ * The sentence for what an add left out, or `null` when it left out
+ * nothing: the files past the cap, folders, empty files, files it could not read, and
+ * files whose name cannot be a file's name on the server.
+ */
+export const addNotice = (tooMany: number, leftOut: LeftOut): string | null => {
+  const sentences: Array<string> = [];
+  if (tooMany > 0) {
+    sentences.push(
+      `A message holds up to ${maxFilesPerMessage} files. ${tooMany} ${tooMany === 1 ? "was" : "were"} not added.`,
+    );
+  }
+  if (leftOut.folders > 0) {
+    sentences.push("Folders cannot be added.");
+  }
+  if (leftOut.empty > 0) {
+    sentences.push("Empty files cannot be added.");
+  }
+  if (leftOut.unreadable > 0) {
+    sentences.push(`Zeke could not read ${filesCount(leftOut.unreadable)}.`);
+  }
+  if (leftOut.badNames > 0) {
+    sentences.push(
+      leftOut.badNames === 1
+        ? "1 file has a name Zeke can't use."
+        : `${leftOut.badNames} files have names Zeke can't use.`,
+    );
+  }
+  return sentences.length === 0 ? null : sentences.join(" ");
+};
+
+/** A new attachment as the state keeps it: `too-large` past the limit, else `waiting` its turn. */
+const attachmentOf = (added: NewAttachment): Attachment => {
+  const tooLarge = added.size > maxFileSize || added.source === null;
+  return {
+    id: added.id,
+    name: added.name,
+    size: added.size,
+    kind: added.kind,
+    source: tooLarge ? null : added.source,
+    sourceStale: false,
+    status: tooLarge ? "too-large" : "waiting",
+    waitingFor: tooLarge ? null : "turn",
+    problem: tooLarge ? "too-large" : null,
+    fileId: null,
+    piecesStored: 0,
+    pieceSize: filePieceSize,
+    serverKind: null,
+    file: null,
+    previewWanted: !tooLarge && added.kind !== null,
+    preview: null,
+    previewStored: false,
+    width: null,
+    height: null,
+  };
+};
+
+/**
+ * `state` after files were added to the draft of `place`: as many of
+ * `added` as fit under the cap of 10, in order; the rest counted. The
+ * draft's notice says what this add left out (and replaces the last
+ * one). Returns the ids of the attachments to upload.
+ */
+export const withAdded = <Prepared>(
+  state: AttachmentsState<Prepared>,
+  place: DraftPlace,
+  added: ReadonlyArray<NewAttachment>,
+  leftOut: LeftOut,
+): { readonly state: AttachmentsState<Prepared>; readonly toUpload: ReadonlyArray<string> } => {
+  const draft = draftOf(state, place);
+  const room = Math.max(0, maxFilesPerMessage - draft.attachments.length);
+  const taken = added.slice(0, room).map(attachmentOf);
+  const tooMany = added.length - taken.length;
+  const next: Draft<Prepared> = {
+    ...draft,
+    attachments: [...draft.attachments, ...taken],
+    notice: addNotice(tooMany, leftOut),
+    notAdded: tooMany,
+  };
+  return {
+    state: withDraft(state, draftKeyOf(place), next),
+    toUpload: taken.filter((attachment) => attachment.status === "waiting").map(({ id }) => id),
+  };
+};
+
+/** The attachment `id` of the draft `key`, if there. */
+export const attachmentIn = <Prepared>(
+  state: AttachmentsState<Prepared>,
+  key: string,
+  id: string,
+): Attachment | undefined =>
+  state.drafts.get(key)?.attachments.find((attachment) => attachment.id === id);
+
+/**
+ * `state` with the attachment `id` of the draft `key` changed by `change`;
+ * the same state when it is not there.
+ */
+export const withAttachment = <Prepared>(
+  state: AttachmentsState<Prepared>,
+  key: string,
+  id: string,
+  change: (attachment: Attachment) => Attachment,
+): AttachmentsState<Prepared> => {
+  const draft = state.drafts.get(key);
+  if (draft === undefined || !draft.attachments.some((attachment) => attachment.id === id)) {
+    return state;
+  }
+  return withDraft(state, key, {
+    ...draft,
+    attachments: draft.attachments.map((attachment) =>
+      attachment.id === id ? change(attachment) : attachment,
+    ),
+  });
+};
+
+/**
+ * `state` without the attachment `id` of the draft `key`. A send waiting
+ * for it ends unsent: the file the person removed never goes.
+ */
+export const withoutAttachment = <Prepared>(
+  state: AttachmentsState<Prepared>,
+  key: string,
+  id: string,
+): AttachmentsState<Prepared> => {
+  const draft = state.drafts.get(key);
+  if (draft === undefined) {
+    return state;
+  }
+  const endsSend = draft.sending?.attachmentIds.includes(id) === true;
+  return withDraft(state, key, {
+    ...draft,
+    attachments: draft.attachments.filter((attachment) => attachment.id !== id),
+    ...(endsSend && draft.sending !== null
+      ? {
+          sending: null,
+          lastSend: { clientMessageId: draft.sending.clientMessageId, queued: false },
+        }
+      : {}),
+  });
+};
+
+/** How many bytes of `attachment` the server holds, for the progress. */
+export const sentBytesOf = (attachment: Attachment) => {
+  if (attachment.status === "ready") {
+    return attachment.size;
+  }
+  let sent = 0;
+  for (let piece = 1; piece <= attachment.piecesStored; piece += 1) {
+    sent += pieceLengthOf(attachment.size, piece, attachment.pieceSize);
+  }
+  return Math.min(sent, attachment.size);
+};
+
+/** Why an attachment is `too-large` or `failed`, for people. */
+export const problemSentence = (attachment: Attachment): string | null => {
+  if (attachment.problem === "too-large") {
+    return `${formatFileSize(attachment.size)}. The most is ${formatFileSize(maxFileSize)}.`;
+  }
+  if (attachment.problem === "upload-failed") {
+    return "Upload failed. Try again";
+  }
+  if (attachment.problem === "not-allowed") {
+    return "You can't add files here.";
+  }
+  if (attachment.problem === "too-many-open") {
+    return `You have ${maxOpenUploads} files waiting to be sent. Send or remove some, then try again.`;
+  }
+  return null;
+};
+
+/**
+ * Whether the files of `draft` may be sent or waited for: none is
+ * `too-large` or `failed`, and no send of it waits already.
+ */
+export const canSendDraft = <Prepared>(draft: Draft<Prepared>) =>
+  draft.sending === null &&
+  draft.attachments.every(
+    (attachment) => attachment.status !== "too-large" && attachment.status !== "failed",
+  );
+
+/**
+ * The ids of the attachments of `draft` among `shown` (what the window
+ * showed when the person pressed Send), in the draft's order: one removed
+ * since is left out, one added since waits for the next send.
+ */
+export const sendableIds = <Prepared>(
+  draft: Draft<Prepared>,
+  shown: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  const asked = new Set(shown);
+  return draft.attachments.filter((attachment) => asked.has(attachment.id)).map(({ id }) => id);
+};
+
+/**
+ * Where the send waiting in `draft` stands: `ready` (every file of it is
+ * on the server: queue it, with `files` in order), `waiting` (some still
+ * upload), or `ended` (a file of it was removed, or failed).
+ */
+export const sendReadiness = <Prepared>(
+  draft: Draft<Prepared>,
+):
+  | { readonly kind: "ready"; readonly files: ReadonlyArray<MessageFile> }
+  | { readonly kind: "waiting" }
+  | { readonly kind: "ended" }
+  | { readonly kind: "none" } => {
+  const { sending } = draft;
+  if (sending === null) {
+    return { kind: "none" };
+  }
+  const files: Array<MessageFile> = [];
+  let waiting = false;
+  for (const id of sending.attachmentIds) {
+    const attachment = draft.attachments.find((candidate) => candidate.id === id);
+    if (
+      attachment === undefined ||
+      attachment.status === "failed" ||
+      attachment.status === "too-large"
+    ) {
+      return { kind: "ended" };
+    }
+    if (attachment.status === "ready" && attachment.file !== null) {
+      files.push(attachment.file);
+    } else {
+      waiting = true;
+    }
+  }
+  return waiting ? { kind: "waiting" } : { kind: "ready", files };
+};
+
+/**
+ * The draft after its waiting send ended: `queued`, its files leave the
+ * tray (they are the message's now); otherwise they stay, with their
+ * problems.
+ */
+export const withSendEnded = <Prepared>(
+  draft: Draft<Prepared>,
+  queued: boolean,
+): Draft<Prepared> => {
+  if (draft.sending === null) {
+    return draft;
+  }
+  const sent = new Set(draft.sending.attachmentIds);
+  return {
+    ...draft,
+    attachments: queued
+      ? draft.attachments.filter((attachment) => !sent.has(attachment.id))
+      : draft.attachments,
+    sending: null,
+    lastSend: { clientMessageId: draft.sending.clientMessageId, queued },
+  };
+};
+
+/**
+ * What a failed upload call means for the attachment (see the top of this
+ * file):
+ *
+ * - `wait`: try again by itself, after the connection is back
+ *   (`offline`), the sign-in is confirmed (`sign-in`), or a pause
+ *   (`too-many`);
+ * - `start-over`: the server no longer holds this upload; start a new one;
+ * - `gone`: the channel or the workspace is gone for the person;
+ * - `failed`: stop, with the problem, until Try again.
+ */
+export type UploadFailureOutcome =
+  | { readonly kind: "wait"; readonly reason: Exclude<WaitReason, "turn"> }
+  | { readonly kind: "start-over" }
+  | { readonly kind: "gone"; readonly what: "channel" | "workspace" }
+  | { readonly kind: "failed"; readonly problem: Exclude<AttachmentProblem, "too-large"> };
+
+/** Every failure of an upload's server calls, classified: the one place that decides. */
+export const classifyUploadFailure = (failure: FileCallFailure): UploadFailureOutcome => {
+  if (failure instanceof ServerUnreachable) {
+    // `unavailable` is a 502, 503, 504, or a 429 without our tag.
+    return failure.reason === "unexpected-answer"
+      ? { kind: "failed", problem: "upload-failed" }
+      : { kind: "wait", reason: "offline" };
+  }
+  if (failure instanceof NotSignedIn) {
+    return { kind: "wait", reason: "sign-in" };
+  }
+  if (failure instanceof TooManyUploads) {
+    return { kind: "wait", reason: "too-many" };
+  }
+  if (failure instanceof TooManyOpenUploads) {
+    // Waiting does not clear it: only sending or removing files does.
+    return { kind: "failed", problem: "too-many-open" };
+  }
+  if (failure instanceof FileNotFound || failure instanceof FileNotReady) {
+    return { kind: "start-over" };
+  }
+  if (failure instanceof ChannelNotFound) {
+    return { kind: "gone", what: "channel" };
+  }
+  if (failure instanceof WorkspaceNotFound) {
+    return { kind: "gone", what: "workspace" };
+  }
+  if (failure instanceof WorkspaceActionNotAllowed) {
+    return { kind: "failed", problem: "not-allowed" };
+  }
+  if (failure instanceof InvalidWorkspaceRequest) {
+    return { kind: "failed", problem: "upload-failed" };
+  }
+  // `RequestNotEncoded` (a bug), and answers the file routes never give.
+  return { kind: "failed", problem: "upload-failed" };
+};
+
+/** `attachment` failed with `problem`: what the server holds of it is kept, to go on from. */
+export const failedWith = (
+  attachment: Attachment,
+  problem: Exclude<AttachmentProblem, "too-large">,
+): Attachment => ({ ...attachment, status: "failed", waitingFor: null, problem });
+
+/** `attachment` waiting for `reason`. */
+export const waitingFor = (attachment: Attachment, reason: WaitReason): Attachment => ({
+  ...attachment,
+  status: "waiting",
+  waitingFor: reason,
+  problem: null,
+});
+
+/** `attachment` with nothing on the server: its next upload starts from nothing. */
+export const startedOver = (attachment: Attachment): Attachment => ({
+  ...attachment,
+  fileId: null,
+  piecesStored: 0,
+  pieceSize: filePieceSize,
+  serverKind: null,
+  previewStored: false,
+});
+
+/**
+ * The drafts of `state` that `drop` picks, taken out: their uploads end
+ * (nothing of them is sent), and the caller removes what the server holds
+ * of them where it still can. Returns the dropped drafts' keys and
+ * attachments.
+ */
+export const withoutDrafts = <Prepared>(
+  state: AttachmentsState<Prepared>,
+  drop: (place: DraftPlace) => boolean,
+): {
+  readonly state: AttachmentsState<Prepared>;
+  readonly dropped: ReadonlyArray<{ readonly key: string; readonly draft: Draft<Prepared> }>;
+} => {
+  const dropped = [...state.drafts.entries()]
+    .filter(([, draft]) => drop(draft.place))
+    .map(([key, draft]) => ({ key, draft }));
+  if (dropped.length === 0) {
+    return { state, dropped };
+  }
+  const drafts = new Map(state.drafts);
+  for (const { key } of dropped) {
+    drafts.delete(key);
+  }
+  return { state: { ...state, drafts }, dropped };
+};
+
+/** The view of one draft, as the window gets it. */
+const draftView = <Prepared>(
+  draft: Draft<Prepared>,
+  offline: ReadonlySet<string>,
+): DraftAttachmentsView => ({
+  draft: draft.place,
+  attachments: draft.attachments.map((attachment) => ({
+    id: attachment.id,
+    name: attachment.name,
+    size: attachment.size,
+    kind: attachment.kind,
+    status: attachment.status,
+    sent: sentBytesOf(attachment),
+    problem: problemSentence(attachment),
+    wantsPreview: attachment.previewWanted,
+  })),
+  notice: draft.notice,
+  notAdded: draft.notAdded,
+  offline: offline.has(draft.place.accountId),
+  canSend: canSendDraft(draft),
+  sending:
+    draft.sending === null
+      ? null
+      : { clientMessageId: draft.sending.clientMessageId, text: draft.sending.text },
+  lastSend: draft.lastSend,
+});
+
+/** The view the window gets: every draft holding something. */
+export const attachmentsViewOf = <Prepared>(
+  state: AttachmentsState<Prepared>,
+): AttachmentsView => ({
+  _tag: "AttachmentsView",
+  drafts: [...state.drafts.values()].map((draft) => draftView(draft, state.offline)),
+});

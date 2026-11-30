@@ -196,6 +196,8 @@ export const AttachmentsSendRequest = Schema.Struct({
    * before never goes; one added after the press waits for the next send.
    */
   attachmentIds: Schema.Array(Schema.String).check(Schema.isMaxLength(64)),
+  /** For a thread's reply box, the "Also send to" checkbox; `false` in a channel's box. */
+  alsoInChannel: Schema.Boolean,
 });
 
 export type AttachmentsSendRequest = typeof AttachmentsSendRequest.Type;

@@ -140,7 +140,33 @@ export interface FakeMessage {
   deletedAt: string | null;
   /** Its reactions, one per person and emoji, in the order they were added. */
   reactions: Array<{ readonly emoji: string; readonly person: TestUser }>;
+  /** The files sent with it, as reads answer them (`MessageFile`); missing for none. */
+  files?: ReadonlyArray<FakeMessageFile>;
 }
+
+/** A file of a message, as the server's reads answer it (`MessageFile`). */
+export interface FakeMessageFile {
+  readonly id: string;
+  readonly name: string;
+  readonly size: number;
+  readonly kind: "png" | "jpeg" | "gif" | "webp" | null;
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly hasPreview: boolean;
+}
+
+/**
+ * What the file routes (`attachmentsFakes.ts`) say of the files a send
+ * names, as the real server's `attachFiles` does: the files to attach, in
+ * order, or the refusal (`FileNotFound`, `FileNotReady`).
+ */
+export type AttachFiles = (
+  channelId: string,
+  userId: string,
+  fileIds: ReadonlyArray<string>,
+) =>
+  | { readonly files: ReadonlyArray<FakeMessageFile> }
+  | { readonly status: number; readonly tag: string };
 
 /** Whether a message shows in the main list: every one but the plain replies. */
 const isMainList = (message: FakeMessage) => message.parent === null || message.alsoInChannel;
@@ -169,6 +195,8 @@ export const installMessageRoutes = (
   routes: ReturnType<typeof installChannelRoutes>,
 ) => {
   const messages: Array<FakeMessage> = [];
+  /** Set by the file routes (`installFileRoutes`), which know the uploads. */
+  const fileHooks: { attach: AttachFiles | undefined } = { attach: undefined };
   /** When each channel's newest message was saved, on the channel routes' clock. */
   const postedAt = new Map<string, number>();
   /** Each person's own notification setting, by `readKey`; `usual` when missing. */
@@ -460,6 +488,7 @@ export const installMessageRoutes = (
     thread: message.parent === null ? summaryOf(message, readerId) : null,
     deletedAt: message.deletedAt,
     reactions: [],
+    files: [],
   });
 
   const liveJson = (message: FakeMessage, readerId?: string) => ({
@@ -506,6 +535,7 @@ export const installMessageRoutes = (
             thread: summaryOf(message.parent, readerId),
           },
     reactions: reactionsJson(message, readerId),
+    ...(message.files === undefined ? {} : { files: message.files }),
   });
 
   /** Saves a message, as a send does; returns it. With `parent`, a reply in its thread. */
@@ -1258,6 +1288,21 @@ export const installMessageRoutes = (
         return json(403, { _tag: "ReplyNotAllowed", message: "You cannot reply to this message." });
       }
     }
+    // Files after everything else, as the real server attaches them in the
+    // insert's transaction: a refusal saves nothing. A retry above names
+    // the files the first send attached.
+    const fileIds = request.value.fileIds ?? [];
+    let attached: ReadonlyArray<FakeMessageFile> | undefined;
+    if (known === undefined && fileIds.length > 0) {
+      const answer =
+        fileHooks.attach === undefined
+          ? ({ status: 404, tag: "FileNotFound" } as const)
+          : fileHooks.attach(channel.id, user.id, fileIds);
+      if ("status" in answer) {
+        return json(answer.status, { _tag: answer.tag, message: "No." });
+      }
+      attached = answer.files;
+    }
     const saved =
       known ??
       post(
@@ -1270,6 +1315,9 @@ export const installMessageRoutes = (
           null,
         request.value.alsoInChannel === true,
       );
+    if (attached !== undefined) {
+      saved.files = attached;
+    }
     return json(200, {
       _tag: "MessageSent",
       message: messageJson(saved, user.id),
@@ -1279,6 +1327,7 @@ export const installMessageRoutes = (
 
   return {
     messages,
+    fileHooks,
     post,
     postMany,
     edit,

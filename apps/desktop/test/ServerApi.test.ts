@@ -1206,6 +1206,7 @@ describe("ServerApi file calls", () => {
       const cases = [
         [429, { _tag: "TooManyUploads", message: "Wait." }, "TooManyUploads"],
         [429, { message: "Slow down" }, "ServerUnreachable"],
+        [409, { _tag: "TooManyOpenUploads", message: "Send some." }, "TooManyOpenUploads"],
         [404, { _tag: "FileNotFound", message: "No." }, "FileNotFound"],
         [409, { _tag: "FileNotReady", message: "No." }, "FileNotReady"],
         [

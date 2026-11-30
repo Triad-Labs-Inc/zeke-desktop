@@ -289,6 +289,9 @@ const withThreadOpened = (view: MessagesViewEncoded, parentMessageId: string) =>
         },
       };
 
+/** No draft holds an attachment. */
+const noAttachmentsView = { _tag: "AttachmentsView", drafts: [] } as const;
+
 export function stubZeke(
   options: {
     view?: AccountsViewEncoded;
@@ -818,6 +821,19 @@ export function stubZeke(
       composerChoiceListeners.add(listener);
       return () => composerChoiceListeners.delete(listener);
     },
+    // No window code calls these yet: each answers with no attachments.
+    getAttachments: () => Promise.resolve(noAttachmentsView),
+    chooseFiles: () => Promise.resolve(noAttachmentsView),
+    addDroppedFiles: () => Promise.resolve(noAttachmentsView),
+    addPastedFile: () => Promise.resolve(noAttachmentsView),
+    setAttachmentPreview: () => Promise.resolve(noAttachmentsView),
+    readAttachmentImage: () => Promise.resolve(null),
+    removeAttachment: () => Promise.resolve(noAttachmentsView),
+    retryAttachment: () => Promise.resolve(noAttachmentsView),
+    dismissAttachmentNotice: () => Promise.resolve(noAttachmentsView),
+    sendWithAttachments: () =>
+      Promise.resolve({ outcome: "not-on-screen", clientMessageId: null, view: noAttachmentsView }),
+    onAttachmentsChanged: () => () => undefined,
     titleBar: options.titleBar ?? "native",
     isFullScreen: options.isFullScreen ?? (() => Promise.resolve(false)),
     onFullScreenChanged: (listener) => {

@@ -1,0 +1,457 @@
+import {
+  canPostInChannel,
+  canReadChannel,
+  detectFileKind,
+  filePieceSize,
+  filePreviewMaxSize,
+  isPreviewKind,
+  maxOpenUploads,
+  pieceLengthOf,
+  piecesOf,
+  StartFileUploadRequest,
+} from "@zeke/shared";
+import type { FileKind as MessageFileKind } from "@zeke/shared/messageFileRules";
+import { Effect, Layer, Option, Schema } from "effect";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  Attachments,
+  AttachmentsListener,
+  FileChooser,
+} from "../src/main/attachments/Attachments.ts";
+import { ServerApi } from "../src/main/ServerApi.ts";
+import type { AttachmentsView } from "@zeke/shared";
+import {
+  type FakeServer,
+  isActiveMember,
+  json,
+  notFound,
+  requestUrl,
+  scheme,
+  settle,
+  type TestWorld,
+} from "./accountsFakes.ts";
+import type { ChannelsWorld, installChannelRoutes } from "./channelsFakes.ts";
+import type { MembersWorld } from "./membersFakes.ts";
+import {
+  type FakeMessageFile,
+  type installMessageRoutes,
+  messagesLayer,
+  type MessagesWorld,
+} from "./messagesFakes.ts";
+import { type AccountsOptions, serverAddressOf, type WorkspacesWorld } from "./workspacesFakes.ts";
+
+/**
+ * The file routes on the fake server (`accountsFakes.ts`), with the real
+ * server's rules and order (`apps/server/src/fileRoutes.ts`,
+ * `packages/db/src/messageFiles.ts`): sign-in, membership, the channel
+ * check (`canReadChannel`, a 404 `ChannelNotFound`), the content type
+ * (JSON for the start, the completion and `DELETE`; raw bytes,
+ * `application/octet-stream`, for a piece and a preview), then the
+ * uploader's own upload (one 404 `FileNotFound` for anything else), and
+ * the right to post (`canPostInChannel`, a 403). A piece must be exactly
+ * its length and replaces one sent before; piece 1 decides the kind from
+ * its bytes; a preview is taken only for an image, after piece 1 and
+ * before the completion (409 `FileNotReady` otherwise); the completion
+ * needs every piece. A send naming files attaches the person's own `ready`
+ * uploads of the channel, in order, or refuses (`FileNotReady` for one
+ * still uploading, `FileNotFound` for any other), through
+ * `installMessageRoutes`' hook.
+ */
+
+/** An upload on the fake server. */
+export interface FakeUpload {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly uploaderId: string;
+  readonly name: string;
+  readonly size: number;
+  readonly width: number | null;
+  readonly height: number | null;
+  /** The size of its pieces, as the start answered. */
+  readonly pieceSize: number;
+  status: "uploading" | "ready" | "removing";
+  /** Each piece's bytes, by its number from 1. */
+  readonly pieces: Map<number, Uint8Array>;
+  kind: MessageFileKind | null;
+  preview: Uint8Array | null;
+  /** The message it was sent with, once sent. */
+  messageId: string | null;
+}
+
+const decodeStart = Schema.decodeUnknownOption(Schema.fromJsonString(StartFileUploadRequest));
+
+const fileNotFound = () => json(404, { _tag: "FileNotFound", message: "No such file." });
+const fileNotReady = () => json(409, { _tag: "FileNotReady", message: "Not at this step." });
+const invalid = () => json(400, { _tag: "InvalidWorkspaceRequest", message: "Bad." });
+
+const bodyBytes = (init: RequestInit | undefined) =>
+  init?.body instanceof Uint8Array ? init.body : undefined;
+
+/** One answer a test makes the next matching file request get instead of the server's. */
+export interface FileRouteFault {
+  readonly method: string;
+  /** Matches the end of the request's path, such as `/pieces/2` or `/files`. */
+  readonly pathEnd: string;
+  /** `network`: the request fails as with no connection. */
+  readonly answer: "network" | { readonly status: number; readonly body: unknown };
+}
+
+/** Adds the file routes to `server`, for the channels of `routes`. Call it after `installMessageRoutes`. */
+export const installFileRoutes = (
+  server: FakeServer,
+  routes: ReturnType<typeof installChannelRoutes>,
+  messageRoutes: ReturnType<typeof installMessageRoutes>,
+) => {
+  const uploads: Array<FakeUpload> = [];
+  const faults: Array<FileRouteFault> = [];
+  /** Called before each file request is answered, with its method and path. */
+  const watchers: Array<(method: string, path: string) => void | Promise<void>> = [];
+
+  const fileOf = (upload: FakeUpload): FakeMessageFile => ({
+    id: upload.id,
+    name: upload.name,
+    size: upload.size,
+    kind: upload.kind,
+    width: upload.kind === null ? null : upload.width,
+    height: upload.kind === null ? null : upload.height,
+    hasPreview: upload.preview !== null,
+  });
+
+  messageRoutes.fileHooks.attach = (channelId, userId, fileIds) => {
+    const found = fileIds.map((fileId) =>
+      uploads.find(
+        (upload) =>
+          upload.id === fileId &&
+          upload.channelId === channelId &&
+          upload.uploaderId === userId &&
+          upload.messageId === null,
+      ),
+    );
+    if (found.every((upload) => upload?.status === "ready")) {
+      const messageId = crypto.randomUUID();
+      for (const upload of found) {
+        if (upload !== undefined) upload.messageId = messageId;
+      }
+      return { files: found.flatMap((upload) => (upload === undefined ? [] : [fileOf(upload)])) };
+    }
+    return found.some((upload) => upload?.status === "uploading")
+      ? { status: 409, tag: "FileNotReady" }
+      : { status: 404, tag: "FileNotFound" };
+  };
+
+  const answering = server.answer;
+  server.answer = async (input, init) => {
+    const url = requestUrl(input);
+    const match =
+      /^\/api\/workspaces\/([^/]+)\/channels\/([^/]+)\/files(?:\/([^/]+)(?:\/(pieces|complete|preview)(?:\/([^/]+))?)?)?$/.exec(
+        url.pathname,
+      );
+    if (match === null) {
+      return answering(input, init);
+    }
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const bytes = bodyBytes(init);
+    // The bytes are kept out of the record; their length is enough.
+    server.requests.push({
+      method,
+      path: url.pathname,
+      headers,
+      body:
+        bytes === undefined
+          ? typeof init?.body === "string"
+            ? init.body
+            : undefined
+          : `${bytes.length} bytes`,
+    });
+    for (const watch of watchers) {
+      await watch(method, url.pathname);
+    }
+    const faultAt = faults.findIndex(
+      (fault) => fault.method === method && url.pathname.endsWith(fault.pathEnd),
+    );
+    if (faultAt !== -1) {
+      const [fault] = faults.splice(faultAt, 1);
+      if (fault?.answer === "network") {
+        throw new TypeError("fetch failed");
+      }
+      if (fault !== undefined) {
+        return json(fault.answer.status, fault.answer.body);
+      }
+    }
+    if (server.mode === "down") {
+      throw new TypeError("fetch failed");
+    }
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === match[1] && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return notFound("WorkspaceNotFound");
+    const role = workspace.roles.get(user.id) ?? "guest";
+    const channel = routes.channels.find(
+      (candidate) =>
+        candidate.id === decodeURIComponent(match[2] ?? "") &&
+        candidate.workspaceId === workspace.id,
+    );
+    const isInChannel = channel?.members.has(user.id) ?? false;
+    if (
+      channel === undefined ||
+      !canReadChannel({ role, visibility: channel.visibility, isInChannel })
+    ) {
+      return notFound("ChannelNotFound");
+    }
+    const fileId = match[3] === undefined ? undefined : decodeURIComponent(match[3]);
+    const item = match[4];
+    const contentType = (headers["content-type"] ?? "").split(";")[0]?.trim();
+    const own = () =>
+      uploads.find(
+        (upload) =>
+          upload.id === fileId &&
+          upload.channelId === channel.id &&
+          upload.uploaderId === user.id &&
+          upload.messageId === null &&
+          upload.status !== "removing",
+      );
+
+    if (fileId === undefined && method === "POST") {
+      if (contentType !== "application/json") return invalid();
+      const request = decodeStart(typeof init?.body === "string" ? init.body : undefined);
+      if (Option.isNone(request)) return invalid();
+      if (!canPostInChannel({ isInChannel })) {
+        return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Join first." });
+      }
+      if (settings.tooManyNext > 0) {
+        settings.tooManyNext -= 1;
+        return json(429, { _tag: "TooManyUploads", message: "Wait." });
+      }
+      const open = uploads.filter(
+        (upload) =>
+          upload.uploaderId === user.id &&
+          upload.messageId === null &&
+          upload.status !== "removing",
+      );
+      if (open.length >= maxOpenUploads) {
+        return json(409, { _tag: "TooManyOpenUploads", message: "Send or remove some first." });
+      }
+      const upload: FakeUpload = {
+        id: crypto.randomUUID(),
+        workspaceId: workspace.id,
+        channelId: channel.id,
+        uploaderId: user.id,
+        name: request.value.name,
+        size: request.value.size,
+        width: request.value.width ?? null,
+        height: request.value.height ?? null,
+        pieceSize: settings.pieceSize,
+        status: "uploading",
+        pieces: new Map(),
+        kind: null,
+        preview: null,
+        messageId: null,
+      };
+      uploads.push(upload);
+      return json(200, {
+        _tag: "FileUploadStarted",
+        fileId: upload.id,
+        pieceSize: upload.pieceSize,
+        pieces: piecesOf(upload.size, upload.pieceSize),
+      });
+    }
+    if (fileId === undefined) return new Response("Not found", { status: 404 });
+
+    if (item === "pieces" && method === "PUT") {
+      if (contentType !== "application/octet-stream") return invalid();
+      const upload = own();
+      if (upload === undefined) return fileNotFound();
+      if (!canPostInChannel({ isInChannel })) {
+        return json(403, { _tag: "WorkspaceActionNotAllowed", message: "Join first." });
+      }
+      if (upload.status !== "uploading") return fileNotReady();
+      const piece = /^[1-9][0-9]{0,4}$/.test(match[5] ?? "") ? Number(match[5]) : undefined;
+      if (
+        piece === undefined ||
+        piece > piecesOf(upload.size, upload.pieceSize) ||
+        bytes === undefined
+      ) {
+        return invalid();
+      }
+      if (bytes.length !== pieceLengthOf(upload.size, piece, upload.pieceSize)) return invalid();
+      upload.pieces.set(piece, bytes.slice());
+      if (piece === 1) {
+        upload.kind = detectFileKind(bytes);
+      }
+      return json(200, { _tag: "FilePieceStored", piece, kind: upload.kind });
+    }
+    if (item === "preview" && method === "PUT") {
+      if (contentType !== "application/octet-stream") return invalid();
+      const upload = own();
+      if (upload === undefined) return fileNotFound();
+      if (upload.status !== "uploading" || upload.kind === null) return fileNotReady();
+      if (
+        bytes === undefined ||
+        bytes.length === 0 ||
+        bytes.length > filePreviewMaxSize ||
+        !isPreviewKind(detectFileKind(bytes))
+      ) {
+        return invalid();
+      }
+      upload.preview = bytes.slice();
+      return json(200, { _tag: "FilePreviewStored", fileId: upload.id });
+    }
+    if (item === "complete" && method === "POST") {
+      if (contentType !== "application/json") return invalid();
+      const upload = own();
+      if (upload === undefined) return fileNotFound();
+      if (upload.status !== "uploading") return fileNotReady();
+      if (upload.pieces.size !== piecesOf(upload.size, upload.pieceSize)) return fileNotReady();
+      upload.status = "ready";
+      return json(200, { _tag: "FileUploadCompleted", file: fileOf(upload) });
+    }
+    if (item === undefined && method === "DELETE") {
+      if (contentType !== "application/json") return invalid();
+      const upload = own();
+      if (upload === undefined) return fileNotFound();
+      upload.status = "removing";
+      return json(200, { _tag: "FileUploadRemoved", fileId: upload.id });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  /** `tooManyNext`: how many starts answer `TooManyUploads`; `pieceSize`: what each start answers. */
+  const settings = { tooManyNext: 0, pieceSize: filePieceSize };
+
+  return {
+    uploads,
+    faults,
+    watchers,
+    settings,
+    /** The bytes the server holds for `upload`, its pieces joined in order. */
+    bytesOf: (upload: FakeUpload) => {
+      const joined = new Uint8Array(upload.size);
+      for (const [piece, bytes] of upload.pieces) {
+        joined.set(bytes, (piece - 1) * upload.pieceSize);
+      }
+      return joined;
+    },
+    /** The server's sweep: every upload never sent is removed. */
+    sweep: () => {
+      for (const upload of uploads) {
+        if (upload.messageId === null) upload.status = "removing";
+      }
+    },
+  };
+};
+
+/** Collects every attachments view the window would have been sent. */
+export const makeAttachmentsListener = () => {
+  const views: Array<AttachmentsView> = [];
+  const layer = Layer.succeed(
+    AttachmentsListener,
+    AttachmentsListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
+  );
+  return Object.assign(views, { layer });
+};
+
+/** A file chooser that answers with what the test sets in `next`, then nothing. */
+export const makeFakeChooser = () => {
+  const chooser = { next: [] as ReadonlyArray<string>, opened: 0 };
+  const layer = Layer.succeed(
+    FileChooser,
+    FileChooser.of({
+      choose: Effect.sync(() => {
+        chooser.opened += 1;
+        const chosen = chooser.next;
+        chooser.next = [];
+        return chosen;
+      }),
+    }),
+  );
+  return Object.assign(chooser, { layer });
+};
+
+/** `Attachments` on top of `messagesLayer`, as the app builds them. */
+export const attachmentsLayer = (
+  world: TestWorld,
+  workspacesWorld: WorkspacesWorld,
+  membersWorld: MembersWorld,
+  channelsWorld: ChannelsWorld,
+  messagesWorld: MessagesWorld,
+  attachmentsViews: ReturnType<typeof makeAttachmentsListener>,
+  chooser: ReturnType<typeof makeFakeChooser>,
+  options: { accounts?: AccountsOptions } = {},
+) => {
+  const server = ServerApi.layer({
+    serverAddress: serverAddressOf(options.accounts),
+    scheme,
+    fetch: world.server.fetch,
+  });
+  return Attachments.layer.pipe(
+    Layer.provide([server, attachmentsViews.layer, chooser.layer]),
+    Layer.provideMerge(
+      messagesLayer(world, workspacesWorld, membersWorld, channelsWorld, messagesWorld, options),
+    ),
+  );
+};
+
+/** Waits until the attachments view satisfies `done`, letting background work run. */
+export const waitForAttachments = (done: (view: AttachmentsView) => boolean) =>
+  Effect.gen(function* () {
+    const attachments = yield* Attachments;
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      const view = yield* attachments.view;
+      if (done(view)) return view;
+      yield* settle;
+    }
+    return yield* Effect.die(
+      new Error(
+        `The attachments view never reached the expected state: ${JSON.stringify(yield* attachments.view)}`,
+      ),
+    );
+  });
+
+const folders: Array<string> = [];
+
+/** A new folder for test files; `removeFileFolders` deletes it. */
+export const makeFileFolder = () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "zeke-attachments-"));
+  folders.push(folder);
+  return folder;
+};
+
+export const removeFileFolders = () => {
+  for (const folder of folders.splice(0)) {
+    rmSync(folder, { recursive: true, force: true });
+  }
+};
+
+/** The first bytes of a PNG, then `size - 8` bytes of a pattern. */
+export const pngBytes = (size: number) => {
+  const bytes = patternBytes(size);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  return bytes;
+};
+
+/** `size` bytes of a pattern that differs from piece to piece. */
+export const patternBytes = (size: number, seed = 7) => {
+  const bytes = new Uint8Array(size);
+  for (let index = 0; index < size; index += 1) {
+    bytes[index] = (index * 31 + seed + Math.floor(index / filePieceSize)) % 251;
+  }
+  return bytes;
+};
+
+/** Writes `bytes` to a file `name` in `folder`; returns its path. */
+export const writeTestFile = (folder: string, name: string, bytes: Uint8Array) => {
+  mkdirSync(folder, { recursive: true });
+  const filePath = path.join(folder, name);
+  writeFileSync(filePath, bytes);
+  return filePath;
+};

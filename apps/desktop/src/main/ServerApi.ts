@@ -101,6 +101,7 @@ import {
   threadReadPath,
   ThreadReadPosition,
   threadRepliesPath,
+  TooManyOpenUploads,
   TooManyUploads,
   Workspace,
   WorkspaceActionNotAllowed,
@@ -132,6 +133,7 @@ import {
   personGone,
   reactingTooFast,
   refusalTagOf,
+  tooManyOpenUploads,
   tooManyReactions,
   tooManyUploads,
   withSentence,
@@ -289,10 +291,12 @@ export type SendMessageFailure =
  * Every way a call of a file's upload can fail: a channel call's failures
  * (a 403 `WorkspaceActionNotAllowed` for someone only viewing a public
  * channel), a file that is not the person's upload here (`FileNotFound`),
- * one at another step (`FileNotReady`), and too many uploads started or
- * open (`TooManyUploads`).
+ * one at another step (`FileNotReady`), too many uploads started in a
+ * minute (`TooManyUploads`, 429), and too many open (`TooManyOpenUploads`,
+ * 409).
  */
-export type FileCallFailure = ChannelsCallFailure | FileNotFound | FileNotReady | TooManyUploads;
+export type FileCallFailure =
+  ChannelsCallFailure | FileNotFound | FileNotReady | TooManyUploads | TooManyOpenUploads;
 
 /**
  * Every way an edit can fail: a channel call's failures (a 403
@@ -961,7 +965,14 @@ const failureFor = <Refusal extends { readonly _tag: RefusalTag }>(
 };
 
 /** What every file route can refuse with, besides a role and a bad request. */
-const fileRefusals = [noSuchWorkspace, noSuchChannel, noSuchFile, fileNotReady, tooManyUploads];
+const fileRefusals = [
+  noSuchWorkspace,
+  noSuchChannel,
+  noSuchFile,
+  fileNotReady,
+  tooManyUploads,
+  tooManyOpenUploads,
+];
 
 const makeServerApi = ({
   serverAddress,
