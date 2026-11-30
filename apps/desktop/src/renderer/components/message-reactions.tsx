@@ -322,7 +322,7 @@ export function ReactionPills({
                 disabled={!canReact || blocked !== null}
                 aria-label={reactionPillLabel(reaction)}
                 onPressedChange={(on) => {
-                  notePress(reaction.emoji);
+                  notePress(reaction.emoji, on);
                   onReact(messageId, reaction.emoji, on);
                 }}
                 // Someone who only reads the channel sees the pills as
@@ -380,33 +380,60 @@ export function ReactionPills({
  * the row's actions, Add reaction in its bar (`focusRowActions`, which
  * brings the bar through its stand-in). Only while nothing else took the
  * focus meanwhile.
+ *
+ * A press is noted until it settles: once its pill shows it (pressed as
+ * asked) the pill stays, and the press is forgotten, so a row of pills
+ * that goes later for another reason moves no focus. The main process
+ * answers a press with a view that shows it, and every later view does
+ * too, so an earlier view never settles it. The focus leaving the row for
+ * another element forgets it as well.
  */
 function useFocusAfterPillGone(reactions: ReadonlyArray<ShownReaction>) {
   const wrapper = useRef<HTMLDivElement>(null);
-  const emojis = useMemo(() => reactions.map((reaction) => reaction.emoji), [reactions]);
   // The row's emoji as last drawn, and the pill pressed last with the row then.
-  const shown = useRef(emojis);
-  const pressed = useRef<{ readonly emoji: string; readonly before: ReadonlyArray<string> } | null>(
-    null,
-  );
-  const notePress = useCallback((emoji: string) => {
-    pressed.current = { emoji, before: shown.current };
+  const shown = useRef(reactions.map((reaction) => reaction.emoji));
+  const pressed = useRef<{
+    readonly emoji: string;
+    readonly on: boolean;
+    readonly before: ReadonlyArray<string>;
+  } | null>(null);
+  const notePress = useCallback((emoji: string, on: boolean) => {
+    pressed.current = { emoji, on, before: shown.current };
   }, []);
   useLayoutEffect(() => {
+    const emojis = reactions.map((reaction) => reaction.emoji);
     shown.current = emojis;
     const press = pressed.current;
-    const target = press === null ? null : focusAfterPillGone(press.before, emojis, press.emoji);
-    if (target === null) {
+    if (press === null) {
+      return;
+    }
+    const pill = reactions.find((reaction) => reaction.emoji === press.emoji);
+    if (pill !== undefined) {
+      if (pill.reacted === press.on) {
+        // Settled, and the pill stays.
+        pressed.current = null;
+      }
       return;
     }
     pressed.current = null;
     if (focusLost()) {
-      wrapper.current?.querySelectorAll<HTMLElement>("button")[target]?.focus();
+      const target = focusAfterPillGone(press.before, emojis, press.emoji);
+      wrapper.current?.querySelectorAll<HTMLElement>("button")[target ?? emojis.length]?.focus();
     }
-  }, [emojis]);
+  }, [reactions]);
   useEffect(() => {
-    const row = wrapper.current?.closest("li");
+    const element = wrapper.current;
+    const row = element?.closest("li");
+    // The focus moving to another element outside the pills. Not a pill
+    // unmounting with the focus: that leaves no element to move to.
+    const forgetOnLeave = (event: FocusEvent) => {
+      if (event.relatedTarget instanceof Node && element?.contains(event.relatedTarget) !== true) {
+        pressed.current = null;
+      }
+    };
+    element?.addEventListener("focusout", forgetOnLeave);
     return () => {
+      element?.removeEventListener("focusout", forgetOnLeave);
       if (pressed.current === null) {
         return;
       }

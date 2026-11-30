@@ -317,6 +317,30 @@ describe("The pills under a message", () => {
     );
   });
 
+  it("forget a press whose pill stays, so pills going later move no focus", async () => {
+    const lunch = message(3, "Lunch at noon?", { reactions: [reaction("🍕", 2, false, [grace])] });
+    const viewWith = (reactions: ReadonlyArray<ReactionEncoded>) =>
+      messagesView({ messages: [renewed, plain, { ...lunch, reactions: [...reactions] }] });
+    const zeke = renderReactions({ messages: viewWith(lunch.reactions) });
+    const list = await mainList();
+    const user = userEvent.setup();
+    const pills = () => pillsOf(rowOf(list, "Lunch"));
+    // An add: the pill shows it, and stays.
+    await user.click(within(pills()!).getByRole("button", { name: "🍕, 2 reactions" }));
+    act(() => zeke.pushMessages(viewWith([reaction("🍕", 3, true, [grace])])));
+    // A take-back that leaves Grace's: the pill shows it, and stays.
+    await user.click(within(pills()!).getByRole("button", { name: /^🍕/ }));
+    act(() => zeke.pushMessages(viewWith([reaction("🍕", 2, false, [grace])])));
+    // Later the focus is nowhere, and the pills go for another reason.
+    act(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    act(() => zeke.pushMessages(viewWith([])));
+    expect(pills()).toBeNull();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("show who reacted in a tooltip: the emoji, then the names", async () => {
     renderReactions();
     const list = await mainList();
