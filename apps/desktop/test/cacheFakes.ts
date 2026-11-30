@@ -65,11 +65,28 @@ export const stretchOf = (messages: ReadonlyArray<Message>): MessageStretch => {
 export const cachedMessages = (stretch: MessageStretch | undefined) => stretch?.messages ?? [];
 
 /**
+ * Takes the cache file at `filePath` back to layout 9, as an app before
+ * deletes left it: no `deleted_at` on the messages.
+ */
+export const toLayout9 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      ALTER TABLE messages DROP COLUMN deleted_at;
+      PRAGMA user_version = 9;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 7, as an app before
  * edits left it: no edit columns on the messages, no known change on the
  * channels.
  */
 export const toLayout7 = (filePath: string) => {
+  toLayout9(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

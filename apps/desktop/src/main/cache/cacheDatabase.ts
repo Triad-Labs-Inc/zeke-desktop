@@ -765,10 +765,11 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
       }),
 
     /**
-     * Copies of messages of the channel read after a change (an edit's
-     * answer, a page of the catch-up of changes): each row the run holds
-     * takes the newer one by `change` (see `applyChanges` in
-     * `cacheMessages.ts`); one it does not hold is left out. The thread
+     * Copies of messages of the channel read after a change (an edit's or
+     * a delete's answer, a page of the catch-up of changes): each row the
+     * run holds takes the newer one by `change` (see `applyChanges` in
+     * `cacheMessages.ts`); one it does not hold is left out, but for a
+     * dropped one inside the run's span, kept as a tombstone. The thread
      * summaries they tell of move forward on the parents the run holds,
      * as from any read (`moveSummariesForward`). With
      * `covered`, the copies hold every change after `from` up to
@@ -786,7 +787,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
           return;
         }
         const ofChannel = messages.filter((message) => message.channelId === channelId);
-        rows.applyChanges(run.runId, ofChannel);
+        rows.applyChanges(run.runId, run.span, ofChannel);
         // The summaries they tell of move forward too: a reply an edit made
         // name someone tells, in its parent's summary, that they follow it.
         rows.moveSummariesForward(run.runId, ofChannel);

@@ -917,6 +917,7 @@ describe("what layout 9 leaves on the disk", () => {
       raw.exec(`
         UPDATE messages SET parent_message_id = 'p', parent_sequence = 1,
           parent_excerpt = '${kept}' WHERE sequence = 3;
+        ALTER TABLE messages DROP COLUMN deleted_at;
         PRAGMA user_version = 8;
       `);
       raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");

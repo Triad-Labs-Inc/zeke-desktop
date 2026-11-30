@@ -107,7 +107,7 @@ describe("the statements on message rows", () => {
         if (name === "threadReplies") {
           assert.include(text, "messages_thread_idx", `${name}: ${text}`);
         }
-        if (name === "seenById") {
+        if (name === "seenById" || name === "lowerParentChange") {
           assert.include(text, "messages_thread_parent_idx", `${name}: ${text}`);
         }
         if (name === "replyExcerpts") {
@@ -123,6 +123,8 @@ describe("the statements on message rows", () => {
             "summaryIn",
             "applyChange",
             "editedIn",
+            "rowState",
+            "summaryOutright",
           ].includes(name)
         ) {
           assert.include(
@@ -662,6 +664,7 @@ describe("edits in the cache", () => {
     const raw = new DatabaseSync(filePath);
     raw.exec(`
       UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
+      ALTER TABLE messages DROP COLUMN deleted_at;
       PRAGMA user_version = 8;
     `);
     const [before] = raw
@@ -687,5 +690,216 @@ describe("edits in the cache", () => {
     // statement walked its replies.
     assert.deepStrictEqual(dropped, [before]);
     assert.notStrictEqual(after, before);
+  });
+});
+
+/** `message` deleted, as the server reads it after, taking change `change`. */
+const deletedCopy = (
+  message: Message,
+  change: number,
+  thread: Message["thread"] = null,
+): Message => ({
+  ...message,
+  text: "",
+  author: null,
+  mentions: null,
+  editedAt: null,
+  reply: null,
+  thread,
+  change,
+  deletedAt: DateTime.makeUnsafe(Date.UTC(2026, 10, 29) + change * 1000),
+});
+
+/** Thread summary of `count` replies, the last at `last`. */
+const threadOf = (count: number, last: number): NonNullable<Message["thread"]> => ({
+  replyCount: count,
+  lastReplyAt: written(last).createdAt,
+  lastReplySequence: last,
+  recentRepliers: [],
+  following: false,
+  lastSeenSequence: 0,
+});
+
+/** The text and `deleted_at` of every row of the file, by sequence. */
+const rawRows = (filePath: string) => {
+  const raw = new DatabaseSync(filePath);
+  try {
+    return raw
+      .prepare("SELECT sequence, text, deleted_at, author_id FROM messages ORDER BY sequence")
+      .all()
+      .map((row) => [row["sequence"], row["text"], row["deleted_at"] !== null, row["author_id"]]);
+  } finally {
+    raw.close();
+  }
+};
+
+describe("deletes in the cache", () => {
+  it("keep a dropped message as a tombstone no read shows, which a page read before cannot bring back", () => {
+    const { filePath, database } = openFile();
+    const gone = written(2);
+    database.saveMessages(engine, generalId, pageAt([written(1), gone, written(3)], 3, 0));
+    database.takeTextOverwritten();
+    database.saveChanges(engine, generalId, [deletedCopy(gone, 1)], { from: 0, reached: 1 });
+    assert.isTrue(database.takeTextOverwritten());
+    assert.isFalse(database.takeTextOverwritten());
+    const shown = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((entry) => entry.sequence);
+    assert.deepStrictEqual(shown(), [1, 3]);
+    // No text and no author left in the row.
+    assert.deepStrictEqual(
+      rawRows(filePath).find(([sequence]) => sequence === 2),
+      [2, "", true, null],
+    );
+    // A page read before the delete: the tombstone stays.
+    database.saveMessages(engine, generalId, pageAt([written(1), gone, written(3)], 3, 0));
+    assert.deepStrictEqual(shown(), [1, 3]);
+    assert.isFalse(database.takeTextOverwritten());
+    // Applying the same delete again removes nothing more.
+    database.saveChanges(engine, generalId, [deletedCopy(gone, 1)], undefined);
+    assert.isFalse(database.takeTextOverwritten());
+    database.close();
+  });
+
+  it("show a deleted parent with replies as deleted, and empty its replies' excerpts", () => {
+    const { database } = openFile();
+    const parent = { ...written(1), thread: threadOf(1, 2) };
+    database.saveMessages(engine, generalId, pageAt([parent], 1, 0));
+    database.saveMessages(engine, generalId, feed([replyTo(parent, 2, 1, true)], 1));
+    database.saveChanges(engine, generalId, [deletedCopy(parent, 1, threadOf(1, 2))], {
+      from: 0,
+      reached: 1,
+    });
+    const [tombstone, reply] = cachedMessages(database.newestMessages(engine, generalId, 50));
+    assert.strictEqual(tombstone?.text, "");
+    assert.isNull(tombstone?.author);
+    assert.isDefined(tombstone?.deletedAt ?? undefined);
+    assert.strictEqual(tombstone?.thread?.replyCount, 1);
+    assert.strictEqual(reply?.reply?.parentExcerpt, "");
+    // Its thread still opens, with its reply.
+    assert.deepStrictEqual(
+      database.threadPage(engine, generalId, parent, undefined, 50)?.replies.map((r) => r.sequence),
+      [2],
+    );
+    database.close();
+  });
+
+  it("take a deleted reply out of its thread, and its parent's summary back, which a stale page cannot move forward again", () => {
+    const { database } = openFile();
+    const parent = { ...written(1), thread: threadOf(2, 3) };
+    const first = replyTo(parent, 2, 1);
+    const last = replyTo(parent, 3, 2);
+    database.saveMessages(engine, generalId, feed([parent, first, last], 0));
+    // The delete's answer: the reply, then its parent with the summary back.
+    database.saveChanges(
+      engine,
+      generalId,
+      [deletedCopy(last, 1), { ...parent, change: 2, thread: threadOf(1, 2) }],
+      { from: 0, reached: 2 },
+    );
+    const thread = () => database.threadPage(engine, generalId, parent, undefined, 50);
+    assert.deepStrictEqual(
+      thread()?.replies.map((entry) => entry.sequence),
+      [2],
+    );
+    assert.strictEqual(thread()?.parent.thread?.replyCount, 1);
+    // A feed page read before the delete carries the reply and the old summary.
+    database.saveMessages(engine, generalId, feed([first, last], 1));
+    assert.deepStrictEqual(
+      thread()?.replies.map((entry) => entry.sequence),
+      [2],
+    );
+    assert.strictEqual(thread()?.parent.thread?.replyCount, 1);
+    database.close();
+  });
+
+  it("keep a dropped message the run did not hold as a tombstone, when inside the span", () => {
+    const { database } = openFile();
+    const parent = { ...written(1), thread: threadOf(2, 3) };
+    // The newest page holds no plain reply: 2 and 3 are not rows.
+    database.saveMessages(engine, generalId, pageAt([parent, written(4)], 4, 0));
+    const plain = replyTo(parent, 3, 2);
+    database.saveChanges(
+      engine,
+      generalId,
+      [deletedCopy(plain, 1), { ...parent, change: 2, thread: threadOf(1, 2) }],
+      { from: 0, reached: 2 },
+    );
+    const parentNow = () =>
+      cachedMessages(database.newestMessages(engine, generalId, 50)).find(
+        (entry) => entry.id === parent.id,
+      );
+    assert.strictEqual(parentNow()?.thread?.replyCount, 1);
+    // A page read before the delete brings an also-sent reply carrying the
+    // old summary, whose last reply is the deleted one: it moves nothing.
+    const also: Message = {
+      ...written(2),
+      reply: {
+        parentMessageId: parent.id,
+        parentSequence: parent.sequence,
+        parentExcerpt: parent.text,
+        parentExcerptCut: false,
+        alsoInChannel: true,
+        thread: threadOf(2, 3),
+      },
+    };
+    database.saveMessages(engine, generalId, feed([also, plain, written(4)], 1));
+    assert.strictEqual(parentNow()?.thread?.replyCount, 1);
+    assert.deepStrictEqual(
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((entry) => entry.sequence),
+      [1, 2, 4],
+    );
+    database.close();
+  });
+
+  it("take the parent's summary back when a reply a stale page brought is deleted again", () => {
+    const { database } = openFile();
+    const parent = { ...written(1), thread: threadOf(1, 2) };
+    database.saveMessages(engine, generalId, pageAt([parent], 1, 0));
+    // The parent read after the delete of reply 3 (its change 2), before
+    // the reply itself was ever held.
+    database.saveChanges(engine, generalId, [{ ...parent, change: 2 }], undefined);
+    // A feed page read before the delete brings reply 3, and its summary.
+    const stale = replyTo(parent, 3, 2);
+    database.saveMessages(engine, generalId, feed([replyTo(parent, 2, 1), stale], 1));
+    // The catch-up of changes reads the delete again, from what that page knew.
+    database.saveChanges(
+      engine,
+      generalId,
+      [deletedCopy(stale, 1), { ...parent, change: 2, thread: threadOf(1, 2) }],
+      { from: 0, reached: 2 },
+    );
+    const page = database.threadPage(engine, generalId, parent, undefined, 50);
+    assert.strictEqual(page?.parent.thread?.replyCount, 1);
+    assert.deepStrictEqual(
+      page?.replies.map((entry) => entry.sequence),
+      [2],
+    );
+    database.close();
+  });
+
+  it("keep the tombstone when a page read before the delete replaces the run", () => {
+    const { database } = openFile();
+    const gone = written(2);
+    database.saveMessages(engine, generalId, pageAt([written(1), gone], 2, 0));
+    database.saveChanges(engine, generalId, [deletedCopy(gone, 1)], { from: 0, reached: 1 });
+    database.saveMessages(
+      engine,
+      generalId,
+      newestPageStretch(
+        {
+          _tag: "MessagePage",
+          messages: [written(1), gone],
+          latestSequence: 2,
+          latestChange: 0,
+          hasMore: false,
+        },
+        true,
+      ),
+    );
+    assert.deepStrictEqual(
+      cachedMessages(database.newestMessages(engine, generalId, 50)).map((entry) => entry.sequence),
+      [1],
+    );
+    database.close();
   });
 });

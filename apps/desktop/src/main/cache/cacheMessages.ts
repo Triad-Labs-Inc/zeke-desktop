@@ -1,6 +1,13 @@
-import { excerptOf, Message, MessageEvent, MessageMentions, ThreadSummary } from "@zeke/shared";
+import {
+  excerptOf,
+  isDroppedMessage,
+  Message,
+  MessageEvent,
+  MessageMentions,
+  ThreadSummary,
+} from "@zeke/shared";
 import { DateTime, Schema } from "effect";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
 import {
   knowledgeAfterThreadPage,
@@ -34,23 +41,40 @@ import {
  * `knowledgeAfterThreadPage`, the same rule as the open thread in
  * `openThread.ts`.
  *
- * A message's text, `edited_at` and mentions move with its `change` (0
- * for a message never changed): a row is replaced only by a copy with a
- * larger one, from any source (`insert`, `applyChange`), as in
- * `messageViews.ts`.
+ * A message's text, `edited_at`, mentions, author and whether it is
+ * deleted move with its `change` (0 for a message never changed): a row is
+ * replaced only by a copy with a larger one, from any source (`insert`,
+ * `applyChange`), as in `messageViews.ts`, and so is a parent's summary:
+ * a copy with a larger `change` brings it whole, since a delete of a reply
+ * (the one thing that moves a summary back) gives the parent the next
+ * change. The forward-only moves of a summary skip one whose last reply is
+ * a deleted row of the run (`summaryForward`), which only a page read
+ * before the delete can carry.
+ *
+ * A deleted message stays a row, a tombstone with no text, mentions,
+ * `edited_at` or author: a copy read before the delete cannot bring it
+ * back, and the run's span stays what it claims ("a run's gaps are
+ * legitimate"). Only a parent with replies left shows as deleted; every
+ * other tombstone is read by no statement ({@link shownRow}). A deleted
+ * copy of a message the run does not hold is written as a tombstone when
+ * it lies inside the run's span, so a page read before the delete cannot
+ * bring that one back either. Overwriting a row's text, as an edit does,
+ * calls `noteTextOverwritten`, so `Cache.ts` truncates the write-ahead log
+ * after the write.
  *
  * A reply's `parent_excerpt` is the start of its parent's text, which no
- * cached server row may keep once the parent is edited (a queued reply in
- * `unsent_messages` keeps the excerpt the person saw while writing it,
- * until it is sent or deleted). So it is stored only on a
+ * cached server row may keep once the parent is edited or deleted (a
+ * queued reply in `unsent_messages` keeps the excerpt the person saw while
+ * writing it, until it is sent or deleted). So it is stored only on a
  * reply that shows in the main list too, the only one that draws it; a
  * plain reply stores an empty excerpt (the thread panel shows the parent
  * itself). On such a reply it follows the parent: every one of them takes
- * the parent's new text when an edit of the parent is saved
- * (`replyExcerpts`), and a reply read again takes the excerpt it was read
- * with (`insert`). An excerpt read before an edit can come back that way;
- * the page that brought it also lowers what the run knows of its changes,
- * so the catch-up of changes writes the edit's excerpt again.
+ * the parent's new text when an edit of the parent is saved, and an empty
+ * excerpt when its delete is (`replyExcerpts`), and a reply read again
+ * takes the excerpt it was read with (`insert`). An excerpt read before an
+ * edit or a delete can come back that way; the page that brought it also
+ * lowers what the run knows of its changes, so the catch-up of changes
+ * writes the change's excerpt again.
  */
 
 const decodeMessages = unusableOnFailure(Schema.decodeUnknownSync(Schema.Array(Message)));
@@ -60,6 +84,12 @@ const editedAtOf = (message: Message) =>
   message.editedAt === undefined || message.editedAt === null
     ? null
     : DateTime.formatIso(message.editedAt);
+
+/** When a message was deleted, as its column holds it: NULL while it is not. */
+const deletedAtOf = (message: Message) =>
+  message.deletedAt === undefined || message.deletedAt === null
+    ? null
+    : DateTime.formatIso(message.deletedAt);
 const encodeEvent = Schema.encodeSync(MessageEvent);
 const encodeMentions = Schema.encodeSync(MessageMentions);
 const encodeRepliers = Schema.encodeSync(ThreadSummary.fields.recentRepliers);
@@ -67,11 +97,18 @@ const encodeRepliers = Schema.encodeSync(ThreadSummary.fields.recentRepliers);
 /** The main list's rows: every row but the plain replies, as `messages_main_list_idx` says. */
 const mainListRow = "(m.parent_message_id IS NULL OR m.also_in_channel = 1)";
 
+/**
+ * The rows a read may show: every one not deleted, and a deleted parent
+ * that still has replies ("This message was deleted."). Checked after the
+ * index, on the rows it finds: tombstones are few.
+ */
+const shownRow = "(m.deleted_at IS NULL OR (m.parent_message_id IS NULL AND m.reply_count > 0))";
+
 const messageColumns = `m.sequence, m.message_id, m.client_message_id, m.author_id,
   a.name AS author_name, m.text, m.created_at, m.event, m.parent_message_id, m.parent_sequence,
   m.parent_excerpt, m.parent_excerpt_cut, m.also_in_channel, m.reply_count, m.last_reply_at, m.last_reply_sequence,
   m.recent_repliers, m.thread_following, m.thread_seen, m.mentions, m.mentions_reader,
-  m.edited_at, m.change`;
+  m.edited_at, m.change, m.deleted_at`;
 
 const fromMessages = "FROM messages m LEFT JOIN authors a ON a.user_id = m.author_id";
 
@@ -81,31 +118,42 @@ const threadParentRow = "parent_message_id IS NULL AND reply_count > 0";
 /** Every statement on message rows, as SQL, for the test that checks their plans. */
 export const messageRowStatements = {
   newestMainList: `SELECT ${messageColumns} ${fromMessages}
-    WHERE m.run_id = ? AND ${mainListRow} AND m.sequence BETWEEN ? AND ?
+    WHERE m.run_id = ? AND ${mainListRow} AND m.sequence BETWEEN ? AND ? AND ${shownRow}
     ORDER BY m.sequence DESC LIMIT ?`,
   mainListBefore: `SELECT ${messageColumns} ${fromMessages}
-    WHERE m.run_id = ? AND ${mainListRow} AND m.sequence >= ? AND m.sequence < ?
+    WHERE m.run_id = ? AND ${mainListRow} AND m.sequence >= ? AND m.sequence < ? AND ${shownRow}
     ORDER BY m.sequence DESC LIMIT ?`,
+  // A deleted reply is never shown.
   threadReplies: `SELECT ${messageColumns} ${fromMessages}
     WHERE m.run_id = ? AND m.parent_message_id = ? AND m.sequence >= ? AND m.sequence < ?
+      AND m.deleted_at IS NULL
     ORDER BY m.sequence DESC LIMIT ?`,
   parent: `SELECT ${messageColumns}, m.thread_known_from ${fromMessages}
-    WHERE m.run_id = ? AND m.sequence = ? AND m.message_id = ? AND m.parent_message_id IS NULL`,
-  // A row already there takes a copy with a larger `change` (an edit):
-  // its text, `edited_at` and mentions. Of the same `change`, it keeps
-  // everything but its mentions, which follow the newest read: a mentioned
-  // person's name can change. An older copy changes nothing of those. A
-  // reply's excerpt follows the newest read whatever its `change`: it is
-  // its parent's text, whose edits the reply's `change` does not count.
+    WHERE m.run_id = ? AND m.sequence = ? AND m.message_id = ? AND m.parent_message_id IS NULL
+      AND ${shownRow}`,
+  // A row already there takes a copy with a larger `change` (an edit, a
+  // delete): its text, `edited_at`, author, `deleted_at` and summary, and
+  // its mentions. Of the same `change`, it keeps everything but its
+  // mentions, which follow the newest read: a mentioned person's name can
+  // change. An older copy changes nothing of those. A reply's excerpt
+  // follows the newest read whatever its `change`: it is its parent's
+  // text, whose edits and delete the reply's `change` does not count.
   insert: `INSERT INTO messages
       (run_id, sequence, message_id, client_message_id, author_id, text, created_at, event,
        parent_message_id, parent_sequence, parent_excerpt, parent_excerpt_cut, also_in_channel,
        reply_count, last_reply_at, last_reply_sequence, recent_repliers, thread_following,
-       thread_seen, mentions, mentions_reader, edited_at, change)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       thread_seen, mentions, mentions_reader, edited_at, change, deleted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (run_id, sequence) DO UPDATE SET
       text = iif(excluded.change > change, excluded.text, text),
       edited_at = iif(excluded.change > change, excluded.edited_at, edited_at),
+      author_id = iif(excluded.change > change, excluded.author_id, author_id),
+      deleted_at = iif(excluded.change > change, excluded.deleted_at, deleted_at),
+      reply_count = iif(excluded.change > change, excluded.reply_count, reply_count),
+      last_reply_at = iif(excluded.change > change, excluded.last_reply_at, last_reply_at),
+      last_reply_sequence =
+        iif(excluded.change > change, excluded.last_reply_sequence, last_reply_sequence),
+      recent_repliers = iif(excluded.change > change, excluded.recent_repliers, recent_repliers),
       mentions = iif(excluded.change >= change, excluded.mentions, mentions),
       mentions_reader = iif(excluded.change >= change, excluded.mentions_reader, mentions_reader),
       parent_excerpt = excluded.parent_excerpt,
@@ -117,26 +165,47 @@ export const messageRowStatements = {
           AND (mentions IS NOT excluded.mentions OR mentions_reader IS NOT excluded.mentions_reader))
         OR parent_excerpt IS NOT excluded.parent_excerpt
         OR parent_excerpt_cut IS NOT excluded.parent_excerpt_cut)`,
-  // A copy read after a change (an edit's answer, the catch-up of
-  // changes), for a row the run holds: only a larger `change` moves it.
+  // What a row of the run holds now, for a copy about to be written over it.
+  rowState: `SELECT parent_message_id, change, deleted_at FROM messages
+    WHERE run_id = ? AND sequence = ? AND message_id = ?`,
+  // A copy read after a change (an edit's or a delete's answer, the
+  // catch-up of changes), for a row the run holds: only a larger `change`
+  // moves it.
   applyChange: `UPDATE messages
-    SET text = ?, edited_at = ?, mentions = ?, mentions_reader = ?, change = ?
+    SET text = ?, edited_at = ?, mentions = ?, mentions_reader = ?, change = ?, deleted_at = ?,
+      author_id = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change < ?`,
+  // A parent's summary from a copy with a larger `change`, whole: back as
+  // much as forward (see the top of this file).
+  summaryOutright: `UPDATE messages
+    SET reply_count = ?, last_reply_at = ?, last_reply_sequence = ?, recent_repliers = ?
+    WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL`,
+  // A reply just deleted lowers its parent's `change` to its own, so the
+  // parent's copy the same delete numbered next is taken whole, its
+  // summary included, even when a page read before the delete brought the
+  // parent with that summary's newer `change` already (it carries one
+  // only from a copy read after this delete, which the parent's copy
+  // equals). Through `messages_thread_parent_idx`, whose `WHERE` it repeats.
+  lowerParentChange: `UPDATE messages SET change = min(change, ?)
+    WHERE run_id = ? AND message_id = ? AND ${threadParentRow} AND change > ?`,
   // The excerpt of a parent's text on every one of its replies that show
-  // in the main list (the only ones that store it), after an edit of the
-  // parent: through `messages_also_sent_idx`, named so that SQLite never
-  // takes `messages_thread_idx` and walks a long thread's plain replies.
-  // One indexed statement over that parent's replies sent to the channel
-  // too; the benchmark times a thread with thousands of them.
+  // in the main list (the only ones that store it), after an edit or a
+  // delete of the parent: through `messages_also_sent_idx`, named so that
+  // SQLite never takes `messages_thread_idx` and walks a long thread's
+  // plain replies. One indexed statement over that parent's replies sent
+  // to the channel too; the benchmark times a thread with thousands of them.
   replyExcerpts: `UPDATE messages INDEXED BY messages_also_sent_idx
     SET parent_excerpt = ?, parent_excerpt_cut = ?
     WHERE run_id = ? AND parent_message_id = ? AND also_in_channel = 1
       AND (parent_excerpt IS NOT ? OR parent_excerpt_cut <> ?)`,
-  // Only forward, and only on a parent: a reply keeps the summary it was read with.
+  // Only forward, and only on a parent: a reply keeps the summary it was
+  // read with. Never to a last reply the run holds as deleted.
   summaryForward: `UPDATE messages
     SET reply_count = ?, last_reply_at = ?, last_reply_sequence = ?, recent_repliers = ?
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND parent_message_id IS NULL
-      AND (last_reply_sequence IS NULL OR last_reply_sequence < ?)`,
+      AND (last_reply_sequence IS NULL OR last_reply_sequence < ?)
+      AND NOT EXISTS (SELECT 1 FROM messages d
+        WHERE d.run_id = ? AND d.sequence = ? AND d.deleted_at IS NOT NULL)`,
   // Only forward, each on its own, and only on a parent.
   seenForward: `UPDATE messages
     SET thread_following = max(thread_following, ?), thread_seen = max(thread_seen, ?)
@@ -158,8 +227,10 @@ export const messageRowStatements = {
   // write-ahead log is truncated after it (see `makeMessageRows`).
   heldText: `SELECT text, parent_excerpt, change FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ?`,
-  // A row edited in a run about to be replaced, to keep the newer copy.
-  editedIn: `SELECT text, edited_at, mentions, mentions_reader, change FROM messages
+  // A row edited or deleted in a run about to be replaced, to keep the newer copy.
+  editedIn: `SELECT text, edited_at, mentions, mentions_reader, change, deleted_at, author_id,
+      parent_message_id, reply_count, last_reply_at, last_reply_sequence, recent_repliers
+    FROM messages
     WHERE run_id = ? AND sequence = ? AND message_id = ? AND change > 0`,
   saveAuthor: `INSERT INTO authors (user_id, name) VALUES (?, ?)
     ON CONFLICT (user_id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name`,
@@ -185,6 +256,9 @@ const seenColumns = (summary: ThreadSummary | null) =>
   summary === null
     ? ([0, 0] as const)
     : ([summary.following ? 1 : 0, summary.lastSeenSequence] as const);
+
+/** A text column that may be NULL, as it reads. */
+const textOrNull = (value: SQLOutputValue | undefined) => (value === null ? null : textOf(value));
 
 /** A row's summary columns as a summary: `null` when it counts no reply. */
 const summaryOf = (row: Row) =>
@@ -231,6 +305,8 @@ const messageOfRow = (channelId: string, row: Row) => ({
   editedAt: row["edited_at"],
   // 0 is "never changed", which a message says with `null`.
   change: row["change"] === 0 ? null : row["change"],
+  // Left out while not deleted, as a server from before deleting does.
+  ...(row["deleted_at"] === null ? {} : { deletedAt: row["deleted_at"] }),
 });
 
 /** Where the run knows the thread of the parent's `row` from, `undefined` for nowhere. */
@@ -275,7 +351,10 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
     seenById: database.prepare(messageRowStatements.seenById),
     setKnownFrom: database.prepare(messageRowStatements.setKnownFrom),
     summaryIn: database.prepare(messageRowStatements.summaryIn),
+    rowState: database.prepare(messageRowStatements.rowState),
     applyChange: database.prepare(messageRowStatements.applyChange),
+    summaryOutright: database.prepare(messageRowStatements.summaryOutright),
+    lowerParentChange: database.prepare(messageRowStatements.lowerParentChange),
     replyExcerpts: database.prepare(messageRowStatements.replyExcerpts),
     editedIn: database.prepare(messageRowStatements.editedIn),
     heldText: database.prepare(messageRowStatements.heldText),
@@ -283,14 +362,22 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
   };
 
   /**
-   * Inserts a message, or brings the mentions of its row up to date when it
-   * is there already, and saves its author's name.
+   * Inserts a message, or brings its row up to date when it is there
+   * already (see `insert`), and saves its author's name.
    */
   const insert = (runId: string, message: Message) => {
     const { reply } = message;
-    const excerpt = reply === null ? null : reply.alsoInChannel ? reply.parentExcerpt : "";
-    // Only an edited copy can write over a text, and only a reply in the
-    // main list over an excerpt: one lookup by the primary key for those.
+    // A plain reply keeps no excerpt, nor does a deleted one: it is drawn
+    // nowhere (see the top of this file).
+    const excerpt =
+      reply === null
+        ? null
+        : reply.alsoInChannel && !isDroppedMessage(message)
+          ? reply.parentExcerpt
+          : "";
+    // Only an edited or deleted copy can write over a text, and only a
+    // reply in the main list over an excerpt: one lookup by the primary
+    // key for those.
     const change = message.change ?? 0;
     if (change > 0 || reply?.alsoInChannel === true) {
       const held = statements.heldText.get(runId, message.sequence, message.id);
@@ -325,6 +412,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       message.mentionsReader ? 1 : 0,
       editedAtOf(message),
       change,
+      deletedAtOf(message),
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
@@ -332,9 +420,9 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
   };
 
   /**
-   * Writes an edited copy's columns over the row of message `messageId`
-   * at `sequence` in the run `runId`, if `change` is larger than the
-   * row's own.
+   * Writes a newer copy's columns over the row of message `messageId` at
+   * `sequence` in the run `runId`, if `change` is larger than the row's
+   * own. Returns whether it did.
    */
   const writeChange = (
     runId: string,
@@ -346,6 +434,8 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       readonly mentions: string | null;
       readonly mentionsReader: number;
       readonly change: number;
+      readonly deletedAt: string | null;
+      readonly authorId: string | null;
     },
   ) => {
     const { changes } = statements.applyChange.run(
@@ -354,17 +444,24 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       columns.mentions,
       columns.mentionsReader,
       columns.change,
+      columns.deletedAt,
+      columns.authorId,
       runId,
       sequence,
       messageId,
       columns.change,
     );
-    if (Number(changes) > 0) {
+    const wrote = Number(changes) > 0;
+    if (wrote) {
       noteTextOverwritten();
     }
+    return wrote;
   };
 
-  /** Every reply of `parentId` in the main list of the run `runId` takes the excerpt of `parentText`. */
+  /**
+   * Every reply of `parentId` in the main list of the run `runId` takes the
+   * excerpt of `parentText` (empty for a deleted parent).
+   */
   const rewriteExcerpts = (runId: string, parentId: string, parentText: string) => {
     const { excerpt, cut } = excerptOf(parentText);
     const cutColumn = cut ? 1 : 0;
@@ -383,20 +480,56 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
 
   /**
    * A copy of `message` read after a change: its row in the run `runId`
-   * takes it if its `change` is larger; and, for a message that can be a
+   * takes it if its `change` is larger, a parent's summary whole; a
+   * deleted reply lowers its parent's `change` (`lowerParentChange`); a
+   * dropped copy of a message the run does not hold is written as a
+   * tombstone when it lies inside `span`; and, for a message that can be a
    * thread's parent, its replies' excerpt follows its text.
    */
-  const applyChange = (runId: string, message: Message) => {
+  const applyChange = (runId: string, message: Message, span: SequenceSpan | undefined) => {
     const change = message.change ?? 0;
-    writeChange(runId, message.sequence, message.id, {
-      text: message.text,
-      editedAt: editedAtOf(message),
-      mentions: message.mentions === null ? null : JSON.stringify(encodeMentions(message.mentions)),
-      mentionsReader: message.mentionsReader ? 1 : 0,
-      change,
-    });
+    const deletedAt = deletedAtOf(message);
+    const held = statements.rowState.get(runId, message.sequence, message.id);
+    if (held === undefined) {
+      if (
+        isDroppedMessage(message) &&
+        span !== undefined &&
+        message.sequence >= span.first &&
+        message.sequence <= span.last
+      ) {
+        insert(runId, message);
+      }
+    } else {
+      const wrote = writeChange(runId, message.sequence, message.id, {
+        text: message.text,
+        editedAt: editedAtOf(message),
+        mentions:
+          message.mentions === null ? null : JSON.stringify(encodeMentions(message.mentions)),
+        mentionsReader: message.mentionsReader ? 1 : 0,
+        change,
+        deletedAt,
+        authorId: message.author?.userId ?? null,
+      });
+      if (wrote && held["parent_message_id"] === null) {
+        statements.summaryOutright.run(
+          ...summaryColumns(message.thread),
+          runId,
+          message.sequence,
+          message.id,
+        );
+      }
+      if (wrote && deletedAt !== null && held["deleted_at"] === null) {
+        if (held["parent_message_id"] !== null) {
+          statements.lowerParentChange.run(
+            change,
+            runId,
+            textOf(held["parent_message_id"]),
+            change,
+          );
+        }
+      }
+    }
     // The row held, if newer still (a race), keeps its text for the excerpt.
-    const held = statements.editedIn.get(runId, message.sequence, message.id);
     const heldIsNewer = held !== undefined && numberOf(held["change"]) > change;
     if (message.reply === null && message.event === null && !heldIsNewer) {
       rewriteExcerpts(runId, message.id, message.text);
@@ -417,6 +550,8 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       runId,
       parent.sequence,
       parent.id,
+      summary.lastReplySequence,
+      runId,
       summary.lastReplySequence,
     );
     const [following, seen] = seenColumns(summary);
@@ -446,12 +581,17 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
 
     /**
      * Copies of `messages` read after a change: each row the run `runId`
-     * holds takes the newer one, and the excerpt on a changed parent's
-     * replies follows (see {@link applyChange}). Inside a transaction.
+     * (whose span is `span`) holds takes the newer one, and the excerpt on
+     * a changed parent's replies follows (see {@link applyChange}). Inside
+     * a transaction.
      */
-    applyChanges: (runId: string, messages: ReadonlyArray<Message>) => {
+    applyChanges: (
+      runId: string,
+      span: SequenceSpan | undefined,
+      messages: ReadonlyArray<Message>,
+    ) => {
       for (const message of messages) {
-        applyChange(runId, message);
+        applyChange(runId, message, span);
         if (message.author !== null) {
           statements.saveAuthor.run(message.author.userId, message.author.name);
         }
@@ -481,14 +621,31 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
         const edited = statements.editedIn.get(oldRunId, message.sequence, message.id);
         if (edited !== undefined) {
           const text = textOf(edited["text"]);
-          writeChange(newRunId, message.sequence, message.id, {
+          const wrote = writeChange(newRunId, message.sequence, message.id, {
             text,
-            editedAt: edited["edited_at"] === null ? null : textOf(edited["edited_at"]),
-            mentions: edited["mentions"] === null ? null : textOf(edited["mentions"]),
+            editedAt: textOrNull(edited["edited_at"]),
+            mentions: textOrNull(edited["mentions"]),
             mentionsReader: numberOf(edited["mentions_reader"]),
             change: numberOf(edited["change"]),
+            deletedAt: textOrNull(edited["deleted_at"]),
+            authorId: textOrNull(edited["author_id"]),
           });
-          // Its replies in the stretch, if it is a parent kept newer, show the kept text.
+          if (wrote && edited["parent_message_id"] === null) {
+            // The old run's copy is the newer: its summary, whole.
+            statements.summaryOutright.run(
+              numberOf(edited["reply_count"]),
+              textOrNull(edited["last_reply_at"]),
+              edited["last_reply_sequence"] === null
+                ? null
+                : numberOf(edited["last_reply_sequence"]),
+              textOrNull(edited["recent_repliers"]),
+              newRunId,
+              message.sequence,
+              message.id,
+            );
+          }
+          // Its replies in the stretch, if it is a parent kept newer, show
+          // the kept text (none for a deleted one).
           const keptNewer = numberOf(edited["change"]) > (message.change ?? 0);
           if (keptNewer && message.reply === null && message.event === null) {
             rewriteExcerpts(newRunId, message.id, text);
@@ -506,6 +663,8 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
             newRunId,
             message.sequence,
             message.id,
+            lastReplySequence,
+            newRunId,
             lastReplySequence,
           );
           const following = numberOf(row["thread_following"]);

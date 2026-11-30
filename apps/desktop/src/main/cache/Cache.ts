@@ -1450,13 +1450,15 @@ export class Cache extends Context.Service<
      */
     saveSummaries(key: ChannelKey, messages: ReadonlyArray<Message>): Effect.Effect<void>;
     /**
-     * Messages of channel `key` read again after a change (an edit's
-     * answer, a page of the catch-up of changes): each row of the saved run
-     * takes the newer copy by `change`, a changed parent's replies their
-     * new excerpt, and, with `covered` (every change after `from` up to
-     * `reached`), what the run knows of its changes moves forward by the
-     * rule of `messageRuns.ts`. Nothing is added: a message the run does
-     * not hold is left out.
+     * Messages of channel `key` read again after a change (an edit's or a
+     * delete's answer, a page of the catch-up of changes): each row of the
+     * saved run takes the newer copy by `change` (a deleted one keeps no
+     * text, and the write-ahead log is truncated after it, so the text
+     * leaves the files), a changed parent's replies their new excerpt,
+     * and, with `covered` (every change after `from` up to `reached`), what
+     * the run knows of its changes moves forward by the rule of
+     * `messageRuns.ts`. Nothing is added, but a tombstone for a dropped
+     * message inside the run's span (`cacheMessages.ts`).
      */
     saveChanges(
       key: ChannelKey,

@@ -46,6 +46,7 @@ import {
   toLayout4,
   toLayout6,
   toLayout7,
+  toLayout9,
 } from "./cacheFakes.ts";
 
 /**
@@ -923,6 +924,52 @@ describe("the queue and the account's files", () => {
           [{ run_first: null, run_last: null, changes_known: 0 }],
         );
         database.prepare("SELECT edited_at, change FROM messages LIMIT 1").all();
+        database.close();
+        assert.strictEqual(version, cacheLayoutVersion);
+      }),
+  );
+
+  it.effect(
+    "brings a file of layout 9 up to date: runs and rows kept, none deleted, queue kept",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeCacheFolder();
+        const key = { accountId: ada, workspaceId: engine, channelId: generalId };
+        yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveMessages(
+              key,
+              stretchOf(
+                [1, 2].map((sequence) => savedCopy(unsent(10 + sequence), sequence, "someone")),
+              ),
+            );
+            yield* cache.queueUnsent(unsent(1));
+          }),
+        );
+        const filePath = path.join(folder, cacheFileName(ada));
+        toLayout9(filePath);
+        const [newest, queue] = yield* withCache(folder, (cache) =>
+          Effect.gen(function* () {
+            return [
+              yield* cache.newestMessages(key, 10),
+              yield* cache.unsentMessages(ada),
+            ] as const;
+          }),
+        );
+        assert.deepStrictEqual(
+          newest?.messages.map((message) => [message.sequence, message.deletedAt ?? null]),
+          [
+            [1, null],
+            [2, null],
+          ],
+        );
+        assert.deepStrictEqual(
+          queue.map((entry) => entry.text),
+          ["Unsent 1"],
+        );
+        const database = new DatabaseSync(filePath);
+        const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
         database.close();
         assert.strictEqual(version, cacheLayoutVersion);
       }),

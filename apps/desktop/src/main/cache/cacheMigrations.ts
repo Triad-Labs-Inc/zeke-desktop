@@ -268,6 +268,20 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
         changes_known = 0;
     `);
   },
+  (database) => {
+    // Deletes. `deleted_at` is when a message was deleted (NULL while it is
+    // not). A deleted row is kept as a tombstone: its text, mentions,
+    // `edited_at` and author are emptied, and it takes the delete's
+    // `change`, so a copy read before the delete (a smaller `change`) never
+    // brings it back. One that still has replies (a parent with
+    // `reply_count > 0`) shows as deleted; every other one is read by no
+    // statement (`shownRow` in `cacheMessages.ts`).
+    //
+    // Runs are kept: a row of layout 9 is not deleted (no released server
+    // deleted messages before this layout), and the app of that layout
+    // read no delete.
+    database.exec("ALTER TABLE messages ADD COLUMN deleted_at TEXT;");
+  },
 ];
 
 /**
