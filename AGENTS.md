@@ -190,7 +190,8 @@ A pnpm workspace run by Turborepo.
   through the app's own scheme and their downloads
   (`messageFileLists.ts`, the rules and the download's name;
   `MessageFiles.ts`, the state, the reads and the downloads;
-  `fileProtocol.ts`, the scheme's answers; `downloadFiles.ts`, writing a
+  `fileStreams.ts`, reading a file's body; `fileProtocol.ts`, the
+  scheme's answers; `downloadFiles.ts`, writing a
   download; `quarantine.ts`, macOS's quarantine mark;
   `messageFilesIpc.ts`, the window's calls; `electronServices.ts`, the
   scheme, the Downloads folder, Finder and the window); see "Files in
@@ -244,7 +245,8 @@ A pnpm workspace run by Turborepo.
   cards), `image-viewer.tsx` (the large view), `message-files-provider.tsx`
   (the main process's files view and the window's one large view) and
   `lib/useMessageFiles.ts` (the files view's store, read per file, and
-  their contexts); see "Files in messages in
+  their contexts), with `lib/filesWidth.ts` (each list's measured column
+  for its rows' estimate) and `lib/useReducedMotion.ts`; see "Files in messages in
   the desktop app" below. `lib/titleBar.ts` marks `<html>` with the
   title bar; see "The title bar on macOS" below. The message box is
   `message-composer.tsx`, with `composer-formatting.tsx` (its formatting
@@ -1948,8 +1950,9 @@ messages and downloads their files; the rules are at the top of
   row does; and a cache file found damaged and built again after the
   run's sweep leaves old run folders until the next sweep or start.
 - A 404 `FileNotFound` is remembered for the run (`unavailable`: "This
-  file is no longer available."); a failure of the connection makes the
-  picture wait, and it loads again only when the server answers the
+  file is no longer available."); a failure of the connection makes that
+  rendition wait (a large view that failed never marks the tile, which
+  may show its saved preview), and it loads again only when the server answers the
   account again (`Messages.followReachable`), no sooner than
   `fileRetryPause` after it failed, or at Try again. A 401 refuses the
   token for files by the rule of `tokenDoubts.ts`, as the send queue
@@ -1978,14 +1981,17 @@ identity`), and an answer with no exact `content-length` (a proxy
   asking by the sizes said: a tile shows a whole image only up to
   `wholeImageAsPreviewMaxSize` (`previewSourceOf`), the large view only
   up to `largeViewMaxBytes` and `largeViewMaxPixels` said
-  (`isTooLargeToShow`). The window's own preview maker decodes the
+  (`isTooLargeToShow`). A tile shows a whole image (one with no preview)
+  only up to 4 megapixels (`wholeImageAsPreviewMaxPixels`), so ten tiles
+  never decode gigabytes. The window's own preview maker decodes the
   person's file only when its header says at most
-  `previewDecodeMaxPixels` (`lib/imagePreviews.ts`). What is left: a
+  `previewDecodeMaxPixels` (`@zeke/shared/messageFileRules`). What is left: a
   header that lies about the real decode within those bytes (a GIF's
   logical screen size bounds its frames only weakly) is the browser's to
   survive.
 - A whole image streams from the server to the `<img>` and is kept
-  nowhere; closing the large view cancels its request. At most
+  nowhere; closing the large view cancels its request: a cancelled
+  answer aborts the server's read and frees its slot. At most
   `wholeImagesAtOnce` stream at a time, and one the server or the window
   leaves silent for `bodyStallMillis` breaks and gives its slot back.
 - A download streams to a hidden temporary name in the Downloads folder,
@@ -2022,16 +2028,32 @@ In the window (`message-files.tsx`, `image-viewer.tsx`,
   estimate counts it (`filesHeightOf`): that is what keeps the list on
   the bottom while the newest pictures load. Never size a box from the
   loaded image. The box stays within 360 by 280 whatever the size said,
-  and a size no real image has gets the unknown box.
+  and a size no real image has gets the unknown box. A message's only
+  picture keeps the box's shape (`aspect-ratio` with `max-width`) and
+  scales down whole in a narrower column; each list measures its column
+  (`useFilesWidthStore`) and a row reads its files' height there
+  (`useFilesHeight`), so a resize renders only rows with files.
 - A picture that failed asks again only under a new address
-  (`?attempt=`, from the view's `attempt` plus the tile's own Try
-  again); a first load has none, so it stays the same address.
+  (`?attempt=`, from its file's attempt in the view, per file, plus the
+  tile's own Try again); a first load has none, so it stays the same
+  address.
 - The large view is one per window, held by the provider and keyed by
   the message, never one per row. It is a dialog with `layout="window"`
   whose content carries the `dark` class: the dark theme's tokens in
   both themes, never a colour of its own. It keeps the strip under
   macOS's lights clear (`inset-title-bar:`), and gives the focus back to
-  the picture pressed.
+  the picture pressed. It closes once its message is no longer on screen
+  (`isLargeViewGone`, from the messages view the app shell passes the
+  provider: dropped as deleted, another channel or account, its thread
+  closed; a message missing for a moment keeps it, as `droppedIds`
+  says), and skips a picture whose file is gone.
+- With reduced motion on (`useReducedMotion`), a GIF's tile shows only
+  its preview, never the whole GIF, and the large view opens on that
+  still with Play.
+- A file card's button is described by its detail line, and a card whose
+  press started a download says once how it ended in its list's polite
+  region (`[data-download-announcements]`; tests that read the first
+  polite region skip it, as they skip the tray's).
 
 ### Live delivery in the desktop app
 
@@ -3127,7 +3149,16 @@ and its Try again, a picture waiting offline, the "files were not
 carried over" line (no shared history was made), the reserved boxes
 keeping the list on the bottom in a long channel, cancelling a whole
 image by closing the view, and the quarantine mark in a packaged build:
-for a maintainer to confirm on a Mac.
+for a maintainer to confirm on a Mac. The changes made after that
+review have run only in jsdom and with fakes: the large view closing
+with its message (and skipping a picture gone), failures kept per
+rendition, a single picture scaling down whole in the thread panel and
+the estimate following each list's measured column, reduced motion, the
+cards' descriptions and their list's polite region, the 4-megapixel cap
+on a tile's whole image, the referrer check removed, and a dropped
+`<img>` aborting the server's read (proven only by cancelling the
+answer's body in a test: that Electron cancels the scheme's stream when
+the page drops an `<img>` or the view closes is for a real window).
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
