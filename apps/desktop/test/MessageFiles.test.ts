@@ -77,7 +77,6 @@ const noneLoading = (view: WorkspacesView) =>
   view.accounts.every((account) => account.status !== "loading");
 
 /** The app page in a packaged app, as `index.ts` names it. */
-const appPageUrl = "file:///Applications/Zeke.app/Contents/Resources/app/out/renderer/index.html";
 
 /** A fake Downloads folder and Finder: a real temporary folder, and what was shown or marked. */
 const makeDownloads = () => {
@@ -306,16 +305,9 @@ const keptPreviews = (setup: AdaWorld): ReadonlyArray<string> => {
 };
 
 /** The bytes a scheme request answers, with its status and headers. */
-const askScheme = (address: string, init: { method?: string; referrer?: string } = {}) =>
+const askScheme = (address: string, init: { method?: string } = {}) =>
   Effect.gen(function* () {
-    const response = yield* answerFileRequest(
-      {
-        method: init.method ?? "GET",
-        url: address,
-        headers: new Headers(init.referrer === undefined ? {} : { referer: init.referrer }),
-      },
-      appPageUrl,
-    );
+    const response = yield* answerFileRequest({ method: init.method ?? "GET", url: address });
     const bytes = new Uint8Array(yield* Effect.promise(() => response.arrayBuffer()));
     return { status: response.status, headers: response.headers, bytes };
   });
@@ -358,7 +350,7 @@ describe("Message pictures through the app's scheme", () => {
       const setup = adaWorld();
       const address = messageFileUrl(setup.photoPlace, "preview");
       const [first, second] = yield* run(setup, () =>
-        Effect.all([askScheme(address), askScheme(address, { referrer: appPageUrl })], {
+        Effect.all([askScheme(address), askScheme(address)], {
           concurrency: 1,
         }),
       );
@@ -428,14 +420,12 @@ describe("Message pictures through the app's scheme", () => {
     }),
   );
 
-  it.effect("refuses other pages, other methods, bad addresses and files it does not show", () =>
+  it.effect("refuses other methods, bad addresses and files it does not show", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
       const good = messageFileUrl(setup.photoPlace, "preview");
       const answers = yield* run(setup, () =>
         Effect.all([
-          askScheme(good, { referrer: "https://evil.example/page.html" }),
-          askScheme(good, { referrer: "file:///Users/someone/Downloads/page.html" }),
           askScheme(good, { method: "POST" }),
           askScheme(good.replace(setup.photo.id, "../../../etc/passwd")),
           askScheme(good.replace(setup.photo.id, "not-a-uuid")),
@@ -631,10 +621,7 @@ describe("Message pictures through the app's scheme", () => {
     Effect.gen(function* () {
       const setup = adaWorld();
       const address = messageFileUrl(setup.photoPlace, "image");
-      const ask = answerFileRequest(
-        { method: "GET", url: address, headers: new Headers() },
-        appPageUrl,
-      );
+      const ask = answerFileRequest({ method: "GET", url: address });
       const [stoppedBefore, reachedWhileFull, stoppedAfter, last] = yield* run(setup, () =>
         Effect.gen(function* () {
           for (let i = 0; i < 4; i += 1) {

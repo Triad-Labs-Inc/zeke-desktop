@@ -1920,7 +1920,9 @@ messages and downloads their files; the rules are at the top of
   (`electron.vite.config.ts`); the scheme is not `bypassCSP`,
   `supportFetchAPI` or `corsEnabled`, so the page cannot read one with
   `fetch`. The address is read back strictly (`readMessageFileUrl`): ids
-  only, composed into the server's path by `ServerApi`, never a URL.
+  only, composed into the server's path by `ServerApi`, never a URL. No
+  referrer is checked: the page sets it, and the rules above already
+  hold (`fileProtocol.ts` says why).
 - It reads or saves only a file of a message `Messages` holds for the
   channel on screen or its open thread (`Messages.heldFile`), and serves
   only an image kind, with the kind the server detected (the message's,

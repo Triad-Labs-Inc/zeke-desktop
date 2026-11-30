@@ -530,7 +530,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       attachmentsHandlers.resolve(yield* makeAttachmentsIpcHandlers);
       messageFilesHandlers.resolve(yield* makeMessageFilesIpcHandlers);
       const runPicture = Effect.runPromiseWith(yield* Effect.context<MessageFiles>());
-      answerPicture.resolve((request) => runPicture(answerFileRequest(request, appPageUrl())));
+      answerPicture.resolve((request) => runPicture(answerFileRequest(request)));
       liveHandlers.resolve(yield* makeLiveIpcHandlers);
       unreadHandlers.resolve(yield* makeUnreadIpcHandlers);
       notificationSettingsHandlers.resolve(yield* makeNotificationSettingsIpcHandlers);
