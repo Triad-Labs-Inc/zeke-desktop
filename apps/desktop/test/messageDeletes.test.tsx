@@ -532,6 +532,74 @@ describe("A thread whose parent is deleted with no reply left", () => {
   });
 });
 
+/** The open thread of Grace's message, loaded with no reply, or deleted. */
+const threadOfGrace = (status: "loaded" | "deleted") => ({
+  parentMessageId: fromGrace.id,
+  parent: status === "loaded" ? fromGrace : null,
+  replies: [],
+  status,
+  hasOlder: false,
+  olderStatus: "idle" as const,
+  unsent: [],
+});
+
+describe("The focus after a delete with no text box", () => {
+  it("goes to the list of a channel the person only reads", async () => {
+    const lounge: ChannelEncoded = {
+      ...general,
+      id: "c-lounge",
+      name: "lounge",
+      isGeneral: false,
+      isInChannel: false,
+    };
+    const zeke = renderDeletes({
+      channels: {
+        ...channels,
+        workspace: {
+          ...channels.workspace!,
+          selectedChannelId: lounge.id,
+          viewedChannel: lounge,
+        },
+      },
+      messages: {
+        ...messagesView({ messages: [fromGrace, moderated] }),
+        channel: {
+          ...messagesView({ messages: [fromGrace, moderated] }).channel!,
+          channelId: lounge.id,
+        },
+      },
+    });
+    const list = await screen.findByRole("region", { name: "Messages in #lounge" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    const user = userEvent.setup();
+    const dialog = await deleteFromMenu(user, rowOf(list, "Staging"));
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(callsNamed(zeke, "deleteMessage")).toEqual([
+      [adaAccount.id, engineId, lounge.id, moderated.id],
+    ]);
+    await waitFor(() => expect(document.activeElement).toBe(list));
+  });
+
+  it("goes to Close thread when deleting a thread's parent with no reply turns the panel deleted", async () => {
+    const zeke = renderDeletes({ messages: messagesView({ thread: threadOfGrace("loaded") }) });
+    const shown = await panel();
+    const user = userEvent.setup();
+    const dialog = await deleteFromMenu(user, rowOf(shown, "Shall we ship it?"));
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    const box = within(shown).getByRole("textbox", { name: "Reply in thread" });
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    // The server answers: the parent is gone, and the panel says so.
+    zeke.pushMessages(
+      messagesView({ messages: [mine, moderated], thread: threadOfGrace("deleted") }),
+    );
+    await waitFor(() => expect(shown.textContent).toContain("This message was deleted."));
+    const closes = within(shown).getAllByRole("button", { name: "Close thread" });
+    await waitFor(() => expect(document.activeElement).toBe(closes[1]));
+  });
+});
+
 describe("Saving an edit empty", () => {
   it("asks to delete, Cancel back to the box with the focus, Delete deletes and closes it", async () => {
     const zeke = renderDeletes();

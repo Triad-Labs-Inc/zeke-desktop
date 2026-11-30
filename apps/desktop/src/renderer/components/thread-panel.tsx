@@ -250,6 +250,26 @@ export function ThreadPanel({
 }
 
 /**
+ * The Close thread button of a thread whose parent was deleted. It takes
+ * the focus when it comes, if the focus fell to the page's body: deleting
+ * the parent of a thread with no reply turns the panel into this line, and
+ * the reply box that had the focus (`listTextBox`) goes with the list.
+ */
+function CloseDeletedThread({ onClose }: { onClose: () => Promise<unknown> }) {
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (document.activeElement === null || document.activeElement === document.body) {
+      button.current?.focus();
+    }
+  }, []);
+  return (
+    <Button ref={button} variant="outline" onClick={onClose}>
+      Close thread
+    </Button>
+  );
+}
+
+/**
  * What the panel shows between its header and its text box, by the
  * thread's status. The person's unsent replies show whatever the status
  * (`ThreadStatus`): one refused because the thread is not found must not
@@ -281,9 +301,7 @@ function ThreadBody({
     return (
       <ThreadStatus unsent={unsent}>
         <p className="text-muted-foreground">{deletedMessageText}</p>
-        <Button variant="outline" onClick={onClose}>
-          Close thread
-        </Button>
+        <CloseDeletedThread onClose={onClose} />
       </ThreadStatus>
     );
   }
@@ -466,7 +484,10 @@ function ThreadReplies({
     <section
       ref={scroller}
       onScroll={onScroll}
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto [overflow-anchor:none]"
+      // Where the focus goes after a delete when there is no text box (`listScroller`).
+      data-list-scroller=""
+      tabIndex={-1}
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto outline-none [overflow-anchor:none]"
     >
       <div ref={content} className="pb-4" {...bar.handlers}>
         <MessageBarContext value={bar}>

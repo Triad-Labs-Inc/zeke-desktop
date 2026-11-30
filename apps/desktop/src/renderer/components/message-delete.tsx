@@ -79,6 +79,15 @@ export const listTextBox = (content: HTMLElement | null): HTMLElement | null =>
   content?.closest("[data-message-column]")?.querySelector<HTMLElement>("[data-list-text-box]") ??
   null;
 
+/**
+ * The scrolling list of messages that holds `content`, marked
+ * `data-list-scroller` (and focusable from code, `tabIndex={-1}`): where
+ * the focus goes after a delete in a list that has no text box (a channel
+ * the person only views, "Join to post").
+ */
+export const listScroller = (content: HTMLElement | null): HTMLElement | null =>
+  content?.closest<HTMLElement>("[data-list-scroller]") ?? null;
+
 /** Whether `answer`, a view the main process answered, says the delete of `messageId` failed. */
 const deleteFailedIn = (answer: MessagesViewEncoded | undefined, messageId: string) =>
   answer?.channel?.deletes.some(
@@ -198,10 +207,11 @@ interface Shown {
  * the row then says "Deleting…", and once the server answers it leaves the
  * list, or says why it was not deleted with Try again. A call the main
  * process does not answer closes it too: nothing is left waiting in it.
- * After Delete the focus goes to the list's text box (`listTextBox`):
- * the row is on its way out, and a deleted message that keeps its place
- * for its replies offers nothing to focus. Only a delete that failed at
- * once keeps its row with its bar, whose More takes the focus then.
+ * After Delete the focus goes to the list's text box (`listTextBox`),
+ * or the list itself when it has none (`listScroller`): the row is on its
+ * way out, and a deleted message that keeps its place for its replies
+ * offers nothing to focus. Only a delete that failed at once keeps its row
+ * with its bar, whose More takes the focus then.
  */
 export function DeleteMessageDialog({
   ref,
@@ -285,7 +295,11 @@ export function DeleteMessageDialog({
       return null;
     }
     if (confirmed.current) {
-      return (failedAtOnce.current ? focusRowMore() : null) ?? listTextBox(content.current);
+      return (
+        (failedAtOnce.current ? focusRowMore() : null) ??
+        listTextBox(content.current) ??
+        listScroller(content.current)
+      );
     }
     const back = shown.request.returnFocus;
     if (back?.isConnected === true) {
