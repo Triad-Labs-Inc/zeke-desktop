@@ -1,0 +1,121 @@
+import { fileKindSniffLength } from "@zeke/shared";
+import { Effect, Option } from "effect";
+
+/**
+ * The bytes of a request body as the file routes read them: a piece held
+ * to its exact length while it streams to the store, and a preview read
+ * whole up to its cap. Neither reads more than one chunk past its bound:
+ * the source is cancelled at the first byte too many.
+ */
+
+/** What {@link limitPiece} saw of a piece while it streamed through. */
+export interface PieceWatch {
+  /** The piece's bytes, to hand to the store: they error at a wrong length. */
+  readonly stream: ReadableStream<Uint8Array>;
+  /** Whether the body held more or fewer bytes than the piece's length. */
+  readonly wrongLength: () => boolean;
+  /** The first bytes of the piece, up to `fileKindSniffLength`, for its kind. */
+  readonly head: () => Uint8Array;
+}
+
+/**
+ * `body` held to exactly `length` bytes: the stream errors at the first
+ * byte past `length`, or at its end when it held fewer, and
+ * {@link PieceWatch.wrongLength} then says why the store failed. Nothing
+ * is buffered but the first few bytes.
+ */
+export const limitPiece = (body: ReadableStream<Uint8Array>, length: number): PieceWatch => {
+  let received = 0;
+  let wrong = false;
+  let head = new Uint8Array(0);
+  const limit = new TransformStream<Uint8Array, Uint8Array>({
+    transform: (chunk, controller) => {
+      received += chunk.byteLength;
+      if (received > length) {
+        wrong = true;
+        controller.error(new Error("The piece holds more bytes than its length."));
+        return;
+      }
+      if (head.length < fileKindSniffLength) {
+        const more = chunk.subarray(0, fileKindSniffLength - head.length);
+        const joined = new Uint8Array(head.length + more.length);
+        joined.set(head);
+        joined.set(more, head.length);
+        head = joined;
+      }
+      controller.enqueue(chunk);
+    },
+    flush: (controller) => {
+      if (received !== length) {
+        wrong = true;
+        controller.error(new Error("The piece holds fewer bytes than its length."));
+      }
+    },
+  });
+  return {
+    stream: body.pipeThrough(limit),
+    wrongLength: () => wrong,
+    head: () => head,
+  };
+};
+
+/**
+ * The whole of `body` when it holds at most `maxBytes` bytes, else
+ * `None`: reading stops, and the body is cancelled, at the first byte
+ * past the cap.
+ */
+export const readAtMost = (body: ReadableStream<Uint8Array>, maxBytes: number) =>
+  Effect.promise(async (): Promise<Option.Option<Uint8Array>> => {
+    const reader = body.getReader();
+    const chunks: Array<Uint8Array> = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          return Option.none();
+        }
+        chunks.push(value);
+      }
+    } catch {
+      return Option.none();
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return Option.some(bytes);
+  });
+
+/** Whether a character may stand in a quoted `filename="…"`: printable ASCII but `"` and `\`. */
+const isPlainNameCharacter = (character: string) => {
+  const code = character.charCodeAt(0);
+  return code >= 0x20 && code <= 0x7e && character !== '"' && character !== "\\";
+};
+
+/**
+ * A `content-disposition` header for a file called `name`: `inline` or
+ * `attachment`, with an ASCII `filename` (every other character an
+ * underscore) for old clients and the exact name as RFC 8187's
+ * `filename*`, percent-encoded. Nothing of the name reaches the header
+ * unencoded but plain printable ASCII, so no name can end the header or
+ * add another (a name never holds a control character either:
+ * `fileNameProblem`).
+ */
+export const contentDispositionOf = (disposition: "inline" | "attachment", name: string) => {
+  const plain = Array.from(name, (character) =>
+    isPlainNameCharacter(character) ? character : "_",
+  ).join("");
+  const encoded = encodeURIComponent(name).replace(
+    /['()*]/g,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `${disposition}; filename="${plain}"; filename*=UTF-8''${encoded}`;
+};

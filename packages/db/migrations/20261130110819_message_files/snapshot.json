@@ -1,0 +1,1008 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "b7d32727-b2ac-420f-8350-d9d6e1b5d651",
+  "prevIds": [
+    "f137a2d4-31fd-4936-8b30-4928a19740a8"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_files"
+      ],
+      "writes": [
+        "s|tbl|public.message_files",
+        "n|tbl|public.message_files",
+        "e|tbl|public.message_files",
+        "n|rel|public.message_files",
+        "n|type|public.message_files",
+        "n|rel|public.message_files_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "messages",
+        "file_count"
+      ],
+      "writes": [
+        "s|col|public.messages.file_count",
+        "n|col|public.messages.file_count",
+        "e|col|public.messages.file_count"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "messages",
+        "files_not_copied"
+      ],
+      "writes": [
+        "s|col|public.messages.files_not_copied",
+        "n|col|public.messages.files_not_copied",
+        "e|col|public.messages.files_not_copied"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "message_files",
+        "message_files_message_idx"
+      ],
+      "writes": [
+        "s|idx|public.message_files_message_idx",
+        "n|idx|public.message_files_message_idx",
+        "e|idx|public.message_files_message_idx",
+        "n|rel|public.message_files_message_idx"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public",
+        "n|col|public.message_files.message_id",
+        "n|col|public.message_files.position"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "message_files",
+        "message_files_uploader_idx"
+      ],
+      "writes": [
+        "s|idx|public.message_files_uploader_idx",
+        "n|idx|public.message_files_uploader_idx",
+        "e|idx|public.message_files_uploader_idx",
+        "n|rel|public.message_files_uploader_idx"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public",
+        "n|col|public.message_files.uploader_user_id",
+        "n|col|public.message_files.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "message_files",
+        "message_files_open_idx"
+      ],
+      "writes": [
+        "s|idx|public.message_files_open_idx",
+        "n|idx|public.message_files_open_idx",
+        "e|idx|public.message_files_open_idx",
+        "n|rel|public.message_files_open_idx"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public",
+        "n|col|public.message_files.uploader_user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "message_files",
+        "message_files_unsent_idx"
+      ],
+      "writes": [
+        "s|idx|public.message_files_unsent_idx",
+        "n|idx|public.message_files_unsent_idx",
+        "e|idx|public.message_files_unsent_idx",
+        "n|rel|public.message_files_unsent_idx"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public",
+        "n|col|public.message_files.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "message_files",
+        "message_files_removing_idx"
+      ],
+      "writes": [
+        "s|idx|public.message_files_removing_idx",
+        "n|idx|public.message_files_removing_idx",
+        "e|idx|public.message_files_removing_idx",
+        "n|rel|public.message_files_removing_idx"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public",
+        "n|col|public.message_files.removing_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "messages",
+        "messages_deleted_with_files_idx"
+      ],
+      "writes": [
+        "s|idx|public.messages_deleted_with_files_idx",
+        "n|idx|public.messages_deleted_with_files_idx",
+        "e|idx|public.messages_deleted_with_files_idx",
+        "n|rel|public.messages_deleted_with_files_idx"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.deleted_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_files"
+      ],
+      "writes": [
+        "s|fk|public.message_files.message_files_uploader_user_id_users_id_fkey",
+        "n|fk|public.message_files.message_files_uploader_user_id_users_id_fkey",
+        "e|fk|public.message_files.message_files_uploader_user_id_users_id_fkey",
+        "n|con|public.message_files.message_files_uploader_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.message_files.uploader_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "message_files"
+      ],
+      "writes": [
+        "s|fk|public.message_files.message_files_message_fkey",
+        "n|fk|public.message_files.message_files_message_fkey",
+        "e|fk|public.message_files.message_files_message_fkey",
+        "n|con|public.message_files.message_files_message_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.message_files",
+        "n|sch|public",
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.message_files.message_id",
+        "n|col|public.message_files.channel_id",
+        "n|col|public.messages.id",
+        "n|col|public.messages.channel_id",
+        "e|uniqueness|public.messages.channel_id.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "messages"
+      ],
+      "writes": [
+        "s|ck|public.messages.messages_file_count_check",
+        "n|ck|public.messages.messages_file_count_check",
+        "e|ck|public.messages.messages_file_count_check",
+        "n|con|public.messages.messages_file_count_check"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.file_count"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "messages"
+      ],
+      "writes": [
+        "s|ck|public.messages.messages_files_not_copied_check",
+        "n|ck|public.messages.messages_files_not_copied_check",
+        "e|ck|public.messages.messages_files_not_copied_check",
+        "n|con|public.messages.messages_files_not_copied_check"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.files_not_copied"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "message_files",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "channel_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "uploader_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "size",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "width",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "height",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "preview_size",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "preview_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "preview_number",
+        "type": "smallint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'uploading'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "upload_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "pieces",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "piece_writes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "preview_writes",
+        "type": "smallint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "installation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "position",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "attached_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "removing_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "file_count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "files_not_copied",
+        "type": "smallint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_message_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "message_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "position",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"message_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_uploader_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "uploader_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_open_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "uploader_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"message_id\" is null and \"status\" <> 'removing'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_unsent_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"message_id\" is null and \"status\" <> 'removing'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_removing_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "removing_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'removing'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_deleted_with_files_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "deleted_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deleted_at\" is not null and \"file_count\" > 0",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_uploader_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "uploader_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_message_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "message_id",
+          "channel_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "messages",
+        "columnsTo": [
+          "id",
+          "channel_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_size_check",
+        "value": "\"size\" between 1 and 104857600",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_kind_check",
+        "value": "\"kind\" in ('png', 'jpeg', 'gif', 'webp')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_status_check",
+        "value": "\"status\" in ('uploading', 'ready', 'removing')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_image_check",
+        "value": "(\"width\" is null) = (\"height\" is null) and (\"width\" is null or (\"width\" between 1 and 65535 and \"height\" between 1 and 65535))",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_dimensions_check",
+        "value": "\"status\" <> 'ready' or \"kind\" is not null or \"width\" is null",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_preview_check",
+        "value": "(\"preview_size\" is null) = (\"preview_kind\" is null) and (\"preview_size\" is null) = (\"preview_number\" is null) and (\"preview_size\" is null or (\"kind\" is not null and \"preview_size\" between 1 and 262144 and \"preview_kind\" in ('png', 'jpeg', 'webp') and \"preview_number\" between 1 and \"preview_writes\"))",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_attached_check",
+        "value": "(\"message_id\" is null) = (\"position\" is null) and (\"message_id\" is null) = (\"attached_at\" is null) and (\"position\" is null or \"position\" between 0 and 9) and (\"message_id\" is null or \"status\" <> 'uploading')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_writes_check",
+        "value": "\"piece_writes\" >= 0 and \"preview_writes\" between 0 and 5",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "message_files",
+        "name": "message_files_removing_check",
+        "value": "(\"status\" = 'removing') = (\"removing_at\" is not null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_file_count_check",
+        "value": "\"file_count\" between 0 and 10",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "messages",
+        "name": "messages_files_not_copied_check",
+        "value": "\"files_not_copied\" between 0 and 10",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -45,6 +45,8 @@ import {
   type RoomMember,
 } from "../src/live/roomProtocol.ts";
 import { Members } from "../src/Members.ts";
+import { FileStore } from "../src/FileStore.ts";
+import { MessageFiles } from "../src/MessageFiles.ts";
 import { Messages } from "../src/Messages.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
@@ -697,6 +699,8 @@ const fetchWithRooms = (
       Effect.provideService(Channels, team.channels),
       Effect.provideService(Conversations, team.conversations),
       Effect.provideService(Messages, team.messages),
+      Effect.provideService(MessageFiles, MessageFiles.unavailable),
+      Effect.provideService(FileStore, FileStore.unavailable),
       Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
       Effect.provideService(RoutingNotes, routingNotes),
       Effect.provideService(Rooms, rooms),

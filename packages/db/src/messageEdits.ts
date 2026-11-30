@@ -1,4 +1,5 @@
 import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
+import { messageTextProblem } from "@zeke/shared/messageText";
 import { canEditMessage } from "@zeke/shared/workspacePermissions";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -61,6 +62,16 @@ export class EditedMessageNotFound extends Schema.TaggedError<
   EditedMessageNotFound,
   { readonly brand: unique symbol }
 >()("EditedMessageNotFound", {}) {}
+
+/**
+ * The new text is empty, or only whitespace, and the message has no file:
+ * a message may be files with no text, but never nothing at all.
+ * Removing a message is a delete, not an edit.
+ */
+export class EditEmptiesMessage extends Schema.TaggedError<
+  EditEmptiesMessage,
+  { readonly brand: unique symbol }
+>()("EditEmptiesMessage", {}) {}
 
 /**
  * The person may not edit this message: someone else wrote it
@@ -140,6 +151,11 @@ export interface EditedMessage {
  * 2. a history line fails with {@link MessageNotEditable} (`not-text`);
  * 3. someone else's message fails with {@link MessageNotEditable}
  *    (`not-author`), owners and admins included;
+ * 3b. an empty text for a message with no file fails with
+ *    {@link EditEmptiesMessage}: a message sent with files may lose its
+ *    text, as it could be sent with none, and so may a copied one whose
+ *    original had files (`files_not_copied`). An edit never changes files
+ *    or that count;
  * 4. the author's own message that already holds exactly this text writes
  *    nothing and answers the message as it is (`changed: false`): a retry
  *    after a lost answer is answered, as a send's retry is, even when the
@@ -201,6 +217,7 @@ export const editMessage = (
   | NoChannelAccess
   | EditedMessageNotFound
   | MessageNotEditable
+  | EditEmptiesMessage
   | WorkspaceRoleNotAllowed
   | ConversationPersonGone
   | DatabaseError,
@@ -230,6 +247,10 @@ export const editMessage = (
         const isAuthor = row.authorUserId === actor.userId;
         if (!isAuthor) {
           return yield* new MessageNotEditable({ reason: "not-author" });
+        }
+        const withFiles = row.fileCount > 0 || row.filesNotCopied > 0;
+        if (messageTextProblem(input.text, { withFiles }) === "empty") {
+          return yield* new EditEmptiesMessage();
         }
         if (row.text === input.text) {
           const retried =

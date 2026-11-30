@@ -10,7 +10,8 @@
  * normalised, on either side. A text is refused only when:
  *
  * - it is empty or only whitespace (`String.prototype.trim` decides what
- *   whitespace is);
+ *   whitespace is), unless the message carries a file: a message may be
+ *   files with no text, so then an empty text is fine;
  * - it is longer than {@link messageMaxLength}, counted as JavaScript string
  *   length: UTF-16 code units, so an emoji counts as two or more. The
  *   window's counter counts the same way, so it never lets through a text
@@ -48,12 +49,19 @@ export const excerptOf = (text: string): { readonly excerpt: string; readonly cu
 /** Why a text cannot be sent: see the top of this file. */
 export type MessageTextProblem = "empty" | "too-long" | "not-storable";
 
-/** What is wrong with `text` as a message, or `undefined` when it can be sent. */
-export const messageTextProblem = (text: string): MessageTextProblem | undefined => {
+/**
+ * What is wrong with `text` as a message, or `undefined` when it can be
+ * sent. `withFiles`: the message carries at least one file, so its text
+ * may be empty.
+ */
+export const messageTextProblem = (
+  text: string,
+  options: { readonly withFiles?: boolean } = {},
+): MessageTextProblem | undefined => {
   if (text.includes("\u0000") || !text.isWellFormed()) {
     return "not-storable";
   }
-  if (text.trim().length === 0) {
+  if (text.trim().length === 0 && options.withFiles !== true) {
     return "empty";
   }
   if (text.length > messageMaxLength) {

@@ -1,4 +1,4 @@
-import type { ByteSpan } from "../Downloads.ts";
+import type { ByteSpan } from "../byteSpans.ts";
 
 /**
  * The one byte range a download request may ask for (RFC 9110, section

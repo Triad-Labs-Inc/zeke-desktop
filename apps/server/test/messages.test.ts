@@ -44,6 +44,8 @@ import { Downloads } from "../src/Downloads.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
+import { FileStore } from "../src/FileStore.ts";
+import { MessageFiles } from "../src/MessageFiles.ts";
 import { Messages } from "../src/Messages.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
@@ -162,6 +164,7 @@ describe("the message routes", () => {
               change: null,
               deletedAt: null,
               reactions: [],
+              files: [],
             },
           );
 
@@ -912,6 +915,8 @@ describe("the text of a message", () => {
                 Effect.provideService(Channels, team.channels),
                 Effect.provideService(Conversations, team.conversations),
                 Effect.provideService(Messages, messages),
+                Effect.provideService(MessageFiles, MessageFiles.unavailable),
+                Effect.provideService(FileStore, FileStore.unavailable),
                 Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
                 Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
                 Effect.provideService(Rooms, rooms),

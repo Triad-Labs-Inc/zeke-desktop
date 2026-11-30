@@ -1,3 +1,4 @@
+import { maxFilesPerMessage } from "@zeke/shared/messageFileRules";
 import { type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Transaction, toDatabaseError } from "./Database.ts";
@@ -30,6 +31,20 @@ import type { ChannelAccess } from "./channels.ts";
  * back, a hidden one stays hidden in the copy as in the original, a shown
  * one keeps its thread, and the copy's sequences keep no gap.
  *
+ * Files are not copied: they stay with the original conversation (no row
+ * is shared, so their removal rules do not change), and a copied message
+ * has a `file_count` of 0. It says how many its original had instead, in
+ * `files_not_copied`, so the window can say they were not carried over:
+ * nothing else of them is copied, no name, size, kind or preview. A
+ * message of files alone, a reply too, is copied like any other, with its
+ * author, time and empty text and only that count, so every row is copied
+ * and the threads and their summaries stay as they are. A copy of a copy
+ * carries the count on (a copy has no file of its own). A tombstone is
+ * copied with no count, also one a Worker from before files deleted, whose
+ * `file_count` is still above 0: a deleted message shows no file.
+ * Reactions (`message_reactions`) are not copied either: a copied message
+ * starts with none.
+ *
  * A second statement copies what each person had seen of the copied
  * threads (`thread_reads`), onto the copied parents: everyone who had a
  * row is one of the original's people, all of whom are in the new
@@ -41,13 +56,13 @@ import type { ChannelAccess } from "./channels.ts";
 export const copyHistory = (tx: Transaction, access: ChannelAccess, channelId: string) =>
   Effect.andThen(copyEntries(tx, access, channelId), copyThreadReads(tx, access, channelId));
 
-const copyEntries = (tx: Transaction, access: ChannelAccess, channelId: string) =>
-  tx
-    .execute(
-      sql`insert into messages (
+/** Exported for the test that reads its plan: one pass over the original, with no join. */
+export const copyEntriesStatement = (access: ChannelAccess, channelId: string) =>
+  sql`insert into messages (
         id, workspace_id, channel_id, sequence, author_user_id, client_message_id, text,
         created_at, kind, event, parent_message_id, also_in_channel, reply_count,
-        last_reply_at, last_reply_sequence, mentions, recent_replier_ids, deleted_at
+        last_reply_at, last_reply_sequence, mentions, recent_replier_ids, deleted_at,
+        files_not_copied
       )
       select
         ${copyIdOf(channelId, sql`original.id`)}, original.workspace_id, ${channelId}::uuid,
@@ -56,11 +71,18 @@ const copyEntries = (tx: Transaction, access: ChannelAccess, channelId: string) 
         ${copyIdOf(channelId, sql`original.parent_message_id`)},
         original.also_in_channel, original.reply_count, original.last_reply_at,
         original.last_reply_sequence, original.mentions, original.recent_replier_ids,
-        original.deleted_at
+        original.deleted_at,
+        case
+          when original.deleted_at is not null then 0
+          else least(original.files_not_copied + original.file_count, ${sql.raw(String(maxFilesPerMessage))})
+        end
       from messages as original
       where original.workspace_id = ${access.workspaceId}::uuid
-        and original.channel_id = ${access.channelId}::uuid`,
-    )
+        and original.channel_id = ${access.channelId}::uuid`;
+
+const copyEntries = (tx: Transaction, access: ChannelAccess, channelId: string) =>
+  tx
+    .execute(copyEntriesStatement(access, channelId))
     .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
 
 const copyThreadReads = (tx: Transaction, access: ChannelAccess, channelId: string) =>

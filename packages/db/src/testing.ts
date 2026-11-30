@@ -24,6 +24,7 @@ import {
 import {
   channelMembers,
   channels,
+  messageFiles,
   messages,
   type WorkspaceRole,
   workspaceInvites,
@@ -34,7 +35,7 @@ import { addToGeneralChannel, peopleKey, restoreConversations } from "./workspac
 
 /**
  * Deletes every workspace `userId` created or is a member of, with all of
- * their members. For tests only.
+ * their members and files. For tests only.
  *
  * Each deleted message runs the parent foreign key's cascade, one query per
  * row, planned from the statistics of `messages`. A test writes a channel
@@ -71,6 +72,13 @@ export const deleteWorkspacesOfUserForTests = (
     if (longChannels.length > 0) {
       yield* drizzle.execute(sql`analyze ${messages}`).pipe(Effect.mapError(toDatabaseError));
     }
+    // A sent file's foreign key refuses its message's deletion (shipped code
+    // must remove files first), and an unsent upload has no key to cascade
+    // through: a test's files go first. Their bytes were in a test's store.
+    yield* drizzle
+      .delete(messageFiles)
+      .where(inArray(messageFiles.workspaceId, workspaceIds))
+      .pipe(Effect.mapError(toDatabaseError));
     yield* drizzle.delete(workspaces).where(ofUser).pipe(Effect.mapError(toDatabaseError));
   });
 
@@ -227,5 +235,100 @@ export const insertMessagesForTests = (input: {
               order by sequence desc limit 1) as newest
           where parent.id = ${parentMessageId}::uuid`,
       )
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/**
+ * Moves the clocks of message files back, as if they were started
+ * `startedHoursAgo` hours ago, or began their removal
+ * `removingMinutesAgo` minutes ago, so a test can run the sweep on them.
+ * For tests only.
+ */
+export const ageMessageFilesForTests = (input: {
+  readonly fileIds: ReadonlyArray<string>;
+  readonly startedHoursAgo?: number;
+  readonly removingMinutesAgo?: number;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (input.startedHoursAgo === undefined && input.removingMinutesAgo === undefined) {
+      return yield* Effect.die(new Error("Say which clock to move back."));
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .update(messageFiles)
+      .set({
+        ...(input.startedHoursAgo === undefined
+          ? {}
+          : { createdAt: sql`now() - make_interval(hours => ${input.startedHoursAgo})` }),
+        ...(input.removingMinutesAgo === undefined
+          ? {}
+          : { removingAt: sql`now() - make_interval(mins => ${input.removingMinutesAgo})` }),
+      })
+      .where(inArray(messageFiles.id, [...input.fileIds]))
+      .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+  });
+
+/**
+ * Inserts `count` rows of unsent uploads by `userId` in the channel,
+ * started three hours ago: `removing` for two hours (a backlog for the
+ * sweep to drain), or still `uploading` with `uploading: true` (rows for
+ * a plan test). Answers their ids. For tests only.
+ */
+export const insertRemovingFilesForTests = (input: {
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly userId: string;
+  readonly count: number;
+  readonly uploading?: boolean;
+}): Effect.Effect<ReadonlyArray<string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .insert(messageFiles)
+      .values(
+        Array.from({ length: input.count }, () => ({
+          workspaceId: input.workspaceId,
+          channelId: input.channelId,
+          uploaderUserId: input.userId,
+          name: "backlog",
+          size: 1,
+          status: input.uploading === true ? ("uploading" as const) : ("removing" as const),
+          createdAt: sql`now() - interval '3 hours'`,
+          removingAt: input.uploading === true ? null : sql`now() - interval '2 hours'`,
+        })),
+      )
+      .returning({ id: messageFiles.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.map((row) => row.id);
+  });
+
+/** The status of each message file that still has a row, by id. For tests only. */
+export const messageFileStatusesForTests = (
+  fileIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyMap<string, string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ id: messageFiles.id, status: messageFiles.status })
+      .from(messageFiles)
+      .where(inArray(messageFiles.id, [...fileIds]))
+      .pipe(Effect.mapError(toDatabaseError));
+    return new Map(rows.map((row) => [row.id, row.status]));
+  });
+
+/**
+ * Deletes message `messageId` as a Worker from before files did, after a
+ * rollback: the row only, leaving its `file_count` and its files `ready`,
+ * so a test can run the sweep's rollback step on it. For tests only.
+ */
+export const deleteMessageAsBeforeFilesForTests = (
+  messageId: string,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messages)
+      .set({ text: "", mentions: null, deletedAt: sql`now()` })
+      .where(eq(messages.id, messageId))
       .pipe(Effect.mapError(toDatabaseError));
   });

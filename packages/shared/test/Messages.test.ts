@@ -105,6 +105,28 @@ describe("SendMessageRequest", () => {
       yield* fails(decode({ clientMessageId, text: "hi", parentMessageId, alsoInChannel: "yes" }));
     }),
   );
+
+  it.effect("takes up to ten distinct files, and then the text may be empty", () =>
+    Effect.gen(function* () {
+      const decode = Schema.decodeUnknownEffect(SendMessageRequest);
+      const fileIds = Array.from({ length: 11 }, () => crypto.randomUUID());
+      assert.deepStrictEqual(
+        yield* decode({ clientMessageId, text: "", fileIds: fileIds.slice(0, 10) }),
+        { clientMessageId, text: "", fileIds: fileIds.slice(0, 10) },
+      );
+      assert.deepStrictEqual(
+        yield* decode({ clientMessageId, text: "  ", fileIds: fileIds.slice(0, 1) }),
+        { clientMessageId, text: "  ", fileIds: fileIds.slice(0, 1) },
+      );
+      // Eleven, one twice, one that is not a uuid, or none with no text.
+      yield* fails(decode({ clientMessageId, text: "hi", fileIds }));
+      const first = fileIds[0] ?? "";
+      yield* fails(decode({ clientMessageId, text: "hi", fileIds: [first, first.toUpperCase()] }));
+      yield* fails(decode({ clientMessageId, text: "hi", fileIds: ["not-a-uuid"] }));
+      yield* fails(decode({ clientMessageId, text: "", fileIds: [] }));
+      yield* fails(decode({ clientMessageId, text: "\u0000", fileIds: [first] }));
+    }),
+  );
 });
 
 describe("the message paths", () => {
@@ -378,7 +400,9 @@ describe("an edited message", () => {
     Effect.gen(function* () {
       const decode = Schema.decodeUnknownEffect(EditMessageRequest);
       assert.deepStrictEqual(yield* decode({ text: " new " }), { text: " new " });
-      for (const text of ["", "   ", "a".repeat(10_001), "a\u0000b"]) {
+      // An empty text decodes: the server refuses it for a message with no file.
+      assert.deepStrictEqual(yield* decode({ text: "" }), { text: "" });
+      for (const text of ["a".repeat(10_001), "a\u0000b"]) {
         yield* fails(decode({ text }));
       }
       yield* fails(decode({}));

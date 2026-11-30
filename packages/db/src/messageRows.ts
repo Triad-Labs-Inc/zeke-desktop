@@ -1,5 +1,6 @@
 import { messagePageMaxLimit, threadExcerptLength } from "@zeke/shared";
 import { maxReactionPeopleNamed } from "@zeke/shared/reactionEmoji";
+import { fileKinds } from "@zeke/shared/messageFileRules";
 import { canReadChannel } from "@zeke/shared/workspacePermissions";
 import {
   and,
@@ -18,8 +19,10 @@ import { Effect, Schema } from "effect";
 import { type Transaction, toDatabaseError } from "./Database.ts";
 import { type ChannelAccess, NoChannelAccess } from "./channels.ts";
 import { latestChangeOf, latestSequenceOf } from "./latestSequence.ts";
+import type { MessageFileDetails } from "./messageFiles.ts";
 import {
   type MessageKind,
+  messageFiles,
   messageMentions,
   messageReactions,
   messages,
@@ -158,6 +161,14 @@ export interface ChannelMessage {
    * reaction of each emoji still there, ties by the emoji); empty with none.
    */
   readonly reactions: ReadonlyArray<ChannelMessageReaction>;
+  /** The files sent with it, in order: none for a message without and for a deleted one. */
+  readonly files: ReadonlyArray<MessageFileDetails>;
+  /**
+   * How many files its original had, for a message of a copied history
+   * (`historyCopy.ts`), which were not carried over: 0 for every other
+   * message and for a deleted one.
+   */
+  readonly filesNotCopied: number;
 }
 
 /**
@@ -274,6 +285,8 @@ const ownColumns = {
   editedAt: messages.editedAt,
   change: messages.change,
   deletedAt: messages.deletedAt,
+  fileCount: messages.fileCount,
+  filesNotCopied: messages.filesNotCopied,
 };
 
 /** The excerpt's length as SQL: a constant, so it is written into the statement. */
@@ -323,6 +336,10 @@ export interface MessageRow {
   readonly deletedAt: Date | null;
   /** The reactions read with it ({@link reactionsOf}), unchecked; `null` with none. */
   readonly reactions: unknown;
+  readonly fileCount: number;
+  readonly filesNotCopied: number;
+  /** The files with their details, unchecked; `null` for a row with none, or deleted. */
+  readonly files: unknown;
 }
 
 /**
@@ -367,6 +384,19 @@ const ReactionsRow = Schema.Array(
 );
 
 const decodeReactions = Schema.decodeUnknownSync(ReactionsRow);
+const FilesRow = Schema.Array(
+  Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+    size: Schema.Number,
+    kind: Schema.NullOr(Schema.Literals(fileKinds)),
+    width: Schema.NullOr(Schema.Number),
+    height: Schema.NullOr(Schema.Number),
+    hasPreview: Schema.Boolean,
+  }),
+);
+
+const decodeFiles = Schema.decodeUnknownSync(FilesRow);
 
 const decodeStoredMentions = Schema.decodeUnknownSync(StoredMentionsRow);
 const decodeMentionPeople = Schema.decodeUnknownSync(MentionPeopleRow);
@@ -572,6 +602,8 @@ export const toChannelMessages = (
         deletedAt: row.deletedAt,
         // A deleted message has none: its delete deleted them.
         reactions: row.reactions === null || deleted ? [] : decodeReactions(row.reactions),
+        files: deleted || row.files === null ? [] : decodeFiles(row.files),
+        filesNotCopied: deleted ? 0 : row.filesNotCopied,
       };
     });
   });
@@ -628,6 +660,10 @@ const inOrder = (order: PageOrder, column: SQLWrapper) =>
  * So are the reactions ({@link reactionsOf}): for each of the page's rows,
  * one range of `message_reactions`' primary key, after the limit, so a
  * message with no reaction costs one index probe that finds nothing.
+ * So are the files, for a row the send attached some to (`file_count`)
+ * and that is not deleted: its `ready` files in order, through
+ * `message_files_message_idx`, at most `maxFilesPerMessage` per row. A row
+ * with none reads nothing more.
  *
  * So are the threads: for a parent with replies, and for a reply's parent,
  * the recent repliers with their current names ({@link recentRepliersOf})
@@ -719,6 +755,17 @@ export const selectMessages = (
       mentionsReader: sql<boolean>`${readerMentions.messageId} is not null`,
       mentionChange: readerMentions.change,
       reactions: reactionsOf(page.id, access.userId),
+      files: sql<unknown>`case when ${page.fileCount} > 0 and ${page.deletedAt} is null then (
+        select coalesce(
+          json_agg(json_build_object(
+            'id', sent.id, 'name', sent.name, 'size', sent.size, 'kind', sent.kind,
+            'width', sent.width, 'height', sent.height,
+            'hasPreview', sent.preview_size is not null)
+            order by sent.position),
+          '[]'::json)
+        from ${messageFiles} as sent
+        where sent.message_id = ${page.id} and sent.status = 'ready'
+      ) end`,
     })
     .from(page)
     .leftJoin(users, eq(users.id, page.authorUserId))

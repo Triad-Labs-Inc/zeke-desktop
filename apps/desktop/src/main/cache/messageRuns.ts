@@ -15,11 +15,13 @@ import type { Message, MessagePage, ThreadPage } from "@zeke/shared";
  * `sendMessage` in `packages/db/src/messages.ts`). The main list leaves
  * the plain replies out, so its messages have gaps in their sequences,
  * and every page leaves out the deleted messages it hides
- * (`isDroppedMessage`), so even a feed page has gaps: that is why a run's
- * span is stored, not read off its messages, and why `last` can be past
- * the last message it holds. Sequence 1 is always a
- * main-list message (a reply needs a parent before it), so older
- * main-list messages exist before a run exactly when its `first` is past 1.
+ * (`isDroppedMessage`), so even a feed page has gaps, at sequence 1 too:
+ * that is why a run's span is stored, not read off its messages, and why
+ * `last` can be past the last message it holds. Older main-list messages
+ * can exist before a run only when its `first` is past 1, but need not: a
+ * channel whose first messages are hidden that way opens from the cache
+ * with `hasOlder` true, and the one older page it then asks for comes
+ * back empty and sets it false.
  *
  * Every stretch says which span it covers, and what it covers it for
  * ({@link MessageStretch}): the rows of a stretch must lie inside the

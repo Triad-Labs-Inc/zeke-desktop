@@ -1,14 +1,20 @@
 import {
   InvalidWorkspaceRequest,
+  maxKeptUploads,
   NotificationSettings as NotificationSettingsAnswer,
   notificationSettingsPath,
+  RemoveUnsentUploadsRequest,
   SaveNotificationSettingsRequest,
+  UnsentUploadsRemoved,
+  unsentUploadsRemovePath,
 } from "@zeke/shared";
 import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
 import { Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
+import { removeUnsentInBackground } from "./files/fileRemoval.ts";
 import { answerFailures, decodeJsonBody, privateResponse } from "./jsonRoutes.ts";
+import { MessageFiles } from "./MessageFiles.ts";
 import { NotificationSettings } from "./NotificationSettings.ts";
 import { tellNotificationSettingsChanged } from "./tellRooms.ts";
 
@@ -23,8 +29,18 @@ import { tellNotificationSettingsChanged } from "./tellRooms.ts";
  *   stored, and the person's own live connections in each of their
  *   workspaces then hear `NotificationSettingsChanged`. `notifyReactions`
  *   may be left out, by an app from before it: the value stored stays.
+ * - `POST /api/me/unsent-uploads/remove` with `RemoveUnsentUploadsRequest`
+ *   (`content-type: application/json`): removes the person's own uploads
+ *   not sent that the calling app's installation (`installationId`)
+ *   started, in every workspace, except the ids in `keep` (the ones that
+ *   app's queued messages and drafts still need), and answers
+ *   `UnsentUploadsRemoved`. Keyed by the session's person alone, like the
+ *   settings: it names no workspace, touches no one else's upload, no
+ *   upload of the person's other installations and no sent file, and
+ *   answers counts only. The installation id is never logged. The bytes
+ *   go in the background.
  *
- * Only this exact path; any other method on it is 404, like any route
+ * Only these exact paths; any other method on one is 404, like any route
  * the server does not have. Sign-in comes first, then the body. Success is
  * 200, and a refusal carries its tagged JSON body (`answerFailures`).
  */
@@ -58,11 +74,47 @@ const saveSettings = Effect.gen(function* () {
   return yield* answerSettings(saved);
 });
 
-/** Whether a request path is one of the account routes. */
-export const isAccountPath = (pathname: string) => pathname === notificationSettingsPath;
+/**
+ * How many unsent uploads one call removes at most. An app has at most
+ * `maxOpenUploads` (20) open, so one call removes them all; past this the
+ * answer's `remaining` says to call again.
+ */
+const unsentRemovedPerCall = 100;
 
-/** The route for `method` on an account path, with its failures answered, or `undefined`. */
-export const routeAccount = (method: string) => {
+const invalidKeepRequest = new InvalidWorkspaceRequest({
+  message: `Send JSON like { "installationId": "<uuid>", "keep": ["<file id>", …] }, with at most ${maxKeptUploads} ids.`,
+});
+
+const encodeUnsentRemoved = HttpServerResponse.schemaJson(UnsentUploadsRemoved);
+
+/** `POST /api/me/unsent-uploads/remove`. */
+const removeUnsentUploads = Effect.gen(function* () {
+  const user = yield* (yield* Auth).currentUser;
+  const body = yield* decodeJsonBody(RemoveUnsentUploadsRequest, invalidKeepRequest);
+  const { removed, remaining } = yield* (yield* MessageFiles).startRemovingUnsentOf(user.id, {
+    installationId: body.installationId,
+    keep: body.keep,
+    limit: unsentRemovedPerCall,
+  });
+  yield* removeUnsentInBackground(removed);
+  return yield* encodeUnsentRemoved(
+    { _tag: "UnsentUploadsRemoved", removed: removed.length, remaining },
+    privateResponse,
+  );
+});
+
+/** Whether a request path is one of the account routes. */
+export const isAccountPath = (pathname: string) =>
+  pathname === notificationSettingsPath || pathname === unsentUploadsRemovePath;
+
+/**
+ * The route for `method` on the account path `pathname`, with its failures
+ * answered, or `undefined`.
+ */
+export const routeAccount = (method: string, pathname: string) => {
+  if (pathname === unsentUploadsRemovePath) {
+    return method === "POST" ? answerFailures(removeUnsentUploads) : undefined;
+  }
   if (method === "GET") return answerFailures(getSettings);
   if (method === "PUT") return answerFailures(saveSettings);
   return undefined;
