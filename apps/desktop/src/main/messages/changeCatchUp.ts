@@ -189,7 +189,7 @@ const withChangedCopies = (
       .map((message) => [message.id, toMessageView(message, key.accountId)] as const),
   );
   const listed = withoutMessages(
-    withChangedMessages(channel.messages, changed, key.accountId),
+    withChangedMessages(channel.messages, changed, key.accountId, dropped),
     droppedIds,
   );
   const changesKnown =
@@ -207,9 +207,9 @@ const withChangedCopies = (
             const parent =
               thread.parent === undefined || parentCopy === undefined
                 ? thread.parent
-                : newerMessage(thread.parent, parentCopy, key.accountId);
+                : newerMessage(thread.parent, parentCopy, key.accountId, dropped);
             const replies = withoutMessages(
-              withChangedMessages(thread.replies, changed, key.accountId),
+              withChangedMessages(thread.replies, changed, key.accountId, dropped),
               droppedIds,
             );
             return parent === thread.parent && replies === thread.replies

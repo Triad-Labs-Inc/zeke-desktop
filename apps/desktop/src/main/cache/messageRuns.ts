@@ -241,6 +241,54 @@ export const changesKnownAfter = (
 export const changesKnownAfterFeed = (known: number, from: number, reached: number): number =>
   known >= from ? Math.max(known, reached) : known;
 
+/**
+ * Thread summaries: a parent's summary (its reply count, last reply and
+ * recent repliers) moves forward only, to a larger `lastReplySequence`,
+ * so a late answer never puts an older count back. A parent's `change`
+ * does not count replies (an edit or a delete of the parent, or a delete
+ * of one of its replies, stamps it; a new reply does not), so a copy with
+ * a larger `change` may still be older than a reply read since. A summary
+ * goes back only when a reply was deleted, which the app sees from the
+ * last reply it holds being deleted ({@link summaryGoesWhole}). The state
+ * (`newerMessage` in `messageViews.ts`) and the cache (`applyChange` and
+ * `insert` in `cacheMessages.ts`) decide it with the same rule.
+ */
+
+/** What a parent's copy says of its thread: its `change` (0 for never) and its last reply, if any. */
+export interface SummaryStamp {
+  readonly change: number;
+  readonly lastReply: number | undefined;
+}
+
+/**
+ * Whether a parent's `copy` brings its thread's summary whole, back as
+ * much as forward, over the one `held`:
+ *
+ * - when the reply `held` names last is known to be deleted
+ *   (`heldLastReplyDeleted`: dropped in the state, a tombstone in the
+ *   cache), from any copy that names another last reply, whatever its
+ *   change, but one never changed: a parent whose reply was deleted has a
+ *   change, so a copy with none was read before any such delete;
+ * - otherwise only from a newer copy (a larger `change`) that names no
+ *   earlier last reply: the same one, with a count a delete of another
+ *   reply lowered, or a later one.
+ *
+ * Every other copy only moves the summary held forward.
+ */
+export const summaryGoesWhole = (
+  held: SummaryStamp,
+  copy: SummaryStamp,
+  heldLastReplyDeleted: boolean,
+): boolean => {
+  if (held.lastReply !== undefined && heldLastReplyDeleted) {
+    return copy.change > 0 && copy.lastReply !== held.lastReply;
+  }
+  return (
+    copy.change > held.change &&
+    (held.lastReply === undefined || (copy.lastReply ?? 0) >= held.lastReply)
+  );
+};
+
 /** The messages of `stretch` in its channel and inside its span, by sequence, each once. */
 export const messagesInSpan = (
   stretch: MessageStretch,

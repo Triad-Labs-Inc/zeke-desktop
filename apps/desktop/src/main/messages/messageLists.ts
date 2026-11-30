@@ -662,9 +662,9 @@ export const addMessages = (
   const messages = withoutMessages(
     withNewerSummaries(
       change === "replace"
-        ? withSummariesKeptFrom(incoming, channel.messages, key.accountId)
+        ? withSummariesKeptFrom(incoming, channel.messages, key.accountId, dropped)
         : change === "merge"
-          ? mergeBySequence(channel.messages, incoming, key.accountId)
+          ? mergeBySequence(channel.messages, incoming, key.accountId, dropped)
           : channel.messages,
       summaries,
       key.accountId,
@@ -674,7 +674,7 @@ export const addMessages = (
   const changesKnown = changesKnownAfter(channel.changesKnown, change, stretch);
   const followed = threadAfterStretch(
     state.thread,
-    { stretch, messages: inSpan, change, run, summaries },
+    { stretch, messages: inSpan, change, run, summaries, dropped },
     key.accountId,
   );
   const thread =

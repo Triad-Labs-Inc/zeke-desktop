@@ -15,6 +15,7 @@ import {
   type ThreadStretch,
 } from "../cache/messageRuns.ts";
 import {
+  type DroppedMessages,
   mergeBySequence,
   newerMessage,
   type ThreadSummaries,
@@ -168,20 +169,22 @@ export const threadAfterStretch = (
     /** The run after the stretch joined it. */
     readonly run: SequenceSpan | undefined;
     readonly summaries: ThreadSummaries;
+    /** The messages the channel knows were deleted (`ChannelMessages.dropped`). */
+    readonly dropped: DroppedMessages;
   },
   accountId: string,
 ): OpenThread | undefined => {
   if (thread === undefined || thread.status === "deleted") {
     return thread;
   }
-  const { stretch, messages, change, run, summaries } = entered;
+  const { stretch, messages, change, run, summaries, dropped } = entered;
   const arrived = messages.find((message) => message.id === thread.parentMessageId);
   const arrivedView = arrived === undefined ? undefined : toMessageView(arrived, accountId);
   // The parent the thread holds, unless the one that arrived was edited since.
   const known =
     thread.parent === undefined || arrivedView === undefined
       ? (thread.parent ?? arrivedView)
-      : newerMessage(thread.parent, arrivedView, accountId);
+      : newerMessage(thread.parent, arrivedView, accountId, dropped);
   const parent = known === undefined ? undefined : withNewerSummary(known, summaries, accountId);
   const parentSequence =
     thread.parentSequence ??
@@ -209,7 +212,7 @@ export const threadAfterStretch = (
   return {
     ...updated,
     knownFrom,
-    replies: mergeBySequence(updated.replies, replies, accountId),
+    replies: mergeBySequence(updated.replies, replies, accountId, dropped),
   };
 };
 
@@ -229,10 +232,14 @@ export const threadAfterPage = (
   /** The summaries the page tells of (`summariesIn`), its parent's own among them. */
   summaries: ThreadSummaries,
   accountId: string,
+  /** The messages the channel knows were deleted (`ChannelMessages.dropped`). */
+  dropped: DroppedMessages,
 ): OpenThread => {
   const pageParent = toMessageView(page.parent, accountId);
   const parent = withNewerSummary(
-    thread.parent === undefined ? pageParent : newerMessage(thread.parent, pageParent, accountId),
+    thread.parent === undefined
+      ? pageParent
+      : newerMessage(thread.parent, pageParent, accountId, dropped),
     summaries,
     accountId,
   );
@@ -254,6 +261,7 @@ export const threadAfterPage = (
       thread.replies,
       repliesIn(withParent, page.replies, { first: knownFrom, last: run.last }, accountId),
       accountId,
+      dropped,
     ),
   };
 };

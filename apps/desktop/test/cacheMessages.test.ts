@@ -89,6 +89,10 @@ const openFile = () => {
 const feed = (messages: ReadonlyArray<Message>, after: number) =>
   feedPageStretch({ _tag: "MessagePage", messages, latestSequence: 0, hasMore: false }, after);
 
+/** How many parameters `sql` takes: each `?`, and each numbered `?N` once. */
+const parameterCount = (sql: string) =>
+  (sql.match(/\?(?!\d)/g) ?? []).length + new Set(sql.match(/\?\d+/g) ?? []).size;
+
 describe("the statements on message rows", () => {
   it("each go through an index, never scanning the messages", () => {
     const { filePath, database } = openFile();
@@ -97,7 +101,7 @@ describe("the statements on message rows", () => {
       for (const [name, sql] of Object.entries(messageRowStatements)) {
         const plan = raw
           .prepare(`EXPLAIN QUERY PLAN ${sql}`)
-          .all(...Array.from({ length: (sql.match(/\?/g) ?? []).length }, () => null))
+          .all(...Array.from({ length: parameterCount(sql) }, () => null))
           .map((row) => String(row["detail"]));
         const text = plan.join(" | ");
         assert.notMatch(text, /SCAN (m|messages)\b(?! USING)/, `${name}: ${text}`);
@@ -107,7 +111,7 @@ describe("the statements on message rows", () => {
         if (name === "threadReplies") {
           assert.include(text, "messages_thread_idx", `${name}: ${text}`);
         }
-        if (name === "seenById" || name === "lowerParentChange") {
+        if (name === "seenById") {
           assert.include(text, "messages_thread_parent_idx", `${name}: ${text}`);
         }
         if (name === "replyExcerpts") {
@@ -918,6 +922,68 @@ describe("deletes in the cache", () => {
       page?.replies.map((entry) => entry.sequence),
       [2],
     );
+    database.close();
+  });
+
+  it("never take a parent's summary back to an edit's copy read before a reply the feed brought first", () => {
+    const { database } = openFile();
+    const parent = { ...written(1), thread: threadOf(2, 3) };
+    database.saveMessages(
+      engine,
+      generalId,
+      feed([parent, replyTo(parent, 2, 1), replyTo(parent, 3, 2)], 0),
+    );
+    // Reply 4 comes in the feed; then the catch-up of changes reads the
+    // parent's edit (change 5), read before reply 4.
+    database.saveMessages(engine, generalId, feed([replyTo(parent, 4, 3)], 3));
+    database.saveChanges(engine, generalId, [editedTo(parent, "Fixed", 5)], {
+      from: 0,
+      reached: 5,
+    });
+    const parentNow = () => database.threadPage(engine, generalId, parent, undefined, 50)?.parent;
+    assert.strictEqual(parentNow()?.text, "Fixed");
+    assert.strictEqual(parentNow()?.thread?.replyCount, 3);
+    assert.strictEqual(parentNow()?.thread?.lastReplySequence, 4);
+    // The same from a page carrying that copy.
+    database.saveMessages(engine, generalId, feed([editedTo(parent, "Fixed", 5)], 0));
+    assert.strictEqual(parentNow()?.thread?.replyCount, 3);
+    // A delete of a reply that is not the last lowers the count all the same.
+    database.saveChanges(
+      engine,
+      generalId,
+      [
+        deletedCopy(replyTo(parent, 2, 1), 6),
+        { ...editedTo(parent, "Fixed", 7), thread: threadOf(2, 4) },
+      ],
+      { from: 5, reached: 7 },
+    );
+    assert.strictEqual(parentNow()?.thread?.replyCount, 2);
+    database.close();
+  });
+
+  it("never put a parent's earlier text back when its edit is answered before a delete of its reply", () => {
+    const { database } = openFile();
+    const parent = { ...written(1), thread: threadOf(2, 3) };
+    const last = replyTo(parent, 3, 2);
+    database.saveMessages(engine, generalId, feed([parent, replyTo(parent, 2, 1), last], 0));
+    // The person deletes reply 3 (changes 1 and 2), then edits the parent
+    // (change 3); the edit's answer comes first.
+    database.saveChanges(
+      engine,
+      generalId,
+      [{ ...editedTo(parent, "Newest", 3), thread: threadOf(1, 2) }],
+      { from: 2, reached: 3 },
+    );
+    database.saveChanges(
+      engine,
+      generalId,
+      [deletedCopy(last, 1), { ...parent, change: 2, thread: threadOf(1, 2) }],
+      { from: 0, reached: 2 },
+    );
+    const page = database.threadPage(engine, generalId, parent, undefined, 50);
+    assert.strictEqual(page?.parent.text, "Newest");
+    assert.strictEqual(page?.parent.change, 3);
+    assert.strictEqual(page?.parent.thread?.replyCount, 1);
     database.close();
   });
 

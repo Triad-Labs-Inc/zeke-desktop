@@ -207,11 +207,11 @@ const addThreadPage = (state: MessagesState, page: ThreadStretch, accountId: str
   );
   return {
     ...state,
-    thread: threadAfterPage(thread, channel.run, shown, summaries, accountId),
+    thread: threadAfterPage(thread, channel.run, shown, summaries, accountId, dropped),
     channel: {
       ...channel,
       messages: withNewerSummaries(
-        withChangedMessages(channel.messages, copies, accountId),
+        withChangedMessages(channel.messages, copies, accountId, dropped),
         summaries,
         accountId,
       ),

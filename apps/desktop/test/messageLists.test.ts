@@ -799,3 +799,47 @@ describe("a deleted message", () => {
     expect(sequencesOf(added)).toEqual([1, 2]);
   });
 });
+
+/** A reply at `sequence` to the parent at `parent`, carrying its summary of `count` replies. */
+const replyCounting = (sequence: number, parent: number, count: number): Message => {
+  const base = replyAt(sequence, parent, false);
+  return base.reply === null
+    ? base
+    : {
+        ...base,
+        reply: { ...base.reply, thread: { ...base.reply.thread, replyCount: count } },
+      };
+};
+
+describe("a thread's summary", () => {
+  it("never goes back to an edit's copy read before a reply the feed brought first", () => {
+    // The parent at 1 has three replies, the last at 4; it was edited
+    // while away (change 5), and reply 6 came since.
+    const loaded = loadedWith(page([parentWith(1, 3, 4), message(5)], 5, false));
+    const fed = addMessages(loaded, general, feed([replyCounting(6, 1, 4)]));
+    expect(fed.channel?.messages[0]?.thread?.replyCount).toBe(4);
+    // The catch-up of changes then reads the edit's copy, read before reply 6.
+    const editedCopy: Message = { ...parentWith(1, 3, 4), text: "Fixed", change: 5 };
+    const changed = withChangedMessagesIn(fed, general, [editedCopy], { from: 0, reached: 5 });
+    expect(changed.channel?.messages[0]?.text).toBe("Fixed");
+    expect(changed.channel?.messages[0]?.thread?.replyCount).toBe(4);
+    expect(changed.channel?.messages[0]?.thread?.lastReplySequence).toBe(6);
+  });
+
+  it("goes back when its last reply is deleted, and a stale page never brings the count back", () => {
+    const loaded = loadedWith(page([parentWith(1, 2, 3), message(4)], 4, false));
+    const fed = addMessages(loaded, general, feed([replyCounting(5, 1, 3)]));
+    expect(fed.channel?.messages[0]?.thread?.replyCount).toBe(3);
+    // Reply 5 deleted: its tombstone (change 1), then the parent (change 2).
+    const deletedReply: Message = { ...deletedCopy(5, 1), reply: replyCounting(5, 1, 3).reply };
+    const parentAfter: Message = { ...parentWith(1, 2, 3), change: 2 };
+    const deleted = withChangedMessagesIn(fed, general, [deletedReply, parentAfter], {
+      from: 0,
+      reached: 2,
+    });
+    expect(deleted.channel?.messages[0]?.thread?.replyCount).toBe(2);
+    // A feed page read before the delete brings reply 5 and its count.
+    const stale = addMessages(deleted, general, feed([replyCounting(5, 1, 3)]));
+    expect(stale.channel?.messages[0]?.thread?.replyCount).toBe(2);
+  });
+});

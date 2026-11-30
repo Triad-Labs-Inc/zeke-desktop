@@ -9,6 +9,7 @@ import {
 } from "@zeke/shared";
 import { threadHasNewReplies } from "@zeke/shared/threadSummaries";
 import { Schema } from "effect";
+import { summaryGoesWhole } from "../cache/messageRuns.ts";
 
 /**
  * Messages as the window gets them, built once when they enter the state
@@ -27,16 +28,17 @@ import { Schema } from "effect";
  * that, with each reply. Two rules decide which summary of a thread is
  * the newer:
  *
- * - A copy of the parent with a larger `change` carries the thread as it
- *   was at that change, and wins outright. A delete of a reply is the only
- *   thing that moves a summary back (fewer replies, an earlier last
- *   reply), and it always gives the parent the next change number.
- * - Otherwise (copies of the same change, and the summary each reply
- *   carries of its parent) the one with the larger `lastReplySequence` is
- *   the newer, so a late answer never puts back an older count; but never
- *   one whose last reply is a message the state knows was deleted
- *   (`ChannelMessages.dropped`, through {@link summariesIn}), which only
- *   a page read before the delete can carry.
+ * - The one with the larger `lastReplySequence` is the newer, so a late
+ *   answer never puts back an older count; but never one whose last reply
+ *   is a message the state knows was deleted (`ChannelMessages.dropped`,
+ *   through {@link summariesIn}), which only a page read before the
+ *   delete can carry.
+ * - A summary goes back (fewer replies, an earlier last reply) only after
+ *   a delete of a reply, which always gives the parent the next change: a
+ *   copy of the parent brings its summary whole only as
+ *   `summaryGoesWhole` in `messageRuns.ts` says, the rule the cache
+ *   follows too. A larger `change` alone is not enough: an edit stamps
+ *   one, and a reply read since can be newer than the copy.
  *
  * Either way the person's seen position (and whether they follow it)
  * moves forward on its own, from whichever summary says more, so an answer
@@ -104,9 +106,16 @@ export const mergeSummaries = (
 };
 
 /**
- * `incoming`, the summary of a copy with a larger `change`, which wins
- * outright (see the top of this file), with the person's seen position and
- * following moved forward from `known` all the same.
+ * The messages the state knows were deleted, by sequence
+ * (`ChannelMessages.dropped`): a summary whose last reply is one of them
+ * is out of date.
+ */
+export type DroppedMessages = ReadonlyMap<number, string>;
+
+/**
+ * `incoming`, the summary of a copy that brings it whole (see the top of
+ * this file), with the person's seen position and following moved forward
+ * from `known` all the same.
  */
 const outrightSummary = (
   incoming: SummaryViewEncoded | null,
@@ -213,28 +222,66 @@ export const withDeleteRights = (
     : { ...message, canDelete: true, deleteAs: "moderator" };
 
 /**
+ * Whether `copy`, a copy of the message `held`, brings its thread's
+ * summary whole (`summaryGoesWhole`, see the top of this file), with
+ * `dropped` saying which messages were deleted.
+ */
+const bringsSummaryWhole = (
+  held: MessageViewEncoded,
+  copy: MessageViewEncoded,
+  dropped: DroppedMessages,
+) =>
+  summaryGoesWhole(
+    { change: held.change, lastReply: held.thread?.lastReplySequence },
+    { change: copy.change, lastReply: copy.thread?.lastReplySequence },
+    held.thread !== null && dropped.has(held.thread.lastReplySequence),
+  );
+
+/**
+ * The summary of `held`'s thread after `copy`, a copy of the same
+ * message: the copy's whole when it brings it whole, else the newer of
+ * the two (see the top of this file).
+ */
+const summaryAfterCopy = (
+  held: MessageViewEncoded,
+  copy: MessageViewEncoded,
+  accountId: string,
+  dropped: DroppedMessages,
+) =>
+  bringsSummaryWhole(held, copy, dropped)
+    ? outrightSummary(copy.thread, held.thread, accountId)
+    : mergeSummaries(copy.thread, held.thread, accountId);
+
+/**
  * Of two copies of one message, the newer: `incoming` when its `change` is
- * larger (an edit, a delete), its thread's summary with it, the person's
- * seen position kept forward (see the top of this file); else `known`
- * itself, so callers can tell "unchanged" by identity. Never the one that
- * arrived later for that alone. The one exception is a reply's excerpt of
- * its parent's text, which the reply's `change` does not count: `known`
- * takes the excerpt `incoming` was read with, as the cache's `insert` does
- * (an excerpt read before an edit or a delete of the parent is written
- * again by the catch-up of changes, which the page that brought it starts).
+ * larger (an edit, a delete), with the newer summary of its thread (see
+ * the top of this file: `dropped` names the messages known deleted); else
+ * `known` itself, so callers can tell "unchanged" by identity, but with
+ * `incoming`'s summary when that one comes whole (the last reply `known`
+ * names was deleted). Never the one that arrived later for that alone.
+ * The one exception is a reply's excerpt of its parent's text, which the
+ * reply's `change` does not count: `known` takes the excerpt `incoming`
+ * was read with, as the cache's `insert` does (an excerpt read before an
+ * edit or a delete of the parent is written again by the catch-up of
+ * changes, which the page that brought it starts).
  */
 export const newerMessage = (
   known: MessageViewEncoded,
   incoming: MessageViewEncoded,
   accountId: string,
+  dropped: DroppedMessages,
 ): MessageViewEncoded => {
-  if (incoming.change <= known.change) {
-    return incoming.reply === null || known.reply === null
-      ? known
-      : withExcerptOf(known, incoming.reply);
+  if (incoming.change > known.change) {
+    const thread = summaryAfterCopy(known, incoming, accountId, dropped);
+    return thread === incoming.thread ? incoming : { ...incoming, thread };
+  }
+  const base =
+    incoming.reply === null || known.reply === null ? known : withExcerptOf(known, incoming.reply);
+  if (!bringsSummaryWhole(known, incoming, dropped)) {
+    return base;
   }
   const thread = outrightSummary(incoming.thread, known.thread, accountId);
-  return thread === incoming.thread ? incoming : { ...incoming, thread };
+  return thread === base.thread ? base : { ...base, thread };
 };
 
 /** `message`, a reply, with the excerpt of `reply`; `message` itself when it has it already. */
@@ -278,6 +325,7 @@ export const withChangedMessages = (
   messages: ReadonlyArray<MessageViewEncoded>,
   changed: ReadonlyMap<string, MessageViewEncoded>,
   accountId: string,
+  dropped: DroppedMessages,
 ): ReadonlyArray<MessageViewEncoded> => {
   if (changed.size === 0) {
     return messages;
@@ -290,7 +338,7 @@ export const withChangedMessages = (
     const index = indexOfSequence(messages, incoming.sequence);
     const known = messages[index];
     const held = known?.id === incoming.id ? known : undefined;
-    const newer = held === undefined ? incoming : newerMessage(held, incoming, accountId);
+    const newer = held === undefined ? incoming : newerMessage(held, incoming, accountId, dropped);
     if (incoming.reply === null && incoming.event === null) {
       texts.set(incoming.id, newer.text);
     }
@@ -354,7 +402,7 @@ export type ThreadSummaries = ReadonlyMap<string, ToldSummary>;
 export const summariesIn = (
   messages: ReadonlyArray<Message>,
   accountId: string,
-  dropped: ReadonlyMap<number, string> = new Map(),
+  dropped: DroppedMessages = new Map(),
 ): ThreadSummaries => {
   const summaries = new Map<string, ToldSummary>();
   const note = (parentId: string, parentSequence: number, summary: ThreadSummary) => {
@@ -478,6 +526,7 @@ export const withSummariesKeptFrom = (
   incoming: ReadonlyArray<MessageViewEncoded>,
   known: ReadonlyArray<MessageViewEncoded>,
   accountId: string,
+  dropped: DroppedMessages,
 ): ReadonlyArray<MessageViewEncoded> => {
   let next: Array<MessageViewEncoded> | undefined;
   incoming.forEach((message, index) => {
@@ -485,13 +534,13 @@ export const withSummariesKeptFrom = (
     if (kept?.id !== message.id) {
       return;
     }
-    const base = newerMessage(message, kept, accountId);
-    // A copy with a larger change brought its summary whole: the other's
-    // is older, whatever its last reply (see the top of this file).
+    const base = newerMessage(message, kept, accountId, dropped);
+    // The kept copy, newer, decided the summary in `newerMessage`; else
+    // the page's copy is the one that may bring it whole over the kept.
     const merged =
-      message.change === kept.change
-        ? mergeSummaries(base.thread, kept.thread, accountId)
-        : base.thread;
+      kept.change > message.change
+        ? base.thread
+        : summaryAfterCopy(kept, message, accountId, dropped);
     const result = merged === base.thread ? base : { ...base, thread: merged };
     if (result !== message) {
       next ??= [...incoming];
@@ -511,6 +560,7 @@ export const mergeBySequence = (
   loaded: ReadonlyArray<MessageViewEncoded>,
   incoming: ReadonlyArray<MessageViewEncoded>,
   accountId: string,
+  dropped: DroppedMessages,
 ): ReadonlyArray<MessageViewEncoded> => {
   const loadedFirst = loaded[0]?.sequence ?? 0;
   const loadedLast = loaded.at(-1)?.sequence ?? 0;
@@ -542,7 +592,7 @@ export const mergeBySequence = (
     if (fromLoaded.sequence === fromIncoming.sequence) {
       merged.push(
         fromLoaded.id === fromIncoming.id
-          ? newerMessage(fromLoaded, fromIncoming, accountId)
+          ? newerMessage(fromLoaded, fromIncoming, accountId, dropped)
           : fromLoaded,
       );
       left += 1;
