@@ -1048,14 +1048,14 @@ touching either side.
   the Worker (`admitReaction`, `live/reactionLimits.ts`), in memory, as
   its rate limits are; a request it refuses writes and tells nothing.
 - A reaction added to someone else's message also names, in that same
-  `MessagesChanged` command (`reacted`), the message's author, taken from
-  the message the write read back after its commit, never from the
-  request: the room tells the author's connections alone, those the
-  change reaches, a `MessageReacted` (the message, the emoji, who
-  reacted), for a notification. Never for a reaction taken back, the
-  author's own, or a message that read shows deleted since. Whether the
-  author wants it is their app's to decide: the cost is one more short
-  notice to one person per reaction added.
+  room command (`reacted`), the message's author, taken from the message
+  the write read back after its commit, never from the request: beside
+  the bare `MessagesChanged` everyone hears, the room tells the author's
+  connections alone, those the change reaches, a `MessageReacted` (the
+  message, the emoji, who reacted), for a notification. Never for a
+  reaction taken back, the author's own, or a message that read shows
+  deleted since. Whether the author wants it is their app's to decide:
+  the cost is one more short notice to one person per reaction added.
 - The room answers who is online (`onlineUsers`, `onlineUserIds` in
   `roomRouting.ts`) for a message's `<!here>`: the people with a live
   connection whose presence is `online`. It changes nothing in the room.
@@ -2029,8 +2029,9 @@ The traps:
   error 1) and nothing appears, which the log says once per run. Check
   notifications in a signed build; the Dock's badge works in both.
 - Only a live notice, which `Live` hands it (`ChannelMessage`, an
-  edit's `MessagesChanged`, `MessageReacted`), can notify. What a catch-up finds after a reconnect or at start never
-  does, so a computer that wakes up shows no pile of old messages.
+  edit's `MessagesChanged`, `MessageReacted`), can notify. What a
+  catch-up finds after a reconnect or at start never does, so a computer
+  that wakes up shows no pile of old messages.
 - "The person is looking at it" is `Unread.watched` (`watchedChannel`
   in `unreadLists.ts`), the very facts that mark the channel read:
   never compute it a second time.
@@ -2086,20 +2087,13 @@ The traps:
   window goes through `Channels.runChannelAction`, so it follows the
   channel actions' rules and notices, and shows at once until the server
   answers (`pendingNotify` in `unreadLists.ts`).
-- A reaction to the person's message (the live `MessageReacted`, which
-  only the author hears) is a fact of `notifyDecision` with a rule of its
-  own (the table at the top of `notificationRules.ts`): "Reactions to my
-  messages" on, the channel not muted, the account's not Nothing (which
-  silences it even in a channel set to notify), never the person's own
-  reaction, never while watched, and the message read (one request, as
-  for a mention) must be theirs with the reaction still on it. Reactions
-  to one message within a minute make one notification (`withReaction`):
-  the first shows at once, the rest replace it under the same
-  notification id (`Notifier.show`'s `id`; macOS and Windows treat one
-  id as one notification, and the held one is closed first), silently.
-  The reactor's name comes from the read message's reactions, else
-  "Someone". It never counts on the Dock or as
-  unread, and a reaction taken back withdraws nothing.
+- A reaction to the person's message (`MessageReacted`, only the author
+  hears it) is a fact of `notifyDecision` with its own row in the table
+  at the top of `notificationRules.ts`. Reactions to one message within
+  a minute make one notification (`withReaction`), replaced in place
+  under one `id` (`Notifier.show`), from the minute's one read of the
+  message (`openReactionGroup`). It never counts on the Dock or as
+  unread.
 - Never log what a notification says, a name or an id;
   `test/Notifications.test.ts` checks the captured logs.
 
