@@ -1,4 +1,9 @@
-import { type ChannelMessagesViewEncoded, deleteAsOf, type MessageViewEncoded } from "@zeke/shared";
+import {
+  type ChannelMessagesViewEncoded,
+  deleteAsOf,
+  type MessagesViewEncoded,
+  type MessageViewEncoded,
+} from "@zeke/shared";
 import {
   type Ref,
   type RefObject,
@@ -64,6 +69,22 @@ export interface ListDeleting {
   readonly onCancel: (messageId: string) => Promise<unknown>;
 }
 
+/**
+ * The text box of the list whose rows are in `content`: the channel's
+ * message box beside the main list, the reply box in the thread panel
+ * (each list and its box share a `data-message-column`); `null` when the
+ * list has none (the person cannot post there).
+ */
+export const listTextBox = (content: HTMLElement | null): HTMLElement | null =>
+  content?.closest("[data-message-column]")?.querySelector<HTMLElement>("[data-list-text-box]") ??
+  null;
+
+/** Whether `answer`, a view the main process answered, says the delete of `messageId` failed. */
+const deleteFailedIn = (answer: MessagesViewEncoded | undefined, messageId: string) =>
+  answer?.channel?.deletes.some(
+    (entry) => entry.messageId === messageId && entry.status === "failed",
+  ) === true;
+
 /** A confirmation asked for, by a row or by an edit box saved empty. */
 export interface DeleteRequest {
   readonly messageId: string;
@@ -71,7 +92,8 @@ export interface DeleteRequest {
    * Where the focus goes back if the person cancels, while it is still
    * in the page: an edit box's text, which stays open behind the dialog.
    * Without it, what had the focus when the dialog opened, else the row's
-   * More (`focusRowActions`, which brings the bar back for it).
+   * More (`focusRowActions`, which brings the bar back for it). After a
+   * delete, never: see {@link DeleteMessageDialog}.
    */
   readonly returnFocus?: HTMLElement | null;
   /** Called once the delete is handed to the main process (an edit box closes then). */
@@ -176,6 +198,10 @@ interface Shown {
  * the row then says "Deleting…", and once the server answers it leaves the
  * list, or says why it was not deleted with Try again. A call the main
  * process does not answer closes it too: nothing is left waiting in it.
+ * After Delete the focus goes to the list's text box (`listTextBox`):
+ * the row is on its way out, and a deleted message that keeps its place
+ * for its replies offers nothing to focus. Only a delete that failed at
+ * once keeps its row with its bar, whose More takes the focus then.
  */
 export function DeleteMessageDialog({
   ref,
@@ -202,6 +228,8 @@ export function DeleteMessageDialog({
   // The words stay while the dialog closes.
   const [shown, setShown] = useState<Shown | null>(null);
   const confirmed = useRef(false);
+  // The delete failed at once (offline): its row stays, saying why.
+  const failedAtOnce = useRef(false);
   const cancelId = useId();
   const { people, inChannel } = useMentionPeople();
 
@@ -216,6 +244,7 @@ export function DeleteMessageDialog({
         }
         const edit = edits.find((entry) => entry.messageId === message.id);
         confirmed.current = false;
+        failedAtOnce.current = false;
         setShown({
           request,
           deleteAs,
@@ -233,12 +262,33 @@ export function DeleteMessageDialog({
     [rows, moderates, edits],
   );
 
+  /** The row of the message asked about, if it is still in the list. */
+  const shownRow = () =>
+    shown === null
+      ? undefined
+      : [...(content.current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? [])].find(
+          (element) => element.dataset["messageId"] === shown.request.messageId,
+        );
+
+  /** Focuses the More of the shown message's row; returns what took the focus, if anything. */
+  const focusRowMore = () => {
+    const row = shownRow();
+    return row !== undefined &&
+      focusRowActions(row, "More") &&
+      document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  };
+
   const finalFocus = () => {
     if (shown === null) {
       return null;
     }
+    if (confirmed.current) {
+      return (failedAtOnce.current ? focusRowMore() : null) ?? listTextBox(content.current);
+    }
     const back = shown.request.returnFocus;
-    if (!confirmed.current && back?.isConnected === true) {
+    if (back?.isConnected === true) {
       return back;
     }
     const opener = shown.opener;
@@ -250,13 +300,7 @@ export function DeleteMessageDialog({
     ) {
       return opener;
     }
-    const row = [
-      ...(content.current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? []),
-    ].find((element) => element.dataset["messageId"] === shown.request.messageId);
-    if (row !== undefined && focusRowActions(row, "More")) {
-      return document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    }
-    return null;
+    return focusRowMore();
   };
 
   const words = shown === null ? null : deleteDialogWords(shown.deleteAs, shown.authorName);
@@ -304,7 +348,10 @@ export function DeleteMessageDialog({
               }
               confirmed.current = true;
               const { request } = shown;
-              return deleteMessage(request.messageId).then(() => request.onConfirmed?.());
+              return deleteMessage(request.messageId).then((answer) => {
+                failedAtOnce.current = deleteFailedIn(answer, request.messageId);
+                request.onConfirmed?.();
+              });
             }}
           >
             Delete

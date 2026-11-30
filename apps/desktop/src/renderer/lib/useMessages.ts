@@ -187,8 +187,12 @@ export interface MessageActions {
   readonly retryEdit: (messageId: string) => Promise<unknown>;
   /** Cancel on an edit that was not saved: the message keeps its saved text. */
   readonly cancelEdit: (messageId: string) => Promise<unknown>;
-  /** Delete in the confirmation: deletes the saved message `messageId`. */
-  readonly deleteMessage: (messageId: string) => Promise<unknown>;
+  /**
+   * Delete in the confirmation: deletes the saved message `messageId`.
+   * Answers the view the main process answered with, `undefined` when the
+   * call failed.
+   */
+  readonly deleteMessage: (messageId: string) => Promise<MessagesViewEncoded | undefined>;
   /** Try again on a delete that was not done. */
   readonly retryDelete: (messageId: string) => Promise<unknown>;
   /** Cancel on a delete that was not done: the message stays. */

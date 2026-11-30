@@ -182,6 +182,8 @@ export function ThreadPanel({
   return (
     <aside
       aria-labelledby={titleId}
+      // A list of messages and its text box (`listTextBox`).
+      data-message-column=""
       onKeyDown={onKeyDown}
       // 400 pixels wide, which the window's minimum width leaves room for
       // (`createWindow`). It shrinks only when the window is narrower

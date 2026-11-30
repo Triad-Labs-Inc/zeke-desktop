@@ -710,6 +710,9 @@ export function MessageComposer({
             render={
               <Textarea
                 ref={textarea}
+                // The list's own text box, where the focus goes after a
+                // delete takes a row away (`listTextBox`); never an edit box.
+                data-list-text-box={edit === undefined ? "" : undefined}
                 aria-label={label}
                 placeholder={placeholder}
                 autoFocus={autoFocus}

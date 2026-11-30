@@ -341,6 +341,8 @@ describe("The confirmation", () => {
     expect(callsNamed(zeke, "deleteMessage")).toEqual([[...at, mine.id]]);
     // The row says so meanwhile.
     expect(rowOf(list, "onboarding").textContent).toContain("Deleting…");
+    // The row is on its way out: the focus goes to the message box.
+    await waitFor(() => expect(document.activeElement).toBe(mainBox()));
   });
 
   it("closes when the delete failed at once, the row saying why with Try again", async () => {
@@ -357,6 +359,9 @@ describe("The confirmation", () => {
     const row = rowOf(list, "onboarding");
     expect(row.textContent).toContain("Not deleted. You are offline.");
     expect(within(row).getByRole("button", { name: "Try again" })).toBeTruthy();
+    // The row stays: its More has the focus.
+    await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("More"));
+    expect(row.contains(document.activeElement)).toBe(true);
   });
 
   it("confirms with Enter on Delete", async () => {
@@ -559,6 +564,8 @@ describe("Saving an edit empty", () => {
     expect(callsNamed(zeke, "deleteMessage")).toEqual([[...at, mine.id]]);
     expect(callsNamed(zeke, "editMessage")).toEqual([]);
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull());
+    // The focus goes to the message box, never to another row.
+    await waitFor(() => expect(document.activeElement).toBe(mainBox()));
   });
 
   it("leaves the thread panel open on Escape in its confirmation", async () => {
@@ -597,5 +604,14 @@ describe("Saving an edit empty", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(screen.getByRole("complementary", { name: "Thread" })).toBeTruthy();
     expect(callsNamed(zeke, "closeThread")).toEqual([]);
+    // Deleted, the reply's focus goes to the panel's reply box.
+    const dialog = await deleteFromMenu(user, rowOf(shown, "My reply"));
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(shown).getByRole("textbox", { name: "Reply in thread" }),
+      ),
+    );
   });
 });

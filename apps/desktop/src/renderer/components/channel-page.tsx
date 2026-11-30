@@ -288,7 +288,8 @@ export function ChannelPage({
             {/* At least 360 wide, so an open thread's panel shrinks before the
               list does when the window is narrower than its minimum
               (`createWindow`; macOS split view can ignore it). */}
-            <div className="flex min-w-[360px] flex-1 flex-col">
+            {/* A list of messages and its text box (`listTextBox`). */}
+            <div data-message-column="" className="flex min-w-[360px] flex-1 flex-col">
               {/* A list that could not load still shows its channels, and says so
                 in the sidebar; the messages say for themselves if they may be
                 out of date, so nothing here stands in front of them. */}
