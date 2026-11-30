@@ -39,6 +39,7 @@ import {
   cachedChangeStep,
   cachedChannelsBehind,
   cachedPassDelayMillis,
+  cachedPassMovedForward,
   cachedPassSpacingMillis,
   type ChangeCatchUpStep,
   endsCachedPass,
@@ -282,6 +283,9 @@ const makeMessages = Effect.gen(function* () {
   // already set is left as it is, so notices meanwhile join that pass
   // (`catchUpCachedChangesAfter`).
   const cachedPassTimers = yield* FiberMap.make<string>();
+  // The last channel each workspace's pass handled, where the next starts
+  // (`cachedChannelsBehind`).
+  const cachedPassResume = new Map<string, string>();
 
   // The sending loop's own bookkeeping, not in the view (see the entry
   // points below `flushAccount`):
@@ -782,21 +786,35 @@ const makeMessages = Effect.gen(function* () {
    * of a workspace that are not on screen (see `changeCatchUp.ts`): one
    * channel at a time, at most `maxCachedChannelsPerPass` a pass, in the
    * background, and at most one more pass asked while one runs. A pass
-   * that left channels behind, and that no failure ended, starts the next
-   * `cachedPassSpacingMillis` later.
+   * that left channels behind, that no failure ended and that moved a
+   * channel forward (`cachedPassMovedForward`) starts the next
+   * `cachedPassSpacingMillis` later, from after the last channel it
+   * handled.
    */
   const catchUpCachedChanges = (accountId: string, workspaceId: string): Effect.Effect<void> =>
     coalesced(
       `cached changes ${accountId} ${workspaceId}`,
       Effect.gen(function* () {
+        const resumeKey = `${accountId} ${workspaceId}`;
         const cached = yield* cache.changesKnownOfRuns(accountId, workspaceId);
-        const behind = cachedChannelsBehind(yield* Ref.get(state), accountId, workspaceId, cached);
+        const behind = cachedChannelsBehind(
+          yield* Ref.get(state),
+          accountId,
+          workspaceId,
+          cached,
+          cachedPassResume.get(resumeKey),
+        );
         for (const { key, known } of behind.channels) {
+          cachedPassResume.set(resumeKey, key.channelId);
           if (!(yield* catchUpCachedChannel(key, known))) {
             return;
           }
         }
-        if (behind.more) {
+        if (!behind.more) {
+          return;
+        }
+        const after = yield* cache.changesKnownOfRuns(accountId, workspaceId);
+        if (cachedPassMovedForward(behind.channels, after)) {
           yield* catchUpCachedChangesAfter(accountId, workspaceId, cachedPassSpacingMillis);
         }
       }),

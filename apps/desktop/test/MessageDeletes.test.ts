@@ -1058,6 +1058,68 @@ describe("Changes in a saved channel not on screen", () => {
     }),
   );
 
+  it.effect(
+    "start no next pass after one that moved no channel forward, and go on from where it stopped",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, engine, token, routes } = setup;
+        const saved = Array.from({ length: maxCachedChannelsPerPass + 2 }, (_, index) => {
+          const channel = routes.addChannel(
+            engine,
+            `saved-${index}`,
+            "private",
+            [ada, grace],
+            grace,
+          );
+          return { channel, message: messageRoutes.post(channel, grace, `zq-draft-${index}`) };
+        });
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            for (const { channel } of saved) yield* showChannel(setup, channel.id);
+            yield* showChannel(setup, setup.general.id);
+            for (const { message } of saved) messageRoutes.edit(message, "Changed");
+            // Every channel answers what the app did not expect.
+            const answering = world.server.answer;
+            const channelsRead: Array<string> = [];
+            world.server.answer = async (input, init) => {
+              const url = requestUrl(input);
+              if (!url.search.includes("changedAfter=")) {
+                return answering(input, init);
+              }
+              channelsRead.push(url.pathname.split("/channels/")[1]?.split("/")[0] ?? "");
+              return new Response("Oops", { status: 500 });
+            };
+            yield* (yield* Messages).catchUpWorkspace({ accountId: ada.id, token }, engine);
+            yield* settleALot;
+            assert.lengthOf(channelsRead, maxCachedChannelsPerPass);
+            // Nothing moved: no pass a moment later, nor after.
+            yield* TestClock.adjust(`${cachedPassSpacingMillis * 4} millis`);
+            yield* settleALot;
+            assert.lengthOf(channelsRead, maxCachedChannelsPerPass);
+            // The next live check's pass starts with the two the first left
+            // behind, and the server answers again.
+            world.server.answer = answering;
+            const firstPass = new Set(channelsRead);
+            const readsBefore = changeReads(world).length;
+            yield* (yield* Messages).catchUpWorkspace({ accountId: ada.id, token }, engine);
+            yield* settleALot;
+            const nextPass = world.server.requests
+              .filter(
+                (request) => request.method === "GET" && request.path.includes("changedAfter="),
+              )
+              .slice(readsBefore)
+              .map((request) => request.path.split("/channels/")[1]?.split("/")[0] ?? "");
+            assert.lengthOf(nextPass, maxCachedChannelsPerPass);
+            assert.isFalse(firstPass.has(nextPass[0] ?? ""));
+            assert.isFalse(firstPass.has(nextPass[1] ?? ""));
+          }),
+        );
+      }),
+  );
+
   it.effect("too far behind, drop the saved run with no request, and the next open loads it", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

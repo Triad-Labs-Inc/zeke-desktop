@@ -59,8 +59,11 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  *   channel at a time, at most {@link maxCachedChannelsPerPass} a pass,
  *   each from its cached `changes_known` ({@link cachedChannelsBehind}); a
  *   pass that left channels behind starts the next
- *   {@link cachedPassSpacingMillis} later, until none is (a pass a failure
- *   ended does not: the next live check starts one); past
+ *   {@link cachedPassSpacingMillis} later, until none is, but only when it
+ *   moved one forward ({@link cachedPassMovedForward}; a pass a failure
+ *   ended, or one that moved none, does not: the next notice or live check
+ *   starts one), and each pass starts after the last channel the one
+ *   before handled; past
  *   {@link maxChangeCatchUpDistance} its cached run is dropped with no
  *   request, and the next open loads it ({@link cachedChangeStep}). A
  *   workspace's pass is coalesced (`makeCoalesced`): a storm of notices
@@ -108,33 +111,67 @@ export const cachedPassSpacingMillis = 5_000;
  * The channels of a workspace not on screen whose cached run knows fewer
  * changes than the app heard of, with what each knows (`cached`, from
  * `Cache.changesKnownOfRuns`), at most {@link maxCachedChannelsPerPass},
- * and whether more are behind than that (`more`).
+ * and whether more are behind than that (`more`). They come in the order
+ * of their ids, starting after `startAfter` (the last channel the
+ * previous pass handled) and going round, so channels that keep changing
+ * cannot keep the rest waiting.
  */
 export const cachedChannelsBehind = (
   state: MessagesState,
   accountId: string,
   workspaceId: string,
   cached: ReadonlyMap<string, number>,
+  startAfter?: string,
 ): {
   readonly channels: ReadonlyArray<{ readonly key: ChannelKey; readonly known: number }>;
   readonly more: boolean;
 } => {
   const onScreen = state.channel?.target;
-  const channels: Array<{ readonly key: ChannelKey; readonly known: number }> = [];
+  const behind: Array<{ readonly key: ChannelKey; readonly known: number }> = [];
   for (const [channelId, known] of cached) {
     const key = { accountId, workspaceId, channelId };
     if (onScreen !== undefined && isSameChannel(onScreen, key)) {
       continue;
     }
     if (latestChangeOf(state, key) > known) {
-      if (channels.length === maxCachedChannelsPerPass) {
-        return { channels, more: true };
-      }
-      channels.push({ key, known });
+      behind.push({ key, known });
     }
   }
-  return { channels, more: false };
+  behind.sort((a, b) => (a.key.channelId < b.key.channelId ? -1 : 1));
+  const first =
+    startAfter === undefined
+      ? 0
+      : Math.max(
+          0,
+          behind.findIndex(({ key }) => key.channelId > startAfter),
+        );
+  const ordered = [...behind.slice(first), ...behind.slice(0, first)];
+  return {
+    channels: ordered.slice(0, maxCachedChannelsPerPass),
+    more: ordered.length > maxCachedChannelsPerPass,
+  };
 };
+
+/**
+ * Whether a pass of cached channels moved any forward: a channel it
+ * handled (`handled`, with what each knew before) whose cached run now
+ * (`after`, read again from `Cache.changesKnownOfRuns`) knows more, or is
+ * gone (dropped). A pass that left channels behind starts the next only
+ * then: one that moved none (its writes skipped, on a busy, locked or full
+ * disk; channels that each keep answering what the app did not expect)
+ * would only ask the same again, so the next notice or live check starts
+ * one instead. An empty `after` is a read that failed, not every run
+ * gone: channels were left behind, so some run is there.
+ */
+export const cachedPassMovedForward = (
+  handled: ReadonlyArray<{ readonly key: ChannelKey; readonly known: number }>,
+  after: ReadonlyMap<string, number>,
+): boolean =>
+  after.size > 0 &&
+  handled.some(({ key, known }) => {
+    const now = after.get(key.channelId);
+    return now === undefined || now > known;
+  });
 
 /**
  * What catching up a cached channel not on screen does next, from the

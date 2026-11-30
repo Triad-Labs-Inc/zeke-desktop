@@ -12,6 +12,7 @@ import { ServerUnreachable } from "../src/main/ServerApi.ts";
 import {
   cachedChangeStep,
   cachedChannelsBehind,
+  cachedPassMovedForward,
   endsCachedPass,
   maxCachedChannelsPerPass,
   maxChangeCatchUpDistance,
@@ -887,6 +888,49 @@ describe("the cached channels not on screen", () => {
     expect(cachedChangeStep(4, 4)).toBeUndefined();
     expect(cachedChangeStep(1, 4)).toEqual({ kind: "changes", from: 1 });
     expect(cachedChangeStep(0, maxChangeCatchUpDistance + 1)).toEqual({ kind: "drop" });
+  });
+
+  it("start each pass after the last channel the one before handled, going round", () => {
+    const loaded = loadedWith(page(range(1, 2), 2, false));
+    const channelIds = Array.from(
+      { length: maxCachedChannelsPerPass + 3 },
+      (_, index) => `20000000-0000-4000-8000-${String(100 + index).padStart(12, "0")}`,
+    );
+    const heard = channelIds.reduce(
+      (state, channelId) => raiseLatestChange(state, { ...general, channelId }, 4),
+      loaded,
+    );
+    // Saved in another order: the pass goes by id all the same.
+    const saved = new Map(channelIds.toReversed().map((channelId) => [channelId, 0] as const));
+    const ids = (startAfter?: string) =>
+      cachedChannelsBehind(heard, "ada", general.workspaceId, saved, startAfter).channels.map(
+        ({ key }) => key.channelId,
+      );
+    expect(ids()).toEqual(channelIds.slice(0, maxCachedChannelsPerPass));
+    // After the tenth: the three left, then round to the first ones.
+    const next = ids(channelIds[maxCachedChannelsPerPass - 1]);
+    expect(next).toEqual([
+      ...channelIds.slice(maxCachedChannelsPerPass),
+      ...channelIds.slice(0, maxCachedChannelsPerPass - 3),
+    ]);
+    // After the last, or a channel no longer there past every id: from the first.
+    expect(ids(channelIds.at(-1))).toEqual(channelIds.slice(0, maxCachedChannelsPerPass));
+    expect(ids("ffffffff")).toEqual(channelIds.slice(0, maxCachedChannelsPerPass));
+  });
+
+  it("move forward only when a channel's saved run knows more, or is gone", () => {
+    const handled = [
+      { key: { ...general, channelId: "a" }, known: 2 },
+      { key: { ...general, channelId: "b" }, known: 5 },
+    ];
+    const others = [["c", 0] as const];
+    // Nothing written (a busy disk, answers it did not expect): no progress.
+    expect(cachedPassMovedForward(handled, new Map([["a", 2], ["b", 5], ...others]))).toBe(false);
+    expect(cachedPassMovedForward(handled, new Map([["a", 3], ["b", 5], ...others]))).toBe(true);
+    // A run dropped, too far behind.
+    expect(cachedPassMovedForward(handled, new Map([["a", 2], ...others]))).toBe(true);
+    // A read of the runs that failed says nothing moved.
+    expect(cachedPassMovedForward(handled, new Map())).toBe(false);
   });
 
   it("end their pass only on a failure the other channels would meet too", () => {
