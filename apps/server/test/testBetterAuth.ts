@@ -11,14 +11,17 @@ import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { Downloads } from "../src/Downloads.ts";
+import { FileStore } from "../src/FileStore.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
 import { Members } from "../src/Members.ts";
+import { MessageFiles } from "../src/MessageFiles.ts";
 import { Messages } from "../src/Messages.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Workspaces } from "../src/Workspaces.ts";
+import { makeMemoryFileStore } from "./memoryFileStore.ts";
 import { makeRecordingRooms } from "./testRooms.ts";
 
 /**
@@ -66,6 +69,8 @@ export interface TestServices {
   readonly channels?: Channels["Service"];
   readonly conversations?: Conversations["Service"];
   readonly messages?: Messages["Service"];
+  readonly messageFiles?: MessageFiles["Service"];
+  readonly fileStore?: FileStore["Service"];
   readonly notificationSettings?: NotificationSettings["Service"];
   readonly routingNotes?: RoutingNotes["Service"];
   readonly rooms?: Rooms["Service"];
@@ -87,6 +92,8 @@ export const makeTestHandler = (auth: Auth["Service"], services: TestServices = 
       Effect.provideService(Channels, services.channels ?? Channels.unavailable),
       Effect.provideService(Conversations, services.conversations ?? Conversations.unavailable),
       Effect.provideService(Messages, services.messages ?? Messages.unavailable),
+      Effect.provideService(MessageFiles, services.messageFiles ?? MessageFiles.unavailable),
+      Effect.provideService(FileStore, services.fileStore ?? FileStore.unavailable),
       Effect.provideService(
         NotificationSettings,
         services.notificationSettings ?? NotificationSettings.unavailable,
@@ -117,6 +124,7 @@ export const makeSignInServer = Effect.gen(function* () {
   const auth = authFromBetterAuth(betterAuth);
   const database = yield* makeTestDatabase();
   const recordedRooms = makeRecordingRooms();
+  const fileStore = makeMemoryFileStore();
   const services = {
     workspaces: Workspaces.fromDatabase(database),
     members: Members.fromDatabase(database),
@@ -124,6 +132,8 @@ export const makeSignInServer = Effect.gen(function* () {
     channels: Channels.fromDatabase(database),
     conversations: Conversations.fromDatabase(database),
     messages: Messages.fromDatabase(database),
+    messageFiles: MessageFiles.fromDatabase(database),
+    fileStore: fileStore.store,
     notificationSettings: NotificationSettings.fromDatabase(database),
     routingNotes: RoutingNotes.fromDatabase(database),
     rooms: recordedRooms.rooms,
@@ -132,6 +142,7 @@ export const makeSignInServer = Effect.gen(function* () {
     betterAuth,
     database,
     recordedRooms,
+    memoryFiles: fileStore,
     ...services,
     fetch: makeTestFetch(auth, services),
     handler: makeTestHandler(auth, services),

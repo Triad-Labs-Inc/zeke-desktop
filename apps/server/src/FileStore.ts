@@ -1,0 +1,107 @@
+import { Context, Effect, type Option, Schema } from "effect";
+import type { ByteSpan } from "./Downloads.ts";
+
+/**
+ * The bytes of message files: where the server keeps them, behind the one
+ * interface the routes and the sweep use. It names no storage vendor:
+ * `Server.ts` picks the implementation (`files/messageFilesBucket.ts`, an
+ * R2 bucket), and tests provide an in-memory one.
+ *
+ * Keys are made from ids only ({@link fileKeys}), never from a file's
+ * name. Which person may store or read which key is decided before any
+ * call here, from our rows (`@zeke/db`'s `messageFiles.ts`): this service
+ * checks nothing and trusts its caller.
+ *
+ * A file is stored as a multipart upload: started, its pieces stored one
+ * by one (in any order, each replaceable), then finished; or aborted.
+ *
+ * Nothing here logs a key, a name or a byte: a failure is logged as a
+ * fixed sentence, then answered as {@link FileStoreUnavailable}.
+ */
+
+/** Storing or reading a file failed. The routes answer 503. */
+export class FileStoreUnavailable extends Schema.TaggedError<
+  FileStoreUnavailable,
+  { readonly brand: unique symbol }
+>()("FileStoreUnavailable", {}) {}
+
+/** One stored piece of an upload: its number, and the tag the store gave it. */
+export interface StoredPiece {
+  readonly piece: number;
+  readonly tag: string;
+}
+
+/** The keys of a file and of its preview. */
+export const fileKeys = (workspaceId: string, fileId: string) => ({
+  file: `files/${workspaceId}/${fileId}`,
+  preview: `files/${workspaceId}/${fileId}/preview`,
+});
+
+export class FileStore extends Context.Service<
+  FileStore,
+  {
+    /** Starts a multipart upload of `key`, and answers its id. */
+    readonly startUpload: (key: string) => Effect.Effect<string, FileStoreUnavailable>;
+
+    /**
+     * Stores piece `piece` of the upload `uploadId` of `key` from `body`,
+     * which must hold exactly `length` bytes (the store fails otherwise),
+     * and answers the piece's tag. Storing a piece again replaces it. The
+     * body is streamed through, never held whole.
+     */
+    readonly storePiece: (input: {
+      readonly key: string;
+      readonly uploadId: string;
+      readonly piece: number;
+      readonly body: ReadableStream<Uint8Array>;
+      readonly length: number;
+    }) => Effect.Effect<string, FileStoreUnavailable>;
+
+    /** Finishes the upload `uploadId` of `key` from its pieces: the file then exists. */
+    readonly finishUpload: (input: {
+      readonly key: string;
+      readonly uploadId: string;
+      readonly pieces: ReadonlyArray<StoredPiece>;
+    }) => Effect.Effect<void, FileStoreUnavailable>;
+
+    /**
+     * Aborts the upload `uploadId` of `key`, throwing its pieces away. One
+     * already finished or aborted fails; the caller decides whether that
+     * matters.
+     */
+    readonly abortUpload: (input: {
+      readonly key: string;
+      readonly uploadId: string;
+    }) => Effect.Effect<void, FileStoreUnavailable>;
+
+    /** Stores `bytes` as `key` whole: a preview. */
+    readonly put: (key: string, bytes: Uint8Array) => Effect.Effect<void, FileStoreUnavailable>;
+
+    /**
+     * The bytes of `key`, or of its `span`, streamed: `None` when nothing
+     * is stored there.
+     */
+    readonly read: (
+      key: string,
+      span: ByteSpan | undefined,
+    ) => Effect.Effect<Option.Option<ReadableStream<Uint8Array>>, FileStoreUnavailable>;
+
+    /** Deletes `keys`; a key with nothing stored is fine. */
+    readonly remove: (keys: ReadonlyArray<string>) => Effect.Effect<void, FileStoreUnavailable>;
+  }
+>()("@zeke/server/FileStore") {
+  /**
+   * For a server without a database, which has no files: every call fails.
+   * The routes never get this far there, since `Workspaces.memberOf`
+   * answers first.
+   */
+  static readonly unavailable = FileStore.of({
+    startUpload: () => Effect.fail(new FileStoreUnavailable()),
+    storePiece: () => Effect.fail(new FileStoreUnavailable()),
+    finishUpload: () => Effect.fail(new FileStoreUnavailable()),
+    abortUpload: () => Effect.fail(new FileStoreUnavailable()),
+    put: () => Effect.fail(new FileStoreUnavailable()),
+    read: () => Effect.fail(new FileStoreUnavailable()),
+    remove: () => Effect.fail(new FileStoreUnavailable()),
+  });
+}

@@ -21,6 +21,7 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { routeChannelNotify } from "./channelNotifyRoutes.ts";
+import { routeFiles } from "./fileRoutes.ts";
 import { routeChannelRead, routeChannelSequences, routeMessages } from "./messageRoutes.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
@@ -50,6 +51,8 @@ import { tellChannelRenamed, tellNotesChanged } from "./tellRooms.ts";
  *   message routes, in `messageRoutes.ts`.
  * - `PUT channels/<channelId>/notification-setting`: the person's own
  *   notification setting for the channel, in `channelNotifyRoutes.ts`.
+ * - Everything under `channels/<channelId>/files`: uploading, reading and
+ *   removing message files, in `fileRoutes.ts`.
  *
  * Every route that names a channel checks in this order: sign-in,
  * `Workspaces.memberOf`, `Channels.accessTo`, then the body (or the JSON
@@ -210,6 +213,9 @@ export const routeChannels = (
   const [collection, rawChannelId, item, ...itemPath] = segments;
   if (collection === "channels" && rawChannelId !== undefined && item === "messages") {
     return routeMessages(method, workspaceId, decodeSegment(rawChannelId), itemPath);
+  }
+  if (collection === "channels" && rawChannelId !== undefined && item === "files") {
+    return routeFiles(method, workspaceId, decodeSegment(rawChannelId), itemPath);
   }
   const [rawUserId, ...rest] = itemPath;
   if (rest.length > 0) {

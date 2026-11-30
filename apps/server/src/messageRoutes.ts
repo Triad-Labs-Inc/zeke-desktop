@@ -37,6 +37,7 @@ import { ByteSize, DateTime, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Conversations } from "./Conversations.ts";
+import { removeFilesInBackground } from "./files/fileRemoval.ts";
 import {
   answerFailures,
   decodeJsonBody,
@@ -69,7 +70,13 @@ import {
  *   a written one: other fields in the body are ignored, so no request can
  *   write a conversation's history line. A parent that is not a message of
  *   this channel is the one 404 `MessageNotFound`; a parent that is a
- *   reply or a history line is 403 `ReplyNotAllowed`.
+ *   reply or a history line is 403 `ReplyNotAllowed`. With
+ *   `"fileIds": [...]` (at most `maxFilesPerMessage`, each once) the
+ *   sender's own completed uploads for this channel are sent with it, in
+ *   that order (`fileRoutes.ts`), and the text may be empty; a file id
+ *   that is not one is the one 404 `FileNotFound`, one still uploading
+ *   409 `FileNotReady`, and nothing is sent. A retry answers the message
+ *   saved, with its files.
  * - `GET messages` and `GET messages?before=<sequence>`, and
  *   `GET messages?after=<sequence>`, each with an optional `limit`: answer
  *   a `MessagePage`. The first two hold main-list messages only (no plain
@@ -92,7 +99,9 @@ import {
  *   channel gets the send's 403 "join first", and in a one-to-one whose
  *   other person left, 403 `ConversationPersonGone`; but the author's
  *   message that already holds this very text is answered before those
- *   two, as a send's retry is. A text with
+ *   two, as a send's retry is. An empty text is a 400 for a message
+ *   with no file; a message with files may lose its text, and an edit
+ *   never changes its files. A text with
  *   `<!here>` in a channel asks the room who is online first, as a send
  *   does. After an edit that changed the text, and again after a same
  *   text for a message edited before (a retry), the room hears
@@ -106,7 +115,9 @@ import {
  *   one 404 `MessageNotFound`; someone else's message for anyone else, or
  *   a history line, is 403 `WorkspaceActionNotAllowed` with one of
  *   `deleteRefusals`' sentences. Its author may delete it even when they
- *   can no longer post there. The room then hears `MessagesChanged`.
+ *   can no longer post there. The room then hears `MessagesChanged`, and
+ *   its files' bytes and rows are removed in the background
+ *   (`files/fileRemoval.ts`); no download serves them from the delete on.
  * - `PUT messages/<messageId>/reactions/<emoji>` and `DELETE` the same
  *   path, with no body but `content-type: application/json` (the body is
  *   never read, as for a delete): add
@@ -449,6 +460,8 @@ const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageI
     yield* requireJsonContentType;
     const deleted = yield* (yield* Messages).remove(access, { messageId: rawMessageId });
     yield* tellMessageDeleted(access, deleted);
+    // Its files' bytes, then their rows, after the commit and in the background.
+    yield* removeFilesInBackground(deleted.removedFiles);
     return yield* encodeMessageDeleted(
       {
         _tag: "MessageDeleted",

@@ -237,3 +237,44 @@ export const insertMessagesForTests = (input: {
       )
       .pipe(Effect.mapError(toDatabaseError));
   });
+
+/**
+ * Moves the clocks of message files back, as if they were started
+ * `startedHoursAgo` hours ago, or began their removal
+ * `removingMinutesAgo` minutes ago, so a test can run the sweep on them.
+ * For tests only.
+ */
+export const ageMessageFilesForTests = (input: {
+  readonly fileIds: ReadonlyArray<string>;
+  readonly startedHoursAgo?: number;
+  readonly removingMinutesAgo?: number;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messageFiles)
+      .set({
+        ...(input.startedHoursAgo === undefined
+          ? {}
+          : { createdAt: sql`now() - make_interval(hours => ${input.startedHoursAgo})` }),
+        ...(input.removingMinutesAgo === undefined
+          ? {}
+          : { removingAt: sql`now() - make_interval(mins => ${input.removingMinutesAgo})` }),
+      })
+      .where(inArray(messageFiles.id, [...input.fileIds]))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** The status of each message file that still has a row, by id. For tests only. */
+export const messageFileStatusesForTests = (
+  fileIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyMap<string, string>, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .select({ id: messageFiles.id, status: messageFiles.status })
+      .from(messageFiles)
+      .where(inArray(messageFiles.id, [...fileIds]))
+      .pipe(Effect.mapError(toDatabaseError));
+    return new Map(rows.map((row) => [row.id, row.status]));
+  });

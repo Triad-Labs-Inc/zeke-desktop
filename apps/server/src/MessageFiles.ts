@@ -1,0 +1,238 @@
+import {
+  type ChannelAccess,
+  type Database,
+  type FileObjects,
+  findOwnUpload,
+  findReadableFile,
+  forgetFiles,
+  listFilesToForget,
+  markFileReady,
+  markUnsentFilesRemoving,
+  type MessageFileDetails,
+  type OwnUpload,
+  type ReadableFile,
+  recordPiece,
+  recordPreview,
+  recordUploadId,
+  startFileUpload,
+  startRemovingUpload,
+} from "@zeke/db";
+import {
+  type ChannelNotFound,
+  type FileNotFound,
+  FileNotReady,
+  fileUploadsPerMinute,
+  maxOpenUploads,
+  type MessageFileKind,
+  TooManyUploads,
+  WorkspaceActionNotAllowed,
+  type WorkspacesUnavailable,
+} from "@zeke/shared";
+import type { PreviewKind } from "@zeke/shared/messageFileRules";
+import { Context, Effect } from "effect";
+import { channelNotFound } from "./Channels.ts";
+import { fileNotFound } from "./Messages.ts";
+import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
+
+/**
+ * The rows of message files: who may store, read or remove which file
+ * (`@zeke/db`'s `messageFiles.ts` holds the rules). The routes in
+ * `fileRoutes.ts` call it around each call to the `FileStore`, and the
+ * sweep (`files/fileSweep.ts`) between its steps. `Server.ts` picks the
+ * implementation; tests use the database one too.
+ *
+ * Nothing here logs a file's name or id: a failed query is logged only by
+ * its category (`databaseFailures`).
+ */
+
+/** The answer to someone who sees a public channel but is not in it, when they upload. */
+const joinChannelToUpload = new WorkspaceActionNotAllowed({
+  message: "Join this channel before you add a file to it.",
+});
+
+const tooManyPerMinute = new TooManyUploads({
+  message: `You can start ${fileUploadsPerMinute} uploads a minute. Wait a moment and try again.`,
+});
+
+const tooManyOpen = new TooManyUploads({
+  message: `You can have ${maxOpenUploads} uploads going at once. Wait for one to finish and try again.`,
+});
+
+/** The answer to a piece, a preview or completing for an upload already complete or removed. */
+export const uploadNotOpen = new FileNotReady({
+  message: "This upload is already complete, or it was removed.",
+});
+
+/** The upload failures the operations share, with the channel check's and the database's. */
+const uploadFailures = {
+  ...databaseFailures,
+  WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelToUpload),
+  MessageFileNotFound: () => Effect.fail(fileNotFound),
+  MessageFileNotReady: () => Effect.fail(uploadNotOpen),
+};
+
+export class MessageFiles extends Context.Service<
+  MessageFiles,
+  {
+    /** Starts an upload's row: 403 for someone who may not post, 429 past the limits. */
+    readonly start: (
+      access: ChannelAccess,
+      input: {
+        readonly name: string;
+        readonly size: number;
+        readonly width: number | null;
+        readonly height: number | null;
+      },
+    ) => Effect.Effect<
+      { readonly fileId: string },
+      WorkspaceActionNotAllowed | TooManyUploads | WorkspacesUnavailable
+    >;
+
+    /** Records the store's upload id; `false` when the row was removed meanwhile. */
+    readonly recordUploadId: (
+      access: ChannelAccess,
+      input: { readonly fileId: string; readonly uploadId: string },
+    ) => Effect.Effect<boolean, WorkspacesUnavailable>;
+
+    /** The person's own unsent upload, checked again: 403 or the one 404. */
+    readonly findOwnUpload: (
+      access: ChannelAccess,
+      fileId: string,
+    ) => Effect.Effect<OwnUpload, WorkspaceActionNotAllowed | FileNotFound | WorkspacesUnavailable>;
+
+    /** Records a stored piece, and for the first its kind: 409 once not uploading. */
+    readonly recordPiece: (
+      access: ChannelAccess,
+      input: {
+        readonly fileId: string;
+        readonly piece: number;
+        readonly tag: string;
+        readonly kind: MessageFileKind | null;
+      },
+    ) => Effect.Effect<
+      { readonly kind: MessageFileKind | null },
+      FileNotReady | WorkspacesUnavailable
+    >;
+
+    /** Records a stored preview: 409 once not uploading. */
+    readonly recordPreview: (
+      access: ChannelAccess,
+      input: { readonly fileId: string; readonly size: number; readonly kind: PreviewKind },
+    ) => Effect.Effect<void, FileNotReady | WorkspacesUnavailable>;
+
+    /** Marks an upload complete: 409 once not uploading. */
+    readonly markReady: (
+      access: ChannelAccess,
+      fileId: string,
+    ) => Effect.Effect<MessageFileDetails, FileNotReady | WorkspacesUnavailable>;
+
+    /** Starts removing the person's own unsent upload: the one 404 for anything else. */
+    readonly startRemoving: (
+      access: ChannelAccess,
+      fileId: string,
+    ) => Effect.Effect<FileObjects, FileNotFound | WorkspacesUnavailable>;
+
+    /** A file the person may read here: the one 404, or the channel's for no read. */
+    readonly findReadable: (
+      access: ChannelAccess,
+      fileId: string,
+    ) => Effect.Effect<ReadableFile, ChannelNotFound | FileNotFound | WorkspacesUnavailable>;
+
+    /** Forgets rows whose bytes are gone (`forgetFiles`): how many. */
+    readonly forget: (
+      fileIds: ReadonlyArray<string>,
+    ) => Effect.Effect<number, WorkspacesUnavailable>;
+
+    /** The sweep's first step (`markUnsentFilesRemoving`). */
+    readonly markUnsentRemoving: (
+      limit: number,
+    ) => Effect.Effect<ReadonlyArray<FileObjects>, WorkspacesUnavailable>;
+
+    /** The sweep's second step (`listFilesToForget`). */
+    readonly listToForget: (
+      limit: number,
+    ) => Effect.Effect<ReadonlyArray<FileObjects>, WorkspacesUnavailable>;
+  }
+>()("@zeke/server/MessageFiles") {
+  /** For a server without a database: every call answers 503. */
+  static readonly unavailable = MessageFiles.of({
+    start: () => Effect.fail(workspacesUnavailable),
+    recordUploadId: () => Effect.fail(workspacesUnavailable),
+    findOwnUpload: () => Effect.fail(workspacesUnavailable),
+    recordPiece: () => Effect.fail(workspacesUnavailable),
+    recordPreview: () => Effect.fail(workspacesUnavailable),
+    markReady: () => Effect.fail(workspacesUnavailable),
+    startRemoving: () => Effect.fail(workspacesUnavailable),
+    findReadable: () => Effect.fail(workspacesUnavailable),
+    forget: () => Effect.fail(workspacesUnavailable),
+    markUnsentRemoving: () => Effect.fail(workspacesUnavailable),
+    listToForget: () => Effect.fail(workspacesUnavailable),
+  });
+
+  /** For a server with a database. */
+  static readonly fromDatabase = (database: Database["Service"]) => {
+    const run = runOn(database);
+    return MessageFiles.of({
+      start: (access, input) =>
+        run(startFileUpload(access, input)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: () => Effect.fail(joinChannelToUpload),
+            UploadLimitReached: (limit) =>
+              Effect.fail(limit.reason === "per-minute" ? tooManyPerMinute : tooManyOpen),
+          }),
+        ),
+      recordUploadId: (access, input) =>
+        run(recordUploadId(access, input)).pipe(Effect.catchTags(databaseFailures)),
+      findOwnUpload: (access, fileId) =>
+        run(findOwnUpload(access, fileId)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            WorkspaceRoleNotAllowed: uploadFailures.WorkspaceRoleNotAllowed,
+            MessageFileNotFound: uploadFailures.MessageFileNotFound,
+          }),
+        ),
+      recordPiece: (access, input) =>
+        run(recordPiece(access, input)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            MessageFileNotReady: uploadFailures.MessageFileNotReady,
+          }),
+        ),
+      recordPreview: (access, input) =>
+        run(recordPreview(access, input)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            MessageFileNotReady: uploadFailures.MessageFileNotReady,
+          }),
+        ),
+      markReady: (access, fileId) =>
+        run(markFileReady(access, fileId)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            MessageFileNotReady: uploadFailures.MessageFileNotReady,
+          }),
+        ),
+      startRemoving: (access, fileId) =>
+        run(startRemovingUpload(access, fileId)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            MessageFileNotFound: uploadFailures.MessageFileNotFound,
+          }),
+        ),
+      findReadable: (access, fileId) =>
+        run(findReadableFile(access, fileId)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            NoChannelAccess: () => Effect.fail(channelNotFound),
+            MessageFileNotFound: uploadFailures.MessageFileNotFound,
+          }),
+        ),
+      forget: (fileIds) => run(forgetFiles(fileIds)).pipe(Effect.catchTags(databaseFailures)),
+      markUnsentRemoving: (limit) =>
+        run(markUnsentFilesRemoving(limit)).pipe(Effect.catchTags(databaseFailures)),
+      listToForget: (limit) =>
+        run(listFilesToForget(limit)).pipe(Effect.catchTags(databaseFailures)),
+    });
+  };
+}

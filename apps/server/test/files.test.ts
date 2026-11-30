@@ -1,0 +1,987 @@
+import { assert, describe, it } from "@effect/vitest";
+import { ageMessageFilesForTests, messageFileStatusesForTests } from "@zeke/db/testing";
+import {
+  Channel,
+  ChannelList,
+  ChannelNotFound,
+  channelFilePath,
+  channelFilesPath,
+  channelMessagesPath,
+  fileCompletePath,
+  FileNotFound,
+  FileNotReady,
+  FilePieceStored,
+  filePiecePath,
+  filePieceSize,
+  FilePreviewStored,
+  filePreviewPath,
+  FileUploadCompleted,
+  FileUploadRemoved,
+  FileUploadStarted,
+  InvalidWorkspaceRequest,
+  MessagePage,
+  messagePath,
+  messagesBeforePath,
+  MessageSent,
+  TooManyUploads,
+  WorkspaceActionNotAllowed,
+  workspaceChannelsPath,
+  workspaceMemberPath,
+  WorkspaceNotFound,
+  Workspace,
+  workspacesPath,
+  type MessageFile,
+} from "@zeke/shared";
+import { Effect, Logger } from "effect";
+import * as HttpEffect from "effect/http/HttpEffect";
+import { Auth } from "../src/Auth.ts";
+import { authFromBetterAuth } from "../src/betterAuth.ts";
+import { Channels } from "../src/Channels.ts";
+import { Conversations } from "../src/Conversations.ts";
+import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { Downloads } from "../src/Downloads.ts";
+import { sweepFiles } from "../src/files/fileRemoval.ts";
+import { fileKeys, FileStore } from "../src/FileStore.ts";
+import { handleRequest } from "../src/handleRequest.ts";
+import { Invites } from "../src/Invites.ts";
+import { Members } from "../src/Members.ts";
+import { MessageFiles } from "../src/MessageFiles.ts";
+import { Messages } from "../src/Messages.ts";
+import { NotificationSettings } from "../src/NotificationSettings.ts";
+import { Rooms } from "../src/Rooms.ts";
+import { RoutingNotes } from "../src/RoutingNotes.ts";
+import { Workspaces } from "../src/Workspaces.ts";
+import type { TestSession } from "./testBetterAuth.ts";
+import {
+  bearer,
+  bodyText,
+  expectJson,
+  jsonHeaders,
+  jsonRequest,
+  onDatabase,
+  type Team,
+  timeout,
+  withTeam,
+} from "./testRoutes.ts";
+
+/**
+ * Message files through the routes, against the real local Postgres with
+ * real Better Auth sessions (see `testRoutes.ts`) and an in-memory store
+ * (`memoryFileStore.ts`) in place of R2. The team: Ada owns it, Grace is
+ * an admin, Linus a member (the three of them in general), Mary a guest
+ * in no channel, and Eve is outside it.
+ */
+
+const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** Bytes from numbers and ASCII text. */
+const bytesOf = (...parts: Array<number | string>): Uint8Array<ArrayBuffer> =>
+  new Uint8Array(
+    parts.flatMap((part) =>
+      typeof part === "number" ? [part] : Array.from(part, (c) => c.charCodeAt(0)),
+    ),
+  );
+
+const pngBytes = bytesOf(...pngSignature, "IHDR rest of a small png");
+const webpBytes = bytesOf("RIFF", 4, 0, 0, 0, "WEBPVP8 tiny preview");
+
+const generalOf = (team: Team) =>
+  Effect.gen(function* () {
+    const response = yield* team.fetch(workspaceChannelsPath(team.workspaceId), {
+      headers: bearer(team.linus.token),
+    });
+    const list = yield* expectJson(response, 200, ChannelList);
+    return list.channels[0]?.id ?? "";
+  });
+
+const createChannel = (
+  team: Team,
+  session: TestSession,
+  name: string,
+  visibility: "public" | "private",
+) =>
+  Effect.flatMap(
+    team.fetch(
+      workspaceChannelsPath(team.workspaceId),
+      jsonRequest("POST", session.token, { name, visibility }),
+    ),
+    (response) => expectJson(response, 200, Channel),
+  );
+
+/** `POST …/files` as `session`: the raw response. */
+const start = (team: Team, session: TestSession, channelId: string, body: unknown) =>
+  team.fetch(
+    channelFilesPath(team.workspaceId, channelId),
+    jsonRequest("POST", session.token, body),
+  );
+
+const octetHeaders = (token: string) => ({
+  ...bearer(token),
+  "content-type": "application/octet-stream",
+});
+
+/** `PUT` a piece's bytes as `session`: the raw response. */
+const putPiece = (
+  team: Team,
+  session: TestSession,
+  channelId: string,
+  fileId: string,
+  piece: number,
+  bytes: Uint8Array<ArrayBuffer>,
+  headers: Record<string, string> = octetHeaders(session.token),
+) =>
+  team.fetch(filePiecePath(team.workspaceId, channelId, fileId, piece), {
+    method: "PUT",
+    headers,
+    body: bytes,
+  });
+
+const putPreview = (
+  team: Team,
+  session: TestSession,
+  channelId: string,
+  fileId: string,
+  bytes: Uint8Array<ArrayBuffer>,
+) =>
+  team.fetch(filePreviewPath(team.workspaceId, channelId, fileId), {
+    method: "PUT",
+    headers: octetHeaders(session.token),
+    body: bytes,
+  });
+
+const complete = (team: Team, session: TestSession, channelId: string, fileId: string) =>
+  team.fetch(fileCompletePath(team.workspaceId, channelId, fileId), {
+    method: "POST",
+    headers: jsonHeaders(session.token),
+  });
+
+const download = (
+  team: Team,
+  session: TestSession,
+  channelId: string,
+  fileId: string,
+  headers: Record<string, string> = {},
+) =>
+  team.fetch(channelFilePath(team.workspaceId, channelId, fileId), {
+    headers: { ...bearer(session.token), ...headers },
+  });
+
+const bytesOfResponse = (response: Response) =>
+  Effect.promise(async () => new Uint8Array(await response.arrayBuffer()));
+
+/**
+ * A one-piece file of `bytes` uploaded and completed by `session`: its
+ * view as the complete route answers it.
+ */
+const upload = (
+  team: Team,
+  session: TestSession,
+  channelId: string,
+  bytes: Uint8Array<ArrayBuffer>,
+  name = "file.bin",
+) =>
+  Effect.gen(function* () {
+    const started = yield* expectJson(
+      yield* start(team, session, channelId, { name, size: bytes.length }),
+      200,
+      FileUploadStarted,
+    );
+    yield* expectJson(
+      yield* putPiece(team, session, channelId, started.fileId, 1, bytes),
+      200,
+      FilePieceStored,
+    );
+    const done = yield* expectJson(
+      yield* complete(team, session, channelId, started.fileId),
+      200,
+      FileUploadCompleted,
+    );
+    return done.file;
+  });
+
+const send = (
+  team: Team,
+  session: TestSession,
+  channelId: string,
+  input: { readonly text?: string; readonly fileIds: ReadonlyArray<string> },
+  clientMessageId: string = crypto.randomUUID(),
+) =>
+  team.fetch(
+    channelMessagesPath(team.workspaceId, channelId),
+    jsonRequest("POST", session.token, {
+      clientMessageId,
+      text: input.text ?? "",
+      fileIds: input.fileIds,
+    }),
+  );
+
+/** The answers every download carries, whatever the file. */
+const assertDownloadHeaders = (response: Response) => {
+  assert.strictEqual(response.headers.get("x-content-type-options"), "nosniff");
+  assert.strictEqual(
+    response.headers.get("content-security-policy"),
+    "default-src 'none'; sandbox",
+  );
+  assert.strictEqual(response.headers.get("cache-control"), "private, no-store");
+  assert.strictEqual(response.headers.get("cross-origin-resource-policy"), "same-origin");
+};
+
+describe("uploading and sending a file", () => {
+  it.live(
+    "goes in pieces, takes a preview, sends with no text, and serves whoever can read",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const started = yield* expectJson(
+            yield* start(team, team.linus, generalId, {
+              name: "photo.png",
+              size: pngBytes.length,
+              width: 640,
+              height: 480,
+            }),
+            200,
+            FileUploadStarted,
+          );
+          assert.strictEqual(started.pieceSize, filePieceSize);
+          assert.strictEqual(started.pieces, 1);
+          // The row is written before anything is stored, and the store's
+          // upload is open.
+          assert.strictEqual(team.memoryFiles.uploads.size, 1);
+          const piece = yield* expectJson(
+            yield* putPiece(team, team.linus, generalId, started.fileId, 1, pngBytes),
+            200,
+            FilePieceStored,
+          );
+          assert.deepStrictEqual(piece, { _tag: "FilePieceStored", piece: 1, kind: "png" });
+          yield* expectJson(
+            yield* putPreview(team, team.linus, generalId, started.fileId, webpBytes),
+            200,
+            FilePreviewStored,
+          );
+          const completed = yield* expectJson(
+            yield* complete(team, team.linus, generalId, started.fileId),
+            200,
+            FileUploadCompleted,
+          );
+          const expectedFile: MessageFile = {
+            id: started.fileId,
+            name: "photo.png",
+            size: pngBytes.length,
+            kind: "png",
+            width: 640,
+            height: 480,
+            hasPreview: true,
+          };
+          assert.deepStrictEqual(completed.file, expectedFile);
+          assert.strictEqual(team.memoryFiles.uploads.size, 0);
+
+          // Before it is sent, only its uploader reads it.
+          const own = yield* download(team, team.linus, generalId, started.fileId);
+          assert.strictEqual(own.status, 200);
+          const notYet = yield* download(team, team.grace, generalId, started.fileId);
+          yield* expectJson(notYet, 404, FileNotFound);
+
+          // A message of the file alone.
+          const clientMessageId = crypto.randomUUID();
+          const sent = yield* expectJson(
+            yield* send(
+              team,
+              team.linus,
+              generalId,
+              { fileIds: [started.fileId] },
+              clientMessageId,
+            ),
+            200,
+            MessageSent,
+          );
+          assert.strictEqual(sent.message.text, "");
+          assert.deepStrictEqual(sent.message.files, [expectedFile]);
+          // A retry answers the same message with its files.
+          const retried = yield* expectJson(
+            yield* send(team, team.linus, generalId, { fileIds: [], text: "x" }, clientMessageId),
+            200,
+            MessageSent,
+          );
+          assert.strictEqual(retried.message.id, sent.message.id);
+          assert.deepStrictEqual(retried.message.files, [expectedFile]);
+
+          // Grace reads it now: an image inline, by its bytes.
+          const served = yield* download(team, team.grace, generalId, started.fileId);
+          assert.strictEqual(served.status, 200);
+          assertDownloadHeaders(served);
+          assert.strictEqual(served.headers.get("content-type"), "image/png");
+          assert.strictEqual(
+            served.headers.get("content-disposition"),
+            `inline; filename="photo.png"; filename*=UTF-8''photo.png`,
+          );
+          assert.deepStrictEqual(yield* bytesOfResponse(served), pngBytes);
+          // A range.
+          const part = yield* download(team, team.grace, generalId, started.fileId, {
+            range: "bytes=2-5",
+          });
+          assert.strictEqual(part.status, 206);
+          assert.strictEqual(part.headers.get("content-range"), `bytes 2-5/${pngBytes.length}`);
+          assert.deepStrictEqual(yield* bytesOfResponse(part), pngBytes.slice(2, 6));
+          const beyond = yield* download(team, team.grace, generalId, started.fileId, {
+            range: `bytes=${pngBytes.length}-`,
+          });
+          assert.strictEqual(beyond.status, 416);
+          // The preview, by its own bytes.
+          const preview = yield* team.fetch(
+            filePreviewPath(team.workspaceId, generalId, started.fileId),
+            { headers: bearer(team.grace.token) },
+          );
+          assert.strictEqual(preview.status, 200);
+          assertDownloadHeaders(preview);
+          assert.strictEqual(preview.headers.get("content-type"), "image/webp");
+          assert.deepStrictEqual(yield* bytesOfResponse(preview), webpBytes);
+
+          // The newest page carries it.
+          const page = yield* expectJson(
+            yield* team.fetch(messagesBeforePath(team.workspaceId, generalId), {
+              headers: bearer(team.ada.token),
+            }),
+            200,
+            MessagePage,
+          );
+          assert.deepStrictEqual(page.messages.at(-1)?.files, [expectedFile]);
+          // The room heard of the message, never of the file's name.
+          assert.notInclude(JSON.stringify(team.recordedRooms.told), "photo.png");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "holds every piece to its length, in any order, and completes only with all of them",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const size = filePieceSize + 10;
+          const started = yield* expectJson(
+            yield* start(team, team.ada, generalId, { name: "big.bin", size }),
+            200,
+            FileUploadStarted,
+          );
+          assert.strictEqual(started.pieces, 2);
+          const fileId = started.fileId;
+          const piece = (number: number, bytes: Uint8Array<ArrayBuffer>) =>
+            putPiece(team, team.ada, generalId, fileId, number, bytes);
+          // The last piece first.
+          yield* expectJson(yield* piece(2, new Uint8Array(10).fill(2)), 200, FilePieceStored);
+          yield* expectJson(yield* complete(team, team.ada, generalId, fileId), 409, FileNotReady);
+          // A piece longer or shorter than its length, or past the last.
+          yield* expectJson(
+            yield* piece(1, new Uint8Array(filePieceSize + 1)),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          yield* expectJson(yield* piece(2, new Uint8Array(11)), 400, InvalidWorkspaceRequest);
+          yield* expectJson(yield* piece(2, new Uint8Array(9)), 400, InvalidWorkspaceRequest);
+          yield* expectJson(yield* piece(3, new Uint8Array(1)), 400, InvalidWorkspaceRequest);
+          const zeroPiece = yield* team.fetch(
+            `${channelFilePath(team.workspaceId, generalId, fileId)}/pieces/0`,
+            { method: "PUT", headers: octetHeaders(team.ada.token), body: new Uint8Array(1) },
+          );
+          yield* expectJson(zeroPiece, 400, InvalidWorkspaceRequest);
+          // A body that says one length and holds another is refused too.
+          const lying = yield* putPiece(team, team.ada, generalId, fileId, 2, new Uint8Array(10), {
+            ...octetHeaders(team.ada.token),
+            "content-length": "11",
+          });
+          assert.notStrictEqual(lying.status, 200);
+          yield* expectJson(
+            yield* piece(1, new Uint8Array(filePieceSize).fill(1)),
+            200,
+            FilePieceStored,
+          );
+          // A piece sent again replaces the one before.
+          yield* expectJson(yield* piece(2, new Uint8Array(10).fill(3)), 200, FilePieceStored);
+          // A store that fails completing is a 503; one that completed but
+          // whose answer was lost is found complete, and the file is ready.
+          team.memoryFiles.failNext("finishUpload");
+          assert.strictEqual((yield* complete(team, team.ada, generalId, fileId)).status, 503);
+          team.memoryFiles.failNext("finishUploadAnswer");
+          const done = yield* expectJson(
+            yield* complete(team, team.ada, generalId, fileId),
+            200,
+            FileUploadCompleted,
+          );
+          assert.strictEqual(done.file.kind, null);
+          const stored = team.memoryFiles.objects.get(fileKeys(team.workspaceId, fileId).file);
+          assert.strictEqual(stored?.length, size);
+          assert.strictEqual(stored?.[size - 1], 3);
+          // Nothing more once complete: a piece, a preview, completing again.
+          yield* expectJson(yield* piece(2, new Uint8Array(10)), 409, FileNotReady);
+          yield* expectJson(
+            yield* putPreview(team, team.ada, generalId, fileId, webpBytes),
+            409,
+            FileNotReady,
+          );
+          yield* expectJson(yield* complete(team, team.ada, generalId, fileId), 409, FileNotReady);
+          // Not an image: a download, by its bytes.
+          const served = yield* download(team, team.ada, generalId, fileId);
+          assertDownloadHeaders(served);
+          assert.strictEqual(served.headers.get("content-type"), "application/octet-stream");
+          assert.match(served.headers.get("content-disposition") ?? "", /^attachment;/);
+          assert.strictEqual(served.headers.get("content-length"), String(size));
+          assert.strictEqual((yield* bytesOfResponse(served)).length, size);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "decides what a file is by its bytes, and writes any name safely",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const html = bytesOf("<!DOCTYPE html><script>alert(1)</script>");
+          const svg = bytesOf('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>');
+          const polyglot = bytesOf(...pngSignature, "<html><script>alert(1)</script>");
+          const cases = [
+            { bytes: html, name: "evil.png", type: "application/octet-stream", inline: false },
+            { bytes: svg, name: "drawing.svg", type: "application/octet-stream", inline: false },
+            { bytes: polyglot, name: "page.html", type: "image/png", inline: true },
+          ];
+          for (const item of cases) {
+            const file = yield* upload(team, team.linus, generalId, item.bytes, item.name);
+            const served = yield* download(team, team.linus, generalId, file.id);
+            assertDownloadHeaders(served);
+            assert.strictEqual(served.headers.get("content-type"), item.type, item.name);
+            assert.strictEqual(
+              (served.headers.get("content-disposition") ?? "").startsWith("inline"),
+              item.inline,
+            );
+          }
+          // An SVG or a file that is not an image takes no preview.
+          const svgUpload = yield* expectJson(
+            yield* start(team, team.linus, generalId, { name: "a.svg", size: svg.length }),
+            200,
+            FileUploadStarted,
+          );
+          yield* putPiece(team, team.linus, generalId, svgUpload.fileId, 1, svg);
+          yield* expectJson(
+            yield* putPreview(team, team.linus, generalId, svgUpload.fileId, webpBytes),
+            409,
+            FileNotReady,
+          );
+          // A preview of an image must be an image itself, small.
+          const image = yield* expectJson(
+            yield* start(team, team.linus, generalId, { name: "a.png", size: pngBytes.length }),
+            200,
+            FileUploadStarted,
+          );
+          yield* putPiece(team, team.linus, generalId, image.fileId, 1, pngBytes);
+          yield* expectJson(
+            yield* putPreview(team, team.linus, generalId, image.fileId, svg),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          yield* expectJson(
+            yield* putPreview(
+              team,
+              team.linus,
+              generalId,
+              image.fileId,
+              new Uint8Array(256 * 1024 + 1).fill(0xff),
+            ),
+            400,
+            InvalidWorkspaceRequest,
+          );
+
+          // Names with quotes, unicode, and characters that need encoding.
+          const name = `rapport "final" ${String.fromCharCode(0xe9)}t${String.fromCharCode(0xe9)} (1).txt`;
+          const named = yield* upload(team, team.linus, generalId, bytesOf("hello"), name);
+          assert.strictEqual(named.name, name);
+          const disposition =
+            (yield* download(team, team.linus, generalId, named.id)).headers.get(
+              "content-disposition",
+            ) ?? "";
+          assert.isTrue(/^[\x20-\x7e]*$/.test(disposition));
+          const encoded = /filename\*=UTF-8''(.*)$/.exec(disposition)?.[1] ?? "";
+          assert.strictEqual(decodeURIComponent(encoded), name);
+          assert.include(disposition, `filename="rapport _final_ _t_ (1).txt"`);
+
+          // Refused at the start: control characters, a long name, sizes.
+          for (const body of [
+            { name: `a${String.fromCharCode(13, 10)}Set-Cookie: x`, size: 1 },
+            { name: `a${String.fromCharCode(0x202e)}gnp.exe`, size: 1 },
+            { name: "a".repeat(256), size: 1 },
+            { name: "", size: 1 },
+            { name: "a", size: 0 },
+            { name: "a", size: 100 * 1024 * 1024 + 1 },
+          ]) {
+            yield* expectJson(
+              yield* start(team, team.linus, generalId, body),
+              400,
+              InvalidWorkspaceRequest,
+            );
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "needs the bytes' own content type, so no page on another site can upload",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const started = yield* expectJson(
+            yield* start(team, team.linus, generalId, { name: "a", size: 5 }),
+            200,
+            FileUploadStarted,
+          );
+          for (const type of [
+            "text/plain",
+            "application/x-www-form-urlencoded",
+            "multipart/form-data; boundary=x",
+          ]) {
+            yield* expectJson(
+              yield* putPiece(team, team.linus, generalId, started.fileId, 1, bytesOf("hello"), {
+                ...bearer(team.linus.token),
+                "content-type": type,
+              }),
+              400,
+              InvalidWorkspaceRequest,
+            );
+          }
+          // The JSON routes keep their rule.
+          const plainStart = yield* team.fetch(channelFilesPath(team.workspaceId, generalId), {
+            method: "POST",
+            headers: { ...bearer(team.linus.token), "content-type": "text/plain" },
+            body: JSON.stringify({ name: "a", size: 5 }),
+          });
+          yield* expectJson(plainStart, 400, InvalidWorkspaceRequest);
+          const plainComplete = yield* team.fetch(
+            fileCompletePath(team.workspaceId, generalId, started.fileId),
+            { method: "POST", headers: bearer(team.linus.token) },
+          );
+          yield* expectJson(plainComplete, 400, InvalidWorkspaceRequest);
+          const plainDelete = yield* team.fetch(
+            channelFilePath(team.workspaceId, generalId, started.fileId),
+            { method: "DELETE", headers: bearer(team.linus.token) },
+          );
+          yield* expectJson(plainDelete, 400, InvalidWorkspaceRequest);
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("who may", () => {
+  it.live(
+    "upload: someone who may post; read: whoever can read the channel, checked every time",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const file = yield* upload(team, team.linus, generalId, pngBytes, "p.png");
+          yield* expectJson(
+            yield* send(team, team.linus, generalId, { fileIds: [file.id] }),
+            200,
+            MessageSent,
+          );
+          // Eve is outside: the workspace's one 404, for every route.
+          yield* expectJson(
+            yield* download(team, team.eve, generalId, file.id),
+            404,
+            WorkspaceNotFound,
+          );
+          yield* expectJson(
+            yield* start(team, team.eve, generalId, { name: "a", size: 1 }),
+            404,
+            WorkspaceNotFound,
+          );
+          // Mary, a guest in no channel: the channel's one 404.
+          yield* expectJson(
+            yield* download(team, team.mary, generalId, file.id),
+            404,
+            ChannelNotFound,
+          );
+          yield* expectJson(
+            yield* start(team, team.mary, generalId, { name: "a", size: 1 }),
+            404,
+            ChannelNotFound,
+          );
+          yield* expectJson(
+            yield* putPiece(team, team.mary, generalId, file.id, 1, bytesOf("a")),
+            404,
+            ChannelNotFound,
+          );
+
+          // A private channel Linus is not in: the channel's 404 first.
+          const secret = yield* createChannel(team, team.ada, "secret", "private");
+          const secretFile = yield* upload(team, team.ada, secret.id, pngBytes);
+          yield* expectJson(
+            yield* download(team, team.linus, secret.id, secretFile.id),
+            404,
+            ChannelNotFound,
+          );
+          // The same file asked for through a channel Linus reads: the one
+          // file 404, byte for byte the answer for an id that never was.
+          const elsewhere = yield* download(team, team.linus, generalId, secretFile.id);
+          const unknown = yield* download(team, team.linus, generalId, crypto.randomUUID());
+          const badId = yield* download(team, team.linus, generalId, "not-a-uuid");
+          assert.strictEqual(elsewhere.status, 404);
+          const unknownBody = yield* bodyText(unknown);
+          assert.strictEqual(yield* bodyText(elsewhere), unknownBody);
+          assert.strictEqual(yield* bodyText(badId), unknownBody);
+
+          // A public channel Linus only sees: he reads, he may not upload.
+          const open = yield* createChannel(team, team.ada, "open", "public");
+          const openFile = yield* upload(team, team.ada, open.id, pngBytes);
+          yield* expectJson(
+            yield* send(team, team.ada, open.id, { fileIds: [openFile.id] }),
+            200,
+            MessageSent,
+          );
+          assert.strictEqual((yield* download(team, team.linus, open.id, openFile.id)).status, 200);
+          yield* expectJson(
+            yield* start(team, team.linus, open.id, { name: "a", size: 1 }),
+            403,
+            WorkspaceActionNotAllowed,
+          );
+
+          // Someone else's upload, before it is sent: the one 404 for its
+          // pieces, its preview, completing, removing and reading it.
+          const started = yield* expectJson(
+            yield* start(team, team.grace, generalId, { name: "g", size: 5 }),
+            200,
+            FileUploadStarted,
+          );
+          for (const response of [
+            yield* putPiece(team, team.linus, generalId, started.fileId, 1, bytesOf("hello")),
+            yield* putPreview(team, team.linus, generalId, started.fileId, webpBytes),
+            yield* complete(team, team.linus, generalId, started.fileId),
+            yield* team.fetch(channelFilePath(team.workspaceId, generalId, started.fileId), {
+              method: "DELETE",
+              headers: jsonHeaders(team.linus.token),
+            }),
+            yield* download(team, team.linus, generalId, started.fileId),
+          ]) {
+            assert.strictEqual(response.status, 404);
+            assert.strictEqual(yield* bodyText(response), unknownBody);
+          }
+
+          // Another workspace: Eve's own, with her file. Ada names it
+          // through her own channel: the one file 404.
+          const evesWorkspace = yield* expectJson(
+            yield* team.fetch(workspacesPath, jsonRequest("POST", team.eve.token, { name: "Eve" })),
+            200,
+            Workspace,
+          );
+          const evesGeneral = yield* expectJson(
+            yield* team.fetch(workspaceChannelsPath(evesWorkspace.id), {
+              headers: bearer(team.eve.token),
+            }),
+            200,
+            ChannelList,
+          );
+          const evesChannel = evesGeneral.channels[0]?.id ?? "";
+          const evesStarted = yield* expectJson(
+            yield* team.fetch(
+              channelFilesPath(evesWorkspace.id, evesChannel),
+              jsonRequest("POST", team.eve.token, { name: "e", size: 1 }),
+            ),
+            200,
+            FileUploadStarted,
+          );
+          const crossed = yield* download(team, team.ada, generalId, evesStarted.fileId);
+          assert.strictEqual(yield* bodyText(crossed), unknownBody);
+
+          // Linus removed from the workspace: his next request is refused.
+          yield* team.fetch(workspaceMemberPath(team.workspaceId, team.linus.user.id), {
+            method: "DELETE",
+            headers: jsonHeaders(team.ada.token),
+          });
+          yield* expectJson(
+            yield* download(team, team.linus, generalId, file.id),
+            404,
+            WorkspaceNotFound,
+          );
+          // A guest whose end date passed: the same.
+          const old = yield* team.signIn("Old");
+          yield* team.add(old, "guest", new Date(Date.now() - 60_000));
+          yield* expectJson(yield* download(team, old, generalId, file.id), 404, WorkspaceNotFound);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "send: only the sender's own complete uploads for the channel, at most ten, each once",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const own = yield* upload(team, team.linus, generalId, pngBytes);
+          const graces = yield* upload(team, team.grace, generalId, pngBytes);
+          const started = yield* expectJson(
+            yield* start(team, team.linus, generalId, { name: "a", size: 5 }),
+            200,
+            FileUploadStarted,
+          );
+          yield* expectJson(
+            yield* send(team, team.linus, generalId, { fileIds: [own.id, graces.id] }),
+            404,
+            FileNotFound,
+          );
+          yield* expectJson(
+            yield* send(team, team.linus, generalId, { fileIds: [own.id, started.fileId] }),
+            409,
+            FileNotReady,
+          );
+          yield* expectJson(
+            yield* send(team, team.linus, generalId, {
+              fileIds: Array.from({ length: 11 }, () => crypto.randomUUID()),
+            }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          yield* expectJson(
+            yield* send(team, team.linus, generalId, { fileIds: [own.id, own.id] }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          yield* expectJson(
+            yield* send(team, team.linus, generalId, { fileIds: [] }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          // Two sends of one file at once: one wins, the other is told it is gone.
+          const answers = yield* Effect.all(
+            [
+              send(team, team.linus, generalId, { fileIds: [own.id] }),
+              send(team, team.linus, generalId, { fileIds: [own.id] }),
+            ],
+            { concurrency: "unbounded" },
+          );
+          assert.deepStrictEqual(
+            answers.map((answer) => answer.status).toSorted((a, b) => a - b),
+            [200, 404],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "start: a few uploads a minute, and a few open at once",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          let refused: Response | undefined;
+          for (let index = 0; index < 25 && refused === undefined; index += 1) {
+            const response = yield* start(team, team.linus, generalId, { name: "a", size: 1 });
+            if (response.status !== 200) {
+              refused = response;
+            }
+          }
+          assert.isDefined(refused);
+          const tooMany = yield* expectJson(refused ?? new Response(), 429, TooManyUploads);
+          assert.include(tooMany.message, "uploads going at once");
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("nothing is orphaned", () => {
+  it.live(
+    "deleting a message deletes its files' bytes, then their rows",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const first = yield* upload(team, team.linus, generalId, pngBytes);
+          const second = yield* upload(team, team.linus, generalId, bytesOf("doc"));
+          const sent = yield* expectJson(
+            yield* send(team, team.linus, generalId, {
+              text: "two",
+              fileIds: [first.id, second.id],
+            }),
+            200,
+            MessageSent,
+          );
+          assert.strictEqual(team.memoryFiles.objects.size, 2);
+          const deleted = yield* team.fetch(
+            messagePath(team.workspaceId, generalId, sent.message.id),
+            {
+              method: "DELETE",
+              headers: jsonHeaders(team.linus.token),
+            },
+          );
+          assert.strictEqual(deleted.status, 200);
+          // The background removal ran (the test rooms run it inline).
+          assert.strictEqual(team.memoryFiles.objects.size, 0);
+          const rows = yield* onDatabase(
+            team.database,
+            messageFileStatusesForTests([first.id, second.id]),
+          );
+          assert.strictEqual(rows.size, 0);
+          yield* expectJson(
+            yield* download(team, team.grace, generalId, first.id),
+            404,
+            FileNotFound,
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "a store that fails leaves the rows removing, refused to every download, and the sweep ends it",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const file = yield* upload(team, team.linus, generalId, pngBytes);
+          const sent = yield* expectJson(
+            yield* send(team, team.linus, generalId, { fileIds: [file.id] }),
+            200,
+            MessageSent,
+          );
+          team.memoryFiles.failNext("remove");
+          yield* team.fetch(messagePath(team.workspaceId, generalId, sent.message.id), {
+            method: "DELETE",
+            headers: jsonHeaders(team.linus.token),
+          });
+          assert.strictEqual(team.memoryFiles.objects.size, 1);
+          const statuses = yield* onDatabase(team.database, messageFileStatusesForTests([file.id]));
+          assert.strictEqual(statuses.get(file.id), "removing");
+          yield* expectJson(
+            yield* download(team, team.linus, generalId, file.id),
+            404,
+            FileNotFound,
+          );
+
+          // The uploader removes an upload not sent: its bytes go at once,
+          // its row waits out the grace.
+          const unsent = yield* upload(team, team.linus, generalId, bytesOf("unsent"));
+          const removed = yield* expectJson(
+            yield* team.fetch(channelFilePath(team.workspaceId, generalId, unsent.id), {
+              method: "DELETE",
+              headers: jsonHeaders(team.linus.token),
+            }),
+            200,
+            FileUploadRemoved,
+          );
+          assert.strictEqual(removed.fileId, unsent.id);
+          assert.isFalse(team.memoryFiles.objects.has(fileKeys(team.workspaceId, unsent.id).file));
+
+          // An upload left open, and one complete but never sent, a day old.
+          const open = yield* expectJson(
+            yield* start(team, team.linus, generalId, { name: "open", size: 5 }),
+            200,
+            FileUploadStarted,
+          );
+          yield* putPiece(team, team.linus, generalId, open.fileId, 1, bytesOf("hello"));
+          const forgotten = yield* upload(team, team.linus, generalId, bytesOf("never sent"));
+          const fresh = yield* upload(team, team.linus, generalId, bytesOf("fresh"));
+          yield* onDatabase(
+            team.database,
+            ageMessageFilesForTests({ fileIds: [open.fileId, forgotten.id], startedHoursAgo: 25 }),
+          );
+          const store = team.memoryFiles.store;
+          const firstRun = yield* sweepFiles(store, team.messageFiles);
+          assert.isAtLeast(firstRun.unsentRemoved, 2);
+          // Their unfinished upload is aborted and their bytes are gone; the
+          // fresh upload is kept.
+          assert.strictEqual(team.memoryFiles.uploads.size, 0);
+          assert.isFalse(
+            team.memoryFiles.objects.has(fileKeys(team.workspaceId, forgotten.id).file),
+          );
+          assert.isTrue(team.memoryFiles.objects.has(fileKeys(team.workspaceId, fresh.id).file));
+          // Past the grace, every removing row is forgotten, after its bytes
+          // are deleted once more, the sent file's the delete left included.
+          const ids = [file.id, unsent.id, open.fileId, forgotten.id];
+          yield* onDatabase(
+            team.database,
+            ageMessageFilesForTests({ fileIds: ids, removingMinutesAgo: 61 }),
+          );
+          yield* sweepFiles(store, team.messageFiles);
+          const left = yield* onDatabase(team.database, messageFileStatusesForTests(ids));
+          assert.strictEqual(left.size, 0);
+          assert.isFalse(team.memoryFiles.objects.has(fileKeys(team.workspaceId, file.id).file));
+          // Idempotent: another run finds nothing of theirs.
+          yield* sweepFiles(store, team.messageFiles);
+          assert.isTrue(team.memoryFiles.objects.has(fileKeys(team.workspaceId, fresh.id).file));
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the logs", () => {
+  it.live(
+    "never hold a file's name, id or bytes",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const logLines: Array<string> = [];
+          const collectLogs = Logger.make((options) => {
+            logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
+          });
+          const handler = HttpEffect.toWebHandler(
+            handleRequest.pipe(
+              Effect.provideService(DatabaseHealth, DatabaseHealth.none),
+              Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
+              Effect.provideService(Workspaces, team.workspaces),
+              Effect.provideService(Members, Members.unavailable),
+              Effect.provideService(Invites, Invites.unavailable),
+              Effect.provideService(Channels, team.channels),
+              Effect.provideService(Conversations, team.conversations),
+              Effect.provideService(Messages, team.messages),
+              Effect.provideService(MessageFiles, team.messageFiles),
+              Effect.provideService(FileStore, team.memoryFiles.store),
+              Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
+              Effect.provideService(RoutingNotes, RoutingNotes.fromDatabase(team.database)),
+              Effect.provideService(Rooms, team.rooms),
+              Effect.provideService(Downloads, Downloads.none),
+              Effect.provide(Logger.layer([collectLogs])),
+            ),
+          );
+          const fetch = (path: string, init?: RequestInit) =>
+            Effect.promise(() =>
+              handler(new Request(new URL(path, "http://localhost:1337"), init)),
+            );
+          const logged = { ...team, fetch };
+          const generalId = yield* generalOf(logged);
+          const secretName = "zq-distinctive-file-name-4b1c.png";
+          const secretBytes = bytesOf(...pngSignature, "zq-distinctive-bytes-9e2d");
+          const file = yield* upload(logged, team.linus, generalId, secretBytes, secretName);
+          const sent = yield* expectJson(
+            yield* send(logged, team.linus, generalId, { fileIds: [file.id] }),
+            200,
+            MessageSent,
+          );
+          yield* download(logged, team.grace, generalId, file.id);
+          // Failures log too: a store that fails a read and a removal.
+          team.memoryFiles.failNext("read");
+          yield* download(logged, team.grace, generalId, file.id);
+          team.memoryFiles.failNext("remove");
+          yield* logged.fetch(messagePath(team.workspaceId, generalId, sent.message.id), {
+            method: "DELETE",
+            headers: jsonHeaders(team.linus.token),
+          });
+          yield* sweepFiles(team.memoryFiles.store, team.messageFiles).pipe(
+            Effect.provide(Logger.layer([collectLogs])),
+          );
+          const all = logLines.join("\n");
+          assert.notInclude(all, secretName);
+          assert.notInclude(all, "zq-distinctive-bytes");
+          assert.notInclude(all, file.id);
+          assert.notInclude(all, team.workspaceId);
+          assert.isTrue(logLines.length > 0);
+        }),
+      ),
+    timeout,
+  );
+});

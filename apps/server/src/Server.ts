@@ -8,11 +8,15 @@ import { Conversations } from "./Conversations.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { Downloads } from "./Downloads.ts";
 import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
+import { sweepFiles, sweepSchedule } from "./files/fileRemoval.ts";
+import { connectMessageFiles } from "./files/messageFilesBucket.ts";
+import { FileStore } from "./FileStore.ts";
 import { handleRequest } from "./handleRequest.ts";
 import { Invites } from "./Invites.ts";
 import { roomsFromNamespace } from "./live/cloudflareRooms.ts";
 import Room from "./live/Room.ts";
 import { Members } from "./Members.ts";
+import { MessageFiles } from "./MessageFiles.ts";
 import { Messages } from "./Messages.ts";
 import { NotificationSettings } from "./NotificationSettings.ts";
 import { readPublicOrigin } from "./publicOrigin.ts";
@@ -44,8 +48,8 @@ const readSignInSecrets = Effect.gen(function* () {
 /**
  * The services that need a database, reached through Hyperdrive: the
  * health check, sign-in, workspaces, members, invites, channels,
- * conversations, messages, notification settings and the routing notes of
- * live delivery.
+ * conversations, messages, message files, notification settings and the
+ * routing notes of live delivery.
  *
  * The public origin (see `publicOrigin.ts`) is read here only, so a stage
  * without a database never binds it.
@@ -69,6 +73,7 @@ const makeDatabaseServices = ({ kind, connectionString }: ConnectedServerDatabas
       channels: Channels.fromDatabase(database),
       conversations: Conversations.fromDatabase(database),
       messages: Messages.fromDatabase(database),
+      messageFiles: MessageFiles.fromDatabase(database),
       notificationSettings: NotificationSettings.fromDatabase(database),
       routingNotes: RoutingNotes.fromDatabase(database),
     };
@@ -84,6 +89,7 @@ const servicesWithoutDatabase = {
   channels: Channels.unavailable,
   conversations: Conversations.unavailable,
   messages: Messages.unavailable,
+  messageFiles: MessageFiles.unavailable,
   notificationSettings: NotificationSettings.unavailable,
   routingNotes: RoutingNotes.unavailable,
 };
@@ -137,12 +143,28 @@ export default class Server extends Cloudflare.Worker<Server>()(
       channels,
       conversations,
       messages,
+      messageFiles,
       notificationSettings,
       routingNotes,
     } =
       serverDatabase.kind === "none"
         ? servicesWithoutDatabase
         : yield* makeDatabaseServices(serverDatabase);
+
+    // Message files: their private bucket (`files/messageFilesBucket.ts`)
+    // and the hourly sweep (`files/fileRemoval.ts`), for exactly a Worker
+    // with a database, decided by the same kind in both phases, so the plan
+    // and the running Worker agree on the binding and the Cron Trigger.
+    // Under `alchemy dev` the bucket is Alchemy's local stand-in and the
+    // cron runs on a local timer. A stage without a database has no files.
+    let fileStore = FileStore.unavailable;
+    if (serverDatabase.kind !== "none") {
+      fileStore = yield* connectMessageFiles(serverDatabase.kind);
+      const store = fileStore;
+      yield* Cloudflare.Workers.cron(sweepSchedule, () =>
+        sweepFiles(store, messageFiles).pipe(Effect.asVoid),
+      );
+    }
 
     // The desktop app's downloads and update feed, from the releases bucket
     // that only the Worker with the production database has
@@ -163,11 +185,20 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(Channels, channels),
         Effect.provideService(Conversations, conversations),
         Effect.provideService(Messages, messages),
+        Effect.provideService(MessageFiles, messageFiles),
+        Effect.provideService(FileStore, fileStore),
         Effect.provideService(NotificationSettings, notificationSettings),
         Effect.provideService(RoutingNotes, routingNotes),
         Effect.provideService(Rooms, rooms),
         Effect.provideService(Downloads, downloads),
       ),
     };
-  }).pipe(Effect.provide([Cloudflare.Hyperdrive.ConnectBinding, Cloudflare.R2.ReadBucketBinding])),
+  }).pipe(
+    Effect.provide([
+      Cloudflare.Hyperdrive.ConnectBinding,
+      Cloudflare.R2.ReadBucketBinding,
+      Cloudflare.R2.ReadWriteBucketBinding,
+      Cloudflare.Workers.CronEventSourceLive,
+    ]),
+  ),
 ) {}

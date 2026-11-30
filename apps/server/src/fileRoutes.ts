@@ -1,0 +1,483 @@
+import {
+  detectFileKind,
+  fileContentTypes,
+  FileNotReady,
+  FilePieceStored,
+  filePieceSize,
+  filePreviewMaxSize,
+  FilePreviewStored,
+  FileUploadCompleted,
+  FileUploadRemoved,
+  FileUploadStarted,
+  InvalidWorkspaceRequest,
+  isPreviewKind,
+  maxFileSize,
+  pieceLengthOf,
+  piecesOf,
+  StartFileUploadRequest,
+  WorkspacesUnavailable,
+} from "@zeke/shared";
+import { Effect, Option } from "effect";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import {
+  contentRangeOf,
+  requestedRangeOf,
+  spanOf,
+  unsatisfiedRangeOf,
+} from "./downloads/byteRanges.ts";
+import { contentDispositionOf, limitPiece, readAtMost } from "./files/fileBodies.ts";
+import { deleteFileObjects } from "./files/fileRemoval.ts";
+import { fileKeys, FileStore } from "./FileStore.ts";
+import {
+  answerFailures,
+  decodeJsonBody,
+  decodeSegment,
+  privateResponse,
+  requireJsonContentType,
+} from "./jsonRoutes.ts";
+import { MessageFiles, uploadNotOpen } from "./MessageFiles.ts";
+import { toMessageFile } from "./messageRoutes.ts";
+import { fileNotFound } from "./Messages.ts";
+import { signedInAccess } from "./signedInRequests.ts";
+
+/**
+ * The routes of message files, under
+ * `/api/workspaces/<id>/channels/<channelId>/files`; `routeChannels` in
+ * `channelRoutes.ts` hands them `files`. `MessageFiles.ts` in
+ * `@zeke/shared` says the steps an app takes, and `@zeke/db`'s
+ * `messageFiles.ts` the rules and why nothing is ever orphaned.
+ *
+ * - `POST files` with `StartFileUploadRequest`: starts an upload, the row
+ *   first, then the store's upload; answers `FileUploadStarted`.
+ * - `PUT files/<fileId>/pieces/<n>`, the piece's raw bytes: stores piece
+ *   `n` (1 to `pieces`), exactly its length, streamed to the store; the
+ *   first piece decides the file's kind from its bytes. Answers
+ *   `FilePieceStored`.
+ * - `PUT files/<fileId>/preview`, raw image bytes: the app's own preview of
+ *   an image, while uploading and after piece 1: a PNG, JPEG or WebP (by
+ *   its bytes) of at most `filePreviewMaxSize`. Answers
+ *   `FilePreviewStored`.
+ * - `POST files/<fileId>/complete`, no body: finishes the upload once
+ *   every piece is stored. Answers `FileUploadCompleted`.
+ * - `DELETE files/<fileId>`, no body: the uploader removes an upload not
+ *   sent. Answers `FileUploadRemoved`.
+ * - `GET files/<fileId>` and `GET files/<fileId>/preview`: the bytes, to
+ *   whoever can read the channel, for a file of a message shown there, and
+ *   to the uploader for their own upload not sent yet.
+ *
+ * Every route checks, on every request, in the channel routes' order:
+ * sign-in, `Workspaces.memberOf`, `Channels.accessTo` (so a channel the
+ * person may not see is the one `ChannelNotFound` before anything about a
+ * file), then the content type, then the file's row (`MessageFiles`):
+ * writing needs the right to post in the channel (`canPostInChannel`, 403
+ * for someone only viewing a public channel) and the person's own upload;
+ * reading needs `canReadChannel`. Any file the person may not act on is
+ * the one 404 `FileNotFound` body.
+ *
+ * The CSRF rule: a browser's cookie also signs a request in. The start and
+ * complete routes and `DELETE` need `content-type: application/json`, as
+ * every changing route does (`jsonRoutes.ts`). A piece and a preview carry
+ * raw bytes and need `content-type: application/octet-stream`, which is
+ * not one of the types a page on another site may send without a CORS
+ * preflight (only `text/plain`, `multipart/form-data` and
+ * `application/x-www-form-urlencoded` are), and this server never grants
+ * one. So no form or script on another site can upload as the person.
+ *
+ * A download is served by the kind read from the file's bytes, never its
+ * name: `image/png`, `image/jpeg`, `image/gif` and `image/webp` inline;
+ * anything else, SVG and HTML included, `application/octet-stream` as an
+ * attachment. Every answer says `nosniff`, a sandboxing Content Security
+ * Policy that allows nothing, `private, no-store` (access can be taken
+ * away, so no cache keeps a copy), and `same-origin` for other sites'
+ * pages. A file that starts with an image's signature and holds anything
+ * after (a polyglot) is served as that image, which is safe: the browser
+ * only ever decodes it as an image, and the policy forbids scripts. A
+ * single byte range is served (206); several, or one with `If-Range`, get
+ * the whole file. The body is streamed, never held.
+ *
+ * Nothing here logs a file's name, its bytes or an id.
+ */
+
+/** A store that cannot be reached: the usual 503 body. */
+const filesUnavailable = new WorkspacesUnavailable({
+  message: "Files cannot be stored or read right now. Try again in a moment.",
+});
+
+const storeFailure = { FileStoreUnavailable: () => Effect.fail(filesUnavailable) };
+
+const invalidStartRequest = new InvalidWorkspaceRequest({
+  message: `Send JSON like { "name": "…", "size": <bytes, 1 to ${maxFileSize}> }, with "width" and "height" for an image, and a name of at most 255 characters with no control characters.`,
+});
+
+const bytesRequired = new InvalidWorkspaceRequest({
+  message: "Send the bytes with the header content-type: application/octet-stream.",
+});
+
+const invalidPiece = new InvalidWorkspaceRequest({
+  message: `Send each piece, numbered from 1, with exactly its length: ${filePieceSize} bytes, except the last, which holds the rest of the file.`,
+});
+
+const invalidPreview = new InvalidWorkspaceRequest({
+  message: `A preview is a PNG, JPEG or WebP image of at most ${filePreviewMaxSize} bytes.`,
+});
+
+const previewNotTaken = new FileNotReady({
+  message: "Only an image takes a preview, after its first piece and before it is complete.",
+});
+
+const piecesMissing = new FileNotReady({
+  message: "Some pieces of this file are missing. Send them, then complete it again.",
+});
+
+/**
+ * The CSRF rule of a route whose body is raw bytes (see the top of this
+ * file): `content-type: application/octet-stream`, exactly.
+ */
+const requireOctetStream = HttpServerRequest.HttpServerRequest.pipe(
+  Effect.flatMap((request) =>
+    (request.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ===
+    "application/octet-stream"
+      ? Effect.void
+      : Effect.fail(bytesRequired),
+  ),
+);
+
+/**
+ * The request's body as the platform's own stream, or `None` without one.
+ * The Worker and the tests both give a web `Request`.
+ */
+const requestBody = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const web = yield* HttpServerRequest.toWeb(request).pipe(Effect.option);
+  return Option.flatMap(web, (value) => Option.fromNullishOr(value.body));
+});
+
+/** The declared `content-length`, when there is one that is a whole number. */
+const declaredLength = Effect.map(HttpServerRequest.HttpServerRequest, (request) => {
+  const header = request.headers["content-length"];
+  if (header === undefined || !/^[0-9]+$/.test(header)) {
+    return undefined;
+  }
+  return Number(header);
+});
+
+const encodeStarted = HttpServerResponse.schemaJson(FileUploadStarted);
+const encodePieceStored = HttpServerResponse.schemaJson(FilePieceStored);
+const encodePreviewStored = HttpServerResponse.schemaJson(FilePreviewStored);
+const encodeCompleted = HttpServerResponse.schemaJson(FileUploadCompleted);
+const encodeRemoved = HttpServerResponse.schemaJson(FileUploadRemoved);
+
+/** `POST …/files`. */
+const startUpload = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const body = yield* decodeJsonBody(StartFileUploadRequest, invalidStartRequest);
+    const files = yield* MessageFiles;
+    const store = yield* FileStore;
+    // The row first: nothing is ever stored without a row naming it.
+    const { fileId } = yield* files.start(access, {
+      name: body.name,
+      size: body.size,
+      width: body.width ?? null,
+      height: body.height ?? null,
+    });
+    const key = fileKeys(access.workspaceId, fileId).file;
+    const uploadId = yield* store.startUpload(key).pipe(
+      Effect.tapError(() =>
+        // Nothing was stored: the row goes the usual way, through `removing`.
+        files.startRemoving(access, fileId).pipe(Effect.ignore),
+      ),
+      Effect.catchTags(storeFailure),
+    );
+    if (!(yield* files.recordUploadId(access, { fileId, uploadId }))) {
+      // Removed meanwhile: the store's upload is not left behind.
+      yield* store.abortUpload({ key, uploadId }).pipe(Effect.ignore);
+      return yield* fileNotFound;
+    }
+    return yield* encodeStarted(
+      {
+        _tag: "FileUploadStarted",
+        fileId,
+        pieceSize: filePieceSize,
+        pieces: piecesOf(body.size),
+      },
+      privateResponse,
+    );
+  });
+
+/** A piece number as the path writes it: 1 or more, plainly written. */
+const readPieceNumber = (raw: string) => (/^[1-9][0-9]{0,4}$/.test(raw) ? Number(raw) : undefined);
+
+/** `PUT …/files/<fileId>/pieces/<n>`. */
+const storePiece = (
+  rawWorkspaceId: string,
+  rawChannelId: string,
+  rawFileId: string,
+  rawPiece: string,
+) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    yield* requireOctetStream;
+    const files = yield* MessageFiles;
+    const store = yield* FileStore;
+    const upload = yield* files.findOwnUpload(access, rawFileId);
+    if (upload.status !== "uploading" || upload.uploadId === null) {
+      return yield* uploadNotOpen;
+    }
+    const piece = readPieceNumber(rawPiece);
+    if (piece === undefined || piece > piecesOf(upload.size)) {
+      return yield* invalidPiece;
+    }
+    const length = pieceLengthOf(upload.size, piece);
+    const declared = yield* declaredLength;
+    if (declared !== undefined && declared !== length) {
+      return yield* invalidPiece;
+    }
+    const body = yield* requestBody;
+    if (Option.isNone(body)) {
+      return yield* invalidPiece;
+    }
+    const watch = limitPiece(body.value, length);
+    const tag = yield* store
+      .storePiece({
+        key: fileKeys(access.workspaceId, upload.fileId).file,
+        uploadId: upload.uploadId,
+        piece,
+        body: watch.stream,
+        length,
+      })
+      .pipe(
+        Effect.catchTag("FileStoreUnavailable", () =>
+          Effect.fail(watch.wrongLength() ? invalidPiece : filesUnavailable),
+        ),
+      );
+    // Only the first piece's bytes say what the file is.
+    const kind = piece === 1 ? detectFileKind(watch.head()) : null;
+    const recorded = yield* files.recordPiece(access, { fileId: upload.fileId, piece, tag, kind });
+    return yield* encodePieceStored(
+      { _tag: "FilePieceStored", piece, kind: recorded.kind },
+      privateResponse,
+    );
+  });
+
+/** `PUT …/files/<fileId>/preview`. */
+const storePreview = (rawWorkspaceId: string, rawChannelId: string, rawFileId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    yield* requireOctetStream;
+    const files = yield* MessageFiles;
+    const store = yield* FileStore;
+    const upload = yield* files.findOwnUpload(access, rawFileId);
+    if (upload.status !== "uploading" || upload.kind === null) {
+      return yield* previewNotTaken;
+    }
+    const declared = yield* declaredLength;
+    if (declared !== undefined && declared > filePreviewMaxSize) {
+      return yield* invalidPreview;
+    }
+    const body = yield* requestBody;
+    if (Option.isNone(body)) {
+      return yield* invalidPreview;
+    }
+    const bytes = yield* readAtMost(body.value, filePreviewMaxSize);
+    if (Option.isNone(bytes) || bytes.value.length === 0) {
+      return yield* invalidPreview;
+    }
+    const kind = detectFileKind(bytes.value);
+    if (!isPreviewKind(kind)) {
+      return yield* invalidPreview;
+    }
+    const key = fileKeys(access.workspaceId, upload.fileId).preview;
+    yield* store.put(key, bytes.value).pipe(Effect.catchTags(storeFailure));
+    yield* files
+      .recordPreview(access, { fileId: upload.fileId, size: bytes.value.length, kind })
+      .pipe(
+        // Completed or removed meanwhile: the preview is not left behind.
+        Effect.tapError(() => store.remove([key]).pipe(Effect.ignore)),
+      );
+    return yield* encodePreviewStored(
+      { _tag: "FilePreviewStored", fileId: upload.fileId },
+      privateResponse,
+    );
+  });
+
+/** Whether the store holds a file at `key`: one byte of it is asked for, and let go. */
+const isStored = (store: FileStore["Service"], key: string) =>
+  store.read(key, { offset: 0, length: 1 }).pipe(
+    Effect.flatMap((body) =>
+      Option.isNone(body)
+        ? Effect.succeed(false)
+        : Effect.promise(() => body.value.cancel()).pipe(Effect.as(true)),
+    ),
+    Effect.orElseSucceed(() => false),
+  );
+
+/** `POST …/files/<fileId>/complete`. */
+const completeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    yield* requireJsonContentType;
+    const files = yield* MessageFiles;
+    const store = yield* FileStore;
+    const upload = yield* files.findOwnUpload(access, rawFileId);
+    if (upload.status !== "uploading" || upload.uploadId === null) {
+      return yield* uploadNotOpen;
+    }
+    // The tags come from our rows, never from the app.
+    const pieces = Array.from({ length: piecesOf(upload.size) }, (_, index) => ({
+      piece: index + 1,
+      tag: upload.pieces.get(index + 1),
+    }));
+    const stored = pieces.flatMap(({ piece, tag }) => (tag === undefined ? [] : [{ piece, tag }]));
+    if (stored.length !== pieces.length) {
+      return yield* piecesMissing;
+    }
+    const keys = fileKeys(access.workspaceId, upload.fileId);
+    yield* store.finishUpload({ key: keys.file, uploadId: upload.uploadId, pieces: stored }).pipe(
+      // A retry after a lost answer: the store finished the upload the
+      // first time, and only our row did not hear it. The key is this
+      // file's alone, so a file stored there is this upload's.
+      Effect.catchTag("FileStoreUnavailable", () =>
+        isStored(store, keys.file).pipe(
+          Effect.flatMap((finished) => (finished ? Effect.void : Effect.fail(filesUnavailable))),
+        ),
+      ),
+    );
+    const file = yield* files.markReady(access, upload.fileId).pipe(
+      // Removed meanwhile: the file just finished is not left behind.
+      Effect.tapError(() => store.remove([keys.file, keys.preview]).pipe(Effect.ignore)),
+    );
+    return yield* encodeCompleted(
+      { _tag: "FileUploadCompleted", file: toMessageFile(file) },
+      privateResponse,
+    );
+  });
+
+/** `DELETE …/files/<fileId>`. */
+const removeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    yield* requireJsonContentType;
+    const files = yield* MessageFiles;
+    const objects = yield* files.startRemoving(access, rawFileId);
+    // The bytes go now; the row waits out the removal grace, and the sweep
+    // deletes the bytes again before forgetting it. A store that fails
+    // here is the sweep's to finish: the person's remove still succeeded.
+    yield* deleteFileObjects(yield* FileStore, [objects]);
+    return yield* encodeRemoved(
+      { _tag: "FileUploadRemoved", fileId: objects.fileId },
+      privateResponse,
+    );
+  });
+
+/**
+ * The headers every download answers with, whatever the file. See the top
+ * of this file for why each.
+ */
+const downloadHeaders = {
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; sandbox",
+  "cache-control": "private, no-store",
+  "cross-origin-resource-policy": "same-origin",
+};
+
+/** `GET …/files/<fileId>` and `GET …/files/<fileId>/preview`. */
+const readFile = (
+  rawWorkspaceId: string,
+  rawChannelId: string,
+  rawFileId: string,
+  part: "file" | "preview",
+) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    const file = yield* (yield* MessageFiles).findReadable(access, rawFileId);
+    const keys = fileKeys(access.workspaceId, file.fileId);
+    const served =
+      part === "file"
+        ? { key: keys.file, size: file.size, kind: file.kind }
+        : file.preview === null
+          ? undefined
+          : { key: keys.preview, size: file.preview.size, kind: file.preview.kind };
+    if (served === undefined) {
+      return yield* fileNotFound;
+    }
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const range = requestedRangeOf(request.headers);
+    const span = range === undefined ? undefined : spanOf(range, served.size);
+    if (range !== undefined && span === undefined) {
+      return HttpServerResponse.empty({
+        status: 416,
+        headers: { ...downloadHeaders, "content-range": unsatisfiedRangeOf(served.size) },
+      });
+    }
+    const body = yield* (yield* FileStore)
+      .read(served.key, span)
+      .pipe(Effect.catchTags(storeFailure));
+    if (Option.isNone(body)) {
+      // A row says it is stored, the store has nothing: a removal raced it.
+      yield* Effect.logWarning("A message file's row named bytes the store did not have.");
+      return yield* fileNotFound;
+    }
+    const image = served.kind !== null;
+    const headers = {
+      ...downloadHeaders,
+      "content-type":
+        served.kind === null ? "application/octet-stream" : fileContentTypes[served.kind],
+      "content-disposition": contentDispositionOf(image ? "inline" : "attachment", file.name),
+      "accept-ranges": "bytes",
+      "content-length": String(span === undefined ? served.size : span.length),
+      ...(span === undefined ? {} : { "content-range": contentRangeOf(span, served.size) }),
+    };
+    return HttpServerResponse.raw(body.value, { status: span === undefined ? 200 : 206, headers });
+  });
+
+/**
+ * The route for `method` on `…/channels/<channelId>/files` and the paths
+ * under it (`itemPath`, the segments after `files`, not yet decoded), with
+ * its failures answered, or `undefined` when there is none.
+ */
+export const routeFiles = (
+  method: string,
+  rawWorkspaceId: string,
+  rawChannelId: string,
+  itemPath: ReadonlyArray<string>,
+) => {
+  const [rawFileId, item, rawPiece, ...rest] = itemPath;
+  if (rest.length > 0) {
+    return undefined;
+  }
+  if (rawFileId === undefined) {
+    return method === "POST"
+      ? answerFailures(startUpload(rawWorkspaceId, rawChannelId))
+      : undefined;
+  }
+  const fileId = decodeSegment(rawFileId);
+  if (item === undefined) {
+    if (method === "GET") {
+      return answerFailures(readFile(rawWorkspaceId, rawChannelId, fileId, "file"));
+    }
+    if (method === "DELETE") {
+      return answerFailures(removeUpload(rawWorkspaceId, rawChannelId, fileId));
+    }
+    return undefined;
+  }
+  if (item === "pieces" && rawPiece !== undefined && method === "PUT") {
+    return answerFailures(storePiece(rawWorkspaceId, rawChannelId, fileId, rawPiece));
+  }
+  if (rawPiece !== undefined) {
+    return undefined;
+  }
+  if (item === "complete" && method === "POST") {
+    return answerFailures(completeUpload(rawWorkspaceId, rawChannelId, fileId));
+  }
+  if (item === "preview") {
+    if (method === "PUT") {
+      return answerFailures(storePreview(rawWorkspaceId, rawChannelId, fileId));
+    }
+    if (method === "GET") {
+      return answerFailures(readFile(rawWorkspaceId, rawChannelId, fileId, "preview"));
+    }
+  }
+  return undefined;
+};

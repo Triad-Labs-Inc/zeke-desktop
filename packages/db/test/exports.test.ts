@@ -109,11 +109,13 @@ describe("@zeke/db exports", () => {
   it("exports exactly the intended test helpers from @zeke/db/testing", () => {
     assert.deepStrictEqual(Object.keys(testingApi).toSorted(), [
       "addWorkspaceMemberForTests",
+      "ageMessageFilesForTests",
       "deleteGeneralChannelForTests",
       "deleteNotesForTests",
       "deleteWorkspacesOfUserForTests",
       "expireWorkspaceInvitesForTests",
       "insertMessagesForTests",
+      "messageFileStatusesForTests",
       "removeConversationReachForTests",
     ]);
   });
