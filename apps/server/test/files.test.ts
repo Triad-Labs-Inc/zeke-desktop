@@ -1019,6 +1019,55 @@ describe("nothing is orphaned", () => {
   );
 
   it.live(
+    "a preview recorded while a first piece that is not an image arrives loses its bytes",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const generalId = yield* generalOf(team);
+          const image = yield* expectJson(
+            yield* start(team, team.linus, generalId, { name: "a.png", size: pngBytes.length }),
+            200,
+            FileUploadStarted,
+          );
+          yield* putPiece(team, team.linus, generalId, image.fileId, 1, pngBytes);
+          const previewKey = fileKeys(team.workspaceId, image.fileId).preview;
+          // The first piece is sent again with bytes that are not an image.
+          // Its row has no preview when the request reads it; while its body
+          // arrives, a preview is stored and recorded.
+          const storePreview = putPreview(team, team.linus, generalId, image.fileId, webpBytes);
+          let sent = false;
+          const body = new ReadableStream<Uint8Array>({
+            pull: async (controller) => {
+              if (!sent) {
+                sent = true;
+                controller.enqueue(new Uint8Array(pngBytes.length).fill(0x41));
+                return;
+              }
+              const stored = await Effect.runPromise(storePreview);
+              assert.strictEqual(stored.status, 200);
+              assert.isTrue(team.memoryFiles.objects.has(previewKey));
+              controller.close();
+            },
+          });
+          const answer = yield* team.fetch(
+            filePiecePath(team.workspaceId, generalId, image.fileId, 1),
+            {
+              method: "PUT",
+              headers: octetHeaders(team.linus.token),
+              body,
+              duplex: "half",
+            } as RequestInit,
+          );
+          const replaced = yield* expectJson(answer, 200, FilePieceStored);
+          assert.strictEqual(replaced.kind, null);
+          // The row no longer names the preview, and its bytes are gone too.
+          assert.isFalse(team.memoryFiles.objects.has(previewKey));
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "a message a Worker from before files deleted after a rollback loses its files at the next sweep",
     () =>
       withTeam((team) =>
