@@ -1461,11 +1461,15 @@ explained in the file named:
   text leaves the file there too: after its `MessagesChanged`, and after
   each live open and passed check for every channel of the workspace
   whose cached `changes_known` is behind, one channel at a time, at most
-  `maxCachedChannelsPerPass` a pass, the workspace's pass coalesced;
+  `maxCachedChannelsPerPass` a pass, the workspace's pass coalesced (a
+  failure of the channel's own moves on to the next, `endsCachedPass`);
   past `maxChangeCatchUpDistance` its cached run is dropped with no
-  request. What it costs: no request while nothing changed; one
-  `?changedAfter=` request per changed channel that has a cached run,
-  per 100 changes.
+  request. A page can end between a deleted reply and its parent's
+  restamp, so each catch-up hands the cache the sequences it read
+  deleted on earlier pages (`deletedBefore` of `Cache.saveChanges`). What
+  it costs: no request while nothing changed; one `?changedAfter=`
+  request per changed channel that has a cached run, per
+  `messageChangesMaxLimit` changes.
 
 ### Sending offline in the desktop app
 
@@ -1580,7 +1584,8 @@ of them depends on it. The traps:
   `newestLoadedIn`, `newestPostsIn`), never its view: the local cache
   sits behind it.
 - `MessagesChanged` goes to `Messages.messagesChanged` (the catch-up of
-  changes, into the cache alone for a channel not on screen), to `Unread`, which asks the workspace's counts again when it
+  changes, into the cache alone for a channel not on screen), to
+  `Unread`, which asks the workspace's counts again when it
   added a mention that may be the person's, took one away, or a delete
   may have changed a count (`countsChanged`; `changeTouchesCounts`,
   never counted here; the answer to the person's own delete asks
@@ -2437,15 +2442,22 @@ where layout 5's `messages_main_list_idx` took 1.6 s), layout 9 drops every run,
 background, and the first open after them loads each channel from the
 server.
 
-Deleting a message has run only in tests: the server against the local
+Deleting a message has run in tests (the server against the local
 Postgres, the desktop main process with the fake server, the fake room
-and real SQLite files under Node, and the window in jsdom. For a
-maintainer to confirm on a Mac: the confirmation and its scrolling
-quote, the destructive colours and the deleted row in both themes,
-Backspace on a Mac keyboard, where the focus goes after Cancel and after
-Delete, the flow against `pnpm alchemy dev` between two computers, and
-the one-time step of a large cache file to layout 10 (one `ALTER
-TABLE`).
+and real SQLite files under Node, and the window in jsdom), and was seen
+in the development app's real window on macOS on 2026-11-30 with two
+accounts, an owner and a member, in light and dark: "Delete message…"
+and its dialog (in the person's own words and a moderator's),
+Backspace, a parent with replies becoming "This message was deleted."
+with its thread still open, deleting replies and the last reply of a
+deleted parent, saving an edit empty, the mention badge following a
+delete, the focus after a delete, the text leaving both accounts' cache
+files (rows and bytes), the account whose channel was off screen
+included, and Postgres holding no text. Not seen there yet: a failed
+delete (Try again, and no Edit while it is failed), a delete offline, a
+delete from a second computer, and a system notification skipped for a
+deleted message (a signed build), nor the one-time step of a large
+cache file to layout 10 (one `ALTER TABLE`).
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
