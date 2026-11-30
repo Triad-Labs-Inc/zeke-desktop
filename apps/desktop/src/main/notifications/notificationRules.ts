@@ -104,8 +104,8 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  * to {@link notifiedReactorsPerAccount} pairs of message and reactor per
  * account, the oldest forgotten first ({@link withReactorNotified}).
  * A read that found nothing to notify ({@link nothingInRead}: the message
- * gone, not the person's or a history line, or a read that failed; or
- * only this reactor's reaction taken back) is remembered for
+ * gone, not the person's or a history line; or only this reactor's
+ * reaction taken back) is remembered for
  * {@link reactionGroupMillis} ({@link withReadAsNothing}), so a reaction
  * added and taken back in a loop costs the author's app at most one read
  * a minute. One read is out per message at a time; the notices of that
@@ -713,9 +713,10 @@ export const withReaction = (
 
 /**
  * What a reaction's read says there is nothing to notify about, for a
- * minute: the whole `message` (`undefined`: gone, or the read failed; not
- * the person's, `ownUserId`'s; a history line), or only this reactor's
- * reaction on it (taken back); `undefined` when there may be something.
+ * minute: the whole `message` (`undefined`: gone; not the person's,
+ * `ownUserId`'s; a history line), or only this reactor's reaction on it
+ * (taken back); `undefined` when there may be something. A read with no
+ * answer (failed or stopped) never comes here: it remembers nothing.
  */
 export const nothingInRead = (
   message: ReadMessageFacts | undefined,

@@ -2132,6 +2132,13 @@ describe("Reactions to Ada's messages", () => {
             yield* settleALot;
             world.server.mode = "up";
             assert.lengthOf(notifier.shown, 1);
+            assert.lengthOf(messageReads(world, direct), 4);
+
+            // The failed read remembered nothing: within the same minute,
+            // another person's reaction reads again and notifies.
+            reacts(setup, engine, once, priya, "👏");
+            yield* waitUntil("shown", () => notifier.shown.length === 2);
+            assert.lengthOf(messageReads(world, direct), 5);
           }),
         ).pipe(Effect.provide(Logger.layer([collectLogs])));
         assert.isTrue(

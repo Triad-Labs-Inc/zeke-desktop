@@ -2108,8 +2108,9 @@ The traps:
   alone, never closed first: Electron's `close()` removes by that id),
   from the minute's one read of the message (`openReactionGroup`); one
   read is out per message, and a read with nothing to notify is
-  remembered for the minute (`withReadAsNothing`). It never counts on the
-  Dock or as unread.
+  remembered for the minute (`withReadAsNothing`); a read that failed or
+  stopped remembers nothing, or one blip would silence the message for
+  everyone. It never counts on the Dock or as unread.
 - Never log what a notification says, a name or an id;
   `test/Notifications.test.ts` checks the captured logs.
 

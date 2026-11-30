@@ -155,6 +155,12 @@ export class Notifier extends Context.Service<
   }
 >()("@zeke/desktop/Notifier") {}
 
+/** A read of a message that had no answer: no token, a failed call, or stopped. */
+const readFailed = "read-failed";
+
+/** What a read of a message found: the message, none (gone), or no answer. */
+type ReadAnswer = Message | undefined | typeof readFailed;
+
 /** How long a click waits for the channel to appear in the list on screen. */
 export const openWaitMillis = 10_000;
 
@@ -223,7 +229,7 @@ const makeNotifications = Effect.gen(function* () {
   const readAsNothing = yield* Ref.make<ReadAsNothing>(new Map());
   // The one read out per message (`reactionGroupKey`), for the notices
   // that wait for it; changed only under `reactionLock`.
-  const readsOut = new Map<string, Deferred.Deferred<Message | undefined>>();
+  const readsOut = new Map<string, Deferred.Deferred<ReadAnswer>>();
   const reactionLock = yield* Semaphore.make(1);
   const memory = new Map<string, PlaceMemory>();
   // Lookups one at a time, so two notices of a channel nobody knows make one request.
@@ -340,11 +346,16 @@ const makeNotifications = Effect.gen(function* () {
    * which is gone, and nothing notifies. A notification already shown for
    * a message deleted since is left as it is.
    */
+  /**
+   * The message of `sequence` (and `messageId`, when given), `undefined`
+   * when the server's answer holds no such message (gone, or deleted), or
+   * {@link readFailed} when there was no answer.
+   */
   const readMessage = (key: ChannelKey, sequence: number, messageId: string | undefined) =>
     Effect.gen(function* () {
       const token = yield* tokenOf(key.accountId);
       if (token === undefined) {
-        return undefined;
+        return readFailed;
       }
       const answer = yield* server
         .listMessagesAfter(token, key.workspaceId, key.channelId, {
@@ -354,7 +365,7 @@ const makeNotifications = Effect.gen(function* () {
         .pipe(Effect.result);
       if (Result.isFailure(answer)) {
         yield* callFailed("Reading a message for a notification failed", answer.failure);
-        return undefined;
+        return readFailed;
       }
       return answer.success.messages.find(
         (message) =>
@@ -623,7 +634,7 @@ const makeNotifications = Effect.gen(function* () {
           if (out !== undefined) {
             return { reads: false, answer: out };
           }
-          const answerOfRead = yield* Deferred.make<Message | undefined>();
+          const answerOfRead = yield* Deferred.make<ReadAnswer>();
           readsOut.set(groupKey, answerOfRead);
           return { reads: true, answer: answerOfRead };
         }
@@ -645,12 +656,19 @@ const makeNotifications = Effect.gen(function* () {
         return;
       }
       const { reads, answer: answerOfRead } = decided;
-      /** Decides with `read` under the lock, remembering a read with nothing to notify. */
-      const decideWith = (read: Message | undefined) =>
+      /**
+       * Decides with `read` under the lock, remembering a read with nothing
+       * to notify. A read with no answer (failed or stopped) decides and
+       * remembers nothing, so the next notice of the message reads again.
+       */
+      const decideWith = (read: ReadAnswer) =>
         Effect.gen(function* () {
           if (reads && readsOut.get(groupKey) === answerOfRead) {
             // A notice from now on decides by what this read leaves remembered.
             readsOut.delete(groupKey);
+          }
+          if (read === readFailed) {
+            return;
           }
           const now = yield* Clock.currentTimeMillis;
           const message =
@@ -705,13 +723,14 @@ const makeNotifications = Effect.gen(function* () {
         yield* decideWith(yield* Deferred.await(answerOfRead));
         return;
       }
-      let read: Message | undefined;
+      let read: ReadAnswer = readFailed;
       yield* Effect.gen(function* () {
         read = yield* readMessage(key, notice.sequence, messageId);
         yield* decideWith(read);
       }).pipe(
         // The notices waiting for this read get it once it is decided, and
-        // also when this fiber stops early (then none, and decide nothing).
+        // also when this fiber stops early (then no answer: they decide and
+        // remember nothing).
         Effect.ensuring(
           Effect.suspend(() => {
             if (readsOut.get(groupKey) === answerOfRead) {
@@ -796,7 +815,7 @@ const makeNotifications = Effect.gen(function* () {
           }
           case "read-it": {
             const message = yield* readMessage(key, sequence, notice.messageId);
-            if (message === undefined) {
+            if (message === undefined || message === readFailed) {
               return;
             }
             read = message;
