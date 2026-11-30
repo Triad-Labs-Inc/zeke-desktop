@@ -53,15 +53,21 @@ describe("reading the draft", () => {
     expect(toSentText(draft, people, false)).toContain("<@u-29>");
   });
 
-  it("orders 30 people picked under one name without reading the draft again", () => {
+  it("orders 30 people picked under one name with one reading of each text, not one per person", () => {
     const sams = Array.from({ length: 30 }, (_, index) => ({ userId: `u-${index}`, name: "Sam" }));
     const before = `${sams.map(() => "@Sam").join(" and ")} ${"words ".repeat(1_000)}`;
     const after = before.replace("@Sam and ", "");
     const left = picksAfterChange(before, after, sams, 0);
     expect(left).toHaveLength(29);
-    // A plain scan: no reading by the parser.
-    expect(reads()).toBe(0);
+    // Where the name counts, in the text before and after: one reading each.
+    expect(vi.mocked(countedMentions).mock.calls.length).toBe(2);
+    vi.mocked(countedMentions).mockClear();
     expect(withPickAt(after, after.length, left, sams[0]!)).toHaveLength(30);
+    expect(vi.mocked(countedMentions).mock.calls.length).toBe(1);
+    vi.mocked(countedMentions).mockClear();
+    // A name picked once orders nothing: no reading.
+    expect(picksAfterChange(before, after, [sams[0]!], 0)).toHaveLength(1);
+    expect(withPickAt(after, 0, [], sams[0]!)).toHaveLength(1);
     expect(reads()).toBe(0);
     expect(pickedStillIn(after, left)).toHaveLength(29);
     expect(vi.mocked(formattingSpans).mock.calls.length).toBeLessThanOrEqual(1);

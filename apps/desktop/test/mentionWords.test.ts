@@ -187,6 +187,45 @@ describe("two people of the same name", () => {
     assert.deepStrictEqual(ids(picked), ["u-sam1", "u-sam2", "u-sam1"]);
   });
 
+  it("give a name in code or after a backslash nobody, so it takes no one's place", () => {
+    const sent = "`@Sam` \\@Sam <@u-sam1> <@u-sam2>";
+    const typed = toTypedText(sent, names, false);
+    assert.strictEqual(typed.text, "`@Sam` \\@Sam @Sam @Sam");
+    assert.deepStrictEqual(ids(typed.picked), ["u-sam1", "u-sam2"]);
+    assert.strictEqual(toSentText(typed.text, typed.picked, false), sent);
+    const changed = `${typed.text}!`;
+    const picked = pickedStillIn(changed, picksAfterChange(typed.text, changed, typed.picked));
+    assert.deepStrictEqual(ids(picked), ["u-sam1", "u-sam2"]);
+    assert.strictEqual(toSentText(changed, picked, false), `${sent}!`);
+    // Taking the name in code away takes nobody away.
+    const shorter = typed.text.slice("`@Sam` ".length);
+    const left = pickedStillIn(shorter, picksAfterChange(typed.text, shorter, typed.picked, 0));
+    assert.deepStrictEqual(ids(left), ["u-sam1", "u-sam2"]);
+  });
+
+  it("are ordered among the names that count when the picker writes one", () => {
+    // Sam 2 picked after a name in code; then Sam 1 picked between them.
+    let text = "`@Sam` @Sam ";
+    let picked = withPickAt("`@Sam` @", "`@Sam` ".length, [], sam2);
+    picked = withPickAt(`\`@Sam\` @${text.slice(7)}`, "`@Sam` ".length, picked, sam1);
+    text = "`@Sam` @Sam @Sam ";
+    assert.deepStrictEqual(ids(picked), ["u-sam1", "u-sam2"]);
+    assert.strictEqual(
+      toSentText(text, pickedStillIn(text, picked), false),
+      "`@Sam` <@u-sam1> <@u-sam2> ",
+    );
+  });
+
+  it("drop the pick of a name that no longer counts", () => {
+    const typed = toTypedText("<@u-sam1> <@u-sam2>", names, false);
+    // A backslash typed before the first, outside the name: it no longer
+    // counts, and the second keeps its own person.
+    const escaped = "\\@Sam @Sam";
+    const picked = pickedStillIn(escaped, picksAfterChange(typed.text, escaped, typed.picked, 1));
+    assert.deepStrictEqual(ids(picked), ["u-sam2"]);
+    assert.strictEqual(toSentText(escaped, picked, false), "\\@Sam <@u-sam2>");
+  });
+
   it("a name written more often than picked is the last one picked", () => {
     assert.strictEqual(
       toSentText("@Sam @Sam @Sam", [sam1, sam2], false),
