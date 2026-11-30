@@ -269,6 +269,24 @@ export {
   ImageSide,
 } from "./DesktopAttachments.ts";
 export {
+  FileDownloadStatus,
+  FileDownloadView,
+  FileOfAccount,
+  MessageFilePlaceView,
+  MessageFilesView,
+  type MessageFilesViewEncoded,
+} from "./DesktopMessageFiles.ts";
+export {
+  type FileRendition,
+  fileRenditions,
+  type MessageFilePlace,
+  messageFileScheme,
+  messageFileUrl,
+  previewSourceOf,
+  readMessageFileUrl,
+  wholeImageAsPreviewMaxSize,
+} from "./messageFileUrls.ts";
+export {
   ComposerChoicesView,
   type ComposerChoicesViewEncoded,
   RecentEmoji,

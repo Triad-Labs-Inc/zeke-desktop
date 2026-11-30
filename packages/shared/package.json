@@ -16,6 +16,7 @@
     "./mentionClaims": "./src/mentionClaims.ts",
     "./mentionTokens": "./src/mentionTokens.ts",
     "./messageFileRules": "./src/messageFileRules.ts",
+    "./messageFileUrls": "./src/messageFileUrls.ts",
     "./messageLinks": "./src/messageLinks.ts",
     "./messageMarkdown": "./src/messageMarkdown.ts",
     "./messageText": "./src/messageText.ts",
