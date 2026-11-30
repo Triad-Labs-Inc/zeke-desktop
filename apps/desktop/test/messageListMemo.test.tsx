@@ -5,6 +5,7 @@ import type { MessagesViewEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
+import { quickReactionLabel, reactionPillLabel } from "../src/renderer/lib/messageReactions.ts";
 import {
   adaAccount,
   emptyChannels,
@@ -21,6 +22,17 @@ import {
 vi.mock("../src/renderer/lib/messageGroups.ts", async (importOriginal) => {
   const original = await importOriginal<typeof import("../src/renderer/lib/messageGroups.ts")>();
   return { ...original, formatTime: vi.fn<typeof original.formatTime>(original.formatTime) };
+});
+
+// A pill names itself once per render, and the bar names each quick
+// reaction once per render: how the connection test counts them.
+vi.mock("../src/renderer/lib/messageReactions.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/renderer/lib/messageReactions.ts")>();
+  return {
+    ...original,
+    reactionPillLabel: vi.fn<typeof original.reactionPillLabel>(original.reactionPillLabel),
+    quickReactionLabel: vi.fn<typeof original.quickReactionLabel>(original.quickReactionLabel),
+  };
 });
 
 // The edit box scrolls itself into view, which jsdom cannot.
@@ -316,5 +328,30 @@ describe("Adding a message to the list", () => {
     );
     expect(await screen.findByRole("dialog", { name: "Add reaction" })).toBeTruthy();
     expect(renders).not.toHaveBeenCalled();
+  });
+
+  it("renders no row when the connection drops: only the pills and the one bar", async () => {
+    const messages = manyMessages(loaded);
+    const zeke = renderList(messages);
+    const list = await screen.findByRole("region", { name: "Messages in #general" });
+    const user = userEvent.setup();
+    await user.hover(within(list).getAllByRole("listitem")[3]!);
+    const rows = vi.mocked(formatTime);
+    const pills = vi.mocked(reactionPillLabel);
+    const bars = vi.mocked(quickReactionLabel);
+    rows.mockClear();
+    pills.mockClear();
+    bars.mockClear();
+    act(() => zeke.pushMessages(messagesView(messages, { editAvailability: "offline" })));
+    expect(
+      within(list)
+        .getAllByRole("button", { name: "React with 👍" })[0]
+        ?.getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(rows).not.toHaveBeenCalled();
+    // The 29 rows with a pill (every seventh of 200), one pill each.
+    expect(pills).toHaveBeenCalledTimes(29);
+    // The one bar, with its three quick reactions.
+    expect(bars).toHaveBeenCalledTimes(3);
   });
 });
