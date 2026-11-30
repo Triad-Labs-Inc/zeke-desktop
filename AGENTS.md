@@ -3061,52 +3061,71 @@ not been seen on a signed build) are for a maintainer to confirm in a
 signed build on a Mac, on each release ("Check a release" in
 `docs/operations/releases.md`).
 
-Message files have run only in tests: the rows, attaching, reads and the
+Message files have run in tests: the rows, attaching, reads and the
 sweep's statements with their plans against the local Postgres, and the
 routes (`POST /api/me/unsent-uploads/remove` included) with an in-memory
-store in place of R2. The sweep's time budget and R2's `NoSuchUpload` code
-on an abort have not run against Cloudflare. R2's multipart uploads and
-range reads through the binding, the bucket's lifecycle rule, Alchemy's
-local stand-in for the bucket under `alchemy dev`, the Cron Trigger (in a
-deployed Worker or on `alchemy dev`'s timer, and the database connection
-inside a scheduled run) and a 100 MiB upload through a real Worker have
-run nowhere; see `docs/operations/message-files.md`.
+store in place of R2. On 2026-11-30 they also ran under `alchemy dev`,
+with Alchemy's local stand-in for the bucket, from the desktop app's real
+window with two accounts: uploads in pieces (a 20 MiB file in three, a
+95 MiB file in twelve), reads and downloads byte-identical to the
+originals, a deleted message's rows gone from Postgres and its picture's
+address answering not found, the rows themselves (the kind from the
+bytes, none for SVG and HTML, the installation id set, previews
+recorded), and the scheduled sweep through its local trigger
+(`/cdn-cgi/handler/scheduled?cron=23+*+*+*+*` answered ok and logged its
+counts; without the `cron` value it answered 500). Not run: a ranged
+read, and anything on Cloudflare: R2 itself and its multipart uploads
+and range reads through the binding, the bucket's lifecycle rule, the
+Cron Trigger in a deployed Worker (and the database connection inside a
+scheduled run there), the sweep's time budget and R2's `NoSuchUpload`
+code on an abort, and a 100 MiB upload through a real Worker; see
+`docs/operations/message-files.md`.
 
 Attaching files in the desktop app (`src/main/attachments`, the send
 queue's files, the cache's layouts 12 and 13, and the sweep of open
-uploads) has run only with the fake
-server's file routes, fakes for Electron, real files in a temporary
-folder and real SQLite files under Node; the window's side (the "+",
-the drop areas, paste, the tray, its problems and lines, sending with
-files and waiting for them, the previews' handshake with a fake of the
-image work, and an unsent message's files) only in jsdom. The system's
-file chooser, `webUtils.getPathForFile` in the sandboxed preload, real
-drags from the Finder over the list, the thread and the title bar (no
-flicker, Escape, leaving the window, a drop outside a drop area), paste
-of a screenshot and of files copied in the Finder, the previews made by
-`createImageBitmap` and `OffscreenCanvas` (an animated GIF's first frame,
-a rotated photo turned upright, a huge picture left an icon,
-a large photo within the 256 KB cap), the tiles' pictures under the
-built window's Content Security Policy, the tray, the drop area and the
-problem tiles in both themes, real uploads against
-`pnpm alchemy dev`, large files on a slow link, and the one-time step of
-a large cache file to layout 12 (two `ALTER TABLE`) are for a maintainer
-to confirm on a Mac.
+uploads) has run with the fake server's file routes, fakes for Electron,
+real files in a temporary folder and real SQLite files under Node, and
+the window's side in jsdom. On 2026-11-30 it was seen in the development
+app's real window against `pnpm alchemy dev`, with two accounts, in light
+and dark: the drop area over the list and over the thread panel; the
+tray (image tiles, chips, a name cut in the middle, removing one); a
+20 MiB file uploaded in three pieces and a 95 MiB file in twelve, the
+bar moving; Send waiting for an upload ("Sending when the files are
+ready…"); a 101 MiB chip blocking Send; twelve files giving ten and the
+line that says so; a message of files alone, text with files, and a
+reply with a file; pasting an image; and the unsent uploads marked
+removing on the server within two seconds of quitting the app. Not seen:
+the "+" button's native file chooser (the button is there, first in its
+row, named "Add files"), a failed upload and its Try again, sending
+offline, real drags from the Finder over the title bar (no flicker,
+Escape, leaving the window, a drop outside a drop area), files copied in
+the Finder and pasted, the previews of an animated GIF, of a rotated photo
+(turned upright), of a huge picture (left an icon) and of a large
+photo within the 256 KB cap, the tray's pictures under the packaged
+app's Content Security Policy, large files on a slow link, and the
+one-time step of a large cache file to layout 12 (two `ALTER TABLE`):
+for a maintainer to confirm on a Mac.
 
 Files in messages in the desktop app (`src/main/messageFiles`, the
-previews beside the cache) have run only with the fake server's file
-routes, no Electron, a real cache in a temporary folder and a temporary
-Downloads folder, and the window's side (the pictures, the large view,
-the file cards and their downloads) only in jsdom, where no `<img>`
-loads. Nothing of it has run in a real Electron window: the `zeke-file:`
-scheme under the real Content Security Policy, `<img>` loading and
-streaming through it, the reserved boxes keeping the list on the bottom
-as pictures load, the large view (its dark surface, the strip under the
-lights, the arrows and keys, a whole picture loading over its preview),
-cancelling a whole image by closing the view, `app.getPath("downloads")`
-and Finder, the cards' hover in both themes, and the quarantine mark on
-a download (in a development and a packaged build) are for a maintainer
-to confirm on a Mac.
+previews beside the cache) have run with the fake server's file routes,
+no Electron, a real cache in a temporary folder and a temporary
+Downloads folder, and the window's side in jsdom, where no `<img>`
+loads. On 2026-11-30 they were seen in the development app's real
+window against `pnpm alchemy dev`, with two accounts, in light and dark:
+pictures in a message at their own shape within 360 by 280 and as 150
+by 110 tiles, loading through `zeke-file:`; the large view in both
+themes with its top bar, arrows and keys, Escape and the focus going
+back; file cards with their hover; SVG and HTML as plain cards;
+downloads byte-identical to the originals (a 20 MiB file by checksum),
+"name (1).ext" on a second save, and the quarantine flag set; the second
+account seeing and downloading the same files; and deleting a message
+with files (the row gone for both accounts, its picture's address not
+found, its previews gone from the disk). Not seen: a failed download
+and its Try again, a picture waiting offline, the "files were not
+carried over" line (no shared history was made), the reserved boxes
+keeping the list on the bottom in a long channel, cancelling a whole
+image by closing the view, and the quarantine mark in a packaged build:
+for a maintainer to confirm on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
