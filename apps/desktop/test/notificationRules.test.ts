@@ -28,6 +28,10 @@ import {
   withoutReactionGroup,
   hasReactorNotified,
   notifiedReactorsPerAccount,
+  nothingInRead,
+  readAsNothingMax,
+  wasReadAsNothing,
+  withReadAsNothing,
   type ReadMessageFacts,
   reactionGroupKey,
   reactionGroupMillis,
@@ -585,7 +589,11 @@ const adaMessage: ReadMessageFacts = {
 };
 
 /** Nothing remembered of the reactions to a message. */
-const nothingRemembered: ReactionMemoryFacts = { reactorNotified: false, groupOpen: false };
+const nothingRemembered: ReactionMemoryFacts = {
+  reactorNotified: false,
+  readAsNothing: false,
+  groupOpen: false,
+};
 
 /**
  * What a reaction comes to under `settings`, once its place is known,
@@ -688,6 +696,9 @@ describe("Whether a reaction to the person's message notifies", () => {
     assert.strictEqual(placed({}), "read-it");
     // A group open: shown from what it kept, with no read.
     assert.strictEqual(placed({ groupOpen: true }), "notify");
+    // Read within the minute as nothing to notify: no read again.
+    assert.strictEqual(placed({ readAsNothing: true }), "no");
+    assert.strictEqual(placed({ readAsNothing: true, groupOpen: true }), "no");
     // A reactor who already notified of this message: never again, read or not.
     assert.strictEqual(placed({ reactorNotified: true }), "no");
     assert.strictEqual(placed({ reactorNotified: true, groupOpen: true }), "no");
@@ -861,6 +872,34 @@ describe("Reactions to one message within a minute", () => {
     assert.isFalse(hasReactorNotified(notified, key, "m1", "priya"));
     assert.isTrue(hasReactorNotified(notified, key, "n0", "priya"));
     assert.strictEqual(notified.get(ada)?.size, notifiedReactorsPerAccount);
+  });
+
+  it("remember a read with nothing to notify for a minute, the message's or one reactor's", () => {
+    assert.strictEqual(nothingInRead(undefined, ada), "message");
+    assert.strictEqual(nothingInRead({ ...adaMessage, authorUserId: grace }, ada), "message");
+    assert.strictEqual(nothingInRead({ ...adaMessage, isHistoryLine: true }, ada), "message");
+    assert.strictEqual(nothingInRead({ ...adaMessage, reactionStillThere: false }, ada), "reactor");
+    assert.isUndefined(nothingInRead(adaMessage, ada));
+
+    const whole = withReadAsNothing(new Map(), key, "m1", null, 1_000);
+    assert.isTrue(wasReadAsNothing(whole, key, "m1", "priya", 1_000 + reactionGroupMillis - 1));
+    assert.isFalse(wasReadAsNothing(whole, key, "m1", "priya", 1_000 + reactionGroupMillis));
+    assert.isFalse(wasReadAsNothing(whole, key, "m2", "priya", 1_000));
+    assert.isFalse(wasReadAsNothing(whole, { ...key, accountId: grace }, "m1", "priya", 1_000));
+    const one = withReadAsNothing(new Map(), key, "m1", "priya", 1_000);
+    assert.isTrue(wasReadAsNothing(one, key, "m1", "priya", 2_000));
+    assert.isFalse(wasReadAsNothing(one, key, "m1", "linus", 2_000));
+    // Old ones are forgotten as new ones come, and there are never too many.
+    assert.strictEqual(
+      withReadAsNothing(one, key, "m2", null, 1_000 + reactionGroupMillis).size,
+      1,
+    );
+    let many: ReturnType<typeof withReadAsNothing> = new Map();
+    for (let index = 0; index <= readAsNothingMax; index += 1) {
+      many = withReadAsNothing(many, key, `m${String(index)}`, null, 1_000);
+    }
+    assert.strictEqual(many.size, readAsNothingMax);
+    assert.isFalse(wasReadAsNothing(many, key, "m0", "priya", 1_000));
   });
 
   it("keep each message, and each account, apart", () => {

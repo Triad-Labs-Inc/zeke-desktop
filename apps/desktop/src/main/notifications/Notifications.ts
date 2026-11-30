@@ -6,7 +6,7 @@ import {
   type Message,
   NotSignedIn,
 } from "@zeke/shared";
-import { Clock, Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
+import { Clock, Context, Deferred, Effect, Layer, Ref, Result, Semaphore } from "effect";
 import { Accounts } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -29,6 +29,7 @@ import {
   hasReactorNotified,
   type NotificationTarget,
   type NotifiedReactors,
+  nothingInRead,
   notificationContent,
   type Noted,
   type NotifyFacts,
@@ -41,6 +42,7 @@ import {
   openReactionGroup,
   type ReactedMessage,
   type ReactionMemoryFacts,
+  type ReadAsNothing,
   reactionContent,
   type ReactionGroups,
   reactionGroupKey,
@@ -49,6 +51,8 @@ import {
   stillReacted,
   withNoted,
   withoutReactionGroup,
+  wasReadAsNothing,
+  withReadAsNothing,
   withReaction,
   withReactorNotified,
 } from "./notificationRules.ts";
@@ -88,8 +92,11 @@ import {
  *   `mentionsReader`; for a reaction, for its text, that it is still the
  *   person's and still there, that the reaction is still on it, the
  *   reactor's name (its reactions name up to ten people) and, for a
- *   reply, its thread, once per message per minute (the reactions after
- *   it within the minute are shown from that read: `openReactionGroup`).
+ *   reply, its thread, at most once per message per minute, one read out
+ *   per message (the reactions after it within the minute are shown from
+ *   that read: `openReactionGroup`; a read with nothing to notify is
+ *   remembered for the minute: `withReadAsNothing`), and never for a
+ *   reactor who already notified of that message (`withReactorNotified`).
  *   A read that fails is not tried again.
  *
  * A reactor the message's reactions do not name (past ten) is "Someone".
@@ -212,6 +219,11 @@ const makeNotifications = Effect.gen(function* () {
   const reactionGroups = yield* Ref.make<ReactionGroups>(new Map());
   // Who already notified of which message, for the run (bounded per account).
   const notifiedReactors = yield* Ref.make<NotifiedReactors>(new Map());
+  // The messages, or reactors' reactions, read within the minute as nothing to notify.
+  const readAsNothing = yield* Ref.make<ReadAsNothing>(new Map());
+  // The one read out per message (`reactionGroupKey`), for the notices
+  // that wait for it; changed only under `reactionLock`.
+  const readsOut = new Map<string, Deferred.Deferred<Message | undefined>>();
   const reactionLock = yield* Semaphore.make(1);
   const memory = new Map<string, PlaceMemory>();
   // Lookups one at a time, so two notices of a channel nobody knows make one request.
@@ -500,6 +512,13 @@ const makeNotifications = Effect.gen(function* () {
       const notified = yield* Ref.get(notifiedReactors);
       const remembered: ReactionMemoryFacts = {
         reactorNotified: hasReactorNotified(notified, key, messageId, reactorUserId),
+        readAsNothing: wasReadAsNothing(
+          yield* Ref.get(readAsNothing),
+          key,
+          messageId,
+          reactorUserId,
+          now,
+        ),
         groupOpen: openReactionGroup(groups, reactionGroupKey(key, messageId), now) !== undefined,
       };
       return remembered;
@@ -565,10 +584,15 @@ const makeNotifications = Effect.gen(function* () {
   /**
    * The rest of a reaction's decision, once its place is known (`facts`):
    * what is remembered of the message decides first, under `reactionLock`
-   * (a group still open shows the reaction from what it kept, with no
-   * read); else the message is read, outside the lock, and decided again
-   * under it with the read, the settings and the focus as they are then,
-   * so nothing changes between a decision and its notification.
+   * (a reactor who already notified of it, or a read within the minute
+   * that found nothing to notify, ends it; a group still open shows the
+   * reaction from what it kept, with no read); else the message is read,
+   * outside the lock, one read out per message: a notice of the same
+   * message meanwhile waits for that read and decides with it. Each then
+   * decides again under the lock with the read, the settings and the focus
+   * as they are then, so nothing changes between a decision and its
+   * notification, and a read that found nothing to notify is remembered
+   * for the minute (`withReadAsNothing`).
    */
   const decideReaction = (
     key: ChannelKey,
@@ -586,7 +610,7 @@ const makeNotifications = Effect.gen(function* () {
       const decided = yield* Effect.gen(function* () {
         const known = yield* ruleOf(key);
         if (known === undefined) {
-          return "done" as const;
+          return undefined;
         }
         const now = yield* Clock.currentTimeMillis;
         const answer = notifyDecision(known.rule, {
@@ -595,7 +619,13 @@ const makeNotifications = Effect.gen(function* () {
           reactionMemory: yield* recall(key, messageId, reaction.reactorUserId, now),
         });
         if (answer === "read-it") {
-          return "read" as const;
+          const out = readsOut.get(groupKey);
+          if (out !== undefined) {
+            return { reads: false, answer: out };
+          }
+          const answerOfRead = yield* Deferred.make<Message | undefined>();
+          readsOut.set(groupKey, answerOfRead);
+          return { reads: true, answer: answerOfRead };
         }
         const openGroup = openReactionGroup(yield* Ref.get(reactionGroups), groupKey, now);
         if (answer === "notify" && openGroup !== undefined) {
@@ -609,49 +639,88 @@ const makeNotifications = Effect.gen(function* () {
             now,
           );
         }
-        return "done" as const;
+        return undefined;
       }).pipe(Semaphore.withPermit(reactionLock));
-      if (decided === "done") {
+      if (decided === undefined) {
         return;
       }
-      const read = yield* readMessage(key, notice.sequence, messageId);
-      if (read === undefined) {
+      const { reads, answer: answerOfRead } = decided;
+      /** Decides with `read` under the lock, remembering a read with nothing to notify. */
+      const decideWith = (read: Message | undefined) =>
+        Effect.gen(function* () {
+          if (reads && readsOut.get(groupKey) === answerOfRead) {
+            // A notice from now on decides by what this read leaves remembered.
+            readsOut.delete(groupKey);
+          }
+          const now = yield* Clock.currentTimeMillis;
+          const message =
+            read === undefined
+              ? undefined
+              : {
+                  ...readFactsOf(read),
+                  reactionStillThere: stillReacted(
+                    read.reactions ?? [],
+                    reaction.emoji,
+                    reaction.reactorUserId,
+                  ),
+                };
+          const nothing = nothingInRead(message, key.accountId);
+          if (nothing !== undefined) {
+            yield* Ref.update(readAsNothing, (current) =>
+              withReadAsNothing(
+                current,
+                key,
+                messageId,
+                nothing === "message" ? null : reaction.reactorUserId,
+                now,
+              ),
+            );
+          }
+          const known = yield* ruleOf(key);
+          if (read === undefined || message === undefined || known === undefined) {
+            return;
+          }
+          const answer = notifyDecision(known.rule, {
+            ...facts,
+            // The person may have opened the channel meanwhile.
+            watched: yield* isWatched(key),
+            reactionMemory: yield* recall(key, messageId, reaction.reactorUserId, now),
+            message,
+          });
+          if (answer === "notify") {
+            yield* takeInReaction(
+              key,
+              place,
+              { text: read.text, mentions: read.mentions, target: targetOf(key, read) },
+              {
+                ...reaction,
+                reactorName: reactorNameIn(read.reactions ?? [], reaction.reactorUserId) ?? null,
+              },
+              known.values,
+              now,
+            );
+          }
+        }).pipe(Semaphore.withPermit(reactionLock));
+      if (!reads) {
+        yield* decideWith(yield* Deferred.await(answerOfRead));
         return;
       }
+      let read: Message | undefined;
       yield* Effect.gen(function* () {
-        const known = yield* ruleOf(key);
-        if (known === undefined) {
-          return;
-        }
-        const now = yield* Clock.currentTimeMillis;
-        const answer = notifyDecision(known.rule, {
-          ...facts,
-          // The person may have opened the channel meanwhile.
-          watched: yield* isWatched(key),
-          reactionMemory: yield* recall(key, messageId, reaction.reactorUserId, now),
-          message: {
-            ...readFactsOf(read),
-            reactionStillThere: stillReacted(
-              read.reactions ?? [],
-              reaction.emoji,
-              reaction.reactorUserId,
-            ),
-          },
-        });
-        if (answer === "notify") {
-          yield* takeInReaction(
-            key,
-            place,
-            { text: read.text, mentions: read.mentions, target: targetOf(key, read) },
-            {
-              ...reaction,
-              reactorName: reactorNameIn(read.reactions ?? [], reaction.reactorUserId) ?? null,
-            },
-            known.values,
-            now,
-          );
-        }
-      }).pipe(Semaphore.withPermit(reactionLock));
+        read = yield* readMessage(key, notice.sequence, messageId);
+        yield* decideWith(read);
+      }).pipe(
+        // The notices waiting for this read get it once it is decided, and
+        // also when this fiber stops early (then none, and decide nothing).
+        Effect.ensuring(
+          Effect.suspend(() => {
+            if (readsOut.get(groupKey) === answerOfRead) {
+              readsOut.delete(groupKey);
+            }
+            return Deferred.succeed(answerOfRead, read);
+          }),
+        ),
+      );
     });
 
   /**

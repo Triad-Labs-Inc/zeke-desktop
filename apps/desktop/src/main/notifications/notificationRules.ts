@@ -94,6 +94,7 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  * | What is remembered of the message                  | Then                            |
  * | -------------------------------------------------- | ------------------------------- |
  * | this reactor already notified of it, any emoji     | no                              |
+ * | read within a minute as nothing to notify          | no                              |
  * | its group is open (younger than a minute)          | notify from the group, no read  |
  * | none of that                                       | read it                         |
  *
@@ -102,6 +103,13 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  * the author's computer ping at will. That is remembered for the run, up
  * to {@link notifiedReactorsPerAccount} pairs of message and reactor per
  * account, the oldest forgotten first ({@link withReactorNotified}).
+ * A read that found nothing to notify ({@link nothingInRead}: the message
+ * gone, not the person's or a history line, or a read that failed; or
+ * only this reactor's reaction taken back) is remembered for
+ * {@link reactionGroupMillis} ({@link withReadAsNothing}), so a reaction
+ * added and taken back in a loop costs the author's app at most one read
+ * a minute. One read is out per message at a time; the notices of that
+ * message meanwhile wait for it and decide with it (`Notifications.ts`).
  *
  * Read, the message must be the person's, still there and not a history
  * line, with the reaction still on it ({@link stillReacted}).
@@ -244,6 +252,11 @@ export interface NotifyFacts {
 export interface ReactionMemoryFacts {
   /** This reactor already notified the person of this message, with any emoji. */
   readonly reactorNotified: boolean;
+  /**
+   * The message, or this reactor's reaction on it, was read within
+   * {@link reactionGroupMillis} as nothing to notify.
+   */
+  readonly readAsNothing: boolean;
   /** A group of the message is open: a reaction joins it, shown from what it kept. */
   readonly groupOpen: boolean;
 }
@@ -305,7 +318,7 @@ export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnsw
     if (memory === undefined) {
       return "recall";
     }
-    if (memory.reactorNotified) {
+    if (memory.reactorNotified || memory.readAsNothing) {
       return "no";
     }
     if (message !== undefined) {
@@ -696,6 +709,72 @@ export const withReaction = (
   const changed =
     known === undefined || group.reactors !== known.reactors || group.emoji !== known.emoji;
   return { group, replaces: known !== undefined, changed, groups: next };
+};
+
+/**
+ * What a reaction's read says there is nothing to notify about, for a
+ * minute: the whole `message` (`undefined`: gone, or the read failed; not
+ * the person's, `ownUserId`'s; a history line), or only this reactor's
+ * reaction on it (taken back); `undefined` when there may be something.
+ */
+export const nothingInRead = (
+  message: ReadMessageFacts | undefined,
+  ownUserId: string,
+): "message" | "reactor" | undefined => {
+  if (message === undefined || message.isHistoryLine || message.authorUserId !== ownUserId) {
+    return "message";
+  }
+  return message.reactionStillThere === true ? undefined : "reactor";
+};
+
+/**
+ * The reads with nothing to notify, by message, or by message and
+ * reactor, with when they were read: kept for {@link reactionGroupMillis}.
+ */
+export type ReadAsNothing = ReadonlyMap<string, number>;
+
+/** How many reads with nothing to notify are kept at most; the oldest go first. */
+export const readAsNothingMax = 1_000;
+
+/** The key of a read with nothing to notify: the message's, or with `reactorUserId` that reactor's. */
+const readAsNothingKey = (key: ChannelKey, messageId: string, reactorUserId: string | null) =>
+  JSON.stringify([channelKeyText(key), messageId, reactorUserId]);
+
+/**
+ * Whether message `messageId` of `key`, or `reactorUserId`'s reaction on
+ * it, was read as nothing to notify within {@link reactionGroupMillis} of `now`.
+ */
+export const wasReadAsNothing = (
+  memory: ReadAsNothing,
+  key: ChannelKey,
+  messageId: string,
+  reactorUserId: string,
+  now: number,
+) =>
+  [null, reactorUserId].some((who) => {
+    const at = memory.get(readAsNothingKey(key, messageId, who));
+    return at !== undefined && now - at < reactionGroupMillis;
+  });
+
+/**
+ * `memory` with message `messageId` of `key` (with `reactorUserId`, only
+ * that reactor's reaction on it) read as nothing to notify at `now`,
+ * forgetting those past {@link reactionGroupMillis} and, past
+ * {@link readAsNothingMax}, the oldest.
+ */
+export const withReadAsNothing = (
+  memory: ReadAsNothing,
+  key: ChannelKey,
+  messageId: string,
+  reactorUserId: string | null,
+  now: number,
+): ReadAsNothing => {
+  const text = readAsNothingKey(key, messageId, reactorUserId);
+  const kept = [...memory].filter(
+    ([known, at]) => known !== text && now - at < reactionGroupMillis,
+  );
+  kept.push([text, now]);
+  return new Map(kept.slice(-readAsNothingMax));
 };
 
 /**

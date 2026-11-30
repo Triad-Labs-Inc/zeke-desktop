@@ -1823,6 +1823,74 @@ describe("Reactions to Ada's messages", () => {
       }),
   );
 
+  it.effect(
+    "read a message at most once a minute when there is nothing to notify, and once for the notices meanwhile",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, engine, plans, direct, messageRoutes } = setup;
+        const toggled = messageRoutes.post(direct, ada, "Toggled");
+        const gone = messageRoutes.post(direct, ada, "Gone");
+        const popular = messageRoutes.post(plans, ada, "Popular");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            // Grace adds and takes back at once, again and again: one read.
+            for (let round = 0; round < 5; round += 1) {
+              messageRoutes.react(toggled, grace, "🎉", true);
+              const change = toggled.change ?? 0;
+              messageRoutes.react(toggled, grace, "🎉", false);
+              tellReacted(setup, engine, toggled, grace, "🎉", change);
+              yield* settleALot;
+            }
+            assert.lengthOf(messageReads(world, direct), 1);
+            // Someone else's reaction to it is read: it may be there.
+            reacts(setup, engine, toggled, linus, "👍");
+            yield* waitUntil("Linus's", () => notifier.shown.length === 1);
+            assert.lengthOf(messageReads(world, direct), 2);
+
+            // A message gone: one read for everyone within the minute.
+            messageRoutes.react(gone, grace, "👀", true);
+            const reactedAt = gone.change ?? 0;
+            messageRoutes.remove(gone);
+            tellReacted(setup, engine, gone, grace, "👀", reactedAt);
+            yield* settleALot;
+            tellReacted(setup, engine, gone, mary, "👀", reactedAt + 1);
+            yield* settleALot;
+            assert.lengthOf(messageReads(world, direct), 3);
+            // After the minute it is read again.
+            yield* TestClock.adjust(reactionGroupMillis);
+            tellReacted(setup, engine, gone, quinn, "👀", reactedAt + 2);
+            yield* settleALot;
+            assert.lengthOf(messageReads(world, direct), 4);
+            assert.lengthOf(notifier.shown, 1);
+
+            // Three notices while the first read is out: that one read serves all.
+            const held = holdRequests(
+              world,
+              `/api/workspaces/${engine}/channels/${plans.id}/messages`,
+              { count: 1 },
+            );
+            reacts(setup, engine, popular, grace, "🎉");
+            yield* waitUntil("the read out", () => held.held() === 1);
+            reacts(setup, engine, popular, linus, "👍");
+            reacts(setup, engine, popular, mary, "🚀");
+            yield* settleALot;
+            held.release();
+            yield* waitUntil("all three", () => notifier.shown.length === 4);
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 4);
+            assert.lengthOf(messageReads(world, plans), 1);
+            assert.strictEqual(
+              notifier.shown.at(-1)?.title,
+              "Grace and 2 others reacted 🎉 👍 🚀 in # plans",
+            );
+          }),
+        );
+      }),
+  );
+
   it.effect("read the message once for many reactions within a minute, and again after it", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
