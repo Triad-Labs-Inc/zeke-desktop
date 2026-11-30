@@ -13,6 +13,7 @@ import {
   copiedMessageText,
   mentionNamesOf,
   mentionsKeyOf,
+  pendingEditMentionNames,
   plainExcerpt,
   unsentMentionNames,
 } from "../lib/mentions.ts";
@@ -478,7 +479,6 @@ const MessageRow = memo(function MessageRow({
   const onBand = threadIsOpen || isEditing;
   const name = authorName ?? "Deleted account";
   const mentions = useMemo(() => mentionNamesOf(mentionsKey, readerId), [mentionsKey, readerId]);
-  const copiedText = () => copiedMessageText(text, mentions);
   const hasThreadLine =
     openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
   const estimatedHeight =
@@ -635,7 +635,10 @@ const MessageRow = memo(function MessageRow({
             openThreadId={openThreadId}
             canEdit={canEdit}
             editBlocked={editBlocked}
-            copiedText={copiedText}
+            text={text}
+            pendingText={pendingText}
+            mentionsKey={mentionsKey}
+            readerId={readerId}
             onEdit={onEdit}
             onOpenThread={onOpenThread}
           />
@@ -651,9 +654,10 @@ const MessageRow = memo(function MessageRow({
  * The bar over a message, as {@link MessageRow} fills it: "Reply in
  * thread" with an `openThreadId`, then More, whose menu has "Edit message"
  * on the person's own (`canEdit`; off, with the reason, while
- * `editBlocked`), then "Copy text". Mounted on one row at a time
- * (`lib/messageBar.ts`), so a button added here costs one row, not the
- * whole list.
+ * `editBlocked`), then "Copy text", which copies the text the row shows:
+ * an edit not saved yet (`pendingText`) when there is one. Mounted on one
+ * row at a time (`lib/messageBar.ts`), so a button added here costs one
+ * row, not the whole list.
  */
 function RowBar({
   messageId,
@@ -661,7 +665,10 @@ function RowBar({
   openThreadId,
   canEdit,
   editBlocked,
-  copiedText,
+  text,
+  pendingText,
+  mentionsKey,
+  readerId,
   onEdit,
   onOpenThread,
 }: {
@@ -670,11 +677,22 @@ function RowBar({
   openThreadId: string | null;
   canEdit: boolean;
   editBlocked: string | null;
-  /** What "Copy text" copies, worked out only when it is chosen. */
-  copiedText: () => string;
+  text: string;
+  pendingText: string | null;
+  mentionsKey: string | null;
+  readerId: string;
   onEdit: (messageId: string) => void;
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
 }) {
+  const { people, inChannel } = useMentionPeople();
+  // As the row draws it (`PendingEditText` for an edit not saved yet).
+  const copiedText = () =>
+    pendingText === null
+      ? copiedMessageText(text, mentionNamesOf(mentionsKey, readerId))
+      : copiedMessageText(
+          pendingText,
+          pendingEditMentionNames(people, inChannel, mentionsKey, readerId),
+        );
   return (
     <MessageActionBar messageId={messageId} className={className}>
       {openThreadId === null ? null : (

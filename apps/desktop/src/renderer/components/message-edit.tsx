@@ -13,7 +13,7 @@ import { useMentionPeople } from "../lib/mentionPeople.ts";
 import { focusRowActions, useMessageBarStore } from "../lib/messageBar.ts";
 import { editProblemLine, isShownByView, type JustSavedEdit } from "../lib/messageEdits.ts";
 import { dayAndTime } from "../lib/messageGroups.ts";
-import { mentionNamesOf, toTypedText, unsentMentionNames } from "../lib/mentions.ts";
+import { mentionNamesOf, pendingEditMentionNames, toTypedText } from "../lib/mentions.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import type { MessageEditing } from "../lib/useMessageEditing.ts";
 import type { MessageActions, MessagesController } from "../lib/useMessages.ts";
@@ -189,11 +189,10 @@ export function PendingEditText({
   onOpenLink: (url: string) => void;
 }) {
   const { people, inChannel } = useMentionPeople();
-  const mentions = useMemo(() => {
-    const atHand = unsentMentionNames(people, inChannel, readerId);
-    const own = mentionNamesOf(mentionsKey, readerId);
-    return { ...atHand, names: new Map([...atHand.names, ...own.names]) };
-  }, [people, inChannel, mentionsKey, readerId]);
+  const mentions = useMemo(
+    () => pendingEditMentionNames(people, inChannel, mentionsKey, readerId),
+    [people, inChannel, mentionsKey, readerId],
+  );
   const after = useMemo(
     () => (saving ? <span className="text-xs text-muted-foreground">Saving…</span> : null),
     [saving],

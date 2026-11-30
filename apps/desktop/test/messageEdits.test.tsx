@@ -647,6 +647,18 @@ describe("An edit not saved yet", () => {
     expect(within(row).getByText("Saving…")).toBeTruthy();
   });
 
+  it.each(["saving", "failed"] as const)(
+    "copies the text it shows with Copy text while %s",
+    async (status) => {
+      renderEdits({ messages: messagesView({ edits: [edit(status, "offline")] }) });
+      const row = rowOf(await mainList(), "Ask");
+      const user = userEvent.setup();
+      const menu = await openMore(user, row);
+      await user.click(within(menu).getByRole("menuitem", { name: "Copy text" }));
+      expect(await navigator.clipboard.readText()).toBe("Ask @Grace Hopper later");
+    },
+  );
+
   it("says why it failed, with Try again, Cancel, and Edit back into the box", async () => {
     const zeke = renderEdits({ messages: messagesView({ edits: [edit("failed", "offline")] }) });
     const row = rowOf(await mainList(), "Ask");

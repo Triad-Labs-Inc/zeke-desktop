@@ -133,6 +133,23 @@ export const unsentMentionNames = (
 });
 
 /**
+ * The names an edit not saved yet shows its mentions by: the message's own
+ * mentions (`mentionsKey`, as {@link mentionsKeyOf} writes them) over the
+ * people at hand, since the server has not said yet what the new text
+ * mentions; `<!channel>` and `<!here>` as for an unsent message.
+ */
+export const pendingEditMentionNames = (
+  people: ReadonlyArray<NamedPerson>,
+  inChannel: boolean,
+  mentionsKey: string | null,
+  readerId: string,
+): MentionNames => {
+  const atHand = unsentMentionNames(people, inChannel, readerId);
+  const own = mentionNamesOf(mentionsKey, readerId);
+  return { ...atHand, names: new Map([...atHand.names, ...own.names]) };
+};
+
+/**
  * What "Copy text" puts on the clipboard for a message: its text as
  * written, Markdown markers and all, with each mention token that counts
  * written as the message shows it (`mentionLook`: `@Ada Lovelace`,
