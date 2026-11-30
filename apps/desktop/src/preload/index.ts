@@ -8,6 +8,7 @@ import type {
   LiveViewEncoded,
   MacOptionsViewEncoded,
   MembersViewEncoded,
+  MessageFilesViewEncoded,
   MessagesViewEncoded,
   NotificationSettingsViewEncoded,
   ReleaseNotesViewEncoded,
@@ -394,6 +395,19 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.attachmentsChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.attachmentsChanged, handler);
+    };
+  },
+  getMessageFiles: () => ipcRenderer.invoke(IpcChannel.getMessageFiles),
+  downloadMessageFile: (place) => ipcRenderer.invoke(IpcChannel.downloadMessageFile, { place }),
+  showDownloadedFile: (accountId, fileId) =>
+    ipcRenderer.invoke(IpcChannel.showDownloadedFile, { accountId, fileId }),
+  retryMessageFile: (accountId, fileId) =>
+    ipcRenderer.invoke(IpcChannel.retryMessageFile, { accountId, fileId }),
+  onMessageFilesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: MessageFilesViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.messageFilesChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.messageFilesChanged, handler);
     };
   },
   // Read once, here: the main process adds it to a sandboxed preload's

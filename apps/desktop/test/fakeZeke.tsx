@@ -315,6 +315,8 @@ export interface AttachmentsCallRecord {
   readonly args: ReadonlyArray<unknown>;
 }
 
+const noMessageFilesView = { unavailable: [], waiting: [], attempt: 0, downloads: [] };
+
 export function stubZeke(
   options: {
     view?: AccountsViewEncoded;
@@ -915,6 +917,11 @@ export function stubZeke(
       attachmentListeners.add(listener);
       return () => attachmentListeners.delete(listener);
     },
+    getMessageFiles: () => Promise.resolve(noMessageFilesView),
+    downloadMessageFile: () => Promise.resolve(noMessageFilesView),
+    showDownloadedFile: () => Promise.resolve(noMessageFilesView),
+    retryMessageFile: () => Promise.resolve(noMessageFilesView),
+    onMessageFilesChanged: () => () => undefined,
     titleBar: options.titleBar ?? "native",
     isFullScreen: options.isFullScreen ?? (() => Promise.resolve(false)),
     onFullScreenChanged: (listener) => {

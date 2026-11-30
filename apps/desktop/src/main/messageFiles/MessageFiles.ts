@@ -1,0 +1,596 @@
+import {
+  type FileRendition,
+  type MessageFilePlace,
+  type MessageFilesView,
+  NotSignedIn,
+  previewSourceOf,
+  wholeImageAsPreviewMaxSize,
+} from "@zeke/shared";
+import {
+  type FileKind,
+  filePreviewMaxSize,
+  isPreviewKind,
+  type PreviewKind,
+} from "@zeke/shared/messageFileRules";
+import { Clock, Context, Deferred, Effect, FiberMap, Layer, Ref, Result, Semaphore } from "effect";
+import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
+import { describeFailure } from "../accounts/accountSessions.ts";
+import { Cache } from "../cache/Cache.ts";
+import type { ChannelKey } from "../channelKey.ts";
+import { Messages } from "../messages/Messages.ts";
+import type { HeldFile } from "../messages/messagesState.ts";
+import { type FileBody, type FileReadFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
+import { writeDownload } from "./downloadFiles.ts";
+import {
+  downloadProgressInterval,
+  type FilesState,
+  filesViewOf,
+  fileKeyOf,
+  fileRetryPause,
+  noFiles,
+  previewBodyTimeout,
+  previewFetchesAtOnce,
+  safeDownloadName,
+  withDownload,
+  withLoaded,
+  withoutAccounts,
+  withRetried,
+  withUnavailable,
+  withWaiting,
+} from "./messageFileLists.ts";
+
+/**
+ * The files of saved messages, under the window: their pictures, served
+ * to the window's `<img>` through the app's own scheme (`fileProtocol.ts`,
+ * the addresses in `@zeke/shared`'s `messageFileUrls.ts`), and their
+ * downloads to the Downloads folder. The rules are in
+ * `messageFileLists.ts`.
+ *
+ * Every request is made here, with the account's `signed-in` token: the
+ * window never holds one, and names a file only by ids, which are read
+ * back strictly. It reads or saves only a file the window shows: one of a
+ * message `Messages` holds for the channel on screen or its open thread
+ * (`Messages.heldFile`), whose kind, size and name the server answered
+ * with the message. Only a file of one of the four image kinds is ever
+ * served to the window, with the kind the server detected (the message's,
+ * and the answer's `content-type`, which must agree); any other file is
+ * only saved to the disk.
+ *
+ * - A tile's preview comes from the disk cache when it holds it
+ *   (`Cache.readPreview`, for a message of a cached run), else from the
+ *   server, one request per file however many tiles ask at once
+ *   (`previewFetches`), at most {@link previewFetchesAtOnce} at a time,
+ *   and is then kept (`Cache.savePreview`). An image with no preview is
+ *   shown whole only up to `wholeImageAsPreviewMaxSize`, never kept.
+ * - The large view's whole image streams from the server to the window as
+ *   it arrives, kept nowhere: memory holds it only while the window shows
+ *   it, and closing the view cancels the request.
+ * - A download streams to the Downloads folder (`downloadFiles.ts`), one
+ *   per file at a time, then shows in Finder; it is never opened.
+ *
+ * It follows `Accounts` (an account signed out or removed is forgotten,
+ * its downloads stopped) and hears from `Messages` when the server
+ * answered an account (`followReachable`) to load again the pictures that
+ * waited. None of those depend on it.
+ *
+ * Nothing here logs a file's name, a path, an id or bytes: every log line
+ * is a fixed sentence, with at most a failure's name.
+ */
+
+/** Hears about every change, to pass it on to the window. */
+export class MessageFilesListener extends Context.Service<
+  MessageFilesListener,
+  { changed(view: MessageFilesView): Effect.Effect<void> }
+>()("@zeke/desktop/MessageFilesListener") {}
+
+/** The computer's Downloads folder and Finder. */
+export class DownloadsFolder extends Context.Service<
+  DownloadsFolder,
+  {
+    /** The folder downloads go to; `undefined` when the system names none. */
+    readonly folder: Effect.Effect<string | undefined>;
+    /** Shows a saved download in Finder, selected. Never opens it. */
+    showInFolder(filePath: string): Effect.Effect<void>;
+    /** Marks a complete download before it takes its name (macOS's quarantine). */
+    markDownloaded(filePath: string): Effect.Effect<void>;
+  }
+>()("@zeke/desktop/DownloadsFolder") {}
+
+/** What the window's scheme answers for one address. */
+export type FileAnswer =
+  | {
+      readonly status: "ok";
+      readonly kind: FileKind;
+      readonly size: number;
+      readonly body: Uint8Array | ReadableStream<Uint8Array>;
+    }
+  /** Nothing to show: not a file the window shows, not an image, gone, or no picture. */
+  | { readonly status: "not-found" }
+  /** Not now: the connection, or the account's sign-in being checked. */
+  | { readonly status: "unavailable" };
+
+const notFound: FileAnswer = { status: "not-found" };
+const unavailable: FileAnswer = { status: "unavailable" };
+
+/** How a fetch of a preview ended, for every tile that waited for it. */
+type PreviewFetch =
+  | { readonly kind: "ok"; readonly preview: PreviewKind; readonly bytes: Uint8Array }
+  | { readonly kind: "not-found" }
+  | { readonly kind: "unavailable" };
+
+/**
+ * What a failed read of a file says: the token refused, the connection,
+ * or else gone for the person (the file, its channel or its workspace is
+ * not there for them, or the server refuses it: asking again would get
+ * the same).
+ */
+const classifyReadFailure = (failure: FileReadFailure): "gone" | "refused" | "connection" =>
+  failure instanceof NotSignedIn
+    ? "refused"
+    : failure instanceof ServerUnreachable
+      ? "connection"
+      : "gone";
+
+/**
+ * The whole body of a preview, at most `filePreviewMaxSize` bytes of one
+ * of the preview kinds as the server's `content-type` names it; any other
+ * answer is unexpected, and the body is cancelled.
+ */
+const readPreviewBody = (body: FileBody) =>
+  Effect.gen(function* () {
+    const kind = body.kind;
+    if (!isPreviewKind(kind) || body.size === 0 || body.size > filePreviewMaxSize) {
+      body.cancel();
+      return yield* new ServerUnreachable({ reason: "unexpected-answer" });
+    }
+    const bytes = yield* Effect.tryPromise({
+      try: async () => {
+        const reader = body.body.getReader();
+        const joined = new Uint8Array(body.size);
+        let received = 0;
+        while (true) {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            break;
+          }
+          if (received + chunk.value.length > body.size) {
+            await reader.cancel();
+            throw new Error("longer than said");
+          }
+          joined.set(chunk.value, received);
+          received += chunk.value.length;
+        }
+        if (received !== body.size) {
+          throw new Error("shorter than said");
+        }
+        return joined;
+      },
+      catch: () => new ServerUnreachable({ reason: "network" }),
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: previewBodyTimeout,
+        orElse: () => Effect.fail(new ServerUnreachable({ reason: "timeout" })),
+      }),
+      Effect.onError(() => Effect.sync(body.cancel)),
+    );
+    return { kind, bytes };
+  });
+
+const makeMessageFiles = Effect.gen(function* () {
+  const accounts = yield* Accounts;
+  const messages = yield* Messages;
+  const cache = yield* Cache;
+  const server = yield* ServerApi;
+  const listener = yield* MessageFilesListener;
+  const downloadsFolder = yield* DownloadsFolder;
+  const scope = yield* Effect.scope;
+  // For the download's callbacks, which plain promises call.
+  const context = yield* Effect.context();
+  const runForkHere = Effect.runForkWith(context);
+  const runPromiseHere = Effect.runPromiseWith(context);
+
+  const state = yield* Ref.make<FilesState>(noFiles);
+  // Each download's fiber, by `fileKeyOf`: one at a time per file.
+  const downloads = yield* FiberMap.make<string>();
+  const previewSlots = yield* Semaphore.make(previewFetchesAtOnce);
+  // The preview fetch out for each file, by `fileKeyOf`, which every tile
+  // asking meanwhile waits for.
+  const previewFetches = new Map<string, Deferred.Deferred<PreviewFetch>>();
+  // Where each download of this run was saved, by `fileKeyOf`: memory only.
+  const savedPaths = new Map<string, string>();
+  // Tokens the server answered 401 for a file: not used again by itself
+  // until `Accounts` confirms them, and then only once per token, so a
+  // server that refuses files while it answers the rest cannot loop.
+  const refusedTokens = new Set<string>();
+  const beingChecked = new Set<string>();
+  const resumedTokens = new Set<string>();
+  // When the window was last sent a download's progress.
+  let lastProgressPush = 0;
+
+  const publish = Effect.flatMap(Ref.get(state), (current) =>
+    listener.changed(filesViewOf(current)),
+  );
+
+  /** Changes the state, and tells the window when it changed. */
+  const update = (change: (current: FilesState) => FilesState) =>
+    Effect.gen(function* () {
+      const before = yield* Ref.get(state);
+      const after = change(before);
+      if (after === before) {
+        return;
+      }
+      yield* Ref.set(state, after);
+      yield* publish;
+    });
+
+  /** The session to read with for `accountId`: `signed-in`, and not refused unless the person asked. */
+  const sessionFor = (accountId: string, byPerson: boolean) =>
+    Effect.map(accounts.signedInSessions, (sessions) =>
+      sessions.find(
+        (session) =>
+          session.accountId === accountId && (byPerson || !refusedTokens.has(session.token)),
+      ),
+    );
+
+  /** Remembers what a failed read of `fileId` says, and what the window shows for it. */
+  const readFailed = (session: SignedInSession, fileId: string, failure: FileReadFailure) =>
+    Effect.gen(function* () {
+      const kind = classifyReadFailure(failure);
+      if (kind === "gone") {
+        yield* update((current) => withUnavailable(current, session.accountId, fileId));
+        return "gone" as const;
+      }
+      yield* Effect.logWarning(`A message file could not be read: ${describeFailure(failure)}`);
+      if (kind === "refused") {
+        refusedTokens.add(session.token);
+        yield* Effect.forkIn(accounts.checkAccounts, scope);
+      }
+      const now = yield* Clock.currentTimeMillis;
+      yield* update((current) => withWaiting(current, session.accountId, fileId, now));
+      return "waiting" as const;
+    });
+
+  /** The account cannot ask now (its sign-in is being checked): the picture waits. */
+  const waitForSession = (accountId: string, fileId: string) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      yield* update((current) => withWaiting(current, accountId, fileId, now));
+      return unavailable;
+    });
+
+  /**
+   * The whole image `held` from the server, streamed as it arrives; with
+   * `maxSize`, only when it is at most that many bytes (a tile's picture
+   * for an image with no preview).
+   */
+  const serveWhole = (place: MessageFilePlace, held: HeldFile, maxSize: number | undefined) =>
+    Effect.gen(function* () {
+      const session = yield* sessionFor(place.accountId, false);
+      if (session === undefined) {
+        return yield* waitForSession(place.accountId, place.fileId);
+      }
+      const opened = yield* server
+        .readFile(session.token, place.workspaceId, place.channelId, place.fileId, "file")
+        .pipe(Effect.result);
+      if (Result.isFailure(opened)) {
+        const failed = yield* readFailed(session, place.fileId, opened.failure);
+        return failed === "gone" ? notFound : unavailable;
+      }
+      const body = opened.success;
+      // Served only as the kind the server detected, which the message and
+      // the answer must both say.
+      if (
+        body.kind === null ||
+        body.kind !== held.file.kind ||
+        (maxSize !== undefined && body.size > maxSize)
+      ) {
+        body.cancel();
+        return notFound;
+      }
+      yield* update((current) => withLoaded(current, place.accountId, place.fileId));
+      return { status: "ok", kind: body.kind, size: body.size, body: body.body } as const;
+    });
+
+  /** One fetch of a preview from the server, kept on the disk when the cache may hold it. */
+  const fetchPreviewOnce = (place: MessageFilePlace, held: HeldFile) =>
+    Effect.gen(function* (): Effect.fn.Return<PreviewFetch> {
+      const session = yield* sessionFor(place.accountId, false);
+      if (session === undefined) {
+        yield* waitForSession(place.accountId, place.fileId);
+        return { kind: "unavailable" };
+      }
+      const read = yield* server
+        .readFile(session.token, place.workspaceId, place.channelId, place.fileId, "preview")
+        .pipe(Effect.flatMap(readPreviewBody), Semaphore.withPermit(previewSlots), Effect.result);
+      if (Result.isFailure(read)) {
+        const failed = yield* readFailed(session, place.fileId, read.failure);
+        return failed === "gone" ? { kind: "not-found" } : { kind: "unavailable" };
+      }
+      const key: ChannelKey = place;
+      yield* cache.savePreview(
+        key,
+        held.message,
+        place.fileId,
+        read.success.kind,
+        read.success.bytes,
+      );
+      yield* update((current) => withLoaded(current, place.accountId, place.fileId));
+      return { kind: "ok", preview: read.success.kind, bytes: read.success.bytes };
+    });
+
+  /**
+   * The preview of `held`: one fetch per file at a time, which every
+   * request for it meanwhile shares. The fetch runs in the service's
+   * scope, so a tile that goes away does not stop it for the others.
+   */
+  const fetchPreview = (place: MessageFilePlace, held: HeldFile) =>
+    Effect.gen(function* () {
+      const key = fileKeyOf(place.accountId, place.fileId);
+      // Looked up and noted in one step, so two requests never both start one.
+      const joined = yield* Effect.sync(() => {
+        const out = previewFetches.get(key);
+        if (out !== undefined) {
+          return { deferred: out, started: false };
+        }
+        const deferred = Deferred.makeUnsafe<PreviewFetch>();
+        previewFetches.set(key, deferred);
+        return { deferred, started: true };
+      });
+      if (joined.started) {
+        yield* Effect.forkIn(
+          fetchPreviewOnce(place, held).pipe(
+            Effect.catchCause(() => Effect.succeed<PreviewFetch>({ kind: "unavailable" })),
+            Effect.flatMap((fetched) => Deferred.succeed(joined.deferred, fetched)),
+            Effect.onInterrupt(() =>
+              Deferred.succeed(joined.deferred, { kind: "unavailable" }).pipe(Effect.asVoid),
+            ),
+            Effect.ensuring(Effect.sync(() => previewFetches.delete(key))),
+          ),
+          scope,
+        );
+      }
+      return yield* Deferred.await(joined.deferred);
+    });
+
+  const servePreview = (place: MessageFilePlace, held: HeldFile) =>
+    Effect.gen(function* () {
+      const key: ChannelKey = place;
+      const kept = yield* cache.readPreview(key, held.message, place.fileId);
+      if (kept !== undefined) {
+        yield* update((current) => withLoaded(current, place.accountId, place.fileId));
+        return {
+          status: "ok",
+          kind: kept.kind,
+          size: kept.bytes.length,
+          body: kept.bytes,
+        } as const;
+      }
+      const fetched = yield* fetchPreview(place, held);
+      if (fetched.kind !== "ok") {
+        return fetched.kind === "not-found" ? notFound : unavailable;
+      }
+      return {
+        status: "ok",
+        kind: fetched.preview,
+        size: fetched.bytes.length,
+        body: fetched.bytes,
+      } as const;
+    });
+
+  const serve = (rendition: FileRendition, place: MessageFilePlace) =>
+    Effect.gen(function* (): Effect.fn.Return<FileAnswer> {
+      const held = yield* messages.heldFile(place, place.messageId, place.fileId);
+      if (held === undefined) {
+        return notFound;
+      }
+      const current = yield* Ref.get(state);
+      // Never a file of no image kind, and never one known gone.
+      if (
+        held.file.kind === null ||
+        current.unavailable.has(fileKeyOf(place.accountId, place.fileId))
+      ) {
+        return notFound;
+      }
+      if (rendition === "image") {
+        return yield* serveWhole(place, held, undefined);
+      }
+      const source = previewSourceOf(held.file);
+      if (source === "none") {
+        return notFound;
+      }
+      return source === "image"
+        ? yield* serveWhole(place, held, wholeImageAsPreviewMaxSize)
+        : yield* servePreview(place, held);
+    });
+
+  /** Sends the download's progress to the window, at most every `downloadProgressInterval`. */
+  const progressOf = (place: MessageFilePlace, size: number) => (received: number) => {
+    const now = Date.now();
+    if (now - lastProgressPush < downloadProgressInterval && received < size) {
+      return;
+    }
+    lastProgressPush = now;
+    runForkHere(
+      update((current) => {
+        const download = current.downloads.get(fileKeyOf(place.accountId, place.fileId));
+        return download?.status !== "downloading" || download.received >= received
+          ? current
+          : withDownload(current, { ...download, received });
+      }),
+    );
+  };
+
+  const runDownload = (place: MessageFilePlace, held: HeldFile, session: SignedInSession) =>
+    Effect.gen(function* () {
+      const size = held.file.size;
+      const base = { accountId: place.accountId, fileId: place.fileId, size };
+      const setStatus = (status: "downloading" | "done" | "failed" | "gone", received: number) =>
+        update((current) => withDownload(current, { ...base, status, received }));
+      yield* setStatus("downloading", 0);
+      const folder = yield* downloadsFolder.folder;
+      if (folder === undefined) {
+        yield* Effect.logWarning("A file could not be downloaded: the system names no folder.");
+        return yield* setStatus("failed", 0);
+      }
+      const opened = yield* server
+        .readFile(session.token, place.workspaceId, place.channelId, place.fileId, "file")
+        .pipe(Effect.result);
+      if (Result.isFailure(opened)) {
+        const kind = classifyReadFailure(opened.failure);
+        if (kind === "gone") {
+          yield* update((current) => withUnavailable(current, place.accountId, place.fileId));
+          return yield* setStatus("gone", 0);
+        }
+        yield* Effect.logWarning(
+          `A file could not be downloaded: ${describeFailure(opened.failure)}`,
+        );
+        if (opened.failure instanceof NotSignedIn) {
+          refusedTokens.add(session.token);
+          yield* Effect.forkIn(accounts.checkAccounts, scope);
+        }
+        return yield* setStatus("failed", 0);
+      }
+      const body = opened.success;
+      if (body.size !== size) {
+        body.cancel();
+        yield* Effect.logWarning(
+          "A file could not be downloaded: its length was not the one sent.",
+        );
+        return yield* setStatus("failed", 0);
+      }
+      const outcome = yield* Effect.promise((signal) => {
+        // Stopped (the account signed out): the body ends, and the
+        // temporary file goes.
+        signal.addEventListener("abort", body.cancel);
+        return writeDownload({
+          folder,
+          name: safeDownloadName(held.file.name),
+          size,
+          body: body.body,
+          progress: progressOf(place, size),
+          beforePlacing: (temporary) => runPromiseHere(downloadsFolder.markDownloaded(temporary)),
+        });
+      });
+      if (!outcome.ok) {
+        yield* Effect.logWarning(`A file could not be downloaded (${outcome.problem}).`);
+        return yield* setStatus("failed", 0);
+      }
+      savedPaths.set(fileKeyOf(place.accountId, place.fileId), outcome.path);
+      yield* setStatus("done", size);
+      return yield* downloadsFolder.showInFolder(outcome.path);
+    });
+
+  const downloadFile = (place: MessageFilePlace) =>
+    Effect.gen(function* () {
+      const key = fileKeyOf(place.accountId, place.fileId);
+      if (yield* FiberMap.has(downloads, key)) {
+        return;
+      }
+      const held = yield* messages.heldFile(place, place.messageId, place.fileId);
+      if (held === undefined) {
+        yield* Effect.logWarning(
+          "The window asked to download a file it does not show; nothing was done.",
+        );
+        return;
+      }
+      const base = { accountId: place.accountId, fileId: place.fileId, size: held.file.size };
+      if ((yield* Ref.get(state)).unavailable.has(key)) {
+        yield* update((current) => withDownload(current, { ...base, status: "gone", received: 0 }));
+        return;
+      }
+      // The person asked: a token refused by itself is tried all the same.
+      const session = yield* sessionFor(place.accountId, true);
+      if (session === undefined) {
+        yield* update((current) =>
+          withDownload(current, { ...base, status: "failed", received: 0 }),
+        );
+        return;
+      }
+      yield* FiberMap.run(downloads, key, runDownload(place, held, session), {
+        onlyIfMissing: true,
+      });
+    });
+
+  /** Follows the accounts: one signed out or removed is forgotten; a refused token confirmed again goes on, once. */
+  const accountsChanged = Effect.gen(function* () {
+    const { accounts: listed } = yield* accounts.view;
+    const shown = new Set(
+      listed.filter((account) => account.status !== "signed-out").map((account) => account.id),
+    );
+    const signedIn = new Set((yield* accounts.signedInSessions).map((session) => session.token));
+    for (const token of refusedTokens) {
+      if (!signedIn.has(token)) {
+        beingChecked.add(token);
+      } else if (beingChecked.has(token) && !resumedTokens.has(token)) {
+        refusedTokens.delete(token);
+        beingChecked.delete(token);
+        resumedTokens.add(token);
+      }
+    }
+    const current = yield* Ref.get(state);
+    for (const [key, download] of current.downloads) {
+      if (!shown.has(download.accountId)) {
+        yield* FiberMap.remove(downloads, key);
+        savedPaths.delete(key);
+      }
+    }
+    yield* update((files) => withoutAccounts(files, (accountId) => !shown.has(accountId)));
+  });
+
+  /** The server answered `accountId`: its pictures that waited long enough load again. */
+  const serverAnswered = (accountId: string) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      yield* update((current) =>
+        withRetried(
+          current,
+          (entry) => entry.accountId === accountId && now - entry.since >= fileRetryPause,
+        ),
+      );
+    });
+
+  yield* accounts.follow(Effect.forkIn(accountsChanged, scope).pipe(Effect.asVoid));
+  yield* messages.followReachable((accountId) =>
+    Effect.forkIn(serverAnswered(accountId), scope).pipe(Effect.asVoid),
+  );
+
+  return MessageFiles.of({
+    view: Effect.map(Ref.get(state), filesViewOf),
+    serve,
+    downloadFile,
+    showDownloadedFile: (accountId, fileId) =>
+      Effect.gen(function* () {
+        const saved = savedPaths.get(fileKeyOf(accountId, fileId));
+        if (saved !== undefined) {
+          yield* downloadsFolder.showInFolder(saved);
+        }
+      }),
+    retryFile: (accountId, fileId) =>
+      update((current) =>
+        withRetried(current, (entry) => entry.accountId === accountId && entry.fileId === fileId),
+      ),
+  });
+});
+
+export class MessageFiles extends Context.Service<
+  MessageFiles,
+  {
+    readonly view: Effect.Effect<MessageFilesView>;
+    /**
+     * What the window's scheme answers for `rendition` of the file at
+     * `place` (see the top of this file): never fails.
+     */
+    serve(rendition: FileRendition, place: MessageFilePlace): Effect.Effect<FileAnswer>;
+    /**
+     * Saves the file at `place` to the Downloads folder and shows it in
+     * Finder; nothing while its download is out already.
+     */
+    downloadFile(place: MessageFilePlace): Effect.Effect<void>;
+    /** Shows this run's download of the file in Finder again. */
+    showDownloadedFile(accountId: string, fileId: string): Effect.Effect<void>;
+    /** Try again: the file's picture that waited for the connection loads again now. */
+    retryFile(accountId: string, fileId: string): Effect.Effect<void>;
+  }
+>()("@zeke/desktop/MessageFiles") {
+  static readonly layer = Layer.effect(MessageFiles, makeMessageFiles);
+}

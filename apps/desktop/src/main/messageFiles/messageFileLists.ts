@@ -1,0 +1,263 @@
+import type { FileDownloadStatus, MessageFilesView } from "@zeke/shared";
+
+/**
+ * The rules of the files of saved messages in the main process, as plain
+ * values and pure functions: what it remembers of each file this run,
+ * the view the window gets, and how a download is named. `MessageFiles.ts`
+ * does the work.
+ *
+ * - A file the server answered `FileNotFound` (or a workspace or channel
+ *   the person can no longer read) is `unavailable` for the rest of the
+ *   run: nothing asks for it again, and the window says "This file is no
+ *   longer available." A file is named by its account and its id.
+ * - A picture that could not load for want of the connection (no
+ *   connection, a timeout, a 5xx, a 401 while the account is checked
+ *   again) is `waiting`: it loads again once the server answers the
+ *   account again (`Messages.followReachable`), no sooner than
+ *   {@link fileRetryPause} after it failed, or at the person's Try again.
+ *   So a server that fails one route while it answers others is asked
+ *   again at most once per pause, never in a loop.
+ * - A download is one per file at a time; its progress reaches the window
+ *   at most every {@link downloadProgressInterval}.
+ */
+
+/** The shortest wait before a picture that failed for the connection loads again by itself. */
+export const fileRetryPause = 10_000;
+
+/** How many previews are fetched from the server at once, over the whole app. */
+export const previewFetchesAtOnce = 4;
+
+/** How often, at most, a download's progress is sent to the window, in milliseconds. */
+export const downloadProgressInterval = 100;
+
+/**
+ * How long a download, or a picture's body, may go without a byte before
+ * it counts as failed for the connection.
+ */
+export const bodyStallMillis = 60_000;
+
+/** How long a preview's whole body may take, once its headers came. */
+export const previewBodyTimeout = "30 seconds";
+
+/** A file of an account, as the maps below key it. */
+export const fileKeyOf = (accountId: string, fileId: string) => `${accountId} ${fileId}`;
+
+/** One download of this run. */
+export interface Download {
+  readonly accountId: string;
+  readonly fileId: string;
+  readonly status: FileDownloadStatus;
+  readonly received: number;
+  readonly size: number;
+}
+
+/** A picture that waits for the connection, since `since` (milliseconds). */
+export interface Waiting {
+  readonly accountId: string;
+  readonly fileId: string;
+  readonly since: number;
+}
+
+export interface FilesState {
+  /** By {@link fileKeyOf}. */
+  readonly unavailable: ReadonlyMap<
+    string,
+    { readonly accountId: string; readonly fileId: string }
+  >;
+  /** By {@link fileKeyOf}. */
+  readonly waiting: ReadonlyMap<string, Waiting>;
+  readonly attempt: number;
+  /** By {@link fileKeyOf}. */
+  readonly downloads: ReadonlyMap<string, Download>;
+}
+
+export const noFiles: FilesState = {
+  unavailable: new Map(),
+  waiting: new Map(),
+  attempt: 0,
+  downloads: new Map(),
+};
+
+/** The view the window gets. */
+export const filesViewOf = (state: FilesState): MessageFilesView => ({
+  unavailable: [...state.unavailable.values()],
+  waiting: [...state.waiting.values()].map(({ accountId, fileId }) => ({ accountId, fileId })),
+  attempt: state.attempt,
+  downloads: [...state.downloads.values()],
+});
+
+/** The file is gone for the account: never asked for again this run. */
+export const withUnavailable = (
+  state: FilesState,
+  accountId: string,
+  fileId: string,
+): FilesState => {
+  const key = fileKeyOf(accountId, fileId);
+  if (state.unavailable.has(key)) {
+    return state;
+  }
+  const waiting = new Map(state.waiting);
+  waiting.delete(key);
+  return {
+    ...state,
+    unavailable: new Map(state.unavailable).set(key, { accountId, fileId }),
+    waiting,
+  };
+};
+
+/** The file's picture failed for the connection at `now`. */
+export const withWaiting = (
+  state: FilesState,
+  accountId: string,
+  fileId: string,
+  now: number,
+): FilesState => {
+  const key = fileKeyOf(accountId, fileId);
+  if (state.waiting.has(key) || state.unavailable.has(key)) {
+    return state;
+  }
+  return {
+    ...state,
+    waiting: new Map(state.waiting).set(key, { accountId, fileId, since: now }),
+  };
+};
+
+/** The file's picture loaded: it no longer waits. */
+export const withLoaded = (state: FilesState, accountId: string, fileId: string): FilesState => {
+  const key = fileKeyOf(accountId, fileId);
+  if (!state.waiting.has(key)) {
+    return state;
+  }
+  const waiting = new Map(state.waiting);
+  waiting.delete(key);
+  return { ...state, waiting };
+};
+
+/**
+ * The waiting pictures `isRetried` names load again: they leave `waiting`
+ * and `attempt` grows. The very same state when none does.
+ */
+export const withRetried = (
+  state: FilesState,
+  isRetried: (entry: Waiting) => boolean,
+): FilesState => {
+  const waiting = new Map(state.waiting);
+  for (const [key, entry] of state.waiting) {
+    if (isRetried(entry)) {
+      waiting.delete(key);
+    }
+  }
+  return waiting.size === state.waiting.size
+    ? state
+    : { ...state, waiting, attempt: state.attempt + 1 };
+};
+
+/** The download of a file, set or replaced. */
+export const withDownload = (state: FilesState, download: Download): FilesState => ({
+  ...state,
+  downloads: new Map(state.downloads).set(fileKeyOf(download.accountId, download.fileId), download),
+});
+
+/** Everything about the accounts `isDropped` names is forgotten: signed out or removed. */
+export const withoutAccounts = (
+  state: FilesState,
+  isDropped: (accountId: string) => boolean,
+): FilesState => {
+  const keep = <V extends { readonly accountId: string }>(map: ReadonlyMap<string, V>) =>
+    new Map([...map].filter(([, value]) => !isDropped(value.accountId)));
+  const next = {
+    ...state,
+    unavailable: keep(state.unavailable),
+    waiting: keep(state.waiting),
+    downloads: keep(state.downloads),
+  };
+  return next.unavailable.size === state.unavailable.size &&
+    next.waiting.size === state.waiting.size &&
+    next.downloads.size === state.downloads.size
+    ? state
+    : next;
+};
+
+/**
+ * Characters a download's name never keeps: the path separators (and `:`,
+ * which Finder shows as `/`), the C0 and C1 controls and DEL, the line and
+ * paragraph separators, and the text direction controls, which could make
+ * a name read as another (`photo<RLO>gpj.exe`).
+ */
+const unsafeNameCharacters =
+  // oxlint-disable-next-line no-control-regex -- matching controls is the point
+  /[/\\:\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+
+/** Names Windows keeps for devices, refused there whatever their extension. */
+const reservedNames = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
+
+/** The most UTF-8 bytes a download's name holds, leaving room for " (999)" under 255. */
+export const downloadNameMaxBytes = 200;
+
+/** The name a download gets when nothing of the server's name is left. */
+export const fallbackDownloadName = "download";
+
+const utf8Length = (text: string) => new TextEncoder().encode(text).length;
+
+/** `text` cut to at most `maxBytes` UTF-8 bytes, never inside a character. */
+const cutToBytes = (text: string, maxBytes: number) => {
+  let cut = "";
+  for (const character of text) {
+    if (utf8Length(cut + character) > maxBytes) {
+      break;
+    }
+    cut += character;
+  }
+  return cut;
+};
+
+/** The name's extension (".pdf"), when it has a short one after a name. */
+const extensionOf = (name: string) => {
+  const dot = name.lastIndexOf(".");
+  const extension = dot > 0 ? name.slice(dot) : "";
+  return extension.length <= 16 ? extension : "";
+};
+
+/**
+ * The name a download is saved under, from the file's name as the server
+ * holds it, which is never trusted as a path: separators and control
+ * characters become `_` (so `../../x` is one name, `_.._x`, once its
+ * leading dots go), spaces and dots at either end go (no hidden
+ * file, no `..`), a device name of Windows gets a `_` before it, and the
+ * name is cut to {@link downloadNameMaxBytes} bytes keeping its extension.
+ * An empty result is {@link fallbackDownloadName}.
+ */
+export const safeDownloadName = (name: string): string => {
+  const cleaned = name
+    .replace(unsafeNameCharacters, "_")
+    .replace(/^[\s.]+/u, "")
+    .replace(/[\s.]+$/u, "");
+  const named = reservedNames.test(cleaned) ? `_${cleaned}` : cleaned;
+  if (named.length === 0) {
+    return fallbackDownloadName;
+  }
+  if (utf8Length(named) <= downloadNameMaxBytes) {
+    return named;
+  }
+  const extension = extensionOf(named);
+  const stem = cutToBytes(
+    named.slice(0, named.length - extension.length),
+    downloadNameMaxBytes - utf8Length(extension),
+  ).replace(/[\s.]+$/u, "");
+  return stem.length === 0 ? fallbackDownloadName : `${stem}${extension}`;
+};
+
+/**
+ * The `n`-th name tried for a download whose `name` is taken: `name` for
+ * 0, then "report (1).pdf", "report (2).pdf", as Finder names copies.
+ */
+export const numberedName = (name: string, n: number) => {
+  if (n === 0) {
+    return name;
+  }
+  const extension = extensionOf(name);
+  return `${name.slice(0, name.length - extension.length)} (${n})${extension}`;
+};
+
+/** How many numbered names a download tries before it fails. */
+export const maxNumberedNames = 1000;
