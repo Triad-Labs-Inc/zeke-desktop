@@ -457,6 +457,8 @@ describe("The bar over a message", () => {
       within(rowOf(list, "Northwind")).queryByRole("toolbar", { name: "Message actions" }),
     ).toBe(null);
     const search = within(dialog).getByRole("searchbox", { name: "Search emoji" });
+    // Off the list: an emoji under the pointer becomes the active one.
+    await user.hover(search);
     await user.type(search, "grinning");
     const footer = dialog.querySelector("[data-slot=emoji-picker-footer]");
     await waitFor(() => expect(footer?.textContent).toMatch(/Grinning/));
