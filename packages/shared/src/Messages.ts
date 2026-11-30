@@ -8,6 +8,11 @@ import {
   threadExcerptLength,
 } from "./messageText.ts";
 import { maxMentionedPeople } from "./mentionTokens.ts";
+import {
+  isReactionEmoji,
+  maxReactionPeopleNamed,
+  maxReactionsPerMessage,
+} from "./reactionEmoji.ts";
 import { maxRecentRepliers } from "./threadSummaries.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
 import { unreadCountCap } from "./unreadCounts.ts";
@@ -106,6 +111,22 @@ export const messageChangesMaxLimit = 100;
  */
 export const messagePath = (workspaceId: string, channelId: string, messageId: string) =>
   `${channelMessagesPath(workspaceId, channelId)}/${encodeURIComponent(messageId)}`;
+
+/**
+ * The server path of the reader's reaction `emoji` on one message: `PUT`
+ * adds it, `DELETE` takes it back, both with no body but still
+ * `content-type: application/json`, and both answered with
+ * {@link MessageReactionChanged}. Each is idempotent: adding a reaction the
+ * person already has, or taking back one they do not have, changes nothing
+ * and is answered the same. `emoji` must be one RGI emoji
+ * (`reactionEmojiOf` in `reactionEmoji.ts`), percent-encoded here.
+ */
+export const messageReactionPath = (
+  workspaceId: string,
+  channelId: string,
+  messageId: string,
+  emoji: string,
+) => `${messagePath(workspaceId, channelId, messageId)}/reactions/${encodeURIComponent(emoji)}`;
 
 /** A message id: a UUID the server gives each message it saves. */
 export const MessageId = Schema.String.check(Schema.isUUID());
@@ -338,6 +359,42 @@ export const MessageMentions = Schema.Struct({
 
 export type MessageMentions = typeof MessageMentions.Type;
 
+/** A reaction's emoji: one RGI emoji in its canonical form (`reactionEmoji.ts`). */
+export const ReactionEmoji = Schema.String.check(
+  Schema.makeFilter((value) => isReactionEmoji(value) || "a reaction's emoji"),
+);
+
+/**
+ * A person who reacted, with the name their account has now. Someone who
+ * left the workspace since keeps their reaction, and their name, as an
+ * author keeps theirs; a deleted account's reactions go with it.
+ */
+export const MessageReactionPerson = Schema.Struct({
+  userId: Schema.String,
+  name: Schema.String,
+});
+
+export type MessageReactionPerson = typeof MessageReactionPerson.Type;
+
+/**
+ * One emoji's reactions on a message, as the person reading sees them:
+ *
+ * - `count`: how many people reacted with it, exactly (1 or more).
+ * - `reacted`: whether the reader is one of them.
+ * - `people`: up to {@link maxReactionPeopleNamed} of the others, never the
+ *   reader, in the order they reacted, for the tooltip ("Lauren, Varun,
+ *   Priya and you", then "and 6 others": the others are `count` less the
+ *   people named, less one when `reacted`).
+ */
+export const MessageReaction = Schema.Struct({
+  emoji: ReactionEmoji,
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  reacted: Schema.Boolean,
+  people: Schema.Array(MessageReactionPerson).check(Schema.isMaxLength(maxReactionPeopleNamed)),
+});
+
+export type MessageReaction = typeof MessageReaction.Type;
+
 /**
  * A message in a channel. Its author can edit its text; nothing keeps the
  * earlier text. A message stays when its author leaves the channel or the
@@ -432,6 +489,18 @@ export const Message = Schema.TaggedStruct("Message", {
    * deleted one.
    */
   deletedAt: Schema.optionalKey(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  /**
+   * Its reactions ({@link MessageReaction}), one per emoji, in order of
+   * first use: by the earliest reaction of each emoji still there, ties by
+   * the emoji, so a pill moves only when everyone who reacted before it
+   * takes theirs back. At most {@link maxReactionsPerMessage}. Every
+   * server since reactions sends it (empty with none, and for a deleted
+   * message); missing from one from before (a rollback), which reads as
+   * none.
+   */
+  reactions: Schema.optionalKey(
+    Schema.Array(MessageReaction).check(Schema.isMaxLength(maxReactionsPerMessage)),
+  ),
 });
 
 export type Message = typeof Message.Type;
@@ -597,6 +666,41 @@ export const deleteRefusals = {
   notAllowed: "You can delete only messages you wrote.",
   notText: "This entry cannot be deleted.",
 } as const;
+
+/**
+ * The answer to adding or taking back a reaction: the message as it is
+ * now, reactions included. When the request changed something the message
+ * carries the change number it took (`change`), which an app compares as
+ * for an edit; an idempotent request that changed nothing answers the
+ * message as it was, with the change it had.
+ */
+export const MessageReactionChanged = Schema.TaggedStruct("MessageReactionChanged", {
+  message: Message,
+});
+
+export type MessageReactionChanged = typeof MessageReactionChanged.Type;
+
+/**
+ * Reacting to a history line: nobody does. The server answers 403
+ * `WorkspaceActionNotAllowed` with this sentence. Someone who may not post
+ * where the message is gets the post's own refusal (join first, or
+ * `ConversationPersonGone`), and a message that is not a message of this
+ * channel, or that was deleted (also one still shown for its thread), the
+ * one 404 {@link MessageNotFound}, as an edit and a delete do.
+ */
+export const reactionRefusals = {
+  notText: "This entry cannot take reactions.",
+} as const;
+
+/**
+ * A new emoji on a message that already carries
+ * {@link maxReactionsPerMessage} different ones. The server answers 409.
+ * Adding one of those emoji is still allowed.
+ */
+export class TooManyReactions extends Schema.TaggedError<
+  TooManyReactions,
+  { readonly brand: unique symbol }
+>()("TooManyReactions", { message: Schema.String }) {}
 
 /**
  * The message named as a thread's parent is not a message of this channel:

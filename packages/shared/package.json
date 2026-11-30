@@ -17,6 +17,7 @@
     "./messageText": "./src/messageText.ts",
     "./notifySettings": "./src/notifySettings.ts",
     "./PublishedReleaseNotes": "./src/PublishedReleaseNotes.ts",
+    "./reactionEmoji": "./src/reactionEmoji.ts",
     "./releaseNotes": "./src/releaseNotes.ts",
     "./serverOrigins": "./src/serverOrigins.ts",
     "./threadSummaries": "./src/threadSummaries.ts",
