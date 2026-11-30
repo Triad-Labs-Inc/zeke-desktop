@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-import { filePreviewMaxSize } from "@zeke/shared";
+import { filePreviewMaxSize, maxFilesPerMessage } from "@zeke/shared";
 import { Effect, Layer } from "effect";
-import { IpcChannel } from "../src/ipc.ts";
+import { handedFilesMaxCount, IpcChannel } from "../src/ipc.ts";
 import { Attachments, type HandedFile } from "../src/main/attachments/Attachments.ts";
 import { makeAttachmentsIpcHandlers } from "../src/main/attachments/attachmentsIpc.ts";
 
@@ -75,6 +75,7 @@ describe("the window's attachment calls", () => {
               { path: "/Users/ada/notes.txt" },
               { name: "", size: 3, bytes: new Uint8Array([1, 2, 3]) },
               { name: "film.mov", size: 400_000_000, bytes: null },
+              { pastCap: true },
             ],
           }),
           handlers[IpcChannel.setAttachmentPreview]({
@@ -120,6 +121,7 @@ describe("the window's attachment calls", () => {
         { kind: "path", path: "/Users/ada/notes.txt" },
         { kind: "bytes", name: "", size: 3, bytes: new Uint8Array([1, 2, 3]) },
         { kind: "bytes", name: "film.mov", size: 400_000_000, bytes: null },
+        { kind: "past-cap" },
       ]);
     }),
   );
@@ -147,11 +149,26 @@ describe("the window's attachment calls", () => {
           }),
           handlers[IpcChannel.sendWithAttachments]({ draft, text: "", attachmentIds: ["a"] }),
           handlers[IpcChannel.readAttachmentImage]({ draft }),
+          // More ids than a message holds files.
+          handlers[IpcChannel.sendWithAttachments]({
+            draft,
+            text: "",
+            attachmentIds: Array.from(
+              { length: maxFilesPerMessage + 1 },
+              (_, index) => `a${index}`,
+            ),
+            alsoInChannel: false,
+          }),
+          handlers[IpcChannel.addFiles]({
+            draft,
+            files: Array.from({ length: handedFilesMaxCount + 1 }, () => ({ pastCap: true })),
+          }),
         ]),
       );
       assert.deepStrictEqual(calls, []);
       assert.deepInclude(result[5], { outcome: "not-valid", clientMessageId: null });
       assert.isNull(result[6]);
+      assert.deepInclude(result[7], { outcome: "not-valid", clientMessageId: null });
     }),
   );
 });

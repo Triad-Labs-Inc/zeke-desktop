@@ -233,12 +233,16 @@ export interface NewAttachment {
   readonly source: AttachmentSource | null;
 }
 
-/** What an add left out, besides the files past the cap of 10. */
+/**
+ * What an add left out before the cap of 10 was counted, and the files
+ * the preload already knew to be past it (`pastCap`, never read).
+ */
 export interface LeftOut {
   readonly folders: number;
   readonly empty: number;
   readonly unreadable: number;
   readonly badNames: number;
+  readonly pastCap: number;
 }
 
 /** "1 file", "2 files". */
@@ -316,7 +320,7 @@ export const withAdded = <Prepared>(
   const draft = draftOf(state, place);
   const room = Math.max(0, maxFilesPerMessage - draft.attachments.length);
   const taken = added.slice(0, room).map(attachmentOf);
-  const tooMany = added.length - taken.length;
+  const tooMany = added.length - taken.length + leftOut.pastCap;
   const next: Draft<Prepared> = {
     ...draft,
     attachments: [...draft.attachments, ...taken],

@@ -9,7 +9,7 @@ import {
 } from "@zeke/shared";
 import { filePreviewMaxSize, maxFileSize } from "@zeke/shared/messageFileRules";
 import { Effect, Option, Schema } from "effect";
-import { type AttachmentsChannel, IpcChannel } from "../../ipc.ts";
+import { type AttachmentsChannel, handedFilesMaxCount, IpcChannel } from "../../ipc.ts";
 import { Attachments, type HandedFile } from "./Attachments.ts";
 
 /**
@@ -31,9 +31,6 @@ const encodeSendAnswer = Schema.encodeSync(AttachmentsSendAnswer);
 /** The longest path the window may hand over. */
 const pathMaxLength = 4096;
 
-/** The most files one add may hand over; those past the cap of 10 are only counted. */
-const handedFilesMaxCount = 1000;
-
 /** Bytes of at most `maxSize`. */
 const bytesUpTo = (maxSize: number) =>
   Schema.Uint8Array.check(
@@ -51,6 +48,8 @@ const HandedFileRequest = Schema.Union([
     size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     bytes: Schema.NullOr(bytesUpTo(maxFileSize)),
   }),
+  // A file past the cap the preload did not read: only counted.
+  Schema.Struct({ pastCap: Schema.Literal(true) }),
 ]);
 
 const decodeDraft = Schema.decodeUnknownOption(Schema.Struct({ draft: DraftPlace }));
@@ -122,7 +121,9 @@ export const makeAttachmentsIpcHandlers = Effect.gen(function* () {
         request.files.map((file): HandedFile =>
           "path" in file
             ? { kind: "path", path: file.path }
-            : { kind: "bytes", name: file.name, size: file.size, bytes: file.bytes },
+            : "pastCap" in file
+              ? { kind: "past-cap" }
+              : { kind: "bytes", name: file.name, size: file.size, bytes: file.bytes },
         ),
       ),
     ),

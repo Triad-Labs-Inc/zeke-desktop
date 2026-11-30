@@ -15,24 +15,26 @@ import type {
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
-import { maxFileSize } from "@zeke/shared/messageFileRules";
+import { maxFileSize, maxFilesPerMessage } from "@zeke/shared/messageFileRules";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
-import { IpcChannel, type ZekeApi } from "../ipc.ts";
+import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
 
-/** The most files one drop or paste hands over; past the cap of 10 they are only counted. */
-const handedFilesMaxCount = 1000;
-
 /**
- * A dropped or pasted `File` as the main process takes it: its path, read
- * here from the object itself, so the page never passes a path of its
- * own; or, for one with no file behind it (an image pasted from the
- * clipboard), its bytes, read only when within the limit.
+ * A dropped or pasted `File` as the main process takes it, `index` its
+ * place in the drop: its path, read here from the object itself, so the
+ * page never passes a path of its own; or, for one with no file behind it
+ * (an image pasted from the clipboard), its bytes, read only when within
+ * the limit. One past the cap of `maxFilesPerMessage` is never read (up
+ * to 100 MB each for nothing): it goes as `pastCap`, only counted.
  */
-const handedFileOf = async (file: File) => {
+const handedFileOf = async (file: File, index: number) => {
   const path = webUtils.getPathForFile(file);
   if (path !== "") {
     return { path };
+  }
+  if (index >= maxFilesPerMessage) {
+    return { pastCap: true } as const;
   }
   return {
     name: file.name,

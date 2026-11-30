@@ -93,11 +93,13 @@ export class FileChooser extends Context.Service<
 
 /**
  * A file the window hands over: a path the preload read from a dropped or
- * pasted `File`, or bytes pasted with no file behind them (`bytes` only
- * when `size` is within `maxFileSize`).
+ * pasted `File`, bytes pasted with no file behind them (`bytes` only
+ * when `size` is within `maxFileSize`), or one past the cap of
+ * `maxFilesPerMessage` the preload did not read, only counted.
  */
 export type HandedFile =
   | { readonly kind: "path"; readonly path: string }
+  | { readonly kind: "past-cap" }
   | {
       readonly kind: "bytes";
       readonly name: string;
@@ -719,7 +721,13 @@ const makeAttachments = Effect.gen(function* () {
   const addChecked = (place: DraftPlace, checked: ReadonlyArray<CheckedPath>) =>
     Effect.gen(function* () {
       const added: Array<NewAttachment> = [];
-      const leftOut = { folders: 0, empty: 0, unreadable: 0, badNames: 0 } satisfies LeftOut;
+      const leftOut = {
+        folders: 0,
+        empty: 0,
+        unreadable: 0,
+        badNames: 0,
+        pastCap: 0,
+      } satisfies LeftOut;
       for (const file of checked) {
         switch (file.kind) {
           case "file":
@@ -742,6 +750,9 @@ const makeAttachments = Effect.gen(function* () {
             break;
           case "bad-name":
             leftOut.badNames += 1;
+            break;
+          case "past-cap":
+            leftOut.pastCap += 1;
         }
       }
       const key = draftKeyOf(place);
@@ -774,7 +785,9 @@ const makeAttachments = Effect.gen(function* () {
         checked.push(
           file.kind === "path"
             ? yield* checkPath(file.path)
-            : checkPasted(file.name, file.size, file.bytes),
+            : file.kind === "past-cap"
+              ? { kind: "past-cap" }
+              : checkPasted(file.name, file.size, file.bytes),
         );
       }
       yield* addChecked(place, checked);

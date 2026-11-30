@@ -369,6 +369,13 @@ export const attachmentsChannels = [
 export type AttachmentsChannel = (typeof attachmentsChannels)[number];
 
 /**
+ * The most files one drop or paste hands over (`addDroppedFiles`): the
+ * preload stops there, and the main process refuses a longer list. Past
+ * the cap of `maxFilesPerMessage` they are only counted, never read.
+ */
+export const handedFilesMaxCount = 1000;
+
+/**
  * What the preload script exposes to the window as `window.zeke`. Account
  * calls answer with the whole `AccountsView`, workspace calls with the
  * whole `WorkspacesView`, members calls with the whole `MembersView`,

@@ -3,7 +3,7 @@ import { ChannelId } from "./Channels.ts";
 import { AccountId } from "./DesktopAccounts.ts";
 import { MessageCaption, MessageId } from "./Messages.ts";
 import { FileKind } from "./MessageFiles.ts";
-import { maxImageSide } from "./messageFileRules.ts";
+import { maxFilesPerMessage, maxImageSide } from "./messageFileRules.ts";
 import { WorkspaceId } from "./Workspaces.ts";
 
 /**
@@ -195,7 +195,7 @@ export const AttachmentsSendRequest = Schema.Struct({
    * Only those still in the draft are sent, so a file removed a moment
    * before never goes; one added after the press waits for the next send.
    */
-  attachmentIds: Schema.Array(Schema.String).check(Schema.isMaxLength(64)),
+  attachmentIds: Schema.Array(Schema.String).check(Schema.isMaxLength(maxFilesPerMessage)),
   /** For a thread's reply box, the "Also send to" checkbox; `false` in a channel's box. */
   alsoInChannel: Schema.Boolean,
 });

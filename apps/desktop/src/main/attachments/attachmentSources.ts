@@ -38,7 +38,9 @@ export type CheckedPath =
   | { readonly kind: "folder" }
   | { readonly kind: "empty" }
   | { readonly kind: "unreadable" }
-  | { readonly kind: "bad-name" };
+  | { readonly kind: "bad-name" }
+  /** Past the cap of `maxFilesPerMessage`, handed over unread: only counted. */
+  | { readonly kind: "past-cap" };
 
 /** The file of an attachment changed, went away or could not be read while it uploaded. */
 export class SourceUnreadable extends Schema.TaggedError<
