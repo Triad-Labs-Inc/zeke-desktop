@@ -52,7 +52,8 @@ one 404 with one body. The live connection never carries a file's name.
 Only PNG, JPEG, GIF and WebP are ever served inline, decided from the file's
 first bytes. Everything else, SVG and HTML included, is a download
 (`application/octet-stream`, `attachment`), and every answer says `nosniff`,
-`default-src 'none'; sandbox` and `private, no-store`.
+`default-src 'none'; sandbox; frame-ancestors 'none'` (nothing runs, and no
+page may frame it) and `private, no-store`.
 
 **There is no virus or malware scanning.** A file is stored and served as
 uploaded; people open downloads at their own risk, as in any chat.
@@ -94,10 +95,17 @@ background after the commit.
 
 The plan creates `MessageFilesBucket` (with its lifecycle rule, protected
 like the releases bucket), binds it to the Worker `Server`, attaches the Cron
-Trigger `23 * * * *` to `Server`, and applies the `message_files` migration
-before the Worker is uploaded. The R2 subscription the releases bucket needs
-covers it; the deploy token's **Workers R2 Storage** permission covers its
-creation.
+Trigger `23 * * * *` to `Server`, and applies the two message files
+migrations before the Worker is uploaded. The R2 subscription the releases
+bucket needs covers it; the deploy token's **Workers R2 Storage** permission
+covers its creation.
+
+Two statements of those migrations lock `messages` while they read all of
+it: `ADD CONSTRAINT messages_file_count_check` scans it under an exclusive
+lock (drizzle-kit cannot write a check `NOT VALID` with a `VALIDATE`
+after it), and `CREATE INDEX messages_deleted_with_files_idx` blocks writes
+while it builds. Production's `messages` is empty today, so both take no
+time; on a table with rows, plan them as a custom migration first.
 
 To check after the first deploy (unconfirmed until then): the bucket exists
 and is private, its lifecycle rule shows in the dashboard, the Worker shows

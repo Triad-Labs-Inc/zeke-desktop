@@ -88,7 +88,7 @@ import { signedInAccess } from "./signedInRequests.ts";
  * name: `image/png`, `image/jpeg`, `image/gif` and `image/webp` inline;
  * anything else, SVG and HTML included, `application/octet-stream` as an
  * attachment. Every answer says `nosniff`, a sandboxing Content Security
- * Policy that allows nothing, `private, no-store` (access can be taken
+ * Policy that allows nothing and no page to frame it, `private, no-store` (access can be taken
  * away, so no cache keeps a copy), and `same-origin` for other sites'
  * pages. A file that starts with an image's signature and holds anything
  * after (a polyglot) is served as that image, which is safe: the browser
@@ -391,7 +391,7 @@ const removeUpload = (rawWorkspaceId: string, rawChannelId: string, rawFileId: s
  */
 const downloadHeaders = {
   "x-content-type-options": "nosniff",
-  "content-security-policy": "default-src 'none'; sandbox",
+  "content-security-policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
   "cache-control": "private, no-store",
   "cross-origin-resource-policy": "same-origin",
 };

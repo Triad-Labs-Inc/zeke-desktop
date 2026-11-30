@@ -224,7 +224,7 @@ const assertDownloadHeaders = (response: Response) => {
   assert.strictEqual(response.headers.get("x-content-type-options"), "nosniff");
   assert.strictEqual(
     response.headers.get("content-security-policy"),
-    "default-src 'none'; sandbox",
+    "default-src 'none'; sandbox; frame-ancestors 'none'",
   );
   assert.strictEqual(response.headers.get("cache-control"), "private, no-store");
   assert.strictEqual(response.headers.get("cross-origin-resource-policy"), "same-origin");
