@@ -369,6 +369,29 @@ describe("Saving and cancelling", () => {
     ]);
   });
 
+  it("keeps two people of the same name apart, saved unchanged or changed", async () => {
+    const sam1 = { userId: "u-sam1", name: "Sam" };
+    const sam2 = { userId: "u-sam2", name: "Sam" };
+    const twoSams = message(
+      4,
+      "Hi <@u-sam2> and <@u-sam1>",
+      { mentions: { people: [sam1, sam2], channel: false, here: false } },
+      ada,
+    );
+    const zeke = renderEdits({ messages: messagesView({ messages: [fromGrace, twoSams] }) });
+    const user = userEvent.setup();
+    let box = await editFromMenu(user, rowOf(await mainList(), "Hi"));
+    expect(box.value).toBe("Hi @Sam and @Sam");
+    await user.keyboard("{Enter}");
+    expect(callsNamed(zeke, "editMessage")).toEqual([]);
+    box = await editFromMenu(user, rowOf(await mainList(), "Hi"));
+    await user.type(box, "!", { skipClick: true });
+    await user.keyboard("{Enter}");
+    expect(callsNamed(zeke, "editMessage")).toEqual([
+      [...at, twoSams.id, "Hi <@u-sam2> and <@u-sam1>!"],
+    ]);
+  });
+
   it("cancels with Escape from anywhere in the box: Save, Cancel, the formatting row", async () => {
     const zeke = renderEdits();
     const user = userEvent.setup();

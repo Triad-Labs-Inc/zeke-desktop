@@ -365,6 +365,41 @@ describe("What the text box sends", () => {
     await waitFor(() => expect(sentTexts(zeke)).toEqual([`<@${eve.userId}> `]));
   });
 
+  it("sends two people of the same name each as their own, in the order written", async () => {
+    const sam1 = { userId: "u-sam1", name: "Sam" };
+    const sam2 = { userId: "u-sam2", name: "Sam" };
+    const zeke = stubZeke({
+      view: { ...emptyView, accounts: [adaAccount] },
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      members: {
+        ...membersView,
+        workspace: {
+          ...membersView.workspace!,
+          members: [...membersView.workspace!.members, member(sam1), member(sam2)],
+        },
+      },
+      live: liveView,
+      messages: messagesView(),
+    });
+    render(<App />);
+    const box = await textBox("#general");
+    // The second Sam first, then the first.
+    await like.type(box, "@Sam");
+    expect(optionNames(await picker())).toEqual([
+      "SSam, offlineNot in this channel",
+      "SSam, offlineNot in this channel",
+    ]);
+    await like.keys(box, "ArrowDown", "Enter");
+    await waitFor(() => expect(box.value).toBe("@Sam "));
+    await like.type(box, "and @Sam");
+    await picker();
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(box.value).toBe("@Sam and @Sam "));
+    await like.keys(box, "Enter");
+    await waitFor(() => expect(sentTexts(zeke)).toEqual(["<@u-sam2> and <@u-sam1> "]));
+  });
+
   it("does not send more than 50 people, and says why", async () => {
     const zeke = show();
     render(<App />);

@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { pickedStillIn, toSentText } from "../src/renderer/lib/mentions.ts";
+import {
+  pickedStillIn,
+  picksAfterChange,
+  toSentText,
+  withPickAt,
+} from "../src/renderer/lib/mentions.ts";
 import { applyFormat } from "../src/renderer/lib/textFormatting.ts";
 import { countedMentions, formattingSpans } from "@zeke/shared/messageMarkdown";
 
@@ -46,5 +51,20 @@ describe("reading the draft", () => {
     expect(vi.mocked(formattingSpans).mock.calls.length).toBeLessThanOrEqual(1);
     expect(vi.mocked(countedMentions).mock.calls.length).toBeLessThanOrEqual(1);
     expect(toSentText(draft, people, false)).toContain("<@u-29>");
+  });
+
+  it("orders 30 people picked under one name without reading the draft again", () => {
+    const sams = Array.from({ length: 30 }, (_, index) => ({ userId: `u-${index}`, name: "Sam" }));
+    const before = `${sams.map(() => "@Sam").join(" and ")} ${"words ".repeat(1_000)}`;
+    const after = before.replace("@Sam and ", "");
+    const left = picksAfterChange(before, after, sams, 0);
+    expect(left).toHaveLength(29);
+    // A plain scan: no reading by the parser.
+    expect(reads()).toBe(0);
+    expect(withPickAt(after, after.length, left, sams[0]!)).toHaveLength(30);
+    expect(reads()).toBe(0);
+    expect(pickedStillIn(after, left)).toHaveLength(29);
+    expect(vi.mocked(formattingSpans).mock.calls.length).toBeLessThanOrEqual(1);
+    expect(vi.mocked(countedMentions).mock.calls.length).toBeLessThanOrEqual(1);
   });
 });

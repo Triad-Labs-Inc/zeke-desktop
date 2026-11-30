@@ -1912,6 +1912,10 @@ still written, and in a channel `@channel` and `@here`, into tokens
   string (`mentionsKeyOf`) and reads them back itself.
 - A picked name goes in the text escaped (`writtenName`), so no name can
   put a token that counts in the text, even once edited.
+- Two people of one name are told apart only by order: the picks keep
+  the text's order, one per name written (`withPickAt`,
+  `picksAfterChange`, `toTypedText`), and the n-th `@Sam` sent is the
+  n-th Sam picked. Moving one past the other swaps them.
 - An edited message's mentions are resolved again by the server. Its
   `MessagesChanged` says what the edit newly claims, but its `channel` or
   `here` also covers people told before, so a notification of an edit

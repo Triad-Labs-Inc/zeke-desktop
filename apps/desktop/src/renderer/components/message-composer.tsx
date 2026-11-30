@@ -44,7 +44,9 @@ import {
   mentionsTooMany,
   type NamedPerson,
   pickedStillIn,
+  picksAfterChange,
   toSentText,
+  withPickAt,
   writtenName,
 } from "../lib/mentions.ts";
 import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
@@ -324,8 +326,20 @@ export function MessageComposer({
   const changeText = (next: string) => {
     setState((current) => typeText(current, next));
     reportTyping(next !== "");
+    const before = drafts.draftOf(draftKey);
     drafts.setDraft(draftKey, next);
-    drafts.setPicked(draftKey, pickedStillIn(next, drafts.pickedOf(draftKey)));
+    drafts.setPicked(
+      draftKey,
+      pickedStillIn(
+        next,
+        picksAfterChange(
+          before,
+          next,
+          drafts.pickedOf(draftKey),
+          textarea.current?.value === next ? textarea.current.selectionEnd : undefined,
+        ),
+      ),
+    );
   };
 
   const edits = useTextEdits(textarea, changeText, () => composing.current);
@@ -384,14 +398,16 @@ export function MessageComposer({
     [choices.formattingShown, shown, selectionStart, selectionEnd],
   );
 
-  const pick = (candidate: MentionCandidate) => {
-    const picked = drafts.pickedOf(draftKey);
-    if (!picked.some((person) => person.userId === candidate.userId)) {
-      drafts.setPicked(draftKey, [
-        ...picked,
-        { userId: candidate.userId, name: writtenName(candidate.name) },
-      ]);
-    }
+  // Picked from the picker, whose name is about to be written at `at`: in
+  // its place among the picks, so two people of one name each keep theirs.
+  const pick = (candidate: MentionCandidate, at: number) => {
+    drafts.setPicked(
+      draftKey,
+      withPickAt(drafts.draftOf(draftKey), at, drafts.pickedOf(draftKey), {
+        userId: candidate.userId,
+        name: writtenName(candidate.name),
+      }),
+    );
   };
 
   // What would be sent, the picked names as tokens: its length is the
