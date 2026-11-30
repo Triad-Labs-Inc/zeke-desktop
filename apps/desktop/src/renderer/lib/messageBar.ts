@@ -27,7 +27,8 @@ import {
  * leaves it, shown or not: a bar unmounted with the focus inside drops the
  * focus on the page's body, and the next Tab starts from the top. While
  * the pointer shows another row's bar, it stays where it is, focusable,
- * only transparent and letting the pointer through, so Tab goes on from
+ * only transparent, letting the pointer through and no toolbar to a
+ * screen reader (`MessageActionBar`), so Tab goes on from
  * it; a key pressed in it, or the pointer coming back or leaving the
  * list, shows it again. That is the second row that can mount a bar.
  *

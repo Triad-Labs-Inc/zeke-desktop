@@ -30,7 +30,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
  * The row places it (`className`); it
  * is out of the layout (`absolute`), so showing it moves nothing.
  * `hidden`, it is transparent and lets the pointer through, but stays
- * focusable (never `display: none`), so Tab goes on from it.
+ * focusable (never `display: none`), so Tab goes on from it; and it is no
+ * toolbar to a screen reader, so only the bar that shows is announced as
+ * one, while the button holding the focus stays where it is.
  */
 export function MessageActionBar({
   messageId,
@@ -64,7 +66,12 @@ export function MessageActionBar({
       )}
     >
       <Toolbar
-        aria-label="Message actions"
+        // Hidden, it is no toolbar to a screen reader either: the bar the
+        // pointer shows is the one toolbar named "Message actions", and
+        // this one only holds the focus (its buttons stay, never
+        // `aria-hidden`, since one of them has the focus). A key pressed
+        // in it shows it again, a toolbar again.
+        {...(hidden ? { render: <div role="none" /> } : { "aria-label": "Message actions" })}
         className="gap-0.5 rounded-md border bg-background p-0.5 shadow-xs"
       >
         {children}

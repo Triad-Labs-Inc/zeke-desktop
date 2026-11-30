@@ -89,6 +89,14 @@ describe("The row whose bar holds the focus", () => {
     expect(store.barOf("b")).toBe("shown");
     // One bar shows.
     expect(shownBars()).toEqual([barIn("b")]);
+    // And one toolbar is announced, the one that shows; the focus is in
+    // nothing hidden from a screen reader, and keeps its name.
+    expect(screen.getAllByRole("toolbar", { name: "Message actions" })).toEqual([
+      within(barIn("b")!).getByRole("toolbar"),
+    ]);
+    expect(within(barIn("a")!).queryByRole("toolbar")).toBeNull();
+    expect(reply?.closest("[aria-hidden=true]")).toBeNull();
+    expect(within(barIn("a")!).getByRole("button", { name: "Reply" })).toBe(reply);
 
     // The pointer coming back shows it again, and the other row's goes.
     await user.hover(rowOf("a"));
@@ -117,6 +125,10 @@ describe("The row whose bar holds the focus", () => {
     expect(store.barOf("a")).toBe("shown");
     expect(store.barOf("b")).toBeNull();
     expect(shownBars()).toEqual([barIn("a")]);
+    // A toolbar again, and the only one.
+    expect(screen.getAllByRole("toolbar", { name: "Message actions" })).toEqual([
+      within(barIn("a")!).getByRole("toolbar"),
+    ]);
 
     // The browser sends the pointer's events again, with the pointer where
     // it was, when the row under it changes its layout: not a move, so the
