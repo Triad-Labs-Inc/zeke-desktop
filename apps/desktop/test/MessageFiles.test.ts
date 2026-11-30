@@ -322,7 +322,11 @@ const askScheme = (address: string, init: { method?: string; referrer?: string }
 const bytesOf = (answer: { readonly bytes: Uint8Array }) => Array.from(answer.bytes);
 
 /** A rendition of Ada's file refused for its header, as the files view lists it. */
-const refused = (fileId: string, rendition: string) => ({ accountId: ada.id, fileId, rendition });
+const refused = (fileId: string, rendition: "preview" | "image") => ({
+  accountId: ada.id,
+  fileId,
+  rendition,
+});
 
 afterEach(() => {
   removeCacheFolders();
@@ -635,25 +639,36 @@ describe("Message pictures through the app's scheme", () => {
     }),
   );
 
-  it.effect("refuses a preview whose header says more pixels than a preview may have", () =>
-    Effect.gen(function* () {
-      const setup = adaWorld();
-      const upload = setup.files.uploads.find((one) => one.id === setup.photo.id);
-      if (upload === undefined) throw new Error("No upload");
-      // 256 KiB at most, of a picture 20,000 pixels square: never handed to the window.
-      upload.preview = pngBytes(700, 20_000, 20_000);
-      const [answer, view] = yield* run(setup, (files) =>
-        Effect.gen(function* () {
-          return [
-            yield* askScheme(messageFileUrl(setup.photoPlace, "preview")),
-            yield* files.view,
-          ] as const;
-        }),
-      );
-      assert.strictEqual(answer.status, 503);
-      assert.deepStrictEqual(view.waiting, [{ accountId: ada.id, fileId: setup.photo.id }]);
-      assert.deepStrictEqual(keptPreviews(setup), []);
-    }),
+  it.effect(
+    "refuses a preview whose header says more pixels than a preview may have, for the run",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const upload = setup.files.uploads.find((one) => one.id === setup.photo.id);
+        if (upload === undefined) throw new Error("No upload");
+        // 256 KiB at most, of a picture 20,000 pixels square: never handed to the window.
+        upload.preview = pngBytes(700, 20_000, 20_000);
+        const [first, again, view] = yield* run(setup, (files) =>
+          Effect.gen(function* () {
+            const answer = yield* askScheme(messageFileUrl(setup.photoPlace, "preview"));
+            // The server answers the account again, and time passes: still
+            // nothing asks for it, since the same bytes would come.
+            yield* (yield* Messages).refresh;
+            yield* TestClock.adjust(fileRetryPause * 2);
+            yield* settleALot;
+            const later = yield* askScheme(messageFileUrl(setup.photoPlace, "preview"));
+            return [answer, later, yield* files.view] as const;
+          }),
+        );
+        assert.strictEqual(first.status, 404);
+        assert.strictEqual(again.status, 404);
+        assert.strictEqual(fileRequests(setup, "GET", "/preview").length, 1);
+        assert.deepStrictEqual(view.waiting, []);
+        assert.deepStrictEqual(view.refused, [refused(setup.photo.id, "preview")]);
+        assert.deepStrictEqual(keptPreviews(setup), []);
+        // No warning for it, once or per retry.
+        assert.isFalse(logged.some((line) => line.includes("could not be read")));
+      }),
   );
 
   it.effect(

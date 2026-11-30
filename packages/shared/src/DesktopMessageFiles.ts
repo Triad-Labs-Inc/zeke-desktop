@@ -85,8 +85,8 @@ export type FileDownloadView = typeof FileDownloadView.Type;
  * - `downloads`: this run's downloads (see {@link FileDownloadStatus}).
  * - `refused`: pictures the main process will not hand the window this
  *   run, for what their own header says (no size, or one past the
- *   rendition's bound, `wholeImageMaxPixels`): nothing asks for them
- *   again. A tile's (`preview`)
+ *   rendition's bound, `wholeImageMaxPixels`; a preview past the most a
+ *   preview may have): nothing asks for them again. A tile's (`preview`)
  *   shows a placeholder; the large view's (`image`) says the picture is
  *   too large to show, with Download.
  */

@@ -13,7 +13,18 @@ import {
   isPreviewKind,
   type PreviewKind,
 } from "@zeke/shared/messageFileRules";
-import { Clock, Context, Deferred, Effect, FiberMap, Layer, Ref, Result, Semaphore } from "effect";
+import {
+  Clock,
+  Context,
+  Deferred,
+  Effect,
+  FiberMap,
+  Layer,
+  Ref,
+  Result,
+  Schema,
+  Semaphore,
+} from "effect";
 import { imageHeaderBytes, type ImageSize, imageSizeOf } from "@zeke/shared/imageSizes";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
@@ -76,7 +87,8 @@ import {
  *   (`previewFetches`), at most {@link previewFetchesAtOnce} at a time,
  *   and is then kept (`Cache.savePreview`), only once its own header says
  *   a size the window may decode (`isDrawablePreview`): the server never
- *   decodes a preview. An image with no preview is
+ *   decodes a preview. One whose header says none or more is `refused`
+ *   for the run, never fetched again. An image with no preview is
  *   shown whole only up to `wholeImageAsPreviewMaxSize`, never kept.
  * - The large view's whole image streams from the server to the window as
  *   it arrives, kept nowhere: memory holds it only while the window shows
@@ -148,6 +160,16 @@ type PreviewFetch =
   | { readonly kind: "unavailable" };
 
 /**
+ * A preview whose own header says no size, or more than the window may
+ * decode (`isDrawablePreview`): the same bytes would come again, so it is
+ * refused for the run, never waited for.
+ */
+class PreviewRefused extends Schema.TaggedError<
+  PreviewRefused,
+  { readonly brand: unique symbol }
+>()("PreviewRefused", {}) {}
+
+/**
  * What a failed read of a file says: the token refused, the connection,
  * or else gone for the person (the file, its channel or its workspace is
  * not there for them, or the server refuses it: asking again would get
@@ -216,7 +238,7 @@ const readPreviewBody = (body: FileBody) =>
     );
     // Never decoded here: its header must say a size the window may decode.
     if (!isDrawablePreview(imageSizeOf(bytes))) {
-      return yield* new ServerUnreachable({ reason: "unexpected-answer" });
+      return yield* new PreviewRefused();
     }
     return { kind, bytes };
   });
@@ -564,6 +586,18 @@ const makeMessageFiles = Effect.gen(function* () {
         .readFile(session.token, place.workspaceId, place.channelId, place.fileId, "preview")
         .pipe(Effect.flatMap(readPreviewBody), Semaphore.withPermit(previewSlots), Effect.result);
       if (Result.isFailure(read)) {
+        if (read.failure instanceof PreviewRefused) {
+          // Final for the run: the tile is a placeholder, and nothing asks again.
+          yield* worked(session);
+          yield* update((current) =>
+            withRefused(current, {
+              accountId: place.accountId,
+              fileId: place.fileId,
+              rendition: "preview",
+            }),
+          );
+          return { kind: "not-found" };
+        }
         const failed = yield* readFailed(session, place.fileId, read.failure);
         return failed === "gone" ? { kind: "not-found" } : { kind: "unavailable" };
       }

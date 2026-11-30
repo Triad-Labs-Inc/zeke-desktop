@@ -20,7 +20,7 @@ import { cleanFileName } from "@zeke/shared/messageFileRules";
  *   So a server that fails one route while it answers others is asked
  *   again at most once per pause, never in a loop.
  * - A picture refused for what its own header says (no size, or one past
- *   its bound: `wholeImageMaxPixels`) is `refused`
+ *   its bound: {@link isDrawablePreview}, `wholeImageMaxPixels`) is `refused`
  *   for that rendition for the rest of the run: nothing asks for it
  *   again, and nothing is logged for it, since a retry would read the
  *   same bytes. A tile shows a placeholder, the large view says the
