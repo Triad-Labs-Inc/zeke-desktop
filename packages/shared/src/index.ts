@@ -354,6 +354,7 @@ export {
   canConverse,
   canCreateInvite,
   canDeleteMessage,
+  deleteAsOf,
   canEditMessage,
   canHideConversation,
   canJoinChannel,

@@ -13,6 +13,7 @@ import {
   canJoinChannel,
   canLeaveChannel,
   canDeleteMessage,
+  deleteAsOf,
   canEditMessage,
   canLeaveWorkspace,
   canManageInvites,
@@ -536,6 +537,21 @@ describe("canDeleteMessage", () => {
     for (const role of roles) {
       assert.isFalse(canDeleteMessage({ isAuthor: false, role, kind: "conversation" }), role);
     }
+  });
+});
+
+describe("deleteAsOf", () => {
+  const written = { canEdit: false, deleted: false, event: null };
+  it("is own for a message the person may edit, whether or not they moderate", () => {
+    assert.strictEqual(deleteAsOf({ ...written, canEdit: true }, false), "own");
+    assert.strictEqual(deleteAsOf({ ...written, canEdit: true }, true), "own");
+  });
+
+  it("is moderator for someone else's written message only where the person moderates", () => {
+    assert.strictEqual(deleteAsOf(written, true), "moderator");
+    assert.isNull(deleteAsOf(written, false));
+    assert.isNull(deleteAsOf({ ...written, deleted: true }, true));
+    assert.isNull(deleteAsOf({ ...written, event: { people: [] } }, true));
   });
 });
 

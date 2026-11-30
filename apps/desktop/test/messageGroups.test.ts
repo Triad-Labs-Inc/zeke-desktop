@@ -34,8 +34,6 @@ const message = (
     change: 0,
     canEdit: false,
     deleted: false,
-    canDelete: false,
-    deleteAs: null,
   };
 };
 

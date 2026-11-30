@@ -35,8 +35,6 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       change: 1,
       canEdit: true,
       deleted: false,
-      canDelete: true,
-      deleteAs: "own",
     },
     {
       id: "30000000-0000-4000-8000-000000000002",
@@ -60,8 +58,6 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       change: 0,
       canEdit: false,
       deleted: false,
-      canDelete: true,
-      deleteAs: "moderator",
     },
     {
       id: "30000000-0000-4000-8000-000000000003",
@@ -79,8 +75,6 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       change: 0,
       canEdit: false,
       deleted: false,
-      canDelete: false,
-      deleteAs: null,
     },
     {
       id: "30000000-0000-4000-8000-000000000004",
@@ -106,8 +100,6 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
       change: 3,
       canEdit: false,
       deleted: true,
-      canDelete: false,
-      deleteAs: null,
     },
   ],
   hasOlder: false,
@@ -158,6 +150,7 @@ const channel: NonNullable<MessagesViewEncoded["channel"]> = {
     { messageId: "m-3", status: "failed", problem: "not-allowed" },
   ],
   editAvailability: "offline",
+  moderates: true,
 };
 
 const view: MessagesViewEncoded = {
@@ -227,7 +220,7 @@ describe("MessagesView", () => {
       { ...channel, sendQueueStatus: "sending" },
       { ...channel, queueFull: { scope: "workspace", count: 1 } },
       { ...channel, messages: [{ ...channel.messages[0], sentAt: "yesterday" }] },
-      { ...channel, messages: [{ ...channel.messages[0], deleteAs: "admin" }] },
+      { ...channel, moderates: "admin" },
       { ...channel, deletes: [{ messageId: "m-2", status: "queued", problem: null }] },
       { ...channel, deletes: [{ messageId: "m-2", status: "failed", problem: "invalid" }] },
       { ...channel, thread: { ...channel.thread, status: "gone" } },

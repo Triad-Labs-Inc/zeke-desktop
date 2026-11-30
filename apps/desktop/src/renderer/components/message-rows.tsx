@@ -1,14 +1,26 @@
-import type {
-  ChannelMessagesViewEncoded,
-  MessageViewEncoded,
-  OlderMessagesStatus,
+import {
+  type ChannelMessagesViewEncoded,
+  deleteAsOf,
+  type MessageViewEncoded,
+  type OlderMessagesStatus,
 } from "@zeke/shared";
 import { ChevronRightIcon, MessageSquareIcon, TrashIcon } from "lucide-react";
 import { memo, type ReactNode, useId, useMemo } from "react";
 import { historyLineText } from "../lib/conversations.ts";
-import { deletedMessageText, deletesById, deletingLabel } from "../lib/messageDeletes.ts";
-import { editsById, shownEditOf } from "../lib/messageEdits.ts";
-import { type DayStyle, formatTime, layoutMessages } from "../lib/messageGroups.ts";
+import {
+  deletedMessageText,
+  deleteProblemLine,
+  deletesById,
+  deletingLabel,
+  offersEdit,
+} from "../lib/messageDeletes.ts";
+import { editProblemLine, editsById, savingLabel, shownEditOf } from "../lib/messageEdits.ts";
+import {
+  type DayStyle,
+  deletedAccountName,
+  formatTime,
+  layoutMessages,
+} from "../lib/messageGroups.ts";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
 import {
   copiedMessageText,
@@ -34,11 +46,11 @@ import {
   MessageBarStandIn,
   MessageMoreMenu,
 } from "./message-actions.tsx";
-import { FailedDeleteLine, type ListDeleting } from "./message-delete.tsx";
+import type { ListDeleting } from "./message-delete.tsx";
 import {
   DraftNotSavedLine,
   EditedMark,
-  FailedEditLine,
+  FailedChangeLine,
   type ListEditing,
   MessageEditBox,
   PendingEditText,
@@ -170,6 +182,8 @@ export function MessageRows({
     }
     const edit = shownEditOf(message, edits, editing.justSaved);
     const pendingDelete = deletes.get(message.id);
+    const canEdit = offersEdit(message, deletes);
+    const canDelete = deleteAsOf(message, deleting.moderates) !== null;
     return message.event === null ? (
       <MessageRow
         key={message.id}
@@ -185,10 +199,10 @@ export function MessageRows({
         dayLabel={dayLabel}
         startsNew={startsNew}
         editedAt={message.editedAt}
-        canEdit={message.canEdit}
-        // Only the person's own rows take the reason, so a change of it
-        // renders no one else's.
-        editBlocked={message.canEdit ? editing.blocked : null}
+        canEdit={canEdit}
+        // Only the rows that may be edited take the reason, so a change of
+        // it renders no one else's.
+        editBlocked={canEdit ? editing.blocked : null}
         isEditing={message.id === editing.editingId}
         pendingText={edit?.text ?? null}
         editStatus={edit?.status ?? null}
@@ -198,9 +212,9 @@ export function MessageRows({
         onEdit={editing.onEdit}
         onRetryEdit={editing.onRetry}
         onCancelEdit={editing.onCancel}
-        canDelete={message.canDelete}
+        canDelete={canDelete}
         // As for Edit: only the rows that may be deleted take the reason.
-        deleteBlocked={message.canDelete ? deleting.blocked : null}
+        deleteBlocked={canDelete ? deleting.blocked : null}
         deleteStatus={pendingDelete?.status ?? null}
         deleteProblem={pendingDelete?.problem ?? null}
         onDelete={deleting.onDelete}
@@ -506,7 +520,7 @@ const MessageRow = memo(function MessageRow({
   onOpenThread: (parentMessageId: string) => Promise<unknown>;
   /** When its text was last edited, `null` when never. */
   editedAt: string | null;
-  /** Whether the person may edit it: their own written message. */
+  /** Whether the window offers Edit on it (`offersEdit`): their own, with no delete of it out or failed. */
   canEdit: boolean;
   /** Why Edit is off now, or `null`; always `null` on a message not the person's. */
   editBlocked: string | null;
@@ -549,7 +563,7 @@ const MessageRow = memo(function MessageRow({
     [editedAt, deleting],
   );
   const onBand = threadIsOpen || isEditing;
-  const name = authorName ?? "Deleted account";
+  const name = authorName ?? deletedAccountName;
   const mentions = useMemo(() => mentionNamesOf(mentionsKey, readerId), [mentionsKey, readerId]);
   const hasThreadLine =
     openThreadId !== null && (replyCount > 0 || unsentWaiting + unsentNotSent > 0);
@@ -563,7 +577,7 @@ const MessageRow = memo(function MessageRow({
       data-thread-open={threadIsOpen ? "true" : undefined}
       // For the E key (`useListEditing` in `message-edit.tsx`) and
       // Backspace (`useListDeleting` in `message-delete.tsx`).
-      data-can-edit={canEdit && !deleting ? "true" : undefined}
+      data-can-edit={canEdit ? "true" : undefined}
       data-can-delete={canDelete && !deleting ? "true" : undefined}
       data-editing={isEditing ? "true" : undefined}
       aria-busy={deleting ? true : undefined}
@@ -649,23 +663,23 @@ const MessageRow = memo(function MessageRow({
               mentionsKey={mentionsKey}
               readerId={readerId}
               isPlainReply={isPlainReply}
-              canDelete={canDelete}
             />
           ) : pendingText === null ? (
             <MessageText text={text} onOpenLink={onOpenLink} mentions={mentions} after={edited} />
           ) : (
             <PendingEditText
               text={pendingText}
-              label={deleting ? deletingLabel : editStatus === "saving" ? "Saving…" : null}
+              label={deleting ? deletingLabel : editStatus === "saving" ? savingLabel : null}
               mentionsKey={mentionsKey}
               readerId={readerId}
               onOpenLink={onOpenLink}
             />
           )}
           {editStatus === "failed" && !isEditing ? (
-            <FailedEditLine
+            <FailedChangeLine
               messageId={messageId}
-              problem={editProblem}
+              line={editProblemLine(editProblem)}
+              retrying="Saving"
               onRetry={onRetryEdit}
               onEdit={onEdit}
               onCancel={onCancelEdit}
@@ -674,9 +688,10 @@ const MessageRow = memo(function MessageRow({
             <DraftNotSavedLine messageId={messageId} onEdit={onEdit} />
           ) : null}
           {deleteStatus === "failed" && !isEditing ? (
-            <FailedDeleteLine
+            <FailedChangeLine
               messageId={messageId}
-              problem={deleteProblem}
+              line={deleteProblemLine(deleteProblem)}
+              retrying="Deleting"
               onRetry={onRetryDelete}
               onCancel={onCancelDelete}
             />

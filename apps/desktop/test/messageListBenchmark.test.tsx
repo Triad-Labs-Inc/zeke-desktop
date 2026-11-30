@@ -57,8 +57,6 @@ const manyMessages = (count: number): MessageEncoded[] =>
       change: index % 5 === 0 ? index + 1 : 0,
       canEdit: person === 0,
       deleted: false,
-      canDelete: person === 0,
-      deleteAs: person === 0 ? ("own" as const) : null,
     };
   });
 
@@ -121,6 +119,7 @@ async function timeMount(count: number) {
         edits: [],
         deletes: [],
         editAvailability: "available",
+        moderates: false,
       },
     },
   });

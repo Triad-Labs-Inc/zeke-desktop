@@ -1,4 +1,4 @@
-import type { ChannelMessagesViewEncoded, MessageViewEncoded } from "@zeke/shared";
+import { type ChannelMessagesViewEncoded, deleteAsOf, type MessageViewEncoded } from "@zeke/shared";
 import {
   type Ref,
   type RefObject,
@@ -11,8 +11,8 @@ import {
 } from "react";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
 import { focusRowActions, type MessageBarStore } from "../lib/messageBar.ts";
-import { deleteDialogWords, deleteProblemLine } from "../lib/messageDeletes.ts";
-import { formatTime } from "../lib/messageGroups.ts";
+import { deleteDialogWords } from "../lib/messageDeletes.ts";
+import { deletedAccountName, formatTime } from "../lib/messageGroups.ts";
 import { mentionNamesOf, mentionsKeyOf, pendingEditMentionNames } from "../lib/mentions.ts";
 import type { MessageActions } from "../lib/useMessages.ts";
 import { rowUnderKey } from "./message-edit.tsx";
@@ -28,7 +28,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "./ui/alert-dialog.tsx";
-import { Button } from "./ui/button.tsx";
 import { useShortcut } from "./ui/shortcuts.tsx";
 
 /**
@@ -51,6 +50,12 @@ type MessageEditViewEncoded = ChannelMessagesViewEncoded["edits"][number];
 export interface ListDeleting {
   /** Why Delete is off now ("You are offline"), or `null`: the same reason as Edit's. */
   readonly blocked: string | null;
+  /**
+   * Whether the person may delete others' messages here
+   * (`ChannelMessagesView.moderates`): with each message's `canEdit`, how
+   * they may delete it (`deleteAsOf`).
+   */
+  readonly moderates: boolean;
   /** The person's deletes not done yet (`ChannelMessagesView.deletes`). */
   readonly deletes: ReadonlyArray<MessageDeleteViewEncoded>;
   /** Opens the list's confirmation for `messageId`. */
@@ -94,12 +99,14 @@ export interface DeleteDialogHandle {
  */
 export function useListDeleting({
   blocked,
+  moderates,
   deletes,
   actions,
   content,
   bar,
 }: {
   blocked: string | null;
+  moderates: boolean;
   deletes: ReadonlyArray<MessageDeleteViewEncoded>;
   actions: Pick<MessageActions, "retryDelete" | "cancelDelete">;
   content: RefObject<HTMLElement | null>;
@@ -110,8 +117,15 @@ export function useListDeleting({
   const onDelete = useCallback((messageId: string) => ask({ messageId }), [ask]);
   const { retryDelete, cancelDelete } = actions;
   const listDeleting = useMemo<ListDeleting>(
-    () => ({ blocked, deletes, onDelete, onRetry: retryDelete, onCancel: cancelDelete }),
-    [blocked, deletes, onDelete, retryDelete, cancelDelete],
+    () => ({
+      blocked,
+      moderates,
+      deletes,
+      onDelete,
+      onRetry: retryDelete,
+      onCancel: cancelDelete,
+    }),
+    [blocked, moderates, deletes, onDelete, retryDelete, cancelDelete],
   );
   const rowToDelete = () =>
     blocked === null ? rowUnderKey(content.current, bar, "canDelete") : undefined;
@@ -132,7 +146,8 @@ interface Shown {
   readonly request: DeleteRequest;
   readonly deleteAs: "own" | "moderator";
   readonly authorId: string | null;
-  readonly authorName: string;
+  /** `null` for an account that no longer exists. */
+  readonly authorName: string | null;
   readonly sentAt: string;
   readonly text: string;
   /** Whether `text` is an edit not saved yet, whose tokens show by the people at hand too. */
@@ -145,10 +160,12 @@ interface Shown {
 /**
  * The one confirmation of a list of messages, opened by `ref`
  * ({@link DeleteDialogHandle}) for one of `rows` the person may delete
- * (`deleteAs`), so asking renders this dialog and no row.
+ * (`deleteAsOf`, with `moderates`), so asking renders this dialog and no
+ * row.
  *
  * "Delete this message?", or for an owner or admin deleting someone
- * else's, "Delete Maya's message?" with "Maya is not told." The message is
+ * else's, "Delete Maya's message?" with "Maya is not told."
+ * (`deleteDialogWords`). The message is
  * quoted on a panel, as the row shows it (an edit not saved yet included):
  * its author, time and text, drawn by `MessageText` as text only; a long
  * one scrolls inside the panel (at most 8 lines high), so the person can
@@ -163,6 +180,7 @@ interface Shown {
 export function DeleteMessageDialog({
   ref,
   rows,
+  moderates,
   edits,
   viewerId,
   content,
@@ -171,6 +189,8 @@ export function DeleteMessageDialog({
   ref: Ref<DeleteDialogHandle>;
   /** The messages the list shows, which a request names. */
   rows: ReadonlyArray<MessageViewEncoded>;
+  /** Whether the person may delete others' messages here (`ChannelMessagesView.moderates`). */
+  moderates: boolean;
   /** The edits not saved yet, whose text the rows show. */
   edits: ReadonlyArray<MessageEditViewEncoded>;
   viewerId: string;
@@ -190,16 +210,17 @@ export function DeleteMessageDialog({
     () => ({
       open: (request) => {
         const message = rows.find((row) => row.id === request.messageId);
-        if (message === undefined || message.deleteAs === null || message.deleted) {
+        const deleteAs = message === undefined ? null : deleteAsOf(message, moderates);
+        if (message === undefined || deleteAs === null) {
           return;
         }
         const edit = edits.find((entry) => entry.messageId === message.id);
         confirmed.current = false;
         setShown({
           request,
-          deleteAs: message.deleteAs,
+          deleteAs,
           authorId: message.author?.userId ?? null,
-          authorName: message.author?.name ?? "Deleted account",
+          authorName: message.author?.name ?? null,
           sentAt: message.sentAt,
           text: edit?.text ?? message.text,
           pending: edit !== undefined,
@@ -209,7 +230,7 @@ export function DeleteMessageDialog({
         setOpen(true);
       },
     }),
-    [rows, edits],
+    [rows, moderates, edits],
   );
 
   const finalFocus = () => {
@@ -258,14 +279,12 @@ export function DeleteMessageDialog({
         </AlertDialogHeader>
         {shown === null ? null : (
           <div className="flex max-h-40 min-w-0 gap-2.5 overflow-y-auto rounded-lg bg-sidebar px-3 py-2.5">
-            <InitialAvatar
-              userId={shown.authorId}
-              name={shown.authorId === null ? null : shown.authorName}
-              size="quote"
-            />
+            <InitialAvatar userId={shown.authorId} name={shown.authorName} size="quote" />
             <div className="flex min-w-0 flex-1 flex-col text-[13px]/5">
               <p className="flex min-w-0 items-baseline gap-2">
-                <span className="truncate font-semibold">{shown.authorName}</span>
+                <span className="truncate font-semibold">
+                  {shown.authorName ?? deletedAccountName}
+                </span>
                 <time dateTime={shown.sentAt} className="shrink-0 text-xs/5 text-muted-foreground">
                   {formatTime(shown.sentAt)}
                 </time>
@@ -297,47 +316,3 @@ export function DeleteMessageDialog({
 }
 
 const ignoreLink = () => {};
-
-/**
- * Under a message whose delete was not done, where a failed edit says
- * why: the reason, Try again (asks the server again) and Cancel (the
- * message stays as it is). The buttons are described by the reason.
- */
-export function FailedDeleteLine({
-  messageId,
-  problem,
-  onRetry,
-  onCancel,
-}: {
-  messageId: string;
-  problem: MessageDeleteViewEncoded["problem"];
-  onRetry: (messageId: string) => Promise<unknown>;
-  onCancel: (messageId: string) => Promise<unknown>;
-}) {
-  const reasonId = useId();
-  return (
-    <div className="flex flex-wrap items-center gap-2 pt-0.5">
-      <p id={reasonId} className="text-xs/[18px] text-destructive">
-        {deleteProblemLine(problem)}
-      </p>
-      <Button
-        variant="outline"
-        className="px-2 py-0.5"
-        aria-describedby={reasonId}
-        pendingAnnouncement="Deleting"
-        onClick={() => onRetry(messageId)}
-      >
-        Try again
-      </Button>
-      <Button
-        variant="ghost"
-        className="px-2 py-0.5"
-        aria-describedby={reasonId}
-        pendingAnnouncement="Cancelling"
-        onClick={() => onCancel(messageId)}
-      >
-        Cancel
-      </Button>
-    </div>
-  );
-}

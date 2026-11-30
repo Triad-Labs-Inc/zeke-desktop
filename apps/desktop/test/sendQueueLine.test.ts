@@ -43,6 +43,7 @@ const channelView = (
   edits: [],
   deletes: [],
   editAvailability: "available",
+  moderates: false,
 });
 
 const count = (channelId: string, waiting: number, notSent = 0, accountId = "ada") => ({

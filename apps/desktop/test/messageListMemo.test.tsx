@@ -65,8 +65,6 @@ const manyMessages = (count: number): MessageEncoded[] =>
       change: index % 5 === 0 ? index + 1 : 0,
       canEdit: person === 0,
       deleted: false,
-      canDelete: person === 0,
-      deleteAs: person === 0 ? "own" : null,
     };
   });
 
@@ -89,6 +87,7 @@ const messagesView = (messages: MessageEncoded[]): MessagesViewEncoded => ({
     edits: [],
     deletes: [],
     editAvailability: "available",
+    moderates: false,
   },
 });
 

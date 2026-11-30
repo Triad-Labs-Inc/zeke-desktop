@@ -47,10 +47,10 @@ import { summaryGoesWhole } from "../cache/messageRuns.ts";
  * `threadHasNewReplies`, the one rule, every time a summary changes
  * ({@link mergeSummaries}).
  *
- * A row's `canDelete` is the person's own message here; whether an owner
- * or admin may delete someone else's in a channel is added when the view
- * is built ({@link withDeleteRights}), since the role can change while the
- * row stays.
+ * Whether the person may delete a message is not here: the view says
+ * whether they may delete others' messages in the channel
+ * (`ChannelMessagesView.moderates`), since the role can change while the
+ * row stays, and `deleteAsOf` works it out from that and `canEdit`.
  */
 
 const encodeMessageView = Schema.encodeSync(MessageView);
@@ -213,25 +213,8 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
     change: message.change ?? 0,
     canEdit: own,
     deleted,
-    canDelete: own,
-    deleteAs: own ? "own" : null,
   });
 };
-
-/**
- * `message` as the window gets it, offering Delete as an owner or admin
- * (`moderator`) when `moderates` and someone else wrote it: the person's
- * role in the workspace and the channel's kind passed `canDeleteMessage`
- * for a message they did not write (see `Messages.ts`). `message` itself
- * otherwise, so a member's views copy nothing.
- */
-export const withDeleteRights = (
-  message: MessageViewEncoded,
-  moderates: boolean,
-): MessageViewEncoded =>
-  !moderates || message.canDelete || message.deleted || message.event !== null
-    ? message
-    : { ...message, canDelete: true, deleteAs: "moderator" };
 
 /**
  * Whether `copy`, a copy of the message `held`, brings its thread's

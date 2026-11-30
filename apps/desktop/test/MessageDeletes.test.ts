@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { MessagesViewEncoded } from "@zeke/shared";
+import { deleteAsOf, type MessagesViewEncoded } from "@zeke/shared";
 import { Effect, Fiber, Logger, Random } from "effect";
 import { TestClock } from "effect/testing";
 import { existsSync, readFileSync } from "node:fs";
@@ -216,6 +216,12 @@ const deleteMessage = (setup: AdaWorld, message: FakeMessage) =>
 const rowOf = (view: MessagesViewEncoded, message: FakeMessage) =>
   view.channel?.messages.find((candidate) => candidate.id === message.id);
 
+/** How the window offers to delete `message`'s row (`deleteAsOf`), `undefined` with no row. */
+const deleteAsOfRow = (view: MessagesViewEncoded, message: FakeMessage) => {
+  const row = rowOf(view, message);
+  return row === undefined ? undefined : deleteAsOf(row, view.channel?.moderates ?? false);
+};
+
 /** Shows channel `channelId` of the Engine, and waits until its messages loaded. */
 const showChannel = (setup: AdaWorld, channelId: string) =>
   Effect.gen(function* () {
@@ -254,7 +260,7 @@ describe("Deleting a message", () => {
           liveWorld,
           Effect.gen(function* () {
             const before = yield* (yield* Messages).view;
-            assert.deepInclude(rowOf(before, question), { canDelete: true, deleteAs: "own" });
+            assert.strictEqual(deleteAsOfRow(before, question), "own");
             assert.deepStrictEqual(before.channel?.deletes, []);
             const deleting = yield* deleteMessage(setup, question);
             assert.deepStrictEqual(deleting.channel?.deletes, [
@@ -498,14 +504,14 @@ describe("Deleting a message", () => {
           assert.deepStrictEqual(deletesSent(world), []);
           // In a conversation an owner deletes only her own.
           const shown = yield* showChannel(setup, conversation.id);
-          assert.deepInclude(rowOf(shown, theirs), { canDelete: false, deleteAs: null });
+          assert.isNull(deleteAsOfRow(shown, theirs));
           yield* deleteMessage(setup, theirs);
           yield* settleALot;
           assert.deepStrictEqual(deletesSent(world), []);
           assert.deepStrictEqual((yield* messages.view).channel?.deletes, []);
           // Her own, the conversation's last entry: it goes, and the
           // conversation stays in the list, still on screen.
-          assert.deepInclude(rowOf(shown, own), { canDelete: true, deleteAs: "own" });
+          assert.strictEqual(deleteAsOfRow(shown, own), "own");
           yield* deleteMessage(setup, own);
           const done = yield* waitForMessages(
             (view) => view.channel?.deletes.length === 0 && rowOf(view, own) === undefined,
@@ -537,10 +543,7 @@ describe("Deleting in a thread", () => {
           Effect.gen(function* () {
             const messages = yield* Messages;
             // Ada owns the workspace: she may delete Grace's message in a channel.
-            assert.deepInclude(rowOf(yield* messages.view, hello), {
-              canDelete: true,
-              deleteAs: "moderator",
-            });
+            assert.strictEqual(deleteAsOfRow(yield* messages.view, hello), "moderator");
             yield* messages.openThread(ada.id, engine, general.id, hello.id);
             yield* waitForMessages((view) => view.channel?.thread?.status === "loaded");
             yield* deleteMessage(setup, hello);
@@ -550,9 +553,9 @@ describe("Deleting in a thread", () => {
               deleted: true,
               text: "",
               author: null,
-              canDelete: false,
               canEdit: false,
             });
+            assert.isNull(deleteAsOfRow(done, hello));
             assert.strictEqual(tombstone?.thread?.replyCount, 1);
             assert.strictEqual(done.channel?.thread?.status, "loaded");
             assert.isTrue(done.channel?.thread?.parent?.deleted);

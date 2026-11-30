@@ -1,5 +1,6 @@
 import {
   canDeleteMessage,
+  deleteAsOf,
   type ChannelSequences,
   type Message,
   messageChangesMaxLimit,
@@ -216,10 +217,9 @@ const editableOnScreen = (current: MessagesState, messageId: string) => {
 
 /**
  * The saved message `messageId` of the channel on screen the person may
- * delete, in the main list or the open thread: theirs (`canDelete` on the
- * row), or anyone's when they may delete others' messages there
- * (`moderates`); never a history line or a message already deleted.
- * `undefined` otherwise.
+ * delete, in the main list or the open thread, by the window's own rule
+ * (`deleteAsOf`, with `moderates`: they may delete others' messages
+ * there); `undefined` otherwise.
  */
 const deletableOnScreen = (current: MessagesState, messageId: string, moderates: boolean) => {
   const { channel, thread } = current;
@@ -227,12 +227,7 @@ const deletableOnScreen = (current: MessagesState, messageId: string, moderates:
     channel?.messages.find((message) => message.id === messageId) ??
     (thread?.parent?.id === messageId ? thread.parent : undefined) ??
     thread?.replies.find((message) => message.id === messageId);
-  return found !== undefined &&
-    !found.deleted &&
-    found.event === null &&
-    (found.canDelete || moderates)
-    ? found
-    : undefined;
+  return found !== undefined && deleteAsOf(found, moderates) !== null ? found : undefined;
 };
 
 /**

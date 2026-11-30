@@ -54,7 +54,7 @@ import { answered, handOver, shownText, startComposer, typeText } from "../lib/c
 import { queueFullLine, type SendQueueLine } from "../lib/sendQueueLine.ts";
 import { isConversation } from "../lib/conversations.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
-import { editHintOf, editNotSavedLine } from "../lib/messageEdits.ts";
+import { editHint, editNotSavedLine } from "../lib/messageEdits.ts";
 import { isInsidePopup } from "../lib/modalDialog.ts";
 import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import type { DraftStore, TypedDraft } from "../lib/useMessageEditing.ts";
@@ -106,12 +106,11 @@ export interface ComposerEdit {
   /** Cancel, Escape, or Save with the text unchanged: the box closes. */
   readonly onCancel: () => void;
   /**
-   * Save with the text empty or only spaces, for a message the person may
-   * delete: asks to delete it (`textBox`, the box's text, takes the focus
-   * back if they do not). `null` for one they may not: Save is then off
-   * while the text is empty.
+   * Save with the text empty or only spaces: asks to delete the message,
+   * the person's own, which they may always delete (`textBox`, the box's
+   * text, takes the focus back if they do not).
    */
-  readonly onSaveEmpty: ((textBox: HTMLTextAreaElement | null) => void) | null;
+  readonly onSaveEmpty: (textBox: HTMLTextAreaElement | null) => void;
 }
 
 /**
@@ -192,9 +191,8 @@ export interface ComposerEdit {
  * wherever it renders). Save sends what the box shows after the
  * mention conversion, as Send does; unchanged since it opened, it only
  * closes. Empty or only spaces, Save asks to delete the message
- * (`edit.onSaveEmpty`, for one the person may delete, which their own they
- * always may), and the hint says so; without it, Save is off and Enter
- * does nothing. `@channel` or `@here` the saved text did not count
+ * (`edit.onSaveEmpty`: only their own is edited, which they may always
+ * delete), and the hint says so. `@channel` or `@here` the saved text did not count
  * (`mentionClaimsOf`) asks first, as a send does, in the words of saving. It reports no typing, and under it is a hint of
  * the keys in place of the quiet line.
  */
@@ -431,8 +429,8 @@ export function MessageComposer({
   const tooManyPeople = mentionsTooMany(sentText);
   const canSend = !sending && problem === undefined && !tooManyPeople && cap === null;
   // An edit is never sending or capped: only the text decides. Empty, it
-  // asks to delete the message when the person may.
-  const savesEmpty = problem === "empty" && edit !== undefined && edit.onSaveEmpty !== null;
+  // asks to delete the message.
+  const savesEmpty = problem === "empty" && edit !== undefined;
   const canSave = (problem === undefined || savesEmpty) && !tooManyPeople;
 
   /**
@@ -500,8 +498,7 @@ export function MessageComposer({
 
   /**
    * Saves what the edit box holds as the message's new text: empty, it
-   * asks to delete the message (or does nothing, Save off, for one the
-   * person may not delete); unchanged, it only closes; with a broadcast
+   * asks to delete the message; unchanged, it only closes; with a broadcast
    * the saved text did not count, after the warning when it needs one.
    */
   const save = (confirmed = false) => {
@@ -509,7 +506,7 @@ export function MessageComposer({
       return;
     }
     if (savesEmpty) {
-      edit.onSaveEmpty?.(textarea.current);
+      edit.onSaveEmpty(textarea.current);
       return;
     }
     // Nothing changed in the box: it only closes (an edit not saved yet
@@ -877,10 +874,10 @@ export function MessageComposer({
           <span role="alert" className="text-destructive">
             {editNotSavedLine}
           </span>{" "}
-          {editHintOf(edit.onSaveEmpty !== null)}
+          {editHint}
         </p>
       ) : (
-        <p className="text-xs/4 text-muted-foreground">{editHintOf(edit.onSaveEmpty !== null)}</p>
+        <p className="text-xs/4 text-muted-foreground">{editHint}</p>
       )}
     </div>
   );

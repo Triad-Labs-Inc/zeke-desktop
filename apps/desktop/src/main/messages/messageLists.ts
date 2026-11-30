@@ -4,7 +4,6 @@ import {
   type Message,
   type MessagePage,
   messagePageMaxLimit,
-  type MessageViewEncoded,
   type UnsentMessageView,
 } from "@zeke/shared";
 import { type ChannelKey, isSameChannel } from "../channelKey.ts";
@@ -36,7 +35,6 @@ import {
   mergeBySequence,
   summariesIn,
   toMessageView,
-  withDeleteRights,
   withNewerSummaries,
   withoutMessages,
   withNewerSummary,
@@ -842,9 +840,7 @@ export const withoutUnreachableReveal = (state: MessagesState): MessagesState =>
 /**
  * The messages as the window sees them: no token, no load numbers, and no
  * id the window has no use for. `null` when no channel is on screen. The
- * messages are the stored array itself, already as the window gets it,
- * unless `moderates` (the person may delete others' messages here, see
- * `withDeleteRights`), which marks the others' messages one by one;
+ * messages are the stored array itself, already as the window gets it;
  * `sending` holds what the send queue says of the channel (see
  * `sendQueue.ts`), with the rows of all its unsent messages, which are
  * split here between the main list, the open thread and the lines under
@@ -857,6 +853,7 @@ export const messagesForView = (
     "sendQueueStatus" | "queueFull" | "savedOnComputer" | "editAvailability"
   > & {
     readonly rows: ReadonlyArray<UnsentMessageView>;
+    /** Whether the person may delete others' messages here (`ChannelMessagesView.moderates`). */
     readonly moderates: boolean;
   },
 ): ChannelMessagesViewEncoded | null => {
@@ -866,13 +863,12 @@ export const messagesForView = (
   }
   const { rows, moderates, ...queue } = sending;
   const shown = withThreadMarksShown(state, channel.messages, thread?.parent);
-  const rights = (message: MessageViewEncoded) => withDeleteRights(message, moderates);
   return {
     accountId: channel.target.accountId,
     workspaceId: channel.target.workspaceId,
     channelId: channel.target.channelId,
     status: channel.status,
-    messages: moderates ? shown.messages.map(rights) : shown.messages,
+    messages: shown.messages,
     hasOlder: channel.hasOlder,
     olderStatus: channel.olderStatus,
     unsent: rows.filter(showsInMainList),
@@ -881,17 +877,13 @@ export const messagesForView = (
       thread === undefined
         ? null
         : threadForView(
-            {
-              ...thread,
-              parent:
-                shown.parent === undefined || !moderates ? shown.parent : rights(shown.parent),
-              replies: moderates ? thread.replies.map(rights) : thread.replies,
-            },
+            { ...thread, parent: shown.parent },
             rows.filter((row) => row.reply?.parentMessageId === thread.parentMessageId),
           ),
     ...queue,
     ...(channel.reveal === undefined ? {} : { reveal: channel.reveal }),
     edits: editsForView(state.edits, channel.target),
     deletes: deletesForView(state.deletes, channel.target),
+    moderates,
   };
 };

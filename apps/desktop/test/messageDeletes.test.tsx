@@ -111,19 +111,14 @@ const message = (
     change: 0,
     canEdit: own,
     deleted: false,
-    canDelete: own,
-    deleteAs: own ? "own" : null,
     ...extra,
   };
 };
 
 const fromGrace = message(1, "Shall we ship it?");
 const mine = message(2, "The onboarding plan is in the shared folder", {}, ada);
-/** Grace's, which Ada may delete as an admin of the workspace. */
-const moderated = message(3, "Staging password is in my last DM", {
-  canDelete: true,
-  deleteAs: "moderator",
-});
+/** Grace's, which Ada may delete as an admin of the workspace (`moderates`). */
+const moderated = message(3, "Staging password is in my last DM");
 
 const thread = {
   replyCount: 2,
@@ -141,8 +136,6 @@ const tombstone = message(4, "", {
   isOwn: false,
   canEdit: false,
   deleted: true,
-  canDelete: false,
-  deleteAs: null,
   thread,
 });
 
@@ -165,6 +158,7 @@ const messagesView = (extra: Partial<ChannelMessages> = {}): MessagesViewEncoded
     edits: [],
     deletes: [],
     editAvailability: "available",
+    moderates: true,
     ...extra,
   },
 });
@@ -219,7 +213,7 @@ async function deleteFromMenu(user: ReturnType<typeof userEvent.setup>, row: HTM
 
 describe("Delete message… in More", () => {
   it("is last, after a separator, on the messages the person may delete only", async () => {
-    renderDeletes();
+    const zeke = renderDeletes();
     const list = await mainList();
     const user = userEvent.setup();
     let menu = await openMore(user, rowOf(list, "onboarding"));
@@ -241,7 +235,9 @@ describe("Delete message… in More", () => {
     ]);
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    menu = await openMore(user, rowOf(list, "Shall we ship it?"));
+    // Where the person may not delete others' messages: only their own.
+    zeke.pushMessages(messagesView({ moderates: false }));
+    menu = await openMore(user, rowOf(list, "Staging"));
     expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual(["Copy text"]);
     expect(within(menu).queryByRole("separator")).toBeNull();
   });
@@ -283,7 +279,7 @@ describe("The confirmation", () => {
   });
 
   it("opens with Delete too, never for someone else's message the person may not delete", async () => {
-    renderDeletes();
+    renderDeletes({ messages: messagesView({ moderates: false }) });
     const list = await mainList();
     const user = userEvent.setup();
     await user.hover(rowOf(list, "Shall we ship it?"));
@@ -412,6 +408,31 @@ describe("A delete not done yet", () => {
     expect(callsNamed(zeke, "retryMessageDelete")).toEqual([[...at, mine.id]]);
     await user.click(within(row).getByRole("button", { name: "Cancel" }));
     expect(callsNamed(zeke, "cancelMessageDelete")).toEqual([[...at, mine.id]]);
+  });
+
+  it("offers no Edit while it failed, by E, the Up arrow or the menu, until Cancel", async () => {
+    const zeke = renderDeletes({
+      messages: messagesView({ deletes: [deleting(mine.id, "offline")] }),
+    });
+    const list = await mainList();
+    const user = userEvent.setup();
+    const menu = await openMore(user, rowOf(list, "onboarding"));
+    expect(within(menu).getAllByRole("menuitem").map(wordsOf)).toEqual([
+      "Copy text",
+      "Delete message…Backspace",
+    ]);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await user.hover(rowOf(list, "onboarding"));
+    await user.keyboard("e");
+    expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull();
+    await user.click(mainBox());
+    await user.keyboard("{ArrowUp}");
+    expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull();
+    // Cancelled, the message offers Edit again.
+    zeke.pushMessages(messagesView());
+    await user.keyboard("{ArrowUp}");
+    expect(await screen.findByRole("textbox", { name: "Edit message" })).toBeTruthy();
   });
 
   it("says each reason in its own words", async () => {

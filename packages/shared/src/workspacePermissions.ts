@@ -316,6 +316,26 @@ export const canDeleteMessage = (input: {
 }) => input.isAuthor || (input.kind === "channel" && runsWorkspace(input.role));
 
 /**
+ * How the person looking may delete a message the window shows, or `null`
+ * when they may not: `own` for a message they may edit (their own written
+ * message, not deleted: `MessageView.canEdit`), `moderator` for any other
+ * written message not deleted while they may delete others' messages
+ * where it is (`moderates`: {@link canDeleteMessage} for a message they did
+ * not write). A history line is never deleted. The window offers Delete by
+ * it, and its confirmation names the author for `moderator`; the main
+ * process checks a delete by it too; the server still decides.
+ */
+export const deleteAsOf = (
+  message: { readonly canEdit: boolean; readonly deleted: boolean; readonly event: unknown },
+  moderates: boolean,
+): "own" | "moderator" | null => {
+  if (message.canEdit) {
+    return "own";
+  }
+  return moderates && !message.deleted && message.event === null ? "moderator" : null;
+};
+
+/**
  * Whether this role may add agents to the workspace: guests may not. It is
  * recorded ahead of use on purpose, before agents exist.
  */

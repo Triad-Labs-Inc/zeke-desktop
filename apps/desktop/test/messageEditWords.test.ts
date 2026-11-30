@@ -61,7 +61,7 @@ describe("editLastOf", () => {
     assert.deepStrictEqual(started, []);
   });
 
-  it("skips a message being deleted, but not one whose delete failed", () => {
+  it("skips a message with a delete out or failed", () => {
     const started: Array<string> = [];
     const start = (messageId: string) => started.push(messageId);
     const messages = [
@@ -72,8 +72,10 @@ describe("editLastOf", () => {
     assert.isTrue(editLastOf(messages, [], deleting, null, start));
     const failed = [{ messageId: "b", status: "failed" }];
     assert.isTrue(editLastOf(messages, [], failed, null, start));
-    assert.isFalse(editLastOf([messages[1]!], [], deleting, null, start));
-    assert.deepStrictEqual(started, ["a", "b"]);
+    assert.isFalse(editLastOf([messages[1]!], [], failed, null, start));
+    // Cancelled, the delete is gone and Edit is back.
+    assert.isTrue(editLastOf(messages, [], [], null, start));
+    assert.deepStrictEqual(started, ["a", "a", "b"]);
   });
 });
 

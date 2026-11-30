@@ -207,6 +207,7 @@ function MessageList({
   const bar = useMessageBarStore();
   const { listDeleting, ask, dialogRef } = useListDeleting({
     blocked: editBlocked,
+    moderates: view.moderates,
     deletes: view.deletes,
     actions,
     content,
@@ -313,6 +314,7 @@ function MessageList({
       <DeleteMessageDialog
         ref={dialogRef}
         rows={view.messages}
+        moderates={view.moderates}
         edits={view.edits}
         viewerId={entry.accountId}
         content={content}

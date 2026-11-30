@@ -187,20 +187,6 @@ export const MessageView = Schema.Struct({
    * views instead.
    */
   deleted: Schema.Boolean,
-  /**
-   * Whether the window offers Delete on it (`deleteMessage`). The main
-   * process works it out with `canDeleteMessage`, the server's own rule;
-   * the server still decides.
-   */
-  canDelete: Schema.Boolean,
-  /**
-   * How the person may delete it, `null` exactly when `canDelete` is
-   * false: `own`, they wrote it; `moderator`, someone else wrote it and the
-   * person is an owner or admin of the workspace, in a channel (never a
-   * conversation). The window's confirmation then names the author and
-   * says they are not told.
-   */
-  deleteAs: Schema.NullOr(Schema.Literals(["own", "moderator"])),
 });
 
 export type MessageView = typeof MessageView.Type;
@@ -658,6 +644,15 @@ export const ChannelMessagesView = Schema.Struct({
   deletes: Schema.Array(MessageDeleteView),
   /** Whether editing and deleting can work now (see {@link EditAvailability}). */
   editAvailability: EditAvailability,
+  /**
+   * Whether the person may delete others' messages here: an owner or admin
+   * of the workspace, in a channel (never a conversation), by
+   * `canDeleteMessage`, the server's own rule. With each message's
+   * `canEdit` (their own), it says how they may delete it (`deleteAsOf` in
+   * `workspacePermissions.ts`, for the window and the main process alike);
+   * the server still decides.
+   */
+  moderates: Schema.Boolean,
 });
 
 export type ChannelMessagesView = typeof ChannelMessagesView.Type;

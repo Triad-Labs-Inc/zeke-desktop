@@ -135,8 +135,6 @@ const message = (
     change: 0,
     canEdit: own,
     deleted: false,
-    canDelete: own,
-    deleteAs: own ? "own" : null,
     ...extra,
   };
 };
@@ -187,6 +185,7 @@ const messagesView = (extra: Partial<ChannelMessages> = {}): MessagesViewEncoded
     edits: [],
     deletes: [],
     editAvailability: "available",
+    moderates: false,
     ...extra,
   },
 });
@@ -548,33 +547,6 @@ describe("Saving and cancelling", () => {
     expect(callsNamed(zeke, "editMessage")).toEqual([]);
     await user.keyboard("{Meta>}{Enter}{/Meta}");
     expect(callsNamed(zeke, "editMessage")).toEqual([[...at, code.id, "```\nlet x = 1\n"]]);
-  });
-
-  it("turns Save off while empty, Enter doing nothing, on a message the person may not delete", async () => {
-    // Not a case the main process makes today (the person may always
-    // delete their own), but the box must not offer a delete it cannot do.
-    const zeke = renderEdits({
-      messages: messagesView({
-        messages: [fromGrace, { ...mine, canDelete: false, deleteAs: null }, lunch],
-      }),
-    });
-    const row = rowOf(await mainList(), "Ask");
-    const user = userEvent.setup();
-    const box = await editFromMenu(user, row);
-    const save = () => within(row).getByRole("button", { name: "Save" });
-    expect(save().hasAttribute("disabled")).toBe(false);
-    await user.clear(box);
-    expect(save().hasAttribute("disabled")).toBe(true);
-    await user.type(box, "   ");
-    expect(save().hasAttribute("disabled")).toBe(true);
-    await user.keyboard("{Enter}");
-    expect(callsNamed(zeke, "editMessage")).toEqual([]);
-    expect(editBox(row)).toBeTruthy();
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(row.textContent).toContain("Enter saves. Esc cancels.");
-    expect(row.textContent).not.toContain("Saving it empty");
-    await user.type(box, "x", { skipClick: true });
-    expect(save().hasAttribute("disabled")).toBe(false);
   });
 
   it("moves to a second message at once, keeping what was typed in the first", async () => {

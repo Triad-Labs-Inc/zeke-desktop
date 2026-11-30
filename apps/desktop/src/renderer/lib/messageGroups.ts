@@ -10,6 +10,9 @@ import { windowLocale } from "./days.ts";
  * (`windowLocale` in `days.ts` says why).
  */
 
+/** The name a message shows for an author whose account no longer exists. */
+export const deletedAccountName = "Deleted account";
+
 /** A message more than this long after the one before it starts a new group. */
 export const groupWindowMs = 5 * 60 * 1000;
 

@@ -18,17 +18,31 @@ export const deletesById = (
   new Map(deletes.map((entry) => [entry.messageId, entry]));
 
 /**
+ * Whether the window offers Edit on `message` now: the person's own
+ * (`canEdit`) and no delete of it out or failed (`deletes`, by message
+ * id). The one rule for every way into an edit (E, the Up arrow, the More
+ * menu's item): the main process refuses an edit of a message it is
+ * deleting, and a failed delete's Cancel brings Edit back.
+ */
+export const offersEdit = (
+  message: { readonly id: string; readonly canEdit: boolean },
+  deletes: { readonly has: (messageId: string) => boolean },
+): boolean => message.canEdit && !deletes.has(message.id);
+
+/**
  * The confirmation's title and text. Deleting someone else's message (an
  * owner or admin, `moderator`) names its author, as the row shows the
- * name, and says they are not told. A name ending in "s" takes "'s" all
- * the same: simple, and never wrong to read.
+ * name, and says they are not told; with no author (an account deleted
+ * since, `authorName` null) nobody is there to tell, so it reads as for
+ * the person's own. A name ending in "s" takes "'s" all the same: simple,
+ * and never wrong to read.
  */
 export const deleteDialogWords = (
   deleteAs: "own" | "moderator",
-  authorName: string,
+  authorName: string | null,
 ): { readonly title: string; readonly description: string } => {
   const removed = "It is removed for everyone and cannot be brought back.";
-  return deleteAs === "own"
+  return deleteAs === "own" || authorName === null
     ? { title: "Delete this message?", description: removed }
     : {
         title: `Delete ${authorName}'s message?`,

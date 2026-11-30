@@ -145,6 +145,7 @@ const messages: MessagesViewEncoded = {
     edits: [],
     deletes: [],
     editAvailability: "available",
+    moderates: false,
   },
 };
 

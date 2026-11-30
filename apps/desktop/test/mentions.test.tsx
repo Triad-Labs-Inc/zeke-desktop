@@ -197,8 +197,6 @@ const message = (
   change: 0,
   canEdit: false,
   deleted: false,
-  canDelete: false,
-  deleteAs: null,
 });
 
 const messagesView = (
@@ -223,6 +221,7 @@ const messagesView = (
     edits: [],
     deletes: [],
     editAvailability: "available",
+    moderates: false,
     ...extra,
   },
 });

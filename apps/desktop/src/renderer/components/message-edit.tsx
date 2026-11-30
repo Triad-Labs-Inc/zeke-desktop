@@ -11,12 +11,7 @@ import {
 } from "react";
 import { useMentionPeople } from "../lib/mentionPeople.ts";
 import { focusRowActions, type MessageBarStore } from "../lib/messageBar.ts";
-import {
-  draftNotSavedLine,
-  editProblemLine,
-  isShownByView,
-  type JustSavedEdit,
-} from "../lib/messageEdits.ts";
+import { draftNotSavedLine, isShownByView, type JustSavedEdit } from "../lib/messageEdits.ts";
 import { dayAndTime } from "../lib/messageGroups.ts";
 import { mentionNamesOf, pendingEditMentionNames, toTypedText } from "../lib/mentions.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
@@ -98,10 +93,11 @@ export const EditBoxContext = createContext<EditBoxPlace | null>(null);
  * focus goes back to what had it when the edit started, else to the row's
  * More in its bar (`focusRowActions`, which brings the bar).
  *
- * With `canDelete` (the person's own message always), saving it empty
- * opens the list's delete confirmation, the box staying open behind it:
- * Cancel gives the box's text the focus back, and Delete closes the box,
- * forgetting what was typed, as the row turns to "Deleting…".
+ * Saving it empty opens the list's delete confirmation (only the person's
+ * own messages are edited, which they may always delete), the box staying
+ * open behind it: Cancel gives the box's text the focus back, and Delete
+ * closes the box, forgetting what was typed, as the row turns to
+ * "Deleting…".
  */
 export function MessageEditBox({
   messageId,
@@ -110,7 +106,6 @@ export function MessageEditBox({
   mentionsKey,
   readerId,
   isPlainReply,
-  canDelete,
 }: {
   messageId: string;
   savedText: string;
@@ -118,7 +113,6 @@ export function MessageEditBox({
   mentionsKey: string | null;
   readerId: string;
   isPlainReply: boolean;
-  canDelete: boolean;
 }) {
   const place = useContext(EditBoxContext);
   const { people } = useMentionPeople();
@@ -189,17 +183,15 @@ export function MessageEditBox({
           onCancel: place.editing.close,
           notSaved: place.editing.notSaved.has(messageId),
           takesFocus,
-          onSaveEmpty: canDelete
-            ? (textBox) =>
-                place.askDelete({
-                  messageId,
-                  returnFocus: textBox,
-                  onConfirmed: () => {
-                    place.editing.drafts.setDraft(messageId, "");
-                    place.editing.close();
-                  },
-                })
-            : null,
+          onSaveEmpty: (textBox) =>
+            place.askDelete({
+              messageId,
+              returnFocus: textBox,
+              onConfirmed: () => {
+                place.editing.drafts.setDraft(messageId, "");
+                place.editing.close();
+              },
+            }),
         }}
       />
     </div>
@@ -287,48 +279,53 @@ export function EditedMark({ editedAt }: { editedAt: string }) {
 }
 
 /**
- * Under a message whose edit was not saved, where an unsent message says
- * why it was not sent: the reason, Try again (sends the same text again),
- * Edit (back into the box with the text not saved, so nothing typed is
- * lost) and Cancel (back to the saved text). The buttons are described by
- * the reason.
+ * Under a message whose edit or delete was not done, where an unsent
+ * message says why it was not sent: `line`, the reason; Try again (asks
+ * again: the same text, or the delete), with `retrying` announced while
+ * it is out; for an edit, Edit (`onEdit`: back into the box with the text
+ * not saved, so nothing typed is lost); and Cancel (the message stays as
+ * it is saved). The buttons are described by the reason.
  */
-export function FailedEditLine({
+export function FailedChangeLine({
   messageId,
-  problem,
+  line,
+  retrying,
   onRetry,
   onEdit,
   onCancel,
 }: {
   messageId: string;
-  problem: MessageEditViewEncoded["problem"];
+  line: string;
+  retrying: string;
   onRetry: (messageId: string) => Promise<unknown>;
-  onEdit: (messageId: string) => void;
+  onEdit?: ((messageId: string) => void) | undefined;
   onCancel: (messageId: string) => Promise<unknown>;
 }) {
   const reasonId = useId();
   return (
     <div className="flex flex-wrap items-center gap-2 pt-0.5">
       <p id={reasonId} className="text-xs/[18px] text-destructive">
-        {editProblemLine(problem)}
+        {line}
       </p>
       <Button
         variant="outline"
         className="px-2 py-0.5"
         aria-describedby={reasonId}
-        pendingAnnouncement="Saving"
+        pendingAnnouncement={retrying}
         onClick={() => onRetry(messageId)}
       >
         Try again
       </Button>
-      <Button
-        variant="ghost"
-        className="px-2 py-0.5"
-        aria-describedby={reasonId}
-        onClick={() => onEdit(messageId)}
-      >
-        Edit
-      </Button>
+      {onEdit === undefined ? null : (
+        <Button
+          variant="ghost"
+          className="px-2 py-0.5"
+          aria-describedby={reasonId}
+          onClick={() => onEdit(messageId)}
+        >
+          Edit
+        </Button>
+      )}
       <Button
         variant="ghost"
         className="px-2 py-0.5"

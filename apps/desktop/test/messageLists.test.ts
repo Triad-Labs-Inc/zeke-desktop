@@ -451,8 +451,6 @@ describe("addMessages", () => {
         change: 0,
         canEdit: true,
         deleted: false,
-        canDelete: true,
-        deleteAs: "own",
       },
       {
         id: uuid(2),
@@ -470,8 +468,6 @@ describe("addMessages", () => {
         change: 0,
         canEdit: false,
         deleted: false,
-        canDelete: false,
-        deleteAs: null,
       },
     ]);
   });

@@ -346,8 +346,6 @@ describe("deleted messages", () => {
     expect(view).toMatchObject({
       deleted: true,
       canEdit: false,
-      canDelete: false,
-      deleteAs: null,
     });
     const plain = views([reply(2, 1, summary(1, 2))]);
     const next = withChangedMessages(plain, new Map([[uuid(1), view]]), "ada", none);

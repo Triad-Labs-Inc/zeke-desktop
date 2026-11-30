@@ -133,8 +133,6 @@ const message = (
   change: 0,
   canEdit: false,
   deleted: false,
-  canDelete: false,
-  deleteAs: null,
 });
 
 /** `count` messages from Grace, a minute apart, ending an hour ago. */
@@ -170,6 +168,7 @@ const messagesView = (
     edits: [],
     deletes: [],
     editAvailability: "available",
+    moderates: false,
     ...extra,
   },
   notice,

@@ -707,8 +707,8 @@ export interface ZekeApi {
     messageId: string,
   ): Promise<MessagesViewEncoded>;
   /**
-   * Delete: deletes the saved message `messageId` (one with `canDelete`,
-   * in `channel.messages` or the open thread), after the window asked the
+   * Delete: deletes the saved message `messageId` (one `deleteAsOf` offers
+   * Delete on, in `channel.messages` or the open thread), after the window asked the
    * person to confirm. It answers at once with the view, the delete in
    * `channel.deletes` as `deleting` and the message still shown; once the
    * server has done it, the delete leaves `channel.deletes` in the view in

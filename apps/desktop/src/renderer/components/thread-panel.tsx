@@ -17,6 +17,7 @@ import {
   MessageBarContext,
   useMessageBarStore,
 } from "../lib/messageBar.ts";
+import { deletedMessageText } from "../lib/messageDeletes.ts";
 import { editLastOf } from "../lib/messageEdits.ts";
 import { isInsidePopup } from "../lib/modalDialog.ts";
 import { repliesCount } from "../lib/threads.ts";
@@ -277,7 +278,7 @@ function ThreadBody({
   if (thread.status === "deleted") {
     return (
       <ThreadStatus unsent={unsent}>
-        <p className="text-muted-foreground">This message was deleted.</p>
+        <p className="text-muted-foreground">{deletedMessageText}</p>
         <Button variant="outline" onClick={onClose}>
           Close thread
         </Button>
@@ -428,8 +429,10 @@ function ThreadReplies({
   // tells that a view arrived.
   const rows = useMemo(() => [parent, ...thread.replies], [parent, thread.replies]);
   const bar = useMessageBarStore();
+  const moderates = messages.view?.channel?.moderates ?? false;
   const { listDeleting, ask, dialogRef } = useListDeleting({
     blocked: editBlocked,
+    moderates,
     deletes,
     actions,
     content,
@@ -537,6 +540,7 @@ function ThreadReplies({
       <DeleteMessageDialog
         ref={dialogRef}
         rows={rows}
+        moderates={moderates}
         edits={edits}
         viewerId={entry.accountId}
         content={content}
