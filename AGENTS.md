@@ -140,7 +140,8 @@ A pnpm workspace run by Turborepo.
   its rows; `cacheMigrations.ts`
   holds the layouts, `cacheMessages.ts` the statements on message rows,
   `cacheSql.ts` what every statement module shares, `pendingRemovals.ts`
-  the removals not done yet), `src/main/invites` joining with an invite,
+  the removals not done yet, `previewFiles.ts` the image previews kept
+  beside the account's file), `src/main/invites` joining with an invite,
   `src/main/unread` the unread marks (`unreadLists.ts`, the rules;
   `Unread.ts`, the state and the calls), `src/main/notifications` the
   desktop notifications and the Dock's badge (`notificationRules.ts`,
@@ -184,7 +185,17 @@ A pnpm workspace run by Turborepo.
   `attachmentSources.ts`, reading a file from the disk or pasted bytes;
   `attachmentsIpc.ts`, the window's calls; `installation.ts`, this
   installation's id; `electronServices.ts`, the file chooser and the
-  window); see "Attaching files in the desktop app" below. `src/main/updates` updates the installed app
+  window); see "Attaching files in the desktop app" below.
+  `src/main/messageFiles` is the files of saved messages: their pictures
+  through the app's own scheme and their downloads
+  (`messageFileLists.ts`, the rules and the download's name;
+  `MessageFiles.ts`, the state, the reads and the downloads;
+  `fileProtocol.ts`, the scheme's answers; `downloadFiles.ts`, writing a
+  download; `quarantine.ts`, macOS's quarantine mark;
+  `messageFilesIpc.ts`, the window's calls; `electronServices.ts`, the
+  scheme, the Downloads folder, Finder and the window); see "Files in
+  messages in the desktop app" below. `src/main/updates` updates the
+  installed app
   (`Updates.ts`, the steps; `updateRules.ts`, which updates it accepts;
   `updater.ts`, what the steps ask of electron-updater; `updatesFile.ts`,
   `updates.json` (the automatic downloads setting and the version last
@@ -1303,7 +1314,8 @@ and exchanges it at `/api/auth/electron/token` for a session of its own.
 - Only these import `electron`: `index.ts`, `appWindows.ts` and
   `appLinks.ts` in `src/main`, and the `electronServices.ts` of `accounts`,
   `members`, `appearance`, `macOptions`, `updates`, `attachments` (the
-  file chooser) and `notifications`
+  file chooser), `messageFiles` (the scheme, the Downloads folder and
+  Finder) and `notifications`
   (which brings the window forward through `appWindows.ts`); those of
   `workspaces`, `channels`, `messages`, `live`, `unread`,
   `notificationSettings`, `composer` and `invites` reach it through `appWindows.ts`;
@@ -1883,6 +1895,63 @@ In the window (`useComposerFiles.ts`, `composer-files.tsx`,
   box or puts the text back. After a reload the wait shows locked and
   empty, and a send not queued says so; nothing gives that text back.
 
+### Files in messages in the desktop app
+
+`MessageFiles` (`src/main/messageFiles`) serves the pictures of saved
+messages and downloads their files; the rules are at the top of
+`messageFileLists.ts` and `MessageFiles.ts`. The traps:
+
+- The window never fetches a file and never holds a token or a server
+  address. An `<img>` names a `zeke-file://preview/…` or
+  `zeke-file://image/…` address of ids only (account, workspace, channel,
+  message, file: `messageFileUrl` in `@zeke/shared/messageFileUrls`,
+  which the window imports without Effect), and the main process answers it on the default session
+  (`protocol.handle`, declared privileged before `ready` in `index.ts`),
+  fetching with the account's `signed-in` token. The page's Content
+  Security Policy names `zeke-file:` in `img-src` only
+  (`electron.vite.config.ts`); the scheme is not `bypassCSP`,
+  `supportFetchAPI` or `corsEnabled`, so the page cannot read one with
+  `fetch`. The address is read back strictly (`readMessageFileUrl`): ids
+  only, composed into the server's path by `ServerApi`, never a URL.
+- It reads or saves only a file of a message `Messages` holds for the
+  channel on screen or its open thread (`Messages.heldFile`), and serves
+  only an image kind, with the kind the server detected (the message's,
+  and the answer's `content-type`, which must agree) and `nosniff`; any
+  other file is never served, only saved. An unsent message's files are
+  not held: the window shows its own attachment previews for those.
+- Only the server's previews are kept on the disk (at most
+  `previewCacheMaxBytes`, 200 MiB per account, least recently used out),
+  never a whole image or a download: `cache/previewFiles.ts`, beside the
+  account's cache file, ids only in its paths. A preview belongs to a
+  message of a cached run and goes with it: the delete of its message
+  (any read of a deleted message, `dropDeletedPreviews`), its run once
+  no channel names it (swept after the dropped runs' rows are deleted,
+  and at the first use in a run), and the account's server copies (the
+  table at the top of `cache/cacheFiles.ts`). A channel only viewed keeps
+  none. The rename into place is checked in the same synchronous step as
+  the run (`Cache.savePreview`), so a sign-out or a delete in between
+  never leaves one behind.
+- A 404 `FileNotFound` is remembered for the run (`unavailable`: "This
+  file is no longer available."); a failure of the connection makes the
+  picture wait, and it loads again only when the server answers the
+  account again (`Messages.followReachable`), no sooner than
+  `fileRetryPause` after it failed, or at Try again. A 401 refuses the
+  token for files until `Accounts` confirms it, once per token. One
+  preview fetch per file at a time, shared by every tile asking.
+- A whole image streams from the server to the `<img>` and is kept
+  nowhere; closing the large view cancels its request.
+- A download streams to a hidden temporary name in the Downloads folder,
+  is marked quarantined (`quarantine.ts`, on each download, not
+  `LSFileQuarantineEnabled`, which would mark the update archive too),
+  then is linked under a safe name that is never one that exists
+  (`safeDownloadName`, "name (1).ext"), and shown in Finder, never
+  opened. One per file at a time.
+- Per-file state (gone, waiting, downloads) is its own view
+  (`MessageFilesView`), so a download's progress never redraws the
+  message rows.
+- Never log a file's name, a path, an id or bytes;
+  `test/MessageFiles.test.ts` checks the captured logs.
+
 ### Live delivery in the desktop app
 
 `Live` (`src/main/live`) holds one WebSocket per confirmed account (see
@@ -1966,7 +2035,8 @@ account (workspaces, channels, messages and their authors), and the
 account's send queue, in one SQLite file per account (`node:sqlite`,
 unencrypted, mode 0600 in a 0700 folder), so the window opens from it at
 once, even offline. The other files an account can have (queue-only,
-kept, moved to deletion) are in the table at the top of `cacheFiles.ts`.
+kept, moved to deletion, its previews folder) are in the table at the top
+of `cacheFiles.ts`.
 Each file's header has the details; the traps:
 
 - No token ever enters it. An account's file is deleted when it signs
@@ -2940,6 +3010,16 @@ problem tiles in both themes, real uploads against
 `pnpm alchemy dev`, large files on a slow link, and the one-time step of
 a large cache file to layout 12 (two `ALTER TABLE`) are for a maintainer
 to confirm on a Mac.
+
+Files in messages in the desktop app (`src/main/messageFiles`, the
+previews beside the cache) have run only with the fake server's file
+routes, no Electron, a real cache in a temporary folder and a temporary
+Downloads folder; the window draws none of it yet. Nothing of it has run
+in a real Electron window: the `zeke-file:` scheme under the real
+Content Security Policy, `<img>` loading and streaming through it,
+cancelling a whole image by closing the view, `app.getPath("downloads")`
+and Finder, and the quarantine mark on a download (in a development and
+a packaged build) are for a maintainer to confirm on a Mac.
 
 The invite routes and page have run only in tests. `ZEKE_PUBLIC_URL` under
 `alchemy dev` and sign-in through a Cloudflare quick tunnel are for a
