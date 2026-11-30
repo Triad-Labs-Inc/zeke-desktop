@@ -469,6 +469,42 @@ describe("Reacting to a message", () => {
     }),
   );
 
+  it.effect("takes back a press whose add reached the server but whose answer was lost", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, hello } = setup;
+      // The add is saved, then its answer is lost (as a timeout after it arrived).
+      const answering = world.server.answer;
+      const release = Promise.withResolvers<void>();
+      let held = 0;
+      world.server.answer = async (input, init) => {
+        if (requestUrl(input).pathname !== reactionPathOf(setup, hello, "🎉") || held >= 1) {
+          return answering(input, init);
+        }
+        held += 1;
+        await answering(input, init);
+        await release.promise;
+        throw new TypeError("fetch failed");
+      };
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* react(setup, hello, "🎉");
+          yield* waitUntil("the add saved, its answer held", () => held === 1);
+          assert.lengthOf(hello.reactions, 1);
+          yield* react(setup, hello, "🎉", false);
+          release.resolve();
+          yield* waitUntil("the take-back sent", () => hello.reactions.length === 0);
+          const done = yield* waitForPills(hello, []);
+          yield* settleALot;
+          assert.deepStrictEqual(done.channel?.reactionFailures, []);
+          assert.deepStrictEqual(hello.reactions, []);
+        }),
+      );
+    }),
+  );
+
   it.effect("drops a press on a message deleted meanwhile, with no failure", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

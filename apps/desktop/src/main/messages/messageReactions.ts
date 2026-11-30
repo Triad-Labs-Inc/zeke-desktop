@@ -31,14 +31,15 @@ import { type SetReactionFailure, ServerUnreachable } from "../ServerApi.ts";
  * - One request is out per message and emoji at a time. A newer press while
  *   it is out changes the wish at once and waits; when the request answers,
  *   the wish goes if the answer already says it, else the newer wish goes
- *   as the next request ({@link finishReaction}): press and press again
+ *   as the next request ({@link finishReaction}), also after a failure,
+ *   whose request may have reached the server: press and press again
  *   quickly adds, then takes back.
  * - The answer carries the message as the server has it, with the change it
  *   took: it replaces the message in the same step that ends the wish, so
  *   the pill never flickers back. A failure ends the wish (the pill is as
  *   the server has it) and leaves a {@link ReactionFailure}, unless a newer
- *   wish already undid the press (it then simply ends). A message gone
- *   (404) ends it with no failure.
+ *   wish waits (that one goes instead). A message gone (404) ends it with
+ *   no failure.
  * - A failure is classified in one place ({@link classifyReactionFailure}).
  */
 
@@ -151,12 +152,14 @@ export type ReactionOutcome =
   | { readonly kind: "failed"; readonly problem: ReactionProblem };
 
 /**
- * The answer to the request `sent` came. Done: the wish ends when it is
- * what was sent (the answer's message shows it); a newer opposite wish goes
- * now as the next request. Failed: the wish ends, and a failure shows
- * unless a newer wish asked for the opposite (the server is then already
- * as the person wants). Gone: the wish ends with nothing to show. Nothing
- * for a wish whose request is not `sent`.
+ * The answer to the request `sent` came. Gone: the wish ends with nothing
+ * to show. Otherwise, a newer opposite wish goes now as the next request,
+ * after a failure too: a failure does not say the server did not take
+ * `sent` (a timeout can come after it arrived), and the request is
+ * idempotent, so the person's last press is what the server ends with.
+ * With no newer wish, done ends the wish (the answer's message shows it),
+ * and failed ends it with a failure to show. Nothing for a wish whose
+ * request is not `sent`.
  */
 export const finishReaction = (
   current: ReactionState,
@@ -172,20 +175,16 @@ export const finishReaction = (
   if (outcome.kind === "gone") {
     return [undefined, { wishes: ended, failures: current.failures }];
   }
-  if (outcome.kind === "done") {
-    if (known.on === sent.on) {
-      return [undefined, { wishes: ended, failures: current.failures }];
-    }
-    const next = { ...sent, on: known.on };
+  if (known.on !== sent.on) {
     return [
-      next,
+      { ...sent, on: known.on },
       {
         wishes: withEntry(current.wishes, reactionKey, { ...known, out: known.on }),
         failures: current.failures,
       },
     ];
   }
-  if (known.on !== sent.on) {
+  if (outcome.kind === "done") {
     return [undefined, { wishes: ended, failures: current.failures }];
   }
   return [

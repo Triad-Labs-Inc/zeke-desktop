@@ -69,7 +69,7 @@ describe("startReaction and finishReaction", () => {
     assert.strictEqual(ended.wishes.size, 0);
   });
 
-  it("show a failure only when no newer press undid it, and none for a message gone", () => {
+  it("show a failure when no newer press waits, and none for a message gone", () => {
     const [first, pressed] = startReaction(empty, key, "m", "🎉", true, false);
     if (first === undefined) throw new Error("No request");
     const [, failed] = finishReaction(pressed, first, { kind: "failed", problem: "offline" });
@@ -78,11 +78,27 @@ describe("startReaction and finishReaction", () => {
       [["🎉", true, "offline"]],
     );
     assert.strictEqual(failed.wishes.size, 0);
-    // Undone meanwhile: the server is as the person wants; no failure.
+    // Undone meanwhile: the add may have reached the server all the same
+    // (a timeout after it arrived), so the take-back still goes; no failure.
     const [, undone] = startReaction(pressed, key, "m", "🎉", false, false);
-    const [, quiet] = finishReaction(undone, first, { kind: "failed", problem: "offline" });
-    assert.strictEqual(quiet.failures.size, 0);
-    assert.strictEqual(quiet.wishes.size, 0);
+    const [takeBack, pursued] = finishReaction(undone, first, {
+      kind: "failed",
+      problem: "offline",
+    });
+    assert.deepStrictEqual(takeBack, { key, messageId: "m", emoji: "🎉", on: false });
+    assert.strictEqual(pursued.failures.size, 0);
+    assert.strictEqual(pursued.wishes.size, 1);
+    if (takeBack === undefined) throw new Error("No request");
+    // That one done: the wish ends; failed too: its failure shows.
+    assert.strictEqual(finishReaction(pursued, takeBack, { kind: "done" })[1].wishes.size, 0);
+    const [, stillOffline] = finishReaction(pursued, takeBack, {
+      kind: "failed",
+      problem: "offline",
+    });
+    assert.deepStrictEqual(
+      [...stillOffline.failures.values()].map((failure) => [failure.on, failure.problem]),
+      [[false, "offline"]],
+    );
     const [, gone] = finishReaction(pressed, first, { kind: "gone" });
     assert.strictEqual(gone.failures.size, 0);
     assert.strictEqual(gone.wishes.size, 0);
