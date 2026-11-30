@@ -126,8 +126,10 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
         : {
             parentMessageId: message.reply.parentMessageId,
             parentSequence: message.reply.parentSequence,
-            parentExcerpt: message.reply.parentExcerpt,
-            parentExcerptCut: message.reply.parentExcerptCut,
+            // A plain reply draws no excerpt, so it holds none: the
+            // parent's text may be edited, and nothing keeps the earlier one.
+            parentExcerpt: message.reply.alsoInChannel ? message.reply.parentExcerpt : "",
+            parentExcerptCut: message.reply.alsoInChannel && message.reply.parentExcerptCut,
             alsoInChannel: message.reply.alsoInChannel,
           },
     mentions:
@@ -152,7 +154,11 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
  * larger (an edit), keeping the newer of the two thread summaries, which
  * moves apart (see the top of this file); else `known` itself, so callers
  * can tell "unchanged" by identity. Never the one that arrived later for
- * that alone.
+ * that alone. The one exception is a reply's excerpt of its parent's text,
+ * which the reply's `change` does not count: `known` takes the excerpt
+ * `incoming` was read with, as the cache's `insert` does (an excerpt read
+ * before an edit of the parent is written again by the catch-up of
+ * changes, which the page that brought it starts).
  */
 export const newerMessage = (
   known: MessageViewEncoded,
@@ -160,25 +166,39 @@ export const newerMessage = (
   accountId: string,
 ): MessageViewEncoded => {
   if (incoming.change <= known.change) {
-    return known;
+    return incoming.reply === null || known.reply === null
+      ? known
+      : withExcerptOf(known, incoming.reply);
   }
   const thread = mergeSummaries(incoming.thread, known.thread, accountId);
   return thread === incoming.thread ? incoming : { ...incoming, thread };
 };
+
+/** `message`, a reply, with the excerpt of `reply`; `message` itself when it has it already. */
+const withExcerptOf = (
+  message: MessageViewEncoded,
+  reply: { readonly parentExcerpt: string; readonly parentExcerptCut: boolean },
+): MessageViewEncoded =>
+  message.reply === null ||
+  (message.reply.parentExcerpt === reply.parentExcerpt &&
+    message.reply.parentExcerptCut === reply.parentExcerptCut)
+    ? message
+    : {
+        ...message,
+        reply: {
+          ...message.reply,
+          parentExcerpt: reply.parentExcerpt,
+          parentExcerptCut: reply.parentExcerptCut,
+        },
+      };
 
 /**
  * A reply's mark with its parent's excerpt taken from `parentText`, the
  * parent's newer text after an edit; `message` itself when nothing changes.
  */
 const withParentText = (message: MessageViewEncoded, parentText: string): MessageViewEncoded => {
-  if (message.reply === null) {
-    return message;
-  }
   const { excerpt, cut } = excerptOf(parentText);
-  if (excerpt === message.reply.parentExcerpt && cut === message.reply.parentExcerptCut) {
-    return message;
-  }
-  return { ...message, reply: { ...message.reply, parentExcerpt: excerpt, parentExcerptCut: cut } };
+  return withExcerptOf(message, { parentExcerpt: excerpt, parentExcerptCut: cut });
 };
 
 /**
@@ -186,8 +206,8 @@ const withParentText = (message: MessageViewEncoded, parentText: string): Messag
  * (messages read again after a change, by id: the answer to an edit, the
  * catch-up of changes), each taken by {@link newerMessage}; and each reply
  * shown in the main list whose parent is among them showing the parent's
- * newer text in its excerpt (a plain reply's excerpt is drawn nowhere, and
- * keeps the one it was read with). Each changed message is found by its sequence; the replies'
+ * newer text in its excerpt (a plain reply holds none:
+ * {@link toMessageView}). Each changed message is found by its sequence; the replies'
  * excerpts take one walk of the list. The very same list when nothing
  * changes.
  */

@@ -1352,9 +1352,10 @@ explained in the file named:
 - Of two copies of a message, the one with the larger `change` (0 for
   never) is the newer, wherever it comes from (`newerMessage` in
   `messageViews.ts`, the cache's `insert`): never take a row because it
-  arrived later. After an edit the cache rewrites its parent's excerpt on
-  the newest `excerptRewriteLimit` (50) replies shown in the main list;
-  an older one, and a plain reply, drawn nowhere, keep the excerpt read.
+  arrived later. A plain reply, whose excerpt is drawn nowhere, holds
+  none (state and cache); after an edit of a parent, every reply of it
+  shown in the main list takes its new excerpt, and a reply read again
+  takes the excerpt read, so no row keeps a parent's earlier text.
 - Editing (`messageEdits.ts` says the rules) needs the server: it is
   never queued, fails `offline` with Try again and Cancel, one request is
   out per message, and a newer text waits behind it and goes whatever
@@ -1614,7 +1615,7 @@ Each file's header has the details; the traps:
   the excerpts of a parent's replies shown in the main list. It keeps
   every run: old rows say change 0 and old runs know change 0, so the
   first catch-up of changes reads them all, or the newest page replaces a
-  run too far behind.
+  run too far behind. Layout 9 empties the excerpt plain replies kept.
 - A run's span is on its channel row (`run_first`, `run_last`, layout
   5); reads stay inside it, and a stretch writes only its rows inside the
   span it claims. A run's gaps are legitimate, so a row deleted behind the

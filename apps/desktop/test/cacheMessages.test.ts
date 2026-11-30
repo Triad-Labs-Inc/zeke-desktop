@@ -112,6 +112,7 @@ describe("the statements on message rows", () => {
         }
         if (name === "replyExcerpts") {
           assert.include(text, "messages_also_sent_idx", `${name}: ${text}`);
+          assert.notInclude(text, "messages_thread_idx", `${name}: ${text}`);
         }
         if (
           [
@@ -590,5 +591,93 @@ describe("edits in the cache", () => {
     assert.strictEqual(replaced?.messages[0]?.text, "Parent, fixed");
     assert.strictEqual(replaced?.latestChange, 0);
     database.close();
+  });
+
+  it("keep a parent's earlier text in no row once it is edited, also after the file is opened again", () => {
+    const { filePath, database } = openFile();
+    const earlier = "zq-earlier-parent-text-41207";
+    const parent = { ...written(1), text: `${earlier} and more` };
+    // Sixty replies shown in the main list, more than a page, and plain ones.
+    const replies = Array.from({ length: 120 }, (_, index) =>
+      replyTo(parent, index + 2, index + 1, index % 2 === 0),
+    );
+    database.saveMessages(engine, generalId, pageAt([parent], 1, 0));
+    database.saveMessages(engine, generalId, feed(replies, 1));
+    /** The rows of the file, every column, that hold `marker` anywhere. */
+    const rowsHolding = (marker: string) => {
+      const raw = new DatabaseSync(filePath);
+      try {
+        return raw
+          .prepare("SELECT * FROM messages")
+          .all()
+          .filter((row) => Object.values(row).some((value) => String(value).includes(marker)));
+      } finally {
+        raw.close();
+      }
+    };
+    // A plain reply keeps no excerpt; one shown in the main list does.
+    assert.lengthOf(rowsHolding(earlier), 1 + 60);
+    database.saveChanges(engine, generalId, [editedTo(parent, "Rewritten", 1)], {
+      from: 0,
+      reached: 1,
+    });
+    assert.deepStrictEqual(rowsHolding(earlier), []);
+    const newest = database.newestMessages(engine, generalId, 200);
+    assert.isTrue(
+      cachedMessages(newest)
+        .filter((message) => message.reply !== null)
+        .every((message) => message.reply?.parentExcerpt === "Rewritten"),
+    );
+    database.close();
+    const reopened = openCacheDatabase(filePath);
+    assert.deepStrictEqual(rowsHolding(earlier), []);
+    // A reply read again takes the excerpt it was read with.
+    const [shown] = replies;
+    if (shown === undefined || shown.reply === null) {
+      assert.fail("no reply");
+    }
+    reopened.saveMessages(
+      engine,
+      generalId,
+      feed([{ ...shown, reply: { ...shown.reply, parentExcerpt: "Read again" } }], 1),
+    );
+    const reread = cachedMessages(reopened.newestMessages(engine, generalId, 200)).find(
+      (message) => message.id === shown.id,
+    );
+    assert.strictEqual(reread?.reply?.parentExcerpt, "Read again");
+    reopened.close();
+  });
+
+  it("empty the excerpt a file of layout 8 kept on plain replies", () => {
+    const { filePath, database } = openFile();
+    const parent = written(1);
+    database.saveMessages(engine, generalId, pageAt([parent], 1, 0));
+    database.saveMessages(
+      engine,
+      generalId,
+      feed([replyTo(parent, 2, 1), replyTo(parent, 3, 2, true)], 1),
+    );
+    database.close();
+    // As an app of layout 8 left it: every reply with its excerpt.
+    const raw = new DatabaseSync(filePath);
+    raw.exec(`
+      UPDATE messages SET parent_excerpt = 'Message 1' WHERE parent_message_id IS NOT NULL;
+      PRAGMA user_version = 8;
+    `);
+    raw.close();
+    const reopened = openCacheDatabase(filePath);
+    reopened.close();
+    const check = new DatabaseSync(filePath);
+    const excerpts = check
+      .prepare(
+        "SELECT sequence, parent_excerpt FROM messages WHERE parent_message_id IS NOT NULL ORDER BY sequence",
+      )
+      .all()
+      .map((row) => [row["sequence"], row["parent_excerpt"]]);
+    check.close();
+    assert.deepStrictEqual(excerpts, [
+      [2, ""],
+      [3, "Message 1"],
+    ]);
   });
 });

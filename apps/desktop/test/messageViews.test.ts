@@ -244,4 +244,29 @@ describe("edited messages", () => {
     expect(withChangedMessages(next, older, "ada")).toBe(next);
     expect(withChangedMessages(list, new Map(), "ada")).toBe(list);
   });
+
+  it("hold no excerpt on a plain reply, and take a reply's newer excerpt when it is read again", () => {
+    const plain = toMessageView(reply(2, 1, summary(1, 2)), "ada");
+    expect(plain.reply?.parentExcerpt).toBe("");
+    expect(plain.reply?.parentExcerptCut).toBe(false);
+    const alsoSent = (excerpt: string): Message => {
+      const base = reply(3, 1, summary(2, 3));
+      return base.reply === null
+        ? base
+        : {
+            ...base,
+            reply: { ...base.reply, alsoInChannel: true, parentExcerpt: excerpt },
+          };
+    };
+    const held = toMessageView(alsoSent("Before"), "ada");
+    expect(held.reply?.parentExcerpt).toBe("Before");
+    // The same change read again, with the parent's newer text.
+    const reread = newerMessage(held, toMessageView(alsoSent("After"), "ada"), "ada");
+    expect(reread.reply?.parentExcerpt).toBe("After");
+    expect(reread.text).toBe(held.text);
+    // Nothing new: the very same object.
+    expect(newerMessage(held, toMessageView(alsoSent("Before"), "ada"), "ada")).toBe(held);
+    const merged = mergeBySequence([held], [toMessageView(alsoSent("After"), "ada")], "ada");
+    expect(merged[0]?.reply?.parentExcerpt).toBe("After");
+  });
 });

@@ -236,15 +236,29 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
     //
     // `messages_also_sent_idx` finds the replies of a parent that show in
     // the main list too, the only ones whose excerpt of the parent's text
-    // is drawn, to give them the parent's new text after an edit
-    // (`replyExcerpts` in `cacheMessages.ts`) without walking a long
-    // thread's plain replies. The send queue is not touched.
+    // is drawn (and, from layout 9, kept), to give them the parent's new
+    // text after an edit (`replyExcerpts` in `cacheMessages.ts`) without
+    // walking a long thread's plain replies. The send queue is not touched.
     database.exec(`
       ALTER TABLE messages ADD COLUMN edited_at TEXT;
       ALTER TABLE messages ADD COLUMN change INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE channels ADD COLUMN changes_known INTEGER NOT NULL DEFAULT 0;
       CREATE INDEX messages_also_sent_idx ON messages (run_id, parent_message_id, sequence)
         WHERE also_in_channel = 1;
+    `);
+  },
+  (database) => {
+    // A plain reply keeps no excerpt of its parent's text: it is drawn
+    // nowhere, and an edit of the parent must leave its earlier text in no
+    // row (see the top of `cacheMessages.ts`). Rows of layout 8 kept the
+    // excerpt each plain reply was read with: emptied here, once. Runs are
+    // kept, and the send queue is not touched (a queued reply keeps the
+    // excerpt the person saw while writing it, until it is sent or
+    // deleted).
+    database.exec(`
+      UPDATE messages SET parent_excerpt = '', parent_excerpt_cut = 0
+        WHERE parent_message_id IS NOT NULL AND also_in_channel = 0
+          AND (parent_excerpt <> '' OR parent_excerpt_cut <> 0);
     `);
   },
 ];
