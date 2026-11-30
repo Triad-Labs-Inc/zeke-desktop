@@ -9,7 +9,7 @@
  * orientation is not read: the pixel count is the same either way.
  */
 
-/** How many first bytes {@link imageSizeOf} reads: enough for a JPEG's header after its metadata. */
+/** How many first bytes {@link imageSizeOf} reads: enough for a JPEG's header after its metadata, and a GIF's first frame after its colour table and extensions. */
 export const imageHeaderBytes = 512 * 1024;
 
 /** An image's size in pixels. */
@@ -34,12 +34,13 @@ const pngSize = (bytes: Uint8Array, view: DataView): ImageSize | null =>
 
 /**
  * A GIF's size is its logical screen, but only once its first frame is
- * known to fit it: a browser enlarges the picture to a first frame larger
- * than the screen, so a GIF that says 1 by 1 can decode to gigabytes. The
- * first image descriptor is therefore read too, past the colour table and
- * any extension blocks, and the GIF has no size (`null`) when that frame
- * is wider or taller than the screen, or is not found in `bytes`. Later
- * frames are clipped to the screen, so only the first counts.
+ * known to fit it: a browser enlarges the picture to where its first frame
+ * ends (its left plus its width, its top plus its height), so a GIF that
+ * says 1 by 1 can decode to gigabytes. The first image descriptor is
+ * therefore read too, past the colour table and any extension blocks, and
+ * the GIF has no size (`null`) when that frame ends outside the screen, or
+ * is not found in `bytes`. Later frames are clipped to the screen, so only
+ * the first counts.
  */
 const gifSize = (bytes: Uint8Array, view: DataView): ImageSize | null => {
   if (bytes.length < 13) {
@@ -59,9 +60,9 @@ const gifSize = (bytes: Uint8Array, view: DataView): ImageSize | null => {
       if (at + 9 > bytes.length) {
         return null;
       }
-      const width = view.getUint16(at + 5, true);
-      const height = view.getUint16(at + 7, true);
-      return width > screen.width || height > screen.height ? null : screen;
+      const right = view.getUint16(at + 1, true) + view.getUint16(at + 5, true);
+      const bottom = view.getUint16(at + 3, true) + view.getUint16(at + 7, true);
+      return right > screen.width || bottom > screen.height ? null : screen;
     }
     if (block !== 0x21) {
       // The trailer before any frame, or bytes that are not a GIF's.

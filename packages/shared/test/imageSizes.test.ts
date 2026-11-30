@@ -38,6 +38,7 @@ const gif = (
   frame: readonly [number, number] | null,
   before: ReadonlyArray<number> = [],
   flags = 0,
+  at: readonly [number, number] = [0, 0],
 ) =>
   bytes(
     "GIF89a",
@@ -45,7 +46,9 @@ const gif = (
     u16le(screen[1]),
     [flags, 0, 0],
     before,
-    frame === null ? [0x3b] : [0x2c, 0, 0, 0, 0, ...u16le(frame[0]), ...u16le(frame[1]), 0],
+    frame === null
+      ? [0x3b]
+      : [0x2c, ...u16le(at[0]), ...u16le(at[1]), ...u16le(frame[0]), ...u16le(frame[1]), 0],
   );
 /** A looping extension and a graphic control extension, as an animated GIF has before its frame. */
 const extensions = Array.from(
@@ -62,6 +65,7 @@ describe("an image's size from its header", () => {
     expect(imageSizeOf(gif([640, 480], [640, 480]))).toEqual({ width: 640, height: 480 });
     expect(imageSizeOf(gif([640, 480], [20, 10]))).toEqual({ width: 640, height: 480 });
     // Past a global colour table of 4 colours (12 bytes) and the extensions.
+    // Filled with the descriptor's byte, so a reader that does not skip the table finds a false frame.
     const table = Array.from({ length: 12 }, () => 0x2c);
     expect(imageSizeOf(gif([640, 480], [640, 480], [...table, ...extensions], 0x81))).toEqual({
       width: 640,
@@ -75,6 +79,15 @@ describe("an image's size from its header", () => {
     expect(imageSizeOf(gif([640, 480], [641, 480]))).toBeNull();
     expect(imageSizeOf(gif([640, 480], [640, 481], extensions))).toBeNull();
     expect(imageSizeOf(gif([0, 0], [20_000, 20_000]))).toBeNull();
+    // A small frame placed far outside the screen enlarges it as much.
+    expect(imageSizeOf(gif([1, 1], [1, 1], [], 0, [0xfffe, 0xfffe]))).toBeNull();
+    expect(imageSizeOf(gif([640, 480], [20, 10], [], 0, [621, 0]))).toBeNull();
+    expect(imageSizeOf(gif([640, 480], [20, 10], [], 0, [0, 471]))).toBeNull();
+    // Placed inside it, the frame fits.
+    expect(imageSizeOf(gif([640, 480], [20, 10], [], 0, [620, 470]))).toEqual({
+      width: 640,
+      height: 480,
+    });
   });
 
   it("gives no size to a GIF whose first frame is not in the bytes read", () => {
