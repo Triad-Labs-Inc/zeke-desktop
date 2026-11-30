@@ -17,7 +17,10 @@ import { IpcChannel } from "../src/ipc.ts";
 import { type ChannelNotify, notificationSettingsPath } from "@zeke/shared";
 import { defaultNotificationSettings } from "@zeke/shared/notifySettings";
 import { Unread } from "../src/main/unread/Unread.ts";
-import { placesLoadGapMillis } from "../src/main/notifications/notificationRules.ts";
+import {
+  placesLoadGapMillis,
+  reactionGroupMillis,
+} from "../src/main/notifications/notificationRules.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
 import {
@@ -27,6 +30,7 @@ import {
   makeWorld,
   sealForTest,
   settle,
+  type TestUser,
   type TestWorld,
   waitForView,
 } from "./accountsFakes.ts";
@@ -71,7 +75,7 @@ type Services =
  * conversation of Ada and Grace that has an entry already; Compilers has
  * its "general". The Engine is on screen, with "general".
  */
-const adaWorld = (options: { cacheFolder?: string } = {}) => {
+const adaWorld = (options: { cacheFolder?: string; withLinus?: boolean } = {}) => {
   const world =
     options.cacheFolder === undefined
       ? makeWorld()
@@ -88,6 +92,7 @@ const adaWorld = (options: { cacheFolder?: string } = {}) => {
   const engine = world.server.addWorkspace("Analytical Engine", [
     [ada, "owner"],
     [grace, "member"],
+    ...(options.withLinus === true ? [[linus, "member"] as const] : []),
   ]);
   const compilers = world.server.addWorkspace("Compilers", [
     [grace, "owner"],
@@ -120,6 +125,11 @@ const adaWorld = (options: { cacheFolder?: string } = {}) => {
 };
 
 type AdaWorld = ReturnType<typeof adaWorld>;
+
+/** People who react, with no account on this computer. */
+const linus: TestUser = { id: "linus-id", name: "Linus", email: "linus@test.invalid" };
+const mary: TestUser = { id: "mary-id", name: "Mary", email: "mary@test.invalid" };
+const quinn: TestUser = { id: "quinn-id", name: "Quinn", email: "quinn@test.invalid" };
 
 /** No randomness: every pause is exactly its middle value. */
 const middleRandom: Random.Random = { nextDoubleUnsafe: () => 0.5, nextIntUnsafe: () => 0 };
@@ -1495,5 +1505,404 @@ describe("The person's notification settings", () => {
           }),
         );
       }),
+  );
+});
+
+/** The room tells Ada's app, alone, that `reactor` added `emoji` to her `message`, at its change. */
+const tellReacted = (
+  setup: AdaWorld,
+  workspaceId: string,
+  message: FakeMessage,
+  reactor: TestUser,
+  emoji: string,
+  change = message.change ?? 1,
+) => {
+  for (const socket of setup.room.openSockets(workspaceId)) {
+    socket.notify({
+      _tag: "MessageReacted",
+      channelId: message.channelId,
+      messageId: message.id,
+      sequence: message.sequence,
+      inMainList: message.parent === null || message.alsoInChannel,
+      emoji,
+      reactorUserId: reactor.id,
+      change,
+    });
+  }
+};
+
+/** `reactor` adds `emoji` to `message` on the fake server, and the room tells Ada's app. */
+const reacts = (
+  setup: AdaWorld,
+  workspaceId: string,
+  message: FakeMessage,
+  reactor: TestUser,
+  emoji: string,
+) => {
+  setup.messageRoutes.react(message, reactor, emoji, true);
+  tellReacted(setup, workspaceId, message, reactor, emoji);
+};
+
+/** What a shown notification says, without its click. */
+const said = (shown: AdaWorld["notifier"]["shown"][number] | undefined) =>
+  shown === undefined
+    ? undefined
+    : { title: shown.title, subtitle: shown.subtitle, body: shown.body, silent: shown.silent };
+
+describe("Reactions to Ada's messages", () => {
+  it.effect(
+    "show in a channel, a one-to-one and a group, read once each, never on the Dock or as unread",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld({ withLinus: true });
+        const { world, liveWorld, notifier, engine, plans, direct, messageRoutes, routes } = setup;
+        const group = routes.addConversation(engine, [ada, grace, linus], ada).conversation;
+        const inPlans = messageRoutes.post(plans, ada, "Ship it **today**");
+        const inDirect = messageRoutes.post(direct, ada, "Lunch?");
+        const inGroup = messageRoutes.post(group, ada, "The plan");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* settleALot;
+            const unread = yield* Unread;
+            const unreadBefore = JSON.stringify(yield* unread.view);
+            const badgesBefore = [...notifier.badges];
+
+            reacts(setup, engine, inPlans, grace, "🎉");
+            yield* waitUntil("shown", () => notifier.shown.length === 1);
+            assert.deepStrictEqual(said(notifier.shown[0]), {
+              title: "Grace reacted 🎉 in # plans",
+              subtitle: "Analytical Engine",
+              body: "To your message: Ship it today",
+              silent: false,
+            });
+            // One read of that message, nothing more.
+            assert.deepStrictEqual(
+              messageReads(world, plans).map((request) => request.path),
+              [
+                `/api/workspaces/${engine}/channels/${plans.id}/messages?after=${inPlans.sequence - 1}&limit=1`,
+              ],
+            );
+
+            reacts(setup, engine, inDirect, grace, "👍");
+            yield* waitUntil("shown", () => notifier.shown.length === 2);
+            assert.strictEqual(notifier.shown[1]?.title, "Grace reacted 👍");
+            assert.strictEqual(notifier.shown[1]?.body, "To your message: Lunch?");
+
+            reacts(setup, engine, inGroup, linus, "🎉");
+            yield* waitUntil("shown", () => notifier.shown.length === 3);
+            assert.strictEqual(notifier.shown[2]?.title, "Linus reacted 🎉");
+            assert.strictEqual(notifier.shown[2]?.subtitle, "Analytical Engine");
+
+            // Each message is its own notification.
+            assert.strictEqual(new Set(notifier.shown.map((shown) => shown.id)).size, 3);
+            yield* settleALot;
+            assert.deepStrictEqual(notifier.badges, badgesBefore);
+            assert.strictEqual(JSON.stringify(yield* unread.view), unreadBefore);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "leave the text out with Show the message off, and show none switched off or under Nothing",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, engine, plans, messageRoutes } = setup;
+        liveWorld.savedSettings.set(ada.id, { ...defaultNotificationSettings, showMessage: false });
+        const mine = messageRoutes.post(plans, ada, "A secret plan");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* waitForAdaSettings((account) => account.status === "loaded");
+            reacts(setup, engine, mine, grace, "🎉");
+            yield* waitUntil("shown", () => notifier.shown.length === 1);
+            assert.deepStrictEqual(said(notifier.shown[0]), {
+              title: "Grace reacted 🎉 in # plans",
+              subtitle: "Analytical Engine",
+              body: "",
+              silent: false,
+            });
+
+            const settings = yield* NotificationSettings;
+            yield* settings.save(ada.id, {
+              ...defaultNotificationSettings,
+              notifyReactions: false,
+            });
+            yield* waitForAdaSettings((account) => !account.saving && !account.notifyReactions);
+            const readsBefore = messageReads(world, plans).length;
+            reacts(setup, engine, mine, linus, "👍");
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 1);
+            assert.lengthOf(messageReads(world, plans), readsBefore, "switched off: never read");
+
+            yield* settings.save(ada.id, {
+              ...defaultNotificationSettings,
+              notifyAbout: "nothing",
+            });
+            yield* waitForAdaSettings(
+              (account) => !account.saving && account.notifyAbout === "nothing",
+            );
+            reacts(setup, engine, mine, mary, "🚀");
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 1);
+            assert.lengthOf(messageReads(world, plans), readsBefore);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "show none from a muted channel, the channel Ada looks at, or her own reaction from another computer",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, engine, plans, general, direct, messageRoutes } = setup;
+        messageRoutes.setNotify(plans.id, ada.id, "nothing");
+        const inPlans = messageRoutes.post(plans, ada, "Muted here");
+        const inGeneral = messageRoutes.post(general, ada, "On screen");
+        const inDirect = messageRoutes.post(direct, ada, "My own");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* waitForChannelNotify(engine, plans.id, "nothing");
+            reacts(setup, engine, inPlans, grace, "🎉");
+            // General is on screen, in front.
+            const unread = yield* Unread;
+            yield* unread.channelPageShown(true);
+            yield* unread.windowFocusChanged(true);
+            reacts(setup, engine, inGeneral, grace, "🎉");
+            // Ada reacted on her other computer: the room would never say so, but
+            // a notice that does is not believed.
+            messageRoutes.react(inDirect, ada, "👍", true);
+            tellReacted(setup, engine, inDirect, ada, "👍");
+            yield* settleALot;
+            assert.deepStrictEqual(notifier.shown, []);
+            for (const channel of [plans, general, direct]) {
+              assert.lengthOf(messageReads(world, channel), 0);
+            }
+            // Out of focus, general's next reaction shows.
+            yield* unread.windowFocusChanged(false);
+            reacts(setup, engine, inGeneral, linus, "👀");
+            yield* waitUntil("shown", () => notifier.shown.length === 1);
+            assert.strictEqual(notifier.shown[0]?.title, "Linus reacted 👀 in # general");
+          }),
+        );
+      }),
+  );
+
+  it.effect("show none until Ada's settings are known", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, direct, messageRoutes } = setup;
+      const accountLoad = holdRequests(world, notificationSettingsPath, { count: 1 });
+      const mine = messageRoutes.post(direct, ada, "Too early");
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          yield* waitUntil("the account's load", () => accountLoad.held() === 1);
+          reacts(setup, engine, mine, grace, "🎉");
+          yield* settleALot;
+          assert.deepStrictEqual(notifier.shown, []);
+          accountLoad.release();
+          yield* waitForAdaSettings((account) => account.status === "loaded");
+          reacts(setup, engine, mine, grace, "👍");
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+          assert.strictEqual(notifier.shown[0]?.title, "Grace reacted 👍");
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "make one notification of several reactions within a minute, replaced in place, and a new one after",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, engine, plans, messageRoutes } = setup;
+        const mine = messageRoutes.post(plans, ada, "Ship it");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            reacts(setup, engine, mine, grace, "🎉");
+            yield* waitUntil("the first", () => notifier.shown.length === 1);
+            const first = notifier.shown[0];
+            reacts(setup, engine, mine, linus, "👍");
+            yield* waitUntil("two", () => notifier.shown.length === 2);
+            assert.deepStrictEqual(said(notifier.shown[1]), {
+              title: "Grace and 1 other reacted in # plans",
+              subtitle: "Analytical Engine",
+              body: "🎉 👍 To your message: Ship it",
+              // The replacement is silent: the first already sounded.
+              silent: true,
+            });
+            reacts(setup, engine, mine, mary, "🎉");
+            yield* waitUntil("three", () => notifier.shown.length === 3);
+            reacts(setup, engine, mine, quinn, "👍");
+            yield* waitUntil("four", () => notifier.shown.length === 4);
+            assert.deepStrictEqual(said(notifier.shown[3]), {
+              title: "Grace and 3 others reacted in # plans",
+              subtitle: "Analytical Engine",
+              body: "🎉 👍 To your message: Ship it",
+              silent: true,
+            });
+            // Every one replaced the first: one notification on screen.
+            assert.deepStrictEqual(
+              notifier.shown.map((shown) => shown.id),
+              Array.from({ length: 4 }, () => first?.id),
+            );
+            assert.isDefined(first?.id);
+
+            // A minute after the first: a new notification.
+            yield* TestClock.adjust(reactionGroupMillis);
+            reacts(setup, engine, mine, grace, "🚀");
+            yield* waitUntil("a new one", () => notifier.shown.length === 5);
+            assert.deepStrictEqual(said(notifier.shown[4]), {
+              title: "Grace reacted 🚀 in # plans",
+              subtitle: "Analytical Engine",
+              body: "To your message: Ship it",
+              silent: false,
+            });
+            assert.notStrictEqual(notifier.shown[4]?.id, first?.id);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "notify once for a repeated notice, and never for a reaction taken back or a message deleted before it is read",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, notifier, engine, direct, messageRoutes } = setup;
+        const secret = "zq-distinctive-reacted-text-31337";
+        const logLines: Array<string> = [];
+        const collectLogs = Logger.make((options) => {
+          logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
+        });
+        const once = messageRoutes.post(direct, ada, `Once ${secret}`);
+        const takenBack = messageRoutes.post(direct, ada, `Taken back ${secret}`);
+        const deleted = messageRoutes.post(direct, ada, `Deleted ${secret}`);
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            reacts(setup, engine, once, grace, "🎉");
+            tellReacted(setup, engine, once, grace, "🎉");
+            yield* waitUntil("shown", () => notifier.shown.length === 1);
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 1, "the room's second notice is the same change");
+            assert.lengthOf(messageReads(world, direct), 1);
+
+            messageRoutes.react(takenBack, grace, "👍", true);
+            const change = takenBack.change ?? 0;
+            messageRoutes.react(takenBack, grace, "👍", false);
+            tellReacted(setup, engine, takenBack, grace, "👍", change);
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 1);
+
+            messageRoutes.react(deleted, grace, "👀", true);
+            const reactedAt = deleted.change ?? 0;
+            messageRoutes.remove(deleted);
+            tellReacted(setup, engine, deleted, grace, "👀", reactedAt);
+            yield* settleALot;
+            assert.lengthOf(notifier.shown, 1);
+            assert.lengthOf(messageReads(world, direct), 3);
+
+            // The read fails: nothing shown, and logged as a fixed sentence.
+            world.server.mode = "unavailable";
+            reacts(setup, engine, once, linus, "🚀");
+            yield* settleALot;
+            world.server.mode = "up";
+            assert.lengthOf(notifier.shown, 1);
+          }),
+        ).pipe(Effect.provide(Logger.layer([collectLogs])));
+        assert.isTrue(
+          logLines.some((line) => line.includes("Reading a message for a notification failed")),
+        );
+        for (const line of logLines) {
+          for (const forbidden of [
+            secret,
+            "Grace",
+            "Linus",
+            grace.id,
+            linus.id,
+            once.id,
+            direct.id,
+            engine,
+            "🎉",
+            "🚀",
+          ]) {
+            assert.notInclude(line, forbidden);
+          }
+        }
+      }),
+  );
+
+  it.effect("say Someone for a reactor the app cannot name", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, plans, messageRoutes } = setup;
+      const mine = messageRoutes.post(plans, ada, "Popular");
+      // Ten others before: the eleventh is named neither by the message's
+      // reactions nor among the members on screen.
+      for (let index = 0; index < 10; index += 1) {
+        messageRoutes.react(
+          mine,
+          { id: `fan-${String(index)}`, name: `Fan ${String(index)}`, email: "fan@test.invalid" },
+          "🎉",
+          true,
+        );
+      }
+      const stranger: TestUser = { id: "stranger-id", name: "Stranger", email: "s@test.invalid" };
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          reacts(setup, engine, mine, stranger, "🎉");
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+          assert.strictEqual(notifier.shown[0]?.title, "Someone reacted 🎉 in # plans");
+        }),
+      );
+    }),
+  );
+
+  it.effect("open the message on a click, and a plain reply's thread", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, notifier, engine, plans, direct, messageRoutes } = setup;
+      const mine = messageRoutes.post(plans, ada, "Click me");
+      const parent = messageRoutes.post(direct, grace, "A question");
+      const reply = messageRoutes.reply(parent, ada, "My answer");
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          reacts(setup, engine, mine, grace, "🎉");
+          yield* waitUntil("shown", () => notifier.shown.length === 1);
+          yield* notifier.shown[0]?.click ?? Effect.void;
+          const view = yield* waitForMessages(
+            (current) =>
+              current.channel?.channelId === plans.id && current.channel.reveal !== undefined,
+          );
+          assert.strictEqual(view.channel?.reveal?.messageId, mine.id);
+
+          reacts(setup, engine, reply, grace, "👍");
+          yield* waitUntil("shown", () => notifier.shown.length === 2);
+          assert.strictEqual(notifier.shown[1]?.body, "To your message: My answer");
+          yield* notifier.shown[1]?.click ?? Effect.void;
+          const threadView = yield* waitForMessages(
+            (current) => current.channel?.thread?.parentMessageId === parent.id,
+          );
+          assert.strictEqual(threadView.channel?.channelId, direct.id);
+        }),
+      );
+    }),
   );
 });

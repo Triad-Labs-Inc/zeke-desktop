@@ -1,4 +1,10 @@
-import type { ChannelView, LiveMentionNotice, MessageMentions, UnreadView } from "@zeke/shared";
+import type {
+  ChannelView,
+  LiveMentionNotice,
+  MessageMentions,
+  MessageReaction,
+  UnreadView,
+} from "@zeke/shared";
 import { spacedChannelName } from "@zeke/shared/channelNames";
 import { plainMessageText } from "@zeke/shared/mentionClaims";
 import {
@@ -62,6 +68,32 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  *    which alone knows whether an `@here` reached them. A history line
  *    never notifies.
  *
+ * A reaction someone else added to a message the person wrote (the live
+ * `MessageReacted`, which only the author's connections hear) is a fact
+ * of its own (`reactorUserId`), decided by the same stages with a rule of
+ * its own, never as a message:
+ *
+ * | Reactions to my messages | Channel's setting  | Account's setting | Notifies |
+ * | ------------------------ | ------------------ | ----------------- | -------- |
+ * | off                      | any                | any               | no       |
+ * | on                       | Nothing (mute)     | any               | no       |
+ * | on                       | any other          | Nothing           | no       |
+ * | on                       | any other          | any other         | yes      |
+ *
+ * So a reaction to the person's own message notifies under "All new
+ * messages", "Mentions only" and "My usual setting" alike: it is about
+ * them, as a mention is. The account's Nothing silences it even in a
+ * channel set to notify, unlike a message: "Nothing" is what the person
+ * asked for every workspace, and the switch is the account's too. The
+ * reactor must not be the person (their own reaction, from another
+ * computer, never notifies), the person must not be looking at the
+ * channel, and the message, read, must be the person's, still there and
+ * not a history line, with the reaction still on it ({@link stillReacted}).
+ * Several reactions to one message in a minute make one notification
+ * ({@link withReaction}). A reaction taken back notifies nobody (the
+ * server sends no notice for it) and leaves a notification already shown
+ * as it is. A reaction never counts on the Dock or as unread.
+ *
  * An edit that newly mentioned the person (the live `MessagesChanged`,
  * with the message and the new mention rows) goes through the same
  * stages, but only ever as a mention (`editChange`): an edit is no new
@@ -99,12 +131,15 @@ export interface NotifyRule {
    * has none (see the top of this file).
    */
   readonly channel: ChannelNotify | "not-in-channel";
+  /** The account's "Reactions to my messages". */
+  readonly reactions: boolean;
 }
 
 /** The rule of someone who never changed a setting. */
 export const defaultNotifyRule: NotifyRule = {
   notifyAbout: defaultNotificationSettings.notifyAbout,
   channel: defaultChannelNotify,
+  reactions: defaultNotificationSettings.notifyReactions,
 };
 
 /** What a rule comes down to: the channel's setting, or the account's for `usual`. */
@@ -145,6 +180,11 @@ export interface ReadMessageFacts {
    * server's `mentionChange`): `null` when a send wrote it, or with none.
    */
   readonly mentionChange: number | null;
+  /**
+   * For a reaction's notice, whether the reaction is still on the message
+   * as read ({@link stillReacted}); `undefined` for any other notice.
+   */
+  readonly reactionStillThere?: boolean | undefined;
 }
 
 /** Everything {@link notifyDecision} weighs. */
@@ -164,6 +204,12 @@ export interface NotifyFacts {
    * for a new message.
    */
   readonly editChange?: number | undefined;
+  /**
+   * For a reaction's notice, who reacted: then it notifies the message's
+   * author by the reaction's rule (see the top of this file), never as a
+   * message. `undefined` for any other notice.
+   */
+  readonly reactorUserId?: string | undefined;
   /** Whether the person is looking at its channel now. */
   readonly watched: boolean;
   /** The place, once looked up; `undefined` before, or when it could not be found. */
@@ -204,7 +250,13 @@ export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnsw
   if (decides === "nothing") {
     return "no";
   }
-  if (facts.authorUserId === undefined || facts.authorUserId === facts.ownUserId) {
+  const { reactorUserId } = facts;
+  if (reactorUserId !== undefined) {
+    // A reaction: by its own rule (the table at the top of this file).
+    if (!rule.reactions || rule.notifyAbout === "nothing" || reactorUserId === facts.ownUserId) {
+      return "no";
+    }
+  } else if (facts.authorUserId === undefined || facts.authorUserId === facts.ownUserId) {
     return "no";
   }
   if (facts.watched) {
@@ -216,6 +268,16 @@ export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnsw
   }
   if (place.kind === "conversation" && place.isNotes) {
     return "no";
+  }
+  if (reactorUserId !== undefined) {
+    if (message === undefined) {
+      return "read-it";
+    }
+    return !message.isHistoryLine &&
+      message.authorUserId === facts.ownUserId &&
+      message.reactionStillThere === true
+      ? "notify"
+      : "no";
   }
   const isEdit = facts.editChange !== undefined;
   const takenAnyway = !isEdit && takesWithoutMention(decides, place, facts.inMainList ?? false);
@@ -411,6 +473,172 @@ export const notificationContent = (facts: ContentFacts): NotificationContent =>
     (userId) => people.find((person) => person.userId === userId)?.name,
   );
   return { title, subtitle: facts.workspaceName, body: cut(text.trim(), bodyMaxLength) };
+};
+
+/**
+ * Whether `reactorUserId`'s `emoji` is still on a message whose reactions
+ * read `reactions` (as the person, its author, reads them): the person is
+ * named, or the emoji has more people than it names (the others are not
+ * named past `maxReactionPeopleNamed`), so it may be them. A reaction
+ * taken back before the message was read notifies nobody.
+ */
+export const stillReacted = (
+  reactions: ReadonlyArray<MessageReaction>,
+  emoji: string,
+  reactorUserId: string,
+) => {
+  const reaction = reactions.find((candidate) => candidate.emoji === emoji);
+  if (reaction === undefined) {
+    return false;
+  }
+  const unnamed = reaction.count - reaction.people.length - (reaction.reacted ? 1 : 0);
+  return reaction.people.some((person) => person.userId === reactorUserId) || unnamed > 0;
+};
+
+/**
+ * The name of `userId` as a message's reactions name them, if they do;
+ * `undefined` when the reactions do not (past `maxReactionPeopleNamed`).
+ */
+export const reactorNameIn = (reactions: ReadonlyArray<MessageReaction>, userId: string) => {
+  for (const reaction of reactions) {
+    const person = reaction.people.find((candidate) => candidate.userId === userId);
+    if (person !== undefined) {
+      return person.name;
+    }
+  }
+  return undefined;
+};
+
+/** How long reactions to one message make one notification, from the first. */
+export const reactionGroupMillis = 60_000;
+
+/** The most emoji a combined notification shows; more end with "…". */
+export const reactionEmojiShown = 5;
+
+/**
+ * The reactions to one message within {@link reactionGroupMillis} of the
+ * first, which make one notification: shown at the first, and replaced in
+ * place (the same `id`) by each one after it.
+ */
+export interface ReactionGroup {
+  /** The notification's id, which a replacement repeats so the system shows one. */
+  readonly id: string;
+  /** When the first reaction of the group came, by the clock. */
+  readonly startedAt: number;
+  /** Who reacted, each once, the first first. */
+  readonly reactors: ReadonlyArray<string>;
+  /** The first reactor's name, or `null` when the app could not know it. */
+  readonly firstName: string | null;
+  /** The emoji, each once, in the order they came. */
+  readonly emoji: ReadonlyArray<string>;
+}
+
+/** The groups by {@link reactionGroupKey}. */
+export type ReactionGroups = ReadonlyMap<string, ReactionGroup>;
+
+/** The key of a message's group: per account (the person), channel and message. */
+export const reactionGroupKey = (key: ChannelKey, messageId: string) =>
+  JSON.stringify([channelKeyText(key), messageId]);
+
+/**
+ * `groups` with a reaction to the message of `groupKey` taken in, at
+ * `now`: added to its group while that is younger than
+ * {@link reactionGroupMillis} (`replaces`: the notification shown is
+ * replaced), else a new group under `newId`. Groups past the minute are
+ * forgotten. This is the whole rule: the first reaction shows at once,
+ * and the ones after it within the minute replace it with combined words,
+ * so a message gets one notification per minute however many react.
+ */
+export const withReaction = (
+  groups: ReactionGroups,
+  groupKey: string,
+  reaction: {
+    readonly reactorUserId: string;
+    readonly reactorName: string | null;
+    readonly emoji: string;
+  },
+  now: number,
+  newId: string,
+): {
+  readonly group: ReactionGroup;
+  readonly replaces: boolean;
+  readonly groups: ReactionGroups;
+} => {
+  const next = new Map(
+    [...groups].filter(([, group]) => now - group.startedAt < reactionGroupMillis),
+  );
+  const known = next.get(groupKey);
+  const group: ReactionGroup =
+    known === undefined
+      ? {
+          id: newId,
+          startedAt: now,
+          reactors: [reaction.reactorUserId],
+          firstName: reaction.reactorName,
+          emoji: [reaction.emoji],
+        }
+      : {
+          ...known,
+          reactors: known.reactors.includes(reaction.reactorUserId)
+            ? known.reactors
+            : [...known.reactors, reaction.reactorUserId],
+          emoji: known.emoji.includes(reaction.emoji)
+            ? known.emoji
+            : [...known.emoji, reaction.emoji],
+        };
+  next.set(groupKey, group);
+  return { group, replaces: known !== undefined, groups: next };
+};
+
+/** What a reaction's notification is made from. */
+export interface ReactionContentFacts {
+  /** The account's "Show the message in each notification": off, the text is left out. */
+  readonly showMessage: boolean;
+  readonly place: NotifyPlace;
+  readonly workspaceName: string;
+  readonly group: ReactionGroup;
+  /** The person's message, reacted to. */
+  readonly text: string;
+  readonly mentions: MessageMentions | null;
+}
+
+/**
+ * The notification of reactions to the person's message, worded as a
+ * message's is ({@link notificationContent}: "in # channel" for a
+ * channel, nothing more for any conversation, one-to-one or group): one
+ * person and one emoji, "Priya reacted 🎉 in # general"; otherwise "Priya
+ * reacted in # general" or "Priya and 3 others reacted in # general",
+ * counting people, with the emoji (each once, at most
+ * {@link reactionEmojiShown}) before the body. The first to react is
+ * named; one the app could not name is "Someone". The workspace's name
+ * below, and the body "To your message: " and the text, plain, cut to
+ * {@link bodyMaxLength}; with "Show the message" off, the text is left
+ * out (the emoji stay, for a combined one).
+ */
+export const reactionContent = (facts: ReactionContentFacts): NotificationContent => {
+  const { group } = facts;
+  const name = plainName(group.firstName ?? "", "Someone");
+  const others = group.reactors.length - 1;
+  const who =
+    others <= 0 ? name : `${name} and ${String(others)} ${others === 1 ? "other" : "others"}`;
+  const single = others <= 0 && group.emoji.length === 1;
+  const verb = single ? `reacted ${group.emoji[0] ?? ""}` : "reacted";
+  const title =
+    facts.place.kind === "channel"
+      ? `${who} ${verb} in ${spacedChannelName(plainName(facts.place.name, "channel"))}`
+      : `${who} ${verb}`;
+  const people = facts.mentions?.people ?? [];
+  const text = facts.showMessage
+    ? `To your message: ${plainMessageText(
+        facts.text,
+        (userId) => people.find((person) => person.userId === userId)?.name,
+      ).trim()}`
+    : "";
+  const emoji = `${group.emoji.slice(0, reactionEmojiShown).join(" ")}${
+    group.emoji.length > reactionEmojiShown ? " …" : ""
+  }`;
+  const body = single ? text : [emoji, text].filter((part) => part !== "").join(" ");
+  return { title, subtitle: facts.workspaceName, body: cut(body, bodyMaxLength) };
 };
 
 /** Where a notification's click takes the person. */

@@ -1,6 +1,7 @@
 import {
   type ChannelView,
   type LiveChannelMessage,
+  type LiveMessageReacted,
   type LiveMessagesChanged,
   type Message,
   NotSignedIn,
@@ -14,6 +15,7 @@ import { fromChannelList } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import type { NotificationSettingsValues } from "@zeke/shared/notifySettings";
+import { Members } from "../members/Members.ts";
 import { Messages } from "../messages/Messages.ts";
 import { NotificationSettings } from "../notificationSettings/NotificationSettings.ts";
 import { ServerApi } from "../ServerApi.ts";
@@ -35,7 +37,13 @@ import {
   noPlacesLoads,
   type PlacesLoads,
   placeOfChannel,
+  reactionContent,
+  type ReactionGroups,
+  reactionGroupKey,
+  reactorNameIn,
+  stillReacted,
   withNoted,
+  withReaction,
 } from "./notificationRules.ts";
 
 /**
@@ -47,7 +55,9 @@ import {
  * `Live` hands it each live `ChannelMessage` notice (`channelMessage`),
  * and each live `MessagesChanged` that says an edit newly mentioned
  * someone (`messagesChanged`), which goes through the same decision as a
- * mention in a new message, only ever as a mention; it
+ * mention in a new message, only ever as a mention, and each live `MessageReacted`
+ * (`messageReacted`: someone else reacted to the person's message, which
+ * only the author's connections hear), by the reaction's own rule; it
  * depends on neither `Live` nor the room. The person's settings decide
  * which notify, and how: the account's from `NotificationSettings`, and
  * the channel's own from `Unread` (`Unread.notifyOf`), both already in
@@ -68,7 +78,19 @@ import {
  *   lookup of that workspace.
  * - the message itself, one `messages?after=<sequence - 1>&limit=1` per
  *   notice that passed every other check, for its text and the server's
- *   `mentionsReader`. A read that fails is not tried again.
+ *   `mentionsReader`; for a reaction, for its text, that it is still the
+ *   person's and still there, that the reaction is still on it, the
+ *   reactor's name (its reactions name up to ten people) and, for a
+ *   reply, its thread. A read that fails is not tried again.
+ *
+ * A reactor the message's reactions do not name (past ten) is looked up
+ * in the members on screen (`Members.view`), when the workspace is the
+ * one selected; else the notification says "Someone". Reactions to one
+ * message within a minute make one notification, kept in memory per
+ * account, channel and message (`withReaction`): the first shows at once,
+ * each one after it within the minute replaces it in place (the same
+ * notification id, so the system shows one), silently. Nothing about a
+ * reaction touches the Dock's badge or unread counts.
  *
  * Every call carries a `signed-in` account's token; a 401 asks `Accounts`
  * to check the account. A click brings the window forward and selects the
@@ -102,7 +124,14 @@ export class Notifier extends Context.Service<
      */
     show(
       content: NotificationContent,
-      options: { readonly silent: boolean },
+      options: {
+        readonly silent: boolean;
+        /**
+         * The notification's id: one shown with the id of one still shown
+         * replaces it, so the system shows one. Missing: a new id.
+         */
+        readonly id?: string | undefined;
+      },
       onClick: Effect.Effect<void>,
     ): Effect.Effect<void>;
     /** Sets the Dock's badge on macOS (`""` clears it); nothing elsewhere. */
@@ -141,12 +170,21 @@ const readFactsOf = (message: Message) => ({
   mentionChange: message.mentionChange ?? null,
 });
 
+/** Where a click on the notification of `message` takes the person: a plain reply opens its thread. */
+const targetOf = (key: ChannelKey, message: Message): NotificationTarget => ({
+  key,
+  messageId: message.id,
+  threadParentId:
+    message.reply !== null && !message.reply.alsoInChannel ? message.reply.parentMessageId : null,
+});
+
 const makeNotifications = Effect.gen(function* () {
   const accounts = yield* Accounts;
   const workspaces = yield* Workspaces;
   const channels = yield* Channels;
   const messages = yield* Messages;
   const unread = yield* Unread;
+  const members = yield* Members;
   const settings = yield* NotificationSettings;
   const cache = yield* Cache;
   const server = yield* ServerApi;
@@ -159,6 +197,13 @@ const makeNotifications = Effect.gen(function* () {
   // by its change number, apart from new messages, whose sequence the
   // edited message already took.
   const notedChanges = yield* Ref.make<Noted>(new Map());
+  // The reactions already decided, per channel, by their change number,
+  // apart from edits' (each change number is one change, so they could
+  // share; apart, each kind's memory is its own).
+  const notedReactions = yield* Ref.make<Noted>(new Map());
+  // Reactions to one message within a minute make one notification.
+  const reactionGroups = yield* Ref.make<ReactionGroups>(new Map());
+  const reactionLock = yield* Semaphore.make(1);
   const memory = new Map<string, PlaceMemory>();
   // Lookups one at a time, so two notices of a channel nobody knows make one request.
   const placesLock = yield* Semaphore.make(1);
@@ -380,6 +425,16 @@ const makeNotifications = Effect.gen(function* () {
       yield* Effect.forkIn(Effect.sleep(openWaitMillis).pipe(Effect.andThen(dropOpen(id))), scope);
     });
 
+  /** The name of `key`'s workspace, as the rail knows it. */
+  const workspaceNameOf = (key: ChannelKey) =>
+    Effect.map(
+      workspaces.view,
+      (view) =>
+        view.accounts
+          .find((list) => list.accountId === key.accountId)
+          ?.workspaces.find((workspace) => workspace.id === key.workspaceId)?.name ?? "",
+    );
+
   /** Shows the notification of `message`, read for the notice of `key`, as `settings` say. */
   const show = (
     key: ChannelKey,
@@ -388,18 +443,8 @@ const makeNotifications = Effect.gen(function* () {
     { showMessage, playSound }: NotificationSettingsValues,
   ) =>
     Effect.gen(function* () {
-      const workspaceName =
-        (yield* workspaces.view).accounts
-          .find((list) => list.accountId === key.accountId)
-          ?.workspaces.find((workspace) => workspace.id === key.workspaceId)?.name ?? "";
-      const target: NotificationTarget = {
-        key,
-        messageId: message.id,
-        threadParentId:
-          message.reply !== null && !message.reply.alsoInChannel
-            ? message.reply.parentMessageId
-            : null,
-      };
+      const target = targetOf(key, message);
+      const workspaceName = yield* workspaceNameOf(key);
       yield* notifier.show(
         notificationContent({
           place,
@@ -415,22 +460,85 @@ const makeNotifications = Effect.gen(function* () {
       );
     });
 
+  /** The name of `userId` among the members on screen, when `key`'s workspace is the one selected. */
+  const memberNameOf = (key: ChannelKey, userId: string) =>
+    Effect.map(members.view, (view) => {
+      const shown = view.workspace;
+      return shown !== null &&
+        shown.accountId === key.accountId &&
+        shown.workspaceId === key.workspaceId
+        ? shown.members.find((member) => member.userId === userId)?.name
+        : undefined;
+    });
+
+  /**
+   * Shows, or replaces, the notification of reactions to `message`, the
+   * person's own, read for a reaction's notice of `key`: one per message
+   * per minute (`withReaction`). A replacement is silent: the first one
+   * already sounded.
+   */
+  const showReaction = (
+    key: ChannelKey,
+    place: NotifyPlace,
+    message: Message,
+    reaction: { readonly reactorUserId: string; readonly emoji: string },
+    { showMessage, playSound }: NotificationSettingsValues,
+  ) =>
+    Effect.gen(function* () {
+      const reactorName =
+        reactorNameIn(message.reactions ?? [], reaction.reactorUserId) ??
+        (yield* memberNameOf(key, reaction.reactorUserId)) ??
+        null;
+      const workspaceName = yield* workspaceNameOf(key);
+      const target = targetOf(key, message);
+      // Taken in and shown under one lock, so two reactions decided at
+      // once show in the order they were taken in: the last shown is the
+      // whole group.
+      yield* Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const newId = yield* Effect.sync(() => crypto.randomUUID());
+        const { group, replaces } = yield* Ref.modify(reactionGroups, (current) => {
+          const outcome = withReaction(
+            current,
+            reactionGroupKey(key, message.id),
+            { reactorUserId: reaction.reactorUserId, reactorName, emoji: reaction.emoji },
+            now,
+            newId,
+          );
+          return [outcome, outcome.groups] as const;
+        });
+        yield* notifier.show(
+          reactionContent({
+            showMessage,
+            place,
+            workspaceName,
+            group,
+            text: message.text,
+            mentions: message.mentions,
+          }),
+          { silent: !playSound || replaces, id: group.id },
+          Effect.forkIn(open(target), scope).pipe(Effect.asVoid),
+        );
+      }).pipe(Semaphore.withPermit(reactionLock));
+    });
+
   /**
    * Decides, and shows, the notification of a live notice of `key`: a new
-   * message's, or an edit's that newly mentioned someone (`editChange`).
-   * `noteAs` is the number a notice the room sent twice repeats, kept in
-   * `notedIn`.
+   * message's, an edit's that newly mentioned someone (`editChange`), or a
+   * reaction's (`reaction`: who reacted, and with which emoji). `noteAs`
+   * is the number a notice the room sent twice repeats, kept in `notedIn`.
    */
   const decide = (
     key: ChannelKey,
     notice: {
       readonly sequence: number;
-      /** The message's id, when the notice names it (an edit's). */
+      /** The message's id, when the notice names it (an edit's, a reaction's). */
       readonly messageId: string | undefined;
       readonly authorUserId: string | null | undefined;
       readonly mentions: LiveChannelMessage["mentions"];
       readonly inMainList: boolean | undefined;
       readonly editChange: number | undefined;
+      readonly reaction?: { readonly reactorUserId: string; readonly emoji: string } | undefined;
     },
     notedIn: Ref.Ref<Noted>,
     noteAs: number,
@@ -448,6 +556,7 @@ const makeNotifications = Effect.gen(function* () {
       const rule: NotifyRule = {
         notifyAbout: accountSettings.notifyAbout,
         channel: held.kind === "held" ? held.setting : "not-in-channel",
+        reactions: accountSettings.notifyReactions,
       };
       let facts: NotifyFacts = {
         // An account id is the person's user id.
@@ -456,6 +565,7 @@ const makeNotifications = Effect.gen(function* () {
         mentions: notice.mentions,
         inMainList: notice.inMainList,
         editChange: notice.editChange,
+        reactorUserId: notice.reaction?.reactorUserId,
         watched: yield* isWatched(key),
       };
       let read: Message | undefined;
@@ -489,13 +599,31 @@ const makeNotifications = Effect.gen(function* () {
               return;
             }
             read = message;
+            const { reaction } = notice;
             // The person may have opened the channel meanwhile.
-            facts = { ...facts, watched: yield* isWatched(key), message: readFactsOf(message) };
+            facts = {
+              ...facts,
+              watched: yield* isWatched(key),
+              message: {
+                ...readFactsOf(message),
+                ...(reaction === undefined
+                  ? {}
+                  : {
+                      reactionStillThere: stillReacted(
+                        message.reactions ?? [],
+                        reaction.emoji,
+                        reaction.reactorUserId,
+                      ),
+                    }),
+              },
+            };
             break;
           }
           case "notify":
             if (read !== undefined && facts.place !== undefined) {
-              yield* show(key, facts.place, read, accountSettings);
+              yield* notice.reaction === undefined
+                ? show(key, facts.place, read, accountSettings)
+                : showReaction(key, facts.place, read, notice.reaction, accountSettings);
             }
             return;
         }
@@ -540,6 +668,28 @@ const makeNotifications = Effect.gen(function* () {
           notedChanges,
           notice.change,
         );
+
+  /**
+   * Someone else reacted to the person's message (only the author's
+   * connections hear it): it notifies by the reaction's rule, read from
+   * the message as it is now, and is noted by its change number, so the
+   * room's second notice of it notifies once.
+   */
+  const messageReacted = (key: ChannelKey, notice: LiveMessageReacted) =>
+    decide(
+      key,
+      {
+        sequence: notice.sequence,
+        messageId: notice.messageId,
+        authorUserId: undefined,
+        mentions: undefined,
+        inMainList: notice.inMainList,
+        editChange: undefined,
+        reaction: { reactorUserId: notice.reactorUserId, emoji: notice.emoji },
+      },
+      notedReactions,
+      notice.change,
+    );
 
   /** Sets the Dock's badge from `Unread`'s view, when its number changed. */
   const updateBadge = Effect.gen(function* () {
@@ -588,6 +738,10 @@ const makeNotifications = Effect.gen(function* () {
       messagesChanged(key, notice).pipe(
         Effect.catchCause(() => Effect.logWarning("Deciding a notification failed.")),
       ),
+    messageReacted: (key, notice) =>
+      messageReacted(key, notice).pipe(
+        Effect.catchCause(() => Effect.logWarning("Deciding a notification failed.")),
+      ),
   });
 });
 
@@ -605,6 +759,13 @@ export class Notifications extends Context.Service<
      * that mention, by the same rules; it never fails.
      */
     messagesChanged(key: ChannelKey, notice: LiveMessagesChanged): Effect.Effect<void>;
+    /**
+     * For `Live`: the room said someone else reacted to the person's
+     * message in channel `key`, live. It may show a notification of it
+     * (see `notificationRules.ts`); it never fails, and never touches the
+     * Dock's badge or unread counts.
+     */
+    messageReacted(key: ChannelKey, notice: LiveMessageReacted): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Notifications") {
   static readonly layer = Layer.effect(Notifications, makeNotifications);

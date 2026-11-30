@@ -284,16 +284,23 @@ export const installNotificationSettingsRoutes = (server: FakeServer) => {
  */
 export const makeFakeNotifier = () => {
   const shown: Array<
-    NotificationContent & { readonly silent: boolean; readonly click: Effect.Effect<void> }
+    NotificationContent & {
+      readonly silent: boolean;
+      /** The id it was shown with, which a replacement repeats; `undefined` for none. */
+      readonly id?: string;
+      readonly click: Effect.Effect<void>;
+    }
   > = [];
   const badges: Array<string> = [];
   const state = { refuses: false, broughtForward: 0 };
   const layer = Layer.succeed(
     Notifier,
     Notifier.of({
-      show: (content, { silent }, onClick) =>
+      show: (content, { silent, id }, onClick) =>
         Effect.sync(() => {
-          if (!state.refuses) shown.push({ ...content, silent, click: onClick });
+          if (!state.refuses) {
+            shown.push({ ...content, silent, ...(id === undefined ? {} : { id }), click: onClick });
+          }
         }),
       setBadge: (text) => Effect.sync(() => badges.push(text)),
       bringWindowForward: Effect.sync(() => {

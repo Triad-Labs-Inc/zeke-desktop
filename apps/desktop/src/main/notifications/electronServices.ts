@@ -25,15 +25,31 @@ import { escapedForMarkup } from "./notificationRules.ts";
  */
 const heldAtMost = 50;
 
+/**
+ * A notification shown with an `id` replaces the one still shown under it
+ * (the reactions to one message within a minute): the held one is closed
+ * first, which takes it off the screen and out of Notification Center,
+ * and the new one carries the same id, which macOS (`UNNotificationRequest`'s
+ * identifier) and Windows (the toast's tag) treat as the same
+ * notification, so at most one shows. Linux has no ids: closing the held
+ * one is all it does there.
+ */
 export const electronNotifier = (appPageUrl: string) =>
   Layer.sync(Notifier, () => notifierFor(appPageUrl));
 
 /** The notifier, for the window of the app's page `appPageUrl`. */
 function notifierFor(appPageUrl: string) {
   const held = new Set<Notification>();
+  // The notifications shown with an id, by it, while held: a new one replaces it.
+  const byId = new Map<string, Notification>();
   let refusalLogged = false;
   const release = (notification: Notification) => {
     held.delete(notification);
+    for (const [id, shown] of byId) {
+      if (shown === notification) {
+        byId.delete(id);
+      }
+    }
   };
   const logRefusalOnce = () => {
     if (!refusalLogged) {
@@ -44,7 +60,7 @@ function notifierFor(appPageUrl: string) {
     }
   };
   return Notifier.of({
-    show: (content, { silent }, onClick) =>
+    show: (content, { silent, id }, onClick) =>
       Effect.sync(() => {
         try {
           if (!Notification.isSupported()) {
@@ -57,7 +73,16 @@ function notifierFor(appPageUrl: string) {
             body: process.platform === "linux" ? escapedForMarkup(content.body) : content.body,
             // The system's default sound, unless the account's "Play a sound" is off.
             silent,
+            ...(id === undefined ? {} : { id }),
           });
+          const replaced = id === undefined ? undefined : byId.get(id);
+          if (replaced !== undefined) {
+            release(replaced);
+            replaced.close();
+          }
+          if (id !== undefined) {
+            byId.set(id, notification);
+          }
           notification.on("click", () => {
             release(notification);
             Effect.runFork(onClick);
