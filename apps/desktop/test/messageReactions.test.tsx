@@ -320,8 +320,15 @@ describe("The pills under a message", () => {
     );
   });
 
-  it("open the list's emoji picker from Add reaction, where a pick reacts", async () => {
-    const zeke = renderReactions();
+  it("open the list's emoji picker from Add reaction, with the recent emoji, where a pick reacts", async () => {
+    const zeke = renderReactions({
+      composerChoices: {
+        _tag: "ComposerChoicesView",
+        formattingShown: true,
+        recentEmoji: ["🎉"],
+        quickReactions: ["👍", "✅", "🎉"],
+      },
+    });
     const list = await mainList();
     const user = userEvent.setup();
     const pills = pillsOf(rowOf(list, "Northwind"))!;
@@ -329,6 +336,13 @@ describe("The pills under a message", () => {
     await user.click(add);
     const dialog = await screen.findByRole("dialog", { name: "Add reaction" });
     expect(add.getAttribute("aria-expanded")).toBe("true");
+    // The message box's recent emoji, the same list on this computer.
+    const recent = await within(dialog).findByRole("group", { name: "Recently used" });
+    expect(
+      within(recent)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["🎉"]);
     const search = within(dialog).getByRole("searchbox", { name: "Search emoji" });
     await waitFor(() => expect(document.activeElement).toBe(search));
     await user.type(search, "grinning");
@@ -338,7 +352,9 @@ describe("The pills under a message", () => {
     expect(picked).not.toBe("");
     await user.keyboard("{Enter}");
     expect(callsNamed(zeke, "setReaction")).toEqual([[...at, "m-1", picked, true]]);
-    expect(zeke.composerChoiceCalls).toEqual([]);
+    // A use of the emoji, as a pick in the message box is; the main
+    // process counts the reaction itself.
+    expect(zeke.composerChoiceCalls).toEqual([{ name: "rememberEmoji", emoji: picked }]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(add);
   });

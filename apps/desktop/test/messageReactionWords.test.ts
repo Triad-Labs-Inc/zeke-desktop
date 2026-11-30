@@ -8,7 +8,7 @@ import {
   reactionPillLabel,
   reactionProblemLine,
   reactionsKeyOf,
-  reactionsOf,
+  reactionsFromKey,
   reactionsFullReason,
   reactorsWords,
   type ShownReaction,
@@ -75,8 +75,8 @@ describe("The row keys", () => {
   it("read back what they wrote, and none is null", () => {
     const reactions = [reaction(2, true, ["Lauren"]), reaction(1, false, ["Varun"], "👍")];
     expect(reactionsKeyOf([])).toBeNull();
-    expect(reactionsOf(reactionsKeyOf(reactions))).toEqual(reactions);
-    expect(reactionsOf(null)).toEqual([]);
+    expect(reactionsFromKey(reactionsKeyOf(reactions))).toEqual(reactions);
+    expect(reactionsFromKey(null)).toEqual([]);
   });
 
   it("group the failures by message", () => {

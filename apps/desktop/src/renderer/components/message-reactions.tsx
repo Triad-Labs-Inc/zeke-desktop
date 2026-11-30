@@ -10,7 +10,7 @@ import {
   reactionFailuresOf,
   reactionPillLabel,
   reactionProblemLine,
-  reactionsOf,
+  reactionsFromKey,
   reactorsWords,
   type ShownReaction,
 } from "../lib/messageReactions.ts";
@@ -114,8 +114,10 @@ export function useListReacting({
  * confirmation is), opened by the Add reaction of a row (under its pills,
  * or in the bar over it), which it is anchored to and gives the focus
  * back to. Its panel is the message box's (`EmojiPickerPanel`), whose
- * data loads when it first opens. A pick reacts with the emoji, or takes
- * the person's reaction back when they had it (`pickedReaction`). While
+ * data loads when it first opens, with the same "Recently used": a pick
+ * that reacts counts as a use there too (`rememberEmoji`), as a pick in
+ * the message box does. A pick reacts with the emoji, or takes the
+ * person's reaction back when they had it (`pickedReaction`). While
  * it is open from a row's bar, the row keeps the bar, as with its More
  * menu (`menuOpenChanged`).
  */
@@ -130,6 +132,8 @@ export function ListReactionPicker({
   bar: MessageBarStore;
 }) {
   const { picker, onReact } = reacting;
+  // Only this picker reads them: a change renders no row.
+  const { recentEmoji, rememberEmoji } = useComposerChoicesContext();
   // The row whose bar this picker holds, if any.
   const held = useRef<string | null>(null);
   const hold = useCallback(
@@ -156,6 +160,7 @@ export function ListReactionPicker({
     picker.close();
     if (press !== null) {
       onReact(messageId, press.emoji, press.on);
+      rememberEmoji(picked);
     }
   };
   return (
@@ -181,7 +186,7 @@ export function ListReactionPicker({
           state.open && state.payload !== undefined ? (
             <EmojiPickerPanel
               key={state.payload.messageId}
-              recent={noRecent}
+              recent={recentEmoji}
               onPick={(emoji) => {
                 if (state.payload !== undefined) {
                   pick(state.payload.messageId, emoji);
@@ -194,8 +199,6 @@ export function ListReactionPicker({
     </Popover>
   );
 }
-
-const noRecent: ReadonlyArray<string> = [];
 
 /** Whether a payload the popover reports is one of this list's triggers'. */
 const isPickerPayload = (value: unknown): value is ReactionPickerPayload =>
@@ -293,7 +296,7 @@ export function ReactionPills({
   onReact: (messageId: string, emoji: string, on: boolean) => void;
 }) {
   const blocked = useRowsBlocked().react;
-  const reactions = useMemo(() => reactionsOf(reactionsKey), [reactionsKey]);
+  const reactions = useMemo(() => reactionsFromKey(reactionsKey), [reactionsKey]);
   const [tooltip] = useState(() => createTooltipController<ShownReaction>());
   const reasonId = useId();
   const described = canReact && blocked !== null;
@@ -448,7 +451,7 @@ export function BarReactions({
 }) {
   const { quickReactions } = useComposerChoicesContext();
   const blocked = useRowsBlocked().react;
-  const reactions = useMemo(() => reactionsOf(reactionsKey), [reactionsKey]);
+  const reactions = useMemo(() => reactionsFromKey(reactionsKey), [reactionsKey]);
   return (
     <>
       {quickReactions.map((emoji) => {

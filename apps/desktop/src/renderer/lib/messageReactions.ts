@@ -19,7 +19,7 @@ export type ShownReactionFailure = Pick<ReactionFailureView, "emoji" | "on" | "p
 /**
  * A message's reactions as one string, for a memoised row's props; `null`
  * for none, so a message with no reactions shows no pill row.
- * {@link reactionsOf} reads it back.
+ * {@link reactionsFromKey} reads it back.
  */
 export const reactionsKeyOf = (reactions: ReadonlyArray<ShownReaction>): string | null =>
   reactions.length === 0
@@ -68,7 +68,7 @@ const readList = <Entry>(
 };
 
 /** {@link reactionsKeyOf}'s string read back; empty for `null`. */
-export const reactionsOf = (key: string | null): ReadonlyArray<ShownReaction> =>
+export const reactionsFromKey = (key: string | null): ReadonlyArray<ShownReaction> =>
   readList(key, isShownReaction);
 
 /**
@@ -159,7 +159,7 @@ export const quickReactionLabel = (emoji: string) => `React with ${emoji}`;
 export const reactionsFullReason = `A message holds up to ${maxReactionsPerMessage} different emoji`;
 
 /** Whether `reactions` hold the most different emoji a message may carry. */
-export const isFull = (reactions: ReadonlyArray<ShownReaction>) =>
+const isFull = (reactions: ReadonlyArray<ShownReaction>) =>
   reactions.length >= maxReactionsPerMessage;
 
 /**
@@ -209,7 +209,7 @@ const problemSentences: Readonly<Record<Exclude<ReactionProblem, "not-done">, st
   "sign-in": "Zeke is checking your sign-in.",
   "not-allowed": "You cannot react to messages here.",
   "person-left": "This person is no longer in the workspace.",
-  "too-many": `A message holds up to ${maxReactionsPerMessage} different emoji.`,
+  "too-many": `${reactionsFullReason}.`,
 };
 
 /**

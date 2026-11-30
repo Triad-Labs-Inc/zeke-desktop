@@ -101,7 +101,7 @@ const encodeMentions = Schema.encodeSync(MessageMentions);
 const encodeReactions = Schema.encodeSync(Schema.Array(MessageReaction));
 
 /** A message's reactions as their column holds them: NULL with none. */
-const reactionsOf = (message: Message) =>
+const reactionsColumnOf = (message: Message) =>
   message.reactions === undefined || message.reactions.length === 0
     ? null
     : JSON.stringify(encodeReactions(message.reactions));
@@ -476,7 +476,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       change,
       deletedAtOf(message),
       summaryWhole ? 1 : 0,
-      reactionsOf(message),
+      reactionsColumnOf(message),
     );
     if (message.author !== null) {
       statements.saveAuthor.run(message.author.userId, message.author.name);
@@ -588,7 +588,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
           change,
           deletedAt: deletedAtOf(message),
           authorId: message.author?.userId ?? null,
-          reactions: reactionsOf(message),
+          reactions: reactionsColumnOf(message),
         },
         textOf(held["text"]),
       );
