@@ -5,6 +5,7 @@ import {
   type DraftPlace,
   filePieceSize,
   maxFileSize,
+  maxOpenUploads,
   SendMessageRequest,
   storeMinPieceSize,
   unsentUploadsRemovePath,
@@ -782,6 +783,48 @@ describe("an attachment's upload", () => {
           assert.strictEqual(world.files.uploads.length, 4);
           yield* settleALot;
           assert.strictEqual(world.files.uploads[2]?.status, "removing");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "waits for the old upload's removal before starting once more, at the limit of open uploads",
+    () => {
+      const world = adaWorld();
+      // Another computer of Ada's holds all the open uploads but one.
+      for (let index = 0; index < maxOpenUploads - 1; index += 1) {
+        world.files.uploads.push({
+          id: crypto.randomUUID(),
+          workspaceId: world.engine,
+          channelId: world.general.id,
+          uploaderId: ada.id,
+          name: `elsewhere-${index}.txt`,
+          installationId: crypto.randomUUID(),
+          size: 1,
+          width: null,
+          height: null,
+          pieceSize: filePieceSize,
+          status: "uploading",
+          pieces: new Map(),
+          kind: null,
+          preview: null,
+          messageId: null,
+        });
+      }
+      const filePath = writeTestFile(world.folder, "notes.txt", patternBytes(100));
+      world.files.faults.push({
+        method: "PUT",
+        pathEnd: "/pieces/1",
+        answer: { status: 409, body: { _tag: "TooManyFileWrites", message: "Start again." } },
+      });
+      return run(world, (attachments) =>
+        Effect.gen(function* () {
+          yield* attachments.addFiles(world.draft, [{ kind: "path", path: filePath }]);
+          yield* waitForAll(world.draft, "ready", 1);
+          const [first, second] = world.files.uploads.slice(maxOpenUploads - 1);
+          assert.strictEqual(first?.status, "removing");
+          assert.strictEqual(second?.status, "ready");
         }),
       );
     },

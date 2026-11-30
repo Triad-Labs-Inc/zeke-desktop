@@ -466,24 +466,25 @@ const makeAttachments = Effect.gen(function* () {
       return outcomes.some((outcome) => outcome !== "done");
     });
 
+  /** Removes the upload `fileId` from the server, if the account can still ask, and waits for it. */
+  const removeFromServerNow = (place: DraftPlace, fileId: string) =>
+    Effect.gen(function* () {
+      const session = yield* sessionFor(place.accountId, true);
+      if (session === undefined) {
+        return;
+      }
+      const left = yield* removeOnServer(session, [
+        { workspaceId: place.workspaceId, channelId: place.channelId, fileId },
+      ]);
+      if (left) {
+        // Kept in the record; the next sweep of the account tries again.
+        swept.delete(place.accountId);
+      }
+    });
+
   /** Removes the upload `fileId` from the server, in the background, if the account can still ask. */
   const removeFromServer = (place: DraftPlace, fileId: string) =>
-    Effect.forkIn(
-      Effect.gen(function* () {
-        const session = yield* sessionFor(place.accountId, true);
-        if (session === undefined) {
-          return;
-        }
-        const left = yield* removeOnServer(session, [
-          { workspaceId: place.workspaceId, channelId: place.channelId, fileId },
-        ]);
-        if (left) {
-          // Kept in the record; the next sweep of the account tries again.
-          swept.delete(place.accountId);
-        }
-      }),
-      scope,
-    ).pipe(Effect.asVoid);
+    Effect.forkIn(removeFromServerNow(place, fileId), scope).pipe(Effect.asVoid);
 
   /**
    * Asks the server to remove every unsent upload this installation started
@@ -791,7 +792,9 @@ const makeAttachments = Effect.gen(function* () {
       }
       const before = yield* current(key, id);
       if (before.fileId !== null) {
-        yield* removeFromServer(place, before.fileId);
+        // Waited for: the old upload still counts among the person's open
+        // ones, so near the server's limit the new start would be refused.
+        yield* removeFromServerNow(place, before.fileId);
       }
       yield* changeAttachment(key, id, startedOver);
       return yield* attemptOnce(key, id, place, session);
