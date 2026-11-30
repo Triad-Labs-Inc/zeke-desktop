@@ -12,7 +12,12 @@ import { cacheFileName } from "../src/main/cache/cacheFiles.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
 import type { Live } from "../src/main/live/Live.ts";
 import type { Members } from "../src/main/members/Members.ts";
-import { maxChangeCatchUpDistance } from "../src/main/messages/changeCatchUp.ts";
+import {
+  cachedPassDelayMillis,
+  cachedPassSpacingMillis,
+  maxCachedChannelsPerPass,
+  maxChangeCatchUpDistance,
+} from "../src/main/messages/changeCatchUp.ts";
 import { Messages } from "../src/main/messages/Messages.ts";
 import type { Unread } from "../src/main/unread/Unread.ts";
 import type { Workspaces } from "../src/main/workspaces/Workspaces.ts";
@@ -164,6 +169,12 @@ const settleALot = Effect.gen(function* () {
 afterEach(() => {
   removeCacheFolders();
   logged.length = 0;
+});
+
+/** Lets the longest random wait before a pass of saved channels go by, and its pass run. */
+const waitOutPassDelay = Effect.gen(function* () {
+  yield* TestClock.adjust(`${cachedPassDelayMillis.max} millis`);
+  yield* settleALot;
 });
 
 /** The room tells Ada's app that messages of `channelId` changed, up to `change`. */
@@ -786,6 +797,9 @@ describe("Changes in a saved channel not on screen", () => {
             messageRoutes.edit(kept, "zq-second-draft");
             tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
             yield* settleALot;
+            // Not at once: after a random wait, so apps hearing it spread out.
+            assert.deepStrictEqual(changeReads(world).slice(readsBefore), []);
+            yield* waitOutPassDelay;
             assert.deepStrictEqual(changeReads(world).slice(readsBefore), [
               "?changedAfter=0&limit=100",
             ]);
@@ -853,7 +867,7 @@ describe("Changes in a saved channel not on screen", () => {
             const late = messageRoutes.post(plans, grace, "Late", undefined, null, parent);
             messageRoutes.edit(late, "Late, fixed");
             tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
-            yield* settleALot;
+            yield* waitOutPassDelay;
             assert.deepStrictEqual(cachedSummary(), [2, late.sequence]);
             // 99 edits, then the late reply's delete: the first page of
             // changes ends on its tombstone, the parent's copy comes next.
@@ -861,7 +875,7 @@ describe("Changes in a saved channel not on screen", () => {
             messageRoutes.remove(late);
             const readsBefore = changeReads(world).length;
             tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
-            yield* settleALot;
+            yield* waitOutPassDelay;
             assert.lengthOf(changeReads(world).slice(readsBefore), 2);
             assert.deepStrictEqual(cachedSummary(), [1, first.sequence]);
           }),
@@ -952,6 +966,7 @@ describe("Changes in a saved channel not on screen", () => {
           );
           messageRoutes.edit(plan, "Plan one");
           tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
+          yield* waitOutPassDelay;
           yield* waitUntil("the read out", () => held.held() === 1);
           for (let index = 2; index <= 6; index += 1) {
             messageRoutes.edit(plan, `Plan ${index}`);
@@ -959,12 +974,85 @@ describe("Changes in a saved channel not on screen", () => {
           }
           yield* settleALot;
           held.release();
-          yield* settleALot;
+          yield* waitOutPassDelay;
           // The read out, answered once released, holds every edit: the
           // pass the notices asked for meanwhile finds nothing left to read.
           assert.lengthOf(changeReads(world).slice(readsBefore), 1);
           assert.isFalse(cacheFileHolds(setup, "Plan one").inRows);
           assert.isTrue(cacheFileHolds(setup, "Plan 6").inRows);
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "wait a random moment after a notice, one pass for the notices meanwhile, and none for the channel on screen",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const { world, liveWorld, messageRoutes, plans, general } = setup;
+        const plan = messageRoutes.post(plans, grace, "A plan");
+        yield* run(
+          world,
+          liveWorld,
+          Effect.gen(function* () {
+            yield* showChannel(setup, plans.id);
+            yield* showChannel(setup, general.id);
+            const readsBefore = changeReads(world).length;
+            messageRoutes.edit(plan, "Plan one");
+            tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
+            // Shorter than the shortest wait: nothing yet.
+            yield* TestClock.adjust(`${cachedPassDelayMillis.min - 1} millis`);
+            yield* settleALot;
+            messageRoutes.edit(plan, "Plan two");
+            tellChanged(setup, plans.id, messageRoutes.latestChangeOf(plans.id));
+            yield* settleALot;
+            assert.lengthOf(changeReads(world).slice(readsBefore), 0);
+            // One pass for both notices, once the wait is over.
+            yield* waitOutPassDelay;
+            assert.deepStrictEqual(changeReads(world).slice(readsBefore), [
+              "?changedAfter=0&limit=100",
+            ]);
+            assert.isTrue(cacheFileHolds(setup, "Plan two").inRows);
+            // The channel on screen is caught up at once.
+            messageRoutes.edit(setup.hello, "Hello there");
+            tellChanged(setup, general.id, messageRoutes.latestChangeOf(general.id));
+            yield* settleALot;
+            assert.lengthOf(changeReads(world).slice(readsBefore), 2);
+          }),
+        );
+      }),
+  );
+
+  it.effect("start the next pass a moment after one that left channels behind, until none is", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const { world, liveWorld, messageRoutes, engine, token, routes } = setup;
+      const saved = Array.from({ length: maxCachedChannelsPerPass + 2 }, (_, index) => {
+        const channel = routes.addChannel(engine, `saved-${index}`, "private", [ada, grace], grace);
+        return { channel, message: messageRoutes.post(channel, grace, `zq-draft-${index}`) };
+      });
+      yield* run(
+        world,
+        liveWorld,
+        Effect.gen(function* () {
+          for (const { channel } of saved) yield* showChannel(setup, channel.id);
+          yield* showChannel(setup, setup.general.id);
+          for (const { message } of saved) messageRoutes.edit(message, "Changed");
+          const readsBefore = changeReads(world).length;
+          yield* (yield* Messages).catchUpWorkspace({ accountId: ada.id, token }, engine);
+          yield* settleALot;
+          assert.lengthOf(changeReads(world).slice(readsBefore), maxCachedChannelsPerPass);
+          yield* TestClock.adjust(`${cachedPassSpacingMillis} millis`);
+          yield* settleALot;
+          assert.lengthOf(changeReads(world).slice(readsBefore), maxCachedChannelsPerPass + 2);
+          assert.isTrue(
+            saved.every((_, index) => !cacheFileHolds(setup, `zq-draft-${index}`).inRows),
+          );
+          // None left behind: no further pass.
+          yield* TestClock.adjust(`${cachedPassSpacingMillis * 4} millis`);
+          yield* settleALot;
+          assert.lengthOf(changeReads(world).slice(readsBefore), maxCachedChannelsPerPass + 2);
         }),
       );
     }),

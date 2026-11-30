@@ -872,10 +872,18 @@ describe("the cached channels not on screen", () => {
       [design.channelId, 0],
     ]);
     const behind = cachedChannelsBehind(heard, "ada", general.workspaceId, saved);
-    expect(behind).toHaveLength(maxCachedChannelsPerPass);
-    expect(behind.some(({ key }) => key.channelId === general.channelId)).toBe(false);
+    expect(behind.channels).toHaveLength(maxCachedChannelsPerPass);
+    expect(behind.more).toBe(true);
+    expect(behind.channels.some(({ key }) => key.channelId === general.channelId)).toBe(false);
     // Nothing heard past what it knows: nothing to do.
-    expect(behind.some(({ key }) => key.channelId === design.channelId)).toBe(false);
+    expect(behind.channels.some(({ key }) => key.channelId === design.channelId)).toBe(false);
+    // Exactly as many as a pass takes: none left for another.
+    const exactly = new Map(
+      channelIds.slice(0, maxCachedChannelsPerPass).map((channelId) => [channelId, 0] as const),
+    );
+    const all = cachedChannelsBehind(heard, "ada", general.workspaceId, exactly);
+    expect(all.channels).toHaveLength(maxCachedChannelsPerPass);
+    expect(all.more).toBe(false);
     expect(cachedChangeStep(4, 4)).toBeUndefined();
     expect(cachedChangeStep(1, 4)).toEqual({ kind: "changes", from: 1 });
     expect(cachedChangeStep(0, maxChangeCatchUpDistance + 1)).toEqual({ kind: "drop" });

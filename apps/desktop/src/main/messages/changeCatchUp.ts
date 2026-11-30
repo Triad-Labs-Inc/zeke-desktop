@@ -50,14 +50,21 @@ import { type ChannelsCallFailure, ServerUnreachable } from "../ServerApi.ts";
  * - A channel not on screen whose cached run is behind the latest change
  *   heard is caught up into the cache alone, so a delete's text leaves the
  *   file there too, and a channel opened offline shows the tombstone:
- *   after a `MessagesChanged` for it, and after each live open or passed
- *   check for every channel of the workspace (its `channel-sequences`).
- *   One channel at a time, at most {@link maxCachedChannelsPerPass} a
- *   pass (the rest at the next), each from its cached `changes_known`
- *   ({@link cachedChannelsBehind}); past {@link maxChangeCatchUpDistance}
- *   its cached run is dropped with no request, and the next open loads it
- *   ({@link cachedChangeStep}). A workspace's pass is coalesced
- *   (`makeCoalesced`): a storm of notices starts at most one more.
+ *   after a `MessagesChanged` for it, a random
+ *   {@link cachedPassDelayMillis} later (every app hearing the channel
+ *   hears the notice in the same instant: spread over that window, their
+ *   reads never arrive together, and the notices heard meanwhile join the
+ *   one pass waiting), and at once after each live open or passed check,
+ *   for every channel of the workspace (its `channel-sequences`). One
+ *   channel at a time, at most {@link maxCachedChannelsPerPass} a pass,
+ *   each from its cached `changes_known` ({@link cachedChannelsBehind}); a
+ *   pass that left channels behind starts the next
+ *   {@link cachedPassSpacingMillis} later, until none is (a pass a failure
+ *   ended does not: the next live check starts one); past
+ *   {@link maxChangeCatchUpDistance} its cached run is dropped with no
+ *   request, and the next open loads it ({@link cachedChangeStep}). A
+ *   workspace's pass is coalesced (`makeCoalesced`): a storm of notices
+ *   starts at most one more.
  * - More than {@link maxChangeCatchUpDistance} behind (an old cache file,
  *   or a long sleep), one newest page replaces the run instead (`fresh`),
  *   as `maxCatchUpDistance` does for messages: older messages then load on
@@ -89,31 +96,44 @@ export const maxChangeCatchUpDistance = messageChangesMaxLimit * 5;
 export const maxCachedChannelsPerPass = 10;
 
 /**
+ * The window, in milliseconds, within which the pass a `MessagesChanged`
+ * asks for starts, at random (see the top).
+ */
+export const cachedPassDelayMillis = { min: 1_000, max: 30_000 } as const;
+
+/** How long after a pass that left channels behind the next starts (see the top). */
+export const cachedPassSpacingMillis = 5_000;
+
+/**
  * The channels of a workspace not on screen whose cached run knows fewer
  * changes than the app heard of, with what each knows (`cached`, from
- * `Cache.changesKnownOfRuns`), at most {@link maxCachedChannelsPerPass}.
+ * `Cache.changesKnownOfRuns`), at most {@link maxCachedChannelsPerPass},
+ * and whether more are behind than that (`more`).
  */
 export const cachedChannelsBehind = (
   state: MessagesState,
   accountId: string,
   workspaceId: string,
   cached: ReadonlyMap<string, number>,
-): ReadonlyArray<{ readonly key: ChannelKey; readonly known: number }> => {
+): {
+  readonly channels: ReadonlyArray<{ readonly key: ChannelKey; readonly known: number }>;
+  readonly more: boolean;
+} => {
   const onScreen = state.channel?.target;
-  const behind: Array<{ readonly key: ChannelKey; readonly known: number }> = [];
+  const channels: Array<{ readonly key: ChannelKey; readonly known: number }> = [];
   for (const [channelId, known] of cached) {
     const key = { accountId, workspaceId, channelId };
     if (onScreen !== undefined && isSameChannel(onScreen, key)) {
       continue;
     }
     if (latestChangeOf(state, key) > known) {
-      behind.push({ key, known });
-    }
-    if (behind.length === maxCachedChannelsPerPass) {
-      break;
+      if (channels.length === maxCachedChannelsPerPass) {
+        return { channels, more: true };
+      }
+      channels.push({ key, known });
     }
   }
-  return behind;
+  return { channels, more: false };
 };
 
 /**

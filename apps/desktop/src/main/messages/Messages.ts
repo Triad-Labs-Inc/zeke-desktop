@@ -13,7 +13,7 @@ import {
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
-import { Clock, Context, Effect, FiberMap, Layer, Ref, Result, Semaphore } from "effect";
+import { Clock, Context, Effect, FiberMap, Layer, Random, Ref, Result, Semaphore } from "effect";
 import { Accounts, type SignedInSession, SystemBrowser } from "../accounts/Accounts.ts";
 import {
   describeFailure,
@@ -38,6 +38,8 @@ import { makeLoadFailures } from "./loadFailures.ts";
 import {
   cachedChangeStep,
   cachedChannelsBehind,
+  cachedPassDelayMillis,
+  cachedPassSpacingMillis,
   type ChangeCatchUpStep,
   endsCachedPass,
   finishChangeCatchUp,
@@ -282,6 +284,11 @@ const makeMessages = Effect.gen(function* () {
   // Changes of channel run one at a time, so the last applies the newest
   // channel. Nothing that holds it calls another service's actions.
   const followLock = yield* Semaphore.make(1);
+
+  // One timer per workspace for its next pass of cached changes; a timer
+  // already set is left as it is, so notices meanwhile join that pass
+  // (`catchUpCachedChangesAfter`).
+  const cachedPassTimers = yield* FiberMap.make<string>();
 
   // The sending loop's own bookkeeping, not in the view (see the entry
   // points below `flushAccount`):
@@ -752,27 +759,52 @@ const makeMessages = Effect.gen(function* () {
   const messagesChanged = (key: ChannelKey, change: number) =>
     Effect.gen(function* () {
       // Not told to the window: the number is not in the view.
-      yield* Ref.update(state, (current) => raiseLatestChange(current, key, change));
-      yield* catchUpChanges;
-      yield* catchUpCachedChanges(key.accountId, key.workspaceId);
+      const current = yield* Ref.updateAndGet(state, (latest) =>
+        raiseLatestChange(latest, key, change),
+      );
+      if (isOnScreen(current, key)) {
+        yield* catchUpChanges;
+        return;
+      }
+      // Every app hearing the channel hears this at once: a random wait
+      // spreads their reads out (`cachedPassDelayMillis`).
+      const delay = yield* Random.nextIntBetween(
+        cachedPassDelayMillis.min,
+        cachedPassDelayMillis.max,
+      );
+      yield* catchUpCachedChangesAfter(key.accountId, key.workspaceId, delay);
     });
+
+  /** Starts the workspace's pass of cached changes `millis` from now, unless one is set. */
+  const catchUpCachedChangesAfter = (accountId: string, workspaceId: string, millis: number) =>
+    FiberMap.run(
+      cachedPassTimers,
+      `${accountId} ${workspaceId}`,
+      Effect.sleep(millis).pipe(Effect.andThen(catchUpCachedChanges(accountId, workspaceId))),
+      { onlyIfMissing: true },
+    ).pipe(Effect.asVoid);
 
   /**
    * Catches up, into the cache alone, the changes of the cached channels
    * of a workspace that are not on screen (see `changeCatchUp.ts`): one
    * channel at a time, at most `maxCachedChannelsPerPass` a pass, in the
-   * background, and at most one more pass asked while one runs.
+   * background, and at most one more pass asked while one runs. A pass
+   * that left channels behind, and that no failure ended, starts the next
+   * `cachedPassSpacingMillis` later.
    */
-  const catchUpCachedChanges = (accountId: string, workspaceId: string) =>
+  const catchUpCachedChanges = (accountId: string, workspaceId: string): Effect.Effect<void> =>
     coalesced(
       `cached changes ${accountId} ${workspaceId}`,
       Effect.gen(function* () {
         const cached = yield* cache.changesKnownOfRuns(accountId, workspaceId);
         const behind = cachedChannelsBehind(yield* Ref.get(state), accountId, workspaceId, cached);
-        for (const { key, known } of behind) {
+        for (const { key, known } of behind.channels) {
           if (!(yield* catchUpCachedChannel(key, known))) {
             return;
           }
+        }
+        if (behind.more) {
+          yield* catchUpCachedChangesAfter(accountId, workspaceId, cachedPassSpacingMillis);
         }
       }),
     );
