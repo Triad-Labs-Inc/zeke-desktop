@@ -24,8 +24,6 @@ export interface ComposerChoices {
   readonly setFormattingShown: (shown: boolean) => void;
   /** Puts `emoji` first among the recently used. */
   readonly rememberEmoji: (emoji: string) => void;
-  /** Counts a reaction the person added, for the quick reactions; never for one taken back. */
-  readonly rememberReaction: (emoji: string) => void;
 }
 
 /** Before the app shell provides them (and in tests of a lone box): the row shown, nothing used. */
@@ -35,7 +33,6 @@ const notConnected: ComposerChoices = {
   quickReactions: defaultQuickReactions,
   setFormattingShown: () => {},
   rememberEmoji: () => {},
-  rememberReaction: () => {},
 };
 
 export const ComposerChoicesContext = createContext<ComposerChoices>(notConnected);
@@ -63,7 +60,6 @@ export function useComposerChoices(): ComposerChoices {
       quickReactions: view?.quickReactions ?? defaultQuickReactions,
       setFormattingShown: (shown) => void act(() => window.zeke.setFormattingShown(shown)),
       rememberEmoji: (emoji) => void act(() => window.zeke.rememberEmoji(emoji)),
-      rememberReaction: (emoji) => void act(() => window.zeke.rememberReaction(emoji)),
     }),
     [view, act],
   );

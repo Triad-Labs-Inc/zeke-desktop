@@ -1,9 +1,4 @@
-import {
-  ComposerChoicesView,
-  type ComposerChoicesViewEncoded,
-  ReactionEmoji,
-  RecentEmoji,
-} from "@zeke/shared";
+import { ComposerChoicesView, type ComposerChoicesViewEncoded, RecentEmoji } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import { type ComposerChoicesChannel, IpcChannel } from "../../ipc.ts";
 import { ComposerChoices } from "./ComposerChoices.ts";
@@ -22,7 +17,6 @@ const decodeSetFormattingShown = Schema.decodeUnknownOption(
   Schema.Struct({ shown: Schema.Boolean }),
 );
 const decodeRememberEmoji = Schema.decodeUnknownOption(Schema.Struct({ emoji: RecentEmoji }));
-const decodeRememberReaction = Schema.decodeUnknownOption(Schema.Struct({ emoji: ReactionEmoji }));
 
 export type ComposerChoicesIpcHandlers = Record<
   ComposerChoicesChannel,
@@ -51,18 +45,10 @@ export const makeComposerChoicesIpcHandlers = Effect.gen(function* () {
       : Effect.logWarning("The window sent an emoji that is not valid; nothing was done.");
   };
 
-  const rememberReaction = (input: unknown) => {
-    const request = decodeRememberReaction(input);
-    return Option.isSome(request)
-      ? composerChoices.rememberReaction(request.value.emoji)
-      : Effect.logWarning("The window sent a reaction that is not valid; nothing was done.");
-  };
-
   const handlers: ComposerChoicesIpcHandlers = {
     [IpcChannel.getComposerChoices]: () => answer(Effect.void),
     [IpcChannel.setFormattingShown]: (input) => answer(setFormattingShown(input)),
     [IpcChannel.rememberEmoji]: (input) => answer(rememberEmoji(input)),
-    [IpcChannel.rememberReaction]: (input) => answer(rememberReaction(input)),
   };
   return handlers;
 });

@@ -231,7 +231,8 @@ export class ComposerChoices extends Context.Service<
     /**
      * Counts one more reaction with `emoji` (one RGI emoji, canonical: the
      * caller checks it), remembers it, and tells the window, whose quick
-     * reactions may change.
+     * reactions may change. `messagesIpc.ts` calls it for each press that
+     * sends an add.
      */
     rememberReaction(emoji: string): Effect.Effect<void>;
   }

@@ -43,8 +43,8 @@ export const ComposerChoicesView = Schema.TaggedStruct("ComposerChoicesView", {
    * The bar's quick reactions, exactly {@link quickReactionCount}: the
    * emoji the person reacts with most on this computer, most used first
    * (ties: the one used last first), filled up with
-   * {@link defaultQuickReactions}. The window reports each reaction it adds
-   * (`rememberReaction`); taking one back counts nothing.
+   * {@link defaultQuickReactions}. The main process counts each press that
+   * sends an add (`setReaction`); taking one back counts nothing.
    */
   quickReactions: Schema.Array(ReactionEmoji),
 });

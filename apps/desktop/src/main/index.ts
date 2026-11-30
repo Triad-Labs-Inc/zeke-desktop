@@ -48,6 +48,7 @@ import { nodeChannelSelectionFile } from "./channels/ChannelSelectionFile.ts";
 import { Channels } from "./channels/Channels.ts";
 import { type ChannelsIpcHandlers, makeChannelsIpcHandlers } from "./channels/channelsIpc.ts";
 import { electronChannelsListener } from "./channels/electronServices.ts";
+import { ComposerChoices } from "./composer/ComposerChoices.ts";
 import { startComposerChoices } from "./composer/electronServices.ts";
 import { isAppSender } from "./appPage.ts";
 import {
@@ -424,7 +425,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       appPageUrl(),
       path.join(userData, "composer.json"),
     );
-    answerWindowCalls(composerChoicesChannels, Promise.resolve(composerChoices));
+    answerWindowCalls(composerChoicesChannels, Promise.resolve(composerChoices.handlers));
 
     // A window that hid has not closed, so this runs only after a real
     // close. Registered before the first window opens: without a listener
@@ -473,7 +474,11 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       workspacesHandlers.resolve(yield* makeWorkspacesIpcHandlers);
       membersHandlers.resolve(yield* makeMembersIpcHandlers);
       channelsHandlers.resolve(yield* makeChannelsIpcHandlers);
-      messagesHandlers.resolve(yield* makeMessagesIpcHandlers);
+      messagesHandlers.resolve(
+        yield* makeMessagesIpcHandlers.pipe(
+          Effect.provideService(ComposerChoices, composerChoices.composerChoices),
+        ),
+      );
       liveHandlers.resolve(yield* makeLiveIpcHandlers);
       unreadHandlers.resolve(yield* makeUnreadIpcHandlers);
       notificationSettingsHandlers.resolve(yield* makeNotificationSettingsIpcHandlers);

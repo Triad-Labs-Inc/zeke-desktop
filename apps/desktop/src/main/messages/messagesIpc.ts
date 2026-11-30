@@ -6,14 +6,15 @@ import {
   type MessageSendAnswerEncoded,
   MessageText,
   type MessagesViewEncoded,
+  ReactionEmoji,
   SendReplyRequest,
   WorkspaceId,
 } from "@zeke/shared";
 import { goneDeleteBatch } from "@zeke/shared/unsentMessages";
 import { linkUrlMaxLength } from "@zeke/shared/messageLinks";
-import { reactionEmojiOf } from "@zeke/shared/reactionEmoji";
 import { Effect, Option, Schema } from "effect";
 import { IpcChannel, type MessagesChannel } from "../../ipc.ts";
+import { ComposerChoices } from "../composer/ComposerChoices.ts";
 import { Messages } from "./Messages.ts";
 
 /**
@@ -55,28 +56,22 @@ const decodeEdited = Schema.decodeUnknownOption(
   Schema.Struct({ ...onChannel, messageId: MessageId }),
 );
 /**
- * One emoji as a reaction, by the server's own rule (`reactionEmojiOf`);
- * the handlers take its canonical form ({@link canonicalEmoji}), so "❤"
- * and "❤️" are one reaction.
+ * A press of a reaction on a message of the channel on screen; `Messages`
+ * checks it may take one. The emoji is one RGI emoji in its canonical form
+ * (`ReactionEmoji`, the server's own rule): the window sends that form, so
+ * "❤" and "❤️" are one reaction.
  */
-const ReactionEmojiRequest = Schema.String.check(
-  Schema.makeFilter((value: string) => reactionEmojiOf(value) !== null || "a reaction's emoji"),
-);
-
-/** A decoded {@link ReactionEmojiRequest} in its canonical form. */
-const canonicalEmoji = (emoji: string) => reactionEmojiOf(emoji) ?? emoji;
-/** A press of a reaction on a message of the channel on screen; `Messages` checks it may take one. */
 const decodeSetReaction = Schema.decodeUnknownOption(
   Schema.Struct({
     ...onChannel,
     messageId: MessageId,
-    emoji: ReactionEmojiRequest,
+    emoji: ReactionEmoji,
     on: Schema.Boolean,
   }),
 );
 /** A failed press of a reaction of the channel on screen, by message and emoji. */
 const decodeReaction = Schema.decodeUnknownOption(
-  Schema.Struct({ ...onChannel, messageId: MessageId, emoji: ReactionEmojiRequest }),
+  Schema.Struct({ ...onChannel, messageId: MessageId, emoji: ReactionEmoji }),
 );
 /** A one-shot target of the channel on screen the window acted on, by its number. */
 const decodeRevealHandled = Schema.decodeUnknownOption(
@@ -116,6 +111,7 @@ export type MessagesIpcHandlers = Record<
 
 export const makeMessagesIpcHandlers = Effect.gen(function* () {
   const messages = yield* Messages;
+  const composerChoices = yield* ComposerChoices;
 
   // The view is already encoded; see `Messages.view`.
   const answer = (action: Effect.Effect<void>) => action.pipe(Effect.andThen(messages.view));
@@ -267,14 +263,21 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
       ),
     ),
     [IpcChannel.setReaction]: withRequest(decodeSetReaction, "a reaction", (request) =>
-      messages.setReaction(
-        request.accountId,
-        request.workspaceId,
-        request.channelId,
-        request.messageId,
-        canonicalEmoji(request.emoji),
-        request.on,
-      ),
+      messages
+        .setReaction(
+          request.accountId,
+          request.workspaceId,
+          request.channelId,
+          request.messageId,
+          request.emoji,
+          request.on,
+        )
+        .pipe(
+          // Only a press that sends an add counts toward the quick reactions.
+          Effect.flatMap((sentAdd) =>
+            sentAdd ? composerChoices.rememberReaction(request.emoji) : Effect.void,
+          ),
+        ),
     ),
     [IpcChannel.retryReaction]: withRequest(decodeReaction, "a reaction to try again", (request) =>
       messages.retryReaction(
@@ -282,7 +285,7 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
         request.workspaceId,
         request.channelId,
         request.messageId,
-        canonicalEmoji(request.emoji),
+        request.emoji,
       ),
     ),
     [IpcChannel.dismissReactionFailure]: withRequest(
@@ -294,7 +297,7 @@ export const makeMessagesIpcHandlers = Effect.gen(function* () {
           request.workspaceId,
           request.channelId,
           request.messageId,
-          canonicalEmoji(request.emoji),
+          request.emoji,
         ),
     ),
     [IpcChannel.openMessageLink]: withRequest(decodeLinkUrl, "a link to open", (url) =>

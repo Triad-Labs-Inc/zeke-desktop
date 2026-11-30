@@ -2320,7 +2320,7 @@ const makeMessages = Effect.gen(function* () {
       yield* setNotice(null);
       const key = { accountId, workspaceId, channelId };
       if (!(yield* onScreenOrLog(key, "react to a message"))) {
-        return;
+        return false;
       }
       const request = yield* modifyState((current) => {
         const message = reactableOnScreen(current, messageId);
@@ -2338,9 +2338,11 @@ const makeMessages = Effect.gen(function* () {
               ),
             );
       });
-      if (request !== undefined) {
-        yield* Effect.forkIn(runReaction(request), scope);
+      if (request === undefined) {
+        return false;
       }
+      yield* Effect.forkIn(runReaction(request), scope);
+      return request.on;
     });
 
   const retryReaction = (
@@ -2915,6 +2917,9 @@ export class Messages extends Context.Service<
      * answer replaces it. Never queued for later: with no connection it
      * fails, for Try again. Does nothing for a channel not on screen, or a
      * message there that takes no reaction (a history line, a deleted one).
+     * Answers whether it sent a request that adds the reaction (a press
+     * that waits behind one out, or asks for what the server already says,
+     * sends none), which the bar's quick reactions count.
      */
     setReaction(
       accountId: string,
@@ -2923,7 +2928,7 @@ export class Messages extends Context.Service<
       messageId: string,
       emoji: string,
       on: boolean,
-    ): Effect.Effect<void>;
+    ): Effect.Effect<boolean>;
     /** Try again: presses again the failed reaction `emoji` on `messageId` of the channel on screen. */
     retryReaction(
       accountId: string,

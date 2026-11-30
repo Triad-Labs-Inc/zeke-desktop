@@ -74,9 +74,8 @@ export interface ListReacting {
 /**
  * What a list of messages needs for reactions: the rows'
  * {@link ListReacting}, whose picker the list draws once
- * ({@link ListReactionPicker}). A press calls `setReaction`, and, when it
- * adds a reaction, `rememberReaction`, which counts it toward the bar's
- * quick reactions; taking one back counts nothing.
+ * ({@link ListReactionPicker}). A press calls `setReaction`; the main
+ * process counts an add toward the bar's quick reactions.
  */
 export function useListReacting({
   canReact,
@@ -90,21 +89,9 @@ export function useListReacting({
   actions: Pick<MessageActions, "setReaction" | "retryReaction" | "dismissReactionFailure">;
 }): ListReacting {
   const [picker] = useState(() => createPopoverController<ReactionPickerPayload>());
-  // The choices change with every reaction counted: read through a ref,
-  // so `onReact` keeps its identity and no row renders again for them.
-  const { rememberReaction } = useComposerChoicesContext();
-  const remember = useRef(rememberReaction);
-  useEffect(() => {
-    remember.current = rememberReaction;
-  }, [rememberReaction]);
   const { setReaction, retryReaction, dismissReactionFailure } = actions;
   const onReact = useCallback(
-    (messageId: string, emoji: string, on: boolean) => {
-      void setReaction(messageId, emoji, on);
-      if (on) {
-        remember.current(emoji);
-      }
-    },
+    (messageId: string, emoji: string, on: boolean) => void setReaction(messageId, emoji, on),
     [setReaction],
   );
   return useMemo(

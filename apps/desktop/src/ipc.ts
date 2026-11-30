@@ -145,7 +145,6 @@ export const IpcChannel = {
   getComposerChoices: "composer-choices:get",
   setFormattingShown: "composer-choices:set-formatting-shown",
   rememberEmoji: "composer-choices:remember-emoji",
-  rememberReaction: "composer-choices:remember-reaction",
   /** Main to window: the formatting row was shown or hidden, or an emoji used. */
   composerChoicesChanged: "composer-choices:changed",
   /** Whether the sender's window is full screen; answered only for the app's page. */
@@ -331,7 +330,6 @@ export const composerChoicesChannels = [
   IpcChannel.getComposerChoices,
   IpcChannel.setFormattingShown,
   IpcChannel.rememberEmoji,
-  IpcChannel.rememberReaction,
 ] as const;
 
 export type ComposerChoicesChannel = (typeof composerChoicesChannels)[number];
@@ -755,10 +753,11 @@ export interface ZekeApi {
    * flicker. A newer press of the same emoji while one is out shows at
    * once and goes after it. It is never kept for later: with no
    * connection it fails, and the pill is back as it was, with a failure in
-   * `channel.reactionFailures`. `emoji` must be one RGI emoji
-   * (`reactionEmojiOf`; the canonical form is taken, so "❤" is "❤️"). It
-   * does nothing for a channel no longer on screen or a message that takes
-   * no reaction. Call `rememberReaction` too when it adds one.
+   * `channel.reactionFailures`. `emoji` must be one RGI emoji in its
+   * canonical form (`reactionEmojiOf` gives it, so "❤" is sent as "❤️").
+   * It does nothing for a channel no longer on screen or a message that
+   * takes no reaction. A press that sends an add also counts toward the
+   * bar's quick reactions (`quickReactions`).
    */
   setReaction(
     accountId: string,
@@ -931,13 +930,6 @@ export interface ZekeApi {
   setFormattingShown(shown: boolean): Promise<ComposerChoicesViewEncoded>;
   /** Puts `emoji` first among the emoji used last. */
   rememberEmoji(emoji: string): Promise<ComposerChoicesViewEncoded>;
-  /**
-   * Counts one reaction the person added with `emoji` (one RGI emoji,
-   * canonical: `reactionEmojiOf` in `@zeke/shared/reactionEmoji`), for the
-   * bar's quick reactions (`quickReactions`). Call it when a press adds a
-   * reaction (`setReaction` with `on: true`), never for taking one back.
-   */
-  rememberReaction(emoji: string): Promise<ComposerChoicesViewEncoded>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onComposerChoicesChanged(listener: (view: ComposerChoicesViewEncoded) => void): () => void;
 

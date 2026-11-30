@@ -1,7 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { MessagesView } from "@zeke/shared";
-import { Effect, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { IpcChannel } from "../src/ipc.ts";
+import { ComposerChoices } from "../src/main/composer/ComposerChoices.ts";
 import type { Messages } from "../src/main/messages/Messages.ts";
 import { makeMessagesIpcHandlers } from "../src/main/messages/messagesIpc.ts";
 import {
@@ -49,6 +50,20 @@ const adaWorld = () => {
 const refuseNextSends = (world: TestWorld, count: number) =>
   answerSendsWith(world.server, 403, { count });
 
+/** The reactions counted toward the quick reactions, by emoji, in order. */
+const counted: Array<string> = [];
+
+/** The message box's choices, counting reactions into {@link counted}. */
+const countingComposerChoices = Layer.succeed(
+  ComposerChoices,
+  ComposerChoices.of({
+    view: Effect.die("not used"),
+    setFormattingShown: () => Effect.void,
+    rememberEmoji: () => Effect.void,
+    rememberReaction: (emoji) => Effect.sync(() => void counted.push(emoji)),
+  }),
+);
+
 const withHandlers = <A, E>(
   world: TestWorld,
   use: (handlers: Effect.Success<typeof makeMessagesIpcHandlers>) => Effect.Effect<A, E, Messages>,
@@ -58,7 +73,8 @@ const withHandlers = <A, E>(
     yield* waitForWorkspaces((view) => view.accounts.every((list) => list.status !== "loading"));
     yield* waitForChannels((view) => view.workspace?.status === "loaded");
     yield* waitForMessages((view) => view.channel?.status === "loaded");
-    return yield* use(yield* makeMessagesIpcHandlers);
+    counted.length = 0;
+    return yield* use(yield* makeMessagesIpcHandlers.pipe(Effect.provide(countingComposerChoices)));
   }).pipe(
     Effect.provide(
       messagesLayer(
@@ -266,7 +282,7 @@ describe("Messages IPC handlers", () => {
     }),
   );
   it.effect(
-    "take a reaction's emoji by the server's rule, in its canonical form, and refuse the rest",
+    "take a reaction's emoji by the server's rule, in its canonical form only, and count the adds",
     () =>
       Effect.gen(function* () {
         const { world, engine, general, messageRoutes } = adaWorld();
@@ -282,6 +298,8 @@ describe("Messages IPC handlers", () => {
               { ...onScreen, messageId: hello.id, emoji: "👍👍", on: true },
               { ...onScreen, messageId: hello.id, emoji: "", on: true },
               { ...onScreen, messageId: hello.id, emoji: "x".repeat(10_000), on: true },
+              // The heart without FE0F: the window sends the canonical "❤️".
+              { ...onScreen, messageId: hello.id, emoji: "❤", on: true },
               { ...onScreen, messageId: "not-a-uuid", emoji: "👍", on: true },
               { ...onScreen, messageId: hello.id, emoji: "👍", on: "yes" },
             ]) {
@@ -292,12 +310,12 @@ describe("Messages IPC handlers", () => {
             assert.isFalse(
               world.server.requests.some((request) => request.path.includes("/reactions/")),
             );
-            // "❤" is the same heart as "❤️": the canonical one is sent and shown.
+            assert.deepStrictEqual(counted, []);
             const shown = Schema.decodeUnknownSync(MessagesView)(
               yield* handlers[IpcChannel.setReaction]({
                 ...onScreen,
                 messageId: hello.id,
-                emoji: "❤",
+                emoji: "❤️",
                 on: true,
               }),
             );
@@ -305,11 +323,23 @@ describe("Messages IPC handlers", () => {
               shown.channel?.messages[0]?.reactions.map((reaction) => reaction.emoji),
               ["❤️"],
             );
+            // A press that sends an add counts toward the quick reactions.
+            assert.deepStrictEqual(counted, ["❤️"]);
             yield* waitForMessages(() => hello.reactions.length === 1);
             assert.deepStrictEqual(
               hello.reactions.map((reaction) => reaction.emoji),
               ["❤️"],
             );
+            // Pressing it on again sends nothing, and counts nothing; taking
+            // it back counts nothing either.
+            yield* waitForMessages(
+              (view) => view.channel?.messages[0]?.reactions[0]?.reacted === true,
+            );
+            const press = { ...onScreen, messageId: hello.id, emoji: "❤️" };
+            yield* handlers[IpcChannel.setReaction]({ ...press, on: true });
+            yield* handlers[IpcChannel.setReaction]({ ...press, on: false });
+            yield* waitForMessages(() => hello.reactions.length === 0);
+            assert.deepStrictEqual(counted, ["❤️"]);
           }),
         );
       }),

@@ -250,14 +250,14 @@ describe("The pills under a message", () => {
     );
   });
 
-  it("add the person's reaction, remembering it, or take it back, remembering nothing", async () => {
+  it("add the person's reaction or take it back, leaving the counting to the main process", async () => {
     const zeke = renderReactions();
     const list = await mainList();
     const user = userEvent.setup();
     const pills = pillsOf(rowOf(list, "Northwind"))!;
     await user.click(within(pills).getByRole("button", { name: "👍, 2 reactions" }));
     expect(callsNamed(zeke, "setReaction")).toEqual([[...at, "m-1", "👍", true]]);
-    expect(zeke.composerChoiceCalls).toEqual([{ name: "rememberReaction", emoji: "👍" }]);
+    expect(zeke.composerChoiceCalls).toEqual([]);
     await user.click(
       within(pills).getByRole("button", { name: "🎉, 4 reactions, including yours" }),
     );
@@ -265,7 +265,7 @@ describe("The pills under a message", () => {
       [...at, "m-1", "👍", true],
       [...at, "m-1", "🎉", false],
     ]);
-    expect(zeke.composerChoiceCalls).toHaveLength(1);
+    expect(zeke.composerChoiceCalls).toEqual([]);
   });
 
   it("show who reacted in a tooltip: the emoji, then the names", async () => {
@@ -302,7 +302,7 @@ describe("The pills under a message", () => {
     expect(picked).not.toBe("");
     await user.keyboard("{Enter}");
     expect(callsNamed(zeke, "setReaction")).toEqual([[...at, "m-1", picked, true]]);
-    expect(zeke.composerChoiceCalls).toEqual([{ name: "rememberReaction", emoji: picked }]);
+    expect(zeke.composerChoiceCalls).toEqual([]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(add);
   });
@@ -381,7 +381,7 @@ describe("The bar over a message", () => {
       [...at, "m-1", "✅", true],
       [...at, "m-1", "🎉", false],
     ]);
-    expect(zeke.composerChoiceCalls).toEqual([{ name: "rememberReaction", emoji: "✅" }]);
+    expect(zeke.composerChoiceCalls).toEqual([]);
   });
 
   it("follows the quick reactions the main process keeps", async () => {

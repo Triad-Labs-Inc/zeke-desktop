@@ -348,7 +348,6 @@ const api: ZekeApi = {
   getComposerChoices: () => ipcRenderer.invoke(IpcChannel.getComposerChoices),
   setFormattingShown: (shown) => ipcRenderer.invoke(IpcChannel.setFormattingShown, { shown }),
   rememberEmoji: (emoji) => ipcRenderer.invoke(IpcChannel.rememberEmoji, { emoji }),
-  rememberReaction: (emoji) => ipcRenderer.invoke(IpcChannel.rememberReaction, { emoji }),
   onComposerChoicesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: ComposerChoicesViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.composerChoicesChanged, handler);

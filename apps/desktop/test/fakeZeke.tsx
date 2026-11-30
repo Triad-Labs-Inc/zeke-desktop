@@ -490,7 +490,6 @@ export function stubZeke(
   const composerChoiceCalls: Array<
     | { name: "setFormattingShown"; shown: boolean }
     | { name: "rememberEmoji"; emoji: string }
-    | { name: "rememberReaction"; emoji: string }
   > = [];
   let currentMacOptions = options.macOptions ?? notOnMac;
   const macOptionListeners = new Set<(view: MacOptionsViewEncoded) => void>();
@@ -814,10 +813,6 @@ export function stubZeke(
           ...currentComposerChoices.recentEmoji.filter((known) => known !== emoji),
         ],
       };
-      return Promise.resolve(currentComposerChoices);
-    },
-    rememberReaction: (emoji) => {
-      composerChoiceCalls.push({ name: "rememberReaction", emoji });
       return Promise.resolve(currentComposerChoices);
     },
     onComposerChoicesChanged: (listener) => {

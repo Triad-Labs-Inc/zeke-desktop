@@ -260,14 +260,6 @@ describe("ComposerChoices IPC handlers", () => {
         assert.isFalse(hidden.formattingShown);
         const used = yield* handlers[IpcChannel.rememberEmoji]({ emoji: "🎉" });
         assert.deepStrictEqual(used.recentEmoji, ["🎉"]);
-        const reacted = yield* handlers[IpcChannel.rememberReaction]({ emoji: "🚀" });
-        assert.deepStrictEqual(reacted.quickReactions, ["🚀", "👍", "✅"]);
-        // Not canonical, or not one emoji: refused, never logged.
-        for (const input of [{ emoji: "❤" }, { emoji: "two-secret" }, { emoji: "🚀🚀" }]) {
-          const view = yield* handlers[IpcChannel.rememberReaction](input);
-          assert.deepStrictEqual(view.quickReactions, ["🚀", "👍", "✅"]);
-        }
-
         for (const input of [undefined, { shown: "yes-secret" }, true]) {
           yield* handlers[IpcChannel.setFormattingShown](input);
         }
@@ -282,7 +274,7 @@ describe("ComposerChoices IPC handlers", () => {
           assert.deepStrictEqual(view.recentEmoji, ["🎉"]);
         }
       }).pipe(Effect.provide([world.layer, Logger.layer([collectLogs])]));
-      assert.strictEqual(logs.length, 11);
+      assert.strictEqual(logs.length, 8);
       assert.isFalse(logs.some((line) => line.includes("secret")));
     }),
   );
