@@ -58,8 +58,12 @@ import {
 /**
  * The files attached in the message boxes: each draft's attachments, their
  * uploads, and sending them with a message (`attachmentLists.ts` holds the
- * rules and their reasons). Everything is in memory: a quit forgets it, and
- * the server removes uploads never sent a day after they started.
+ * rules and their reasons). Everything is in memory: a quit forgets it.
+ * Each upload not sent holds one of the person's open uploads on the
+ * server, so every one it will not send is removed there: a file taken
+ * out, a draft dropped while the account can still ask, and all of them at
+ * a clean quit (`removeUnsentUploads`, never waited for); the server's
+ * sweep removes the rest a day after they started.
  *
  * Every request is made here, with the account's `signed-in` token: the
  * window never holds one, and names attachments only by the ids made here.
@@ -294,27 +298,55 @@ const makeAttachments = Effect.gen(function* () {
     ).pipe(Effect.asVoid);
 
   /**
-   * Takes away the drafts `drop` picks, their uploads stopped. What the
-   * server holds of them is left to its sweep: the channel or workspace is
-   * gone, or the account's token with its sign-in.
+   * Takes away the drafts `drop` picks, their uploads stopped first (one
+   * starting records its id), then removed from the server where the
+   * account can still ask: each holds one of the person's open uploads
+   * until then. Where it cannot (the account signed out, the channel or
+   * workspace gone), the server's sweep removes them a day after they
+   * started.
    */
   const dropDrafts = (drop: (place: DraftPlace) => boolean) =>
     Effect.gen(function* () {
-      const dropped = yield* Ref.modify(state, (current) => {
-        const result = withoutDrafts(current, drop);
-        return [result.dropped, result.state] as const;
-      });
-      if (dropped.length === 0) {
+      const picked = withoutDrafts(yield* Ref.get(state), drop).dropped;
+      if (picked.length === 0) {
         return;
       }
-      for (const { draft } of dropped) {
+      for (const { draft } of picked) {
         for (const attachment of draft.attachments) {
           previewAnswers.delete(attachment.id);
           yield* FiberMap.remove(jobs, attachment.id);
         }
       }
+      const dropped = yield* Ref.modify(state, (current) => {
+        const result = withoutDrafts(current, drop);
+        return [result.dropped, result.state] as const;
+      });
+      for (const { draft } of dropped) {
+        for (const attachment of draft.attachments) {
+          if (attachment.fileId !== null) {
+            yield* removeFromServer(draft.place, attachment.fileId);
+          }
+        }
+      }
       yield* publish;
     });
+
+  /**
+   * Removes from the server every upload not sent, in the background, for
+   * a clean quit: each holds one of the person's open uploads, and a quit
+   * forgets them here. Never waits for the server, so it cannot hold up
+   * the quit; a request that does not get out in time leaves its upload to
+   * the server's sweep.
+   */
+  const removeUnsentUploads = Effect.gen(function* () {
+    for (const draft of (yield* Ref.get(state)).drafts.values()) {
+      for (const attachment of draft.attachments) {
+        if (attachment.fileId !== null) {
+          yield* removeFromServer(draft.place, attachment.fileId);
+        }
+      }
+    }
+  });
 
   /** Removes the upload `fileId` from the server, in the background, if the account can still ask. */
   const removeFromServer = (place: DraftPlace, fileId: string) =>
@@ -989,6 +1021,7 @@ const makeAttachments = Effect.gen(function* () {
       }),
     send,
     readImage,
+    removeUnsentUploads,
   });
 });
 
@@ -1034,6 +1067,11 @@ export class Attachments extends Context.Service<
      * preview from, at most `previewSourceMaxSize`; `null` otherwise.
      */
     readImage(place: DraftPlace, id: string): Effect.Effect<Uint8Array | null>;
+    /**
+     * For a clean quit: starts removing every upload not sent from the
+     * server, in the background, and returns at once.
+     */
+    readonly removeUnsentUploads: Effect.Effect<void>;
   }
 >()("@zeke/desktop/Attachments") {
   static readonly layer = Layer.effect(Attachments, makeAttachments);

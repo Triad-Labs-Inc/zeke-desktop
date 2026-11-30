@@ -745,6 +745,27 @@ describe("an attachment's upload", () => {
     );
   });
 
+  it.effect("asks the server to remove every upload not sent at a clean quit", () => {
+    const world = adaWorld();
+    const first = writeTestFile(world.folder, "first.txt", patternBytes(10, 1));
+    const second = writeTestFile(world.folder, "second.txt", patternBytes(10, 2));
+    return run(world, (attachments) =>
+      Effect.gen(function* () {
+        yield* attachments.addFiles(world.draft, [
+          { kind: "path", path: first },
+          { kind: "path", path: second },
+        ]);
+        yield* waitForAll(world.draft, "ready", 2);
+        yield* attachments.removeUnsentUploads;
+        yield* settleALot;
+        assert.deepStrictEqual(
+          world.files.uploads.map((upload) => upload.status),
+          ["removing", "removing"],
+        );
+      }),
+    );
+  });
+
   it.effect("drops the draft of a channel the server says is gone", () => {
     const world = adaWorld();
     world.files.faults.push({

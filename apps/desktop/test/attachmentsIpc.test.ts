@@ -41,6 +41,7 @@ const recordingAttachments = () => {
           calls.push(["send", text, ids, alsoInChannel]);
           return { outcome: "queued" as const, clientMessageId: "made-here" };
         }),
+      removeUnsentUploads: Effect.void,
       readImage: (_place, id) =>
         Effect.sync(() => {
           calls.push(["readImage", id]);

@@ -504,7 +504,9 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       notificationSettingsHandlers.resolve(yield* makeNotificationSettingsIpcHandlers);
       joinHandlers.resolve(yield* makeJoinIpcHandlers);
       // Electron calls this outside this Effect; it runs with its services.
-      const runFork = Effect.runForkWith(yield* Effect.context<Accounts | Join | Unread>());
+      const runFork = Effect.runForkWith(
+        yield* Effect.context<Accounts | Join | Unread | Attachments>(),
+      );
       const accounts = yield* Accounts;
       const join = yield* Join;
       const unread = yield* Unread;
@@ -513,6 +515,10 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       // does not run there: a text written over leaves the cache's
       // write-ahead log here, if its truncation still waits for a timer.
       app.on("will-quit", () => Effect.runSync(cache.truncateDueLogs));
+      // Uploads never sent hold the person's open-upload slots on the
+      // server: a clean quit asks to remove them, never waiting for it.
+      const attachments = yield* Attachments;
+      app.on("before-quit", () => runFork(attachments.removeUnsentUploads));
       // The window's real focus, from Electron: the channel on screen is
       // marked read only while the person can see it.
       followAppWindowFocus((focused) => runFork(unread.windowFocusChanged(focused)));

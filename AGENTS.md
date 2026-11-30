@@ -1759,9 +1759,13 @@ values of the window's `draftKeyOf`. The traps:
   and age it had when added (a file that changes fails, and Try again
   reads it again).
 - Nothing is kept across a quit: a draft's attachments and a send
-  waiting for its files live in memory (the text of such a send too);
-  the server's sweep removes uploads never sent. Signing out, or a
-  channel or workspace gone, drops the drafts there.
+  waiting for its files live in memory (the text of such a send too).
+  Each upload not sent holds one of the person's open uploads
+  (`maxOpenUploads`), so every one the app will not send is removed on
+  the server: a file taken out, a draft dropped (signing out, a channel
+  or workspace gone) where the account can still ask, and all of them at
+  `before-quit` (`removeUnsentUploads`, started, never waited for:
+  nothing may hold up a quit). The server's sweep removes the rest.
 - A send with files is queued once every file is ready; until then the
   box keeps its text and takes no other send (`DraftAttachmentsView.sending`,
   then `lastSend`), so a channel's messages keep their order. It goes

@@ -15,8 +15,8 @@ import { WorkspaceId } from "./Workspaces.ts";
  * A file uploads as soon as it is attached, before the message is sent
  * (the steps are the header of `MessageFiles.ts`). The attachments live in
  * memory only, with the draft, per channel and per thread's text box: a
- * quit forgets them, and the server removes uploads never sent a day
- * after they started.
+ * quit forgets them (a clean quit asks the server to remove their
+ * uploads; its sweep removes what is left a day after they started).
  */
 
 /**
