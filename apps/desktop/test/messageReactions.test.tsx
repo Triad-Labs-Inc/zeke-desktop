@@ -621,16 +621,15 @@ describe("When reactions are off", () => {
     expect(callsNamed(zeke, "setReaction")).toEqual([[...at, "m-3", "😁", true]]);
     // In the bar, a quick reaction the message does not carry is off too.
     await user.hover(row);
-    expect(
-      within(barOf(row))
-        .getByRole("button", { name: "React with 👍" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
-    expect(
-      within(barOf(row))
-        .getByRole("button", { name: "Add reaction" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+    const quick = within(barOf(row)).getByRole("button", { name: "React with 👍" });
+    expect(quick.getAttribute("aria-disabled")).toBe("true");
+    const barAdd = within(barOf(row)).getByRole("button", { name: "Add reaction" });
+    expect(barAdd.getAttribute("aria-disabled")).toBe("true");
+    // Off, they take the pointer for their tooltips, and show no hover.
+    for (const off of [quick, barAdd, add]) {
+      expect(off.className).toContain("data-disabled:pointer-events-auto");
+      expect(off.className).toContain("data-disabled:hover:bg-transparent");
+    }
   });
 
   it("are not offered on a deleted message, a history line, an unsent message or one being deleted", async () => {

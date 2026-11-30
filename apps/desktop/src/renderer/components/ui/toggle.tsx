@@ -38,11 +38,12 @@ const toggleVariants = cva(
         // A quick reaction in the bar over a message: an emoji on a 28-pixel
         // square (with the `icon` size), outlined in clay while the person
         // has reacted with it. Off, it still takes the pointer, so its
-        // tooltip can say why.
+        // tooltip can say why, but the pointer changes nothing of its look.
         emoji: [
           "text-[15px]/[18px] font-normal",
           "data-pressed:bg-clay/10 data-pressed:inset-ring data-pressed:inset-ring-clay",
           "data-disabled:pointer-events-auto",
+          "data-disabled:hover:bg-transparent data-disabled:data-pressed:hover:bg-clay/10",
         ],
       },
       size: {

@@ -100,10 +100,10 @@ export function MessageBarStandIn() {
 /**
  * The look of every button of the bar: 28 pixels square, its icon in the
  * secondary colour. Off, it still takes the pointer, so its tooltip can
- * say why.
+ * say why, but the pointer changes nothing of its look.
  */
 export const barButtonClass =
-  "rounded-sm text-muted-foreground hover:text-foreground aria-expanded:bg-sidebar-accent aria-expanded:text-foreground data-disabled:pointer-events-auto";
+  "rounded-sm text-muted-foreground hover:text-foreground aria-expanded:bg-sidebar-accent aria-expanded:text-foreground data-disabled:pointer-events-auto data-disabled:hover:bg-transparent data-disabled:hover:text-muted-foreground";
 
 /** One button of the bar: an icon, named by `label`, which its tooltip shows. */
 export function MessageActionButton({
